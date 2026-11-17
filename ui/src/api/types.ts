@@ -62,6 +62,15 @@ export interface IndexEdge {
   chance?: number;
   /** Level or other requirement text, already formatted for display. */
   requirement?: string;
+  /** For sources: what one action costs (items and currencies). */
+  inputs?: InputRef[];
+  /** Set when the game data has this source but the game can't use it (reason for display). */
+  unavailable?: string;
+}
+
+export interface InputRef {
+  ref: ObjectRef;
+  quantity?: number;
 }
 
 export interface ItemDetail extends ItemSummary {

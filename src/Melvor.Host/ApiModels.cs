@@ -12,7 +12,11 @@ public sealed record ItemSummaryDto(
 
 public sealed record IndexEdgeDto(
     string Role, ObjectRefDto Source, ObjectRefDto Target, ObjectRefDto? Skill,
-    double? Quantity, double? QuantityMax, double? Chance, string? Requirement);
+    double? Quantity, double? QuantityMax, double? Chance, string? Requirement,
+    IReadOnlyList<InputDto>? Inputs, string? Unavailable);
+
+/// <summary>One thing an action consumes (item or currency) per action.</summary>
+public sealed record InputDto(ObjectRefDto Ref, double? Quantity);
 
 public sealed record ItemDetailDto(
     string Id, string Type, string Name, string? Icon, string Category,

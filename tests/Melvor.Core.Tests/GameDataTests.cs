@@ -8,9 +8,9 @@ namespace Melvor.Core.Tests;
 public class GameDataTests(ITestOutputHelper output)
 {
     [GameDataFact]
-    public void Every_pattern_that_can_point_at_an_item_is_classified()
+    public void Every_pattern_that_can_point_at_an_item_or_currency_is_classified()
     {
-        var missing = TestEnv.Index.UnclassifiedItemPatterns();
+        var missing = ReverseIndex.IndexedTypes.SelectMany(t => TestEnv.Index.UnclassifiedPatterns(t)).Distinct().ToList();
         Assert.True(missing.Count == 0,
             "Classify these in RoleTableData.cs (new game content?):\n  " + string.Join("\n  ", missing));
     }
@@ -72,7 +72,7 @@ public class SkillAndStatisticsTests(ITestOutputHelper output)
     /// completion log mentions the item), so the game probably can't craft them yet. If this set
     /// changes, a patch enabled or added some: review how the UI should show them.
     /// </summary>
-    private static readonly HashSet<string> UnlistedRecipes =
+    internal static readonly HashSet<string> UnlistedRecipes =
     [
         "ArtisanRecipe:MelvorBase:BlackFangArrow", "ArtisanRecipe:MelvorBase:BlackFangBolts",
         "ArtisanRecipe:MelvorBase:BoneArrow", "ArtisanRecipe:MelvorBase:BoneBolts",
@@ -95,9 +95,9 @@ public class SkillAndStatisticsTests(ITestOutputHelper output)
     [GameDataFact]
     public void Level_requirements_are_described()
     {
-        var recipe = TestEnv.Data.Get("ArtisanRecipe", "MelvorBase:StoneSword")!;
-        Assert.Equal("Smithing 1", Melvor.Core.Data.Skills.DescribeRequirements(recipe));
         var skills = new Melvor.Core.Data.Skills(TestEnv.Data, TestEnv.Index);
+        var recipe = TestEnv.Data.Get("ArtisanRecipe", "MelvorBase:StoneSword")!;
+        Assert.Equal("Smithing 1", skills.DescribeRequirements(recipe));
         Assert.Equal("MelvorBase:Smithing", skills.SkillOf("ArtisanRecipe", "MelvorBase:StoneSword"));
         Assert.Equal("MelvorBase:Mining", skills.SkillOf("MiningRecipe", "MelvorBase:Stone"));
     }
@@ -111,5 +111,58 @@ public class SkillAndStatisticsTests(ITestOutputHelper output)
         output.WriteLine($"found {found.Count}, in bank {bank.Count}");
         var notFound = bank.Where(id => !found.Contains(id)).ToList();
         Assert.True(notFound.Count == 0, "In bank but not found: " + string.Join(", ", notFound));
+    }
+}
+
+/// <summary>The examples from reviewing the item detail screen (Plagueheart Amulet, Bone Arrow).</summary>
+public class DetailFixTests
+{
+    private static Melvor.Core.Data.Skills Skills => new(TestEnv.Data, TestEnv.Index);
+
+    [GameDataFact]
+    public void Upgrades_carry_their_output_quantity_and_costs()
+    {
+        var bone = TestEnv.Index.SourcesOf("MelvorBase:BoneArrow").Single(e => e.SourceType == "ItemUpgrade");
+        Assert.Equal(250, bone.Quantity);
+        var costs = TestEnv.Index.InputsOf("ItemUpgrade", "MelvorBase:BoneArrows").ToDictionary(e => e.TargetId, e => e.Quantity);
+        Assert.Equal(250, costs["MelvorBase:MithrilArrows"]);
+        Assert.Equal(250, costs["MelvorBase:Feathers"]);
+        Assert.Equal(1, costs["MelvorBase:Bone"]);
+
+        var amulet = Assert.Single(TestEnv.Index.SourcesOf("MelvorBase:PlagueheartAmulet"));
+        Assert.Equal(("ItemUpgrade", 1.0), (amulet.SourceType, amulet.Quantity!.Value));
+        Assert.Equal("Bank", Skills.GroupOf("ItemUpgrade", "MelvorBase:PlagueheartAmulet")!.Value.Name);
+    }
+
+    [GameDataFact]
+    public void Shop_purchases_show_currency_price_and_all_requirements()
+    {
+        var price = Assert.Single(TestEnv.Index.InputsOf("ShopPurchase", "MelvorBase:BoneAmmoSupply"));
+        Assert.Equal(("Currency", "MelvorBase:SlayerCoins", 20000.0), (price.TargetType!, price.TargetId, price.Quantity!.Value));
+        Assert.Equal("Slayer 35, 15 tasks for Galan",
+            Skills.DescribeRequirements(TestEnv.Data.Get("ShopPurchase", "MelvorBase:BoneAmmoSupply")!));
+
+        var dragon = Assert.Single(TestEnv.Index.InputsOf("ShopPurchase", "MelvorBase:DragonBoneAmmoSupply"));
+        Assert.Equal(80000, dragon.Quantity);
+        Assert.Equal("Black Dragon's Lair completed ×5, 15 tasks for Telbran",
+            Skills.DescribeRequirements(TestEnv.Data.Get("ShopPurchase", "MelvorBase:DragonBoneAmmoSupply")!));
+    }
+
+    [GameDataFact]
+    public void Every_requirement_in_the_data_is_described_with_resolved_names()
+    {
+        var skills = Skills;
+        var bad = TestEnv.Data.AllObjects
+            .Select(o => (o, text: skills.DescribeRequirements(o)))
+            .Where(x => x.text is not null && (x.text.Contains('?') || x.text.Contains("MelvorBase:")))
+            .Select(x => $"{x.o.Type}:{x.o.Id} -> {x.text}").Take(20).ToList();
+        Assert.True(bad.Count == 0, "Unresolved requirement text:\n  " + string.Join("\n  ", bad));
+    }
+
+    [GameDataFact]
+    public void Unregistered_recipes_are_exactly_the_known_eight()
+    {
+        var found = Skills.UnregisteredRecipes().Select(x => $"{x.Type}:{x.Id}").ToHashSet();
+        Assert.Equal(SkillAndStatisticsTests.UnlistedRecipes.Order(), found.Order());
     }
 }

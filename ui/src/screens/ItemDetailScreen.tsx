@@ -31,6 +31,7 @@ const ROLE_ORDER: EdgeRole[] = [
 
 interface SkillEdgeGroup {
   skillName: string;
+  skillIcon?: string;
   edges: IndexEdge[];
 }
 
@@ -60,7 +61,7 @@ function groupEdges(edges: IndexEdge[]): RoleEdgeGroup[] {
       role,
       skillGroups: [...bySkill.entries()]
         .sort((left, right) => left[0].localeCompare(right[0]))
-        .map(([skillName, skillEdges]) => ({ skillName, edges: skillEdges })),
+        .map(([skillName, skillEdges]) => ({ skillName, skillIcon: skillEdges[0]?.skill?.icon, edges: skillEdges })),
     }));
 }
 
@@ -96,10 +97,13 @@ function EdgeSection({ title, description, groups, emptyText }: EdgeSectionProps
               <h3 className="role-title">{ROLE_LABELS[group.role]}</h3>
               {group.skillGroups.map((skillGroup) => (
                 <div className="skill-group" key={`${group.role}-${skillGroup.skillName}`}>
-                  <h4 className="skill-title">{skillGroup.skillName}</h4>
+                  <h4 className="skill-title">
+                    {skillGroup.skillIcon ? <ItemIcon icon={skillGroup.skillIcon} name={skillGroup.skillName} size={16} /> : null}
+                    {skillGroup.skillName}
+                  </h4>
                   {skillGroup.edges.map((edge, index) => (
                     <div
-                      className="edge-row"
+                      className={edge.unavailable ? "edge-row edge-row--unavailable" : "edge-row"}
                       key={`${group.role}-${skillGroup.skillName}-${edge.source.id}-${index}`}
                     >
                       <ObjectRefChip
@@ -107,12 +111,29 @@ function EdgeSection({ title, description, groups, emptyText }: EdgeSectionProps
                         quantity={edge.quantity}
                         quantityMax={edge.quantityMax}
                         chance={edge.chance}
+                        muted={edge.unavailable !== undefined}
                       />
-                      <span className="edge-arrow" aria-hidden="true">
-                        →
-                      </span>
-                      <ObjectRefChip objectRef={edge.target} />
+                      {edge.inputs && edge.inputs.length > 0 ? (
+                        <span className="edge-inputs">
+                          <span className="edge-from">from</span>
+                          {edge.inputs.map((input, i) => (
+                            <span className="edge-input" key={`${input.ref.type}:${input.ref.id}`}>
+                              {i > 0 ? (
+                                <span className="edge-plus" aria-hidden="true">
+                                  +
+                                </span>
+                              ) : null}
+                              <ObjectRefChip objectRef={input.ref} quantity={input.quantity} />
+                            </span>
+                          ))}
+                        </span>
+                      ) : null}
                       {edge.requirement ? <span className="edge-req">{edge.requirement}</span> : null}
+                      {edge.unavailable ? (
+                        <span className="edge-unavailable" title={edge.unavailable}>
+                          Not available
+                        </span>
+                      ) : null}
                     </div>
                   ))}
                 </div>

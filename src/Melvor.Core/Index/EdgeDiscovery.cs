@@ -124,7 +124,8 @@ public static class EdgeDiscovery
             var types = data.ById(target).Select(o => o.Type).ToList();
             bool hasParent = parent.ValueKind == JsonValueKind.Object;
             edges.Add(new RawEdge(obj.Type, obj.Id, path, target, types,
-                hasParent ? Num(parent, "Quantity") : null,
+                // ItemUpgrade keeps its output amount next to UpgradedItem as QuantityPerUpgrade.
+                hasParent ? Num(parent, "Quantity") ?? Num(parent, "QuantityPerUpgrade") : null,
                 hasParent ? Num(parent, "MinQuantity") : null,
                 hasParent ? Num(parent, "MaxQuantity") : null,
                 hasParent ? Num(parent, "Chance") : null,

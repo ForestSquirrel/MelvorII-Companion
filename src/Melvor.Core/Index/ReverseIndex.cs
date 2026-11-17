@@ -110,16 +110,25 @@ public sealed class ReverseIndex
     /// <summary>"Used in": edges that consume or need <paramref name="itemId"/>.</summary>
     public IEnumerable<IndexEdge> UsesOf(string itemId) => Incoming(itemId).Where(e => e.TargetType == "Item" && e.Role.IsUse());
 
-    /// <summary>Inputs of an action/source object (what it consumes or needs).</summary>
-    public IEnumerable<IndexEdge> InputsOf(string sourceId) => Outgoing(sourceId).Where(e => e.Role.IsUse());
+    /// <summary>
+    /// What one action consumes (items and currencies). Ids repeat across types, so the source
+    /// type is part of the key.
+    /// </summary>
+    public IEnumerable<IndexEdge> InputsOf(string sourceType, string sourceId) =>
+        Outgoing(sourceId).Where(e => e.SourceType == sourceType && e.Role == EdgeRole.Consumes);
 
     public int? CycleGroupOf(string itemId) => _cycleGroup.TryGetValue(itemId, out var g) ? g : null;
 
-    /// <summary>Distinct unclassified patterns whose target is an Item.</summary>
-    public IReadOnlyList<string> UnclassifiedItemPatterns() => Edges
-        .Where((e, i) => e.Role == EdgeRole.Unclassified && _rawTargetTypes[i].Contains("Item"))
+    /// <summary>Distinct unclassified patterns whose target can be an object of <paramref name="targetType"/>.</summary>
+    public IReadOnlyList<string> UnclassifiedPatterns(string targetType) => Edges
+        .Where((e, i) => e.Role == EdgeRole.Unclassified && _rawTargetTypes[i].Contains(targetType))
         .Select(e => $"{e.SourceType}|{e.Path}")
         .Distinct().Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>Types whose patterns must all be classified (tests enforce it).</summary>
+    public static readonly string[] IndexedTypes = ["Item", "Currency"];
+
+    public IReadOnlyList<string> UnclassifiedItemPatterns() => UnclassifiedPatterns("Item");
 
     /// <summary>
     /// Item graph: for each source object, every item it consumes points to every item it produces/

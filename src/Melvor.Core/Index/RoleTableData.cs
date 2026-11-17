@@ -14,6 +14,11 @@ internal static class RoleTableData
     private static RoleEntry Requires => new(EdgeRole.Requires, Item);
     private static RoleEntry Ref(string targetType) => new(EdgeRole.Reference, targetType);
 
+    private const string Currency = "Currency";
+    private static RoleEntry CurrencyDrops => new(EdgeRole.Drops, Currency);
+    private static RoleEntry CurrencyRewards => new(EdgeRole.Rewards, Currency);
+    private static RoleEntry CurrencyCost => new(EdgeRole.Consumes, Currency);
+
     public static readonly Dictionary<string, RoleEntry> Entries = new(StringComparer.Ordinal)
     {
         // ---- Produces: an action's main product ----
@@ -70,7 +75,6 @@ internal static class RoleTableData
         ["HerbloreRecipe|Ingredients.Items[].Item"] = Consumes,
         ["Imbuement|RuneCosts[].Item"] = Consumes,
         ["ItemUpgrade|Costs.Items[].Item"] = Consumes,
-        ["ItemUpgrade|RootItems[]"] = Consumes,
         ["MagicSpell|RuneCosts[].Item"] = Consumes,
         ["Quest|Steps[].TasksInOrder[].Costs.Items[].Item"] = Consumes,
         ["RanchingAnimal|Eats[].Item"] = Consumes,
@@ -121,6 +125,8 @@ internal static class RoleTableData
         ["GrainMill|StorageItems[]"] = Ref(Item),
         ["HerbloreRecipe|PotionGroup"] = Ref("HerblorePotionGroup"),
         ["HuntingAnimal|TrapType"] = Ref("HuntingTrapType"),
+        // The base item being upgraded; it is also listed in Costs.Items (with its quantity).
+        ["ItemUpgrade|RootItems[]"] = Ref(Item),
         // Capability keys that collide with item ids (the "Compost" item vs the Compost capability).
         ["Item|Capabilities.MelvorBase:Compost"] = Ref("Capability"),
         ["Item|Capabilities.MelvorBase:Equipment.Attacks[].Attack"] = Ref("Attack"),
@@ -155,5 +161,41 @@ internal static class RoleTableData
         ["ShopPurchase|Requirements[]<DungeonStatistic>.Data.Dungeon"] = Ref("Dungeon"),
         ["SkillNavigationOption|Requirements[]<FarmingRecipe>.Data.Recipe"] = Ref("FarmingRecipe"),
         ["SkillNavigationOption|Requirements[]<ItemStatistic>.Data.Item"] = Ref(Item),
+
+        // ==== Currencies (GP, Slayer Coins, prayer points, …) ====
+        // Costs: shown as an action's price.
+        ["FarmingPlot|Costs.Currencies[].Currency"] = CurrencyCost,
+        ["FiremakingBonfire|Costs.Currencies[].Currency"] = CurrencyCost,
+        ["ItemUpgrade|Costs.Currencies[].Currency"] = CurrencyCost,
+        ["Prayer|Cost.Currency"] = CurrencyCost,
+        ["Quest|Steps[].TasksInOrder[].Costs.Currencies[].Currency"] = CurrencyCost,
+        ["RanchingAnimal|PurchaseCosts.Currencies[].Currency"] = CurrencyCost,
+        ["RanchingLand|Costs.Currencies[].Currency"] = CurrencyCost,
+        ["ShopPurchase|Costs.Currencies[].Currency"] = CurrencyCost,
+        ["SlayerMaster|BlockCost.Currency"] = CurrencyCost,
+        ["SlayerMaster|RerollCost.Currency"] = CurrencyCost,
+        // Income
+        ["Enemy|Drops.FixedCurrencies[].Currency"] = CurrencyDrops,
+        ["FiremakingRecipe|CurrencyReward.Currency"] = CurrencyDrops,
+        ["ThievingRecipe|CurrencyReward.Currency"] = CurrencyDrops,
+        ["Dungeon|Rewards.FixedCurrencies[].Currency"] = CurrencyRewards,
+        ["Item|Capabilities.MelvorBase:Bury.CurrencyGain.Currency"] = CurrencyRewards,
+        ["Quest|Rewards.Currencies[].Currency"] = CurrencyRewards,
+        ["Quest|Rewards.Currency[].Currency"] = CurrencyRewards,
+        ["SlayerMaster|RewardCurrency"] = CurrencyRewards,
+        // Not acquisition/use
+        ["AstrologyNode|Bonuses.Component[].LocalContext.Currency"] = Ref(Currency),
+        ["Item|Capabilities.MelvorBase:Toolbelt.Bonuses.Component[].LocalContext.Currency"] = Ref(Currency),
+        ["Item|Capabilities.MelvorBase:Toolbelt.ConsumesOn[]<ActionGainCurrency>.Data.Currency"] = Ref(Currency),
+        // Selling is shown from Item.SellsFor directly.
+        ["Item|SellsFor.Currency"] = Ref(Currency),
+        ["LegacySkillNavigationOption|Requirements[]<CurrencyStatistic>.Data.Currency"] = Ref(Currency),
+        ["MasteryGuildTask|Goal<ActionGainItemValue>.Data.Currency"] = Ref(Currency),
+        ["MasteryGuildTask|Goal<CombatDamageEnemy>.Data.Conditions[]<TotalPrayerCostActive>.Data.PrayerCurrency"] = Ref(Currency),
+        ["MasteryGuildTask|Goal<CombatEvadeAttacks>.Data.Conditions[]<TotalPrayerCostActive>.Data.PrayerCurrency"] = Ref(Currency),
+        ["MasteryGuildTask|Goal<SpendPrayerCurrency>.Data.Currency"] = Ref(Currency),
+        ["ShopNavigationOption|Currency"] = Ref(Currency),
+        ["ShopNavigationOption|Requirements[]<CurrencyStatistic>.Data.Currency"] = Ref(Currency),
+        ["SkillNavigationOption|Requirements[]<CurrencyStatistic>.Data.Currency"] = Ref(Currency),
     };
 }

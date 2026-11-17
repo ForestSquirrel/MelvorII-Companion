@@ -32,9 +32,12 @@ public sealed class Skills
     };
 
     private readonly Dictionary<(string Type, string Id), string> _bySource = [];
+    private readonly HashSet<string> _listedTypes = new(StringComparer.Ordinal);
+    private readonly GameData _data;
 
     public Skills(GameData data, ReverseIndex index)
     {
+        _data = data;
         // EntityConfig|Recipes[].Id: the id alone is ambiguous across types, so take the recipe type
         // that all of a skill's listed ids share (e.g. Smithing → ArtisanRecipe).
         foreach (var g in index.RawEdges
@@ -45,6 +48,7 @@ public sealed class Skills
                 .Aggregate((a, b) => { a.IntersectWith(b); return a; });
             if (shared.Count != 1) continue;
             string type = shared.Single();
+            _listedTypes.Add(type);
             foreach (var e in g) _bySource.TryAdd((type, e.TargetId), g.Key);
         }
     }
@@ -52,34 +56,120 @@ public sealed class Skills
     public string? SkillOf(string sourceType, string sourceId) =>
         _bySource.TryGetValue((sourceType, sourceId), out var s) ? s : TypeDefaults.GetValueOrDefault(sourceType);
 
+    /// <summary>Display group for sources that have no skill: where in the game the action lives.</summary>
+    private static readonly Dictionary<string, (string Name, string Icon)> SkilllessGroups = new(StringComparer.Ordinal)
+    {
+        ["ItemUpgrade"] = ("Bank", "Assets/Icons/Bank.png"),
+        ["Item"] = ("Bank", "Assets/Icons/Bank.png"), // opening chests, burying
+        ["ShopPurchase"] = ("Shop", "Assets/Icons/Shop.png"),
+        ["Quest"] = ("Quests", "Assets/Icons/Quests.png"),
+    };
+
+    /// <summary>Skill, or the non-skill place the action lives (Bank, Shop, Quests); null if unknown.</summary>
+    public (string Id, string Name, string Icon)? GroupOf(string sourceType, string sourceId)
+    {
+        if (SkillOf(sourceType, sourceId) is { } skill) return (skill, Name(skill), Icon(skill));
+        return SkilllessGroups.TryGetValue(sourceType, out var g) ? ($"group:{g.Name}", g.Name, g.Icon) : null;
+    }
+
+    /// <summary>
+    /// True for a recipe whose type is normally registered through a skill's EntityConfig Recipes
+    /// list but that no skill lists. The game builds a skill's recipes only from that list
+    /// (e.g. BeastcraftingEntityConfig), so such a recipe can't be done in this version.
+    /// </summary>
+    public bool IsUnregistered(string sourceType, string sourceId) =>
+        _listedTypes.Contains(sourceType) && !_bySource.ContainsKey((sourceType, sourceId));
+
+    public IEnumerable<(string Type, string Id)> UnregisteredRecipes() =>
+        _listedTypes.SelectMany(t => _data.OfType(t).Select(o => (t, o.Id))).Where(x => IsUnregistered(x.t, x.Id));
+
     public static string Name(string skillId) => skillId[(skillId.IndexOf(':') + 1)..];
 
     public static string Icon(string skillId) => $"Assets/Icons/{Name(skillId)}.png";
 
+    private static readonly string[] RequirementKeys = ["Requirements", "UnlockRequirements", "AccessRequirements"];
+
     /// <summary>
-    /// "Smithing 15" style text for level requirements in Requirements / UnlockRequirements /
-    /// AccessRequirements (Type MelvorBase:Level). Other requirement kinds are not described yet.
+    /// Readable requirements of an action, e.g. "Slayer 35, 15 tasks for Galan". Covers every
+    /// requirement type in the 0.11.6 data; unknown types fall back to their humanized tag.
     /// </summary>
-    public static string? DescribeRequirements(GameObject source)
+    public string? DescribeRequirements(GameObject source)
     {
-        var parts = new List<string>();
+        var text = new System.Text.StringBuilder();
         foreach (var key in RequirementKeys)
         {
             if (!source.Json.TryGetProperty(key, out var reqs) || reqs.ValueKind != JsonValueKind.Array) continue;
             foreach (var req in reqs.EnumerateArray())
             {
-                if (req.ValueKind != JsonValueKind.Object
-                    || !req.TryGetProperty("Type", out var t) || t.GetString() != "MelvorBase:Level"
-                    || !req.TryGetProperty("Data", out var d)
-                    || !d.TryGetProperty("Level", out var lvl) || lvl.ValueKind != JsonValueKind.Number)
+                if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty("Type", out var t) || t.GetString() is not { } tag)
                     continue;
-                string skill = d.TryGetProperty("Component", out var c) && c.TryGetProperty("Entity", out var en)
-                    && en.GetString() is { } s ? Name(s) : "Level";
-                parts.Add($"{skill} {lvl.GetInt32()}");
+                var d = req.TryGetProperty("Data", out var data) && data.ValueKind == JsonValueKind.Object ? data : default;
+                string part = DescribeRequirement(tag, d);
+                bool isOr = d.ValueKind == JsonValueKind.Object && d.TryGetProperty("IsOr", out var o) && o.ValueKind == JsonValueKind.True;
+                if (text.Length > 0) text.Append(isOr ? " or " : ", ");
+                text.Append(part);
             }
         }
-        return parts.Count == 0 ? null : string.Join(", ", parts.Distinct());
+        return text.Length == 0 ? null : text.ToString();
     }
 
-    private static readonly string[] RequirementKeys = ["Requirements", "UnlockRequirements", "AccessRequirements"];
+    private string DescribeRequirement(string tag, JsonElement d)
+    {
+        string? Str(string k) => d.ValueKind == JsonValueKind.Object && d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        double? Num(string k) => d.ValueKind == JsonValueKind.Object && d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+        string? Entity() => d.ValueKind == JsonValueKind.Object && d.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object
+            && c.TryGetProperty("Entity", out var e) ? e.GetString() : null;
+        string N(string? id, string type) => id is null ? "?" : NameOf(type, id);
+        string V() => Num("Value") is { } v ? v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "?";
+
+        string shortTag = Name(tag);
+        return shortTag switch
+        {
+            "Level" => $"{(Entity() is { } s ? Name(s) : "Level")} {Num("Level"):0}",
+            "ShopPurchase" => Num("Amount") is > 1 and var a ? $"Bought {N(Str("ShopPurchase"), "ShopPurchase")} ×{a:0}" : $"Bought {N(Str("ShopPurchase"), "ShopPurchase")}",
+            "MasteryGuildRank" => $"{(Entity() is { } s ? Name(s) + " " : "")}guild rank {N(Str("Rank"), "MasteryGuildRank")}",
+            "ItemStatistic" => Str("Statistic") == "MelvorBase:BankItemFound" && Num("Value") is null or 1
+                ? $"Found {N(Str("Item"), "Item")}"
+                : $"{Humanize(Str("Statistic"))}: {N(Str("Item"), "Item")} ≥ {V()}",
+            "QuestComplete" => $"Completed quest {N(Str("Quest"), "Quest")}",
+            "QuestStepActive" => $"During quest {N(Str("Quest"), "Quest")} (step {Num("Step") + 1:0})",
+            "ToolbeltItemEquipped" => $"{N(Str("Item"), "Item")} in toolbelt",
+            "EquipmentItemEquipped" => $"{N(Str("Item"), "Item")} equipped",
+            "EnemyStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Enemy"), "Enemy")} ≥ {V()}",
+            "DungeonStatistic" => Str("Statistic") == "MelvorBase:CombatDungeonCompleted"
+                ? $"{N(Str("Dungeon"), "Dungeon")} completed ×{V()}"
+                : $"{Humanize(Str("Statistic"))}: {N(Str("Dungeon"), "Dungeon")} ≥ {V()}",
+            "SlayerMasterStatistic" => Str("Statistic") == "MelvorBase:SlayerMasterTasksCompleted"
+                ? $"{V()} tasks for {N(Str("Master"), "SlayerMaster")}"
+                : $"{Humanize(Str("Statistic"))}: {N(Str("Master"), "SlayerMaster")} ≥ {V()}",
+            "AgilityTechniqueLevel" => $"{N(Str("Technique"), "AgilityTechnique")} technique {Num("Level"):0}",
+            "AstrologyMajorNodeUnlocked" => $"Astrology node {N(Str("MajorNode"), "AstrologyNode")} unlocked",
+            "AstrologyEventStatistic" => $"Observed {N(Str("Event"), "AstrologyTimedEvent")} ×{V()}",
+            "HuntingAnimalSpecies" => $"Trapped {N(Str("Species"), "HuntingAnimalSpecies")} ×{V()}",
+            "HuntingAnimalStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Animal"), "HuntingAnimal")} ≥ {V()}",
+            "AgilityCourseStatistic" => $"{N(Str("Course"), "AgilityCourse")} completed ×{V()}",
+            "CurrencyStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Currency"), "Currency")} ≥ {V()}",
+            "FarmingRecipe" => $"Harvested {N(Str("Recipe"), "FarmingRecipe")} ×{V()}",
+            "CharacterUsingCombatStyle" => $"Using {Name(Str("Style") ?? "?")} combat style",
+            _ => Humanize(tag),
+        };
+    }
+
+    /// <summary>Display name of an object; falls back to any type with that id, then the bare id.</summary>
+    private string NameOf(string type, string id) =>
+        _data.Get(type, id)?.DisplayName ?? _data.ById(id).Select(o => o.DisplayName).FirstOrDefault(n => n is not null) ?? Name(id);
+
+    /// <summary>"MelvorBase:SlayerMasterTasksCompleted" → "Slayer master tasks completed".</summary>
+    public static string Humanize(string? id)
+    {
+        if (id is null) return "?";
+        string s = Name(id);
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (i > 0 && char.IsUpper(s[i]) && !char.IsUpper(s[i - 1])) sb.Append(' ');
+            sb.Append(sb.Length == 0 ? s[i] : char.ToLowerInvariant(s[i]));
+        }
+        return sb.ToString();
+    }
 }
