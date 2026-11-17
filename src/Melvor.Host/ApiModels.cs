@@ -20,4 +20,13 @@ public sealed record ItemDetailDto(
     IReadOnlyList<IndexEdgeDto> Sources, IReadOnlyList<IndexEdgeDto> Uses, int? CycleGroup);
 
 public sealed record SyncStatusDto(
-    string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message);
+    string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId);
+
+public sealed record SaveSummaryDto(
+    string Id, string? CharacterName, string? Gamemode, string? SavedAt, string FileModifiedAt,
+    int? TotalLevel, long? Gp, bool? IsDemo, int? Version, string? ActiveAction, string? ActiveSkill,
+    string? Error);
+
+public sealed record SaveListDto(string? SelectedId, IReadOnlyList<SaveSummaryDto> Saves);
+
+public sealed record SelectSaveRequest(string Id);

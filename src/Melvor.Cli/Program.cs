@@ -10,7 +10,7 @@ using Melvor.Core.Index;
 //   melvor-cli index    <dataDir>                   (build reverse index, print summary + unclassified)
 //   melvor-cli item     <dataDir> <itemId>          (sources/uses of one item)
 //   melvor-cli save     [save.sav]                  (header + entity/component tree)
-//   melvor-cli serve    <gameDir> <cacheDir> [save] (run the local API host for UI development)
+//   melvor-cli serve    <gameDir> <cacheDir> [save|dir] (run the local API host for UI development)
 var cmd = args.FirstOrDefault();
 var sw = Stopwatch.StartNew();
 switch (cmd)
@@ -74,13 +74,16 @@ switch (cmd)
     }
     case "serve":
     {
-        // Headless host for UI development: melvor-cli serve <gameDir> <cacheDir> [saveFile]
+        // Headless host for UI development: melvor-cli serve <gameDir> <cacheDir> [saveFile | savesDir]
         string? savePath = args.ElementAtOrDefault(3);
         var app = Melvor.Host.ToolHost.Build(new Melvor.Host.ToolHostOptions
         {
             GameDir = args[1],
             CacheRoot = args[2],
-            FindSave = () => savePath ?? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName,
+            // One explicit file, or a saves folder / steam user-data dir (all save_*.sav below it).
+            ListSaves = () => savePath is null ? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir())
+                : File.Exists(savePath) ? [new FileInfo(savePath)]
+                : Directory.EnumerateFiles(savePath, "save_*.sav", SearchOption.AllDirectories).Select(f => new FileInfo(f)).ToList(),
         });
         Console.WriteLine($"ready in {sw.ElapsedMilliseconds} ms: http://127.0.0.1:5177/api/status");
         app.Run();

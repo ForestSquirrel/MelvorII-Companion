@@ -1,0 +1,28 @@
+import type { SaveList, SyncStatus } from "./types";
+
+/** Error from the local host API (non-2xx). */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
+  });
+  if (!res.ok) throw new ApiError(res.status, `${init?.method ?? "GET"} ${path}: ${res.status}`);
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  status: () => request<SyncStatus>("/api/status"),
+  saves: () => request<SaveList>("/api/saves"),
+  selectSave: (id: string) =>
+    request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),
+};

@@ -2,6 +2,7 @@ import type { SyncStatus } from "../api/types";
 
 const LABELS: Record<SyncStatus["state"], string> = {
   noSave: "No save",
+  selectSave: "Choose save",
   synced: "Synced",
   reading: "Reading",
   error: "Error",
@@ -17,15 +18,19 @@ function badgeTitle(status: SyncStatus): string {
 
 export interface SyncStatusBadgeProps {
   status: SyncStatus;
+  /** Opens the save picker. */
+  onClick?: () => void;
 }
 
 /** Save/game-version badge in the top bar. Each state has its own colour. */
-export function SyncStatusBadge({ status }: SyncStatusBadgeProps) {
+export function SyncStatusBadge({ status, onClick }: SyncStatusBadgeProps) {
   return (
-    <div
+    <button
+      type="button"
       className={`sync-badge sync-badge--${status.state}`}
-      title={badgeTitle(status)}
-      aria-label={`Game version ${status.gameVersion}, ${LABELS[status.state]}`}
+      title={`${badgeTitle(status)}\nClick to switch save`}
+      aria-label={`Game version ${status.gameVersion}, ${LABELS[status.state]}. Switch save`}
+      onClick={onClick}
     >
       <span className="sync-badge-dot" aria-hidden="true" />
       <span className="sync-badge-state">{LABELS[status.state]}</span>
@@ -36,6 +41,9 @@ export function SyncStatusBadge({ status }: SyncStatusBadgeProps) {
       ) : (
         <span className="sync-badge-character sync-badge-character--empty">no character</span>
       )}
-    </div>
+      <span className="sync-badge-switch" aria-hidden="true">
+        ⇄
+      </span>
+    </button>
   );
 }

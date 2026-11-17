@@ -93,6 +93,18 @@ public sealed class SaveFile
         return output.ToArray();
     }
 
+    /// <summary>
+    /// Reads only version + header, decompressing just the first few KB. For listing saves.
+    /// </summary>
+    public static (int Version, SaveHeader Header) ReadHeader(string path)
+    {
+        byte[] raw = MaybeBase64(ReadShared(path));
+        using var input = new BrotliStream(new MemoryStream(raw), CompressionMode.Decompress);
+        using var r = new BinaryReader(input, Encoding.UTF8);
+        int version = r.ReadInt32();
+        return (version, ReadHeader(r, version));
+    }
+
     public static SaveFile Parse(byte[] data)
     {
         using var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8);

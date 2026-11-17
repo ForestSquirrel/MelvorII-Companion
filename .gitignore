@@ -10,3 +10,4 @@ ui/dist/
 *.user
 ui/*.tsbuildinfo
 publish/
+settings.json

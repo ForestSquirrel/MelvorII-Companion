@@ -51,7 +51,7 @@ public class FormatTests
     }
 
     /// <summary>Builds a minimal version-31 save with one Bank entity, compressed like the game does.</summary>
-    private static byte[] SyntheticSave()
+    internal static byte[] SyntheticSave(string name = "Tester")
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -76,7 +76,7 @@ public class FormatTests
         byte[] raw = Region(w =>
         {
             w.Write(31);
-            w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
+            w.Write(Guid.NewGuid().ToByteArray()); w.Write(name); w.Write("Standard");
             w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
             w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);

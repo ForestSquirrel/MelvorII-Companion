@@ -45,7 +45,7 @@ internal static class Program
                 GameDir = gameDir,
                 CacheRoot = cacheRoot,
                 Port = port,
-                FindSave = () => GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName,
+                ListSaves = () => GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()),
                 UiFiles = EmbeddedUi(),
             });
         }

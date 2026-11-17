@@ -17,8 +17,10 @@ public sealed class ToolHostOptions
 {
     public required string GameDir { get; init; }
     public required string CacheRoot { get; init; }
-    /// <summary>Returns the save to watch (newest by default). Null disables save sync.</summary>
-    public Func<string?>? FindSave { get; init; }
+    /// <summary>All save files the user can pick from. Null disables save sync.</summary>
+    public Func<IReadOnlyList<FileInfo>>? ListSaves { get; init; }
+    /// <summary>settings.json (selected save, …). Defaults to next to the cache folder.</summary>
+    public string? SettingsPath { get; init; }
     public int Port { get; init; } = 5177;
     /// <summary>Built React app; null in development (Vite dev server serves the UI).</summary>
     public IFileProvider? UiFiles { get; init; }
@@ -39,7 +41,9 @@ public static class ToolHost
         var (_, versionLock) = cache.EnsureUpToDate(o.GameDir);
         var data = GameData.LoadDirectory(cache.DataDir);
         var index = ReverseIndex.Build(data);
-        var watcher = o.FindSave is null ? null : new SaveWatcher(o.FindSave, o.SavePollInterval);
+        string settingsPath = o.SettingsPath ?? Path.Combine(Path.GetDirectoryName(cache.Root)!, "settings.json");
+        var selection = o.ListSaves is null ? null : new SaveSelection(o.ListSaves, settingsPath);
+        var watcher = selection is null ? null : new SaveWatcher(selection.SelectedPath, o.SavePollInterval);
         var view = new ItemView(data, index, watcher);
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -58,9 +62,19 @@ public static class ToolHost
             versionLock.GameVersion,
             watcher?.ReadAtUtc?.ToString("o"),
             watcher?.Current?.Header.CharacterName,
-            watcher is null || watcher.Current is null ? (watcher?.Error is null ? "noSave" : "error")
-                : watcher.Reading ? "reading" : watcher.Error is null ? "synced" : "error",
-            watcher?.Error));
+            StatusState(selection, watcher),
+            watcher?.Error,
+            selection?.SelectedId));
+        api.MapGet("/saves", () => selection is null
+            ? new SaveListDto(null, [])
+            : new SaveListDto(selection.SelectedId, selection.List().Select(SaveDto).ToList()));
+        api.MapPut("/saves/selected", (SelectSaveRequest req) =>
+        {
+            if (selection is null || watcher is null) return Results.NotFound();
+            if (!selection.Select(req.Id)) return Results.NotFound();
+            watcher.Poll(); // load now instead of waiting for the next tick
+            return Results.NoContent();
+        });
         api.MapGet("/items", () => view.Items());
         api.MapGet("/items/{id}", (string id) =>
             view.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
@@ -92,6 +106,22 @@ public static class ToolHost
         }
         return app;
     }
+
+    private static string StatusState(SaveSelection? selection, SaveWatcher? watcher)
+    {
+        if (selection is null || watcher is null) return "noSave";
+        if (selection.SelectedId is null) return "selectSave";
+        if (watcher.Current is null) return watcher.Error is null ? "reading" : "error";
+        return watcher.Error is null ? "synced" : "error";
+    }
+
+    private static SaveSummaryDto SaveDto(Melvor.Core.Saves.SaveInfo s) => new(
+        s.Id, s.Header?.CharacterName, s.Header?.Gamemode,
+        s.Header?.Timestamp.ToUniversalTime().ToString("o"), s.FileModifiedUtc.ToString("o"),
+        s.Header?.TotalLevel, s.Header?.GP, s.Header?.IsDemo, s.Version,
+        string.IsNullOrEmpty(s.Header?.ActiveActionName) ? null : s.Header!.ActiveActionName,
+        string.IsNullOrEmpty(s.Header?.ActiveEntityName) ? null : s.Header!.ActiveEntityName,
+        s.Error);
 
     /// <summary>Game dir from Steam, or null (caller asks the user).</summary>
     public static string? LocateGame() => GameLocator.FindGameDir();

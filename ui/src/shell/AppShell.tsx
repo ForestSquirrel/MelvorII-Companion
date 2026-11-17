@@ -22,11 +22,14 @@ export interface AppShellProps {
   screen: ScreenId;
   onNavigate: (screen: ScreenId) => void;
   status: SyncStatus;
+  /** True when no host is connected and screens show mock data. */
+  mock: boolean;
+  onStatusClick?: () => void;
   children: ReactNode;
 }
 
 /** App chrome: top bar with sync badge, left navigation, screen slot. */
-export function AppShell({ screen, onNavigate, status, children }: AppShellProps) {
+export function AppShell({ screen, onNavigate, status, mock, onStatusClick, children }: AppShellProps) {
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -39,9 +42,9 @@ export function AppShell({ screen, onNavigate, status, children }: AppShellProps
             <span className="brand-sub">Desktop companion</span>
           </span>
         </div>
-        <span className="mock-pill">Mock data</span>
+        {mock ? <span className="mock-pill">Mock data</span> : null}
         <div className="topbar-spacer" />
-        <SyncStatusBadge status={status} />
+        <SyncStatusBadge status={status} onClick={onStatusClick} />
       </header>
 
       <div className="app-body">
@@ -68,8 +71,14 @@ export function AppShell({ screen, onNavigate, status, children }: AppShellProps
             );
           })}
           <div className="sidebar-footer">
-            <div>Static screen templates</div>
-            <div>No host connected · 2,500 mock items</div>
+            {mock ? (
+              <>
+                <div>Static screen templates</div>
+                <div>No host connected · 2,500 mock items</div>
+              </>
+            ) : (
+              <div>Connected to tool host</div>
+            )}
           </div>
         </nav>
 

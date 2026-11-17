@@ -118,6 +118,37 @@ export interface SyncStatus {
   /** ISO timestamp of the last save read, or undefined if no save is loaded. */
   saveReadAt?: string;
   characterName?: string;
-  state: "noSave" | "synced" | "reading" | "error";
+  /**
+   * noSave: no save files at all. selectSave: several saves and none chosen yet (show the picker).
+   * reading: chosen save not loaded yet. synced / error: last read ok / failed.
+   */
+  state: "noSave" | "selectSave" | "synced" | "reading" | "error";
   message?: string;
+  /** Id of the selected save (uuid from save_<uuid>.sav). */
+  saveId?: string;
+}
+
+/** One save slot, from its header only. GET /api/saves. */
+export interface SaveSummary {
+  id: string;
+  characterName?: string;
+  gamemode?: string;
+  /** In-game save timestamp (ISO). */
+  savedAt?: string;
+  /** File modification time (ISO); the game rewrites the active save every few seconds. */
+  fileModifiedAt: string;
+  totalLevel?: number;
+  gp?: number;
+  isDemo?: boolean;
+  version?: number;
+  /** What the character was doing, e.g. "Oak Tree" in "Woodcutting". */
+  activeAction?: string;
+  activeSkill?: string;
+  /** Set when the header could not be read. */
+  error?: string;
+}
+
+export interface SaveList {
+  selectedId?: string;
+  saves: SaveSummary[];
 }

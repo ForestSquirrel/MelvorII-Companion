@@ -1592,3 +1592,243 @@ p {
     grid-template-columns: 196px minmax(0, 1fr);
   }
 }
+
+/* ---------- Save selection ---------- */
+
+.boot {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  color: var(--text-muted);
+}
+
+/* The badge is a button now: reset button chrome, keep the pill look. */
+button.sync-badge {
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+  transition: border-color 0.12s ease, filter 0.12s ease;
+}
+
+button.sync-badge:hover {
+  filter: brightness(1.15);
+}
+
+button.sync-badge:focus-visible,
+.save-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sync-badge-switch {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.sync-badge--selectSave {
+  --sync-color: var(--accent);
+  border-color: rgba(122, 162, 247, 0.4);
+  background: var(--accent-soft);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chip--good {
+  border-color: rgba(87, 201, 139, 0.4);
+  background: rgba(87, 201, 139, 0.1);
+  color: var(--good);
+}
+
+.chip--warn {
+  border-color: rgba(224, 178, 90, 0.4);
+  background: rgba(224, 178, 90, 0.1);
+  color: var(--warn);
+}
+
+.save-select {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 920px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 22px 22px 28px;
+  overflow-y: auto;
+}
+
+/* Startup: no app chrome around it, so centre it in the window. */
+.save-select--startup {
+  height: 100%;
+  justify-content: center;
+}
+
+.save-select-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.save-select-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.save-select-error {
+  padding: 9px 12px;
+  border: 1px solid rgba(227, 109, 109, 0.4);
+  border-radius: var(--radius);
+  background: rgba(227, 109, 109, 0.1);
+  color: var(--bad);
+}
+
+.save-select-empty {
+  padding: 28px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.save-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.save-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "icon main stats cta" "icon main stats id";
+  align-items: center;
+  gap: 4px 16px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.save-card > :first-child {
+  grid-area: icon;
+}
+
+.save-card:hover:not(:disabled) {
+  border-color: var(--accent-strong);
+  background: var(--bg-panel-2);
+}
+
+.save-card:disabled {
+  cursor: default;
+}
+
+.save-card--current {
+  border-color: rgba(87, 201, 139, 0.45);
+}
+
+.save-card--broken {
+  opacity: 0.6;
+}
+
+.save-card-main {
+  display: flex;
+  grid-area: main;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.save-card-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.save-card-name {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.save-card-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.save-card-detail--bad {
+  color: var(--bad);
+}
+
+.save-card-stats {
+  display: flex;
+  grid-area: stats;
+  gap: 18px;
+}
+
+.save-card-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.save-card-stat-value {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.save-card-stat-label {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.save-card-cta {
+  grid-area: cta;
+  justify-self: end;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.save-card--current .save-card-cta {
+  color: var(--good);
+}
+
+.save-card--broken .save-card-cta {
+  visibility: hidden;
+}
+
+.save-card-id {
+  grid-area: id;
+  justify-self: end;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 10px;
+}

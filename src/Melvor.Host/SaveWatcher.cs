@@ -27,13 +27,25 @@ public sealed class SaveWatcher : IDisposable
         _timer = new Timer(_ => Poll(), null, TimeSpan.Zero, interval);
     }
 
+    /// <summary>Path of the save currently loaded (null when none).</summary>
+    public string? LoadedPath => _lastPath;
+
     public void Poll()
     {
         if (Interlocked.Exchange(ref _busy, 1) != 0) return;
+        string? path = null;
         try
         {
-            string? path = _findSave();
-            if (path is null) return;
+            path = _findSave();
+            if (path is null)
+            {
+                if (_lastPath is not null || Current is not null)
+                {
+                    (Current, Bank, ReadAtUtc, Error, _lastPath) = (null, [], null, null, null);
+                    Changed?.Invoke();
+                }
+                return;
+            }
             var write = File.GetLastWriteTimeUtc(path);
             if (path == _lastPath && write == _lastWrite) return;
             var save = SaveFile.Load(path);
@@ -44,8 +56,15 @@ public sealed class SaveWatcher : IDisposable
         }
         catch (Exception e) when (e is IOException or InvalidDataException or EndOfStreamException or KeyNotFoundException)
         {
-            // Keep the last good read; report the problem in the status.
             Error = e.Message;
+            if (path != _lastPath)
+            {
+                // Switched to a save we can't read: never keep showing the previous character.
+                (Current, Bank, ReadAtUtc, _lastPath) = (null, [], null, path);
+                _lastWrite = default;
+                Changed?.Invoke();
+            }
+            // Same save: keep the last good read (the game may be mid-write); retried next poll.
         }
         finally
         {
