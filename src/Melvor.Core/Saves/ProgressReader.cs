@@ -112,6 +112,62 @@ public static class MoreProgressReader
     }
 
     /// <summary>
+    /// Hunting journal: animal → (discovered, journal XP). HuntingJournalComponent.ReadFrom:
+    /// count × { animal, region { bool discovered, double xp, [int if &lt; Alpha0_11_1], … } }.
+    /// </summary>
+    public static Dictionary<string, (bool Discovered, double Xp)> ReadHuntingJournal(this SaveFile save)
+    {
+        var result = new Dictionary<string, (bool, double)>(StringComparer.Ordinal);
+        if (!save.HasComponent("MelvorBase:Hunting", "Journal")) return result;
+        using var r = save.OpenComponent("MelvorBase:Hunting", "Journal");
+        int n = r.ReadInt32();
+        for (int i = 0; i < n; i++)
+        {
+            string animal = r.ReadString();
+            byte[] region = r.ReadBytes(r.ReadInt32());
+            if (region.Length >= 9) result[animal] = (region[0] != 0, Math.Max(0, BitConverter.ToDouble(region, 1)));
+        }
+        return result;
+    }
+
+    /// <summary>Agility technique → XP. AgilityTechniquesComponent: count × { technique, region { double xp, … } }.</summary>
+    public static Dictionary<string, double> ReadAgilityTechniques(this SaveFile save)
+    {
+        var result = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (!save.HasComponent("MelvorBase:Agility", "Techniques")) return result;
+        using var r = save.OpenComponent("MelvorBase:Agility", "Techniques");
+        int n = r.ReadInt32();
+        for (int i = 0; i < n; i++)
+        {
+            string technique = r.ReadString();
+            byte[] region = r.ReadBytes(r.ReadInt32());
+            if (region.Length >= 8) result[technique] = Math.Max(0, BitConverter.ToDouble(region, 0));
+        }
+        return result;
+    }
+
+    /// <summary>Agility technique level curve (AgilityTechniqueExperienceTable), capped by the technique's LevelCap.</summary>
+    public static int TechniqueLevel(double xp, int cap)
+    {
+        static double XpFor(int level) => level < 1 ? 0
+            : Math.Floor(1.0 / 6 * (Math.Pow(level, 2) - level + 600 * ((Math.Pow(2, level / 3.25) - Math.Pow(2, 1260.0 / 4095)) / (Math.Pow(2, 1260.0 / 4095) - 1))));
+        if (xp <= 0) return 1;
+        int l = 1;
+        while (l < cap && XpFor(l + 1) <= xp) l++;
+        return l;
+    }
+
+    /// <summary>Hunting journal level curve (HuntingAnimalExperienceTable).</summary>
+    public static int JournalLevel(double xp)
+    {
+        static double XpFor(int level) => level < 2 ? 0
+            : Math.Floor(1.0 / 12 * (Math.Pow(level, 2) - level + 100 * ((Math.Pow(2, level / 3.5) - Math.Pow(2, 1.0 / 7)) / (Math.Pow(2, 1.0 / 7) - 1))));
+        int l = 1;
+        while (l < 200 && XpFor(l + 1) <= xp) l++;
+        return l;
+    }
+
+    /// <summary>
     /// The burning bonfire, if any: Firemaking "Bonfire" = FillableTimer (int max, int left, bool paused),
     /// bool hasBonfire, [id], bool active. Counts only with time left and active (LoadBonuses).
     /// </summary>

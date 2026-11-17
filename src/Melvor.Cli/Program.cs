@@ -160,6 +160,10 @@ switch (cmd)
         Console.WriteLine($"{path}\nversion {save.Version}, {save.Header.CharacterName} ({save.Header.Gamemode}), saved {save.Header.Timestamp:u}, demo={save.Header.IsDemo}");
         foreach (var (entity, comps) in save.Entities)
             Console.WriteLine($"  {entity}: {string.Join(", ", comps.Select(c => $"{c.Key}[{c.Value.Length}]"))}");
+        foreach (var (animal, (disc, jxp)) in Melvor.Core.Saves.MoreProgressReader.ReadHuntingJournal(save).Take(3))
+            Console.WriteLine($"journal {animal}: discovered={disc} xp={jxp} level={Melvor.Core.Saves.MoreProgressReader.JournalLevel(jxp)}");
+        foreach (var (t, txp) in Melvor.Core.Saves.MoreProgressReader.ReadAgilityTechniques(save))
+            Console.WriteLine($"technique {t}: xp={txp}");
         var bank = Melvor.Core.Saves.BankReader.ReadBank(save);
         Console.WriteLine($"bank: {bank.Count} distinct items, {bank.Values.Sum()} total");
         foreach (var (item, q) in bank.OrderByDescending(kv => kv.Value).Take(10)) Console.WriteLine($"  {q,10}  {item}");

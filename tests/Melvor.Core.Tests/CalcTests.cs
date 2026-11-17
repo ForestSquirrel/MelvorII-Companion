@@ -178,6 +178,35 @@ public class SkillCalcTests
         Assert.Equal((double)hits / rocks, expected, 1);
     }
 
+    [Fact]
+    public void Agility_run_time_matches_a_simulation()
+    {
+        var obs = new List<(double P, double Skip, double Repeat)> { (0.9, 0, 0.2), (0.7, 0.3, 0.2), (0.8, 0.1, 0.2), (0.95, 0.3, 0.2) };
+        double[] t = [2000, 3000, 2500, 4000];
+        double expected = Agility.ExpectedPerRun(obs, i => t[i]);
+        double restarts = Agility.ExpectedPerRun(obs, _ => 0, 1);
+        var rng = new Random(5);
+        double total = 0; long restartCount = 0;
+        const int runs = 200_000;
+        for (int k = 0; k < runs; k++)
+        {
+            int i = 0;
+            while (true)
+            {
+                total += t[i];
+                if (rng.NextDouble() < obs[i].P)
+                {
+                    if (i == obs.Count - 1) break;
+                    i++;
+                    if (rng.NextDouble() < obs[i].Skip) { if (i == obs.Count - 1) break; i++; }
+                }
+                else if (!(rng.NextDouble() < obs[i].Repeat)) { i = 0; restartCount++; }
+            }
+        }
+        Assert.Equal(expected, total / runs, expected * 0.005);
+        Assert.Equal(restarts, (double)restartCount / runs, 0.01);
+    }
+
     [GameDataFact]
     public void Every_calculator_runs_on_the_game_data_without_nan()
     {
@@ -193,6 +222,14 @@ public class SkillCalcTests
         foreach (var r in Firemaking.All(TestEnv.Data, skills, mods, 99, null)) Ok(r.XpPerHour);
         foreach (var r in Cooking.All(TestEnv.Data, skills, mods, 99)) Ok(r.XpPerHour);
         foreach (var r in Melvor.Calc.Astrology.All(TestEnv.Data, mods, 99, null)) Ok(r.XpPerHour);
+        foreach (var r in Herblore.All(TestEnv.Data, skills, mods, 99)) Ok(r.XpPerHour);
+        var noJournal = new Dictionary<string, (bool, double)>();
+        foreach (var trap in Enum.GetValues<TrapChoice>())
+            foreach (var r in Hunting.All(TestEnv.Data, skills, mods, 99, null, noJournal, null, trap, true)) { Ok(r.XpPerHour); Ok(r.SecondsPerCatch); }
+        foreach (var r in Agility.All(TestEnv.Data, skills, mods, 99, new Dictionary<string, double>())) Assert.False(double.IsNaN(r.XpPerHour));
+        foreach (var r in Farming.All(TestEnv.Data, skills, mods, 99, "MelvorBase:Compost", true)) Ok(r.XpPerHourPerPlot);
+        foreach (var care in Enum.GetValues<RanchingCare>())
+            foreach (var r in Ranching.All(TestEnv.Data, mods, 99, care)) Ok(r.XpPerHour);
         Assert.Equal(22, Woodcutting.All(TestEnv.Data, skills, mods, 99).Count);
     }
 }

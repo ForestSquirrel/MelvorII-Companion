@@ -431,6 +431,7 @@ export interface CalcOption {
   label: string;
   choices: ObjectRef[];
   selected?: string;
+  noneLabel?: string;
 }
 
 export interface CalcTable {

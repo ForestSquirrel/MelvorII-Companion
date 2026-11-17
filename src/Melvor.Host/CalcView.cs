@@ -21,7 +21,7 @@ public sealed record CalcRowDto(
     IReadOnlyDictionary<string, double?> Values,
     IReadOnlyList<ItemRateDto> Items, IReadOnlyList<ItemRateDto> Costs, IReadOnlyList<StatDto2> Breakdown);
 
-public sealed record CalcOptionDto(string Key, string Label, IReadOnlyList<ObjectRefDto> Choices, string? Selected);
+public sealed record CalcOptionDto(string Key, string Label, IReadOnlyList<ObjectRefDto> Choices, string? Selected, string NoneLabel = "None");
 
 public sealed record CalcTableDto(
     string Skill, string Name, string Icon, int Level, int ModifierCount,
@@ -41,7 +41,11 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         ("thieving", "MelvorBase:Thieving"), ("smithing", "MelvorBase:Smithing"), ("crafting", "MelvorBase:Crafting"),
         ("fletching", "MelvorBase:Fletching"), ("runecrafting", "MelvorBase:Runecrafting"), ("beastcrafting", "MelvorBase:Beastcrafting"),
         ("firemaking", "MelvorBase:Firemaking"), ("cooking", "MelvorBase:Cooking"), ("astrology", "MelvorBase:Astrology"),
+        ("herblore", "MelvorBase:Herblore"), ("hunting", "MelvorBase:Hunting"), ("agility", "MelvorBase:Agility"),
+        ("farming", "MelvorBase:Farming"), ("ranching", "MelvorBase:Ranching"),
     ];
+
+    private static ObjectRefDto Choice(string id, string name) => new(id, "Option", name, null);
 
     /// <summary>Modifiers and player state are rebuilt only when a new save read arrives.</summary>
     private (ModifierSet Mods, PlayerState? State) Load()
@@ -205,6 +209,81 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                     Items(r.Items), [], [.. r.Breakdown, .. r.Events.Select(e => new StatBreakdown($"Event: {e.Name}", e.PerHour,
                         $"{e.Kind}, {e.Chance:P4} per study → {e.PerHour:0.###} per hour", []))])).ToList();
                 break;
+
+            case "herblore":
+                cols = [Col("interval", "Avg per bottle", "seconds"), Col("kept", "Ingredients kept", "percent"), Col("doubling", "Doubling", "percent"),
+                    Col("crafts", "Potions / h", "number", true), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
+                rows = Herblore.All(lk.Data, lk.Skills, mods, level).Select(r => CraftRow("HerbloreRecipe", r, state)).ToList();
+                break;
+
+            case "hunting":
+            {
+                string? trapOpt = options.GetValueOrDefault("trap");
+                var trap = trapOpt switch { "best" => TrapChoice.Best, "trapless" => TrapChoice.Trapless, _ => TrapChoice.Basic };
+                bool bait = options.GetValueOrDefault("bait") == "on";
+                opts.Add(new CalcOptionDto("trap", "Trap", [Choice("best", "Best trap in bank"), Choice("trapless", "Trapless (where unlocked)")], trapOpt, "Basic trap"));
+                opts.Add(new CalcOptionDto("bait", "Bait", [Choice("on", "Preferred bait")], bait ? "on" : null, "No bait"));
+                notModelled.Add("Trap fail bonuses, journal level bonuses, surveying XP and insights");
+                var journal = save?.Current is { } sv ? sv.ReadHuntingJournal() : new Dictionary<string, (bool, double)>();
+                cols = [Col("cycle", "Per catch", "seconds"), Col("track", "Track chance", "percent"), Col("trap", "Trap chance", "percent", true),
+                    Col("steps", "Steps", "number"), Col("size", "Size ×", "number"), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
+                rows = Hunting.All(lk.Data, lk.Skills, mods, level, state, journal, save?.Current is null ? null : save.Bank, trap, bait)
+                    .Select(r => Row(r.AnimalId, r.Name, r.Icon, $"{r.Location} · {r.Method} · journal {r.JournalLevel}", r.LevelRequired,
+                        Req("HuntingAnimal", r.AnimalId), Unlocked(state, "HuntingAnimal", r.AnimalId, r.Unlocked),
+                        V(("cycle", r.SecondsPerCatch * 1000), ("track", r.TrackSuccess), ("trap", r.TrapSuccess), ("steps", r.StepsPerHunt),
+                            ("size", r.SizeMultiplier), ("xp", r.XpPerHour), ("lasts", BankLasts(r.Costs))),
+                        Items(r.Items), Costs(r.Costs), r.Breakdown)).ToList();
+                break;
+            }
+
+            case "agility":
+            {
+                notModelled.Add("Dying (toolbelt item loss), technique XP, timed rewards use the clean-run time");
+                var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
+                cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),
+                    Col("runs", "Runs / h", "number", true), Col("xp", "XP / h", "number", true, true), Col("damage", "Damage / h", "number"),
+                    Col("lasts", "Bank lasts", "hours", true)];
+                rows = Agility.All(lk.Data, lk.Skills, mods, level, tech).Select(r => Row($"{r.CourseId}/{r.PathId}", r.Name, r.Icon, r.Location,
+                    r.LevelRequired, Req("AgilityCourse", r.CourseId), Unlocked(state, "AgilityCourse", r.CourseId, r.Unlocked),
+                    V(("run", r.SecondsPerRun * 1000), ("clean", r.CleanRunChance), ("fails", r.FailsPerRun), ("runs", r.RunsPerHour),
+                        ("xp", r.XpPerHour), ("damage", r.DamagePerHour), ("lasts", BankLasts(r.Costs))),
+                    Items(r.Items), Costs(r.Costs), r.Breakdown)).ToList();
+                break;
+            }
+
+            case "farming":
+            {
+                var composts = Farming.Composts(lk.Data).ToList();
+                string? compost = options.GetValueOrDefault("compost");
+                if (compost is not null && composts.All(c => c.Id != compost)) compost = null;
+                bool water = options.GetValueOrDefault("water") == "on";
+                opts.Add(new CalcOptionDto("compost", "Compost", composts.Select(c => lk.Ref("Item", c.Id)).ToList(), compost, "No compost"));
+                opts.Add(new CalcOptionDto("water", "Watering", [Choice("on", "Watered")], water ? "on" : null, "Not watered"));
+                notModelled.Add("Automation (wine) costs, flower bonuses, the grain mill; rates are per plot");
+                cols = [Col("cycle", "Cycle", "hours"), Col("harvests", "Harvests", "int"), Col("product", "Per harvest", "number"),
+                    Col("output", "Product / h / plot", "number", true), Col("xp", "XP / h / plot", "number", true, true), Col("plots", "Plots", "int")];
+                rows = Farming.All(lk.Data, lk.Skills, mods, level, compost, water).Select(r => Row(r.RecipeId, r.Name, r.Icon, r.Category,
+                    r.LevelRequired, Req("FarmingRecipe", r.RecipeId), Unlocked(state, "FarmingRecipe", r.RecipeId, r.Unlocked),
+                    V(("cycle", r.HoursPerCycle), ("harvests", r.Harvests), ("product", r.ProductPerHarvest), ("output", r.ProductPerHourPerPlot),
+                        ("xp", r.XpPerHourPerPlot), ("plots", r.PlotsInCategory)),
+                    Items(r.Items), Costs(r.Costs), r.Breakdown)).ToList();
+                break;
+            }
+
+            case "ranching":
+            {
+                string? careOpt = options.GetValueOrDefault("care");
+                var care = careOpt == "full" ? RanchingCare.Full : RanchingCare.Basic;
+                opts.Add(new CalcOptionDto("care", "Care", [Choice("full", "Treats + petting + full pack")], careOpt == "full" ? "full" : null, "Fed and maintained"));
+                notModelled.Add("Sickness, breeding, enclosure maintenance; rates are per animal");
+                cols = [Col("happiness", "Happiness", "percent", true), Col("life", "Lifespan", "hours"), Col("child", "Child for", "hours"),
+                    Col("xp", "XP / h / animal", "number", true, true), Col("xplife", "XP / life", "number", true)];
+                rows = Melvor.Calc.Ranching.All(lk.Data, mods, level, care).Select(r => Row(r.AnimalId, r.Name, r.Icon, null, r.LevelRequired,
+                    Req("RanchingAnimal", r.AnimalId), Unlocked(state, "RanchingAnimal", r.AnimalId, r.Unlocked),
+                    V(("happiness", r.Happiness), ("life", r.LifespanHours), ("child", r.ChildHours), ("xp", r.XpPerHour), ("xplife", r.XpPerLife)),
+                    Items(r.Items), Costs(r.Costs), r.Breakdown)).ToList();
+                break;
+            }
 
             default:
                 return null;

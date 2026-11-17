@@ -121,7 +121,7 @@ function SkillCalc({ skill, version }: { skill: string; version: string }) {
           <label key={o.key} className="field field--inline">
             <span className="field-label">{o.label}</span>
             <select className="select" value={options[o.key] ?? ""} onChange={(e) => setOptions((p) => ({ ...p, [o.key]: e.target.value || undefined }))}>
-              <option value="">None</option>
+              <option value="">{o.noneLabel ?? "None"}</option>
               {o.choices.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
