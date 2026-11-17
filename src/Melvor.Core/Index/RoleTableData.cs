@@ -13,6 +13,7 @@ internal static class RoleTableData
     private static RoleEntry Consumes => new(EdgeRole.Consumes, Item);
     private static RoleEntry ConsumesOnce => new(EdgeRole.Consumes, Item, CostKind.OneTime);
     private static RoleEntry Upkeep => new(EdgeRole.Consumes, Item, CostKind.Upkeep);
+    private static RoleEntry AutomationFee => new(EdgeRole.Consumes, Item, CostKind.Automation);
     private static RoleEntry Requires => new(EdgeRole.Requires, Item);
     private static RoleEntry Ref(string targetType) => new(EdgeRole.Reference, targetType);
 
@@ -71,7 +72,7 @@ internal static class RoleTableData
         ["AgilityCourse|EntryCost.Items[].Item"] = Consumes,
         ["ArtisanRecipe|Ingredients.Items[].Item"] = Consumes,
         ["CookingRecipe|Ingredients.Items[].Item"] = Consumes,
-        ["FarmingRecipe|AutomationCosts.Items[].Item"] = ConsumesOnce,
+        ["FarmingRecipe|AutomationCosts.Items[].Item"] = AutomationFee,
         ["FarmingRecipe|Ingredients.Items[].Item"] = Consumes,
         ["FiremakingRecipe|Ingredients.Items[].Item"] = Consumes,
         ["GrainMillRecipe|Ingredients.Items[].Item"] = Consumes,

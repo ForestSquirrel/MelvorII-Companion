@@ -7,6 +7,7 @@ import type { ElkNode } from "elkjs/lib/elk-api";
 import "@xyflow/react/dist/style.css";
 import type { AcquisitionNode, CostKind, IconPath, ItemSummary, TreeOptions } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
+import { WaysPopup } from "../components/WaysPopup";
 import { useGameData } from "../data/GameDataContext";
 import { formatNumber } from "../lib/format";
 import { countTreeNodes } from "../mock/tree";
@@ -28,6 +29,10 @@ interface ItemNodeData extends Record<string, unknown> {
 
 interface ActionNodeData extends Record<string, unknown> {
   kind: "action";
+  /** Set for collapsed groups: number of ways in the group. */
+  ways?: number;
+  item?: string;
+  location?: string[];
   name: string;
   icon?: IconPath;
   skillName?: string;
@@ -48,6 +53,7 @@ interface LinkNodeData extends Record<string, unknown> {
 interface MoreNodeData extends Record<string, unknown> {
   kind: "more";
   label: string;
+  item?: string;
 }
 
 type ItemFlowNode = Node<ItemNodeData, "item">;
@@ -57,7 +63,7 @@ type SeeAboveFlowNode = Node<LinkNodeData, "seeAbove">;
 type MoreFlowNode = Node<MoreNodeData, "more">;
 type TreeFlowNode = ItemFlowNode | ActionFlowNode | CycleFlowNode | SeeAboveFlowNode | MoreFlowNode;
 
-const COST_LABEL: Record<CostKind, string> = { perAction: "", oneTime: "one-time", upkeep: "upkeep" };
+const COST_LABEL: Record<CostKind, string> = { perAction: "", oneTime: "one-time", upkeep: "upkeep", automation: "automation" };
 
 /** "×12", "≈ ×8.5" — expected values are marked and shown with one decimal. */
 function formatTimes(times: number | undefined, approximate?: boolean): string {
@@ -106,17 +112,28 @@ function ItemNode({ data }: NodeProps<ItemFlowNode>) {
 }
 
 function ActionNode({ data }: NodeProps<ActionFlowNode>) {
+  // Location minus the skill (already shown) and the action name (shown below).
+  const place = data.location && data.location.length > 2 ? data.location.slice(1, -1).join(" › ") : undefined;
   return (
-    <NodeShell kind="action">
-      <div className="flow-action">
+    <NodeShell kind="action" extra={data.ways ? "flow-node--group" : undefined}>
+      <div className="flow-action" title={data.location?.join(" › ")}>
         <div className="flow-action-top">
           {data.skillIcon ? <ItemIcon icon={data.skillIcon} name={data.skillName ?? "?"} size={14} /> : null}
           <span className="flow-action-skill">{data.skillName ?? "Action"}</span>
+          {data.ways ? (
+            <span className="flow-ways" title="Show all ways in this group">
+              ▸ {data.ways} ways
+            </span>
+          ) : null}
           <span className="flow-action-times" title={data.approximate ? "Expected value (chance or random amount)" : undefined}>
             {data.once ? "once" : formatTimes(data.times, data.approximate)}
           </span>
         </div>
-        <span className="flow-action-name">{data.name}</span>
+        <span className="flow-action-name">
+          {data.ways ? <span className="flow-best">best: </span> : null}
+          {data.name}
+        </span>
+        {place ? <div className="flow-action-place">{place}</div> : null}
         {data.requirement ? <div className="flow-action-req">{data.requirement}</div> : null}
       </div>
     </NodeShell>
@@ -164,7 +181,10 @@ const nodeTypes: NodeTypes = {
 function sizeFor(node: AcquisitionNode): { width: number; height: number } {
   switch (node.kind) {
     case "action":
-      return { width: 250, height: node.requirement ? 72 : 56 };
+    case "group": {
+      const place = node.location && node.location.length > 2;
+      return { width: 260, height: 54 + (node.requirement ? 16 : 0) + (place ? 15 : 0) };
+    }
     case "cycle":
     case "seeAbove":
       return { width: 210, height: 40 };
@@ -204,11 +224,15 @@ function toFlowNode(node: AcquisitionNode, root: boolean): TreeFlowNode {
         },
       };
     case "action":
+    case "group":
       return {
         ...base,
         type: "action",
         data: {
           kind: "action",
+          ways: node.kind === "group" ? node.hidden : undefined,
+          item: node.item,
+          location: node.location,
           name: node.ref.name,
           icon: node.ref.icon,
           skillName: node.skill?.name,
@@ -232,7 +256,8 @@ function toFlowNode(node: AcquisitionNode, root: boolean): TreeFlowNode {
         type: "more",
         data: {
           kind: "more",
-          label: node.hidden ? `+${node.hidden} more ${node.hidden === 1 ? "way" : "ways"}` : `… ${node.reason ?? "limit"}`,
+          item: node.item,
+          label: node.hidden ? `+${node.hidden} more ${node.hidden === 1 ? "way" : "ways"} ▸` : `… ${node.reason ?? "limit"}`,
         },
       };
   }
@@ -248,7 +273,7 @@ function flattenTree(root: AcquisitionNode): FlatTree {
   const edges: Edge[] = [];
   const visit = (node: AcquisitionNode, isRoot: boolean) => {
     nodes.push(toFlowNode(node, isRoot));
-    if (node.kind !== "item" && node.kind !== "action") return;
+    if (node.kind !== "item" && node.kind !== "action" && node.kind !== "group") return;
     for (const child of node.children ?? []) {
       const isLink = child.kind === "cycle" || child.kind === "seeAbove";
       const dim = child.kind === "more" || (child.kind === "item" && child.cost !== undefined && child.cost !== "perAction");
@@ -326,20 +351,32 @@ export interface AcquisitionTreeScreenProps {
   onSelectItem: (id: string) => void;
 }
 
-const DEFAULT_OPTIONS: TreeOptions = { quantity: 1, alternatives: 4, depth: 6, bank: true };
+const DEFAULT_OPTIONS: TreeOptions = {
+  quantity: 1,
+  alternatives: 4,
+  depth: 6,
+  bank: true,
+  quests: true,
+  automation: false,
+  group: true,
+};
 
 export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: AcquisitionTreeScreenProps) {
   const { getTree, version } = useGameData();
   const [options, setOptions] = useState<TreeOptions>(DEFAULT_OPTIONS);
-  const [state, setState] = useState<{ key: string; tree?: FlatTree; count?: number; error?: string }>({ key: "" });
-  const requestKey = `${item.id}|${options.quantity}|${options.alternatives}|${options.depth}|${options.bank}|${version}`;
+  const [state, setState] = useState<{ key: string; viewKey?: string; tree?: FlatTree; count?: number; error?: string }>({ key: "" });
+  // The tree is refetched when the save changes (bank counts), but the view only resets when the
+  // question changes (item or options): viewKey keys the canvas, requestKey the data.
+  const viewKey = `${item.id}|${JSON.stringify(options)}`;
+  const requestKey = `${viewKey}|${version}`;
+  const [popup, setPopup] = useState<{ item: string; group?: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     getTree(item.id, options)
       .then(async (root) => {
         const laid = await layoutTree(root);
-        if (!cancelled) setState({ key: requestKey, tree: laid, count: countTreeNodes(root) });
+        if (!cancelled) setState({ key: requestKey, viewKey, tree: laid, count: countTreeNodes(root) });
       })
       .catch((reason: unknown) => {
         if (!cancelled) setState({ key: requestKey, error: reason instanceof Error ? reason.message : "Could not build the tree" });
@@ -348,16 +385,19 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
       cancelled = true;
     };
     // requestKey changes with the save version, so the tree refreshes when the bank does.
-  }, [getTree, item.id, options, requestKey]);
+  }, [getTree, item.id, options, requestKey, viewKey]);
 
   const onNodeClick: NodeMouseHandler<TreeFlowNode> = (_, node) => {
     const d = node.data;
     if (d.kind === "item" && d.type === "Item" && !d.root) onSelectItem(d.id);
     if ((d.kind === "cycle" || d.kind === "seeAbove") && d.id) onSelectItem(d.id);
+    if (d.kind === "action" && d.ways && d.item) setPopup({ item: d.item, group: d.skillName });
+    if (d.kind === "more" && d.item) setPopup({ item: d.item });
   };
 
   const set = <K extends keyof TreeOptions>(key: K, value: TreeOptions[K]) => setOptions((o) => ({ ...o, [key]: value }));
-  const loading = state.key !== requestKey;
+  // Only a new question shows the spinner; background refreshes after a save sync are silent.
+  const loading = state.viewKey !== viewKey;
 
   return (
     <div className="screen tree-screen">
@@ -405,6 +445,18 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
               <input type="checkbox" checked={options.bank} onChange={(e) => set("bank", e.target.checked)} />
               Use my bank
             </label>
+            <label className="toggle" title="Collapse ways of the same skill into one node">
+              <input type="checkbox" checked={options.group} onChange={(e) => set("group", e.target.checked)} />
+              Group by skill
+            </label>
+            <label className="toggle" title="Quest rewards as ways to get items (each quest only once)">
+              <input type="checkbox" checked={options.quests} onChange={(e) => set("quests", e.target.checked)} />
+              Quests
+            </label>
+            <label className="toggle" title="Farming automation fees (farmhands are paid in Wine)">
+              <input type="checkbox" checked={options.automation} onChange={(e) => set("automation", e.target.checked)} />
+              Wine (automation)
+            </label>
           </div>
           <button type="button" className="btn btn--ghost" onClick={onBack}>
             ← Item detail
@@ -420,7 +472,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
           </div>
         ) : state.tree ? (
           <ReactFlow<TreeFlowNode, Edge>
-            key={state.key}
+            key={state.viewKey}
             nodes={state.tree.nodes}
             edges={state.tree.edges}
             nodeTypes={nodeTypes}
@@ -431,6 +483,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
             maxZoom={1.8}
             nodesConnectable={false}
             nodesDraggable={false}
+            onlyRenderVisibleElements
             edgesFocusable={false}
           >
             <Background color="#2a3446" gap={22} />
@@ -440,6 +493,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
         ) : null}
         {loading ? <div className="tree-loading">Building tree…</div> : null}
       </div>
+      {popup ? <WaysPopup itemId={popup.item} initialGroup={popup.group} onClose={() => setPopup(null)} /> : null}
     </div>
   );
 }

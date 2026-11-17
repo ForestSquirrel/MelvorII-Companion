@@ -66,11 +66,44 @@ export interface IndexEdge {
   inputs?: InputRef[];
   /** Set when the game data has this source but the game can't use it (reason for display). */
   unavailable?: string;
+  /** Where the source is in the game: ["Combat", "Green Mangroves", "Mangrove Mantis"] (one per place). */
+  locations?: string[][];
+}
+
+export interface Stat {
+  id: string;
+  name: string;
+  /** Stat category, e.g. "Melee Attack Bonus". */
+  category: string;
+  value: number;
+  /** Formatted like the game: "+17", "+5%", "2.4s". */
+  text: string;
+}
+
+export interface Attack {
+  id: string;
+  name: string;
+  chance?: number;
+  lines: string[];
+}
+
+export interface EquipmentInfo {
+  slot: string;
+  slotName: string;
+  occupiesSlots: string[];
+  requirement?: string;
+  stats: Stat[];
+  /** Readable effects: "On hit: 5% chance to inflict Bleed on the target". */
+  effects: string[];
+  attacks: Attack[];
+  ammoType?: string;
 }
 
 export interface InputRef {
   ref: ObjectRef;
   quantity?: number;
+  /** perAction unless paid once, as upkeep, or as an optional automation fee. */
+  cost?: CostKind;
 }
 
 export interface ItemDetail extends ItemSummary {
@@ -81,10 +114,82 @@ export interface ItemDetail extends ItemSummary {
   uses: IndexEdge[];
   /** Set when the item is part of a production cycle (strongly connected component). */
   cycleGroup?: number;
+  /** Present for gear. */
+  equipment?: EquipmentInfo;
+}
+
+export interface EnemySummary {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  hitpoints: number;
+  combatLevel: number;
+  areas: string[];
+  attackStyles: string[];
+  dropCount: number;
+}
+
+export interface Drop {
+  ref: ObjectRef;
+  min?: number;
+  max?: number;
+  /** Per kill, table chance × weight share. Undefined for fixed drops (always). */
+  chance?: number;
+  fixed: boolean;
+}
+
+export interface EnemyDetail {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  combatLevel: number;
+  levels: { skill: string; level: number }[];
+  stats: Stat[];
+  damageType?: string;
+  element?: string;
+  attackStyles: string[];
+  attacks: Attack[];
+  passives: { name: string; lines: string[] }[];
+  drops: Drop[];
+  locations: string[][];
+  requirement?: string;
+}
+
+export interface SlotInfo {
+  id: ObjectId;
+  name: string;
+  /** Equipment type this slot accepts (items whose equipment.slot equals it). */
+  fitsType: string;
+  x: number;
+  y: number;
+}
+
+export interface EquippedEntry {
+  slot: ObjectId;
+  item: ItemSummary;
+  quantity: number;
+  /** Slot blocked by a two-handed item in another slot. */
+  occupied: boolean;
+}
+
+export interface Equippable {
+  item: ItemSummary;
+  /** Equipment type, matched against SlotInfo.fitsType. */
+  type: string;
+  /** Other slots this item blocks (two-handed weapons → Offhand). */
+  occupiesSlots: string[];
+  stats: Stat[];
+}
+
+export interface EquipmentState {
+  slots: SlotInfo[];
+  equipped: EquippedEntry[];
+  equippable: Equippable[];
+  loadouts: Record<string, EquippedEntry[]>;
 }
 
 /** How a consumed input relates to its action: paid per action, once, or as ongoing upkeep. */
-export type CostKind = "perAction" | "oneTime" | "upkeep";
+export type CostKind = "perAction" | "oneTime" | "upkeep" | "automation";
 
 /**
  * Acquisition tree for "how do I get X", built by the host (GET /api/items/{id}/tree).
@@ -106,7 +211,8 @@ export type AcquisitionNode =
       children?: AcquisitionNode[];
     }
   | {
-      kind: "action";
+      /** One way to get the parent item; "group" stands for several ways of the same skill (best one shown). */
+      kind: "action" | "group";
       key: string;
       ref: ObjectRef;
       skill?: ObjectRef;
@@ -117,6 +223,12 @@ export type AcquisitionNode =
       approximate?: boolean;
       /** Can only be done once (quests). */
       once?: boolean;
+      /** Group nodes: how many ways the group has. */
+      hidden?: number;
+      /** Breadcrumb of the (best) way: ["Hunting", "Bushlands", "Wild Chicken"]. */
+      location?: string[];
+      /** The item this way produces (for listing all ways in a popup). */
+      item?: ObjectId;
       children?: AcquisitionNode[];
     }
   /** Revisiting an item already on the current path: rendered as a link, never expanded. */
@@ -124,7 +236,7 @@ export type AcquisitionNode =
   /** Item already expanded elsewhere in this tree: rendered as a link to it. */
   | { kind: "seeAbove"; key: string; ref: ObjectRef; quantity?: number }
   /** Alternatives left out (hidden > 0) or a depth/size limit reached. */
-  | { kind: "more"; key: string; hidden?: number; reason?: string };
+  | { kind: "more"; key: string; hidden?: number; reason?: string; item?: ObjectId };
 
 export interface TreeOptions {
   quantity: number;
@@ -132,6 +244,12 @@ export interface TreeOptions {
   depth: number;
   /** Use the synced bank: stop where you already own enough. */
   bank: boolean;
+  /** Quest rewards as ways to get items. */
+  quests: boolean;
+  /** Optional automation fees (Farming's Wine). */
+  automation: boolean;
+  /** Collapse ways of the same skill into one node. */
+  group: boolean;
 }
 
 export interface EquipmentSlot {

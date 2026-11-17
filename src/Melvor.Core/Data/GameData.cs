@@ -43,6 +43,8 @@ public sealed class GameData : IDisposable
     private readonly Dictionary<(string Type, string Id), GameObject> _byTypeId = [];
 
     public IReadOnlyList<string> Namespaces { get; private set; } = [];
+    /// <summary>Root element of each loaded package (modifier description templates live there).</summary>
+    public IEnumerable<JsonElement> PackageRoots => _docs.Select(d => d.RootElement);
     public IEnumerable<GameObject> AllObjects => _byType.Values.SelectMany(l => l);
     public IReadOnlyCollection<string> Types => _byType.Keys;
 

@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import type { EdgeRole, IndexEdge, ItemSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
-import { ObjectRefChip } from "../components/ObjectRefChip";
+import { EdgeRow } from "../components/EdgeRow";
+import { EquipmentPanel } from "../components/EquipmentPanel";
 import { formatFound, formatNumber, formatOwned, formatPrice } from "../lib/format";
 import { useItemDetail } from "../data/GameDataContext";
 
@@ -102,39 +103,7 @@ function EdgeSection({ title, description, groups, emptyText }: EdgeSectionProps
                     {skillGroup.skillName}
                   </h4>
                   {skillGroup.edges.map((edge, index) => (
-                    <div
-                      className={edge.unavailable ? "edge-row edge-row--unavailable" : "edge-row"}
-                      key={`${group.role}-${skillGroup.skillName}-${edge.source.id}-${index}`}
-                    >
-                      <ObjectRefChip
-                        objectRef={edge.source}
-                        quantity={edge.quantity}
-                        quantityMax={edge.quantityMax}
-                        chance={edge.chance}
-                        muted={edge.unavailable !== undefined}
-                      />
-                      {edge.inputs && edge.inputs.length > 0 ? (
-                        <span className="edge-inputs">
-                          <span className="edge-from">from</span>
-                          {edge.inputs.map((input, i) => (
-                            <span className="edge-input" key={`${input.ref.type}:${input.ref.id}`}>
-                              {i > 0 ? (
-                                <span className="edge-plus" aria-hidden="true">
-                                  +
-                                </span>
-                              ) : null}
-                              <ObjectRefChip objectRef={input.ref} quantity={input.quantity} />
-                            </span>
-                          ))}
-                        </span>
-                      ) : null}
-                      {edge.requirement ? <span className="edge-req">{edge.requirement}</span> : null}
-                      {edge.unavailable ? (
-                        <span className="edge-unavailable" title={edge.unavailable}>
-                          Not available
-                        </span>
-                      ) : null}
-                    </div>
+                    <EdgeRow edge={edge} key={`${group.role}-${skillGroup.skillName}-${edge.source.type}:${edge.source.id}-${index}`} />
                   ))}
                 </div>
               ))}
@@ -215,10 +184,12 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
           </div>
         </header>
 
+        {detail.equipment ? <EquipmentPanel equipment={detail.equipment} /> : null}
+
         <div className="detail-sections">
           <EdgeSection
             title="How to get it"
-            description="Actions, drops, and shops that produce this item."
+            description="Every way the game gives this item, with where to find it."
             groups={sourceGroups}
             emptyText={loaded ? "No known way to obtain this item." : (error ?? "Loading…")}
           />

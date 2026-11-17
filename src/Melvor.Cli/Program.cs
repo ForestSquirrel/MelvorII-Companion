@@ -89,6 +89,35 @@ switch (cmd)
         Console.WriteLine($"({count} nodes, {sw.ElapsedMilliseconds} ms)");
         break;
     }
+    case "where":
+    {
+        // melvor-cli where <dataDir> <itemId>: location paths of every source
+        using var data = GameData.LoadDirectory(args[1]);
+        var index = ReverseIndex.Build(data);
+        var skills = new Melvor.Core.Data.Skills(data, index);
+        var loc = new Melvor.Core.Data.Locations(data, index, skills);
+        foreach (var e in index.SourcesOf(GameData.Qualify("MelvorBase", args[2])))
+            foreach (var path in loc.PathsOf(e.SourceType, e.SourceId))
+                Console.WriteLine($"  [{e.Role}] {string.Join(" › ", path)}");
+        break;
+    }
+    case "effects":
+    {
+        // melvor-cli effects <dataDir> [itemId]: render equipment bonuses + enemy passives
+        using var data = GameData.LoadDirectory(args[1]);
+        var fx = new Melvor.Core.Data.EffectText(data, data.PackageRoots);
+        var lines = new List<(string Owner, string Line)>();
+        foreach (var item in data.OfType("Item"))
+            if (item.Json.TryGetProperty("Capabilities", out var caps) && caps.TryGetProperty("MelvorBase:Equipment", out var eq)
+                && eq.TryGetProperty("Bonuses", out var b))
+                lines.AddRange(fx.Bonuses(b).Select(l => (item.Id, l)));
+        foreach (var p in data.OfType("CombatPassive"))
+            if (p.Json.TryGetProperty("Modifiers", out var m)) lines.AddRange(fx.Bonuses(m).Select(l => (p.Id, l)));
+        string? only = args.ElementAtOrDefault(2) is { } x ? GameData.Qualify("MelvorBase", x) : null;
+        foreach (var (o, l) in lines.Where(t => only is null || t.Owner == only).Take(only is null ? 25 : 100)) Console.WriteLine($"{o}: {l}");
+        Console.WriteLine($"{lines.Count} lines; fallback-looking (contains ': +' or ': -' from no template): {lines.Count(t => t.Line.Contains(": +") || t.Line.Contains(": -"))}");
+        break;
+    }
     case "save":
     {
         string path = args.ElementAtOrDefault(1)
@@ -105,6 +134,11 @@ switch (cmd)
         Console.WriteLine($"bank statistics: simple [{string.Join(", ", stats.Simple.Keys)}]");
         foreach (var (id, values) in stats.Item) Console.WriteLine($"  item stat {id}: {values.Count} items");
         Console.WriteLine($"found items: {Melvor.Core.Saves.StatisticsReader.ReadFoundItems(save).Count}");
+        if (Melvor.Core.Saves.EquipmentReader.ReadEquipment(save) is { } eq)
+        {
+            Console.WriteLine("equipped: " + string.Join(", ", eq.Slots.Where(x => x.ItemId is not null).Select(x => $"{x.SlotId}={x.ItemId}{(x.Quantity > 1 ? " x" + x.Quantity : "")}{(x.IsOccupied ? " (occupied)" : "")}")));
+            Console.WriteLine($"loadouts: {string.Join(", ", eq.Loadouts.Select(l => $"{l.Key}[{l.Value.Count(x => x.ItemId is not null)}]"))}");
+        }
         break;
     }
     case "serve":

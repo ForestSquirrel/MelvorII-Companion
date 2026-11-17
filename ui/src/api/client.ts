@@ -1,4 +1,14 @@
-import type { AcquisitionNode, ItemDetail, ItemSummary, SaveList, SyncStatus, TreeOptions } from "./types";
+import type {
+  AcquisitionNode,
+  EnemyDetail,
+  EnemySummary,
+  EquipmentState,
+  ItemDetail,
+  ItemSummary,
+  SaveList,
+  SyncStatus,
+  TreeOptions,
+} from "./types";
 
 /** Error from the local host API (non-2xx). */
 export class ApiError extends Error {
@@ -27,8 +37,12 @@ export const api = {
   itemDetail: (id: string) => request<ItemDetail>(`/api/items/${encodeURIComponent(id)}`),
   tree: (id: string, o: TreeOptions) =>
     request<AcquisitionNode>(
-      `/api/items/${encodeURIComponent(id)}/tree?qty=${o.quantity}&alternatives=${o.alternatives}&depth=${o.depth}&bank=${o.bank}`,
+      `/api/items/${encodeURIComponent(id)}/tree?qty=${o.quantity}&alternatives=${o.alternatives}&depth=${o.depth}` +
+        `&bank=${o.bank}&quests=${o.quests}&automation=${o.automation}&group=${o.group}`,
     ),
+  enemies: () => request<EnemySummary[]>("/api/enemies"),
+  enemy: (id: string) => request<EnemyDetail>(`/api/enemies/${encodeURIComponent(id)}`),
+  equipment: () => request<EquipmentState>("/api/equipment"),
   saves: () => request<SaveList>("/api/saves"),
   selectSave: (id: string) =>
     request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),

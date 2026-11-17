@@ -3,6 +3,7 @@ import type { ItemSummary } from "./api/types";
 import { AcquisitionTreeScreen } from "./screens/AcquisitionTreeScreen";
 import { ItemDetailScreen } from "./screens/ItemDetailScreen";
 import { ItemsScreen } from "./screens/ItemsScreen";
+import { EnemiesScreen } from "./screens/EnemiesScreen";
 import { LoadoutScreen } from "./screens/LoadoutScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
@@ -77,7 +78,16 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           onSelectItem={(id) => setSelectedId(id)}
         />
       ) : null}
-      {!pickingSave && screen === "loadout" ? <LoadoutScreen /> : null}
+      {!pickingSave && screen === "enemies" ? (
+        <EnemiesScreen
+          hostConnected={host.mode === "host"}
+          onOpenItem={(id) => {
+            setSelectedId(id);
+            setScreen("detail");
+          }}
+        />
+      ) : null}
+      {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
   );
 }

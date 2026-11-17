@@ -16,6 +16,8 @@ public enum CostKind
     OneTime,
     /// <summary>Ongoing feed/maintenance with no fixed ratio to the output (ranching food, treats).</summary>
     Upkeep,
+    /// <summary>Optional fee for automating the action (Farming's farmhands are paid in Wine).</summary>
+    Automation,
 }
 
 /// <summary>

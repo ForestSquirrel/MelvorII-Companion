@@ -138,6 +138,6 @@ export const acquisitionTree: AcquisitionNode = {
 export const acquisitionTreeRootName = bronzeSword.name;
 
 export function countTreeNodes(node: AcquisitionNode): number {
-  if (node.kind !== "item" && node.kind !== "action") return 1;
+  if (node.kind !== "item" && node.kind !== "action" && node.kind !== "group") return 1;
   return 1 + (node.children ?? []).reduce((total: number, child) => total + countTreeNodes(child), 0);
 }

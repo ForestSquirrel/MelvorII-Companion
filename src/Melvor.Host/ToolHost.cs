@@ -44,7 +44,10 @@ public static class ToolHost
         string settingsPath = o.SettingsPath ?? Path.Combine(Path.GetDirectoryName(cache.Root)!, "settings.json");
         var selection = o.ListSaves is null ? null : new SaveSelection(o.ListSaves, settingsPath);
         var watcher = selection is null ? null : new SaveWatcher(selection.SelectedPath, o.SavePollInterval);
-        var view = new ItemView(data, index, watcher);
+        var lookups = new Lookups(data, index);
+        var view = new ItemView(lookups, watcher);
+        var enemies = new EnemyView(lookups, view);
+        var equipment = new EquipmentView(lookups, view, watcher);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
@@ -78,10 +81,15 @@ public static class ToolHost
         api.MapGet("/items", () => view.Items());
         api.MapGet("/items/{id}", (string id) =>
             view.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
-        // ?qty=1&alternatives=4&depth=6&bank=true
-        api.MapGet("/items/{id}/tree", (string id, double? qty, int? alternatives, int? depth, bool? bank) =>
-            view.Tree(GameData.Qualify("MelvorBase", id), qty ?? 1, alternatives ?? 4, depth ?? 6, bank ?? true) is { } t
+        // ?qty=1&alternatives=4&depth=6&bank=true&quests=true&automation=false&group=true
+        api.MapGet("/items/{id}/tree", (string id, double? qty, int? alternatives, int? depth, bool? bank, bool? quests, bool? automation, bool? group) =>
+            view.Tree(GameData.Qualify("MelvorBase", id), qty ?? 1, alternatives ?? 4, depth ?? 6, bank ?? true,
+                quests ?? true, automation ?? false, group ?? true) is { } t
                 ? Results.Ok(t) : Results.NotFound());
+        api.MapGet("/enemies", () => enemies.List());
+        api.MapGet("/enemies/{id}", (string id) =>
+            enemies.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
+        api.MapGet("/equipment", () => equipment.State());
 
         // Icons: /icons/Assets/Items/Foo.webp from the cache; missing art falls back like the game does.
         var icons = new PhysicalFileProvider(cache.IconsDir);

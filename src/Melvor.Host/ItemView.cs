@@ -4,27 +4,24 @@ using Melvor.Core.Index;
 
 namespace Melvor.Host;
 
-/// <summary>Shapes Core data + save state into the API models.</summary>
-internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? save)
+/// <summary>Shapes Core data + save state into the item API models.</summary>
+internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 {
-    private readonly Skills _skills = new(data, index);
-
     private const string ItemType = "Item";
+    private GameData Data => lk.Data;
+    private ReverseIndex Index => lk.Index;
+    private Skills Skills => lk.Skills;
 
-    public ObjectRefDto Ref(string type, string id)
-    {
-        var o = data.Get(type, id);
-        return new ObjectRefDto(id, type, o?.DisplayName ?? ShortId(id), o?.Icon);
-    }
+    public ObjectRefDto Ref(string type, string id) => lk.Ref(type, id);
 
     /// <summary>
     /// Edge source objects. Upgrades have no name of their own in the data: they show as
     /// "Upgrade to …" with the upgraded item's icon.
     /// </summary>
-    private ObjectRefDto SourceRef(IndexEdge e)
+    public ObjectRefDto SourceRef(string sourceType, string sourceId)
     {
-        var r = Ref(e.SourceType, e.SourceId);
-        if (e.SourceType == "ItemUpgrade" && data.Get("ItemUpgrade", e.SourceId) is { } up
+        var r = Ref(sourceType, sourceId);
+        if (sourceType == "ItemUpgrade" && Data.Get("ItemUpgrade", sourceId) is { } up
             && up.Json.TryGetProperty("UpgradedItem", out var u) && u.GetString() is { } upgraded)
         {
             var item = Ref(ItemType, upgraded);
@@ -36,7 +33,7 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
     /// <summary>What one action of the source consumes; opening an item consumes the item itself.</summary>
     private IReadOnlyList<InputDto>? Inputs(IndexEdge e)
     {
-        var list = index.InputsOf(e.SourceType, e.SourceId)
+        var list = Index.InputsOf(e.SourceType, e.SourceId)
             .Where(i => i.TargetType is ItemType or "Currency")
             .Select(i => new InputDto(Ref(i.TargetType!, i.TargetId), i.Quantity ?? i.MinQuantity, CostName(i.Cost)))
             .ToList();
@@ -45,28 +42,26 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
         return list.Count == 0 ? null : list;
     }
 
-    private string? Unavailable(IndexEdge e) => _skills.IsUnregistered(e.SourceType, e.SourceId)
+    private string? Unavailable(IndexEdge e) => Skills.IsUnregistered(e.SourceType, e.SourceId)
         ? "Not available in this game version: no skill registers this recipe"
         : null;
-
-    private static string ShortId(string id) => id[(id.IndexOf(':') + 1)..];
 
     private long? Owned(string id) => save?.Current is null ? null : save.Bank.GetValueOrDefault(id);
 
     private bool? Found(string id) => save?.Current is null ? null : save.Found.Contains(id);
 
-    private ObjectRefDto? SkillRef(IndexEdge e) =>
-        _skills.GroupOf(e.SourceType, e.SourceId) is { } g ? new ObjectRefDto(g.Id, "Skill", g.Name, g.Icon) : null;
+    public ObjectRefDto? GroupRef(string sourceType, string sourceId) =>
+        Skills.GroupOf(sourceType, sourceId) is { } g ? new ObjectRefDto(g.Id, "Skill", g.Name, g.Icon) : null;
 
-    private string? Requirement(IndexEdge e) =>
-        data.Get(e.SourceType, e.SourceId) is { } src ? _skills.DescribeRequirements(src) : null;
+    public string? Requirement(string sourceType, string sourceId) =>
+        Data.Get(sourceType, sourceId) is { } src ? Skills.DescribeRequirements(src) : null;
 
     private static string Category(GameObject item)
     {
         if (item.Json.TryGetProperty("BankTags", out var tags) && tags.ValueKind == JsonValueKind.Array)
             foreach (var t in tags.EnumerateArray())
                 if (t.TryGetProperty("BankTag", out var tag) && tag.GetString() is { } s)
-                    return ShortId(s);
+                    return Skills.Name(s);
         return "Other";
     }
 
@@ -74,66 +69,122 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
     {
         if (!item.Json.TryGetProperty("SellsFor", out var p) || p.ValueKind != JsonValueKind.Object) return null;
         if (!p.TryGetProperty("Currency", out var c) || c.GetString() is not { } cur) return null;
-        double amount = p.TryGetProperty("Quantity", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetDouble()
-            : p.TryGetProperty("Amount", out var a) && a.ValueKind == JsonValueKind.Number ? a.GetDouble() : 0;
+        double amount = p.TryGetProperty("Quantity", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetDouble() : 0;
         return new PriceDto(Ref("Currency", cur), amount);
     }
 
-    private static string CostName(CostKind c) => c switch
+    public static string CostName(CostKind c) => c switch
     {
         CostKind.OneTime => "oneTime",
         CostKind.Upkeep => "upkeep",
+        CostKind.Automation => "automation",
         _ => "perAction",
     };
 
-    /// <summary>Acquisition tree for an item, using the synced bank unless <paramref name="useBank"/> is false.</summary>
-    public TreeNodeDto? Tree(string id, double quantity, int alternatives, int depth, bool useBank)
+    public ItemSummaryDto Summary(GameObject i) =>
+        new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id));
+
+    public IReadOnlyList<ItemSummaryDto> Items() => Data.OfType(ItemType).Select(Summary).ToList();
+
+    public ItemDetailDto? Detail(string id)
     {
-        if (data.Get(ItemType, id) is null) return null;
-        var root = AcquisitionTree.Build(index, id, quantity, new TreeOptions
+        var i = Data.Get(ItemType, id);
+        if (i is null) return null;
+        string? desc = i.Json.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+        var target = Ref(ItemType, id);
+        IndexEdgeDto Dto(IndexEdge e) => new(e.Role.ToString().ToLowerInvariant(), SourceRef(e.SourceType, e.SourceId), target,
+            GroupRef(e.SourceType, e.SourceId),
+            e.Quantity ?? e.MinQuantity,
+            e.Quantity is null && e.MaxQuantity is { } max && max != e.MinQuantity ? max : null,
+            e.Chance, Requirement(e.SourceType, e.SourceId), e.Role.IsSource() ? Inputs(e) : null, Unavailable(e),
+            lk.LocationsOf(e.SourceType, e.SourceId));
+        var s = Summary(i);
+        return new ItemDetailDto(id, ItemType, s.Name, s.Icon, s.Category, s.SellsFor, s.Owned, s.Found, Lookups.PlainText(desc),
+            Index.SourcesOf(id).Select(Dto).OrderBy(x => x.Unavailable is not null).ToList(),
+            Index.UsesOf(id).Select(Dto).ToList(),
+            Index.CycleGroupOf(id),
+            Equipment(i));
+    }
+
+    /// <summary>Equipment capability: slot, requirement to equip, stats, effects, special attacks.</summary>
+    public EquipmentDto? Equipment(GameObject item)
+    {
+        if (!item.Json.TryGetProperty("Capabilities", out var caps) || !caps.TryGetProperty("MelvorBase:Equipment", out var eq))
+            return null;
+        string slot = eq.TryGetProperty("Type", out var t) && t.GetString() is { } st ? st : "";
+        var occupies = eq.TryGetProperty("OccupiesSlots", out var os) && os.ValueKind == JsonValueKind.Array
+            ? os.EnumerateArray().Select(x => x.GetString()!).Where(x => x is not null).ToList() : [];
+        var stats = eq.TryGetProperty("Stats", out var sb) ? lk.Stats(sb) : [];
+        var effects = eq.TryGetProperty("Bonuses", out var b) ? lk.Effects.Bonuses(b) : [];
+        var attacks = eq.TryGetProperty("Attacks", out var at) && at.ValueKind == JsonValueKind.Array
+            ? at.EnumerateArray().Select(a => Attack(a)).Where(a => a is not null).Select(a => a!).ToList() : [];
+        string? ammo = eq.TryGetProperty("AmmoType", out var am) && am.GetString() is { } ammoId ? lk.NameOf(ammoId) : null;
+        // Requirements to equip live on the capability itself.
+        var reqHolder = new GameObject(item.Id, "EquipmentCapability", eq);
+        return new EquipmentDto(slot, slot.Length > 0 ? lk.NameOf("EquipmentType", slot) : "", occupies.Select(o => lk.NameOf("EquipmentSlot", o)).ToList(),
+            Skills.DescribeRequirements(reqHolder), stats, effects, attacks, ammo);
+    }
+
+    /// <summary>{ "Attack": id, "Chance": p } → name, chance, hits and on-hit effects.</summary>
+    public AttackDto? Attack(JsonElement entry)
+    {
+        if (!entry.TryGetProperty("Attack", out var idEl) || idEl.GetString() is not { } id) return null;
+        double? chance = entry.TryGetProperty("Chance", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetDouble() : null;
+        var attack = Data.Get("Attack", id);
+        var lines = new List<string>();
+        if (attack is not null)
+        {
+            if (attack.Json.TryGetProperty("Hits", out var hits) && hits.ValueKind == JsonValueKind.Array)
+                foreach (var h in hits.EnumerateArray())
+                {
+                    int count = h.TryGetProperty("Count", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt32() : 1;
+                    double pct = h.TryGetProperty("Damage", out var dmg) && dmg.ValueKind == JsonValueKind.Array && dmg.GetArrayLength() > 0
+                        && dmg[0].TryGetProperty("Formula", out var f) && f.TryGetProperty("Data", out var fd)
+                        && fd.TryGetProperty("Percent", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetDouble() : 1;
+                    lines.Add($"{count} hit{(count == 1 ? "" : "s")} × {pct * 100:0.##}% damage");
+                }
+            foreach (var key in new[] { "PreHitEffects", "OnHitEffects" })
+                if (attack.Json.TryGetProperty(key, out var effs) && effs.ValueKind == JsonValueKind.Array)
+                    foreach (var e in effs.EnumerateArray())
+                        lines.Add((key == "PreHitEffects" ? "Before hitting: " : "On hit: ") + lk.Effects.CombatEffect(e));
+        }
+        return new AttackDto(id, attack?.DisplayName ?? Skills.Name(id), chance, lines);
+    }
+
+    /// <summary>Acquisition tree for an item, using the synced bank unless <paramref name="useBank"/> is false.</summary>
+    public TreeNodeDto? Tree(string id, double quantity, int alternatives, int depth, bool useBank, bool quests, bool automation, bool group)
+    {
+        if (Data.Get(ItemType, id) is null) return null;
+        var root = AcquisitionTree.Build(Index, id, quantity, new TreeOptions
         {
             MaxAlternatives = Math.Clamp(alternatives, 1, 12),
             MaxDepth = Math.Clamp(depth, 1, 12),
             Owned = useBank && save?.Current is not null ? save.Bank : null,
-            IsUnavailable = _skills.IsUnregistered,
+            IsUnavailable = Skills.IsUnregistered,
+            IncludeQuests = quests,
+            IncludeAutomation = automation,
+            GroupOf = group ? (t, sid) => Skills.GroupOf(t, sid)?.Id : null,
         });
-        return ToDto(root);
+        return ToDto(root, id);
     }
 
-    private TreeNodeDto ToDto(TreeNode n)
+    private TreeNodeDto ToDto(TreeNode n, string parentItem)
     {
-        var children = n.Children.Count == 0 ? null : n.Children.Select(ToDto).ToList();
+        string childParent = n.Kind == TreeNodeKind.Item ? n.Id : parentItem;
+        var children = n.Children.Count == 0 ? null : n.Children.Select(c => ToDto(c, childParent)).ToList();
+        IReadOnlyList<string>? Loc(TreeNode a) => a.Via is { } v ? lk.LocationsOf(v.SourceType, v.SourceId).FirstOrDefault() : null;
         return n.Kind switch
         {
             TreeNodeKind.Item => new("item", n.Key, Ref(n.Type, n.Id), n.Quantity, n.Owned, n.Satisfied ? true : null,
-                n.Cost == CostKind.PerAction ? null : CostName(n.Cost), null, null, null, null, null, null, null, children),
-            TreeNodeKind.Action => new("action", n.Key, SourceRef(n.Via!), null, null, null, null,
-                SkillRef(n.Via!), Requirement(n.Via!), n.Times, n.Approximate ? true : null, n.Once ? true : null, null, null, children),
-            TreeNodeKind.Cycle => new("cycle", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null),
-            TreeNodeKind.SeeAbove => new("seeAbove", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null),
-            _ => new("more", n.Key, null, null, null, null, null, null, null, null, null, null, n.Hidden, n.Reason, null),
+                n.Cost == CostKind.PerAction ? null : CostName(n.Cost), null, null, null, null, null, null, null, children, null, null),
+            TreeNodeKind.Action or TreeNodeKind.Group => new(n.Kind == TreeNodeKind.Group ? "group" : "action", n.Key,
+                SourceRef(n.Via!.SourceType, n.Via.SourceId), null, null, null, null,
+                GroupRef(n.Via.SourceType, n.Via.SourceId), Requirement(n.Via.SourceType, n.Via.SourceId),
+                n.Times, n.Approximate ? true : null, n.Once ? true : null,
+                n.Kind == TreeNodeKind.Group ? n.Hidden : null, null, children, Loc(n), parentItem),
+            TreeNodeKind.Cycle => new("cycle", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null, null, null),
+            TreeNodeKind.SeeAbove => new("seeAbove", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null, null, null),
+            _ => new("more", n.Key, null, null, null, null, null, null, null, null, null, null, n.Hidden, n.Reason, null, null, parentItem),
         };
-    }
-
-    public IReadOnlyList<ItemSummaryDto> Items() => data.OfType(ItemType)
-        .Select(i => new ItemSummaryDto(i.Id, ItemType, i.DisplayName ?? ShortId(i.Id), i.Icon, Category(i),
-            SellsFor(i), Owned(i.Id), Found(i.Id)))
-        .ToList();
-
-    public ItemDetailDto? Detail(string id)
-    {
-        var i = data.Get(ItemType, id);
-        if (i is null) return null;
-        string? desc = i.Json.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
-        var target = Ref(ItemType, id);
-        IndexEdgeDto Dto(IndexEdge e) => new(e.Role.ToString().ToLowerInvariant(), SourceRef(e), target, SkillRef(e),
-            e.Quantity ?? e.MinQuantity,
-            e.Quantity is null && e.MaxQuantity is { } max && max != e.MinQuantity ? max : null,
-            e.Chance, Requirement(e), e.Role.IsSource() ? Inputs(e) : null, Unavailable(e));
-        return new ItemDetailDto(id, ItemType, i.DisplayName ?? ShortId(id), i.Icon, Category(i), SellsFor(i),
-            Owned(id), Found(id), desc,
-            index.SourcesOf(id).Select(Dto).OrderBy(d => d.Unavailable is not null).ToList(),
-            index.UsesOf(id).Select(Dto).ToList(),
-            index.CycleGroupOf(id));
     }
 }

@@ -1,6 +1,6 @@
 namespace Melvor.Core.Index;
 
-public enum TreeNodeKind { Item, Action, Cycle, SeeAbove, More }
+public enum TreeNodeKind { Item, Action, Cycle, SeeAbove, More, Group }
 
 public sealed record TreeOptions
 {
@@ -14,6 +14,15 @@ public sealed record TreeOptions
     public IReadOnlyDictionary<string, long>? Owned { get; init; }
     /// <summary>Sources the game can't use (e.g. unregistered recipes); they are skipped.</summary>
     public Func<string, string, bool>? IsUnavailable { get; init; }
+    /// <summary>Quest rewards as ways to get items (once per character).</summary>
+    public bool IncludeQuests { get; init; } = true;
+    /// <summary>Show optional automation fees (Farming's Wine) as inputs.</summary>
+    public bool IncludeAutomation { get; init; }
+    /// <summary>
+    /// Group key of a source (skill, Bank, Shop…). When set, an item's ways are collapsed per group:
+    /// one Group node showing the best way, with the group's size for the UI to list the rest.
+    /// </summary>
+    public Func<string, string, string?>? GroupOf { get; init; }
 }
 
 public sealed class TreeNode
@@ -38,8 +47,10 @@ public sealed class TreeNode
     public bool Once { get; init; }
     /// <summary>The source edge an action node stands for.</summary>
     public IndexEdge? Via { get; init; }
-    /// <summary>More nodes: how many alternatives were left out (0 when cut by a limit).</summary>
+    /// <summary>More nodes: alternatives left out (0 when cut by a limit). Group nodes: ways in the group.</summary>
     public int Hidden { get; init; }
+    /// <summary>Group nodes: the group key (skill id, or "group:Bank" …).</summary>
+    public string? Group { get; init; }
     public string? Reason { get; init; }
     public List<TreeNode> Children { get; } = [];
 }
@@ -115,25 +126,48 @@ public static class AcquisitionTree
                 // One action node per source object (a source can yield the item through several tables).
                 var sources = index.SourcesOf(id)
                     .Where(e => o.IsUnavailable?.Invoke(e.SourceType, e.SourceId) != true)
+                    .Where(e => o.IncludeQuests || !OnceOnly.Contains(e.SourceType))
                     .GroupBy(e => (e.SourceType, e.SourceId))
                     .Select(g => g.MaxBy(PerAction)!)
                     .OrderBy(Rank)
                     .ToList();
+                // Collapse per group (skill / Bank / Shop): the best way stands for the group.
+                var groups = o.GroupOf is null
+                    ? sources.Select(e => (Key: (string?)null, Ways: new List<IndexEdge> { e })).ToList()
+                    : sources.GroupBy(e => o.GroupOf(e.SourceType, e.SourceId) ?? $"{e.SourceType}:{e.SourceId}")
+                        .Select(g => (Key: (string?)g.Key, Ways: g.ToList())).ToList(); // GroupBy keeps rank order
                 int shown = 0;
-                foreach (var e in sources)
+                foreach (var (groupKey, ways) in groups)
                 {
                     if (shown == o.MaxAlternatives || _nodes >= o.MaxNodes) break;
-                    node.Children.Add(Action(e, id, needed, $"{key}/{shown}", depth));
+                    var action = Action(ways[0], id, needed, $"{key}/{shown}", depth);
+                    node.Children.Add(ways.Count == 1 ? action : AsGroup(action, groupKey!, ways.Count));
                     shown++;
                 }
-                if (sources.Count > shown)
-                    node.Children.Add(new TreeNode { Kind = TreeNodeKind.More, Key = key + "/more", Hidden = sources.Count - shown, Reason = "more ways" });
+                if (groups.Count > shown)
+                    node.Children.Add(new TreeNode
+                    {
+                        Kind = TreeNodeKind.More, Key = key + "/more",
+                        Hidden = groups.Skip(shown).Sum(g => g.Ways.Count), Reason = "more ways",
+                    });
             }
             finally
             {
                 _path.Remove(id);
             }
             return node;
+        }
+
+        /// <summary>A group node carries its best action's numbers and inputs.</summary>
+        private static TreeNode AsGroup(TreeNode best, string group, int count)
+        {
+            var g = new TreeNode
+            {
+                Kind = TreeNodeKind.Group, Key = best.Key, Type = best.Type, Id = best.Id, Times = best.Times,
+                Approximate = best.Approximate, Once = best.Once, Via = best.Via, Hidden = count, Group = group,
+            };
+            g.Children.AddRange(best.Children);
+            return g;
         }
 
         private TreeNode Action(IndexEdge e, string itemId, double needed, string key, int depth)
@@ -151,6 +185,7 @@ public static class AcquisitionTree
             };
             var inputs = index.InputsOf(e.SourceType, e.SourceId)
                 .Where(i => i.TargetType is "Item" or "Currency")
+                .Where(i => o.IncludeAutomation || i.Cost != CostKind.Automation)
                 .Select(i => (Type: i.TargetType!, i.TargetId, Per: i.Quantity ?? i.MinQuantity ?? 1, i.Cost))
                 .ToList();
             // Opening a chest/geode consumes the item itself.
