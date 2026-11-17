@@ -2535,3 +2535,45 @@ button.sync-badge:focus-visible,
 .panel--muted {
   opacity: 0.55;
 }
+
+/* ---------- Items grouped by source ---------- */
+
+.item-group-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 18px 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.item-group-head::after {
+  flex: 1;
+  height: 1px;
+  margin-left: 6px;
+  background: var(--border);
+  content: "";
+}
+
+.tag-bar {
+  align-items: center;
+}
+
+.tag-bar-spacer {
+  flex: 1;
+}
+
+.item-card-category {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contents-panel {
+  margin: 0 22px 14px;
+}

@@ -2,7 +2,9 @@ import { useMemo } from "react";
 import type { EdgeRole, IndexEdge, ItemSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { EdgeRow } from "../components/EdgeRow";
+import { DropTable } from "../components/DropTable";
 import { EquipmentPanel } from "../components/EquipmentPanel";
+import { useNavigation } from "../data/Navigation";
 import { formatFound, formatNumber, formatOwned, formatPrice } from "../lib/format";
 import { useItemDetail } from "../data/GameDataContext";
 
@@ -123,6 +125,7 @@ export interface ItemDetailScreenProps {
 
 export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenProps) {
   const { detail: loaded, error } = useItemDetail(item.id);
+  const { openItem } = useNavigation();
   // Until the detail arrives, show the summary with empty sections.
   const detail = loaded ?? { ...item, sources: [], uses: [] };
   const sourceGroups = useMemo(() => groupEdges(detail.sources), [detail.sources]);
@@ -185,6 +188,23 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
         </header>
 
         {detail.equipment ? <EquipmentPanel equipment={detail.equipment} /> : null}
+
+        {detail.contents ? (
+          <section className="panel contents-panel">
+            <header className="panel-head">
+              <div>
+                <h2 className="panel-title">Contains</h2>
+                <p className="panel-subtitle">
+                  Each opening rolls once on this table and always gives the guaranteed items. Click an item to open it.
+                </p>
+              </div>
+              <span className="panel-count">{detail.contents.length}</span>
+            </header>
+            <div className="panel-body">
+              <DropTable drops={detail.contents} onOpenItem={openItem} average perLabel="opening" />
+            </div>
+          </section>
+        ) : null}
 
         <div className="detail-sections">
           <EdgeSection

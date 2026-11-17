@@ -23,13 +23,22 @@ export interface ObjectRefChipProps {
  */
 export function ObjectRefChip({ objectRef, quantity, quantityMax, chance, muted = false, jump }: ObjectRefChipProps) {
   const { lookup } = useGameData();
-  const { openItem } = useNavigation();
-  const target = jump ?? (objectRef.type === "Item" ? objectRef.id : undefined);
+  const nav = useNavigation();
+  // Ctrl/Cmd+click: enemies and areas open on the Enemies screen, everything else opens an item.
+  const open: (() => void) | undefined =
+    objectRef.type === "Enemy"
+      ? () => nav.openEnemy(objectRef.id)
+      : objectRef.type === "Dungeon" || objectRef.type === "CombatArea"
+        ? () => nav.openArea(objectRef.id)
+        : (jump ?? (objectRef.type === "Item" ? objectRef.id : undefined)) !== undefined
+          ? () => nav.openItem((jump ?? objectRef.id) as string)
+          : undefined;
+  const target = open !== undefined;
   const onClick = (e: MouseEvent) => {
-    if (!target || !(e.ctrlKey || e.metaKey)) return;
+    if (!open || !(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
     e.stopPropagation();
-    openItem(target);
+    open();
   };
   let summary: ItemSummary | undefined;
   if (objectRef.type === "Item") {
@@ -44,7 +53,7 @@ export function ObjectRefChip({ objectRef, quantity, quantityMax, chance, muted 
     <span
       className={[muted ? "ref-chip ref-chip-muted" : "ref-chip", target ? "ref-chip--jump" : ""].join(" ")}
       onClick={onClick}
-      title={target ? "Ctrl+click to open this item" : undefined}
+      title={target ? `Ctrl+click to open ${objectRef.type === "Enemy" ? "this enemy" : objectRef.type === "Item" ? "this item" : "it"}` : undefined}
     >
       <ItemIcon icon={objectRef.icon} name={objectRef.name} size={18} />
       <span className="ref-chip-name">{objectRef.name}</span>

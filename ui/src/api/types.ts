@@ -37,6 +37,8 @@ export interface ItemSummary extends ObjectRef {
   found?: boolean;
   /** All bank tags (mostly skills), e.g. ["Smithing", "Combat"]. */
   tags?: string[];
+  /** Where it is obtained (never where it is used): ["Woodcutting", "Farming", "Combat"…], best first. */
+  obtainedFrom?: string[];
 }
 
 export interface TagInfo {
@@ -142,6 +144,8 @@ export interface ItemDetail extends ItemSummary {
   cycleGroup?: number;
   /** Present for gear. */
   equipment?: EquipmentInfo;
+  /** Openable items: what one opening gives (one roll on the table + guaranteed items). */
+  contents?: Drop[];
 }
 
 export interface EnemySummary {

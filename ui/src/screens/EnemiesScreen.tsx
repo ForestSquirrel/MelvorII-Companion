@@ -1,27 +1,34 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { AreaInfo, Drop, EnemyDetail, EnemySummary } from "../api/types";
+import type { AreaInfo, EnemyDetail, EnemySummary } from "../api/types";
+import { DropTable } from "../components/DropTable";
 import { LocationCrumbs } from "../components/EdgeRow";
 import { EffectText } from "../components/EffectText";
 import { AttackText, EquipmentPanel } from "../components/EquipmentPanel";
 import { ItemIcon } from "../components/ItemIcon";
-import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useFetch } from "../data/useFetch";
-import { formatChance, formatNumber } from "../lib/format";
 
 type Selection = { kind: "area" | "enemy"; id: string };
 
 export interface EnemiesScreenProps {
   hostConnected: boolean;
   onOpenItem: (id: string) => void;
+  /** Open on this enemy or area (Ctrl+click from elsewhere); `seq` makes repeated jumps re-focus. */
+  focus?: { kind: "enemy" | "area"; id: string; seq: number };
 }
 
 /** Enemies grouped by area category → area/dungeon → enemy, with area and enemy details. */
-export function EnemiesScreen({ hostConnected, onOpenItem }: EnemiesScreenProps) {
+export function EnemiesScreen({ hostConnected, onOpenItem, focus }: EnemiesScreenProps) {
   const areas = useFetch(hostConnected ? api.areas : null, "areas");
   const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
   const [query, setQuery] = useState("");
-  const [selection, setSelection] = useState<Selection | undefined>();
+  const [selection, setSelection] = useState<Selection | undefined>(focus ? { kind: focus.kind, id: focus.id } : undefined);
+  const [focusSeq, setFocusSeq] = useState(focus?.seq);
+  if (focus && focus.seq !== focusSeq) {
+    // A new jump while the screen is already open: adjust state during render (no effect needed).
+    setFocusSeq(focus.seq);
+    setSelection({ kind: focus.kind, id: focus.id });
+  }
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
   const byId = useMemo(() => new Map((enemies.value ?? []).map((e) => [e.id, e])), [enemies.value]);
@@ -147,40 +154,6 @@ export function EnemiesScreen({ hostConnected, onOpenItem }: EnemiesScreenProps)
         </div>
       </div>
     </div>
-  );
-}
-
-function DropTable({ drops, onOpenItem }: { drops: Drop[]; onOpenItem: (id: string) => void }) {
-  return (
-    <table className="drop-table">
-      <thead>
-        <tr>
-          <th>Item</th>
-          <th>Amount</th>
-          <th>Chance</th>
-          <th>1 in</th>
-        </tr>
-      </thead>
-      <tbody>
-        {drops.map((d, i) => (
-          <tr
-            key={`${d.ref.id}-${i}`}
-            className={d.ref.type === "Item" ? "drop-row drop-row--link" : "drop-row"}
-            onClick={() => d.ref.type === "Item" && onOpenItem(d.ref.id)}
-          >
-            <td>
-              <ObjectRefChip objectRef={d.ref} />
-            </td>
-            <td>
-              {d.min === undefined ? "1" : formatNumber(d.min)}
-              {d.max !== undefined && d.max !== d.min ? `–${formatNumber(d.max)}` : ""}
-            </td>
-            <td>{d.fixed || d.chance === undefined ? "Always" : formatChance(d.chance)}</td>
-            <td>{d.fixed || d.chance === undefined || d.chance <= 0 ? "—" : formatNumber(Math.round(1 / d.chance))}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
   );
 }
 

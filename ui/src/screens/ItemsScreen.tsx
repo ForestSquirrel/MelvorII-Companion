@@ -20,13 +20,34 @@ export interface ItemsScreenProps {
   onSelect: (item: ItemSummary) => void;
 }
 
+type ListRow = { kind: "header"; group: string; count: number } | { kind: "items"; items: ItemSummary[] };
+
+const NO_SOURCE = "No known source";
+
+/** Where an item is obtained (host-computed); mock items fall back to their category. */
+function sourcesOf(item: ItemSummary): string[] {
+  if (item.obtainedFrom) return item.obtainedFrom.length > 0 ? item.obtainedFrom : [NO_SOURCE];
+  return [item.category];
+}
+
+const SPECIAL_ICONS: Record<string, string> = {
+  Bank: "Assets/Icons/Bank.png",
+  Shop: "Assets/Icons/Shop.png",
+  Quests: "Assets/Icons/Quests.png",
+};
+
+/** Skills use Assets/Icons/<Skill>.png like the host's skill groups. */
+function groupIcon(group: string): string | undefined {
+  if (group === NO_SOURCE) return undefined;
+  return SPECIAL_ICONS[group] ?? `Assets/Icons/${group}.png`;
+}
+
 export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
   const { items, loading, error } = useGameData();
-  // Skill/bank-tag chips: selecting several shows items tagged with any of them.
-  const tagsOf = (item: ItemSummary) => item.tags ?? [item.category];
+  // Chips are acquisition sources (where an item is obtained), never where it is used.
   const tagCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const i of items) for (const t of tagsOf(i)) counts.set(t, (counts.get(t) ?? 0) + 1);
+    for (const i of items) for (const t of sourcesOf(i)) counts.set(t, (counts.get(t) ?? 0) + 1);
     return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [items]);
   const [selectedTags, setSelectedTags] = useState<ReadonlySet<string>>(new Set());
@@ -37,6 +58,8 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
       else next.add(t);
       return next;
     });
+  const [matchAll, setMatchAll] = useState(false);
+  const [grouped, setGrouped] = useState(true);
   const [query, setQuery] = useState("");
   const [foundFilter, setFoundFilter] = useState<FoundFilter>("all");
   const [columns, setColumns] = useState(4);
@@ -62,20 +85,42 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
   const filtered = useMemo(() => {
     const needle = deferredQuery.trim().toLowerCase();
     return items.filter((item) => {
-      if (selectedTags.size > 0 && !tagsOf(item).some((t) => selectedTags.has(t))) return false;
+      if (selectedTags.size > 0) {
+        const src = sourcesOf(item);
+        const ok = matchAll ? [...selectedTags].every((t) => src.includes(t)) : src.some((t) => selectedTags.has(t));
+        if (!ok) return false;
+      }
       if (foundFilter === "found" && item.found !== true) return false;
       if (foundFilter === "missing" && item.found !== false) return false;
       if (needle && !item.name.toLowerCase().includes(needle)) return false;
       return true;
     });
-  }, [items, selectedTags, deferredQuery, foundFilter]);
+  }, [items, selectedTags, matchAll, deferredQuery, foundFilter]);
 
-  const rowCount = Math.ceil(filtered.length / columns);
+  // Rows for the virtual list: a header per source group, then that group's items in grid rows.
+  // An item obtained several ways appears under each of its (shown) groups.
+  const listRows = useMemo<ListRow[]>(() => {
+    const chunk = (list: ItemSummary[]): ListRow[] => {
+      const out: ListRow[] = [];
+      for (let i = 0; i < list.length; i += columns) out.push({ kind: "items", items: list.slice(i, i + columns) });
+      return out;
+    };
+    if (!grouped) return chunk(filtered);
+    const groups = selectedTags.size > 0 ? [...selectedTags].sort() : tagCounts.map(([t]) => t);
+    const out: ListRow[] = [];
+    for (const g of groups) {
+      const members = filtered.filter((i) => sourcesOf(i).includes(g));
+      if (members.length === 0) continue;
+      out.push({ kind: "header", group: g, count: members.length });
+      out.push(...chunk(members));
+    }
+    return out;
+  }, [filtered, grouped, selectedTags, tagCounts, columns]);
 
   const virtualizer = useVirtualizer({
-    count: rowCount,
+    count: listRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 76,
+    estimateSize: (i) => (listRows[i]?.kind === "header" ? 40 : 76),
     overscan: 8,
     paddingStart: 14,
     paddingEnd: 20,
@@ -83,7 +128,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [selectedTags, foundFilter, deferredQuery]);
+  }, [selectedTags, matchAll, grouped, foundFilter, deferredQuery]);
 
   const rows = virtualizer.getVirtualItems();
 
@@ -137,8 +182,9 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
             onClick={() => toggleTag(tag)}
             title={`${count} items`}
           >
-            <ItemIcon icon={`Assets/Icons/${tag}.png`} name={tag} size={18} />
-            {tag.replace(/([a-z])([A-Z])/g, "$1 $2")}
+            {groupIcon(tag) ? <ItemIcon icon={groupIcon(tag)} name={tag} size={18} /> : null}
+            {tag}
+            <span className="tab-count">{count}</span>
           </button>
         ))}
         {selectedTags.size > 0 ? (
@@ -146,6 +192,15 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
             Clear
           </button>
         ) : null}
+        <span className="tag-bar-spacer" />
+        <label className="toggle" title="Only items obtained from every selected source">
+          <input type="checkbox" checked={matchAll} onChange={(e) => setMatchAll(e.target.checked)} />
+          Must match all selected
+        </label>
+        <label className="toggle" title="Group items by where they are obtained (items can appear in several groups)">
+          <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
+          Group by source
+        </label>
       </div>
 
       <div className="items-meta">
@@ -184,8 +239,22 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
         ) : (
           <div className="items-virtual" style={{ height: virtualizer.getTotalSize() }}>
             {rows.map((virtualRow) => {
-              const start = virtualRow.index * columns;
-              const rowItems = filtered.slice(start, start + columns);
+              const row = listRows[virtualRow.index];
+              if (!row) return null;
+              if (row.kind === "header") {
+                return (
+                  <div
+                    key={virtualRow.key}
+                    className="item-group-head"
+                    style={{ height: virtualRow.size, transform: `translateY(${virtualRow.start}px)` }}
+                  >
+                    {groupIcon(row.group) ? <ItemIcon icon={groupIcon(row.group)} name={row.group} size={20} /> : null}
+                    <span>{row.group}</span>
+                    <span className="tab-count">{formatNumber(row.count)}</span>
+                  </div>
+                );
+              }
+              const rowItems = row.items;
               return (
                 <div
                   key={virtualRow.key}
@@ -216,7 +285,9 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
                         <ItemIcon icon={item.icon} name={item.name} size={34} />
                         <span className="item-card-body">
                           <span className="item-card-name">{item.name}</span>
-                          <span className="item-card-category">{item.category}</span>
+                          <span className="item-card-category" title={sourcesOf(item).join(", ")}>
+                            {sourcesOf(item).join(", ")}
+                          </span>
                         </span>
                         <span className="item-card-owned" title="Owned">
                           {formatOwned(item.owned)}

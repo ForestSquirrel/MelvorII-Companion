@@ -118,3 +118,29 @@ public class RoundTwoTests
         }
     }
 }
+
+public class ObtainedFromTests
+{
+    [GameDataFact]
+    public void Oak_logs_are_obtained_not_used_groups()
+    {
+        var skills = new Skills(TestEnv.Data, TestEnv.Index);
+        var loc = new Locations(TestEnv.Data, TestEnv.Index, skills);
+        var groups = TestEnv.Index.SourcesOf("MelvorBase:OakLog")
+            .Where(e => loc.UnavailableReason(e.SourceType, e.SourceId) is null)
+            .Select(e => skills.GroupOf(e.SourceType, e.SourceId)?.Name).OfType<string>().ToHashSet();
+        Assert.Equal(new HashSet<string> { "Woodcutting", "Farming", "Combat", "Thieving", "Quests" }, groups);
+    }
+
+    [GameDataFact]
+    public void Every_openable_table_sums_to_one()
+    {
+        foreach (var item in TestEnv.Data.OfType("Item"))
+        {
+            var table = TestEnv.Index.Outgoing(item.Id)
+                .Where(e => e.SourceType == "Item" && e.Path.Contains("Openable.DropTable")).ToList();
+            if (table.Count == 0) continue;
+            Assert.Equal(1.0, table.Sum(e => e.Chance ?? 0), 6);
+        }
+    }
+}

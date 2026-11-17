@@ -29,6 +29,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
   const [screen, setScreen] = useState<ScreenId>("items");
   const [selectedId, setSelectedId] = useState<string | undefined>();
   const [pickingSave, setPickingSave] = useState(false);
+  const [enemyFocus, setEnemyFocus] = useState<{ kind: "enemy" | "area"; id: string; seq: number } | undefined>();
 
   const selectedItem = (selectedId ? lookup(selectedId) : undefined) ?? items[0];
 
@@ -52,9 +53,16 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
     setScreen("detail");
     setPickingSave(false);
   };
+  const openEnemies = (kind: "enemy" | "area", id: string) => {
+    setEnemyFocus({ kind, id, seq: Date.now() });
+    setScreen("enemies");
+    setPickingSave(false);
+  };
 
   return (
-    <NavigationContext.Provider value={{ openItem }}>
+    <NavigationContext.Provider
+      value={{ openItem, openEnemy: (id) => openEnemies("enemy", id), openArea: (id) => openEnemies("area", id) }}
+    >
     <AppShell
       screen={screen}
       onNavigate={setScreen}
@@ -89,6 +97,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && screen === "enemies" ? (
         <EnemiesScreen
           hostConnected={host.mode === "host"}
+          focus={enemyFocus}
           onOpenItem={(id) => {
             setSelectedId(id);
             setScreen("detail");

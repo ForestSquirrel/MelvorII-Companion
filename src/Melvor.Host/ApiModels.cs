@@ -8,7 +8,9 @@ public sealed record PriceDto(ObjectRefDto Currency, double Amount);
 
 public sealed record ItemSummaryDto(
     string Id, string Type, string Name, string? Icon, string Category,
-    PriceDto? SellsFor, long? Owned, bool? Found, IReadOnlyList<string> Tags);
+    PriceDto? SellsFor, long? Owned, bool? Found, IReadOnlyList<string> Tags,
+    /// <summary>Where the item is obtained (skills, Combat, Bank, Shop, Quests), best first; never "used in".</summary>
+    IReadOnlyList<string> ObtainedFrom);
 
 /// <summary>Bank tag (mostly skills) with its icon, for the item filter chips.</summary>
 public sealed record TagDto(string Id, string Name, string Icon, int Count);
@@ -95,7 +97,9 @@ public sealed record ItemDetailDto(
     string Id, string Type, string Name, string? Icon, string Category,
     PriceDto? SellsFor, long? Owned, bool? Found, string? Description,
     IReadOnlyList<IndexEdgeDto> Sources, IReadOnlyList<IndexEdgeDto> Uses, int? CycleGroup,
-    EquipmentDto? Equipment);
+    EquipmentDto? Equipment,
+    /// <summary>Openable items (chests, geodes…): what one opening gives (one table roll + guaranteed items).</summary>
+    IReadOnlyList<DropDto>? Contents);
 
 public sealed record SyncStatusDto(
     string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId);

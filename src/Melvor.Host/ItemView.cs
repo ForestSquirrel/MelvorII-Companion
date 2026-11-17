@@ -44,7 +44,29 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
     private string? Unavailable(IndexEdge e) => lk.Locations.UnavailableReason(e.SourceType, e.SourceId);
 
-    private string? Jump(IndexEdge e) => e.SourceType == ItemType ? e.SourceId : Index.MainOutputOf(e.SourceType, e.SourceId);
+    /// <summary>Ctrl+click target for items; enemies/areas are opened by their own type in the UI.</summary>
+    private string? Jump(IndexEdge e) => e.SourceType switch
+    {
+        ItemType => e.SourceId,
+        "Enemy" or "Dungeon" or "CombatArea" => null,
+        _ => Index.MainOutputOf(e.SourceType, e.SourceId),
+    };
+
+    private Dictionary<string, List<string>>? _sourceGroups;
+
+    /// <summary>
+    /// Item → acquisition groups (skill / Combat / Bank / Shop / Quests), from available sources only,
+    /// ordered like the tree ranks ways (crafted first, then rewards, then drops).
+    /// </summary>
+    private IReadOnlyList<string> SourceGroups(string itemId)
+    {
+        _sourceGroups ??= Data.OfType(ItemType).ToDictionary(i => i.Id, i => Index.SourcesOf(i.Id)
+            .Where(e => lk.Locations.UnavailableReason(e.SourceType, e.SourceId) is null)
+            .OrderBy(e => e.Role)
+            .Select(e => Skills.GroupOf(e.SourceType, e.SourceId)?.Name)
+            .OfType<string>().Distinct().ToList());
+        return _sourceGroups.TryGetValue(itemId, out var g) ? g : [];
+    }
 
     private long? Owned(string id) => save?.Current is null ? null : save.Bank.GetValueOrDefault(id);
 
@@ -68,11 +90,16 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
     private static string Category(GameObject item) => Tags(item).FirstOrDefault() ?? "Other";
 
-    /// <summary>All bank tags with item counts and icons (Assets/Icons/&lt;Tag&gt;.png, like skills).</summary>
-    public IReadOnlyList<TagDto> AllTags() => Data.OfType(ItemType)
-        .SelectMany(Tags).GroupBy(t => t)
-        .Select(g => new TagDto(g.Key, Skills.Humanize(g.Key), $"Assets/Icons/{g.Key}.png", g.Count()))
-        .OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
+    /// <summary>Acquisition groups with item counts and icons, for the filter chips.</summary>
+    public IReadOnlyList<TagDto> AllTags()
+    {
+        var icons = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var e in Index.Edges.Where(e => e.TargetType == ItemType && e.Role.IsSource()))
+            if (Skills.GroupOf(e.SourceType, e.SourceId) is { } g) icons.TryAdd(g.Name, g.Icon);
+        return Data.OfType(ItemType).SelectMany(i => SourceGroups(i.Id)).GroupBy(t => t)
+            .Select(g => new TagDto(g.Key, g.Key, icons.GetValueOrDefault(g.Key, $"Assets/Icons/{g.Key}.png"), g.Count()))
+            .OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
+    }
 
     private PriceDto? SellsFor(GameObject item)
     {
@@ -91,7 +118,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     };
 
     public ItemSummaryDto Summary(GameObject i) =>
-        new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id), Tags(i));
+        new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id), Tags(i), SourceGroups(i.Id));
 
     public IReadOnlyList<ItemSummaryDto> Items() => Data.OfType(ItemType).Select(Summary).ToList();
 
@@ -112,7 +139,22 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             Index.SourcesOf(id).Select(Dto).OrderBy(x => x.Unavailable is not null).ToList(),
             Index.UsesOf(id).Select(Dto).ToList(),
             Index.CycleGroupOf(id),
-            Equipment(i));
+            Equipment(i),
+            Contents(id));
+    }
+
+    /// <summary>
+    /// What opening the item gives. ItemOpeningComponent: per opening, one roll on the weighted
+    /// DropTable plus every AlwaysDrops entry (the index's chance is weight ÷ total).
+    /// </summary>
+    private IReadOnlyList<DropDto>? Contents(string id)
+    {
+        var list = Index.Outgoing(id)
+            .Where(e => e.SourceType == ItemType && e.Role.IsSource() && e.Path.Contains("Openable", StringComparison.Ordinal))
+            .Select(e => new DropDto(Ref(e.TargetType!, e.TargetId), e.Quantity ?? e.MinQuantity, e.Quantity is null ? e.MaxQuantity : null,
+                e.Chance, e.Path.Contains("AlwaysDrops", StringComparison.Ordinal)))
+            .OrderByDescending(d => d.Fixed).ThenByDescending(d => d.Chance ?? 1).ToList();
+        return list.Count == 0 ? null : list;
     }
 
     /// <summary>Equipment capability: slot, requirement to equip, stats, effects, special attacks.</summary>
