@@ -2734,3 +2734,12 @@ button.sync-badge:focus-visible,
   color: var(--text-faint);
   text-decoration: line-through;
 }
+
+.banner-notes {
+  margin-top: 6px;
+  color: var(--text-muted);
+}
+
+.banner-notes summary {
+  cursor: pointer;
+}

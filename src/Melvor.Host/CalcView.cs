@@ -18,8 +18,8 @@ public sealed record WoodcuttingRowDto(
     double CutsPerHour, double LogsPerHour, double XpPerHour,
     ObjectRefDto Product, IReadOnlyList<ItemRateDto> Extras, IReadOnlyList<StatDto2> Breakdown);
 
-public sealed record SkillCalcDto<T>(string Skill, int Level, double Xp, int ModifierCount, IReadOnlyList<string> NotYetRead,
-    IReadOnlyList<string> NotModelled, IReadOnlyList<T> Rows);
+public sealed record SkillCalcDto<T>(string Skill, int Level, double Xp, int ModifierCount, IReadOnlyList<string> Read,
+    IReadOnlyList<string> NotYetRead, IReadOnlyList<string> Notes, IReadOnlyList<string> NotModelled, IReadOnlyList<T> Rows);
 
 /// <summary>Skill calculators fed by the synced save's modifiers.</summary>
 internal sealed class CalcView(Lookups lk, SaveWatcher? save)
@@ -59,7 +59,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 r.ExtraItems.Select(x => new ItemRateDto(lk.Ref("Item", x.ItemId), x.PerHour, x.Chance, x.Quantity, x.When)).ToList(),
                 r.Breakdown.Select(Stat).ToList());
         }).ToList();
-        return new SkillCalcDto<WoodcuttingRowDto>("Woodcutting", level, xp, mods.Entries.Count, mods.NotYetRead,
-            ["Overgrowth effects"], rows);
+        return new SkillCalcDto<WoodcuttingRowDto>("Woodcutting", level, xp, mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead,
+            mods.Notes, ["Overgrowth effects"], rows);
     }
 }

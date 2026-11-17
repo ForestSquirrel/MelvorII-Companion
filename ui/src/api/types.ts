@@ -424,6 +424,10 @@ export interface SkillCalc<T> {
   level: number;
   xp: number;
   modifierCount: number;
+  /** Modifier sources read from the save. */
+  read: string[];
+  /** Caveats about read sources (e.g. a guild rank that may be higher). */
+  notes: string[];
   /** Modifier sources in the game not read from the save yet (numbers may be off by these). */
   notYetRead: string[];
   /** Mechanics of this skill not modelled yet. */

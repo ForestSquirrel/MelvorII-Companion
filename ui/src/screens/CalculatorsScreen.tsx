@@ -48,12 +48,22 @@ function Coverage({ calc }: { calc: SkillCalc<unknown> }) {
       <strong>
         {calc.skill} level {calc.level}
       </strong>{" "}
-      · {formatNumber(calc.modifierCount)} modifiers counted from worn gear, toolbelts and shop purchases.{" "}
+      · {formatNumber(calc.modifierCount)} modifiers counted from {calc.read.join(", ")}.{" "}
       <span title={calc.notYetRead.join("\n")}>
         Not read from the save yet: {calc.notYetRead.join(", ")}.
       </span>
       {calc.notModelled.length > 0 ? ` Not modelled: ${calc.notModelled.join(", ")}.` : ""} Numbers can be off by these; expand a row to see
       exactly what was counted.
+      {calc.notes.length > 0 ? (
+        <details className="banner-notes">
+          <summary>{calc.notes.length} caveat{calc.notes.length === 1 ? "" : "s"}</summary>
+          <ul>
+            {calc.notes.map((n, i) => (
+              <li key={i}>{n}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </div>
   );
 }

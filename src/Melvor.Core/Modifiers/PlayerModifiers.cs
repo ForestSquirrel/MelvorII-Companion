@@ -11,11 +11,17 @@ namespace Melvor.Core.Modifiers;
 /// </summary>
 public static class PlayerModifiers
 {
-    /// <summary>Modifier sources in the game (ModifierSystem callers) not read from the save yet.</summary>
-    public static readonly string[] Pending =
-    [
-        "Agility obstacles", "Fishing bait", "Hunting/Ranching/Farming state", "Prayers", "Rare events",
-    ];
+    /// <summary>Modifier sources read from the save.</summary>
+    public static readonly string[] Read =
+        ["Equipment (+ sets)", "Toolbelts", "Shop", "Mastery Guild", "Pets", "Astrology", "Bonfire"];
+
+    /// <summary>
+    /// Modifier sources in the game (ModifierSystem callers) not read from the save yet that can reach
+    /// any skill. Skill-local state (agility obstacles/techniques, fishing bait, hunting, ranching,
+    /// farming plots, thieving locations) only affects its own skill and is listed by that skill's
+    /// calculator; prayers, combat areas/passives, food and spells are combat-only (Phase 3).
+    /// </summary>
+    public static readonly string[] Pending = ["Rare bonus events (temporary)"];
 
     public static ModifierSet Build(GameData data, SaveFile? save)
     {
