@@ -43,8 +43,32 @@ public sealed class ModifierSet
     /// <summary>Mastery Guild standings the guild bonuses were taken from.</summary>
     public IReadOnlyList<Melvor.Core.Progress.GuildStanding> Guild { get; set; } = [];
 
+    /// <summary>Copies another set's entries and notes (to add calculator options on top).</summary>
+    public void AddEntries(ModifierSet other)
+    {
+        _entries.AddRange(other._entries);
+        NotYetRead.AddRange(other.NotYetRead);
+        Notes.AddRange(other.Notes);
+        Guild = other.Guild;
+    }
+
     /// <summary>Adds a bonuses block { Global[], Component[] } (or a bare component modifier list) × multiplier.</summary>
-    public void Add(ModifierSource source, JsonElement bonuses, double multiplier = 1)
+    public void Add(ModifierSource source, JsonElement bonuses, double multiplier = 1) => Add(source, bonuses, multiplier, null);
+
+    /// <summary>
+    /// Same, for modifier templates: context fields set to "Placeholder:Placeholder" are filled from
+    /// <paramref name="placeholders"/> (e.g. Category → the thieving location), as CreateModifiers does.
+    /// </summary>
+    public void Add(ModifierSource source, JsonElement bonuses, double multiplier, IReadOnlyDictionary<string, string>? placeholders)
+    {
+        _placeholders = placeholders;
+        try { AddInner(source, bonuses, multiplier); }
+        finally { _placeholders = null; }
+    }
+
+    private IReadOnlyDictionary<string, string>? _placeholders;
+
+    private void AddInner(ModifierSource source, JsonElement bonuses, double multiplier)
     {
         if (bonuses.ValueKind == JsonValueKind.Array)
         {
@@ -67,15 +91,16 @@ public sealed class ModifierSet
         if (!m.TryGetProperty("Stat", out var stat) || stat.ValueKind != JsonValueKind.Object) return;
         string statsType = stat.GetProperty("StatsType").GetString()!;
         string name = stat.GetProperty("Name").GetString()!;
-        _entries.Add(new ModifierEntry(source, statsType, name, ContextOf(m, "LocalContext"), Num(m, "Value") * multiplier, IsGlobal: false,
-            m.TryGetProperty("FromContext", out var fc) && fc.ValueKind == JsonValueKind.Object ? ContextOf(m, "FromContext") : null,
+        _entries.Add(new ModifierEntry(source, statsType, name, ContextOf(m, "LocalContext", _placeholders), Num(m, "Value") * multiplier, IsGlobal: false,
+            m.TryGetProperty("FromContext", out var fc) && fc.ValueKind == JsonValueKind.Object ? ContextOf(m, "FromContext", _placeholders) : null,
             Unevaluated(m)));
     }
 
     private static readonly IReadOnlySet<string> EmptySet = new HashSet<string>();
 
     /// <summary>LocalContext → context object keys; null fields are "any".</summary>
-    public static IReadOnlySet<string> ContextOf(JsonElement modifier, string field = "LocalContext")
+    public static IReadOnlySet<string> ContextOf(JsonElement modifier, string field = "LocalContext",
+        IReadOnlyDictionary<string, string>? placeholders = null)
     {
         var set = new HashSet<string>(StringComparer.Ordinal);
         if (!modifier.TryGetProperty(field, out var lc) || lc.ValueKind != JsonValueKind.Object) return set;
@@ -84,7 +109,11 @@ public sealed class ModifierSet
             if (p.Value.ValueKind == JsonValueKind.Object && p.Value.TryGetProperty("Entity", out var e) && p.Value.TryGetProperty("Component", out var comp))
                 set.Add(ComponentKey(e.GetString()!, comp.GetString()!));
             else if (p.Value.ValueKind == JsonValueKind.String)
-                set.Add($"{p.Name}={p.Value.GetString()}");
+            {
+                string id = p.Value.GetString()!;
+                if (id == "Placeholder:Placeholder" && placeholders is not null && placeholders.TryGetValue(p.Name, out var filled)) id = filled;
+                set.Add($"{p.Name}={id}");
+            }
         }
         return set;
     }

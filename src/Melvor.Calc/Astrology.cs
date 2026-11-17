@@ -1,0 +1,95 @@
+using System.Text.Json;
+using Melvor.Core.Data;
+using Melvor.Core.Modifiers;
+using Melvor.Core.Progress;
+
+namespace Melvor.Calc;
+
+public sealed record EventRate(string Id, string Name, string Kind, double Chance, double PerHour);
+
+public sealed record AstrologyResult(
+    string ConstellationId, string Name, string? Icon, int LevelRequired, string? Requirement, bool Unlocked,
+    double IntervalMs, double KnowledgePerStudy, double XpPerStudy, double StudiesPerHour, double XpPerHour, double KnowledgePerHour,
+    double Knowledge, int MinorNodesUnlocked, int MinorNodesAvailable, double? KnowledgeToNextNode, double? HoursToNextNode,
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<EventRate> Events, IReadOnlyList<StatBreakdown> Breakdown);
+
+/// <summary>
+/// Astrology, ported from AstrologyActionComponent / AstrologyActionStats (0.11.6). Each study takes
+/// Interval and gives knowledge (base + flat) × (1 + %), XP, and rolls every event (the global ones and
+/// the constellation's) with chance × (1 + %) + flat. Item events give base + uniform(0, level ×
+/// scaling) items. Knowledge unlocks minor nodes at the constellation's thresholds; those nodes raise
+/// knowledge, so the rate grows as you study (shown for the current state).
+/// </summary>
+public static class Astrology
+{
+    public const string Entity = "MelvorBase:Astrology";
+    private const string StatsType = "MelvorBase:AstrologyAction";
+
+    public static IReadOnlyList<AstrologyResult> All(GameData data, ModifierSet mods, int level, PlayerState? state)
+    {
+        var global = data.Get(GameData.EntityConfigType, Entity) is { } cfg && cfg.Json.TryGetProperty("GlobalEvents", out var ge)
+            ? ge.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).OfType<string>().ToList() : [];
+        return data.OfType("AstrologyConstellation").Select(c => Calculate(data, c, mods, level, state, global))
+            .OrderBy(r => r.LevelRequired).ToList();
+    }
+
+    public static AstrologyResult Calculate(GameData data, GameObject con, ModifierSet mods, int level, PlayerState? state, IReadOnlyList<string> globalEvents)
+    {
+        var j = con.Json;
+        var a = new ActionCtx(mods, Entity, StatsType, "Action", ("Constellation", con.Id));
+
+        var flatI = a.Q("FlatInterval", "GlobalFlatActionInterval");
+        var pctI = a.Q("PercentInterval", "GlobalPercentActionInterval");
+        double baseI = ActionCtx.Num(j, "BaseInterval");
+        double interval = Math.Floor((baseI + flatI.Total) * (1 + pctI.Total));
+        a.Add("Interval", interval, $"floor(({baseI} + flat) × (1 + percent))", ("FlatInterval", flatI), ("PercentInterval", pctI));
+
+        var flatK = a.Q("FlatKnowledge");
+        var pctK = a.Q("PercentKnowledge");
+        double baseK = ActionCtx.Num(j, "BaseKnowledge");
+        double knowledge = Math.Max((baseK + flatK.Total) * (1 + pctK.Total), 0);
+        a.Add("Knowledge per study", knowledge, $"({baseK} + flat) × (1 + percent)", ("FlatKnowledge", flatK), ("PercentKnowledge", pctK));
+
+        double xp = a.Xp(ActionCtx.Num(j, "BaseExperience"));
+        double studies = interval > 0 ? 3_600_000 / interval : 0;
+        double dbl = Math.Clamp(a.Q("ItemDoublingChance").Total, 0, 1);
+
+        var items = new List<ItemRate>();
+        var events = new List<EventRate>();
+        var eventIds = globalEvents.Concat(j.TryGetProperty("Events", out var ev) ? ev.EnumerateArray().Select(x => x.GetString()).OfType<string>() : []);
+        foreach (var id in eventIds)
+        {
+            var e = data.Get("AstrologyItemEvent", id) ?? data.Get("AstrologyTableEvent", id) ?? data.Get("AstrologyObservationEvent", id)
+                ?? data.Get("AstrologyBonusesEvent", id);
+            if (e is null || e.Type == "AstrologyObservationEvent") continue; // observations give nothing
+            if (state is not null && e.Json.TryGetProperty("Requirements", out var req) && state.AllMet(req) == false) continue;
+            var ectx = new HashSet<string>(a.Context) { $"Event={id}" };
+            double pct = mods.Query(StatsType, "PercentEventChance", ectx).Total;
+            double flat = mods.Query(StatsType, "FlatEventChance", ectx).Total;
+            double chance = Math.Clamp(ActionCtx.Num(e.Json, "Chance") * (1 + pct) + flat, 0, 1);
+            events.Add(new EventRate(id, e.DisplayName ?? id, Skills.Name(e.Type.Replace("Astrology", "").Replace("Event", "")), chance, studies * chance));
+            if (e.Type == "AstrologyItemEvent" && ActionCtx.Str(e.Json, "Item") is { } item)
+            {
+                double qty = ActionCtx.Num(e.Json, "BaseQuantity") + level * ActionCtx.Num(e.Json, "LevelScalingQuantity") / 2;
+                items.Add(new ItemRate(item, studies * chance * qty * (1 + dbl), chance, (int)qty, $"event: {e.DisplayName}"));
+            }
+        }
+
+        // Progress to the next minor node, from the save's knowledge.
+        var thresholds = j.TryGetProperty("MinorNodeUnlockKnowledge", out var th) ? th.EnumerateArray().Select(x => x.GetDouble()).ToList() : [];
+        var saved = state?.Astrology.GetValueOrDefault(con.Id);
+        double have = saved?.Knowledge ?? 0;
+        int available = thresholds.Count(t => have >= t);
+        double? toNext = available < thresholds.Count ? thresholds[available] - have : null;
+        double? hours = toNext is { } n && knowledge > 0 && studies > 0 ? n / (knowledge * studies) : null;
+
+        int lvl = ActionCtx.LevelRequired(con, Entity);
+        bool? met = state is null ? null : state.AllMet(j.TryGetProperty("SecondaryRequirements", out var sr) ? sr : default);
+        string? requirement = j.TryGetProperty("SecondaryRequirements", out var sr2) && sr2.ValueKind == JsonValueKind.Array && sr2.GetArrayLength() > 0
+            ? string.Join(", ", sr2.EnumerateArray().Select(r => r.TryGetProperty("Data", out var d) && d.TryGetProperty("Component", out var c)
+                ? $"{Skills.Name(ActionCtx.Str(c, "Entity") ?? "")} {ActionCtx.Num(d, "Level")}" : "")) : null;
+        return new AstrologyResult(con.Id, con.DisplayName ?? con.Id, con.Icon, lvl, requirement, level >= lvl && met != false,
+            interval, knowledge, xp, studies, studies * xp, studies * knowledge, have, saved?.Minor.Count ?? 0, available, toNext, hours,
+            items, events, a.Breakdown);
+    }
+}

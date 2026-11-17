@@ -154,7 +154,8 @@ internal static class RoleTableData
         ["MasteryGuildTask|TriggerGoal<EquipmentItemEquipped>.Data.Item"] = Ref(Item),
         ["MasteryGuildTask|TriggerGoal<RanchingSameAnimalCount>.Data.Animal"] = Ref("RanchingAnimal"),
         ["MasteryGuildTask|TriggerGoal<ToolbeltItemEquipped>.Data.Item"] = Ref(Item),
-        // Always null in 0.11.6 data; classified so a future non-null value is reviewed via its targets.
+        // Ores' smelted bar (e.g. Copper Ore → Copper Bar): only drops with a BarItemChance bonus (base 0),
+        // so it isn't listed as a way to get the bar; the Mining calculator shows it when the bonus exists.
         ["MiningRecipe|BarItem"] = Ref(Item),
         ["Quest|Steps[].TasksInOrder[].Goals[]<ArtisanCreateRecipe>.Data.Recipe"] = Ref("ArtisanRecipe"),
         ["Quest|Steps[].TasksInOrder[].Goals[]<FarmingPlantRecipe>.Data.Recipe"] = Ref("FarmingRecipe"),

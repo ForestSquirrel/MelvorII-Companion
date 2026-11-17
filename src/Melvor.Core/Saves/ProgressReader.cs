@@ -62,7 +62,7 @@ public static class ProgressReader
 }
 
 /// <summary>Unlocked astrology nodes of one constellation.</summary>
-public sealed record ConstellationNodes(IReadOnlyList<string> Minor, IReadOnlyList<string> Major);
+public sealed record ConstellationNodes(IReadOnlyList<string> Minor, IReadOnlyList<string> Major, double Knowledge = 0);
 
 public static class MoreProgressReader
 {
@@ -103,10 +103,10 @@ public static class MoreProgressReader
             string constellation = r.ReadString();
             byte[] region = r.ReadBytes(r.ReadInt32());
             using var c = new BinaryReader(new MemoryStream(region), Encoding.UTF8);
-            c.ReadDouble();
+            double knowledge = c.ReadDouble();
             var minor = Enumerable.Range(0, c.ReadInt32()).Select(_ => c.ReadString()).ToList();
             var major = Enumerable.Range(0, c.ReadInt32()).Select(_ => c.ReadString()).ToList();
-            result[constellation] = new ConstellationNodes(minor, major);
+            result[constellation] = new ConstellationNodes(minor, major, knowledge);
         }
         return result;
     }

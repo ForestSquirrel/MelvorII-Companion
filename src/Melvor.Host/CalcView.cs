@@ -1,5 +1,6 @@
 using Melvor.Calc;
 using Melvor.Core.Modifiers;
+using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -12,54 +13,227 @@ public sealed record StatDto2(string Name, double Value, string Formula, IReadOn
 
 public sealed record ItemRateDto(ObjectRefDto Item, double PerHour, double Chance, int Quantity, string When);
 
-public sealed record WoodcuttingRowDto(
-    string Id, string Name, string? Icon, int LevelRequired, string? Requirement, bool Unlocked,
-    double IntervalMs, int MaxHealth, double HitsPerCut, double LogsPerCut, double XpPerCut,
-    double CutsPerHour, double LogsPerHour, double XpPerHour,
-    ObjectRefDto Product, IReadOnlyList<ItemRateDto> Extras, IReadOnlyList<StatDto2> Breakdown);
+/// <summary>A column of a calculator table. Format: seconds (value in ms), percent, number, int, hours.</summary>
+public sealed record CalcColumnDto(string Key, string Label, string Format, bool Sortable = false, bool Primary = false);
 
-public sealed record SkillCalcDto<T>(string Skill, int Level, double Xp, int ModifierCount, IReadOnlyList<string> Read,
-    IReadOnlyList<string> NotYetRead, IReadOnlyList<string> Notes, IReadOnlyList<string> NotModelled, IReadOnlyList<T> Rows);
+public sealed record CalcRowDto(
+    string Id, string Name, string? Icon, string? Group, int LevelRequired, string? Requirement, bool Unlocked,
+    IReadOnlyDictionary<string, double?> Values,
+    IReadOnlyList<ItemRateDto> Items, IReadOnlyList<ItemRateDto> Costs, IReadOnlyList<StatDto2> Breakdown);
 
-/// <summary>Skill calculators fed by the synced save's modifiers.</summary>
+public sealed record CalcOptionDto(string Key, string Label, IReadOnlyList<ObjectRefDto> Choices, string? Selected);
+
+public sealed record CalcTableDto(
+    string Skill, string Name, string Icon, int Level, int ModifierCount,
+    IReadOnlyList<string> Read, IReadOnlyList<string> NotYetRead, IReadOnlyList<string> Notes, IReadOnlyList<string> NotModelled,
+    IReadOnlyList<CalcColumnDto> Columns, IReadOnlyList<CalcOptionDto> Options, IReadOnlyList<CalcRowDto> Rows);
+
+public sealed record CalcSkillDto(string Key, string Name, string Icon, int Level);
+
+/// <summary>Skill calculators fed by the synced save's modifiers, as generic tables for the UI.</summary>
 internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 {
-    private (SaveFile? Save, ModifierSet Mods)? _cache;
+    private (SaveFile? Save, ModifierSet Mods, PlayerState? State)? _cache;
 
-    /// <summary>Modifiers are rebuilt only when a new save read arrives.</summary>
-    private ModifierSet Mods()
+    private static readonly (string Key, string Entity)[] Skills =
+    [
+        ("woodcutting", "MelvorBase:Woodcutting"), ("fishing", "MelvorBase:Fishing"), ("mining", "MelvorBase:Mining"),
+        ("thieving", "MelvorBase:Thieving"), ("smithing", "MelvorBase:Smithing"), ("crafting", "MelvorBase:Crafting"),
+        ("fletching", "MelvorBase:Fletching"), ("runecrafting", "MelvorBase:Runecrafting"), ("beastcrafting", "MelvorBase:Beastcrafting"),
+        ("firemaking", "MelvorBase:Firemaking"), ("cooking", "MelvorBase:Cooking"), ("astrology", "MelvorBase:Astrology"),
+    ];
+
+    /// <summary>Modifiers and player state are rebuilt only when a new save read arrives.</summary>
+    private (ModifierSet Mods, PlayerState? State) Load()
     {
         var current = save?.Current;
-        if (_cache is { } c && ReferenceEquals(c.Save, current)) return c.Mods;
+        if (_cache is { } c && ReferenceEquals(c.Save, current)) return (c.Mods, c.State);
         var mods = PlayerModifiers.Build(lk.Data, current);
-        _cache = (current, mods);
-        return mods;
+        var state = current is null ? null : new PlayerState(current);
+        _cache = (current, mods, state);
+        return (mods, state);
+    }
+
+    /// <summary>A copy of the player's modifiers to add calculator options (bait…) to.</summary>
+    private static ModifierSet Copy(ModifierSet mods)
+    {
+        var copy = new ModifierSet();
+        copy.AddEntries(mods);
+        return copy;
+    }
+
+    private int Level(PlayerState? state, string entity) => state is null ? 99 : state.Level(entity);
+
+    public IReadOnlyList<CalcSkillDto> List()
+    {
+        var (_, state) = Load();
+        return Skills.Select(s => new CalcSkillDto(s.Key, Melvor.Core.Data.Skills.Name(s.Entity), Melvor.Core.Data.Skills.Icon(s.Entity), Level(state, s.Entity))).ToList();
     }
 
     private static ModifierPartDto Part(ModifierPart p) => new(p.Stat, p.Total,
         p.Counted.Select(e => new ModifierEntryDto(e.Source.Kind, e.Source.Name, e.Value, null))
             .Concat(p.Skipped.Select(e => new ModifierEntryDto(e.Source.Kind, e.Source.Name, e.Value, e.Unevaluated))).ToList());
 
-    private static StatDto2 Stat(StatBreakdown b) => new(b.Name, b.Value, b.Formula, b.Parts.Select(Part).ToList());
+    private static IReadOnlyList<StatDto2> Stats(IEnumerable<StatBreakdown> b) =>
+        b.Select(s => new StatDto2(s.Name, s.Value, s.Formula, s.Parts.Select(Part).ToList())).ToList();
 
-    public SkillCalcDto<WoodcuttingRowDto> Woodcutting()
+    private IReadOnlyList<ItemRateDto> Items(IEnumerable<ItemRate> rates) =>
+        rates.Select(x => new ItemRateDto(lk.Ref("Item", x.ItemId), x.PerHour, x.Chance, x.Quantity, x.When)).ToList();
+
+    private ItemRateDto Currency(string id, double perHour, string when) => new(lk.Ref("Currency", id), perHour, 1, 0, when);
+
+    private IReadOnlyList<ItemRateDto> Costs(IEnumerable<IngredientRate> ing) =>
+        ing.Select(x => new ItemRateDto(lk.Ref(x.Type, x.Id), x.PerHour, 1, (int)Math.Round(x.PerAction), "spent")).ToList();
+
+    private string? Req(string type, string id) => lk.Data.Get(type, id) is { } o ? lk.Skills.DescribeRequirements(o) : null;
+
+    /// <summary>
+    /// Unlocked = the calculator's level check AND every requirement the save lets us check
+    /// (toolbelt items, shop purchases, statistics…). Unknown requirement kinds don't lock.
+    /// </summary>
+    private bool Unlocked(PlayerState? state, string type, string id, bool levelOk)
     {
-        var mods = Mods();
-        double xp = save?.Current?.ReadExperience().GetValueOrDefault(Melvor.Calc.Woodcutting.Entity) ?? 0;
-        int level = save?.Current is null ? 99 : ExperienceTable.LevelFromXp(xp);
-        var rows = Melvor.Calc.Woodcutting.All(lk.Data, lk.Skills, mods, level).Select(r =>
-        {
-            var recipe = lk.Data.Get("WoodcuttingRecipe", r.RecipeId);
-            string? req = recipe is null ? null : lk.Skills.DescribeRequirements(recipe);
-            // Level 0 trees are gated by something else (quests, items): we can't tell if it's met yet.
-            bool unlocked = r.Unlocked && r.LevelRequired > 0;
-            return new WoodcuttingRowDto(r.RecipeId, r.Name, r.Icon, r.LevelRequired, req, unlocked,
-                r.IntervalMs, r.MaxHealth, r.HitsPerCut, r.ProductQuantity * (1 + r.DoublingChance), r.XpPerCut,
-                r.CutsPerHour, r.LogsPerHour, r.XpPerHour, lk.Ref("Item", r.ProductId),
-                r.ExtraItems.Select(x => new ItemRateDto(lk.Ref("Item", x.ItemId), x.PerHour, x.Chance, x.Quantity, x.When)).ToList(),
-                r.Breakdown.Select(Stat).ToList());
-        }).ToList();
-        return new SkillCalcDto<WoodcuttingRowDto>("Woodcutting", level, xp, mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead,
-            mods.Notes, ["Overgrowth effects"], rows);
+        if (!levelOk) return false;
+        if (state is null || lk.Data.Get(type, id) is not { } o) return levelOk;
+        bool? met = true;
+        foreach (var key in new[] { "Requirements", "AccessRequirements", "SecondaryRequirements" })
+            if (o.Json.TryGetProperty(key, out var r) && state.AllMet(r) == false) met = false;
+        return met != false;
     }
+
+    /// <summary>Hours the bank can keep this going: min over ingredients of owned ÷ spent per hour.</summary>
+    private double? BankLasts(IEnumerable<IngredientRate> costs)
+    {
+        if (save?.Current is null) return null;
+        double hours = double.PositiveInfinity;
+        foreach (var c in costs.Where(c => c.Type == "Item" && c.PerHour > 0))
+            hours = Math.Min(hours, save.Bank.GetValueOrDefault(c.Id) / c.PerHour);
+        return double.IsInfinity(hours) ? null : hours;
+    }
+
+    private static Dictionary<string, double?> V(params (string Key, double? Value)[] values) => values.ToDictionary(v => v.Key, v => v.Value);
+
+    public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options)
+    {
+        var skill = Skills.FirstOrDefault(s => s.Key == key);
+        if (skill.Entity is null) return null;
+        var (mods, state) = Load();
+        int level = Level(state, skill.Entity);
+        var notModelled = new List<string>();
+        var opts = new List<CalcOptionDto>();
+        IReadOnlyList<CalcColumnDto> cols;
+        List<CalcRowDto> rows;
+
+        switch (key)
+        {
+            case "woodcutting":
+                notModelled.Add("Overgrowth effects");
+                cols = [Col("interval", "Hit every", "seconds"), Col("health", "Health", "int"), Col("hits", "Hits / tree", "number", true),
+                    Col("output", "Logs / h", "number", true), Col("xp", "XP / h", "number", true, true)];
+                rows = Woodcutting.All(lk.Data, lk.Skills, mods, level).Select(r => Row(r.RecipeId, r.Name, r.Icon, null, r.LevelRequired,
+                    Req("WoodcuttingRecipe", r.RecipeId), Unlocked(state, "WoodcuttingRecipe", r.RecipeId, r.Unlocked),
+                    V(("interval", r.IntervalMs), ("health", r.MaxHealth), ("hits", r.HitsPerCut), ("output", r.LogsPerHour), ("xp", r.XpPerHour)),
+                    [new ItemRateDto(lk.Ref("Item", r.ProductId), r.LogsPerHour, 1, r.ProductQuantity, "per tree"), .. Items(r.ExtraItems)], [], r.Breakdown)).ToList();
+                break;
+
+            case "fishing":
+            {
+                var baits = Fishing.Baits(lk.Data).ToList();
+                string? baitId = options.GetValueOrDefault("bait");
+                var fmods = mods;
+                if (baitId is not null && baits.FirstOrDefault(b => b.Id == baitId) is { } bait)
+                {
+                    fmods = Copy(mods);
+                    Fishing.AddBait(fmods, bait);
+                }
+                opts.Add(new CalcOptionDto("bait", "Bait", baits.Select(b => lk.Ref("Item", b.Id)).ToList(), baitId));
+                notModelled.Add("Priority fish");
+                cols = [Col("interval", "Avg cast", "seconds"), Col("fish", "Fish chance", "percent", true), Col("xp", "XP / h", "number", true, true),
+                    Col("gp", "Junk → GP / h", "number")];
+                rows = Fishing.All(lk.Data, lk.Skills, fmods, level).Select(r => Row(r.RecipeId, r.Name, r.Icon, r.Location, r.LevelRequired,
+                    Req("FishingRecipe", r.RecipeId), Unlocked(state, "FishingRecipe", r.RecipeId, r.Unlocked),
+                    V(("interval", (r.MinIntervalMs + r.MaxIntervalMs) / 2), ("fish", r.FishChance), ("xp", r.XpPerHour), ("gp", r.JunkGpPerHour)),
+                    Items(r.Items), [], r.Breakdown)).ToList();
+                break;
+            }
+
+            case "mining":
+                cols = [Col("interval", "Hit every", "seconds"), Col("hits", "Hits / rock", "number", true), Col("ore", "Ore / rock", "number"),
+                    Col("output", "Ore / h", "number", true), Col("xp", "XP / h", "number", true, true)];
+                rows = Mining.All(lk.Data, lk.Skills, mods, level).Select(r => Row(r.RecipeId, r.Name, r.Icon, null, r.LevelRequired,
+                    Req("MiningRecipe", r.RecipeId), Unlocked(state, "MiningRecipe", r.RecipeId, r.Unlocked),
+                    V(("interval", r.IntervalMs), ("hits", r.HitsPerRock), ("ore", r.OrePerRock), ("output", r.OrePerHour), ("xp", r.XpPerHour)),
+                    [new ItemRateDto(lk.Ref("Item", r.ProductId), r.OrePerHour, 1, 1, "per rock"), .. Items(r.Extras)], [], r.Breakdown)).ToList();
+                break;
+
+            case "thieving":
+                notModelled.Add("Same-area pickpocketing");
+                cols = [Col("interval", "Attempt every", "seconds"), Col("success", "Success", "percent", true), Col("stages", "Successes / completion", "number"),
+                    Col("xp", "XP / h", "number", true, true), Col("gp", "Currency / h", "number", true), Col("damage", "Damage taken / h", "number")];
+                rows = Thieving.All(lk.Data, lk.Skills, mods, level).Select(r => Row(r.RecipeId, r.Name, r.Icon, $"{r.Location} · {r.RecipeType}",
+                    r.LevelRequired, Req("ThievingRecipe", r.RecipeId), Unlocked(state, "ThievingRecipe", r.RecipeId, r.Unlocked),
+                    V(("interval", r.IntervalMs), ("success", r.SuccessChance), ("stages", r.SuccessesPerCompletion), ("xp", r.XpPerHour),
+                        ("gp", r.CurrencyPerHour), ("damage", r.DamagePerHour)),
+                    [.. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per success") }), .. Items(r.Items)], [], r.Breakdown)).ToList();
+                break;
+
+            case "smithing" or "crafting" or "fletching" or "runecrafting" or "beastcrafting":
+                notModelled.Add("Alternative reward modes (Astral Offerings, Sacrificial Anvil)");
+                cols = CraftCols(steps: true);
+                rows = Artisan.All(lk.Data, lk.Skills, mods, skill.Entity, level).Select(r => CraftRow("ArtisanRecipe", r, state)).ToList();
+                break;
+
+            case "firemaking":
+                notModelled.Add("Lighting bonfires");
+                cols = CraftCols(steps: false);
+                rows = Firemaking.All(lk.Data, lk.Skills, mods, level, state).Select(r => CraftRow("FiremakingRecipe", r, state)).ToList();
+                break;
+
+            case "cooking":
+                cols = [Col("interval", "Cook every", "seconds"), Col("success", "Success", "percent", true), Col("kept", "Ingredients kept", "percent"),
+                    Col("crafts", "Cooks / h", "number"), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
+                rows = Cooking.All(lk.Data, lk.Skills, mods, level).Select(r => CraftRow("CookingRecipe", r, state)).ToList();
+                break;
+
+            case "astrology":
+                cols = [Col("interval", "Study every", "seconds"), Col("knowledge", "Knowledge / h", "number", true), Col("xp", "XP / h", "number", true, true),
+                    Col("next", "Next node in", "hours", true)];
+                rows = Melvor.Calc.Astrology.All(lk.Data, mods, level, state).Select(r => Row(r.ConstellationId, r.Name, r.Icon,
+                    $"{r.MinorNodesUnlocked} nodes unlocked · {r.Knowledge:0} knowledge", r.LevelRequired, r.Requirement,
+                    Unlocked(state, "AstrologyConstellation", r.ConstellationId, r.Unlocked),
+                    V(("interval", r.IntervalMs), ("knowledge", r.KnowledgePerHour), ("xp", r.XpPerHour), ("next", r.HoursToNextNode)),
+                    Items(r.Items), [], [.. r.Breakdown, .. r.Events.Select(e => new StatBreakdown($"Event: {e.Name}", e.PerHour,
+                        $"{e.Kind}, {e.Chance:P4} per study → {e.PerHour:0.###} per hour", []))])).ToList();
+                break;
+
+            default:
+                return null;
+        }
+
+        return new CalcTableDto(key, Melvor.Core.Data.Skills.Name(skill.Entity), Melvor.Core.Data.Skills.Icon(skill.Entity), level,
+            mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead, mods.Notes, notModelled, cols, opts, rows);
+    }
+
+    private static CalcColumnDto Col(string key, string label, string format, bool sortable = false, bool primary = false) =>
+        new(key, label, format, sortable, primary);
+
+    private static IReadOnlyList<CalcColumnDto> CraftCols(bool steps) =>
+    [
+        Col("interval", "Action every", "seconds"),
+        .. steps ? new[] { Col("steps", "Actions / craft", "number") } : [],
+        Col("kept", "Ingredients kept", "percent"), Col("doubling", "Doubling", "percent"),
+        Col("crafts", "Crafts / h", "number", true), Col("xp", "XP / h", "number", true, true),
+        Col("lasts", "Bank lasts", "hours", true),
+    ];
+
+    private CalcRowDto CraftRow(string type, CraftResult r, PlayerState? state) => Row(r.RecipeId, r.Name, r.Icon, r.Category, r.LevelRequired,
+        Req(type, r.RecipeId), Unlocked(state, type, r.RecipeId, r.Unlocked),
+        V(("interval", r.IntervalMs), ("steps", r.IntervalsPerCraft), ("kept", r.PreservationChance), ("doubling", r.DoublingChance),
+            ("crafts", r.CraftsPerHour), ("xp", r.XpPerHour), ("success", r.SuccessChance), ("lasts", BankLasts(r.Ingredients))),
+        [.. Items(r.Products), .. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per action") })],
+        Costs(r.Ingredients), r.Breakdown);
+
+    private static CalcRowDto Row(string id, string name, string? icon, string? group, int level, string? req, bool unlocked,
+        IReadOnlyDictionary<string, double?> values, IReadOnlyList<ItemRateDto> items, IReadOnlyList<ItemRateDto> costs, IEnumerable<StatBreakdown> breakdown) =>
+        new(id, name, icon, group, level, req, unlocked, values, items, costs, Stats(breakdown));
 }

@@ -1,16 +1,16 @@
 import { Fragment, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { SkillCalc, StatBreakdownInfo, WoodcuttingRow } from "../api/types";
+import type { CalcColumn, CalcRow, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 
-const SKILLS = [{ id: "woodcutting", name: "Woodcutting" }] as const;
-
 export function CalculatorsScreen({ hostConnected }: { hostConnected: boolean }) {
-  const [skill] = useState<(typeof SKILLS)[number]["id"]>("woodcutting");
+  const { version } = useGameData();
+  const skills = useFetch(hostConnected ? api.calcSkills : null, `skills@${version}`);
+  const [skill, setSkill] = useState("woodcutting");
   if (!hostConnected) {
     return (
       <div className="screen">
@@ -28,35 +28,42 @@ export function CalculatorsScreen({ hostConnected }: { hostConnected: boolean })
           <h1 className="screen-title">Calculators</h1>
           <p className="screen-subtitle">Rates per hour from the game's own formulas and your save's levels and modifiers.</p>
         </div>
-        <div className="tabs tabs--inline" role="tablist">
-          {SKILLS.map((s) => (
-            <button key={s.id} type="button" role="tab" aria-selected={skill === s.id} className={skill === s.id ? "tab tab--active" : "tab"}>
-              <ItemIcon icon={`Assets/Icons/${s.name}.png`} name={s.name} size={16} />
-              {s.name}
-            </button>
-          ))}
-        </div>
       </header>
-      {skill === "woodcutting" ? <WoodcuttingCalc /> : null}
+      <div className="tabs calc-tabs" role="tablist">
+        {(skills.value ?? []).map((s) => (
+          <button
+            key={s.key}
+            type="button"
+            role="tab"
+            aria-selected={skill === s.key}
+            className={skill === s.key ? "tab tab--active" : "tab"}
+            onClick={() => setSkill(s.key)}
+          >
+            <ItemIcon icon={s.icon} name={s.name} size={16} />
+            {s.name}
+            <span className="tab-count">{s.level}</span>
+          </button>
+        ))}
+      </div>
+      <SkillCalc key={skill} skill={skill} version={version} />
     </div>
   );
 }
 
-function Coverage({ calc }: { calc: SkillCalc<unknown> }) {
+function Coverage({ calc }: { calc: CalcTable }) {
   return (
     <div className="banner banner--info">
       <strong>
-        {calc.skill} level {calc.level}
+        {calc.name} level {calc.level}
       </strong>{" "}
-      · {formatNumber(calc.modifierCount)} modifiers counted from {calc.read.join(", ")}.{" "}
-      <span title={calc.notYetRead.join("\n")}>
-        Not read from the save yet: {calc.notYetRead.join(", ")}.
-      </span>
-      {calc.notModelled.length > 0 ? ` Not modelled: ${calc.notModelled.join(", ")}.` : ""} Numbers can be off by these; expand a row to see
-      exactly what was counted.
+      · {formatNumber(calc.modifierCount)} modifiers counted from {calc.read.join(", ")}.
+      {calc.notYetRead.length > 0 ? ` Not read from the save yet: ${calc.notYetRead.join(", ")}.` : ""}
+      {calc.notModelled.length > 0 ? ` Not modelled: ${calc.notModelled.join(", ")}.` : ""} Expand a row to see exactly what was counted.
       {calc.notes.length > 0 ? (
         <details className="banner-notes">
-          <summary>{calc.notes.length} caveat{calc.notes.length === 1 ? "" : "s"}</summary>
+          <summary>
+            {calc.notes.length} caveat{calc.notes.length === 1 ? "" : "s"}
+          </summary>
           <ul>
             {calc.notes.map((n, i) => (
               <li key={i}>{n}</li>
@@ -68,92 +75,123 @@ function Coverage({ calc }: { calc: SkillCalc<unknown> }) {
   );
 }
 
-type SortKey = "level" | "xp" | "logs" | "hits";
+function formatValue(v: number | null | undefined, col: CalcColumn): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  switch (col.format) {
+    case "seconds":
+      return `${(v / 1000).toFixed(2)}s`;
+    case "percent":
+      return `${(v * 100).toFixed(v >= 0.995 || v === 0 ? 0 : 1)}%`;
+    case "int":
+      return formatNumber(Math.round(v));
+    case "hours":
+      return v < 1 ? `${Math.round(v * 60)} min` : v < 48 ? `${v.toFixed(1)} h` : `${(v / 24).toFixed(1)} d`;
+    default:
+      return v >= 100 ? formatNumber(Math.round(v)) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+  }
+}
 
-function WoodcuttingCalc() {
-  const { version } = useGameData();
-  const calc = useFetch(api.woodcutting, `wc@${version}`);
-  const [sort, setSort] = useState<SortKey>("level");
+function SkillCalc({ skill, version }: { skill: string; version: string }) {
+  const [options, setOptions] = useState<Record<string, string | undefined>>({});
+  const calc = useFetch(() => api.calc(skill, options), `${skill}@${version}@${JSON.stringify(options)}`);
+  const [sortKey, setSortKey] = useState<string>("level");
   const [open, setOpen] = useState<string | undefined>();
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
 
+  const table = calc.value;
+  const primary = table?.columns.find((c) => c.primary);
   const rows = useMemo(() => {
-    const list = (calc.value?.rows ?? []).filter((r) => !onlyUnlocked || r.unlocked);
-    const by: Record<SortKey, (r: WoodcuttingRow) => number> = {
-      level: (r) => r.levelRequired,
-      xp: (r) => -r.xpPerHour,
-      logs: (r) => -r.logsPerHour,
-      hits: (r) => r.hitsPerCut,
-    };
-    return [...list].sort((a, b) => by[sort](a) - by[sort](b));
-  }, [calc.value, sort, onlyUnlocked]);
+    const list = (table?.rows ?? []).filter((r) => !onlyUnlocked || r.unlocked);
+    const col = table?.columns.find((c) => c.key === sortKey);
+    const key = (r: CalcRow) => (col ? -(r.values[col.key] ?? -Infinity) : r.levelRequired);
+    // Ascending for "next node in" / hits (smaller is better), descending for rates.
+    const asc = col?.key === "next" || col?.key === "hits";
+    return [...list].sort((a, b) => (asc ? -1 : 1) * (key(a) - key(b)) || a.name.localeCompare(b.name));
+  }, [table, sortKey, onlyUnlocked]);
 
-  if (!calc.value) return <p className="empty-inline">{calc.error ?? "Calculating…"}</p>;
-  const best = Math.max(...calc.value.rows.filter((r) => r.unlocked).map((r) => r.xpPerHour), 0);
-  const head = (key: SortKey, label: string) => (
-    <th className={sort === key ? "sortable sorted" : "sortable"} onClick={() => setSort(key)}>
-      {label}
-    </th>
-  );
+  if (!table) return <p className="empty-inline calc-body">{calc.error ?? "Calculating…"}</p>;
+  const best = primary ? Math.max(...table.rows.filter((r) => r.unlocked).map((r) => r.values[primary.key] ?? 0), 0) : undefined;
+  const colCount = table.columns.length + 3;
 
   return (
     <div className="calc-body">
-      <Coverage calc={calc.value} />
-      <label className="toggle calc-toggle">
-        <input type="checkbox" checked={onlyUnlocked} onChange={(e) => setOnlyUnlocked(e.target.checked)} />
-        Only trees I can cut
-      </label>
+      <Coverage calc={table} />
+      <div className="calc-controls">
+        {table.options.map((o) => (
+          <label key={o.key} className="field field--inline">
+            <span className="field-label">{o.label}</span>
+            <select className="select" value={options[o.key] ?? ""} onChange={(e) => setOptions((p) => ({ ...p, [o.key]: e.target.value || undefined }))}>
+              <option value="">None</option>
+              {o.choices.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <label className="toggle">
+          <input type="checkbox" checked={onlyUnlocked} onChange={(e) => setOnlyUnlocked(e.target.checked)} />
+          Only what I can do
+        </label>
+      </div>
       <table className="calc-table">
         <thead>
           <tr>
-            <th>Tree</th>
-            {head("level", "Requires")}
-            <th>Hit every</th>
-            <th>Health</th>
-            {head("hits", "Hits / tree")}
-            <th>Logs / tree</th>
-            {head("logs", "Logs / h")}
-            {head("xp", "XP / h")}
-            <th>Also / h</th>
+            <th>Action</th>
+            <th className={sortKey === "level" ? "sortable sorted" : "sortable"} onClick={() => setSortKey("level")}>
+              Requires
+            </th>
+            {table.columns.map((c) => (
+              <th
+                key={c.key}
+                className={[c.sortable ? "sortable" : "", sortKey === c.key ? "sorted" : ""].join(" ")}
+                onClick={() => c.sortable && setSortKey(c.key)}
+              >
+                {c.label}
+              </th>
+            ))}
+            <th>Gives / h</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <Fragment key={r.id}>
               <tr
-                className={[r.unlocked ? "" : "calc-row--locked", open === r.id ? "calc-row--open" : "", r.unlocked && r.xpPerHour === best ? "calc-row--best" : ""].join(" ")}
+                className={[
+                  r.unlocked ? "" : "calc-row--locked",
+                  open === r.id ? "calc-row--open" : "",
+                  primary && r.unlocked && (r.values[primary.key] ?? 0) === best ? "calc-row--best" : "",
+                ].join(" ")}
                 onClick={() => setOpen(open === r.id ? undefined : r.id)}
               >
                 <td>
                   <span className="calc-name">
                     <span className="calc-caret">{open === r.id ? "▾" : "▸"}</span>
                     <ItemIcon icon={r.icon} name={r.name} size={22} />
-                    {r.name}
+                    <span>
+                      {r.name}
+                      {r.group ? <span className="calc-group">{r.group}</span> : null}
+                    </span>
                   </span>
                 </td>
-                <td title={r.requirement}>{r.levelRequired > 0 ? `Lvl ${r.levelRequired}` : r.requirement ?? "Special"}</td>
-                <td>{(r.intervalMs / 1000).toFixed(2)}s</td>
-                <td>{r.maxHealth}</td>
-                <td>{r.hitsPerCut.toFixed(2)}</td>
+                <td title={r.requirement}>{r.levelRequired > 0 ? `Lvl ${r.levelRequired}` : (r.requirement ?? "—")}</td>
+                {table.columns.map((c) => (
+                  <td key={c.key}>{c.primary ? <strong>{formatValue(r.values[c.key], c)}</strong> : formatValue(r.values[c.key], c)}</td>
+                ))}
                 <td>
-                  <ObjectRefChip objectRef={r.product} quantity={Math.round(r.logsPerCut * 100) / 100} />
-                </td>
-                <td>{formatNumber(Math.round(r.logsPerHour))}</td>
-                <td>
-                  <strong>{formatNumber(Math.round(r.xpPerHour))}</strong>
-                </td>
-                <td>
-                  {r.extras.map((x) => (
-                    <span key={x.item.id} className="calc-extra" title={`${(x.chance * 100).toFixed(2)}% ${x.when}`}>
-                      <ItemIcon icon={x.item.icon} name={x.item.name} size={16} />
-                      {x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2)}
-                    </span>
-                  ))}
+                  <Rates rates={r.items.slice(0, 4)} />
+                  {r.items.length > 4 ? <span className="calc-more">+{r.items.length - 4}</span> : null}
                 </td>
               </tr>
               {open === r.id ? (
                 <tr className="calc-breakdown-row">
-                  <td colSpan={9}>
+                  <td colSpan={colCount}>
+                    <div className="calc-detail">
+                      {r.requirement ? <p className="calc-req">Requires: {r.requirement}</p> : null}
+                      <RateList title="Gives per hour" rates={r.items} />
+                      {r.costs.length > 0 ? <RateList title="Spends per hour" rates={r.costs} /> : null}
+                    </div>
                     <Breakdown stats={r.breakdown} />
                   </td>
                 </tr>
@@ -162,6 +200,41 @@ function WoodcuttingCalc() {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function rateText(x: ItemRateInfo): string {
+  return x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2);
+}
+
+function Rates({ rates }: { rates: ItemRateInfo[] }) {
+  return (
+    <>
+      {rates.map((x, i) => (
+        <span key={`${x.item.id}-${i}`} className="calc-extra" title={`${x.item.name}: ${(x.chance * 100).toFixed(2)}% ${x.when}`}>
+          <ItemIcon icon={x.item.icon} name={x.item.name} size={16} />
+          {rateText(x)}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function RateList({ title, rates }: { title: string; rates: ItemRateInfo[] }) {
+  return (
+    <div className="rate-list">
+      <h4 className="skill-title">{title}</h4>
+      {rates.map((x, i) => (
+        <div className="rate-row" key={`${x.item.id}-${i}`}>
+          <ObjectRefChip objectRef={x.item} />
+          <span className="rate-value">{rateText(x)} / h</span>
+          <span className="rate-when">
+            {x.when}
+            {x.chance < 1 ? ` · ${(x.chance * 100).toFixed(x.chance < 0.01 ? 3 : 1)}%` : ""}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

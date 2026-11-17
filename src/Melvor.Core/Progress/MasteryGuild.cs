@@ -22,16 +22,13 @@ public sealed class MasteryGuild(GameData data)
 
     private sealed record SavedTask(double Progress, bool GoalComplete, bool TriggerMet);
 
-    private IReadOnlySet<string> _pets = new HashSet<string>();
-    private IReadOnlyDictionary<string, ConstellationNodes> _astrology = new Dictionary<string, ConstellationNodes>();
+    private PlayerState _state = null!;
 
-    public IReadOnlyList<GuildStanding> Read(SaveFile save, IReadOnlySet<string>? pets = null,
-        IReadOnlyDictionary<string, ConstellationNodes>? astrology = null)
+    public IReadOnlyList<GuildStanding> Read(SaveFile save, PlayerState? state = null)
     {
-        var stats = save.ReadAllStatistics();
-        var xp = save.ReadExperience();
-        _pets = pets ?? save.ReadUnlockedPets();
-        _astrology = astrology ?? save.ReadAstrology();
+        _state = state ?? new PlayerState(save);
+        var stats = _state.Stats;
+        var xp = _state.Xp;
         var result = new List<GuildStanding>();
         foreach (var entity in data.OfType(GameData.EntityConfigType))
         {
@@ -100,7 +97,7 @@ public sealed class MasteryGuild(GameData data)
             bool? conditionMet = true;
             if (j.TryGetProperty("ConditionGoal", out var cond) && cond.ValueKind == JsonValueKind.Object)
             {
-                conditionMet = Condition(cond, stats, xp);
+                conditionMet = _state.Check(cond);
                 if (conditionMet is null) unknownKinds.Add(Skills.Name(cond.GetProperty("Type").GetString()!));
             }
             bool triggerOk = !(j.TryGetProperty("TriggerGoal", out var trig) && trig.ValueKind == JsonValueKind.Object) || (s?.TriggerMet ?? false);
@@ -132,36 +129,4 @@ public sealed class MasteryGuild(GameData data)
         return current.Id;
     }
 
-    /// <summary>Evaluates a condition goal; null when this kind can't be checked from the save yet.</summary>
-    private bool? Condition(JsonElement cond, AllStatistics stats, IReadOnlyDictionary<string, double> xp)
-    {
-        string type = cond.GetProperty("Type").GetString()!;
-        var d = cond.TryGetProperty("Data", out var dd) ? dd : default;
-        double Value(string k) => d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
-        string? Str(string k) => d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-
-        if (type == "MelvorBase:Level")
-        {
-            string? skill = d.TryGetProperty("Component", out var comp) && comp.TryGetProperty("Entity", out var e) ? e.GetString() : null;
-            return skill is not null && ExperienceTable.LevelFromXp(xp.GetValueOrDefault(skill)) >= Value("Level");
-        }
-        if (type == "MelvorBase:PetUnlocked" && Str("Pet") is { } pet)
-            return _pets.Contains(pet);
-        if (type is "MelvorBase:AstrologyMinorNodeUnlockCount" or "MelvorBase:AstrologyMajorNodeUnlockCount" && Str("Constellation") is { } con)
-        {
-            var nodes = _astrology.GetValueOrDefault(con);
-            int count = nodes is null ? 0 : type.Contains("Minor") ? nodes.Minor.Count : nodes.Major.Count;
-            return count >= Value("Count");
-        }
-        if (type == "MelvorBase:ValueStatistic" && Str("Statistic") is { } simple)
-            return stats.Simple.GetValueOrDefault(simple) >= Value("Value");
-        // "Statistic X for object Y ≥ Value": the one string field besides Statistic names the key.
-        if (Str("Statistic") is { } statistic && stats.Keyed.ContainsKey(statistic))
-        {
-            string? key = d.EnumerateObject().Where(p => p.Name != "Statistic" && p.Value.ValueKind == JsonValueKind.String)
-                .Select(p => p.Value.GetString()).FirstOrDefault();
-            if (key is not null) return stats.Get(statistic, key) >= Value("Value");
-        }
-        return null;
-    }
 }

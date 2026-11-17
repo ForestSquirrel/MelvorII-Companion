@@ -399,24 +399,60 @@ export interface ItemRateInfo {
   when: string;
 }
 
-export interface WoodcuttingRow {
+export interface CalcColumn {
+  key: string;
+  label: string;
+  /** seconds (value in ms), percent, number, int, hours */
+  format: "seconds" | "percent" | "number" | "int" | "hours";
+  sortable: boolean;
+  /** Highlight the best unlocked row by this column. */
+  primary: boolean;
+}
+
+export interface CalcRow {
   id: string;
   name: string;
   icon?: IconPath;
+  /** Sub-label: location, category, type… */
+  group?: string;
   levelRequired: number;
   requirement?: string;
   unlocked: boolean;
-  intervalMs: number;
-  maxHealth: number;
-  hitsPerCut: number;
-  logsPerCut: number;
-  xpPerCut: number;
-  cutsPerHour: number;
-  logsPerHour: number;
-  xpPerHour: number;
-  product: ObjectRef;
-  extras: ItemRateInfo[];
+  values: Record<string, number | null | undefined>;
+  /** Items (and currencies) gained per hour. */
+  items: ItemRateInfo[];
+  /** Ingredients spent per hour. */
+  costs: ItemRateInfo[];
   breakdown: StatBreakdownInfo[];
+}
+
+export interface CalcOption {
+  key: string;
+  label: string;
+  choices: ObjectRef[];
+  selected?: string;
+}
+
+export interface CalcTable {
+  skill: string;
+  name: string;
+  icon: IconPath;
+  level: number;
+  modifierCount: number;
+  read: string[];
+  notYetRead: string[];
+  notes: string[];
+  notModelled: string[];
+  columns: CalcColumn[];
+  options: CalcOption[];
+  rows: CalcRow[];
+}
+
+export interface CalcSkill {
+  key: string;
+  name: string;
+  icon: IconPath;
+  level: number;
 }
 
 export interface SkillCalc<T> {

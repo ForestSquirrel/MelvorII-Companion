@@ -139,3 +139,60 @@ public class ModifierSourceTests
         Assert.True(entity.Json.TryGetProperty("MasteryGuildRanks", out _));
     }
 }
+
+public class SkillCalcTests
+{
+    [Fact]
+    public void Artisan_steps_and_thieving_stages()
+    {
+        Assert.Equal(5, Artisan.StepsDp(5, 0));
+        Assert.Equal(1, Artisan.StepsDp(1, 1));          // skip needs more than one step left
+        Assert.Equal(3, Artisan.StepsDp(5, 1));          // 2 + 2 + 1
+        Assert.Equal(3, Thieving.SuccessesToComplete(3, 0));
+        Assert.Equal(2, Thieving.SuccessesToComplete(3, 1)); // skip advances two: 2 + (1 → past)
+        Assert.Equal(1.5, Thieving.AverageFortuneQuantity(1, 2, 0));
+        Assert.Equal((1 + 3) / 2.0, Thieving.AverageFortuneQuantity(1, 2, 50)); // floor(1.5)=1, floor(3)=3
+    }
+
+    [Fact]
+    public void Mining_hits_per_rock_match_a_simulation()
+    {
+        const double c = 0.3, m = 0;
+        int k = Mining.MaxHits(c, m);
+        Assert.Equal(4, k); // 0.3, 0.6, 0.9, 1.2
+        var rng = new Random(2);
+        long hits = 0;
+        const int rocks = 200_000;
+        for (int r = 0; r < rocks; r++)
+        {
+            double progress = m;
+            while (true)
+            {
+                hits++;
+                if (rng.NextDouble() < c) break;
+                progress += c;
+                if (progress >= 0.9999) break;
+            }
+        }
+        double expected = (1 - Math.Pow(1 - c, k)) / c;
+        Assert.Equal((double)hits / rocks, expected, 1);
+    }
+
+    [GameDataFact]
+    public void Every_calculator_runs_on_the_game_data_without_nan()
+    {
+        var skills = new Melvor.Core.Data.Skills(TestEnv.Data, TestEnv.Index);
+        var mods = new ModifierSet();
+        static void Ok(double v) => Assert.False(double.IsNaN(v) || double.IsInfinity(v));
+        foreach (var r in Woodcutting.All(TestEnv.Data, skills, mods, 99)) Ok(r.XpPerHour);
+        foreach (var r in Fishing.All(TestEnv.Data, skills, mods, 99)) Ok(r.XpPerHour);
+        foreach (var r in Mining.All(TestEnv.Data, skills, mods, 99)) Ok(r.XpPerHour);
+        foreach (var r in Thieving.All(TestEnv.Data, skills, mods, 99)) { Ok(r.XpPerHour); Ok(r.CurrencyPerHour); }
+        foreach (var e in Artisan.Entities)
+            foreach (var r in Artisan.All(TestEnv.Data, skills, mods, e, 99)) Ok(r.XpPerHour);
+        foreach (var r in Firemaking.All(TestEnv.Data, skills, mods, 99, null)) Ok(r.XpPerHour);
+        foreach (var r in Cooking.All(TestEnv.Data, skills, mods, 99)) Ok(r.XpPerHour);
+        foreach (var r in Melvor.Calc.Astrology.All(TestEnv.Data, mods, 99, null)) Ok(r.XpPerHour);
+        Assert.Equal(22, Woodcutting.All(TestEnv.Data, skills, mods, 99).Count);
+    }
+}

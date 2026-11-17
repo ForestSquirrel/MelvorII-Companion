@@ -93,7 +93,9 @@ public static class ToolHost
         api.MapGet("/enemies/{id}", (string id) =>
             enemies.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
         api.MapGet("/equipment", () => equipment.State());
-        api.MapGet("/calc/woodcutting", () => calc.Woodcutting());
+        api.MapGet("/calc", () => calc.List());
+        api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>
+            calc.Table(skill, req.Query.ToDictionary(q => q.Key, q => (string?)q.Value.ToString())) is { } t ? Results.Ok(t) : Results.NotFound());
 
         // Icons: /icons/Assets/Items/Foo.webp from the cache; missing art falls back like the game does.
         var icons = new PhysicalFileProvider(cache.IconsDir);

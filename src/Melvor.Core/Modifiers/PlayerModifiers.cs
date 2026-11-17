@@ -85,8 +85,9 @@ public static class PlayerModifiers
                 set.Notes.Add($"The {bonfire.DisplayName} bonfire's data gives a global XP bonus of 100%+ (other bonfires give 1–5%); counted as the game data says.");
         }
 
-        // Mastery Guild: bonuses of every rank reached (lower bound when some tasks can't be checked).
-        var guild = new Melvor.Core.Progress.MasteryGuild(data).Read(save, pets, astrology);
+        // Mastery Guild: bonuses of every rank reached (and thieving's requirement-gated bonuses). (lower bound when some tasks can't be checked).
+        var state = new Melvor.Core.Progress.PlayerState(save);
+        var guild = new Melvor.Core.Progress.MasteryGuild(data).Read(save, state);
         set.Guild = guild;
         foreach (var standing in guild)
         {
@@ -103,7 +104,44 @@ public static class PlayerModifiers
             if (standing.RankMin != standing.RankMax)
                 set.Notes.Add($"{Skills.Name(standing.Skill)} Mastery Guild: rank counted as {Name(data, standing.RankMin)}, could be up to {Name(data, standing.RankMax)} ({standing.TasksUnknown} tasks use conditions not read yet: {string.Join(", ", standing.UnknownConditions)})");
         }
+        AddThieving(data, set, state);
         return set;
+    }
+
+    /// <summary>
+    /// Thieving: each location's distractions (when their requirements are met) and each recipe's heist
+    /// bonuses (same), as templates filled with the location / recipe (ActiveThievingLocation/Recipe).
+    /// </summary>
+    private static void AddThieving(GameData data, ModifierSet set, Melvor.Core.Progress.PlayerState state)
+    {
+        foreach (var location in data.OfType("ThievingLocation"))
+        {
+            if (!location.Json.TryGetProperty("AvailableDistractions", out var ds) || ds.ValueKind != JsonValueKind.Array) continue;
+            foreach (var did in ds.EnumerateArray().Select(x => x.GetString()).OfType<string>())
+            {
+                if (data.Get("ThievingDistraction", did) is not { } dist || !dist.Json.TryGetProperty("Bonuses", out var b)) continue;
+                var met = dist.Json.TryGetProperty("Requirements", out var r) ? state.AllMet(r) : true;
+                if (met == true)
+                    set.Add(new ModifierSource("Distraction", $"{location.DisplayName}: {dist.DisplayName}"), b, 1,
+                        new Dictionary<string, string> { ["Category"] = location.Id });
+                else if (met is null)
+                    set.Notes.Add($"Thieving distraction {dist.DisplayName} ({location.DisplayName}): requirement can't be checked yet, not counted");
+            }
+        }
+        foreach (var recipe in data.OfType("ThievingRecipe"))
+        {
+            if (!recipe.Json.TryGetProperty("HeistBonuses", out var hs) || hs.ValueKind != JsonValueKind.Array) continue;
+            foreach (var hid in hs.EnumerateArray().Select(x => x.GetString()).OfType<string>())
+            {
+                if (data.Get("ThievingHeistBonus", hid) is not { } heist || !heist.Json.TryGetProperty("Bonuses", out var b)) continue;
+                var met = heist.Json.TryGetProperty("Requirements", out var r) ? state.AllMet(r) : true;
+                if (met == true)
+                    set.Add(new ModifierSource("Heist bonus", heist.DisplayName ?? hid), b, 1,
+                        new Dictionary<string, string> { ["Recipe"] = recipe.Id });
+                else if (met is null)
+                    set.Notes.Add($"Heist bonus {heist.DisplayName}: requirement can't be checked yet, not counted");
+            }
+        }
     }
 
     private static string Name(GameData data, string? id) => id is null ? "?" : data.Get("MasteryGuildRank", id)?.DisplayName ?? Skills.Name(id);
