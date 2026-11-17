@@ -6,7 +6,7 @@ The Godot pack is embedded in Melvor2.exe as a PE section named `pck`
 
   <out>/data/<Package>.json      data packages from Data/Packages/
   <out>/data/project.binary      Godot project settings (game version)
-  <out>/icons/<res path>.webp    every imported .png texture, as lossless WebP
+  <out>/icons/<res path>.webp    every imported png/svg/jpg texture, as lossless WebP
                                  (e.g. res://Assets/Items/Foo.png -> icons/Assets/Items/Foo.webp)
 
 Usage:
@@ -119,7 +119,7 @@ def main():
         return
     done = skipped = 0
     for path in pack.files:
-        if not path.endswith(".png.import"):
+        if not path.endswith((".png.import", ".svg.import", ".jpg.import", ".jpeg.import")):
             continue
         meta = pack.read(path).decode("utf-8", "replace")
         m = re.search(r'path(?:\.\w+)?="res://([^"]+\.ctex)"', meta)
@@ -131,7 +131,8 @@ def main():
             skipped += 1
             continue
         ext, blob = img
-        write(os.path.join(out, "icons", path[:-len(".png.import")] + ext), blob)
+        source = path[:-len(".import")]
+        write(os.path.join(out, "icons", os.path.splitext(source)[0] + ext), blob)
         done += 1
     print(f"icons: {done} written, {skipped} skipped", file=sys.stderr)
 

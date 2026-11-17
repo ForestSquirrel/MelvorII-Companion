@@ -1,0 +1,117 @@
+using System.IO.Compression;
+using System.Text;
+using Melvor.Core.Extraction;
+using Melvor.Core.Saves;
+
+namespace Melvor.Core.Tests;
+
+public class FormatTests
+{
+    [Fact]
+    public void ProjectSettings_reads_string_variants()
+    {
+        var ms = new MemoryStream();
+        var w = new BinaryWriter(ms);
+        w.Write(Encoding.ASCII.GetBytes("ECFG"));
+        w.Write(3);
+        void Str(string key, string value)
+        {
+            var k = Encoding.UTF8.GetBytes(key);
+            var v = Encoding.UTF8.GetBytes(value);
+            int pad = (4 - v.Length % 4) % 4;
+            w.Write(k.Length); w.Write(k);
+            w.Write(8 + v.Length + pad); w.Write(4); w.Write(v.Length); w.Write(v); w.Write(new byte[pad]);
+        }
+        Str("application/config/version", "0.11.6");
+        Str("application/config/subversion", "alpha.1");
+        w.Write(4); w.Write(Encoding.UTF8.GetBytes("int!")); w.Write(8); w.Write(2); w.Write(42); // int variant
+        var ps = ProjectSettings.Parse(ms.ToArray());
+        Assert.Equal("0.11.6-alpha.1", ps.GameVersion);
+    }
+
+    [Fact]
+    public void Ctex_extracts_embedded_webp_and_rejects_gpu_formats()
+    {
+        byte[] payload = [1, 2, 3, 4, 5];
+        byte[] Ctex(int dataFormat)
+        {
+            var ms = new MemoryStream();
+            var w = new BinaryWriter(ms);
+            w.Write(Encoding.ASCII.GetBytes("GST2"));
+            w.Write(new byte[32]);
+            w.Write(dataFormat); w.Write((ushort)1); w.Write((ushort)1); w.Write(0); w.Write(5);
+            w.Write(payload.Length); w.Write(payload);
+            return ms.ToArray();
+        }
+        var img = CtexImage.Extract(Ctex(2));
+        Assert.NotNull(img);
+        Assert.Equal(".webp", img.Value.Extension);
+        Assert.Equal(payload, img.Value.Data.ToArray());
+        Assert.Null(CtexImage.Extract(Ctex(3))); // basis universal / VRAM: unsupported
+    }
+
+    /// <summary>Builds a minimal version-31 save with one Bank entity, compressed like the game does.</summary>
+    private static byte[] SyntheticSave()
+    {
+        static byte[] Region(Action<BinaryWriter> body)
+        {
+            var ms = new MemoryStream();
+            body(new BinaryWriter(ms, Encoding.UTF8));
+            return ms.ToArray();
+        }
+        byte[] inventory = Region(w =>
+        {
+            w.Write(0); w.Write(1);                       // DefaultNewItemTab, tab count
+            w.Write(100); w.Write(1); w.Write(int.MaxValue); w.Write(true); w.Write(false);
+            w.Write(3);                                   // stacks
+            w.Write(5); w.Write(false); w.Write(false); w.Write("T:Ore");
+            w.Write(7); w.Write(false); w.Write(true); w.Write("T:Ore");
+            w.Write(9); w.Write(true); w.Write(false); w.Write("T:Bar"); // placeholder: counts 0
+            w.Write("Main"); w.Write(0);                  // label, tags
+        });
+        byte[] bankEntity = Region(w =>
+        {
+            w.Write(1); w.Write("Inventory"); w.Write(inventory.Length); w.Write(inventory);
+        });
+        byte[] raw = Region(w =>
+        {
+            w.Write(31);
+            w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
+            w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
+            w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
+            w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
+            w.Write(1); w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
+            w.Write(new byte[16]); // trailing global state, ignored
+        });
+        var outMs = new MemoryStream();
+        var brotli = new BrotliStream(outMs, CompressionLevel.Optimal);
+        brotli.Write(raw);
+        brotli.Flush(); // like the game: flushed, never disposed, so no end marker
+        return outMs.ToArray();
+    }
+
+    [Fact]
+    public void Save_without_brotli_end_marker_decodes_and_parses()
+    {
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticSave()));
+        Assert.Equal(31, save.Version);
+        Assert.Equal("Tester", save.Header.CharacterName);
+        Assert.Equal(42, save.Header.TotalLevel);
+        Assert.False(save.Header.IsDemo);
+        var bank = save.ReadBank();
+        Assert.Equal(12, bank["T:Ore"]);
+        Assert.Equal(0, bank["T:Bar"]);
+    }
+
+    [Fact]
+    public void Save_loads_from_export_string()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, Convert.ToBase64String(SyntheticSave()));
+            Assert.Equal("Tester", SaveFile.Load(path).Header.CharacterName);
+        }
+        finally { File.Delete(path); }
+    }
+}

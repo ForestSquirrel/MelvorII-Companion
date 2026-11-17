@@ -1,0 +1,39 @@
+namespace Melvor.Core.Saves;
+
+public static class BankReader
+{
+    public const string BankEntity = "MelvorBase:Bank";
+    public const string InventoryComponent = "Inventory";
+
+    /// <summary>
+    /// Item id → total quantity in the bank (BankInventoryComponent.ReadFrom → tabs →
+    /// StackableInventory.ReadFrom). Placeholder stacks count as 0.
+    /// </summary>
+    public static Dictionary<string, long> ReadBank(this SaveFile save, string componentId = InventoryComponent)
+    {
+        using var r = save.OpenComponent(BankEntity, componentId);
+        r.ReadInt32(); // DefaultNewItemTab
+        int tabs = r.ReadInt32();
+        var totals = new Dictionary<string, long>(StringComparer.Ordinal);
+        for (int t = 0; t < tabs; t++)
+        {
+            // StackableInventory.ReadFrom
+            r.ReadInt32(); r.ReadInt32(); r.ReadInt32(); // MaxStacks, MinStackQuantity, MaxStackQuantity
+            r.ReadBoolean(); r.ReadBoolean();            // AllowStackCombining, AllowSameItemStacks
+            int stacks = r.ReadInt32();
+            for (int s = 0; s < stacks; s++)
+            {
+                int quantity = r.ReadInt32();
+                bool placeholder = r.ReadBoolean();
+                if (save.Version >= SaveFile.VersionAlpha0_4_4) r.ReadBoolean(); // IsLocked
+                string item = r.ReadString();
+                totals[item] = totals.GetValueOrDefault(item) + (placeholder ? 0 : quantity);
+            }
+            // BankTabInventory.ReadFrom: label, then associated tags (Alpha0_8_0+)
+            r.ReadString();
+            int tags = r.ReadInt32();
+            for (int i = 0; i < tags; i++) { r.ReadBoolean(); r.ReadBoolean(); r.ReadString(); }
+        }
+        return totals;
+    }
+}

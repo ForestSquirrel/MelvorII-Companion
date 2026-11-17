@@ -18,4 +18,8 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Melvor.Core\Melvor.Core.csproj" />
+  </ItemGroup>
+
 </Project>

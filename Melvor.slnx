@@ -1,2 +1,12 @@
 <Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Melvor.App/Melvor.App.csproj" />
+    <Project Path="src/Melvor.Calc/Melvor.Calc.csproj" />
+    <Project Path="src/Melvor.Cli/Melvor.Cli.csproj" />
+    <Project Path="src/Melvor.Core/Melvor.Core.csproj" />
+    <Project Path="src/Melvor.Host/Melvor.Host.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Melvor.Core.Tests/Melvor.Core.Tests.csproj" />
+  </Folder>
 </Solution>

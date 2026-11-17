@@ -7,7 +7,8 @@ export type ObjectId = string;
 
 /**
  * Icon reference as it appears in game data: a res:// path without the scheme,
- * e.g. "Assets/Items/CopperOre.png". The host serves it at `/icons/Assets/Items/CopperOre.webp`.
+ * e.g. "Assets/Items/CopperOre.png" (also .svg/.jpg). The host serves it with the extension
+ * replaced by .webp: `/icons/Assets/Items/CopperOre.webp`. Use `iconUrl()` from api/icons.ts.
  * Missing art falls back to "Assets/Icons/missing_artwork.png".
  */
 export type IconPath = string;

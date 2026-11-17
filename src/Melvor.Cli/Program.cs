@@ -1,0 +1,93 @@
+using System.Diagnostics;
+using Melvor.Core.Cache;
+using Melvor.Core.Data;
+using Melvor.Core.Extraction;
+using Melvor.Core.Index;
+
+// Headless developer CLI. Usage:
+//   melvor-cli extract  <gameDir> <cacheDir> [--no-icons]
+//   melvor-cli patterns <dataDir> [targetType]      (edge patterns, optionally only those hitting targetType)
+//   melvor-cli index    <dataDir>                   (build reverse index, print summary + unclassified)
+//   melvor-cli item     <dataDir> <itemId>          (sources/uses of one item)
+//   melvor-cli save     [save.sav]                  (header + entity/component tree)
+//   melvor-cli serve    <gameDir> <cacheDir> [save] (run the local API host for UI development)
+var cmd = args.FirstOrDefault();
+var sw = Stopwatch.StartNew();
+switch (cmd)
+{
+    case "extract":
+    {
+        var cache = new GameCache(args[2]);
+        var (status, lk) = cache.EnsureUpToDate(args[1], icons: !args.Contains("--no-icons"));
+        Console.WriteLine($"{status}: game {lk.GameVersion}, cache {cache.Root} ({sw.ElapsedMilliseconds} ms)");
+        break;
+    }
+    case "patterns":
+    {
+        using var data = GameData.LoadDirectory(args[1]);
+        var (edges, _) = EdgeDiscovery.Discover(data);
+        string? only = args.ElementAtOrDefault(2);
+        var groups = edges.Where(e => only is null || e.TargetTypes.Contains(only))
+            .GroupBy(e => e.Pattern).OrderBy(g => g.Key, StringComparer.Ordinal);
+        foreach (var g in groups)
+            Console.WriteLine($"{g.Count(),6}  {g.Key}  -> {string.Join(",", g.SelectMany(e => e.TargetTypes).Distinct())}");
+        break;
+    }
+    case "index":
+    {
+        using var data = GameData.LoadDirectory(args[1]);
+        var index = ReverseIndex.Build(data);
+        Console.WriteLine($"objects {data.AllObjects.Count()}, edges {index.Edges.Count}, classified {index.Edges.Count(e => e.Role != EdgeRole.Unclassified)}, built in {sw.ElapsedMilliseconds} ms");
+        Console.WriteLine($"production cycles: {index.Cycles.Count} (largest {index.Cycles.Select(c => c.Count).DefaultIfEmpty(0).Max()})");
+        foreach (var c in index.Cycles)
+            Console.WriteLine($"  cycle[{c.Count}]: {string.Join(" ", c.Take(12))}{(c.Count > 12 ? " …" : "")}");
+        var unclassified = index.UnclassifiedItemPatterns();
+        Console.WriteLine($"unclassified patterns pointing at Item: {unclassified.Count}");
+        foreach (var p in unclassified) Console.WriteLine("  " + p);
+        break;
+    }
+    case "item":
+    {
+        using var data = GameData.LoadDirectory(args[1]);
+        var index = ReverseIndex.Build(data);
+        string id = GameData.Qualify("MelvorBase", args[2]);
+        Console.WriteLine($"== {id}  cycle group: {index.CycleGroupOf(id)?.ToString() ?? "-"}");
+        Console.WriteLine("-- sources");
+        foreach (var e in index.SourcesOf(id)) Console.WriteLine("  " + e);
+        Console.WriteLine("-- uses");
+        foreach (var e in index.UsesOf(id)) Console.WriteLine("  " + e);
+        break;
+    }
+    case "save":
+    {
+        string path = args.ElementAtOrDefault(1)
+            ?? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName
+            ?? throw new FileNotFoundException("No save found; pass a path.");
+        var save = Melvor.Core.Saves.SaveFile.Load(path);
+        Console.WriteLine($"{path}\nversion {save.Version}, {save.Header.CharacterName} ({save.Header.Gamemode}), saved {save.Header.Timestamp:u}, demo={save.Header.IsDemo}");
+        foreach (var (entity, comps) in save.Entities)
+            Console.WriteLine($"  {entity}: {string.Join(", ", comps.Select(c => $"{c.Key}[{c.Value.Length}]"))}");
+        var bank = Melvor.Core.Saves.BankReader.ReadBank(save);
+        Console.WriteLine($"bank: {bank.Count} distinct items, {bank.Values.Sum()} total");
+        foreach (var (item, q) in bank.OrderByDescending(kv => kv.Value).Take(10)) Console.WriteLine($"  {q,10}  {item}");
+        break;
+    }
+    case "serve":
+    {
+        // Headless host for UI development: melvor-cli serve <gameDir> <cacheDir> [saveFile]
+        string? savePath = args.ElementAtOrDefault(3);
+        var app = Melvor.Host.ToolHost.Build(new Melvor.Host.ToolHostOptions
+        {
+            GameDir = args[1],
+            CacheRoot = args[2],
+            FindSave = () => savePath ?? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName,
+        });
+        Console.WriteLine($"ready in {sw.ElapsedMilliseconds} ms: http://127.0.0.1:5177/api/status");
+        app.Run();
+        break;
+    }
+    default:
+        Console.Error.WriteLine("commands: extract | patterns | index | item | save | serve");
+        return 1;
+}
+return 0;

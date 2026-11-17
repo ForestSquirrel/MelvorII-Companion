@@ -1,0 +1,97 @@
+using System.Net;
+using System.Net.Sockets;
+using Melvor.Core.Cache;
+using Melvor.Core.Extraction;
+using Melvor.Host;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Web.WebView2.Core;
+
+namespace Melvor.App;
+
+internal static class Program
+{
+    private const string WebView2Download = "https://developer.microsoft.com/microsoft-edge/webview2/";
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        ApplicationConfiguration.Initialize();
+
+        // WebView2 ships with Windows 11 and comes with Edge updates on Windows 10; explain if missing.
+        try
+        {
+            CoreWebView2Environment.GetAvailableBrowserVersionString();
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            MessageBox.Show($"Melvor Calc needs the Microsoft Edge WebView2 Runtime.\n\nInstall it from:\n{WebView2Download}",
+                "WebView2 Runtime missing", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+
+        string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        bool portable = args.Contains("--portable") || File.Exists(Path.Combine(exeDir, "portable.txt"));
+        string cacheRoot = GameCache.DefaultRoot(portable, exeDir);
+
+        string? gameDir = GameLocator.FindGameDir() ?? AskForGameDir();
+        if (gameDir is null) return 2;
+
+        int port = FreePort();
+        Microsoft.AspNetCore.Builder.WebApplication host;
+        try
+        {
+            host = ToolHost.Build(new ToolHostOptions
+            {
+                GameDir = gameDir,
+                CacheRoot = cacheRoot,
+                Port = port,
+                FindSave = () => GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName,
+                UiFiles = EmbeddedUi(),
+            });
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            MessageBox.Show($"Could not read game data from\n{gameDir}\n\n{e.Message}", "Melvor Calc",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 3;
+        }
+        host.StartAsync().GetAwaiter().GetResult();
+        try
+        {
+            Application.Run(new MainForm(new Uri($"http://127.0.0.1:{port}/")));
+        }
+        finally
+        {
+            host.StopAsync().GetAwaiter().GetResult();
+        }
+        return 0;
+    }
+
+    private static IFileProvider? EmbeddedUi()
+    {
+        var provider = new ManifestEmbeddedFileProvider(typeof(Program).Assembly, "wwwroot");
+        return provider.GetFileInfo("index.html").Exists ? provider : null;
+    }
+
+    private static string? AskForGameDir()
+    {
+        using var dlg = new FolderBrowserDialog
+        {
+            Description = "Select the Melvor Idle 2 install folder (the one containing Melvor2.exe)",
+            UseDescriptionForTitle = true,
+        };
+        while (dlg.ShowDialog() == DialogResult.OK)
+        {
+            if (File.Exists(Path.Combine(dlg.SelectedPath, GameExtractor.ExeName))) return dlg.SelectedPath;
+            MessageBox.Show($"{GameExtractor.ExeName} was not found in that folder.", "Melvor Calc");
+        }
+        return null;
+    }
+
+    private static int FreePort()
+    {
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        return ((IPEndPoint)l.LocalEndpoint).Port;
+    }
+}
