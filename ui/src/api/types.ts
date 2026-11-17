@@ -1,0 +1,122 @@
+// Draft API contract between Melvor.Host (C#) and the UI.
+// Mirrors what the Core reverse index and save reader produce. Will be refined as Core lands,
+// so UI code should import these types rather than redefine shapes.
+
+/** Fully qualified game object id, e.g. "MelvorBase:CopperOre". */
+export type ObjectId = string;
+
+/**
+ * Icon reference as it appears in game data: a res:// path without the scheme,
+ * e.g. "Assets/Items/CopperOre.png". The host serves it at `/icons/Assets/Items/CopperOre.webp`.
+ * Missing art falls back to "Assets/Icons/missing_artwork.png".
+ */
+export type IconPath = string;
+
+export interface ObjectRef {
+  id: ObjectId;
+  /** Game object type, e.g. "Item", "ArtisanRecipe", "Enemy", "ShopPurchase". */
+  type: string;
+  name: string;
+  icon?: IconPath;
+}
+
+export interface Price {
+  currency: ObjectRef;
+  amount: number;
+}
+
+export interface ItemSummary extends ObjectRef {
+  type: "Item";
+  /** Bank tab / category label shown in filters. */
+  category: string;
+  sellsFor?: Price;
+  /** From the save: quantity in bank (0 if none). Undefined when no save is loaded. */
+  owned?: number;
+  /** From the save: item has ever been found (completion log). Undefined when no save is loaded. */
+  found?: boolean;
+}
+
+export type EdgeRole =
+  | "produces"
+  | "consumes"
+  | "requires"
+  | "drops"
+  | "sells"
+  | "unlocks"
+  | "equips"
+  | "other";
+
+/** One reverse-index edge: `source` relates to `target` with `role`. */
+export interface IndexEdge {
+  role: EdgeRole;
+  source: ObjectRef;
+  target: ObjectRef;
+  /** Skill the action belongs to, if any (e.g. Mining). */
+  skill?: ObjectRef;
+  quantity?: number;
+  /** Drop/success chance in [0, 1], if the pattern has one. */
+  chance?: number;
+  /** Level or other requirement text, already formatted for display. */
+  requirement?: string;
+}
+
+export interface ItemDetail extends ItemSummary {
+  description?: string;
+  /** Edges where this item is the product/drop/reward ("how do I get it"). */
+  sources: IndexEdge[];
+  /** Edges where this item is consumed/required/equipped ("what is it used for"). */
+  uses: IndexEdge[];
+  /** Set when the item is part of a production cycle (strongly connected component). */
+  cycleGroup?: number;
+}
+
+/** Acquisition tree for "how do I get X", already expanded by the host. */
+export type AcquisitionNode =
+  | {
+      kind: "item";
+      key: string;
+      ref: ObjectRef;
+      quantity: number;
+      owned?: number;
+      children: AcquisitionNode[];
+    }
+  | {
+      kind: "action";
+      key: string;
+      ref: ObjectRef;
+      skill?: ObjectRef;
+      requirement?: string;
+      children: AcquisitionNode[];
+    }
+  /** Revisiting an item already on the current path: rendered as a link, never expanded. */
+  | { kind: "cycle"; key: string; ref: ObjectRef }
+  /** Subtree already shown elsewhere in this tree: rendered as a link to it. */
+  | { kind: "seeAbove"; key: string; ref: ObjectRef };
+
+export interface EquipmentSlot {
+  id: ObjectId;
+  name: string;
+  /** Empty-slot silhouette icon. */
+  icon?: IconPath;
+}
+
+export interface EquippedItem {
+  slot: ObjectId;
+  item: ItemSummary;
+  quantity: number;
+}
+
+export interface Loadout {
+  id: string;
+  name: string;
+  equipped: EquippedItem[];
+}
+
+export interface SyncStatus {
+  gameVersion: string;
+  /** ISO timestamp of the last save read, or undefined if no save is loaded. */
+  saveReadAt?: string;
+  characterName?: string;
+  state: "noSave" | "synced" | "reading" | "error";
+  message?: string;
+}
