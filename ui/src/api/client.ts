@@ -1,4 +1,4 @@
-import type { SaveList, SyncStatus } from "./types";
+import type { ItemDetail, ItemSummary, SaveList, SyncStatus } from "./types";
 
 /** Error from the local host API (non-2xx). */
 export class ApiError extends Error {
@@ -13,6 +13,7 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
+    signal: init?.signal,
     headers: { Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
   });
   if (!res.ok) throw new ApiError(res.status, `${init?.method ?? "GET"} ${path}: ${res.status}`);
@@ -21,7 +22,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  status: () => request<SyncStatus>("/api/status"),
+  status: () => request<SyncStatus>("/api/status", { signal: AbortSignal.timeout(2500) }),
+  items: () => request<ItemSummary[]>("/api/items"),
+  itemDetail: (id: string) => request<ItemDetail>(`/api/items/${encodeURIComponent(id)}`),
   saves: () => request<SaveList>("/api/saves"),
   selectSave: (id: string) =>
     request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),

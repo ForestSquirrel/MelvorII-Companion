@@ -1,6 +1,6 @@
 import type { ItemSummary, ObjectRef } from "../api/types";
-import { formatChance } from "../lib/format";
-import { lookupItem } from "../mock/items";
+import { formatChance, formatNumber } from "../lib/format";
+import { useGameData } from "../data/GameDataContext";
 import { ItemIcon } from "./ItemIcon";
 import { ItemTooltipCard } from "./ItemTooltipCard";
 import { RichTooltip } from "./RichTooltip";
@@ -8,6 +8,7 @@ import { RichTooltip } from "./RichTooltip";
 export interface ObjectRefChipProps {
   objectRef: ObjectRef;
   quantity?: number;
+  quantityMax?: number;
   chance?: number;
   muted?: boolean;
 }
@@ -16,10 +17,11 @@ export interface ObjectRefChipProps {
  * Inline icon + name reference used in edge rows and other object lists.
  * Item references get the full item tooltip on hover.
  */
-export function ObjectRefChip({ objectRef, quantity, chance, muted = false }: ObjectRefChipProps) {
+export function ObjectRefChip({ objectRef, quantity, quantityMax, chance, muted = false }: ObjectRefChipProps) {
+  const { lookup } = useGameData();
   let summary: ItemSummary | undefined;
   if (objectRef.type === "Item") {
-    summary = lookupItem(objectRef.id) ?? {
+    summary = lookup(objectRef.id) ?? {
       ...objectRef,
       type: "Item",
       category: "Item",
@@ -30,7 +32,12 @@ export function ObjectRefChip({ objectRef, quantity, chance, muted = false }: Ob
     <span className={muted ? "ref-chip ref-chip-muted" : "ref-chip"}>
       <ItemIcon icon={objectRef.icon} name={objectRef.name} size={18} />
       <span className="ref-chip-name">{objectRef.name}</span>
-      {quantity !== undefined ? <span className="ref-chip-qty">×{quantity}</span> : null}
+      {quantity !== undefined ? (
+        <span className="ref-chip-qty">
+          ×{formatNumber(quantity)}
+          {quantityMax !== undefined ? `–${formatNumber(quantityMax)}` : ""}
+        </span>
+      ) : null}
       {chance !== undefined ? (
         <span className="ref-chip-chance">{formatChance(chance)}</span>
       ) : null}

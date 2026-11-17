@@ -12,7 +12,7 @@ public sealed record ItemSummaryDto(
 
 public sealed record IndexEdgeDto(
     string Role, ObjectRefDto Source, ObjectRefDto Target, ObjectRefDto? Skill,
-    double? Quantity, double? Chance, string? Requirement);
+    double? Quantity, double? QuantityMax, double? Chance, string? Requirement);
 
 public sealed record ItemDetailDto(
     string Id, string Type, string Name, string? Icon, string Category,

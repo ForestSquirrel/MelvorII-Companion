@@ -13,9 +13,15 @@ public sealed class SaveWatcher : IDisposable
     private DateTime _lastWrite;
     private string? _lastPath;
     private int _busy;
+    private int _failures;
+
+    /// <summary>Consecutive failed reads of the same save before the error is reported (the game rewrites it constantly).</summary>
+    public const int FailuresBeforeError = 3;
 
     public SaveFile? Current { get; private set; }
     public Dictionary<string, long> Bank { get; private set; } = [];
+    /// <summary>Items the game counts as found (bank statistic BankItemFound &gt; 0).</summary>
+    public HashSet<string> Found { get; private set; } = [];
     public DateTime? ReadAtUtc { get; private set; }
     public string? Error { get; private set; }
     public bool Reading => _busy != 0;
@@ -41,7 +47,7 @@ public sealed class SaveWatcher : IDisposable
             {
                 if (_lastPath is not null || Current is not null)
                 {
-                    (Current, Bank, ReadAtUtc, Error, _lastPath) = (null, [], null, null, null);
+                    (Current, Bank, Found, ReadAtUtc, Error, _lastPath) = (null, [], [], null, null, null);
                     Changed?.Invoke();
                 }
                 return;
@@ -49,18 +55,21 @@ public sealed class SaveWatcher : IDisposable
             var write = File.GetLastWriteTimeUtc(path);
             if (path == _lastPath && write == _lastWrite) return;
             var save = SaveFile.Load(path);
-            Bank = save.ReadBank();
-            Current = save;
-            (_lastPath, _lastWrite, ReadAtUtc, Error) = (path, write, DateTime.UtcNow, null);
+            var bank = save.ReadBank();
+            var found = save.ReadFoundItems();
+            (Bank, Found, Current) = (bank, found, save);
+            (_lastPath, _lastWrite, ReadAtUtc, Error, _failures) = (path, write, DateTime.UtcNow, null, 0);
             Changed?.Invoke();
         }
         catch (Exception e) when (e is IOException or InvalidDataException or EndOfStreamException or KeyNotFoundException)
         {
+            if (path == _lastPath && Current is not null && ++_failures < FailuresBeforeError)
+                return; // transient (mid-replace): keep the last good read silently, retry next poll
             Error = e.Message;
             if (path != _lastPath)
             {
                 // Switched to a save we can't read: never keep showing the previous character.
-                (Current, Bank, ReadAtUtc, _lastPath) = (null, [], null, path);
+                (Current, Bank, Found, ReadAtUtc, _lastPath) = (null, [], [], null, path);
                 _lastWrite = default;
                 Changed?.Invoke();
             }

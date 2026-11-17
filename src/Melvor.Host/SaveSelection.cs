@@ -28,13 +28,28 @@ public sealed class SaveSelection
 
     public string? SelectedId { get; private set; }
 
+    // The game replaces the save by writing a temp file and swapping it in, so the file can be
+    // missing for a moment. Keep the last path seen for the selected id instead of dropping it.
+    private (string Id, string Path)? _lastKnown;
+
     public IReadOnlyList<SaveInfo> List() => SaveCatalog.Describe(_listFiles());
 
-    /// <summary>Path of the selected save, or null if none is selected or it was deleted.</summary>
+    /// <summary>
+    /// Path of the selected save, or null if none is selected. While the file is briefly missing
+    /// (mid-replace) this returns its last known path; the watcher then reports an error only if the
+    /// file stays unreadable.
+    /// </summary>
     public string? SelectedPath()
     {
         string? id = SelectedId;
-        return id is null ? null : _listFiles().FirstOrDefault(f => SaveCatalog.IdFromPath(f.FullName) == id)?.FullName;
+        if (id is null) return null;
+        string? path = _listFiles().FirstOrDefault(f => SaveCatalog.IdFromPath(f.FullName) == id)?.FullName;
+        if (path is not null)
+        {
+            _lastKnown = (id, path);
+            return path;
+        }
+        return _lastKnown is { } k && k.Id == id ? k.Path : null;
     }
 
     /// <returns>False if no save with that id exists.</returns>

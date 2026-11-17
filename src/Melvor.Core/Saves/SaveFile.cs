@@ -160,6 +160,9 @@ public sealed class SaveFile
         return comps;
     }
 
+    public bool HasComponent(string entityId, string componentId) =>
+        Entities.TryGetValue(entityId, out var c) && c.ContainsKey(componentId);
+
     public BinaryReader OpenComponent(string entityId, string componentId) =>
         Entities.TryGetValue(entityId, out var c) && c.TryGetValue(componentId, out var bytes)
             ? new BinaryReader(new MemoryStream(bytes), Encoding.UTF8)

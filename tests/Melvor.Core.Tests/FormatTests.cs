@@ -63,10 +63,11 @@ public class FormatTests
         {
             w.Write(0); w.Write(1);                       // DefaultNewItemTab, tab count
             w.Write(100); w.Write(1); w.Write(int.MaxValue); w.Write(true); w.Write(false);
-            w.Write(3);                                   // stacks
+            w.Write(4);                                   // stacks
             w.Write(5); w.Write(false); w.Write(false); w.Write("T:Ore");
-            w.Write(7); w.Write(false); w.Write(true); w.Write("T:Ore");
-            w.Write(9); w.Write(true); w.Write(false); w.Write("T:Bar"); // placeholder: counts 0
+            w.Write(7); w.Write(false); w.Write(true); w.Write("T:Ore");  // locked
+            w.Write(9); w.Write(true); w.Write(false); w.Write("T:Bar");  // placeholder flag, real quantity
+            w.Write(0); w.Write(true); w.Write(false); w.Write("T:Gem");  // emptied placeholder slot
             w.Write("Main"); w.Write(0);                  // label, tags
         });
         byte[] bankEntity = Region(w =>
@@ -100,7 +101,8 @@ public class FormatTests
         Assert.False(save.Header.IsDemo);
         var bank = save.ReadBank();
         Assert.Equal(12, bank["T:Ore"]);
-        Assert.Equal(0, bank["T:Bar"]);
+        Assert.Equal(9, bank["T:Bar"]);   // placeholder stacks still hold items
+        Assert.Equal(0, bank["T:Gem"]);
     }
 
     [Fact]

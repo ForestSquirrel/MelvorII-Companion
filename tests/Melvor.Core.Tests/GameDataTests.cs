@@ -60,3 +60,56 @@ public class GameDataTests(ITestOutputHelper output)
         Assert.True(unknown.Count == 0, "Bank items missing from data: " + string.Join(", ", unknown));
     }
 }
+
+public class SkillAndStatisticsTests(ITestOutputHelper output)
+{
+    /// <summary>Source types that legitimately have no skill.</summary>
+    private static readonly HashSet<string> SkilllessSources =
+        ["Item", "ItemUpgrade", "ShopPurchase", "Quest", "SacrificialAnvilRewardMode"];
+
+    /// <summary>
+    /// Artisan recipes in 0.11.6 data that no skill lists in its EntityConfig Recipes (only the
+    /// completion log mentions the item), so the game probably can't craft them yet. If this set
+    /// changes, a patch enabled or added some: review how the UI should show them.
+    /// </summary>
+    private static readonly HashSet<string> UnlistedRecipes =
+    [
+        "ArtisanRecipe:MelvorBase:BlackFangArrow", "ArtisanRecipe:MelvorBase:BlackFangBolts",
+        "ArtisanRecipe:MelvorBase:BoneArrow", "ArtisanRecipe:MelvorBase:BoneBolts",
+        "ArtisanRecipe:MelvorBase:DragonBoneArrow", "ArtisanRecipe:MelvorBase:DragonBoneBolts",
+        "ArtisanRecipe:MelvorBase:SpectreArrow", "ArtisanRecipe:MelvorBase:ToragTrap",
+    ];
+
+    [GameDataFact]
+    public void Every_item_source_has_a_skill_unless_it_is_skillless_by_nature()
+    {
+        var skills = new Melvor.Core.Data.Skills(TestEnv.Data, TestEnv.Index);
+        var missing = TestEnv.Index.Edges
+            .Where(e => e.TargetType == "Item" && e.Role.IsSource() && !SkilllessSources.Contains(e.SourceType))
+            .Where(e => skills.SkillOf(e.SourceType, e.SourceId) is null)
+            .Select(e => e.SourceType + ":" + e.SourceId).Distinct().Order().ToList();
+        Assert.True(missing.ToHashSet().SetEquals(UnlistedRecipes),
+            "Sources without a skill changed:\n  " + string.Join("\n  ", missing.Take(40)));
+    }
+
+    [GameDataFact]
+    public void Level_requirements_are_described()
+    {
+        var recipe = TestEnv.Data.Get("ArtisanRecipe", "MelvorBase:StoneSword")!;
+        Assert.Equal("Smithing 1", Melvor.Core.Data.Skills.DescribeRequirements(recipe));
+        var skills = new Melvor.Core.Data.Skills(TestEnv.Data, TestEnv.Index);
+        Assert.Equal("MelvorBase:Smithing", skills.SkillOf("ArtisanRecipe", "MelvorBase:StoneSword"));
+        Assert.Equal("MelvorBase:Mining", skills.SkillOf("MiningRecipe", "MelvorBase:Stone"));
+    }
+
+    [SaveFact]
+    public void Found_items_cover_everything_in_the_bank()
+    {
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        var found = save.ReadFoundItems();
+        var bank = save.ReadBank().Where(kv => kv.Value > 0).Select(kv => kv.Key).ToList();
+        output.WriteLine($"found {found.Count}, in bank {bank.Count}");
+        var notFound = bank.Where(id => !found.Contains(id)).ToList();
+        Assert.True(notFound.Count == 0, "In bank but not found: " + string.Join(", ", notFound));
+    }
+}

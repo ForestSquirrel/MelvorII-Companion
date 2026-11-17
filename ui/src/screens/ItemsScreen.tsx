@@ -5,7 +5,7 @@ import { ItemIcon } from "../components/ItemIcon";
 import { ItemTooltipCard } from "../components/ItemTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
 import { formatNumber, formatOwned } from "../lib/format";
-import { itemCategories, items } from "../mock/items";
+import { useGameData } from "../data/GameDataContext";
 
 type FoundFilter = "all" | "found" | "missing";
 
@@ -21,6 +21,7 @@ export interface ItemsScreenProps {
 }
 
 export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
+  const { items, categories: itemCategories, loading, error } = useGameData();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [foundFilter, setFoundFilter] = useState<FoundFilter>("all");
@@ -53,7 +54,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
       if (needle && !item.name.toLowerCase().includes(needle)) return false;
       return true;
     });
-  }, [category, deferredQuery, foundFilter]);
+  }, [items, category, deferredQuery, foundFilter]);
 
   const rowCount = Math.ceil(filtered.length / columns);
 
@@ -88,7 +89,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
               className="input search-input"
               type="search"
               value={query}
-              placeholder="Search 2,500 items…"
+              placeholder={`Search ${formatNumber(items.length)} items…`}
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
@@ -134,7 +135,16 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
       </div>
 
       <div className="items-scroll" ref={scrollRef}>
-        {filtered.length === 0 ? (
+        {loading ? (
+          <div className="empty-state">
+            <div className="empty-state-title">Loading items…</div>
+          </div>
+        ) : error ? (
+          <div className="empty-state">
+            <div className="empty-state-title">Could not load items</div>
+            <div className="empty-state-text">{error}</div>
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-title">No items match those filters</div>
             <div className="empty-state-text">Try a different search, category, or found state.</div>

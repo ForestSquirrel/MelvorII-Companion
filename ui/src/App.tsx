@@ -5,20 +5,30 @@ import { ItemDetailScreen } from "./screens/ItemDetailScreen";
 import { ItemsScreen } from "./screens/ItemsScreen";
 import { LoadoutScreen } from "./screens/LoadoutScreen";
 import { useHost } from "./api/useHost";
-import { lookupItem, items } from "./mock/items";
+import { GameDataProvider, useGameData } from "./data/GameDataContext";
 import { SaveSelectScreen } from "./screens/SaveSelectScreen";
 import { AppShell } from "./shell/AppShell";
 import type { ScreenId } from "./shell/AppShell";
 
-const DEFAULT_ITEM = items[0];
-
 export default function App() {
-  const [screen, setScreen] = useState<ScreenId>("items");
-  const [selectedId, setSelectedId] = useState<string>(DEFAULT_ITEM.id);
-  const [pickingSave, setPickingSave] = useState(false);
   const host = useHost();
+  if (host.mode === "connecting") {
+    return <div className="boot">Connecting to the tool…</div>;
+  }
+  return (
+    <GameDataProvider mode={host.mode} status={host.status}>
+      <Main host={host} />
+    </GameDataProvider>
+  );
+}
 
-  const selectedItem = lookupItem(selectedId) ?? DEFAULT_ITEM;
+function Main({ host }: { host: ReturnType<typeof useHost> }) {
+  const { items, lookup } = useGameData();
+  const [screen, setScreen] = useState<ScreenId>("items");
+  const [selectedId, setSelectedId] = useState<string | undefined>();
+  const [pickingSave, setPickingSave] = useState(false);
+
+  const selectedItem = (selectedId ? lookup(selectedId) : undefined) ?? items[0];
 
   const handleSelect = (item: ItemSummary) => {
     setSelectedId(item.id);
@@ -29,10 +39,6 @@ export default function App() {
     await host.selectSave(id);
     setPickingSave(false);
   };
-
-  if (host.mode === "connecting") {
-    return <div className="boot">Connecting to the tool…</div>;
-  }
 
   // Startup: several saves and none chosen yet. A choice is required before anything else.
   if (host.status.state === "selectSave") {
@@ -57,7 +63,7 @@ export default function App() {
       {!pickingSave && screen === "items" ? (
         <ItemsScreen selectedId={selectedId} onSelect={handleSelect} />
       ) : null}
-      {!pickingSave && screen === "detail" ? (
+      {!pickingSave && screen === "detail" && selectedItem ? (
         <ItemDetailScreen
           item={selectedItem}
           onShowTree={() => setScreen("tree")}

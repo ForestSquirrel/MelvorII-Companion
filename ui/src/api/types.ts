@@ -39,6 +39,7 @@ export interface ItemSummary extends ObjectRef {
 
 export type EdgeRole =
   | "produces"
+  | "rewards"
   | "consumes"
   | "requires"
   | "drops"
@@ -55,6 +56,8 @@ export interface IndexEdge {
   /** Skill the action belongs to, if any (e.g. Mining). */
   skill?: ObjectRef;
   quantity?: number;
+  /** Upper end when the quantity is a range (quantity is then the lower end). */
+  quantityMax?: number;
   /** Drop/success chance in [0, 1], if the pattern has one. */
   chance?: number;
   /** Level or other requirement text, already formatted for display. */

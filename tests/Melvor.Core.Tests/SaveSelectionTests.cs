@@ -77,3 +77,48 @@ public sealed class SaveSelectionTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 }
+
+public sealed class SaveWatcherTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("melvor-watch-").FullName;
+
+    [Fact]
+    public void Brief_gaps_while_the_game_replaces_the_save_are_not_reported()
+    {
+        string path = Path.Combine(_dir, "save_aaa.sav");
+        File.WriteAllBytes(path, FormatTests.SyntheticSave("Alice"));
+        using var w = new SaveWatcher(() => path, TimeSpan.FromHours(1)); // we poll by hand
+        SpinWait.SpinUntil(() => w.Current is not null, TimeSpan.FromSeconds(5));
+        Assert.Equal("Alice", w.Current!.Header.CharacterName);
+
+        File.Delete(path); // mid-replace
+        w.Poll();
+        w.Poll();
+        Assert.Null(w.Error);
+        Assert.Equal("Alice", w.Current!.Header.CharacterName);
+
+        File.WriteAllBytes(path, FormatTests.SyntheticSave("Alice")); // swapped in again
+        w.Poll();
+        Assert.Null(w.Error);
+
+        File.Delete(path); // now gone for good
+        for (int i = 0; i < SaveWatcher.FailuresBeforeError; i++) w.Poll();
+        Assert.NotNull(w.Error);
+    }
+
+    [Fact]
+    public void Selected_save_keeps_its_path_while_briefly_missing()
+    {
+        string a = Path.Combine(_dir, "save_aaa.sav");
+        File.WriteAllBytes(a, FormatTests.SyntheticSave("Alice"));
+        File.WriteAllBytes(Path.Combine(_dir, "save_bbb.sav"), FormatTests.SyntheticSave("Bob"));
+        IReadOnlyList<FileInfo> Files() => new DirectoryInfo(_dir).GetFiles("save_*.sav");
+        var sel = new SaveSelection(Files, Path.Combine(_dir, "settings.json"));
+        Assert.True(sel.Select("aaa"));
+        Assert.Equal(a, sel.SelectedPath());
+        File.Delete(a);
+        Assert.Equal(a, sel.SelectedPath());
+    }
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+}

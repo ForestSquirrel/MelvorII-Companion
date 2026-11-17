@@ -70,6 +70,10 @@ switch (cmd)
         var bank = Melvor.Core.Saves.BankReader.ReadBank(save);
         Console.WriteLine($"bank: {bank.Count} distinct items, {bank.Values.Sum()} total");
         foreach (var (item, q) in bank.OrderByDescending(kv => kv.Value).Take(10)) Console.WriteLine($"  {q,10}  {item}");
+        var stats = Melvor.Core.Saves.StatisticsReader.ReadStatistics(save, Melvor.Core.Saves.BankReader.BankEntity);
+        Console.WriteLine($"bank statistics: simple [{string.Join(", ", stats.Simple.Keys)}]");
+        foreach (var (id, values) in stats.Item) Console.WriteLine($"  item stat {id}: {values.Count} items");
+        Console.WriteLine($"found items: {Melvor.Core.Saves.StatisticsReader.ReadFoundItems(save).Count}");
         break;
     }
     case "serve":
@@ -82,7 +86,7 @@ switch (cmd)
             CacheRoot = args[2],
             // One explicit file, or a saves folder / steam user-data dir (all save_*.sav below it).
             ListSaves = () => savePath is null ? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir())
-                : File.Exists(savePath) ? [new FileInfo(savePath)]
+                : savePath.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) ? [new FileInfo(savePath)]
                 : Directory.EnumerateFiles(savePath, "save_*.sav", SearchOption.AllDirectories).Select(f => new FileInfo(f)).ToList(),
         });
         Console.WriteLine($"ready in {sw.ElapsedMilliseconds} ms: http://127.0.0.1:5177/api/status");

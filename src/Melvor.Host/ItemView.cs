@@ -7,6 +7,8 @@ namespace Melvor.Host;
 /// <summary>Shapes Core data + save state into the API models.</summary>
 internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? save)
 {
+    private readonly Skills _skills = new(data, index);
+
     private const string ItemType = "Item";
 
     public ObjectRefDto Ref(string type, string id)
@@ -21,6 +23,14 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
     private static string ShortId(string id) => id[(id.IndexOf(':') + 1)..];
 
     private long? Owned(string id) => save?.Current is null ? null : save.Bank.GetValueOrDefault(id);
+
+    private bool? Found(string id) => save?.Current is null ? null : save.Found.Contains(id);
+
+    private ObjectRefDto? SkillRef(IndexEdge e) =>
+        _skills.SkillOf(e.SourceType, e.SourceId) is { } s ? new ObjectRefDto(s, "Skill", Skills.Name(s), Skills.Icon(s)) : null;
+
+    private string? Requirement(IndexEdge e) =>
+        data.Get(e.SourceType, e.SourceId) is { } src ? Skills.DescribeRequirements(src) : null;
 
     private static string Category(GameObject item)
     {
@@ -42,7 +52,7 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
 
     public IReadOnlyList<ItemSummaryDto> Items() => data.OfType(ItemType)
         .Select(i => new ItemSummaryDto(i.Id, ItemType, i.DisplayName ?? ShortId(i.Id), i.Icon, Category(i),
-            SellsFor(i), Owned(i.Id), null))
+            SellsFor(i), Owned(i.Id), Found(i.Id)))
         .ToList();
 
     public ItemDetailDto? Detail(string id)
@@ -51,10 +61,12 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
         if (i is null) return null;
         string? desc = i.Json.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
         var target = Ref(ItemType, id);
-        IndexEdgeDto Dto(IndexEdge e) => new(e.Role.ToString().ToLowerInvariant(), SourceRef(e), target, null,
-            e.Quantity ?? e.MinQuantity, e.Chance, null);
+        IndexEdgeDto Dto(IndexEdge e) => new(e.Role.ToString().ToLowerInvariant(), SourceRef(e), target, SkillRef(e),
+            e.Quantity ?? e.MinQuantity,
+            e.Quantity is null && e.MaxQuantity is { } max && max != e.MinQuantity ? max : null,
+            e.Chance, Requirement(e));
         return new ItemDetailDto(id, ItemType, i.DisplayName ?? ShortId(id), i.Icon, Category(i), SellsFor(i),
-            Owned(id), null, desc,
+            Owned(id), Found(id), desc,
             index.SourcesOf(id).Select(Dto).ToList(),
             index.UsesOf(id).Select(Dto).ToList(),
             index.CycleGroupOf(id));

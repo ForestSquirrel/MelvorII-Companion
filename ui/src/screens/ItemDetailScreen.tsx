@@ -3,10 +3,11 @@ import type { EdgeRole, IndexEdge, ItemSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { formatFound, formatNumber, formatOwned, formatPrice } from "../lib/format";
-import { getItemDetail } from "../mock/itemDetail";
+import { useItemDetail } from "../data/GameDataContext";
 
 const ROLE_LABELS: Record<EdgeRole, string> = {
   produces: "Produces",
+  rewards: "Rewards",
   consumes: "Consumes",
   requires: "Requires",
   drops: "Drops",
@@ -19,6 +20,7 @@ const ROLE_LABELS: Record<EdgeRole, string> = {
 const ROLE_ORDER: EdgeRole[] = [
   "produces",
   "drops",
+  "rewards",
   "sells",
   "consumes",
   "requires",
@@ -103,6 +105,7 @@ function EdgeSection({ title, description, groups, emptyText }: EdgeSectionProps
                       <ObjectRefChip
                         objectRef={edge.source}
                         quantity={edge.quantity}
+                        quantityMax={edge.quantityMax}
                         chance={edge.chance}
                       />
                       <span className="edge-arrow" aria-hidden="true">
@@ -129,7 +132,9 @@ export interface ItemDetailScreenProps {
 }
 
 export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenProps) {
-  const detail = useMemo(() => getItemDetail(item), [item]);
+  const { detail: loaded, error } = useItemDetail(item.id);
+  // Until the detail arrives, show the summary with empty sections.
+  const detail = loaded ?? { ...item, sources: [], uses: [] };
   const sourceGroups = useMemo(() => groupEdges(detail.sources), [detail.sources]);
   const useGroups = useMemo(() => groupEdges(detail.uses), [detail.uses]);
 
@@ -151,7 +156,7 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
           <div className="detail-heading">
             <div className="detail-eyebrow">{item.category}</div>
             <h1 className="detail-title">{item.name}</h1>
-            <p className="detail-description">{detail.description}</p>
+            {detail.description ? <p className="detail-description">{detail.description}</p> : null}
             <div className="detail-facts">
               <span className="fact">
                 <span className="fact-label">Owned</span>
@@ -194,13 +199,13 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
             title="How to get it"
             description="Actions, drops, and shops that produce this item."
             groups={sourceGroups}
-            emptyText="No sources indexed for this item yet."
+            emptyText={loaded ? "No known way to obtain this item." : (error ?? "Loading…")}
           />
           <EdgeSection
             title="Used in"
             description="Recipes, actions, and equipment slots that consume it."
             groups={useGroups}
-            emptyText="Nothing consumes this item yet."
+            emptyText={loaded ? "Nothing uses this item." : (error ?? "Loading…")}
           />
         </div>
       </div>

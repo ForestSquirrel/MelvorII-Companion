@@ -7,7 +7,9 @@ public static class BankReader
 
     /// <summary>
     /// Item id → total quantity in the bank (BankInventoryComponent.ReadFrom → tabs →
-    /// StackableInventory.ReadFrom). Placeholder stacks count as 0.
+    /// StackableInventory.ReadFrom). The placeholder flag only means "keep the slot when it reaches
+    /// 0" (StackableInventory removes a stack at MinStackQuantity unless IsPlaceholder); the quantity
+    /// is always real, so it is counted as-is.
     /// </summary>
     public static Dictionary<string, long> ReadBank(this SaveFile save, string componentId = InventoryComponent)
     {
@@ -24,10 +26,10 @@ public static class BankReader
             for (int s = 0; s < stacks; s++)
             {
                 int quantity = r.ReadInt32();
-                bool placeholder = r.ReadBoolean();
+                r.ReadBoolean(); // IsPlaceholder
                 if (save.Version >= SaveFile.VersionAlpha0_4_4) r.ReadBoolean(); // IsLocked
                 string item = r.ReadString();
-                totals[item] = totals.GetValueOrDefault(item) + (placeholder ? 0 : quantity);
+                totals[item] = totals.GetValueOrDefault(item) + quantity;
             }
             // BankTabInventory.ReadFrom: label, then associated tags (Alpha0_8_0+)
             r.ReadString();
