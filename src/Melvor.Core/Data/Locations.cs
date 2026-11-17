@@ -69,9 +69,9 @@ public sealed class Locations
         {
             string target = source is not null && source.Json.TryGetProperty("UpgradedItem", out var u) && u.GetString() is { } up
                 ? _data.Get("Item", up)?.DisplayName ?? Skills.Name(up) : name;
-            return [Prefix(group, $"Upgrade to {target}")];
+            return [Prefix("Bank", $"Upgrade to {target}")]; // both happen in the bank in game
         }
-        if (sourceType == "Item") return [Prefix(group, $"Open {name}")];
+        if (sourceType == "Item") return [Prefix("Bank", $"Open {name}")];
 
         var crumbs = new List<string>();
         if (source is not null) AddContainers(source.Json, crumbs, depth: 0);

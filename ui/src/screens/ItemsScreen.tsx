@@ -31,6 +31,8 @@ function sourcesOf(item: ItemSummary): string[] {
 }
 
 const SPECIAL_ICONS: Record<string, string> = {
+  Upgrades: "Assets/Icons/upgrade.png",
+  Openables: "Assets/Icons/Bank.png",
   Bank: "Assets/Icons/Bank.png",
   Shop: "Assets/Icons/Shop.png",
   Quests: "Assets/Icons/Quests.png",

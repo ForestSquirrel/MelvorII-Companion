@@ -59,8 +59,8 @@ public sealed class Skills
     /// <summary>Display group for sources that have no skill: where in the game the action lives.</summary>
     private static readonly Dictionary<string, (string Name, string Icon)> SkilllessGroups = new(StringComparer.Ordinal)
     {
-        ["ItemUpgrade"] = ("Bank", "Assets/Icons/Bank.png"),
-        ["Item"] = ("Bank", "Assets/Icons/Bank.png"), // opening chests, burying
+        ["ItemUpgrade"] = ("Upgrades", "Assets/Icons/upgrade.png"),
+        ["Item"] = ("Openables", "Assets/Icons/Bank.png"), // opening chests, geodes, survey findings
         ["ShopPurchase"] = ("Shop", "Assets/Icons/Shop.png"),
         ["Quest"] = ("Quests", "Assets/Icons/Quests.png"),
     };

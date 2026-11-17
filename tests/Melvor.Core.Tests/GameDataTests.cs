@@ -131,7 +131,8 @@ public class DetailFixTests
 
         var amulet = Assert.Single(TestEnv.Index.SourcesOf("MelvorBase:PlagueheartAmulet"));
         Assert.Equal(("ItemUpgrade", 1.0), (amulet.SourceType, amulet.Quantity!.Value));
-        Assert.Equal("Bank", Skills.GroupOf("ItemUpgrade", "MelvorBase:PlagueheartAmulet")!.Value.Name);
+        Assert.Equal("Upgrades", Skills.GroupOf("ItemUpgrade", "MelvorBase:PlagueheartAmulet")!.Value.Name);
+        Assert.Equal("Openables", Skills.GroupOf("Item", "MelvorBase:Geode")!.Value.Name);
     }
 
     [GameDataFact]
