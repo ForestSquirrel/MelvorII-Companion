@@ -1,5 +1,7 @@
 import type {
   AcquisitionNode,
+  AreaInfo,
+  TagInfo,
   EnemyDetail,
   EnemySummary,
   EquipmentState,
@@ -38,9 +40,11 @@ export const api = {
   tree: (id: string, o: TreeOptions) =>
     request<AcquisitionNode>(
       `/api/items/${encodeURIComponent(id)}/tree?qty=${o.quantity}&alternatives=${o.alternatives}&depth=${o.depth}` +
-        `&bank=${o.bank}&quests=${o.quests}&automation=${o.automation}&group=${o.group}`,
+        `&quests=${o.quests}&automation=${o.automation}&group=${o.group}`,
     ),
   enemies: () => request<EnemySummary[]>("/api/enemies"),
+  areas: () => request<AreaInfo[]>("/api/areas"),
+  tags: () => request<TagInfo[]>("/api/tags"),
   enemy: (id: string) => request<EnemyDetail>(`/api/enemies/${encodeURIComponent(id)}`),
   equipment: () => request<EquipmentState>("/api/equipment"),
   saves: () => request<SaveList>("/api/saves"),

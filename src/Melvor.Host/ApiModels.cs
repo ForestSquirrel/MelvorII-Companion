@@ -8,22 +8,32 @@ public sealed record PriceDto(ObjectRefDto Currency, double Amount);
 
 public sealed record ItemSummaryDto(
     string Id, string Type, string Name, string? Icon, string Category,
-    PriceDto? SellsFor, long? Owned, bool? Found);
+    PriceDto? SellsFor, long? Owned, bool? Found, IReadOnlyList<string> Tags);
+
+/// <summary>Bank tag (mostly skills) with its icon, for the item filter chips.</summary>
+public sealed record TagDto(string Id, string Name, string Icon, int Count);
+
+/// <summary>A readable effect line and the combat effects it names (icon + hover in the UI).</summary>
+public sealed record EffectLineDto(string Text, IReadOnlyList<EffectRefDto> Refs);
+
+public sealed record EffectRefDto(string Id, string Name, string? Icon, string Description, bool Positive);
 
 public sealed record IndexEdgeDto(
     string Role, ObjectRefDto Source, ObjectRefDto Target, ObjectRefDto? Skill,
     double? Quantity, double? QuantityMax, double? Chance, string? Requirement,
     IReadOnlyList<InputDto>? Inputs, string? Unavailable,
-    IReadOnlyList<IReadOnlyList<string>>? Locations);
+    IReadOnlyList<IReadOnlyList<string>>? Locations,
+    /// <summary>Item to open on Ctrl+click: the source itself if it's an item, else what the action makes.</summary>
+    string? Jump);
 
 public sealed record StatDto(string Id, string Name, string Category, double Value, string Text);
 
 /// <summary>Equipment capability of an item: slot, requirements, stats, effects, special attacks.</summary>
 public sealed record EquipmentDto(
     string Slot, string SlotName, IReadOnlyList<string> OccupiesSlots, string? Requirement,
-    IReadOnlyList<StatDto> Stats, IReadOnlyList<string> Effects, IReadOnlyList<AttackDto> Attacks, string? AmmoType);
+    IReadOnlyList<StatDto> Stats, IReadOnlyList<EffectLineDto> Effects, IReadOnlyList<AttackDto> Attacks, string? AmmoType);
 
-public sealed record AttackDto(string Id, string Name, double? Chance, IReadOnlyList<string> Lines);
+public sealed record AttackDto(string Id, string Name, double? Chance, IReadOnlyList<EffectLineDto> Lines);
 
 public sealed record EnemySummaryDto(
     string Id, string Name, string? Icon, int Hitpoints, int CombatLevel,
@@ -33,13 +43,28 @@ public sealed record LevelDto(string Skill, int Level);
 
 public sealed record DropDto(ObjectRefDto Ref, double? Min, double? Max, double? Chance, bool Fixed);
 
-public sealed record PassiveDto(string Name, IReadOnlyList<string> Lines);
+public sealed record PassiveDto(string Name, IReadOnlyList<EffectLineDto> Lines);
+
+/// <summary>A combat area or dungeon. Dungeons: waves in order (last = boss), rewards on completion.</summary>
+public sealed record AreaDto(
+    string Id, string Kind, string Name, string Category, string? Difficulty, string? Requirement,
+    IReadOnlyList<EffectLineDto> Effects, IReadOnlyList<AreaEnemyDto> Enemies,
+    IReadOnlyList<WaveDto>? Waves, IReadOnlyList<DropDto>? Rewards);
+
+public sealed record AreaEnemyDto(string Id, string Name, string? Icon, int CombatLevel, int Hitpoints);
+
+public sealed record WaveDto(int Count, IReadOnlyList<WaveEnemyDto> Enemies, bool Boss);
+
+public sealed record WaveEnemyDto(AreaEnemyDto Enemy, double Weight);
 
 public sealed record EnemyDetailDto(
     string Id, string Name, string? Icon, int CombatLevel, IReadOnlyList<LevelDto> Levels,
     IReadOnlyList<StatDto> Stats, string? DamageType, string? Element, IReadOnlyList<string> AttackStyles,
     IReadOnlyList<AttackDto> Attacks, IReadOnlyList<PassiveDto> Passives, IReadOnlyList<DropDto> Drops,
-    IReadOnlyList<IReadOnlyList<string>> Locations, string? Requirement);
+    IReadOnlyList<IReadOnlyList<string>> Locations, string? Requirement,
+    /// <summary>Set when its drops can't happen (only fought in dungeons).</summary>
+    string? NoLoot,
+    IReadOnlyList<string> Dungeons);
 
 public sealed record SlotDto(string Id, string Name, string FitsType, int X, int Y);
 

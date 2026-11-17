@@ -1,4 +1,5 @@
 import type { EquipmentInfo, Stat } from "../api/types";
+import { EffectText } from "./EffectText";
 
 function groupStats(stats: Stat[]): [string, Stat[]][] {
   const byCat = new Map<string, Stat[]>();
@@ -31,12 +32,13 @@ export function EquipmentPanel({ equipment, title = "Equipment" }: { equipment: 
             <h3 className="role-title">Special effects</h3>
             <ul className="effect-list">
               {equipment.effects.map((e, i) => (
-                <li key={i}>{e}</li>
+                <li key={i}>
+                  <EffectText line={e} />
+                </li>
               ))}
               {equipment.attacks.map((a) => (
                 <li key={a.id}>
-                  <strong>{a.name}</strong>
-                  {a.chance !== undefined ? ` (${Math.round(a.chance * 100)}% of attacks)` : ""}: {a.lines.join("; ")}
+                  <AttackText attack={a} />
                 </li>
               ))}
             </ul>
@@ -61,5 +63,21 @@ export function EquipmentPanel({ equipment, title = "Equipment" }: { equipment: 
         )}
       </div>
     </section>
+  );
+}
+
+/** "Slicing Cuts (20% of attacks): 2 hits × 60% damage; On hit: 30% chance to inflict [Bleed]…" */
+export function AttackText({ attack }: { attack: import("../api/types").Attack }) {
+  return (
+    <>
+      <strong>{attack.name}</strong>
+      {attack.chance !== undefined ? ` (${Math.round(attack.chance * 100)}% of attacks)` : ""}:{" "}
+      {attack.lines.map((l, i) => (
+        <span key={i}>
+          {i > 0 ? "; " : ""}
+          <EffectText line={l} />
+        </span>
+      ))}
+    </>
   );
 }

@@ -135,7 +135,12 @@ public sealed class Skills
             "QuestStepActive" => $"During quest {N(Str("Quest"), "Quest")} (step {Num("Step") + 1:0})",
             "ToolbeltItemEquipped" => $"{N(Str("Item"), "Item")} in toolbelt",
             "EquipmentItemEquipped" => $"{N(Str("Item"), "Item")} equipped",
-            "EnemyStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Enemy"), "Enemy")} ≥ {V()}",
+            "EnemyStatistic" => Str("Statistic") switch
+            {
+                "MelvorBase:CombatEnemyKilled" => $"Kill {N(Str("Enemy"), "Enemy")} ×{V()}",
+                "MelvorBase:EnemyTasksCompleted" => $"{V()} slayer tasks: {N(Str("Enemy"), "Enemy")}",
+                _ => $"{Humanize(Str("Statistic"))}: {N(Str("Enemy"), "Enemy")} ≥ {V()}",
+            },
             "DungeonStatistic" => Str("Statistic") == "MelvorBase:CombatDungeonCompleted"
                 ? $"{N(Str("Dungeon"), "Dungeon")} completed ×{V()}"
                 : $"{Humanize(Str("Statistic"))}: {N(Str("Dungeon"), "Dungeon")} ≥ {V()}",

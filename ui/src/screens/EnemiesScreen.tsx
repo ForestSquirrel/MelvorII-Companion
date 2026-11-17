@@ -1,34 +1,57 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { EnemyDetail, EnemySummary } from "../api/types";
+import type { AreaInfo, Drop, EnemyDetail, EnemySummary } from "../api/types";
 import { LocationCrumbs } from "../components/EdgeRow";
-import { EquipmentPanel } from "../components/EquipmentPanel";
+import { EffectText } from "../components/EffectText";
+import { AttackText, EquipmentPanel } from "../components/EquipmentPanel";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useFetch } from "../data/useFetch";
 import { formatChance, formatNumber } from "../lib/format";
 
-type Sort = "level" | "name";
+type Selection = { kind: "area" | "enemy"; id: string };
 
 export interface EnemiesScreenProps {
   hostConnected: boolean;
   onOpenItem: (id: string) => void;
 }
 
-/** All enemies: combat level, where they are, attacks, passives and every drop with its odds. */
+/** Enemies grouped by area category → area/dungeon → enemy, with area and enemy details. */
 export function EnemiesScreen({ hostConnected, onOpenItem }: EnemiesScreenProps) {
-  const list = useFetch(hostConnected ? api.enemies : null, "enemies");
+  const areas = useFetch(hostConnected ? api.areas : null, "areas");
+  const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<Sort>("level");
-  const [selected, setSelected] = useState<string | undefined>();
+  const [selection, setSelection] = useState<Selection | undefined>();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
-  const enemies = useMemo(() => {
+  const byId = useMemo(() => new Map((enemies.value ?? []).map((e) => [e.id, e])), [enemies.value]);
+
+  // category → areas (data order), each filtered by the search (area name or enemy name).
+  const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const all = (list.value ?? []).filter(
-      (e) => !needle || e.name.toLowerCase().includes(needle) || e.areas.some((a) => a.toLowerCase().includes(needle)),
-    );
-    return all.sort((a, b) => (sort === "name" ? a.name.localeCompare(b.name) : a.combatLevel - b.combatLevel || a.name.localeCompare(b.name)));
-  }, [list.value, query, sort]);
+    const result = new Map<string, { area: AreaInfo; enemies: EnemySummary[] }[]>();
+    const placed = new Set<string>();
+    for (const area of areas.value ?? []) {
+      const list = area.enemies.map((e) => byId.get(e.id)).filter((e): e is EnemySummary => e !== undefined);
+      list.forEach((e) => placed.add(e.id));
+      const areaHit = !needle || area.name.toLowerCase().includes(needle);
+      const shown = areaHit ? list : list.filter((e) => e.name.toLowerCase().includes(needle));
+      if (!areaHit && shown.length === 0) continue;
+      const bucket = result.get(area.category) ?? [];
+      bucket.push({ area, enemies: shown });
+      result.set(area.category, bucket);
+    }
+    const orphans = (enemies.value ?? []).filter((e) => !placed.has(e.id) && (!needle || e.name.toLowerCase().includes(needle)));
+    if (orphans.length > 0) {
+      result.set("Other", [
+        {
+          area: { id: "other", kind: "area", name: "Not in any area", category: "Other", effects: [], enemies: [] },
+          enemies: orphans,
+        },
+      ]);
+    }
+    return [...result.entries()];
+  }, [areas.value, enemies.value, byId, query]);
 
   if (!hostConnected) {
     return (
@@ -41,55 +64,220 @@ export function EnemiesScreen({ hostConnected, onOpenItem }: EnemiesScreenProps)
     );
   }
 
-  const current = selected ?? enemies[0]?.id;
+  const toggle = (key: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const current = selection ?? (groups[0]?.[1][0] ? { kind: "area" as const, id: groups[0][1][0].area.id } : undefined);
+  const selectedArea = current?.kind === "area" ? areas.value?.find((a) => a.id === current.id) : undefined;
+
   return (
     <div className="screen enemies-screen">
       <header className="screen-header">
         <div>
           <h1 className="screen-title">Enemies</h1>
-          <p className="screen-subtitle">Every enemy with its drops and odds per kill, attacks, passives and where to find it.</p>
+          <p className="screen-subtitle">
+            By area. Dungeons are runs of waves ending in a boss; enemies there drop no loot, the dungeon gives its reward on
+            completion.
+          </p>
         </div>
         <div className="items-toolbar">
           <label className="field">
             <span className="field-label">Search</span>
-            <input className="input search-input" type="search" value={query} placeholder="Name or area…" onChange={(e) => setQuery(e.target.value)} />
-          </label>
-          <label className="field">
-            <span className="field-label">Sort</span>
-            <select className="select" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
-              <option value="level">Combat level</option>
-              <option value="name">Name</option>
-            </select>
+            <input className="input search-input" type="search" value={query} placeholder="Enemy or area…" onChange={(e) => setQuery(e.target.value)} />
           </label>
         </div>
       </header>
       <div className="enemies-body">
-        <ul className="enemy-list">
-          {list.loading && !list.value ? <li className="empty-inline">Loading…</li> : null}
-          {enemies.map((e) => (
-            <li key={e.id}>
-              <EnemyRow enemy={e} active={e.id === current} onClick={() => setSelected(e.id)} />
-            </li>
+        <div className="enemy-list">
+          {areas.loading && !areas.value ? <p className="empty-inline">Loading…</p> : null}
+          {groups.map(([category, list]) => (
+            <section key={category} className="area-category">
+              <button type="button" className="area-category-head" onClick={() => toggle(category)}>
+                {collapsed.has(category) ? "▸" : "▾"} {category}
+                <span className="tab-count">{list.length}</span>
+              </button>
+              {collapsed.has(category)
+                ? null
+                : list.map(({ area, enemies: inArea }) => (
+                    <div key={area.id} className="area-block">
+                      <button
+                        type="button"
+                        className={current?.kind === "area" && current.id === area.id ? "area-row area-row--active" : "area-row"}
+                        onClick={() => setSelection({ kind: "area", id: area.id })}
+                      >
+                        <span className="area-row-name">{area.name}</span>
+                        {area.kind === "dungeon" ? <span className="chip chip--warn">Dungeon</span> : null}
+                        {area.requirement ? (
+                          <span className="area-row-lock" title={`Requires ${area.requirement}`}>
+                            🔒
+                          </span>
+                        ) : null}
+                      </button>
+                      {inArea.map((e) => (
+                        <button
+                          key={`${area.id}:${e.id}`}
+                          type="button"
+                          className={current?.kind === "enemy" && current.id === e.id ? "enemy-row enemy-row--active" : "enemy-row"}
+                          onClick={() => setSelection({ kind: "enemy", id: e.id })}
+                        >
+                          <ItemIcon icon={e.icon} name={e.name} size={24} />
+                          <span className="enemy-row-main">
+                            <span className="enemy-row-name">{e.name}</span>
+                          </span>
+                          <span className="enemy-row-level" title="Combat level">
+                            {e.combatLevel}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+            </section>
           ))}
-        </ul>
-        <div className="enemy-detail-wrap">{current ? <EnemyDetailView id={current} onOpenItem={onOpenItem} /> : null}</div>
+        </div>
+        <div className="enemy-detail-wrap">
+          {selectedArea ? (
+            <AreaDetailView area={selectedArea} onOpenEnemy={(id) => setSelection({ kind: "enemy", id })} onOpenItem={onOpenItem} />
+          ) : current?.kind === "enemy" ? (
+            <EnemyDetailView id={current.id} onOpenItem={onOpenItem} />
+          ) : null}
+        </div>
       </div>
     </div>
   );
 }
 
-function EnemyRow({ enemy, active, onClick }: { enemy: EnemySummary; active: boolean; onClick: () => void }) {
+function DropTable({ drops, onOpenItem }: { drops: Drop[]; onOpenItem: (id: string) => void }) {
   return (
-    <button type="button" className={active ? "enemy-row enemy-row--active" : "enemy-row"} onClick={onClick}>
-      <ItemIcon icon={enemy.icon} name={enemy.name} size={30} />
-      <span className="enemy-row-main">
-        <span className="enemy-row-name">{enemy.name}</span>
-        <span className="enemy-row-meta">{enemy.areas.length > 0 ? enemy.areas.join(", ") : "No area"}</span>
-      </span>
-      <span className="enemy-row-level" title="Combat level">
-        {enemy.combatLevel}
-      </span>
-    </button>
+    <table className="drop-table">
+      <thead>
+        <tr>
+          <th>Item</th>
+          <th>Amount</th>
+          <th>Chance</th>
+          <th>1 in</th>
+        </tr>
+      </thead>
+      <tbody>
+        {drops.map((d, i) => (
+          <tr
+            key={`${d.ref.id}-${i}`}
+            className={d.ref.type === "Item" ? "drop-row drop-row--link" : "drop-row"}
+            onClick={() => d.ref.type === "Item" && onOpenItem(d.ref.id)}
+          >
+            <td>
+              <ObjectRefChip objectRef={d.ref} />
+            </td>
+            <td>
+              {d.min === undefined ? "1" : formatNumber(d.min)}
+              {d.max !== undefined && d.max !== d.min ? `–${formatNumber(d.max)}` : ""}
+            </td>
+            <td>{d.fixed || d.chance === undefined ? "Always" : formatChance(d.chance)}</td>
+            <td>{d.fixed || d.chance === undefined || d.chance <= 0 ? "—" : formatNumber(Math.round(1 / d.chance))}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function AreaDetailView({ area, onOpenEnemy, onOpenItem }: { area: AreaInfo; onOpenEnemy: (id: string) => void; onOpenItem: (id: string) => void }) {
+  return (
+    <div className="enemy-detail">
+      <header className="detail-header">
+        <div className="detail-heading">
+          <div className="detail-eyebrow">
+            {area.category}
+            {area.difficulty ? ` · ${area.difficulty}` : ""}
+          </div>
+          <h1 className="detail-title">{area.name}</h1>
+          <p className={area.requirement ? "area-req" : "area-req area-req--none"}>
+            {area.requirement ? `🔒 To enter: ${area.requirement}` : "No entry requirement"}
+          </p>
+        </div>
+      </header>
+
+      {area.effects.length > 0 ? (
+        <section className="panel">
+          <header className="panel-head">
+            <h2 className="panel-title">Area effects</h2>
+          </header>
+          <div className="panel-body">
+            <ul className="effect-list">
+              {area.effects.map((l, i) => (
+                <li key={i}>
+                  <EffectText line={l} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      ) : null}
+
+      {area.kind === "dungeon" && area.waves ? (
+        <>
+          <section className="panel">
+            <header className="panel-head">
+              <div>
+                <h2 className="panel-title">Run</h2>
+                <p className="panel-subtitle">Fought in this order. Enemies here drop no loot.</p>
+              </div>
+            </header>
+            <div className="panel-body">
+              <ol className="wave-list">
+                {area.waves.map((w, i) => (
+                  <li key={i} className={w.boss ? "wave wave--boss" : "wave"}>
+                    <span className="wave-count">{w.count}×</span>
+                    {w.enemies.map((we, j) => (
+                      <button key={we.enemy.id} type="button" className="wave-enemy" onClick={() => onOpenEnemy(we.enemy.id)}>
+                        {j > 0 ? <span className="edge-plus">or</span> : null}
+                        <ItemIcon icon={we.enemy.icon} name={we.enemy.name} size={22} />
+                        {we.enemy.name}
+                        <span className="enemy-row-level">lvl {we.enemy.combatLevel}</span>
+                      </button>
+                    ))}
+                    {w.boss ? <span className="chip chip--bad">Boss</span> : null}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </section>
+          <section className="panel">
+            <header className="panel-head">
+              <div>
+                <h2 className="panel-title">Reward on completion</h2>
+                <p className="panel-subtitle">Given after the boss is defeated.</p>
+              </div>
+            </header>
+            <div className="panel-body">
+              {area.rewards && area.rewards.length > 0 ? <DropTable drops={area.rewards} onOpenItem={onOpenItem} /> : <p className="empty-inline">No reward.</p>}
+            </div>
+          </section>
+        </>
+      ) : (
+        <section className="panel">
+          <header className="panel-head">
+            <h2 className="panel-title">Enemies</h2>
+            <span className="panel-count">{area.enemies.length}</span>
+          </header>
+          <div className="panel-body">
+            {area.enemies.map((e) => (
+              <button key={e.id} type="button" className="enemy-row" onClick={() => onOpenEnemy(e.id)}>
+                <ItemIcon icon={e.icon} name={e.name} size={28} />
+                <span className="enemy-row-main">
+                  <span className="enemy-row-name">{e.name}</span>
+                  <span className="enemy-row-meta">Hitpoints {e.hitpoints}</span>
+                </span>
+                <span className="enemy-row-level">lvl {e.combatLevel}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -135,6 +323,8 @@ function EnemyDetailView({ id, onOpenItem }: { id: string; onOpenItem: (id: stri
         </div>
       </header>
 
+      {e.noLoot ? <div className="banner banner--warn">{e.noLoot}</div> : null}
+
       <section className="panel">
         <header className="panel-head">
           <div>
@@ -148,47 +338,22 @@ function EnemyDetailView({ id, onOpenItem }: { id: string; onOpenItem: (id: stri
               <LocationCrumbs paths={[p]} />
             </div>
           ))}
+          {e.dungeons.length > 0 && !e.noLoot ? (
+            <p className="empty-inline">Also in {e.dungeons.join(", ")} (dungeon: no loot there).</p>
+          ) : null}
         </div>
       </section>
 
-      <section className="panel">
+      <section className={e.noLoot ? "panel panel--muted" : "panel"}>
         <header className="panel-head">
           <div>
             <h2 className="panel-title">Drops</h2>
-            <p className="panel-subtitle">Odds per kill. Click an item to open it.</p>
+            <p className="panel-subtitle">{e.noLoot ? "Never dropped: see above." : "Odds per kill. Click an item to open it."}</p>
           </div>
           <span className="panel-count">{e.drops.length}</span>
         </header>
         <div className="panel-body">
-          <table className="drop-table">
-            <thead>
-              <tr>
-                <th>Item</th>
-                <th>Amount</th>
-                <th>Chance</th>
-                <th>1 in</th>
-              </tr>
-            </thead>
-            <tbody>
-              {e.drops.map((d, i) => (
-                <tr
-                  key={`${d.ref.id}-${i}`}
-                  className={d.ref.type === "Item" ? "drop-row drop-row--link" : "drop-row"}
-                  onClick={() => d.ref.type === "Item" && onOpenItem(d.ref.id)}
-                >
-                  <td>
-                    <ObjectRefChip objectRef={d.ref} />
-                  </td>
-                  <td>
-                    {d.min === undefined ? "1" : formatNumber(d.min)}
-                    {d.max !== undefined && d.max !== d.min ? `–${formatNumber(d.max)}` : ""}
-                  </td>
-                  <td>{d.fixed || d.chance === undefined ? "Always" : formatChance(d.chance)}</td>
-                  <td>{d.fixed || d.chance === undefined || d.chance <= 0 ? "—" : formatNumber(Math.round(1 / d.chance))}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DropTable drops={e.drops} onOpenItem={onOpenItem} />
         </div>
       </section>
 
@@ -201,13 +366,18 @@ function EnemyDetailView({ id, onOpenItem }: { id: string; onOpenItem: (id: stri
             <ul className="effect-list">
               {e.attacks.map((a) => (
                 <li key={a.id}>
-                  <strong>{a.name}</strong>
-                  {a.chance !== undefined ? ` (${Math.round(a.chance * 100)}% of attacks)` : ""}: {a.lines.join("; ")}
+                  <AttackText attack={a} />
                 </li>
               ))}
               {e.passives.map((p) => (
                 <li key={p.name}>
-                  <strong>{p.name}</strong> (passive): {p.lines.join("; ") || "—"}
+                  <strong>{p.name}</strong> (passive):{" "}
+                  {p.lines.map((l, i) => (
+                    <span key={i}>
+                      {i > 0 ? "; " : ""}
+                      <EffectText line={l} />
+                    </span>
+                  ))}
                 </li>
               ))}
             </ul>

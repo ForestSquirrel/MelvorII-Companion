@@ -87,6 +87,8 @@ public static class ToolHost
                 quests ?? true, automation ?? false, group ?? true) is { } t
                 ? Results.Ok(t) : Results.NotFound());
         api.MapGet("/enemies", () => enemies.List());
+        api.MapGet("/areas", () => enemies.Areas());
+        api.MapGet("/tags", () => view.AllTags());
         api.MapGet("/enemies/{id}", (string id) =>
             enemies.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
         api.MapGet("/equipment", () => equipment.State());

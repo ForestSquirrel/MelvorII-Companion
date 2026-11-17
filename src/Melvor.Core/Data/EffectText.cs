@@ -5,6 +5,15 @@ using System.Text.RegularExpressions;
 
 namespace Melvor.Core.Data;
 
+/// <summary>A combat effect mentioned in a line (Bleed, Stun…), with what it does.</summary>
+public sealed record EffectRef(string Id, string Name, string? Icon, string Description, bool Positive);
+
+/// <summary>A readable line plus the effects it names (the UI puts an icon + hover on each).</summary>
+public sealed record EffectLine(string Text, IReadOnlyList<EffectRef> Refs)
+{
+    public override string ToString() => Text;
+}
+
 /// <summary>
 /// Turns modifier/bonus blocks into readable lines, using the game's own description templates
 /// (package GlobalModifierDescriptions / ComponentModifierDescriptions, SmartFormat-style) for stat
@@ -42,17 +51,31 @@ public sealed partial class EffectText
     private static string ComponentKey(string statsType, string name, IEnumerable<string> contextFields) =>
         $"{statsType}|{name}|{string.Join(",", contextFields.Order(StringComparer.Ordinal))}";
 
-    /// <summary>Lines for a bonuses block { Global[], Component[], CombatEffect[] }.</summary>
-    public IReadOnlyList<string> Bonuses(JsonElement bonuses)
+    /// <summary>
+    /// Lines for a bonuses block { Global[], Component[], CombatEffect[] }. <paramref name="sayWho"/>
+    /// prefixes combat effects with who they affect ("You:" / "Enemies:"), for area effects.
+    /// </summary>
+    public IReadOnlyList<EffectLine> Bonuses(JsonElement bonuses, bool sayWho = false)
     {
-        var lines = new List<string>();
+        var lines = new List<EffectLine>();
         if (bonuses.ValueKind != JsonValueKind.Object) return lines;
         if (bonuses.TryGetProperty("Global", out var g) && g.ValueKind == JsonValueKind.Array)
-            lines.AddRange(g.EnumerateArray().Select(GlobalModifier));
+            lines.AddRange(g.EnumerateArray().Select(m => new EffectLine(GlobalModifier(m), [])));
         if (bonuses.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Array)
-            lines.AddRange(c.EnumerateArray().Select(ComponentModifier));
+            lines.AddRange(c.EnumerateArray().Select(m => new EffectLine(ComponentModifier(m), RefsOfModifier(m))));
         if (bonuses.TryGetProperty("CombatEffect", out var ce) && ce.ValueKind == JsonValueKind.Array)
-            lines.AddRange(ce.EnumerateArray().Select(CombatEffect));
+            lines.AddRange(ce.EnumerateArray().Select(e =>
+            {
+                var line = CombatEffectLine(e);
+                string? who = sayWho && e.TryGetProperty("Character", out var ch) && ch.ValueKind == JsonValueKind.Object
+                    && ch.TryGetProperty("Component", out var comp) ? comp.GetString() : null;
+                return who switch
+                {
+                    "Player" => line with { Text = "You: " + line.Text },
+                    "Enemy" => line with { Text = "Enemies: " + line.Text },
+                    _ => line,
+                };
+            }));
         return lines;
     }
 
@@ -77,7 +100,24 @@ public sealed partial class EffectText
         return $"{Skills.Humanize(name)}{where}: {(value > 0 ? "+" : "")}{value.ToString("0.##", Inv)}";
     }
 
-    /// <summary>"On hit: 5% chance to inflict Bleed on the enemy".</summary>
+    /// <summary>A modifier with an Effect context ("+100% Burn avoidance") references that effect.</summary>
+    private IReadOnlyList<EffectRef> RefsOfModifier(JsonElement m) =>
+        m.TryGetProperty("LocalContext", out var lc) && lc.ValueKind == JsonValueKind.Object
+        && lc.TryGetProperty("Effect", out var ef) && ef.GetString() is { } id && Ref(id) is { } r ? [r] : [];
+
+    /// <summary>Combat effect line with its effect reference.</summary>
+    public EffectLine CombatEffectLine(JsonElement e)
+    {
+        var mod = e.TryGetProperty("Modifier", out var m) ? m : e;
+        var refs = new List<EffectRef>();
+        if (mod.TryGetProperty("Effect", out var ef) && ef.ValueKind == JsonValueKind.Object
+            && ef.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object
+            && d.TryGetProperty("Effect", out var id) && id.GetString() is { } effectId && Ref(effectId) is { } r)
+            refs.Add(r);
+        return new EffectLine(CombatEffect(e), refs);
+    }
+
+    /// <summary>"On hit: 5% chance to inflict Bleed on the target".</summary>
     public string CombatEffect(JsonElement e)
     {
         var mod = e.TryGetProperty("Modifier", out var m) ? m : e; // attacks use {Effect, Chance, AppliesTo} directly
@@ -179,7 +219,8 @@ public sealed partial class EffectText
         if (ctx.ValueKind != JsonValueKind.Object || !ctx.TryGetProperty(field, out var v)) return field;
         if (v.ValueKind == JsonValueKind.Object && v.TryGetProperty("Entity", out var ent) && ent.GetString() is { } entity)
             return Skills.Name(entity);
-        return v.ValueKind == JsonValueKind.String && v.GetString() is { } id ? NameOf(id) : field;
+        // The field names the object type ("DamageType", "Element", "Item"…); ids repeat across types.
+        return v.ValueKind == JsonValueKind.String && v.GetString() is { } id ? _data.Get(field, id)?.DisplayName ?? NameOf(id) : field;
     }
 
     private string NameOf(string id) =>
@@ -189,4 +230,97 @@ public sealed partial class EffectText
         o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
 
     private static string Capitalize(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    // ---------- What an effect does ----------
+
+    private static readonly string[] EffectTypes =
+    [
+        "BleedEffect", "DamageOverTimeEffect", "StunEffect", "TurnCountingEffect", "StackingEffect",
+        "EndOfTurnHealingEffect", "EndOfTurnDamageEffect", "RandomMagnitudeEffect", "AttackChargingEffect",
+        "AttackCountingEffect",
+    ];
+
+    private readonly Dictionary<string, EffectRef?> _refs = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _describing = new(StringComparer.Ordinal);
+
+    /// <summary>Effect id → name, icon and a description generated from its data; null if not an effect.</summary>
+    public EffectRef? Ref(string effectId)
+    {
+        if (_refs.TryGetValue(effectId, out var cached)) return cached;
+        var effect = EffectTypes.Select(t => _data.Get(t, effectId)).FirstOrDefault(o => o is not null);
+        if (effect is null)
+        {
+            _refs[effectId] = null;
+            return null;
+        }
+        if (!_describing.Add(effectId)) return null; // an effect whose modifiers mention itself
+        try
+        {
+            bool positive = effect.Json.TryGetProperty("IsPositive", out var p) && p.ValueKind == JsonValueKind.True;
+            var r = new EffectRef(effectId, effect.DisplayName ?? Skills.Name(effectId), effect.Icon, Describe(effect), positive);
+            _refs[effectId] = r;
+            return r;
+        }
+        finally
+        {
+            _describing.Remove(effectId);
+        }
+    }
+
+    private string Describe(GameObject effect)
+    {
+        var j = effect.Json;
+        var parts = new List<string>();
+        double? N(string k) => Num(j, k);
+        string S(double ms) => (ms / 1000).ToString("0.##", Inv) + "s";
+        string Pct(double v) => (v * 100).ToString("0.##", Inv) + "%";
+
+        switch (effect.Type)
+        {
+            case "BleedEffect":
+                parts.Add($"Deals {Pct(N("PercentDamageDealtPerProc") ?? 0)} of the triggering hit's damage every {S(N("ProcInterval") ?? 0)}, {N("ProcCount"):0} times");
+                break;
+            case "DamageOverTimeEffect":
+                parts.Add($"Deals {Formula(j, "DamagePerProc")} every {S(N("ProcInterval") ?? 0)}, {N("ProcCount"):0} times");
+                break;
+            case "EndOfTurnDamageEffect":
+                parts.Add($"Deals {Formula(j, "DamagePerTurn")} at the end of each turn");
+                break;
+            case "EndOfTurnHealingEffect":
+                parts.Add($"Heals {Formula(j, "HealingPerTurn")} at the end of each turn");
+                break;
+            case "StunEffect":
+                double t = N("DefaultTurns") ?? 1;
+                parts.Add($"Can't act for {t:0} turn{(t == 1 ? "" : "s")}");
+                break;
+        }
+        // Stat changes while active (stacking effects: per stack).
+        if (j.TryGetProperty("Modifiers", out var mods) && mods.ValueKind == JsonValueKind.Array)
+        {
+            string per = effect.Type is "StackingEffect" or "RandomMagnitudeEffect" ? " per stack" : "";
+            foreach (var m in mods.EnumerateArray()) parts.Add(ComponentModifier(m) + per);
+        }
+        if (N("DefaultTurns") is { } turns && effect.Type != "StunEffect") parts.Add($"Lasts {turns:0} turn{(turns == 1 ? "" : "s")}");
+        if (N("DefaultAttacks") is { } attacks) parts.Add($"Lasts {attacks:0} attack{(attacks == 1 ? "" : "s")}");
+        if (N("DefaultMinStacks") is { } lo && N("DefaultMaxStacks") is { } hi) parts.Add($"{lo:0}–{hi:0} stacks");
+        else if (N("MaxStacks") is { } max && max > 1) parts.Add($"Stacks up to {max:0}");
+        if (j.TryGetProperty("RemovalEffect", out var rem) && rem.ValueKind == JsonValueKind.Object
+            && rem.TryGetProperty("Data", out var rd) && rd.ValueKind == JsonValueKind.Object
+            && rd.TryGetProperty("Effect", out var re) && re.GetString() is { } next)
+            parts.Add($"When it ends: {NameOf(next)}");
+        if (parts.Count == 0) parts.Add(Skills.Humanize(effect.Type.Replace("Effect", "")));
+        return string.Join(". ", parts.Select(Capitalize)) + ".";
+    }
+
+    /// <summary>{ "Character": "Source", "Formula": { "Type": "MelvorBase:MaxHit", "Data": { "Percent": 0.04 } } } → "4% of the source's max hit".</summary>
+    private static string Formula(JsonElement obj, string key)
+    {
+        if (!obj.TryGetProperty(key, out var f) || f.ValueKind != JsonValueKind.Object) return "damage";
+        string who = f.TryGetProperty("Character", out var c) && c.GetString() is { } ch ? (ch == "Source" ? "the source's" : "the target's") : "";
+        if (!f.TryGetProperty("Formula", out var form) || form.ValueKind != JsonValueKind.Object) return "damage";
+        string what = Skills.Humanize(form.TryGetProperty("Type", out var t) ? t.GetString() : "value").ToLowerInvariant();
+        double? pct = form.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object ? Num(d, "Percent") : null;
+        if (d.ValueKind == JsonValueKind.Object && (Num(d, "Damage") ?? Num(d, "Value")) is { } flat) return $"{flat.ToString("0.##", Inv)} damage";
+        return (pct is { } p ? $"{(p * 100).ToString("0.##", Inv)}% of {who} {what}" : $"{who} {what}").Replace("  ", " ").Trim();
+    }
 }

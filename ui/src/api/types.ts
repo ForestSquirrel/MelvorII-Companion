@@ -35,6 +35,30 @@ export interface ItemSummary extends ObjectRef {
   owned?: number;
   /** From the save: item has ever been found (completion log). Undefined when no save is loaded. */
   found?: boolean;
+  /** All bank tags (mostly skills), e.g. ["Smithing", "Combat"]. */
+  tags?: string[];
+}
+
+export interface TagInfo {
+  id: string;
+  name: string;
+  icon: IconPath;
+  count: number;
+}
+
+/** A combat effect (Bleed, Stun…) with a description generated from game data. */
+export interface EffectRef {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  description: string;
+  positive: boolean;
+}
+
+/** A readable effect line; `refs` are effects named in the text (shown with icon + hover). */
+export interface EffectLine {
+  text: string;
+  refs: EffectRef[];
 }
 
 export type EdgeRole =
@@ -68,6 +92,8 @@ export interface IndexEdge {
   unavailable?: string;
   /** Where the source is in the game: ["Combat", "Green Mangroves", "Mangrove Mantis"] (one per place). */
   locations?: string[][];
+  /** Item to open on Ctrl+click (the source if it is an item, else what the action makes). */
+  jump?: ObjectId;
 }
 
 export interface Stat {
@@ -84,7 +110,7 @@ export interface Attack {
   id: string;
   name: string;
   chance?: number;
-  lines: string[];
+  lines: EffectLine[];
 }
 
 export interface EquipmentInfo {
@@ -94,7 +120,7 @@ export interface EquipmentInfo {
   requirement?: string;
   stats: Stat[];
   /** Readable effects: "On hit: 5% chance to inflict Bleed on the target". */
-  effects: string[];
+  effects: EffectLine[];
   attacks: Attack[];
   ammoType?: string;
 }
@@ -149,10 +175,39 @@ export interface EnemyDetail {
   element?: string;
   attackStyles: string[];
   attacks: Attack[];
-  passives: { name: string; lines: string[] }[];
+  passives: { name: string; lines: EffectLine[] }[];
   drops: Drop[];
   locations: string[][];
   requirement?: string;
+  /** Set when its drops can never happen (only fought in dungeons). */
+  noLoot?: string;
+  /** Dungeons it appears in (no loot there). */
+  dungeons: string[];
+}
+
+export interface AreaEnemy {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  combatLevel: number;
+  hitpoints: number;
+}
+
+/** Combat area or dungeon. Dungeons: waves in order (last is the boss) and the completion reward. */
+export interface AreaInfo {
+  id: string;
+  kind: "area" | "dungeon";
+  name: string;
+  /** "Combat Areas", "Slayer Zones", "Standard Dungeons"… */
+  category: string;
+  difficulty?: string;
+  /** Entry requirement, e.g. "Bought Silver Slayer Permit". */
+  requirement?: string;
+  /** Area effects and passives. */
+  effects: EffectLine[];
+  enemies: AreaEnemy[];
+  waves?: { count: number; enemies: { enemy: AreaEnemy; weight: number }[]; boss: boolean }[];
+  rewards?: Drop[];
 }
 
 export interface SlotInfo {
@@ -204,7 +259,7 @@ export type AcquisitionNode =
       /** Amount needed at this point of the tree. */
       quantity: number;
       owned?: number;
-      /** Owned covers the need: the host did not expand it. */
+      /** Your bank covers this amount (the branch is still shown in full). */
       satisfied?: boolean;
       /** Set when this input is paid once / as upkeep rather than per action. */
       cost?: CostKind;
@@ -232,9 +287,9 @@ export type AcquisitionNode =
       children?: AcquisitionNode[];
     }
   /** Revisiting an item already on the current path: rendered as a link, never expanded. */
-  | { kind: "cycle"; key: string; ref: ObjectRef; quantity?: number }
+  | { kind: "cycle"; key: string; ref: ObjectRef; quantity?: number; owned?: number; satisfied?: boolean }
   /** Item already expanded elsewhere in this tree: rendered as a link to it. */
-  | { kind: "seeAbove"; key: string; ref: ObjectRef; quantity?: number }
+  | { kind: "seeAbove"; key: string; ref: ObjectRef; quantity?: number; owned?: number; satisfied?: boolean }
   /** Alternatives left out (hidden > 0) or a depth/size limit reached. */
   | { kind: "more"; key: string; hidden?: number; reason?: string; item?: ObjectId };
 
@@ -242,8 +297,6 @@ export interface TreeOptions {
   quantity: number;
   alternatives: number;
   depth: number;
-  /** Use the synced bank: stop where you already own enough. */
-  bank: boolean;
   /** Quest rewards as ways to get items. */
   quests: boolean;
   /** Optional automation fees (Farming's Wine). */

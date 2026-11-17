@@ -21,9 +21,23 @@ export interface ItemsScreenProps {
 }
 
 export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
-  const { items, categories: itemCategories, loading, error } = useGameData();
+  const { items, loading, error } = useGameData();
+  // Skill/bank-tag chips: selecting several shows items tagged with any of them.
+  const tagsOf = (item: ItemSummary) => item.tags ?? [item.category];
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const i of items) for (const t of tagsOf(i)) counts.set(t, (counts.get(t) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [items]);
+  const [selectedTags, setSelectedTags] = useState<ReadonlySet<string>>(new Set());
+  const toggleTag = (t: string) =>
+    setSelectedTags((prev) => {
+      const next = new Set(prev);
+      if (next.has(t)) next.delete(t);
+      else next.add(t);
+      return next;
+    });
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("all");
   const [foundFilter, setFoundFilter] = useState<FoundFilter>("all");
   const [columns, setColumns] = useState(4);
   const deferredQuery = useDeferredValue(query);
@@ -48,13 +62,13 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
   const filtered = useMemo(() => {
     const needle = deferredQuery.trim().toLowerCase();
     return items.filter((item) => {
-      if (category !== "all" && item.category !== category) return false;
+      if (selectedTags.size > 0 && !tagsOf(item).some((t) => selectedTags.has(t))) return false;
       if (foundFilter === "found" && item.found !== true) return false;
       if (foundFilter === "missing" && item.found !== false) return false;
       if (needle && !item.name.toLowerCase().includes(needle)) return false;
       return true;
     });
-  }, [items, category, deferredQuery, foundFilter]);
+  }, [items, selectedTags, deferredQuery, foundFilter]);
 
   const rowCount = Math.ceil(filtered.length / columns);
 
@@ -69,7 +83,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [category, foundFilter, deferredQuery]);
+  }, [selectedTags, foundFilter, deferredQuery]);
 
   const rows = virtualizer.getVirtualItems();
 
@@ -93,21 +107,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
-          <label className="field">
-            <span className="field-label">Category</span>
-            <select
-              className="select"
-              value={category}
-              onChange={(event) => setCategory(event.target.value)}
-            >
-              <option value="all">All categories</option>
-              {itemCategories.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
+
           <div className="field">
             <span className="field-label">Found</span>
             <div className="seg" role="group" aria-label="Filter by found state">
@@ -126,6 +126,27 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
           </div>
         </div>
       </header>
+
+      <div className="tag-bar" role="group" aria-label="Filter by skill">
+        {tagCounts.map(([tag, count]) => (
+          <button
+            key={tag}
+            type="button"
+            className={selectedTags.has(tag) ? "tag-chip tag-chip--on" : "tag-chip"}
+            aria-pressed={selectedTags.has(tag)}
+            onClick={() => toggleTag(tag)}
+            title={`${count} items`}
+          >
+            <ItemIcon icon={`Assets/Icons/${tag}.png`} name={tag} size={18} />
+            {tag.replace(/([a-z])([A-Z])/g, "$1 $2")}
+          </button>
+        ))}
+        {selectedTags.size > 0 ? (
+          <button type="button" className="btn btn--ghost tag-clear" onClick={() => setSelectedTags(new Set())}>
+            Clear
+          </button>
+        ) : null}
+      </div>
 
       <div className="items-meta">
         <span>
@@ -153,7 +174,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
               className="btn"
               onClick={() => {
                 setQuery("");
-                setCategory("all");
+                setSelectedTags(new Set());
                 setFoundFilter("all");
               }}
             >

@@ -37,6 +37,21 @@ public sealed class Locations
     public IReadOnlyList<GameObject> AreasOf(string enemyId) =>
         _enemyAreas.TryGetValue(enemyId, out var l) ? l : [];
 
+    /// <summary>
+    /// Areas where killing the enemy rolls its own drops. Dungeons don't: Dungeon.EnemiesDropLoot is
+    /// false in the game, and only the dungeon's Rewards are given on completion.
+    /// </summary>
+    public IReadOnlyList<GameObject> LootAreasOf(string enemyId) => AreasOf(enemyId).Where(a => a.Type != "Dungeon").ToList();
+
+    /// <summary>Fought only inside dungeons, so its drop table never drops anything.</summary>
+    public bool IsDungeonOnly(string enemyId) => AreasOf(enemyId) is { Count: > 0 } a && a.All(x => x.Type == "Dungeon");
+
+    /// <summary>Why the game can't give items from this source, or null if it can.</summary>
+    public string? UnavailableReason(string sourceType, string sourceId) =>
+        _skills.IsUnregistered(sourceType, sourceId) ? "Not available in this game version: no skill registers this recipe"
+        : sourceType == "Enemy" && IsDungeonOnly(sourceId) ? "Only fought in dungeons, where enemies drop no loot (only the dungeon's completion reward)"
+        : null;
+
     /// <summary>Breadcrumb paths for a source object (always at least one).</summary>
     public IReadOnlyList<IReadOnlyList<string>> PathsOf(string sourceType, string sourceId)
     {
@@ -45,7 +60,11 @@ public sealed class Locations
         string? group = _skills.GroupOf(sourceType, sourceId)?.Name;
 
         if (sourceType == "Enemy" && AreasOf(sourceId) is { Count: > 0 } areas)
-            return areas.Select(a => Prefix(group, a.DisplayName ?? Skills.Name(a.Id), name)).ToList();
+        {
+            // Prefer places where its loot actually drops.
+            var loot = areas.Where(a => a.Type != "Dungeon").ToList();
+            return (loot.Count > 0 ? loot : areas).Select(a => Prefix(group, a.DisplayName ?? Skills.Name(a.Id), name)).ToList();
+        }
         if (sourceType == "ItemUpgrade")
         {
             string target = source is not null && source.Json.TryGetProperty("UpgradedItem", out var u) && u.GetString() is { } up

@@ -106,7 +106,7 @@ switch (cmd)
         // melvor-cli effects <dataDir> [itemId]: render equipment bonuses + enemy passives
         using var data = GameData.LoadDirectory(args[1]);
         var fx = new Melvor.Core.Data.EffectText(data, data.PackageRoots);
-        var lines = new List<(string Owner, string Line)>();
+        var lines = new List<(string Owner, Melvor.Core.Data.EffectLine Line)>();
         foreach (var item in data.OfType("Item"))
             if (item.Json.TryGetProperty("Capabilities", out var caps) && caps.TryGetProperty("MelvorBase:Equipment", out var eq)
                 && eq.TryGetProperty("Bonuses", out var b))
@@ -115,7 +115,10 @@ switch (cmd)
             if (p.Json.TryGetProperty("Modifiers", out var m)) lines.AddRange(fx.Bonuses(m).Select(l => (p.Id, l)));
         string? only = args.ElementAtOrDefault(2) is { } x ? GameData.Qualify("MelvorBase", x) : null;
         foreach (var (o, l) in lines.Where(t => only is null || t.Owner == only).Take(only is null ? 25 : 100)) Console.WriteLine($"{o}: {l}");
-        Console.WriteLine($"{lines.Count} lines; fallback-looking (contains ': +' or ': -' from no template): {lines.Count(t => t.Line.Contains(": +") || t.Line.Contains(": -"))}");
+        if (args.Contains("--refs"))
+            foreach (var r in lines.SelectMany(t => t.Line.Refs).DistinctBy(r => r.Id))
+                Console.WriteLine($"  [{r.Name}{(r.Positive ? " +" : "")}] {r.Description}");
+        Console.WriteLine($"{lines.Count} lines; fallback-looking (contains ': +' or ': -' from no template): {lines.Count(t => t.Line.Text.Contains(": +") || t.Line.Text.Contains(": -"))}");
         break;
     }
     case "save":

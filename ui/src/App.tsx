@@ -7,6 +7,7 @@ import { EnemiesScreen } from "./screens/EnemiesScreen";
 import { LoadoutScreen } from "./screens/LoadoutScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
+import { NavigationContext } from "./data/Navigation";
 import { SaveSelectScreen } from "./screens/SaveSelectScreen";
 import { AppShell } from "./shell/AppShell";
 import type { ScreenId } from "./shell/AppShell";
@@ -46,7 +47,14 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
     return <SaveSelectScreen loadSaves={host.loadSaves} onSelect={selectSave} />;
   }
 
+  const openItem = (id: string) => {
+    setSelectedId(id);
+    setScreen("detail");
+    setPickingSave(false);
+  };
+
   return (
+    <NavigationContext.Provider value={{ openItem }}>
     <AppShell
       screen={screen}
       onNavigate={setScreen}
@@ -89,5 +97,6 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       ) : null}
       {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
+    </NavigationContext.Provider>
   );
 }

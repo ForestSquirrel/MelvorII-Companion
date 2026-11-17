@@ -42,9 +42,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         return list.Count == 0 ? null : list;
     }
 
-    private string? Unavailable(IndexEdge e) => Skills.IsUnregistered(e.SourceType, e.SourceId)
-        ? "Not available in this game version: no skill registers this recipe"
-        : null;
+    private string? Unavailable(IndexEdge e) => lk.Locations.UnavailableReason(e.SourceType, e.SourceId);
+
+    private string? Jump(IndexEdge e) => e.SourceType == ItemType ? e.SourceId : Index.MainOutputOf(e.SourceType, e.SourceId);
 
     private long? Owned(string id) => save?.Current is null ? null : save.Bank.GetValueOrDefault(id);
 
@@ -56,14 +56,23 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     public string? Requirement(string sourceType, string sourceId) =>
         Data.Get(sourceType, sourceId) is { } src ? Skills.DescribeRequirements(src) : null;
 
-    private static string Category(GameObject item)
+    private static List<string> Tags(GameObject item)
     {
+        var list = new List<string>();
         if (item.Json.TryGetProperty("BankTags", out var tags) && tags.ValueKind == JsonValueKind.Array)
             foreach (var t in tags.EnumerateArray())
-                if (t.TryGetProperty("BankTag", out var tag) && tag.GetString() is { } s)
-                    return Skills.Name(s);
-        return "Other";
+                if (t.TryGetProperty("BankTag", out var tag) && tag.GetString() is { } s && !list.Contains(Skills.Name(s)))
+                    list.Add(Skills.Name(s));
+        return list;
     }
+
+    private static string Category(GameObject item) => Tags(item).FirstOrDefault() ?? "Other";
+
+    /// <summary>All bank tags with item counts and icons (Assets/Icons/&lt;Tag&gt;.png, like skills).</summary>
+    public IReadOnlyList<TagDto> AllTags() => Data.OfType(ItemType)
+        .SelectMany(Tags).GroupBy(t => t)
+        .Select(g => new TagDto(g.Key, Skills.Humanize(g.Key), $"Assets/Icons/{g.Key}.png", g.Count()))
+        .OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
 
     private PriceDto? SellsFor(GameObject item)
     {
@@ -82,7 +91,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     };
 
     public ItemSummaryDto Summary(GameObject i) =>
-        new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id));
+        new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id), Tags(i));
 
     public IReadOnlyList<ItemSummaryDto> Items() => Data.OfType(ItemType).Select(Summary).ToList();
 
@@ -97,7 +106,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             e.Quantity ?? e.MinQuantity,
             e.Quantity is null && e.MaxQuantity is { } max && max != e.MinQuantity ? max : null,
             e.Chance, Requirement(e.SourceType, e.SourceId), e.Role.IsSource() ? Inputs(e) : null, Unavailable(e),
-            lk.LocationsOf(e.SourceType, e.SourceId));
+            lk.LocationsOf(e.SourceType, e.SourceId), Jump(e));
         var s = Summary(i);
         return new ItemDetailDto(id, ItemType, s.Name, s.Icon, s.Category, s.SellsFor, s.Owned, s.Found, Lookups.PlainText(desc),
             Index.SourcesOf(id).Select(Dto).OrderBy(x => x.Unavailable is not null).ToList(),
@@ -115,7 +124,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         var occupies = eq.TryGetProperty("OccupiesSlots", out var os) && os.ValueKind == JsonValueKind.Array
             ? os.EnumerateArray().Select(x => x.GetString()!).Where(x => x is not null).ToList() : [];
         var stats = eq.TryGetProperty("Stats", out var sb) ? lk.Stats(sb) : [];
-        var effects = eq.TryGetProperty("Bonuses", out var b) ? lk.Effects.Bonuses(b) : [];
+        var effects = eq.TryGetProperty("Bonuses", out var b) ? lk.Lines(b) : [];
         var attacks = eq.TryGetProperty("Attacks", out var at) && at.ValueKind == JsonValueKind.Array
             ? at.EnumerateArray().Select(a => Attack(a)).Where(a => a is not null).Select(a => a!).ToList() : [];
         string? ammo = eq.TryGetProperty("AmmoType", out var am) && am.GetString() is { } ammoId ? lk.NameOf(ammoId) : null;
@@ -131,7 +140,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         if (!entry.TryGetProperty("Attack", out var idEl) || idEl.GetString() is not { } id) return null;
         double? chance = entry.TryGetProperty("Chance", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetDouble() : null;
         var attack = Data.Get("Attack", id);
-        var lines = new List<string>();
+        var lines = new List<EffectLineDto>();
         if (attack is not null)
         {
             if (attack.Json.TryGetProperty("Hits", out var hits) && hits.ValueKind == JsonValueKind.Array)
@@ -141,12 +150,15 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                     double pct = h.TryGetProperty("Damage", out var dmg) && dmg.ValueKind == JsonValueKind.Array && dmg.GetArrayLength() > 0
                         && dmg[0].TryGetProperty("Formula", out var f) && f.TryGetProperty("Data", out var fd)
                         && fd.TryGetProperty("Percent", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetDouble() : 1;
-                    lines.Add($"{count} hit{(count == 1 ? "" : "s")} × {pct * 100:0.##}% damage");
+                    lines.Add(new($"{count} hit{(count == 1 ? "" : "s")} × {pct * 100:0.##}% damage", []));
                 }
             foreach (var key in new[] { "PreHitEffects", "OnHitEffects" })
                 if (attack.Json.TryGetProperty(key, out var effs) && effs.ValueKind == JsonValueKind.Array)
                     foreach (var e in effs.EnumerateArray())
-                        lines.Add((key == "PreHitEffects" ? "Before hitting: " : "On hit: ") + lk.Effects.CombatEffect(e));
+                    {
+                        var l = Lookups.Line(lk.Effects.CombatEffectLine(e));
+                        lines.Add(l with { Text = (key == "PreHitEffects" ? "Before hitting: " : "On hit: ") + l.Text });
+                    }
         }
         return new AttackDto(id, attack?.DisplayName ?? Skills.Name(id), chance, lines);
     }
@@ -159,8 +171,10 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         {
             MaxAlternatives = Math.Clamp(alternatives, 1, 12),
             MaxDepth = Math.Clamp(depth, 1, 12),
-            Owned = useBank && save?.Current is not null ? save.Bank : null,
-            IsUnavailable = Skills.IsUnregistered,
+            // Bank shown on every node; the tree always asks for the full amount (no pruning).
+            Owned = save?.Current is not null ? save.Bank : null,
+            PruneOwned = false,
+            IsUnavailable = (t, sid) => lk.Locations.UnavailableReason(t, sid) is not null,
             IncludeQuests = quests,
             IncludeAutomation = automation,
             GroupOf = group ? (t, sid) => Skills.GroupOf(t, sid)?.Id : null,
@@ -182,8 +196,8 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                 GroupRef(n.Via.SourceType, n.Via.SourceId), Requirement(n.Via.SourceType, n.Via.SourceId),
                 n.Times, n.Approximate ? true : null, n.Once ? true : null,
                 n.Kind == TreeNodeKind.Group ? n.Hidden : null, null, children, Loc(n), parentItem),
-            TreeNodeKind.Cycle => new("cycle", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null, null, null),
-            TreeNodeKind.SeeAbove => new("seeAbove", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null, null, null),
+            TreeNodeKind.Cycle => new("cycle", n.Key, Ref(n.Type, n.Id), n.Quantity, n.Owned, n.Satisfied ? true : null, null, null, null, null, null, null, null, null, null, null, null),
+            TreeNodeKind.SeeAbove => new("seeAbove", n.Key, Ref(n.Type, n.Id), n.Quantity, n.Owned, n.Satisfied ? true : null, null, null, null, null, null, null, null, null, null, null, null),
             _ => new("more", n.Key, null, null, null, null, null, null, null, null, null, null, n.Hidden, n.Reason, null, null, parentItem),
         };
     }

@@ -60,4 +60,10 @@ internal sealed partial class Lookups(GameData data, ReverseIndex index)
             : [];
 
     public IReadOnlyList<IReadOnlyList<string>> LocationsOf(string sourceType, string sourceId) => Locations.PathsOf(sourceType, sourceId);
+
+    public static EffectLineDto Line(EffectLine l) =>
+        new(l.Text, l.Refs.Select(r => new EffectRefDto(r.Id, r.Name, r.Icon, r.Description, r.Positive)).ToList());
+
+    public IReadOnlyList<EffectLineDto> Lines(System.Text.Json.JsonElement bonuses, bool sayWho = false) =>
+        Effects.Bonuses(bonuses, sayWho).Select(Line).ToList();
 }

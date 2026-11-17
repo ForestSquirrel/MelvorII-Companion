@@ -15,7 +15,10 @@ public class PolishTests
         var fx = new EffectText(TestEnv.Data, TestEnv.Data.PackageRoots);
         var item = TestEnv.Data.Get("Item", "MelvorBase:MantisDefender")!;
         var bonuses = item.Json.GetProperty("Capabilities").GetProperty("MelvorBase:Equipment").GetProperty("Bonuses");
-        Assert.Equal(["On hit: 5% chance to inflict Bleed on the target"], fx.Bonuses(bonuses));
+        Assert.Equal(["On hit: 5% chance to inflict Bleed on the target"], fx.Bonuses(bonuses).Select(l => l.Text));
+        var bleed = Assert.Single(fx.Bonuses(bonuses)[0].Refs);
+        Assert.Equal(("Bleed", false), (bleed.Name, bleed.Positive));
+        Assert.Equal("Deals 20% of the triggering hit's damage every 1s, 10 times.", bleed.Description);
 
         var loc = new Locations(TestEnv.Data, TestEnv.Index, Skills);
         Assert.Equal(["Combat", "Green Mangroves", "Mangrove Mantis"], loc.PathsOf("Enemy", "MelvorBase:MangroveMantis").Single());
@@ -33,7 +36,7 @@ public class PolishTests
             .SelectMany(i => fx.Bonuses(i.Json.GetProperty("Capabilities").GetProperty("MelvorBase:Equipment").GetProperty("Bonuses")))
             .ToList();
         Assert.NotEmpty(lines);
-        Assert.DoesNotContain(lines, l => l.Contains('{') || l.Contains("MelvorBase:"));
+        Assert.DoesNotContain(lines, l => l.Text.Contains('{') || l.Text.Contains("MelvorBase:"));
     }
 
     [GameDataFact]
@@ -69,5 +72,49 @@ public class PolishTests
         Assert.NotNull(eq);
         Assert.All(eq!.Slots.Where(s => s.ItemId is not null), s => Assert.NotNull(TestEnv.Data.Get("Item", s.ItemId!)));
         Assert.All(eq.Slots, s => Assert.NotNull(TestEnv.Data.Get("EquipmentSlot", s.SlotId)));
+    }
+}
+
+public class RoundTwoTests
+{
+    private static Skills Skills => new(TestEnv.Data, TestEnv.Index);
+    private static Locations Loc => new(TestEnv.Data, TestEnv.Index, Skills);
+
+    [GameDataFact]
+    public void Enemies_fought_only_in_dungeons_drop_nothing()
+    {
+        // Ghelbak is the Hobgolbin Camp boss: Dungeon.EnemiesDropLoot is false in the game.
+        Assert.True(Loc.IsDungeonOnly("MelvorBase:GhelbaktheHobChief"));
+        Assert.NotNull(Loc.UnavailableReason("Enemy", "MelvorBase:GhelbaktheHobChief"));
+        // Golbins fight in Golbin Forest too, so their drops count (and the location says where).
+        Assert.False(Loc.IsDungeonOnly("MelvorBase:Golbin"));
+        Assert.DoesNotContain(Loc.PathsOf("Enemy", "MelvorBase:Golbin"), p => p.Contains("Hobgolbin Camp"));
+    }
+
+    [GameDataFact]
+    public void Tree_can_show_the_bank_without_cutting_branches()
+    {
+        var owned = new Dictionary<string, long> { ["MelvorBase:SilverRubyAmulet"] = 99 };
+        var root = AcquisitionTree.Build(TestEnv.Index, "MelvorBase:PlagueheartAmulet", 1,
+            new TreeOptions { Owned = owned, PruneOwned = false });
+        var amulet = root.Children.Single().Children.Single(c => c.Id == "MelvorBase:SilverRubyAmulet");
+        Assert.True(amulet.Satisfied);
+        Assert.NotEmpty(amulet.Children); // still expanded
+        Assert.Equal(1, amulet.Quantity); // full need, not the shortfall
+    }
+
+    [GameDataFact]
+    public void Every_effect_has_a_description()
+    {
+        var fx = new EffectText(TestEnv.Data, TestEnv.Data.PackageRoots);
+        var types = new[] { "BleedEffect", "DamageOverTimeEffect", "StunEffect", "TurnCountingEffect", "StackingEffect",
+            "EndOfTurnHealingEffect", "EndOfTurnDamageEffect", "RandomMagnitudeEffect", "AttackChargingEffect", "AttackCountingEffect" };
+        foreach (var e in types.SelectMany(TestEnv.Data.OfType))
+        {
+            var r = fx.Ref(e.Id);
+            Assert.NotNull(r);
+            Assert.DoesNotContain("{", r!.Description);
+            Assert.DoesNotContain("Bonfire", r.Description); // the "Normal" id collision
+        }
     }
 }

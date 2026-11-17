@@ -29,6 +29,7 @@ export function EdgeRow({ edge }: { edge: IndexEdge }) {
           quantityMax={edge.quantityMax}
           chance={edge.chance}
           muted={edge.unavailable !== undefined}
+          jump={edge.jump}
         />
         {edge.inputs && edge.inputs.length > 0 ? (
           <span className="edge-inputs">

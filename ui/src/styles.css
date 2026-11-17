@@ -2325,3 +2325,213 @@ button.sync-badge:focus-visible,
   box-shadow: var(--shadow);
   cursor: grabbing;
 }
+
+/* ---------- Round 2 polish ---------- */
+
+/* Skill chips (items filter) */
+.tag-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 22px 0;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.tag-chip:hover {
+  color: var(--text);
+}
+
+.tag-chip--on {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+/* Effect chips with hover descriptions */
+.effect-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px 0 3px;
+  border-bottom: 1px dotted var(--bad);
+  border-radius: 4px;
+  background: rgba(227, 109, 109, 0.1);
+  color: var(--text);
+  font-weight: 600;
+  cursor: help;
+}
+
+.effect-chip--positive {
+  border-bottom-color: var(--good);
+  background: rgba(87, 201, 139, 0.1);
+}
+
+.effect-card {
+  max-width: 320px;
+}
+
+.effect-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.effect-card p {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.chip--bad {
+  border-color: rgba(227, 109, 109, 0.4);
+  background: rgba(227, 109, 109, 0.1);
+  color: var(--bad);
+}
+
+/* Ctrl+click jump */
+.ref-chip--jump:hover {
+  text-decoration: underline dotted;
+}
+
+/* Tree bank highlight */
+.flow-node--partial {
+  border-color: rgba(224, 178, 90, 0.6) !important;
+  background: rgba(224, 178, 90, 0.07) !important;
+}
+
+/* Enemies grouped by area */
+.area-category {
+  margin-bottom: 6px;
+}
+
+.area-category-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.area-block {
+  margin: 0 0 4px 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+
+.area-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+.area-row:hover {
+  background: var(--bg-panel);
+}
+
+.area-row--active {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.area-row-name {
+  flex: 1;
+}
+
+.area-row-lock {
+  font-size: 11px;
+}
+
+.area-block .enemy-row {
+  padding: 3px 8px 3px 14px;
+}
+
+.area-req {
+  margin: 6px 0 0;
+  color: var(--warn);
+}
+
+.area-req--none {
+  color: var(--text-faint);
+}
+
+.wave-list {
+  margin: 0;
+  padding-left: 22px;
+}
+
+.wave {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed rgba(53, 66, 89, 0.55);
+}
+
+.wave--boss {
+  font-weight: 650;
+}
+
+.wave-count {
+  min-width: 26px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+}
+
+.wave-enemy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.banner {
+  margin: 0 22px 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+}
+
+.banner--warn {
+  border: 1px solid rgba(224, 178, 90, 0.45);
+  background: rgba(224, 178, 90, 0.1);
+  color: var(--warn);
+}
+
+.panel--muted {
+  opacity: 0.55;
+}

@@ -48,6 +48,15 @@ interface LinkNodeData extends Record<string, unknown> {
   id: string;
   name: string;
   icon?: IconPath;
+  owned?: number;
+  satisfied?: boolean;
+}
+
+/** Bank highlight for any item-like node: covered (green) or partly owned (amber). */
+function bankClass(owned: number | undefined, satisfied: boolean | undefined): string {
+  if (satisfied) return "flow-node--satisfied";
+  if (owned && owned > 0) return "flow-node--partial";
+  return "";
 }
 
 interface MoreNodeData extends Record<string, unknown> {
@@ -90,7 +99,7 @@ function ItemNode({ data }: NodeProps<ItemFlowNode>) {
   return (
     <NodeShell
       kind="item"
-      extra={[data.satisfied ? "flow-node--satisfied" : "", currency ? "flow-node--currency" : "", data.root ? "flow-node--root" : ""]
+      extra={[bankClass(data.owned, data.satisfied), currency ? "flow-node--currency" : "", data.root ? "flow-node--root" : ""]
         .filter(Boolean)
         .join(" ")}
     >
@@ -104,7 +113,7 @@ function ItemNode({ data }: NodeProps<ItemFlowNode>) {
             {short !== undefined && short > 0 && data.owned ? ` · need ${formatNumber(short)}` : ""}
           </span>
         </div>
-        {data.satisfied ? <span className="flow-tag flow-tag--good" title="You own enough">✓</span> : null}
+        {data.satisfied ? <span className="flow-tag flow-tag--good" title="Your bank covers this">✓</span> : null}
         {data.cost && data.cost !== "perAction" ? <span className="flow-tag">{COST_LABEL[data.cost]}</span> : null}
       </div>
     </NodeShell>
@@ -142,7 +151,7 @@ function ActionNode({ data }: NodeProps<ActionFlowNode>) {
 
 function CycleNode({ data }: NodeProps<CycleFlowNode>) {
   return (
-    <NodeShell kind="cycle">
+    <NodeShell kind="cycle" extra={bankClass(data.owned, data.satisfied)}>
       <div className="flow-link" title="Already on this branch: following it would loop">
         <ItemIcon icon={data.icon} name={data.name} size={18} />
         <span>↻ cycle → {data.name}</span>
@@ -153,7 +162,7 @@ function CycleNode({ data }: NodeProps<CycleFlowNode>) {
 
 function SeeAboveNode({ data }: NodeProps<SeeAboveFlowNode>) {
   return (
-    <NodeShell kind="seeAbove">
+    <NodeShell kind="seeAbove" extra={bankClass(data.owned, data.satisfied)}>
       <div className="flow-link flow-link--muted" title="Expanded elsewhere in this tree">
         <ItemIcon icon={data.icon} name={data.name} size={16} />
         <span>see above: {data.name}</span>
@@ -248,7 +257,7 @@ function toFlowNode(node: AcquisitionNode, root: boolean): TreeFlowNode {
       return {
         ...base,
         type: node.kind,
-        data: { kind: node.kind, id: node.ref.id, name: node.ref.name, icon: node.ref.icon },
+        data: { kind: node.kind, id: node.ref.id, name: node.ref.name, icon: node.ref.icon, owned: node.owned, satisfied: node.satisfied },
       } as CycleFlowNode | SeeAboveFlowNode;
     case "more":
       return {
@@ -355,7 +364,6 @@ const DEFAULT_OPTIONS: TreeOptions = {
   quantity: 1,
   alternatives: 4,
   depth: 6,
-  bank: true,
   quests: true,
   automation: false,
   group: true,
@@ -405,8 +413,8 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
         <div>
           <h1 className="screen-title">How to get {item.name}</h1>
           <p className="screen-subtitle">
-            {state.count !== undefined ? `${state.count} nodes · ` : ""}best ways first · ≈ marks expected values from
-            chances · click an item to show its own tree
+            {state.count !== undefined ? `${state.count} nodes · ` : ""}best ways first · ≈ expected values from chances ·
+            green: your bank covers it, amber: you own some · click an item for its own tree
           </p>
         </div>
         <div className="tree-header-right">
@@ -440,10 +448,6 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="toggle" title="Stop where your bank already covers the need">
-              <input type="checkbox" checked={options.bank} onChange={(e) => set("bank", e.target.checked)} />
-              Use my bank
             </label>
             <label className="toggle" title="Collapse ways of the same skill into one node">
               <input type="checkbox" checked={options.group} onChange={(e) => set("group", e.target.checked)} />

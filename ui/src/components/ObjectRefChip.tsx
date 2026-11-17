@@ -1,6 +1,8 @@
+import type { MouseEvent } from "react";
 import type { ItemSummary, ObjectRef } from "../api/types";
 import { formatChance, formatNumber } from "../lib/format";
 import { useGameData } from "../data/GameDataContext";
+import { useNavigation } from "../data/Navigation";
 import { ItemIcon } from "./ItemIcon";
 import { ItemTooltipCard } from "./ItemTooltipCard";
 import { RichTooltip } from "./RichTooltip";
@@ -10,6 +12,8 @@ export interface ObjectRefChipProps {
   quantity?: number;
   quantityMax?: number;
   chance?: number;
+  /** Item opened on Ctrl/Cmd+click; defaults to the ref itself when it is an item. */
+  jump?: string;
   muted?: boolean;
 }
 
@@ -17,8 +21,16 @@ export interface ObjectRefChipProps {
  * Inline icon + name reference used in edge rows and other object lists.
  * Item references get the full item tooltip on hover.
  */
-export function ObjectRefChip({ objectRef, quantity, quantityMax, chance, muted = false }: ObjectRefChipProps) {
+export function ObjectRefChip({ objectRef, quantity, quantityMax, chance, muted = false, jump }: ObjectRefChipProps) {
   const { lookup } = useGameData();
+  const { openItem } = useNavigation();
+  const target = jump ?? (objectRef.type === "Item" ? objectRef.id : undefined);
+  const onClick = (e: MouseEvent) => {
+    if (!target || !(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openItem(target);
+  };
   let summary: ItemSummary | undefined;
   if (objectRef.type === "Item") {
     summary = lookup(objectRef.id) ?? {
@@ -29,7 +41,11 @@ export function ObjectRefChip({ objectRef, quantity, quantityMax, chance, muted 
   }
 
   const chip = (
-    <span className={muted ? "ref-chip ref-chip-muted" : "ref-chip"}>
+    <span
+      className={[muted ? "ref-chip ref-chip-muted" : "ref-chip", target ? "ref-chip--jump" : ""].join(" ")}
+      onClick={onClick}
+      title={target ? "Ctrl+click to open this item" : undefined}
+    >
       <ItemIcon icon={objectRef.icon} name={objectRef.name} size={18} />
       <span className="ref-chip-name">{objectRef.name}</span>
       {quantity !== undefined ? (

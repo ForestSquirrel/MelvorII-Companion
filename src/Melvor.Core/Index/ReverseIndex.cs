@@ -119,6 +119,11 @@ public sealed class ReverseIndex
     public IEnumerable<IndexEdge> InputsOf(string sourceType, string sourceId) =>
         Outgoing(sourceId).Where(e => e.SourceType == sourceType && e.Role == EdgeRole.Consumes);
 
+    /// <summary>The item an action mainly yields (first produced/rewarded/dropped item), for "jump to".</summary>
+    public string? MainOutputOf(string sourceType, string sourceId) =>
+        Outgoing(sourceId).Where(e => e.SourceType == sourceType && e.TargetType == "Item" && e.Role.IsSource())
+            .OrderBy(e => e.Role).Select(e => e.TargetId).FirstOrDefault();
+
     public int? CycleGroupOf(string itemId) => _cycleGroup.TryGetValue(itemId, out var g) ? g : null;
 
     /// <summary>Distinct unclassified patterns whose target can be an object of <paramref name="targetType"/>.</summary>

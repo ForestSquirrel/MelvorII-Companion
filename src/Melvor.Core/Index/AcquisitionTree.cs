@@ -10,8 +10,10 @@ public sealed record TreeOptions
     public int MaxDepth { get; init; } = 6;
     /// <summary>Hard cap on nodes in the whole tree.</summary>
     public int MaxNodes { get; init; } = 400;
-    /// <summary>Bank contents; when set, an item you already have enough of is not expanded.</summary>
+    /// <summary>Bank contents, shown on item nodes (and used for pruning when <see cref="PruneOwned"/>).</summary>
     public IReadOnlyDictionary<string, long>? Owned { get; init; }
+    /// <summary>Stop at items you own enough of and only ask for the shortfall. Off: the full recipe, with owned counts shown.</summary>
+    public bool PruneOwned { get; init; } = true;
     /// <summary>Sources the game can't use (e.g. unregistered recipes); they are skipped.</summary>
     public Func<string, string, bool>? IsUnavailable { get; init; }
     /// <summary>Quest rewards as ways to get items (once per character).</summary>
@@ -99,26 +101,26 @@ public static class AcquisitionTree
         {
             _nodes++;
             long? owned = type == "Item" && o.Owned is not null ? o.Owned.GetValueOrDefault(id) : null;
+            bool satisfied = owned is { } have && have >= quantity;
             if (type != "Item")
                 return new TreeNode { Kind = TreeNodeKind.Item, Key = key, Type = type, Id = id, Quantity = quantity, Cost = cost };
             if (_path.Contains(id))
-                return new TreeNode { Kind = TreeNodeKind.Cycle, Key = key, Type = type, Id = id, Quantity = quantity, Cost = cost };
+                return new TreeNode { Kind = TreeNodeKind.Cycle, Key = key, Type = type, Id = id, Quantity = quantity, Cost = cost, Owned = owned, Satisfied = satisfied };
             if (_expanded.Contains(id))
-                return new TreeNode { Kind = TreeNodeKind.SeeAbove, Key = key, Type = type, Id = id, Quantity = quantity, Cost = cost };
+                return new TreeNode { Kind = TreeNodeKind.SeeAbove, Key = key, Type = type, Id = id, Quantity = quantity, Cost = cost, Owned = owned, Satisfied = satisfied };
 
-            bool satisfied = owned is { } have && have >= quantity;
             var node = new TreeNode
             {
                 Kind = TreeNodeKind.Item, Key = key, Type = type, Id = id, Quantity = quantity, Owned = owned, Satisfied = satisfied, Cost = cost,
             };
-            if (satisfied) return node;
+            if (satisfied && o.PruneOwned) return node;
             if (depth >= o.MaxDepth || _nodes >= o.MaxNodes)
             {
                 node.Children.Add(new TreeNode { Kind = TreeNodeKind.More, Key = key + "/limit", Reason = depth >= o.MaxDepth ? "depth limit" : "size limit" });
                 return node;
             }
 
-            double needed = quantity - (owned ?? 0);
+            double needed = o.PruneOwned ? quantity - (owned ?? 0) : quantity;
             _expanded.Add(id);
             _path.Add(id);
             try
