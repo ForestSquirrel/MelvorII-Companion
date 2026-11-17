@@ -16,6 +16,8 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishTrimmed>false</PublishTrimmed>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
 
     <!-- Embedded React build, served through ManifestEmbeddedFileProvider. -->
     <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>

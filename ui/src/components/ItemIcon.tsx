@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
+import { iconUrl } from "../api/icons";
 import type { IconPath } from "../api/types";
 
 export interface ItemIconProps {
@@ -53,7 +54,7 @@ export function ItemIcon({ icon, name, size = 32 }: ItemIconProps) {
   return (
     <img
       className="item-icon"
-      src={`/icons/${icon.replace(/\.png$/, ".webp")}`}
+      src={iconUrl(icon)}
       alt=""
       width={size}
       height={size}

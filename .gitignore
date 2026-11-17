@@ -9,3 +9,4 @@ ui/node_modules/
 ui/dist/
 *.user
 ui/*.tsbuildinfo
+publish/
