@@ -1,0 +1,80 @@
+import type { ReactNode } from "react";
+import type { SyncStatus } from "../api/types";
+import { SyncStatusBadge } from "./SyncStatusBadge";
+
+export type ScreenId = "items" | "detail" | "tree" | "loadout";
+
+interface NavItem {
+  id: ScreenId;
+  label: string;
+  icon: string;
+  hint: string;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: "items", label: "Items", icon: "▦", hint: "Database" },
+  { id: "detail", label: "Item detail", icon: "◎", hint: "Sources & uses" },
+  { id: "tree", label: "Acquisition tree", icon: "⌁", hint: "How to get it" },
+  { id: "loadout", label: "Loadout", icon: "⚔", hint: "Gear builder" },
+];
+
+export interface AppShellProps {
+  screen: ScreenId;
+  onNavigate: (screen: ScreenId) => void;
+  status: SyncStatus;
+  children: ReactNode;
+}
+
+/** App chrome: top bar with sync badge, left navigation, screen slot. */
+export function AppShell({ screen, onNavigate, status, children }: AppShellProps) {
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            MC
+          </span>
+          <span className="brand-text">
+            <span className="brand-name">Melvor Calc</span>
+            <span className="brand-sub">Desktop companion</span>
+          </span>
+        </div>
+        <span className="mock-pill">Mock data</span>
+        <div className="topbar-spacer" />
+        <SyncStatusBadge status={status} />
+      </header>
+
+      <div className="app-body">
+        <nav className="sidebar" aria-label="Main navigation">
+          <div className="sidebar-heading">Workspace</div>
+          {NAV_ITEMS.map((item) => {
+            const active = item.id === screen;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={active ? "nav-btn nav-btn--active" : "nav-btn"}
+                aria-current={active ? "page" : undefined}
+                onClick={() => onNavigate(item.id)}
+              >
+                <span className="nav-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span className="nav-text">
+                  <span className="nav-label">{item.label}</span>
+                  <span className="nav-hint">{item.hint}</span>
+                </span>
+              </button>
+            );
+          })}
+          <div className="sidebar-footer">
+            <div>Static screen templates</div>
+            <div>No host connected · 2,500 mock items</div>
+          </div>
+        </nav>
+
+        <main className="main">{children}</main>
+      </div>
+    </div>
+  );
+}
