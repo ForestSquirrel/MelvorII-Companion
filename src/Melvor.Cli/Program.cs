@@ -132,6 +132,9 @@ switch (cmd)
         int level = save is null ? 99 : Melvor.Core.Saves.ExperienceTable.LevelFromXp(
             Melvor.Core.Saves.ProgressReader.ReadExperience(save).GetValueOrDefault(Melvor.Calc.Woodcutting.Entity));
         Console.WriteLine($"Woodcutting level {level}; modifier entries {mods.Entries.Count}; not read yet: {string.Join(", ", mods.NotYetRead)}");
+        foreach (var g in mods.Guild)
+            Console.WriteLine($"  guild {Melvor.Core.Data.Skills.Name(g.Skill),-14} points {g.PointsMin}-{g.PointsMax}/{g.TotalPoints} rank {data.Get("MasteryGuildRank", g.RankMin ?? "")?.DisplayName}{(g.RankMin != g.RankMax ? " .. " + data.Get("MasteryGuildRank", g.RankMax ?? "")?.DisplayName : "")} (done {g.TasksDone}, unknown {g.TasksUnknown}: {string.Join(",", g.UnknownConditions)})");
+        foreach (var n in mods.Notes) Console.WriteLine("  note: " + n);
         foreach (var r in Melvor.Calc.Woodcutting.All(data, skills, mods, level))
             Console.WriteLine($"{(r.Unlocked ? " " : "x")} {r.Name,-22} lvl {r.LevelRequired,3}  int {r.IntervalMs,5}ms  hp {r.MaxHealth,3}  hits {r.HitsPerCut,6:0.00}  logs/h {r.LogsPerHour,8:0.0}  xp/h {r.XpPerHour,9:0}");
         var first = Melvor.Calc.Woodcutting.All(data, skills, mods, level).Last(r => r.Unlocked);

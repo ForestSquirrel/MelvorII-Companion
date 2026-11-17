@@ -14,8 +14,7 @@ public static class PlayerModifiers
     /// <summary>Modifier sources in the game (ModifierSystem callers) not read from the save yet.</summary>
     public static readonly string[] Pending =
     [
-        "Mastery Guild ranks/bonuses", "Pets", "Astrology constellations", "Agility obstacles",
-        "Firemaking bonfire", "Fishing bait", "Hunting/Ranching/Farming state", "Prayers", "Rare events",
+        "Agility obstacles", "Fishing bait", "Hunting/Ranching/Farming state", "Prayers", "Rare events",
     ];
 
     public static ModifierSet Build(GameData data, SaveFile? save)
@@ -51,7 +50,72 @@ public static class PlayerModifiers
                 && p.Json.TryGetProperty("Provides", out var prov) && prov.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
                 set.Add(new ModifierSource("Shop", quantity > 1 ? $"{p.DisplayName} ×{quantity}" : p.DisplayName ?? purchaseId), b, quantity);
 
+        // Pets (PetsComponent: unlocked pets' bonuses).
+        var pets = save.ReadUnlockedPets();
+        foreach (var petId in pets)
+            if (data.Get("Pet", petId) is { } pet && pet.Json.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
+                set.Add(new ModifierSource("Pet", pet.DisplayName ?? petId), b);
+
+        // Astrology: unlocked minor + major nodes, and PerMinorNodeBonuses × minor nodes unlocked.
+        var astrology = save.ReadAstrology();
+        foreach (var (constellationId, nodes) in astrology)
+        {
+            var constellation = data.Get("AstrologyConstellation", constellationId);
+            string cname = constellation?.DisplayName ?? Skills.Name(constellationId);
+            foreach (var nodeId in nodes.Minor.Concat(nodes.Major))
+                if (data.Get("AstrologyNode", nodeId) is { } node && node.Json.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
+                    set.Add(new ModifierSource("Astrology", $"{cname}: {node.DisplayName ?? Skills.Name(nodeId)}"), b);
+            if (nodes.Minor.Count > 0 && constellation is not null
+                && constellation.Json.TryGetProperty("PerMinorNodeBonuses", out var per) && per.ValueKind == JsonValueKind.Object)
+                set.Add(new ModifierSource("Astrology", $"{cname}: {nodes.Minor.Count} nodes"), per, nodes.Minor.Count);
+        }
+
+        // Firemaking bonfire while it burns.
+        if (save.ReadActiveBonfire() is { } bonfireId && data.Get("FiremakingBonfire", bonfireId) is { } bonfire
+            && bonfire.Json.TryGetProperty("Bonuses", out var bb))
+        {
+            set.Add(new ModifierSource("Bonfire", bonfire.DisplayName ?? bonfireId), bb);
+            if (bb.TryGetProperty("Global", out var gl) && gl.EnumerateArray().Any(g => g.TryGetProperty("Value", out var v) && v.GetDouble() >= 1))
+                set.Notes.Add($"The {bonfire.DisplayName} bonfire's data gives a global XP bonus of 100%+ (other bonfires give 1–5%); counted as the game data says.");
+        }
+
+        // Mastery Guild: bonuses of every rank reached (lower bound when some tasks can't be checked).
+        var guild = new Melvor.Core.Progress.MasteryGuild(data).Read(save, pets, astrology);
+        set.Guild = guild;
+        foreach (var standing in guild)
+        {
+            if (standing.RankMin is null) continue;
+            var reached = RanksUpTo(data, standing.Skill, standing.RankMin);
+            foreach (var bonus in data.OfType("MasteryGuildBonus"))
+            {
+                if (!bonus.Json.TryGetProperty("Requirements", out var reqs) || reqs.ValueKind != JsonValueKind.Array) continue;
+                bool met = reqs.GetArrayLength() > 0 && reqs.EnumerateArray().All(r =>
+                    r.TryGetProperty("Data", out var rd) && rd.TryGetProperty("Rank", out var rank) && rank.GetString() is { } id && reached.Contains(id));
+                if (met && bonus.Json.TryGetProperty("Rewards", out var rw) && rw.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
+                    set.Add(new ModifierSource($"{Skills.Name(standing.Skill)} Mastery Guild", RankName(data, bonus)), b);
+            }
+            if (standing.RankMin != standing.RankMax)
+                set.Notes.Add($"{Skills.Name(standing.Skill)} Mastery Guild: rank counted as {Name(data, standing.RankMin)}, could be up to {Name(data, standing.RankMax)} ({standing.TasksUnknown} tasks use conditions not read yet: {string.Join(", ", standing.UnknownConditions)})");
+        }
         return set;
+    }
+
+    private static string Name(GameData data, string? id) => id is null ? "?" : data.Get("MasteryGuildRank", id)?.DisplayName ?? Skills.Name(id);
+
+    private static string RankName(GameData data, GameObject bonus) =>
+        bonus.Json.TryGetProperty("Requirements", out var r) && r.GetArrayLength() > 0 && r[0].TryGetProperty("Data", out var d)
+        && d.TryGetProperty("Rank", out var rank) && rank.GetString() is { } id ? Name(data, id) : bonus.DisplayName ?? bonus.Id;
+
+    /// <summary>The skill's ranks in order up to and including <paramref name="rank"/>.</summary>
+    private static HashSet<string> RanksUpTo(GameData data, string skill, string rank)
+    {
+        var ordered = data.Get(GameData.EntityConfigType, skill) is { } e && e.Json.TryGetProperty("MasteryGuildRanks", out var ranks)
+            ? ranks.EnumerateArray().Select(x => x.TryGetProperty("Id", out var id) ? id.GetString() : x.GetString()).OfType<string>()
+                .Select(id => data.Get("MasteryGuildRank", id)).OfType<GameObject>()
+                .OrderBy(r => r.Json.TryGetProperty("PointPercentRequired", out var p) ? p.GetDouble() : 0).Select(r => r.Id).ToList()
+            : [];
+        int at = ordered.IndexOf(rank);
+        return at < 0 ? [] : ordered.Take(at + 1).ToHashSet(StringComparer.Ordinal);
     }
 
     private static JsonElement? Capability(GameObject item, string name) =>

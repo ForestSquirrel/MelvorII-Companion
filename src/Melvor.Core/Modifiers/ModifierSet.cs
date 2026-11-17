@@ -37,6 +37,12 @@ public sealed class ModifierSet
     /// <summary>Sources the calculator knows about but doesn't read from the save yet.</summary>
     public List<string> NotYetRead { get; } = [];
 
+    /// <summary>Caveats about sources that were read (e.g. a guild rank that may be higher).</summary>
+    public List<string> Notes { get; } = [];
+
+    /// <summary>Mastery Guild standings the guild bonuses were taken from.</summary>
+    public IReadOnlyList<Melvor.Core.Progress.GuildStanding> Guild { get; set; } = [];
+
     /// <summary>Adds a bonuses block { Global[], Component[] } (or a bare component modifier list) × multiplier.</summary>
     public void Add(ModifierSource source, JsonElement bonuses, double multiplier = 1)
     {

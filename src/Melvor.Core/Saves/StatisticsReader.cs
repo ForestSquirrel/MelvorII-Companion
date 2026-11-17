@@ -2,6 +2,15 @@ using System.Text;
 
 namespace Melvor.Core.Saves;
 
+/// <summary>All statistics of a save (see <see cref="StatisticsReader.ReadAllStatistics"/>).</summary>
+public sealed record AllStatistics(
+    IReadOnlyDictionary<string, double> Simple,
+    IReadOnlyDictionary<string, Dictionary<string, double>> Keyed)
+{
+    public double Get(string statistic, string key) =>
+        Keyed.TryGetValue(statistic, out var d) ? d.GetValueOrDefault(key) : 0;
+}
+
 /// <summary>Values of one entity's "Statistics" component.</summary>
 public sealed record Statistics(
     IReadOnlyDictionary<string, double> Simple,
@@ -59,6 +68,44 @@ public static class StatisticsReader
             result[id] = values;
         }
         return result;
+    }
+
+    /// <summary>
+    /// Every statistic in the save, merged across entities: simple values by statistic id, and keyed
+    /// values (item, currency, slayer master, enemy, agility course…) by statistic id → object id.
+    /// Skill-specific Statistics components call the base ReadFrom first and then add more keyed
+    /// blocks in the same format, so everything after the base is read the same way.
+    /// </summary>
+    public static AllStatistics ReadAllStatistics(this SaveFile save)
+    {
+        var simple = new Dictionary<string, double>(StringComparer.Ordinal);
+        var keyed = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
+        foreach (var (entity, comps) in save.Entities)
+        {
+            if (!comps.TryGetValue(ComponentId, out var bytes)) continue;
+            using var r = new BinaryReader(new MemoryStream(bytes), Encoding.UTF8);
+            try
+            {
+                int n = r.ReadInt32();
+                for (int i = 0; i < n; i++)
+                {
+                    string id = r.ReadString();
+                    byte[] region = r.ReadBytes(r.ReadInt32());
+                    if (region.Length == 8) simple[id] = BitConverter.ToDouble(region);
+                }
+                while (r.BaseStream.Position < bytes.Length)
+                    foreach (var (id, values) in ReadDictionaries(r))
+                    {
+                        if (!keyed.TryGetValue(id, out var d)) keyed[id] = d = new Dictionary<string, double>(StringComparer.Ordinal);
+                        foreach (var (k, v) in values) d[k] = v;
+                    }
+            }
+            catch (EndOfStreamException)
+            {
+                // A block we don't understand: keep what was read so far for this entity.
+            }
+        }
+        return new AllStatistics(simple, keyed);
     }
 
     /// <summary>Item ids the game counts as found; empty when the save has no bank statistics.</summary>

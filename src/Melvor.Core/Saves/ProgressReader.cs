@@ -61,6 +61,73 @@ public static class ProgressReader
     }
 }
 
+/// <summary>Unlocked astrology nodes of one constellation.</summary>
+public sealed record ConstellationNodes(IReadOnlyList<string> Minor, IReadOnlyList<string> Major);
+
+public static class MoreProgressReader
+{
+    /// <summary>Unlocked pets: every skill's Pets component, count × { pet, region { bool unlocked, … } }.</summary>
+    public static HashSet<string> ReadUnlockedPets(this SaveFile save)
+    {
+        var pets = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (entity, comps) in save.Entities)
+        {
+            if (!comps.ContainsKey("Pets")) continue;
+            using var r = save.OpenComponent(entity, "Pets");
+            int n = r.ReadInt32();
+            for (int i = 0; i < n; i++)
+            {
+                string pet = r.ReadString();
+                byte[] region = r.ReadBytes(r.ReadInt32());
+                if (region.Length > 0 && region[0] != 0) pets.Add(pet);
+            }
+        }
+        return pets;
+    }
+
+    /// <summary>
+    /// AstrologyActionComponent.ReadFrom: bool started, TickTimer (bool, int, int, int), bool, bool,
+    /// count × { constellation, region { double knowledge, minor count × node, major count × node } }.
+    /// </summary>
+    public static Dictionary<string, ConstellationNodes> ReadAstrology(this SaveFile save)
+    {
+        var result = new Dictionary<string, ConstellationNodes>(StringComparer.Ordinal);
+        if (!save.HasComponent("MelvorBase:Astrology", "Action")) return result;
+        using var r = save.OpenComponent("MelvorBase:Astrology", "Action");
+        r.ReadBoolean();
+        r.ReadBoolean(); r.ReadInt32(); r.ReadInt32(); r.ReadInt32();
+        r.ReadBoolean(); r.ReadBoolean();
+        int n = r.ReadInt32();
+        for (int i = 0; i < n; i++)
+        {
+            string constellation = r.ReadString();
+            byte[] region = r.ReadBytes(r.ReadInt32());
+            using var c = new BinaryReader(new MemoryStream(region), Encoding.UTF8);
+            c.ReadDouble();
+            var minor = Enumerable.Range(0, c.ReadInt32()).Select(_ => c.ReadString()).ToList();
+            var major = Enumerable.Range(0, c.ReadInt32()).Select(_ => c.ReadString()).ToList();
+            result[constellation] = new ConstellationNodes(minor, major);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The burning bonfire, if any: Firemaking "Bonfire" = FillableTimer (int max, int left, bool paused),
+    /// bool hasBonfire, [id], bool active. Counts only with time left and active (LoadBonuses).
+    /// </summary>
+    public static string? ReadActiveBonfire(this SaveFile save)
+    {
+        if (!save.HasComponent("MelvorBase:Firemaking", "Bonfire")) return null;
+        using var r = save.OpenComponent("MelvorBase:Firemaking", "Bonfire");
+        r.ReadInt32();
+        int ticksLeft = r.ReadInt32();
+        r.ReadBoolean();
+        string? bonfire = r.ReadBoolean() ? r.ReadString() : null;
+        bool active = r.ReadBoolean();
+        return bonfire is not null && ticksLeft > 0 && active ? bonfire : null;
+    }
+}
+
 /// <summary>The game's standard XP curve (StandardExperienceTable.Default: 0.25, 300, 2^(1/7)).</summary>
 public static class ExperienceTable
 {

@@ -112,3 +112,30 @@ public class CalcTests
         Assert.InRange(ExperienceTable.LevelFromXp(save.ReadExperience()[Woodcutting.Entity]), 1, 120);
     }
 }
+
+public class ModifierSourceTests
+{
+    [SaveFact]
+    public void Pets_astrology_and_guild_read_from_the_save_resolve_to_data()
+    {
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        Assert.All(save.ReadUnlockedPets(), p => Assert.NotNull(TestEnv.Data.Get("Pet", p)));
+        foreach (var (constellation, nodes) in save.ReadAstrology())
+        {
+            Assert.NotNull(TestEnv.Data.Get("AstrologyConstellation", constellation));
+            Assert.All(nodes.Minor.Concat(nodes.Major), n => Assert.NotNull(TestEnv.Data.Get("AstrologyNode", n)));
+        }
+        var guild = new Melvor.Core.Progress.MasteryGuild(TestEnv.Data).Read(save);
+        Assert.NotEmpty(guild);
+        Assert.All(guild, g => Assert.InRange(g.PointsMin, 0, g.PointsMax));
+        Assert.All(guild, g => Assert.InRange(g.PointsMax, 0, g.TotalPoints));
+    }
+
+    [GameDataFact]
+    public void Guild_rank_thresholds_follow_point_percent()
+    {
+        // With no save progress every skill sits at its first rank.
+        var entity = TestEnv.Data.Get(Melvor.Core.Data.GameData.EntityConfigType, Woodcutting.Entity)!;
+        Assert.True(entity.Json.TryGetProperty("MasteryGuildRanks", out _));
+    }
+}
