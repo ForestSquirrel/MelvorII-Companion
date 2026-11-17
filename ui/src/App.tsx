@@ -70,8 +70,12 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           onBack={() => setScreen("items")}
         />
       ) : null}
-      {!pickingSave && screen === "tree" ? (
-        <AcquisitionTreeScreen onBack={() => setScreen("detail")} />
+      {!pickingSave && screen === "tree" && selectedItem ? (
+        <AcquisitionTreeScreen
+          item={selectedItem}
+          onBack={() => setScreen("detail")}
+          onSelectItem={(id) => setSelectedId(id)}
+        />
       ) : null}
       {!pickingSave && screen === "loadout" ? <LoadoutScreen /> : null}
     </AppShell>

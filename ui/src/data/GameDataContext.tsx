@@ -2,9 +2,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from "react";
 import { api } from "../api/client";
 import type { HostMode } from "../api/useHost";
-import type { ItemDetail, ItemSummary, SyncStatus } from "../api/types";
+import type { AcquisitionNode, ItemDetail, ItemSummary, SyncStatus, TreeOptions } from "../api/types";
 import { getItemDetail } from "../mock/itemDetail";
 import { items as mockItems } from "../mock/items";
+import { acquisitionTree as mockTree } from "../mock/tree";
 
 export interface GameData {
   items: ItemSummary[];
@@ -15,6 +16,8 @@ export interface GameData {
   /** Changes whenever owned/found data may have changed (new save read). */
   version: string;
   getDetail: (id: string) => Promise<ItemDetail>;
+  /** Mock mode always returns the one mock tree. */
+  getTree: (id: string, options: TreeOptions) => Promise<AcquisitionNode>;
 }
 
 const GameDataContext = createContext<GameData | null>(null);
@@ -70,6 +73,12 @@ export function GameDataProvider({ mode, status, children }: { mode: HostMode; s
     [mode, byId],
   );
 
+  const getTree = useCallback(
+    async (id: string, options: TreeOptions): Promise<AcquisitionNode> =>
+      mode === "host" ? api.tree(id, options) : mockTree,
+    [mode],
+  );
+
   const value: GameData = {
     items,
     categories,
@@ -78,6 +87,7 @@ export function GameDataProvider({ mode, status, children }: { mode: HostMode; s
     error,
     version,
     getDetail,
+    getTree,
   };
   return <GameDataContext.Provider value={value}>{children}</GameDataContext.Provider>;
 }

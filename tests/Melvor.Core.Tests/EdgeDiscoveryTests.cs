@@ -8,7 +8,7 @@ public class EdgeDiscoveryTests
 {
     // Synthetic package: id collision (Item and Recipe both "Sword"), polymorphic requirement,
     // weighted table with a table-level chance, and a capability key that is also an item id.
-    private const string Package = """
+    internal const string Package = """
     {
       "Namespace": "T",
       "Objects": {
@@ -37,7 +37,7 @@ public class EdgeDiscoveryTests
     }
     """;
 
-    private static GameData Load()
+    internal static GameData Load()
     {
         var gd = new GameData();
         gd.AddPackage(Encoding.UTF8.GetBytes(Package));

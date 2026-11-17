@@ -11,6 +11,8 @@ internal static class RoleTableData
     private static RoleEntry Drops => new(EdgeRole.Drops, Item);
     private static RoleEntry Rewards => new(EdgeRole.Rewards, Item);
     private static RoleEntry Consumes => new(EdgeRole.Consumes, Item);
+    private static RoleEntry ConsumesOnce => new(EdgeRole.Consumes, Item, CostKind.OneTime);
+    private static RoleEntry Upkeep => new(EdgeRole.Consumes, Item, CostKind.Upkeep);
     private static RoleEntry Requires => new(EdgeRole.Requires, Item);
     private static RoleEntry Ref(string targetType) => new(EdgeRole.Reference, targetType);
 
@@ -18,6 +20,7 @@ internal static class RoleTableData
     private static RoleEntry CurrencyDrops => new(EdgeRole.Drops, Currency);
     private static RoleEntry CurrencyRewards => new(EdgeRole.Rewards, Currency);
     private static RoleEntry CurrencyCost => new(EdgeRole.Consumes, Currency);
+    private static RoleEntry CurrencyCostOnce => new(EdgeRole.Consumes, Currency, CostKind.OneTime);
 
     public static readonly Dictionary<string, RoleEntry> Entries = new(StringComparer.Ordinal)
     {
@@ -68,7 +71,7 @@ internal static class RoleTableData
         ["AgilityCourse|EntryCost.Items[].Item"] = Consumes,
         ["ArtisanRecipe|Ingredients.Items[].Item"] = Consumes,
         ["CookingRecipe|Ingredients.Items[].Item"] = Consumes,
-        ["FarmingRecipe|AutomationCosts.Items[].Item"] = Consumes,
+        ["FarmingRecipe|AutomationCosts.Items[].Item"] = ConsumesOnce,
         ["FarmingRecipe|Ingredients.Items[].Item"] = Consumes,
         ["FiremakingRecipe|Ingredients.Items[].Item"] = Consumes,
         ["GrainMillRecipe|Ingredients.Items[].Item"] = Consumes,
@@ -76,11 +79,11 @@ internal static class RoleTableData
         ["Imbuement|RuneCosts[].Item"] = Consumes,
         ["ItemUpgrade|Costs.Items[].Item"] = Consumes,
         ["MagicSpell|RuneCosts[].Item"] = Consumes,
-        ["Quest|Steps[].TasksInOrder[].Costs.Items[].Item"] = Consumes,
-        ["RanchingAnimal|Eats[].Item"] = Consumes,
-        ["RanchingAnimal|Treats[].Item"] = Consumes,
-        ["RanchingEnclosure|Costs.Items[].Item"] = Consumes,
-        ["RanchingEnclosureUpgrade|Costs.Items[].Item"] = Consumes,
+        ["Quest|Steps[].TasksInOrder[].Costs.Items[].Item"] = ConsumesOnce,
+        ["RanchingAnimal|Eats[].Item"] = Upkeep,
+        ["RanchingAnimal|Treats[].Item"] = Upkeep,
+        ["RanchingEnclosure|Costs.Items[].Item"] = ConsumesOnce,
+        ["RanchingEnclosureUpgrade|Costs.Items[].Item"] = ConsumesOnce,
         ["ShopPurchase|Costs.Items[].Item"] = Consumes,
 
         // ---- Requires: must be held/equipped/obtained, not used up ----
@@ -164,13 +167,13 @@ internal static class RoleTableData
 
         // ==== Currencies (GP, Slayer Coins, prayer points, …) ====
         // Costs: shown as an action's price.
-        ["FarmingPlot|Costs.Currencies[].Currency"] = CurrencyCost,
+        ["FarmingPlot|Costs.Currencies[].Currency"] = CurrencyCostOnce,
         ["FiremakingBonfire|Costs.Currencies[].Currency"] = CurrencyCost,
         ["ItemUpgrade|Costs.Currencies[].Currency"] = CurrencyCost,
         ["Prayer|Cost.Currency"] = CurrencyCost,
-        ["Quest|Steps[].TasksInOrder[].Costs.Currencies[].Currency"] = CurrencyCost,
-        ["RanchingAnimal|PurchaseCosts.Currencies[].Currency"] = CurrencyCost,
-        ["RanchingLand|Costs.Currencies[].Currency"] = CurrencyCost,
+        ["Quest|Steps[].TasksInOrder[].Costs.Currencies[].Currency"] = CurrencyCostOnce,
+        ["RanchingAnimal|PurchaseCosts.Currencies[].Currency"] = CurrencyCostOnce,
+        ["RanchingLand|Costs.Currencies[].Currency"] = CurrencyCostOnce,
         ["ShopPurchase|Costs.Currencies[].Currency"] = CurrencyCost,
         ["SlayerMaster|BlockCost.Currency"] = CurrencyCost,
         ["SlayerMaster|RerollCost.Currency"] = CurrencyCost,

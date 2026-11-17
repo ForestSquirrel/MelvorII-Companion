@@ -83,15 +83,27 @@ export interface ItemDetail extends ItemSummary {
   cycleGroup?: number;
 }
 
-/** Acquisition tree for "how do I get X", already expanded by the host. */
+/** How a consumed input relates to its action: paid per action, once, or as ongoing upkeep. */
+export type CostKind = "perAction" | "oneTime" | "upkeep";
+
+/**
+ * Acquisition tree for "how do I get X", built by the host (GET /api/items/{id}/tree).
+ * Items list the ways to get them; actions list their inputs, already scaled to the need.
+ */
 export type AcquisitionNode =
   | {
       kind: "item";
       key: string;
+      /** Item, or a Currency (leaf). */
       ref: ObjectRef;
+      /** Amount needed at this point of the tree. */
       quantity: number;
       owned?: number;
-      children: AcquisitionNode[];
+      /** Owned covers the need: the host did not expand it. */
+      satisfied?: boolean;
+      /** Set when this input is paid once / as upkeep rather than per action. */
+      cost?: CostKind;
+      children?: AcquisitionNode[];
     }
   | {
       kind: "action";
@@ -99,12 +111,28 @@ export type AcquisitionNode =
       ref: ObjectRef;
       skill?: ObjectRef;
       requirement?: string;
-      children: AcquisitionNode[];
+      /** Times the action is needed; expected value when approximate. */
+      times?: number;
+      /** Chance or quantity range involved. */
+      approximate?: boolean;
+      /** Can only be done once (quests). */
+      once?: boolean;
+      children?: AcquisitionNode[];
     }
   /** Revisiting an item already on the current path: rendered as a link, never expanded. */
-  | { kind: "cycle"; key: string; ref: ObjectRef }
-  /** Subtree already shown elsewhere in this tree: rendered as a link to it. */
-  | { kind: "seeAbove"; key: string; ref: ObjectRef };
+  | { kind: "cycle"; key: string; ref: ObjectRef; quantity?: number }
+  /** Item already expanded elsewhere in this tree: rendered as a link to it. */
+  | { kind: "seeAbove"; key: string; ref: ObjectRef; quantity?: number }
+  /** Alternatives left out (hidden > 0) or a depth/size limit reached. */
+  | { kind: "more"; key: string; hidden?: number; reason?: string };
+
+export interface TreeOptions {
+  quantity: number;
+  alternatives: number;
+  depth: number;
+  /** Use the synced bank: stop where you already own enough. */
+  bank: boolean;
+}
 
 export interface EquipmentSlot {
   id: ObjectId;

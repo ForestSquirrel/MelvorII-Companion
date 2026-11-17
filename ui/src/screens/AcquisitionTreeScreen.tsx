@@ -1,74 +1,105 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow } from "@xyflow/react";
-import type { Edge, Node, NodeProps, NodeTypes } from "@xyflow/react";
+import type { Edge, Node, NodeMouseHandler, NodeProps, NodeTypes } from "@xyflow/react";
 import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkNode } from "elkjs/lib/elk-api";
 import "@xyflow/react/dist/style.css";
-import type { AcquisitionNode, IconPath } from "../api/types";
+import type { AcquisitionNode, CostKind, IconPath, ItemSummary, TreeOptions } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
+import { useGameData } from "../data/GameDataContext";
 import { formatNumber } from "../lib/format";
-import { acquisitionTree, acquisitionTreeRootName, countTreeNodes } from "../mock/tree";
+import { countTreeNodes } from "../mock/tree";
+
+// ---------- Node data ----------
 
 interface ItemNodeData extends Record<string, unknown> {
   kind: "item";
+  id: string;
+  type: string;
   name: string;
   icon?: IconPath;
   quantity: number;
   owned?: number;
+  satisfied?: boolean;
+  cost?: CostKind;
+  root: boolean;
 }
 
 interface ActionNodeData extends Record<string, unknown> {
   kind: "action";
   name: string;
+  icon?: IconPath;
   skillName?: string;
+  skillIcon?: IconPath;
   requirement?: string;
+  times?: number;
+  approximate?: boolean;
+  once?: boolean;
 }
 
-interface CycleNodeData extends Record<string, unknown> {
-  kind: "cycle";
+interface LinkNodeData extends Record<string, unknown> {
+  kind: "cycle" | "seeAbove";
+  id: string;
   name: string;
   icon?: IconPath;
 }
 
-interface SeeAboveNodeData extends Record<string, unknown> {
-  kind: "seeAbove";
-  name: string;
+interface MoreNodeData extends Record<string, unknown> {
+  kind: "more";
+  label: string;
 }
 
 type ItemFlowNode = Node<ItemNodeData, "item">;
 type ActionFlowNode = Node<ActionNodeData, "action">;
-type CycleFlowNode = Node<CycleNodeData, "cycle">;
-type SeeAboveFlowNode = Node<SeeAboveNodeData, "seeAbove">;
-type TreeFlowNode = ItemFlowNode | ActionFlowNode | CycleFlowNode | SeeAboveFlowNode;
+type CycleFlowNode = Node<LinkNodeData, "cycle">;
+type SeeAboveFlowNode = Node<LinkNodeData, "seeAbove">;
+type MoreFlowNode = Node<MoreNodeData, "more">;
+type TreeFlowNode = ItemFlowNode | ActionFlowNode | CycleFlowNode | SeeAboveFlowNode | MoreFlowNode;
 
-function NodeShell({ kind, children }: { kind: string; children: ReactNode }) {
+const COST_LABEL: Record<CostKind, string> = { perAction: "", oneTime: "one-time", upkeep: "upkeep" };
+
+/** "×12", "≈ ×8.5" — expected values are marked and shown with one decimal. */
+function formatTimes(times: number | undefined, approximate?: boolean): string {
+  if (times === undefined) return "";
+  if (!approximate) return `×${formatNumber(Math.ceil(times))}`;
+  return `≈ ×${times >= 100 ? formatNumber(Math.round(times)) : times.toFixed(1)}`;
+}
+
+// ---------- Node components ----------
+
+function NodeShell({ kind, extra, children }: { kind: string; extra?: string; children: ReactNode }) {
   return (
-    <div className={`flow-node flow-node--${kind}`}>
+    <div className={`flow-node flow-node--${kind}${extra ? ` ${extra}` : ""}`}>
       <Handle type="target" position={Position.Top} className="flow-handle" isConnectable={false} />
       {children}
-      <Handle
-        type="source"
-        position={Position.Bottom}
-        className="flow-handle"
-        isConnectable={false}
-      />
+      <Handle type="source" position={Position.Bottom} className="flow-handle" isConnectable={false} />
     </div>
   );
 }
 
 function ItemNode({ data }: NodeProps<ItemFlowNode>) {
+  const currency = data.type === "Currency";
+  const short = data.owned !== undefined && !data.satisfied ? data.quantity - data.owned : undefined;
   return (
-    <NodeShell kind="item">
-      <div className="flow-item">
+    <NodeShell
+      kind="item"
+      extra={[data.satisfied ? "flow-node--satisfied" : "", currency ? "flow-node--currency" : "", data.root ? "flow-node--root" : ""]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      <div className="flow-item" title={currency ? undefined : "Click to show this item's tree"}>
         <ItemIcon icon={data.icon} name={data.name} size={26} />
         <div className="flow-item-text">
           <span className="flow-item-name">{data.name}</span>
           <span className="flow-item-meta">
             ×{formatNumber(data.quantity)}
             {data.owned !== undefined ? ` · ${formatNumber(data.owned)} owned` : ""}
+            {short !== undefined && short > 0 && data.owned ? ` · need ${formatNumber(short)}` : ""}
           </span>
         </div>
+        {data.satisfied ? <span className="flow-tag flow-tag--good" title="You own enough">✓</span> : null}
+        {data.cost && data.cost !== "perAction" ? <span className="flow-tag">{COST_LABEL[data.cost]}</span> : null}
       </div>
     </NodeShell>
   );
@@ -79,9 +110,13 @@ function ActionNode({ data }: NodeProps<ActionFlowNode>) {
     <NodeShell kind="action">
       <div className="flow-action">
         <div className="flow-action-top">
+          {data.skillIcon ? <ItemIcon icon={data.skillIcon} name={data.skillName ?? "?"} size={14} /> : null}
           <span className="flow-action-skill">{data.skillName ?? "Action"}</span>
-          <span className="flow-action-name">{data.name}</span>
+          <span className="flow-action-times" title={data.approximate ? "Expected value (chance or random amount)" : undefined}>
+            {data.once ? "once" : formatTimes(data.times, data.approximate)}
+          </span>
         </div>
+        <span className="flow-action-name">{data.name}</span>
         {data.requirement ? <div className="flow-action-req">{data.requirement}</div> : null}
       </div>
     </NodeShell>
@@ -91,7 +126,7 @@ function ActionNode({ data }: NodeProps<ActionFlowNode>) {
 function CycleNode({ data }: NodeProps<CycleFlowNode>) {
   return (
     <NodeShell kind="cycle">
-      <div className="flow-link">
+      <div className="flow-link" title="Already on this branch: following it would loop">
         <ItemIcon icon={data.icon} name={data.name} size={18} />
         <span>↻ cycle → {data.name}</span>
       </div>
@@ -102,7 +137,18 @@ function CycleNode({ data }: NodeProps<CycleFlowNode>) {
 function SeeAboveNode({ data }: NodeProps<SeeAboveFlowNode>) {
   return (
     <NodeShell kind="seeAbove">
-      <div className="flow-link flow-link--muted">see above: {data.name}</div>
+      <div className="flow-link flow-link--muted" title="Expanded elsewhere in this tree">
+        <ItemIcon icon={data.icon} name={data.name} size={16} />
+        <span>see above: {data.name}</span>
+      </div>
+    </NodeShell>
+  );
+}
+
+function MoreNode({ data }: NodeProps<MoreFlowNode>) {
+  return (
+    <NodeShell kind="more">
+      <div className="flow-link flow-link--muted">{data.label}</div>
     </NodeShell>
   );
 }
@@ -112,81 +158,83 @@ const nodeTypes: NodeTypes = {
   action: ActionNode,
   cycle: CycleNode,
   seeAbove: SeeAboveNode,
+  more: MoreNode,
 };
 
-function sizeForKind(type: TreeFlowNode["type"]): { width: number; height: number } {
-  switch (type) {
+function sizeFor(node: AcquisitionNode): { width: number; height: number } {
+  switch (node.kind) {
     case "action":
-      return { width: 240, height: 64 };
+      return { width: 250, height: node.requirement ? 72 : 56 };
     case "cycle":
-      return { width: 200, height: 46 };
     case "seeAbove":
-      return { width: 180, height: 40 };
+      return { width: 210, height: 40 };
+    case "more":
+      return { width: 160, height: 36 };
     default:
-      return { width: 214, height: 58 };
+      return { width: 230, height: 58 };
   }
 }
 
-function toFlowNode(node: AcquisitionNode): TreeFlowNode {
+// ---------- Tree → flow graph ----------
+
+function toFlowNode(node: AcquisitionNode, root: boolean): TreeFlowNode {
   const base = {
     id: node.key,
     position: { x: 0, y: 0 },
     sourcePosition: Position.Bottom,
     targetPosition: Position.Top,
+    style: sizeFor(node),
   };
-
   switch (node.kind) {
-    case "item": {
-      const size = sizeForKind("item");
+    case "item":
       return {
         ...base,
         type: "item",
-        style: size,
         data: {
           kind: "item",
+          id: node.ref.id,
+          type: node.ref.type,
           name: node.ref.name,
           icon: node.ref.icon,
           quantity: node.quantity,
           owned: node.owned,
+          satisfied: node.satisfied,
+          cost: node.cost,
+          root,
         },
       };
-    }
-    case "action": {
-      const size = sizeForKind("action");
-      const colonIndex = node.ref.name.indexOf(":");
-      const inferredKind = colonIndex > 0 ? node.ref.name.slice(0, colonIndex) : "Action";
-      const name =
-        colonIndex > 0 ? node.ref.name.slice(colonIndex + 1).trim() : node.ref.name;
+    case "action":
       return {
         ...base,
         type: "action",
-        style: size,
         data: {
           kind: "action",
-          name,
-          skillName: node.skill?.name ?? inferredKind,
+          name: node.ref.name,
+          icon: node.ref.icon,
+          skillName: node.skill?.name,
+          skillIcon: node.skill?.icon,
           requirement: node.requirement,
+          times: node.times,
+          approximate: node.approximate,
+          once: node.once,
         },
       };
-    }
-    case "cycle": {
-      const size = sizeForKind("cycle");
+    case "cycle":
+    case "seeAbove":
       return {
         ...base,
-        type: "cycle",
-        style: size,
-        data: { kind: "cycle", name: node.ref.name, icon: node.ref.icon },
-      };
-    }
-    case "seeAbove": {
-      const size = sizeForKind("seeAbove");
+        type: node.kind,
+        data: { kind: node.kind, id: node.ref.id, name: node.ref.name, icon: node.ref.icon },
+      } as CycleFlowNode | SeeAboveFlowNode;
+    case "more":
       return {
         ...base,
-        type: "seeAbove",
-        style: size,
-        data: { kind: "seeAbove", name: node.ref.name },
+        type: "more",
+        data: {
+          kind: "more",
+          label: node.hidden ? `+${node.hidden} more ${node.hidden === 1 ? "way" : "ways"}` : `… ${node.reason ?? "limit"}`,
+        },
       };
-    }
   }
 }
 
@@ -198,73 +246,59 @@ interface FlatTree {
 function flattenTree(root: AcquisitionNode): FlatTree {
   const nodes: TreeFlowNode[] = [];
   const edges: Edge[] = [];
-
-  const visit = (node: AcquisitionNode) => {
-    nodes.push(toFlowNode(node));
-    if (node.kind === "cycle" || node.kind === "seeAbove") return;
-
-    for (const child of node.children) {
+  const visit = (node: AcquisitionNode, isRoot: boolean) => {
+    nodes.push(toFlowNode(node, isRoot));
+    if (node.kind !== "item" && node.kind !== "action") return;
+    for (const child of node.children ?? []) {
       const isLink = child.kind === "cycle" || child.kind === "seeAbove";
+      const dim = child.kind === "more" || (child.kind === "item" && child.cost !== undefined && child.cost !== "perAction");
       edges.push({
         id: `${node.key}->${child.key}`,
         source: node.key,
         target: child.key,
         type: "smoothstep",
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          width: 14,
-          height: 14,
-          color: isLink ? "#b08d4f" : "#55637d",
-        },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: isLink ? "#b08d4f" : "#55637d" },
         style: isLink
           ? { stroke: "#b08d4f", strokeWidth: 1.4, strokeDasharray: "5 4" }
-          : { stroke: "#55637d", strokeWidth: 1.4 },
+          : dim
+            ? { stroke: "#3c475b", strokeWidth: 1.2, strokeDasharray: "2 4" }
+            : { stroke: "#55637d", strokeWidth: 1.4 },
       });
-      visit(child);
+      visit(child, false);
     }
   };
-
-  visit(root);
+  visit(root, true);
   return { nodes, edges };
 }
 
 async function layoutTree(root: AcquisitionNode): Promise<FlatTree> {
   const flat = flattenTree(root);
   const elk = new ELK();
-
   const graph: ElkNode = {
     id: "acquisition-root",
     layoutOptions: {
       "elk.algorithm": "layered",
       "elk.direction": "DOWN",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "64",
-      "elk.spacing.nodeNode": "36",
-      "elk.spacing.edgeNode": "24",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "56",
+      "elk.spacing.nodeNode": "28",
+      "elk.spacing.edgeNode": "20",
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
       "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
+      // Keep children in the host's order (best way first, left to right).
+      "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
     },
-    children: flat.nodes.map((node) => {
-      const size = sizeForKind(node.type);
-      return { id: node.id, width: size.width, height: size.height };
-    }),
-    edges: flat.edges.map((edge) => ({
-      id: edge.id,
-      sources: [edge.source],
-      targets: [edge.target],
+    children: flat.nodes.map((node) => ({
+      id: node.id,
+      width: Number(node.style?.width ?? 200),
+      height: Number(node.style?.height ?? 50),
     })),
+    edges: flat.edges.map((edge) => ({ id: edge.id, sources: [edge.source], targets: [edge.target] })),
   };
-
   const result = await elk.layout(graph);
   const positions = new Map<string, { x: number; y: number }>();
-  for (const child of result.children ?? []) {
-    positions.set(child.id, { x: child.x ?? 0, y: child.y ?? 0 });
-  }
-
+  for (const child of result.children ?? []) positions.set(child.id, { x: child.x ?? 0, y: child.y ?? 0 });
   return {
-    nodes: flat.nodes.map((node) => ({
-      ...node,
-      position: positions.get(node.id) ?? node.position,
-    })),
+    nodes: flat.nodes.map((node) => ({ ...node, position: positions.get(node.id) ?? node.position })),
     edges: flat.edges,
   };
 }
@@ -276,98 +310,135 @@ function miniMapColor(node: Node): string {
     case "cycle":
       return "#8a6d3b";
     case "seeAbove":
+    case "more":
       return "#4b566b";
     default:
       return "#3f5d8c";
   }
 }
 
+// ---------- Screen ----------
+
 export interface AcquisitionTreeScreenProps {
+  item: ItemSummary;
   onBack: () => void;
+  /** Re-root the tree on another item (clicking an item node). */
+  onSelectItem: (id: string) => void;
 }
 
-export function AcquisitionTreeScreen({ onBack }: AcquisitionTreeScreenProps) {
-  const [tree, setTree] = useState<FlatTree | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const nodeCount = countTreeNodes(acquisitionTree);
+const DEFAULT_OPTIONS: TreeOptions = { quantity: 1, alternatives: 4, depth: 6, bank: true };
+
+export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: AcquisitionTreeScreenProps) {
+  const { getTree, version } = useGameData();
+  const [options, setOptions] = useState<TreeOptions>(DEFAULT_OPTIONS);
+  const [state, setState] = useState<{ key: string; tree?: FlatTree; count?: number; error?: string }>({ key: "" });
+  const requestKey = `${item.id}|${options.quantity}|${options.alternatives}|${options.depth}|${options.bank}|${version}`;
 
   useEffect(() => {
     let cancelled = false;
-    layoutTree(acquisitionTree)
-      .then((result) => {
-        if (!cancelled) setTree(result);
+    getTree(item.id, options)
+      .then(async (root) => {
+        const laid = await layoutTree(root);
+        if (!cancelled) setState({ key: requestKey, tree: laid, count: countTreeNodes(root) });
       })
       .catch((reason: unknown) => {
-        if (!cancelled) {
-          setError(reason instanceof Error ? reason.message : "Layout failed");
-        }
+        if (!cancelled) setState({ key: requestKey, error: reason instanceof Error ? reason.message : "Could not build the tree" });
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+    // requestKey changes with the save version, so the tree refreshes when the bank does.
+  }, [getTree, item.id, options, requestKey]);
+
+  const onNodeClick: NodeMouseHandler<TreeFlowNode> = (_, node) => {
+    const d = node.data;
+    if (d.kind === "item" && d.type === "Item" && !d.root) onSelectItem(d.id);
+    if ((d.kind === "cycle" || d.kind === "seeAbove") && d.id) onSelectItem(d.id);
+  };
+
+  const set = <K extends keyof TreeOptions>(key: K, value: TreeOptions[K]) => setOptions((o) => ({ ...o, [key]: value }));
+  const loading = state.key !== requestKey;
 
   return (
     <div className="screen tree-screen">
       <header className="screen-header tree-header">
         <div>
-          <h1 className="screen-title">Acquisition tree</h1>
+          <h1 className="screen-title">How to get {item.name}</h1>
           <p className="screen-subtitle">
-            {acquisitionTreeRootName} · {nodeCount} nodes · top-down layered layout (elkjs)
+            {state.count !== undefined ? `${state.count} nodes · ` : ""}best ways first · ≈ marks expected values from
+            chances · click an item to show its own tree
           </p>
         </div>
         <div className="tree-header-right">
-          <div className="tree-legend" aria-hidden="true">
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch--item" /> item
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch--action" /> action
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch--cycle" /> cycle
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch--seeabove" /> see above
-            </span>
+          <div className="tree-controls">
+            <label className="field field--inline">
+              <span className="field-label">Amount</span>
+              <input
+                className="input tree-qty"
+                type="number"
+                min={1}
+                value={options.quantity}
+                onChange={(e) => set("quantity", Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+              />
+            </label>
+            <label className="field field--inline">
+              <span className="field-label">Ways per item</span>
+              <select className="select" value={options.alternatives} onChange={(e) => set("alternatives", Number(e.target.value))}>
+                {[1, 2, 3, 4, 6, 8, 12].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field field--inline">
+              <span className="field-label">Depth</span>
+              <select className="select" value={options.depth} onChange={(e) => set("depth", Number(e.target.value))}>
+                {[2, 3, 4, 6, 8, 10].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="toggle" title="Stop where your bank already covers the need">
+              <input type="checkbox" checked={options.bank} onChange={(e) => set("bank", e.target.checked)} />
+              Use my bank
+            </label>
           </div>
           <button type="button" className="btn btn--ghost" onClick={onBack}>
-            ← Back to item detail
+            ← Item detail
           </button>
         </div>
       </header>
 
       <div className="tree-canvas">
-        {error ? (
+        {state.error && !loading ? (
           <div className="empty-state">
-            <div className="empty-state-title">Could not lay out the tree</div>
-            <div className="empty-state-text">{error}</div>
+            <div className="empty-state-title">Could not build the tree</div>
+            <div className="empty-state-text">{state.error}</div>
           </div>
-        ) : tree ? (
+        ) : state.tree ? (
           <ReactFlow<TreeFlowNode, Edge>
-            nodes={tree.nodes}
-            edges={tree.edges}
+            key={state.key}
+            nodes={state.tree.nodes}
+            edges={state.tree.edges}
             nodeTypes={nodeTypes}
+            onNodeClick={onNodeClick}
             fitView
-            fitViewOptions={{ padding: 0.18 }}
-            minZoom={0.2}
+            fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
+            minZoom={0.1}
             maxZoom={1.8}
             nodesConnectable={false}
+            nodesDraggable={false}
             edgesFocusable={false}
           >
             <Background color="#2a3446" gap={22} />
             <Controls showInteractive={false} />
-            <MiniMap
-              pannable
-              zoomable
-              nodeStrokeWidth={2}
-              nodeColor={miniMapColor}
-              maskColor="rgba(9, 12, 18, 0.72)"
-            />
+            <MiniMap pannable zoomable nodeStrokeWidth={2} nodeColor={miniMapColor} maskColor="rgba(9, 12, 18, 0.72)" />
           </ReactFlow>
-        ) : (
-          <div className="tree-loading">Laying out tree with elkjs…</div>
-        )}
+        ) : null}
+        {loading ? <div className="tree-loading">Building tree…</div> : null}
       </div>
     </div>
   );

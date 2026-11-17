@@ -78,6 +78,10 @@ public static class ToolHost
         api.MapGet("/items", () => view.Items());
         api.MapGet("/items/{id}", (string id) =>
             view.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
+        // ?qty=1&alternatives=4&depth=6&bank=true
+        api.MapGet("/items/{id}/tree", (string id, double? qty, int? alternatives, int? depth, bool? bank) =>
+            view.Tree(GameData.Qualify("MelvorBase", id), qty ?? 1, alternatives ?? 4, depth ?? 6, bank ?? true) is { } t
+                ? Results.Ok(t) : Results.NotFound());
 
         // Icons: /icons/Assets/Items/Foo.webp from the cache; missing art falls back like the game does.
         var icons = new PhysicalFileProvider(cache.IconsDir);

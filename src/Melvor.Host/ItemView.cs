@@ -38,10 +38,10 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
     {
         var list = index.InputsOf(e.SourceType, e.SourceId)
             .Where(i => i.TargetType is ItemType or "Currency")
-            .Select(i => new InputDto(Ref(i.TargetType!, i.TargetId), i.Quantity ?? i.MinQuantity))
+            .Select(i => new InputDto(Ref(i.TargetType!, i.TargetId), i.Quantity ?? i.MinQuantity, CostName(i.Cost)))
             .ToList();
         if (e.SourceType == ItemType && e.Path.Contains("Openable", StringComparison.Ordinal))
-            list.Insert(0, new InputDto(Ref(ItemType, e.SourceId), 1));
+            list.Insert(0, new InputDto(Ref(ItemType, e.SourceId), 1, CostName(CostKind.PerAction)));
         return list.Count == 0 ? null : list;
     }
 
@@ -77,6 +77,42 @@ internal sealed class ItemView(GameData data, ReverseIndex index, SaveWatcher? s
         double amount = p.TryGetProperty("Quantity", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetDouble()
             : p.TryGetProperty("Amount", out var a) && a.ValueKind == JsonValueKind.Number ? a.GetDouble() : 0;
         return new PriceDto(Ref("Currency", cur), amount);
+    }
+
+    private static string CostName(CostKind c) => c switch
+    {
+        CostKind.OneTime => "oneTime",
+        CostKind.Upkeep => "upkeep",
+        _ => "perAction",
+    };
+
+    /// <summary>Acquisition tree for an item, using the synced bank unless <paramref name="useBank"/> is false.</summary>
+    public TreeNodeDto? Tree(string id, double quantity, int alternatives, int depth, bool useBank)
+    {
+        if (data.Get(ItemType, id) is null) return null;
+        var root = AcquisitionTree.Build(index, id, quantity, new TreeOptions
+        {
+            MaxAlternatives = Math.Clamp(alternatives, 1, 12),
+            MaxDepth = Math.Clamp(depth, 1, 12),
+            Owned = useBank && save?.Current is not null ? save.Bank : null,
+            IsUnavailable = _skills.IsUnregistered,
+        });
+        return ToDto(root);
+    }
+
+    private TreeNodeDto ToDto(TreeNode n)
+    {
+        var children = n.Children.Count == 0 ? null : n.Children.Select(ToDto).ToList();
+        return n.Kind switch
+        {
+            TreeNodeKind.Item => new("item", n.Key, Ref(n.Type, n.Id), n.Quantity, n.Owned, n.Satisfied ? true : null,
+                n.Cost == CostKind.PerAction ? null : CostName(n.Cost), null, null, null, null, null, null, null, children),
+            TreeNodeKind.Action => new("action", n.Key, SourceRef(n.Via!), null, null, null, null,
+                SkillRef(n.Via!), Requirement(n.Via!), n.Times, n.Approximate ? true : null, n.Once ? true : null, null, null, children),
+            TreeNodeKind.Cycle => new("cycle", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null),
+            TreeNodeKind.SeeAbove => new("seeAbove", n.Key, Ref(n.Type, n.Id), n.Quantity, null, null, null, null, null, null, null, null, null, null, null),
+            _ => new("more", n.Key, null, null, null, null, null, null, null, null, null, null, n.Hidden, n.Reason, null),
+        };
     }
 
     public IReadOnlyList<ItemSummaryDto> Items() => data.OfType(ItemType)

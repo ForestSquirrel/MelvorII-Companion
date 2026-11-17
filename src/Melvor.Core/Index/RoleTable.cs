@@ -5,7 +5,18 @@ namespace Melvor.Core.Index;
 /// The target type must be explicit because ids repeat across types: the ArtisanRecipe and the Item
 /// for a Stone Sword are both "MelvorBase:StoneSword".
 /// </remarks>
-public readonly record struct RoleEntry(EdgeRole Role, string TargetType);
+public readonly record struct RoleEntry(EdgeRole Role, string TargetType, CostKind Cost = CostKind.PerAction);
+
+/// <summary>How a consumed input relates to the action's output.</summary>
+public enum CostKind
+{
+    /// <summary>Paid every time the action is done (ingredients, shop price, upgrade costs).</summary>
+    PerAction,
+    /// <summary>Paid once to unlock/build/buy (an animal, an enclosure, a plot, a quest step).</summary>
+    OneTime,
+    /// <summary>Ongoing feed/maintenance with no fixed ratio to the output (ranching food, treats).</summary>
+    Upkeep,
+}
 
 /// <summary>
 /// Layer 2 of the reverse index: explicit semantics per edge pattern ("SourceType|Path", see

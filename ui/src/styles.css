@@ -1888,3 +1888,114 @@ button.sync-badge:focus-visible,
   font-family: var(--mono);
   font-size: 10px;
 }
+
+/* ---------- Acquisition tree: real data ---------- */
+
+.tree-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.field--inline .select,
+.field--inline .input {
+  min-width: 0;
+}
+
+.tree-qty {
+  width: 84px;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tree-canvas {
+  position: relative;
+}
+
+/* Shown over the previous tree while the next one is built. */
+.tree-loading {
+  display: block;
+  height: auto;
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.flow-node--item:not(.flow-node--currency):not(.flow-node--root) {
+  cursor: pointer;
+}
+
+.flow-node--root {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.flow-node--satisfied {
+  border-color: rgba(87, 201, 139, 0.55) !important;
+  background: rgba(87, 201, 139, 0.08) !important;
+}
+
+.flow-node--currency {
+  border-style: dashed !important;
+}
+
+.flow-node--more {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+}
+
+.flow-node--cycle,
+.flow-node--seeAbove {
+  cursor: pointer;
+}
+
+.flow-item {
+  position: relative;
+}
+
+.flow-tag {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.flow-tag--good {
+  border-color: rgba(87, 201, 139, 0.45);
+  color: var(--good);
+}
+
+.flow-action-top {
+  align-items: center;
+  gap: 5px;
+}
+
+.flow-action-times {
+  margin-left: auto;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}

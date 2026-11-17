@@ -15,8 +15,19 @@ public sealed record IndexEdgeDto(
     double? Quantity, double? QuantityMax, double? Chance, string? Requirement,
     IReadOnlyList<InputDto>? Inputs, string? Unavailable);
 
-/// <summary>One thing an action consumes (item or currency) per action.</summary>
-public sealed record InputDto(ObjectRefDto Ref, double? Quantity);
+/// <summary>One thing an action consumes (item or currency). Cost: perAction | oneTime | upkeep.</summary>
+public sealed record InputDto(ObjectRefDto Ref, double? Quantity, string Cost);
+
+/// <summary>
+/// Acquisition tree node (ui/src/api/types.ts AcquisitionNode). Kind: item | action | cycle |
+/// seeAbove | more. Fields not used by a kind are omitted.
+/// </summary>
+public sealed record TreeNodeDto(
+    string Kind, string Key, ObjectRefDto? Ref,
+    double? Quantity, long? Owned, bool? Satisfied, string? Cost,
+    ObjectRefDto? Skill, string? Requirement, double? Times, bool? Approximate, bool? Once,
+    int? Hidden, string? Reason,
+    IReadOnlyList<TreeNodeDto>? Children);
 
 public sealed record ItemDetailDto(
     string Id, string Type, string Name, string? Icon, string Category,

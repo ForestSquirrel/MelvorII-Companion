@@ -1,4 +1,4 @@
-import type { ItemDetail, ItemSummary, SaveList, SyncStatus } from "./types";
+import type { AcquisitionNode, ItemDetail, ItemSummary, SaveList, SyncStatus, TreeOptions } from "./types";
 
 /** Error from the local host API (non-2xx). */
 export class ApiError extends Error {
@@ -25,6 +25,10 @@ export const api = {
   status: () => request<SyncStatus>("/api/status", { signal: AbortSignal.timeout(2500) }),
   items: () => request<ItemSummary[]>("/api/items"),
   itemDetail: (id: string) => request<ItemDetail>(`/api/items/${encodeURIComponent(id)}`),
+  tree: (id: string, o: TreeOptions) =>
+    request<AcquisitionNode>(
+      `/api/items/${encodeURIComponent(id)}/tree?qty=${o.quantity}&alternatives=${o.alternatives}&depth=${o.depth}&bank=${o.bank}`,
+    ),
   saves: () => request<SaveList>("/api/saves"),
   selectSave: (id: string) =>
     request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),

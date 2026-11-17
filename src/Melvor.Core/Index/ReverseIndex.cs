@@ -37,6 +37,8 @@ public sealed record IndexEdge(
     string TargetId,
     /// <summary>From the role table; null when unclassified (then see RawEdge.TargetTypes).</summary>
     string? TargetType,
+    /// <summary>For consumed inputs: per action, one-time or upkeep.</summary>
+    CostKind Cost,
     string Path,
     double? Quantity,
     double? MinQuantity,
@@ -96,7 +98,7 @@ public sealed class ReverseIndex
                 chance = (r.TableChance ?? 1) * (w / t);
             var entry = roles.Lookup(r.Pattern);
             edges.Add(new IndexEdge(entry?.Role ?? EdgeRole.Unclassified, r.SourceType, r.SourceId, r.TargetId,
-                entry?.TargetType, r.Path, r.Quantity, r.MinQuantity, r.MaxQuantity, chance));
+                entry?.TargetType, entry?.Cost ?? CostKind.PerAction, r.Path, r.Quantity, r.MinQuantity, r.MaxQuantity, chance));
         }
         return new ReverseIndex(edges, raw, tags, itemIds);
     }
@@ -140,7 +142,7 @@ public sealed class ReverseIndex
         var graph = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var g in edges.Where(e => e.TargetType == "Item").GroupBy(e => (e.SourceType, e.SourceId)))
         {
-            var inputs = g.Where(e => e.Role == EdgeRole.Consumes).Select(e => e.TargetId).Distinct().ToList();
+            var inputs = g.Where(e => e.Role == EdgeRole.Consumes && e.Cost == CostKind.PerAction).Select(e => e.TargetId).Distinct().ToList();
             var outputs = g.Where(e => e.Role.IsSource()).Select(e => e.TargetId).Distinct().ToList();
             foreach (var i in inputs)
             {

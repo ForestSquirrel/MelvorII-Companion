@@ -58,6 +58,37 @@ switch (cmd)
         foreach (var e in index.UsesOf(id)) Console.WriteLine("  " + e);
         break;
     }
+    case "tree":
+    {
+        // melvor-cli tree <dataDir> <itemId> [qty] [save.sav]
+        using var data = GameData.LoadDirectory(args[1]);
+        var index = ReverseIndex.Build(data);
+        var skills = new Melvor.Core.Data.Skills(data, index);
+        string id = GameData.Qualify("MelvorBase", args[2]);
+        double qty = args.Length > 3 ? double.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : 1;
+        IReadOnlyDictionary<string, long>? owned = args.Length > 4
+            ? Melvor.Core.Saves.BankReader.ReadBank(Melvor.Core.Saves.SaveFile.Load(args[4])) : null;
+        var root = AcquisitionTree.Build(index, id, qty, new TreeOptions { Owned = owned, IsUnavailable = skills.IsUnregistered });
+        int count = 0;
+        void Print(TreeNode n, string indent)
+        {
+            count++;
+            string name(string type, string oid) => data.Get(type, oid)?.DisplayName ?? oid;
+            string line = n.Kind switch
+            {
+                TreeNodeKind.Item => $"{name(n.Type, n.Id)} x{n.Quantity:0.##}{(n.Owned is { } o ? $" (own {o})" : "")}{(n.Satisfied ? " ✓" : "")}",
+                TreeNodeKind.Action => $"[{n.Type}] {name(n.Type, n.Id)} ×{n.Times:0.##}{(n.Approximate ? " ≈" : "")}",
+                TreeNodeKind.Cycle => $"↻ cycle → {name(n.Type, n.Id)}",
+                TreeNodeKind.SeeAbove => $"↑ see above: {name(n.Type, n.Id)}",
+                _ => $"… {(n.Hidden > 0 ? $"+{n.Hidden} " : "")}{n.Reason}",
+            };
+            Console.WriteLine(indent + line);
+            foreach (var c in n.Children) Print(c, indent + "  ");
+        }
+        Print(root, "");
+        Console.WriteLine($"({count} nodes, {sw.ElapsedMilliseconds} ms)");
+        break;
+    }
     case "save":
     {
         string path = args.ElementAtOrDefault(1)
