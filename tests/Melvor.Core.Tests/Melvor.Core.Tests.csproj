@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Melvor.Core\Melvor.Core.csproj" />
     <ProjectReference Include="..\..\src\Melvor.Host\Melvor.Host.csproj" />
+    <ProjectReference Include="..\..\src\Melvor.Calc\Melvor.Calc.csproj" />
   </ItemGroup>
 
 </Project>

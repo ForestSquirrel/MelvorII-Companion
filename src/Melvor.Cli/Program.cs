@@ -121,6 +121,33 @@ switch (cmd)
         Console.WriteLine($"{lines.Count} lines; fallback-looking (contains ': +' or ': -' from no template): {lines.Count(t => t.Line.Text.Contains(": +") || t.Line.Text.Contains(": -"))}");
         break;
     }
+    case "wc":
+    {
+        // melvor-cli wc <dataDir> [save.sav]: woodcutting rates with the save's modifiers
+        using var data = GameData.LoadDirectory(args[1]);
+        var index = ReverseIndex.Build(data);
+        var skills = new Melvor.Core.Data.Skills(data, index);
+        var save = args.Length > 2 ? Melvor.Core.Saves.SaveFile.Load(args[2]) : null;
+        var mods = Melvor.Core.Modifiers.PlayerModifiers.Build(data, save);
+        int level = save is null ? 99 : Melvor.Core.Saves.ExperienceTable.LevelFromXp(
+            Melvor.Core.Saves.ProgressReader.ReadExperience(save).GetValueOrDefault(Melvor.Calc.Woodcutting.Entity));
+        Console.WriteLine($"Woodcutting level {level}; modifier entries {mods.Entries.Count}; not read yet: {string.Join(", ", mods.NotYetRead)}");
+        foreach (var r in Melvor.Calc.Woodcutting.All(data, skills, mods, level))
+            Console.WriteLine($"{(r.Unlocked ? " " : "x")} {r.Name,-22} lvl {r.LevelRequired,3}  int {r.IntervalMs,5}ms  hp {r.MaxHealth,3}  hits {r.HitsPerCut,6:0.00}  logs/h {r.LogsPerHour,8:0.0}  xp/h {r.XpPerHour,9:0}");
+        var first = Melvor.Calc.Woodcutting.All(data, skills, mods, level).Last(r => r.Unlocked);
+        Console.WriteLine($"-- breakdown: {first.Name}");
+        foreach (var b in first.Breakdown)
+        {
+            Console.WriteLine($"  {b.Name} = {b.Value:0.###}   [{b.Formula}]");
+            foreach (var part in b.Parts.Where(p => p.Counted.Count + p.Skipped.Count > 0))
+            {
+                Console.WriteLine($"     {part.Stat} total {part.Total:0.####}");
+                foreach (var e in part.Counted) Console.WriteLine($"        + {e.Value:0.####} {e.Source.Kind}: {e.Source.Name}");
+                foreach (var e in part.Skipped) Console.WriteLine($"        (not counted: {e.Unevaluated}) {e.Value:0.####} {e.Source.Kind}: {e.Source.Name}");
+            }
+        }
+        break;
+    }
     case "save":
     {
         string path = args.ElementAtOrDefault(1)

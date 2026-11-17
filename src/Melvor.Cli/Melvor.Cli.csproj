@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Melvor.Core\Melvor.Core.csproj" />
     <ProjectReference Include="..\Melvor.Host\Melvor.Host.csproj" />
+    <ProjectReference Include="..\Melvor.Calc\Melvor.Calc.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

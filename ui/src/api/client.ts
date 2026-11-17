@@ -8,6 +8,8 @@ import type {
   ItemDetail,
   ItemSummary,
   SaveList,
+  SkillCalc,
+  WoodcuttingRow,
   SyncStatus,
   TreeOptions,
 } from "./types";
@@ -47,6 +49,7 @@ export const api = {
   tags: () => request<TagInfo[]>("/api/tags"),
   enemy: (id: string) => request<EnemyDetail>(`/api/enemies/${encodeURIComponent(id)}`),
   equipment: () => request<EquipmentState>("/api/equipment"),
+  woodcutting: () => request<SkillCalc<WoodcuttingRow>>("/api/calc/woodcutting"),
   saves: () => request<SaveList>("/api/saves"),
   selectSave: (id: string) =>
     request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),

@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Melvor.Core\Melvor.Core.csproj" />
+    <ProjectReference Include="..\Melvor.Calc\Melvor.Calc.csproj" />
   </ItemGroup>
 
 </Project>

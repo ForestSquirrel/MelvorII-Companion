@@ -3,6 +3,7 @@ import type { ItemSummary } from "./api/types";
 import { AcquisitionTreeScreen } from "./screens/AcquisitionTreeScreen";
 import { ItemDetailScreen } from "./screens/ItemDetailScreen";
 import { ItemsScreen } from "./screens/ItemsScreen";
+import { CalculatorsScreen } from "./screens/CalculatorsScreen";
 import { EnemiesScreen } from "./screens/EnemiesScreen";
 import { LoadoutScreen } from "./screens/LoadoutScreen";
 import { useHost } from "./api/useHost";
@@ -104,6 +105,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           }}
         />
       ) : null}
+      {!pickingSave && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
     </NavigationContext.Provider>

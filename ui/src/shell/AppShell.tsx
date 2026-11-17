@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 
-export type ScreenId = "items" | "detail" | "tree" | "enemies" | "loadout";
+export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "loadout";
 
 interface NavItem {
   id: ScreenId;
@@ -16,6 +16,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "detail", label: "Item detail", icon: "◎", hint: "Sources & uses" },
   { id: "tree", label: "Acquisition tree", icon: "⌁", hint: "How to get it" },
   { id: "enemies", label: "Enemies", icon: "☠", hint: "Drops & stats" },
+  { id: "calc", label: "Calculators", icon: "∑", hint: "Rates per hour" },
   { id: "loadout", label: "Loadout", icon: "⚔", hint: "Gear builder" },
 ];
 

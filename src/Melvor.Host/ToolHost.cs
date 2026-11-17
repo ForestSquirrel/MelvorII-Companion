@@ -48,6 +48,7 @@ public static class ToolHost
         var view = new ItemView(lookups, watcher);
         var enemies = new EnemyView(lookups, view);
         var equipment = new EquipmentView(lookups, view, watcher);
+        var calc = new CalcView(lookups, watcher);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
@@ -92,6 +93,7 @@ public static class ToolHost
         api.MapGet("/enemies/{id}", (string id) =>
             enemies.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
         api.MapGet("/equipment", () => equipment.State());
+        api.MapGet("/calc/woodcutting", () => calc.Woodcutting());
 
         // Icons: /icons/Assets/Items/Foo.webp from the cache; missing art falls back like the game does.
         var icons = new PhysicalFileProvider(cache.IconsDir);

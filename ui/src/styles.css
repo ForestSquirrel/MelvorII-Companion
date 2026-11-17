@@ -2577,3 +2577,160 @@ button.sync-badge:focus-visible,
 .contents-panel {
   margin: 0 22px 14px;
 }
+
+/* ---------- Calculators ---------- */
+
+.calc-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 22px 22px;
+  overflow-y: auto;
+}
+
+.calc-body .banner {
+  margin: 14px 0;
+}
+
+.banner--info {
+  border: 1px solid rgba(122, 162, 247, 0.4);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.calc-toggle {
+  margin-bottom: 8px;
+}
+
+.tabs--inline {
+  border-bottom: 0;
+  padding: 0;
+}
+
+.calc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.calc-table th {
+  position: sticky;
+  top: 0;
+  padding: 6px 8px;
+  background: var(--bg-elevated);
+  color: var(--text-faint);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.calc-table th.sortable {
+  cursor: pointer;
+}
+
+.calc-table th.sorted {
+  color: var(--accent);
+}
+
+.calc-table td {
+  padding: 5px 8px;
+  border-top: 1px dashed rgba(53, 66, 89, 0.55);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.calc-table tbody tr:not(.calc-breakdown-row) {
+  cursor: pointer;
+}
+
+.calc-table tbody tr:not(.calc-breakdown-row):hover {
+  background: var(--bg-panel);
+}
+
+.calc-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font);
+  font-weight: 600;
+}
+
+.calc-caret {
+  color: var(--text-faint);
+}
+
+.calc-row--locked {
+  opacity: 0.45;
+}
+
+.calc-row--best td {
+  background: rgba(87, 201, 139, 0.08);
+}
+
+.calc-row--open td {
+  background: var(--bg-panel);
+}
+
+.calc-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 8px;
+}
+
+.calc-breakdown-row td {
+  padding: 0;
+  background: var(--bg-elevated);
+  font-family: var(--font);
+  white-space: normal;
+}
+
+.breakdown {
+  display: grid;
+  gap: 10px;
+  padding: 10px 14px 14px 36px;
+}
+
+.breakdown-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.breakdown-formula {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.breakdown-part {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 3px 0 0 14px;
+  font-size: 11.5px;
+}
+
+.breakdown-part-name {
+  min-width: 190px;
+  color: var(--text-muted);
+}
+
+.breakdown-none {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.breakdown-entry {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-panel);
+}
+
+.breakdown-entry--skipped {
+  border-style: dashed;
+  color: var(--text-faint);
+  text-decoration: line-through;
+}

@@ -367,3 +367,66 @@ export interface SaveList {
   selectedId?: string;
   saves: SaveSummary[];
 }
+
+// ---------- Calculators (Phase 2) ----------
+
+export interface ModifierEntryInfo {
+  kind: string;
+  source: string;
+  value: number;
+  /** Set when the entry exists but isn't counted (condition/scaling we can't evaluate). */
+  notCounted?: string;
+}
+
+export interface ModifierPartInfo {
+  stat: string;
+  total: number;
+  entries: ModifierEntryInfo[];
+}
+
+export interface StatBreakdownInfo {
+  name: string;
+  value: number;
+  formula: string;
+  parts: ModifierPartInfo[];
+}
+
+export interface ItemRateInfo {
+  item: ObjectRef;
+  perHour: number;
+  chance: number;
+  quantity: number;
+  when: string;
+}
+
+export interface WoodcuttingRow {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  levelRequired: number;
+  requirement?: string;
+  unlocked: boolean;
+  intervalMs: number;
+  maxHealth: number;
+  hitsPerCut: number;
+  logsPerCut: number;
+  xpPerCut: number;
+  cutsPerHour: number;
+  logsPerHour: number;
+  xpPerHour: number;
+  product: ObjectRef;
+  extras: ItemRateInfo[];
+  breakdown: StatBreakdownInfo[];
+}
+
+export interface SkillCalc<T> {
+  skill: string;
+  level: number;
+  xp: number;
+  modifierCount: number;
+  /** Modifier sources in the game not read from the save yet (numbers may be off by these). */
+  notYetRead: string[];
+  /** Mechanics of this skill not modelled yet. */
+  notModelled: string[];
+  rows: T[];
+}
