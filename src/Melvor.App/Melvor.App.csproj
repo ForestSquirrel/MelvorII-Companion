@@ -8,6 +8,8 @@
     <AssemblyName>MelvorCalc</AssemblyName>
     <RootNamespace>Melvor.App</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- Exe icon (Explorer, shortcuts); the window loads the same file from resources. -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
 
     <!-- Single standalone exe, no installer (PLAN.md "Packaging"). Applies to `dotnet publish`. -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -27,6 +29,10 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
     <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
   </ItemGroup>
 
   <ItemGroup>

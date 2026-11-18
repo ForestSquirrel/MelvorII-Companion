@@ -12,6 +12,9 @@ internal sealed class MainForm : Form
     {
         _start = start;
         Text = "Melvor Calc";
+        // Window and taskbar icon (the exe icon itself comes from ApplicationIcon).
+        using (var icon = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico"))
+            if (icon is not null) Icon = new Icon(icon);
         ClientSize = new Size(1440, 900);
         MinimumSize = new Size(1280, 720);
         StartPosition = FormStartPosition.CenterScreen;
