@@ -3399,8 +3399,10 @@ button.sync-badge:focus-visible,
   padding-right: 6px;
 }
 
+/* The bank list fills its panel (flex: 1); in this column the panel needs a real height, or it collapses to 0. */
 .combat-left .bank-panel {
-  max-height: 340px;
+  flex: none;
+  height: 380px;
 }
 
 .combat-right .banner {
