@@ -3620,3 +3620,12 @@ button.sync-badge:focus-visible,
   border-radius: 50%;
   background: rgba(120, 160, 255, 0.12);
 }
+
+.icon-picker-group {
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}

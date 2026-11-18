@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { CombatChoice, EquipmentState, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
+import type { CombatChoice, EquipmentState, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
 import { FightSetup } from "../components/combat/FightSetup";
 import { GearEditor } from "../components/combat/GearEditor";
 import { IconPicker } from "../components/IconPicker";
+import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout } from "../data/combatLoadout";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
-import { ActionPicker, foodOption, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
+import { foodOption, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
 
 const COMBAT_SKILLS: [string, string][] = [
   ["", "stance's main skill"],
@@ -28,6 +29,20 @@ const STYLES: [string, string][] = [
   ["MelvorBase:Ranged", "Ranged"],
   ["MelvorBase:Magic", "Magic"],
 ];
+
+/** Enemies grouped by area (lowest level first), dungeons first. */
+function pickerOptions(actions: SimAction[]): IconOption[] {
+  const groups = new Map<string, SimAction[]>();
+  for (const a of actions) groups.set(a.group ?? "", [...(groups.get(a.group ?? "") ?? []), a]);
+  const ordered = [...groups.entries()].sort(
+    (x, y) => Number(!x[0].startsWith("Dungeons")) - Number(!y[0].startsWith("Dungeons")) || Math.min(...x[1].map((a) => a.levelRequired)) - Math.min(...y[1].map((a) => a.levelRequired)),
+  );
+  return ordered.flatMap(([g, list]) =>
+    [...list]
+      .sort((a, b) => a.levelRequired - b.levelRequired)
+      .map((a) => ({ id: a.id, name: a.name, icon: a.icon, group: g, sub: `combat lvl ${a.levelRequired}${a.unlocked ? "" : " · locked"}`, dim: !a.unlocked })),
+  );
+}
 
 function n(v: number): string {
   return v >= 100 ? formatNumber(Math.round(v)) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
@@ -152,7 +167,18 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
         ) : (
           <>
             <div className="csim-controls">
-              <ActionPicker setup={setup} value={actionId} onChange={setActionId} title="Enemy or dungeon" levelLabel="combat lvl" />
+              <section className="sim-section">
+                <h4 className="skill-title">Enemy or dungeon</h4>
+                <IconPicker
+                  value={actionId}
+                  options={pickerOptions(setup.actions)}
+                  onChange={(id) => id && setActionId(id)}
+                  title="Pick an enemy (by area) or a dungeon (shown with its boss)"
+                />
+                {setup.actions.find((a) => a.id === actionId && !a.unlocked) ? (
+                  <p className="sim-hint sim-hint--warn">You haven't unlocked this yet; the simulation shows what it would be like.</p>
+                ) : null}
+              </section>
 
               <section className="sim-section">
                 <h4 className="skill-title">Food</h4>

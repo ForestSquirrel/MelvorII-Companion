@@ -85,7 +85,8 @@ public sealed class Skills
 
     public static string Name(string skillId) => skillId[(skillId.IndexOf(':') + 1)..];
 
-    public static string Icon(string skillId) => $"Assets/Icons/{Name(skillId)}.png";
+    /// <summary>The skill's icon (Defence's file is the only one with a size suffix).</summary>
+    public static string Icon(string skillId) => Name(skillId) == "Defence" ? "Assets/Icons/Defence_64.png" : $"Assets/Icons/{Name(skillId)}.png";
 
     private static readonly string[] RequirementKeys = ["Requirements", "UnlockRequirements", "AccessRequirements"];
 

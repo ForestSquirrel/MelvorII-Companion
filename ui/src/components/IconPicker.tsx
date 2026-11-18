@@ -10,6 +10,8 @@ export interface IconOption {
   sub?: string;
   /** Greyed out (e.g. none owned) but still pickable. */
   dim?: boolean;
+  /** Heading the option is listed under (options of a group should be next to each other). */
+  group?: string;
 }
 
 interface IconPickerProps {
@@ -53,7 +55,7 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? options.filter((o) => o.name.toLowerCase().includes(q)) : options;
+    return q ? options.filter((o) => o.name.toLowerCase().includes(q) || (o.group ?? "").toLowerCase().includes(q)) : options;
   }, [options, query]);
 
   const pick = (id: string | undefined) => {
@@ -105,7 +107,12 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
                 </span>
               </button>
             ) : null}
-            {shown.map((o) => (
+            {shown.map((o, i) => [
+              o.group && o.group !== shown[i - 1]?.group ? (
+                <div className="icon-picker-group" key={`g-${o.group}`}>
+                  {o.group}
+                </div>
+              ) : null,
               <button
                 key={o.id}
                 type="button"
@@ -119,8 +126,8 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
                   <span className="icon-picker-name">{o.name}</span>
                   {o.sub ? <span className="icon-picker-sub">{o.sub}</span> : null}
                 </span>
-              </button>
-            ))}
+              </button>,
+            ])}
             {shown.length === 0 ? <p className="empty-inline">Nothing matches.</p> : null}
           </div>
         </div>

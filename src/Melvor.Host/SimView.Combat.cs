@@ -17,7 +17,8 @@ internal sealed partial class SimView
         var state = State;
         var actions = new List<SimActionDto>();
         foreach (var d in Data.OfType("Dungeon"))
-            actions.Add(new SimActionDto(d.Id, d.DisplayName ?? d.Id, d.Icon, "Dungeons (full runs)", DungeonLevel(d), Unlocked(state, d)));
+            // Shown with its boss (the last wave's enemy).
+            actions.Add(new SimActionDto(d.Id, d.DisplayName ?? d.Id, DungeonEnemies(d).LastOrDefault()?.Icon ?? d.Icon, "Dungeons (full runs)", DungeonLevel(d), Unlocked(state, d)));
         foreach (var e in Data.OfType("Enemy"))
         {
             var area = lk.Locations.AreasOf(e.Id).FirstOrDefault(a => a.Type != "Dungeon");
