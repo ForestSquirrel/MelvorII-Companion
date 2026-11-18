@@ -54,12 +54,16 @@ public static class Agility
             var baseCtx = new ActionCtx(mods, Entity, StatsType, "Action", ("Course", course.Id), ("Location", location), ("Path", path.Id),
                 ("Obstacle", o.Id), ("Technique", technique));
             double difficulty = Math.Max(0, ActionCtx.Num(j, "Difficulty") + baseCtx.Q("FlatObstacleDifficulty").Total);
+            // Every technique whose level reaches this obstacle's difficulty adds its DifficultyMetBonuses
+            // here (ActiveAgilityObstacle.UpdateTechniqueDifficultyModifiers), not only the obstacle's own technique.
             var omods = mods;
-            if (tech is not null && tl >= difficulty && tech.Json.TryGetProperty("DifficultyMetBonuses", out var dm) && dm.ValueKind == JsonValueKind.Array)
+            foreach (var other in data.OfType("AgilityTechnique"))
             {
-                omods = new ModifierSet();
-                omods.AddEntries(mods);
-                omods.Add(new ModifierSource("Technique", $"{tech.DisplayName} ≥ difficulty"), dm);
+                int cap2 = (int)Math.Max(1, ActionCtx.Num(other.Json, "LevelCap"));
+                int lvl2 = Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(techniqueXp.GetValueOrDefault(other.Id.Contains(':') ? other.Id : "MelvorBase:" + other.Id), cap2);
+                if (lvl2 < difficulty || !other.Json.TryGetProperty("DifficultyMetBonuses", out var dm) || dm.ValueKind != JsonValueKind.Array) continue;
+                if (ReferenceEquals(omods, mods)) { omods = new ModifierSet(); omods.AddEntries(mods); }
+                omods.Add(new ModifierSource("Technique", $"{other.DisplayName} {lvl2} ≥ difficulty {difficulty:0}"), dm);
             }
             var a = new ActionCtx(omods, Entity, StatsType, "Action", ("Course", course.Id), ("Location", location), ("Path", path.Id),
                 ("Obstacle", o.Id), ("Technique", technique));
