@@ -240,7 +240,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
             case "thieving":
             {
                 notModelled.Add("Same-area pickpocketing");
-                survival = Survival(mods, state, skill.Entity);
+                (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
+                survival = Survival(mods, state, skill.Entity, foodId);
                 var sv = survival;
                 cols = [Col("interval", "Attempt every", "seconds"), Col("success", "Success", "percent", true), Col("stages", "Successes / completion", "number"),
                     Col("xp", "XP / h", "number", true, true), Col("gp", "Currency / h", "number", true), Col("maxhit", "Max hit", "int", true),
@@ -337,7 +338,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
             case "agility":
             {
                 notModelled.Add("Technique XP; timed rewards use the clean-run time");
-                survival = Survival(mods, state, skill.Entity);
+                (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
+                survival = Survival(mods, state, skill.Entity, foodId);
                 var sv2 = survival;
                 var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
                 cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),
@@ -437,8 +439,39 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     };
 
     /// <summary>Hitpoints and this skill's auto-eat food from the save (none without a save).</summary>
-    private SurvivalInfo Survival(ModifierSet mods, PlayerState? state, string entity) =>
-        SurvivalInfo.For(mods, entity, state?.Level("MelvorBase:Hitpoints") ?? 10, save?.Current?.ReadSelectedFood(entity));
+    private static SurvivalInfo Survival(ModifierSet mods, PlayerState? state, string entity, string? foodId) =>
+        SurvivalInfo.For(mods, entity, state?.Level("MelvorBase:Hitpoints") ?? 10, foodId);
+
+    /// <summary>
+    /// The skill's food: the one selected in game (default), "none", or any food whose bonuses apply to
+    /// this skill. Its bonuses are added to the modifiers, and it is the auto-eat food. As in game, a
+    /// food with none left in the bank gives no bonus and can't be eaten (a food picked here is assumed stocked).
+    /// </summary>
+    private (ModifierSet Mods, string? FoodId) ApplyFood(string entity, ModifierSet mods, IReadOnlyDictionary<string, string?> options, List<CalcOptionDto> opts)
+    {
+        var bank = save?.Current is null ? null : save.Bank;
+        string? saved = save?.Current?.ReadSelectedFood(entity);
+        var foods = SkillFood.ForSkill(lk.Data, entity);
+        string? opt = options.GetValueOrDefault("food");
+        if (opt is not null && opt != "none" && foods.All(f => f.Id != opt)) opt = null;
+        string? foodId = opt == "none" ? null : opt ?? saved;
+
+        string Label(GameObject f)
+        {
+            string effect = SkillFood.Bonuses(f) is { } b && b.TryGetProperty("Modifiers", out var m)
+                ? string.Join(", ", lk.Effects.Bonuses(m).Select(l => l.Text)) : "";
+            return $"{f.DisplayName}{(effect.Length > 0 ? $": {effect}" : "")}{(bank is not null ? $" ({bank.GetValueOrDefault(f.Id):N0} in bank)" : "")}";
+        }
+        string savedName = saved is null ? "none" : lk.Data.Get("Item", saved) is { } sf
+            ? $"{sf.DisplayName}{(SkillFood.AffectsSkill(sf, entity) ? "" : " (no bonus here)")}" : saved;
+        opts.Add(new CalcOptionDto("food", "Food",
+            [Choice("none", "No food"), .. foods.Select(f => new ObjectRefDto(f.Id, "Item", Label(f), lk.Ref("Item", f.Id).Icon))],
+            opt, $"As in game: {savedName}"));
+
+        // The in-game food only works while the bank has some; a food picked here is a what-if.
+        if (opt is null && foodId is not null && bank is not null && bank.GetValueOrDefault(foodId) <= 0) foodId = null;
+        return (SkillFood.With(mods, foodId is null ? null : lk.Data.Get("Item", foodId), entity), foodId);
+    }
 
     private static string Plural(string name) => name.EndsWith('s') ? name : name.EndsWith("Box") ? name + "es" : name + "s";
 }

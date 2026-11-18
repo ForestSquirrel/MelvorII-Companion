@@ -100,7 +100,7 @@ function SurvivalBanner({ s }: { s: CalcSurvival }) {
             with <ObjectRefChip objectRef={s.food} />
           </>
         ) : (
-          <strong className="risk-text--deadly"> · no food selected in this skill, so any hit can kill</strong>
+          <strong className="risk-text--deadly"> · no food to auto-eat (none selected, or none left in the bank), so any hit can kill</strong>
         )}
       </span>
       <span className="survival-bands">

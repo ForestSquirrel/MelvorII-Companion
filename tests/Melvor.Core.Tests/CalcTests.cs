@@ -228,6 +228,19 @@ public class SkillCalcTests
     }
 
     [GameDataFact]
+    public void Skill_food_bonuses_apply_only_in_their_skill()
+    {
+        var sushi = TestEnv.Data.Get("Item", "MelvorBase:TroutSushi")!;
+        Assert.True(SkillFood.AffectsSkill(sushi, Thieving.Entity));
+        Assert.False(SkillFood.AffectsSkill(sushi, Agility.Entity));
+        Assert.Contains(SkillFood.ForSkill(TestEnv.Data, Agility.Entity), f => f.Id == "MelvorBase:SalmonSoup");
+        var ctx = new HashSet<string> { ModifierSet.ComponentKey(Thieving.Entity, "Action") };
+        var mods = SkillFood.With(new ModifierSet(), sushi, Thieving.Entity);
+        Assert.Equal(10, mods.Query("MelvorBase:ThievingAction", "FlatStealth", ctx).Total);
+        Assert.Empty(SkillFood.With(new ModifierSet(), sushi, Agility.Entity).Entries);
+    }
+
+    [GameDataFact]
     public void Every_calculator_runs_on_the_game_data_without_nan()
     {
         var skills = new Melvor.Core.Data.Skills(TestEnv.Data, TestEnv.Index);
