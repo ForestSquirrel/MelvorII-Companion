@@ -510,6 +510,79 @@ export interface CalcSkill {
   level: number;
 }
 
+// ---------- Quests ----------
+
+export interface QuestStep {
+  id: string;
+  description: string;
+  state: "Inactive" | "Active" | "Complete";
+  /** Readable goals and costs: "Kill Sea Griffin ×10", "Give SeaGriffin Arrow ×100". */
+  goals: string[];
+}
+
+// ---------- Live & Stats ----------
+
+export interface LivePet {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  obtained: boolean;
+  /** Drop odds per hour for the activity you're doing now (only the matching pet). */
+  chancePerHour?: number;
+}
+
+export interface LiveState {
+  entityId?: string;
+  entityName: string;
+  entityIcon?: IconPath;
+  actionId?: string;
+  actionName?: string;
+  actionIcon?: IconPath;
+  kind: "skill" | "combat" | "other";
+  skill?: string;
+  level: number;
+  xp: number;
+  xpPerHour?: number;
+  hoursToNextLevel?: number;
+  activityNote?: string;
+  loadout: ObjectRef[];
+  pets: LivePet[];
+  activity?: CalcRow;
+}
+
+// ---------- Money making ----------
+
+export interface MoneyRow {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  skill: string;
+  detail?: string;
+  /** Currency gained directly per hour (Thieving, combat GP drops). */
+  rawGp: number;
+  /** Item drops × shop price per hour. */
+  sellGp: number;
+}
+
+export interface Money {
+  rows: MoneyRow[];
+}
+
+export interface Quest {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  category: string;
+  description?: string;
+  state: "Unstarted" | "InProgress" | "Completed" | "Claimed";
+  requirement?: string;
+  /** Can be finished with what's unlocked now (levels, areas, purchases — not the bank). */
+  completable: boolean;
+  /** What stops it (the first step/task/level in the way), when not completable. */
+  blocker?: string;
+  steps: QuestStep[];
+}
+
 export interface SkillCalc<T> {
   skill: string;
   level: number;

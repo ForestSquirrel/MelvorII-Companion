@@ -148,6 +148,11 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
   const [open, setOpen] = useState<string | undefined>();
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // "Show which action gives me the most of this item": an item filter sorts rows by its gives/h.
+  const { items } = useGameData();
+  const [itemFilter, setItemFilter] = useState<string | undefined>();
+  const itemOptions = useMemo(() => items.map((i) => ({ id: i.id, name: i.name, icon: i.icon })), [items]);
+  const pickedItem = itemFilter ? items.find((i) => i.id === itemFilter) : undefined;
   const bodyRef = useRef<HTMLDivElement>(null);
   const loaded = !!calc.value;
   // Jump from the tree: open the row and scroll to it once the table is there.
@@ -162,14 +167,17 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
 
   const table = calc.value;
   const primary = table?.columns.find((c) => c.primary);
+  const givesOf = (r: CalcRow) => (itemFilter ? r.items.find((x) => x.item.id === itemFilter)?.perHour ?? 0 : 0);
   const rows = useMemo(() => {
     const list = (table?.rows ?? []).filter((r) => !onlyUnlocked || r.unlocked);
+    // An item filter sorts by that item's gives/h, descending (rows that don't give it go last).
+    if (itemFilter) return [...list].sort((a, b) => givesOf(b) - givesOf(a) || a.name.localeCompare(b.name));
     const col = table?.columns.find((c) => c.key === sortKey);
     const key = (r: CalcRow) => (col ? -(r.values[col.key] ?? -Infinity) : r.levelRequired);
     // Ascending for "next node in" / hits (smaller is better), descending for rates.
     const asc = col?.key === "next" || col?.key === "hits";
     return [...list].sort((a, b) => (asc ? -1 : 1) * (key(a) - key(b)) || a.name.localeCompare(b.name));
-  }, [table, sortKey, onlyUnlocked]);
+  }, [table, sortKey, onlyUnlocked, itemFilter]);
 
   // Sections by area (in order of their lowest level requirement), rows keep the chosen sort inside.
   const sections = useMemo(() => {
@@ -185,7 +193,7 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
 
   if (!table) return <p className="empty-inline calc-body">{calc.error ?? "Calculating…"}</p>;
   const best = primary ? Math.max(...table.rows.filter((r) => r.unlocked).map((r) => r.values[primary.key] ?? 0), 0) : undefined;
-  const colCount = table.columns.length + 3;
+  const colCount = table.columns.length + 3 + (itemFilter ? 1 : 0);
 
   return (
     <div className="calc-body" ref={bodyRef}>
@@ -217,6 +225,16 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
           </label>
           ),
         )}
+        <div className="field field--inline">
+          <span className="field-label">Item</span>
+          <IconPicker
+            value={itemFilter}
+            options={itemOptions}
+            noneLabel="Any item"
+            placeholder="Sort by gives / h of…"
+            onChange={setItemFilter}
+          />
+        </div>
         <label className="toggle">
           <input type="checkbox" checked={onlyUnlocked} onChange={(e) => setOnlyUnlocked(e.target.checked)} />
           Only what I can do
@@ -238,6 +256,11 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
                 {c.label}
               </th>
             ))}
+            {itemFilter ? (
+              <th className="sorted" title={`Rows sorted by how much ${pickedItem?.name ?? "this item"} they give per hour`}>
+                <ItemIcon icon={pickedItem?.icon} name={pickedItem?.name ?? "item"} size={14} /> Gives / h
+              </th>
+            ) : null}
             <th>Gives / h</th>
           </tr>
         </thead>
@@ -264,6 +287,7 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
                       open={open === r.id}
                       best={!!primary && r.unlocked && (r.values[primary.key] ?? 0) === best}
                       colCount={colCount}
+                      itemGives={itemFilter ? givesOf(r) : undefined}
                       onToggle={() => setOpen(open === r.id ? undefined : r.id)}
                     />
                   ))}
@@ -281,9 +305,11 @@ function CalcRowView(props: {
   open: boolean;
   best: boolean;
   colCount: number;
+  /** Per-hour rate of the selected item filter (absent when no item is chosen). */
+  itemGives?: number;
   onToggle: () => void;
 }) {
-  const { r, table, open, best, colCount, onToggle } = props;
+  const { r, table, open, best, colCount, itemGives, onToggle } = props;
   return (
     <>
       <tr
@@ -325,6 +351,11 @@ function CalcRowView(props: {
             )}
           </td>
         ))}
+        {itemGives !== undefined ? (
+          <td className={itemGives > 0 ? "" : "calc-item--none"}>
+            {itemGives > 0 ? formatNumber(Math.round(itemGives * 100) / 100) : "—"}
+          </td>
+        ) : null}
         <td>
           <Rates rates={r.items.slice(0, 4)} />
           {r.items.length > 4 ? <span className="calc-more">+{r.items.length - 4}</span> : null}

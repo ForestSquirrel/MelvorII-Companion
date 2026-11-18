@@ -52,8 +52,11 @@ public static class ToolHost
         view.Calc = calc;
         var unlocks = new Unlocks(lookups, watcher);
         view.Unlocks = unlocks;
+        var quests = new QuestView(lookups, watcher) { Unlocks = unlocks };
+        var live = new LiveView(lookups, watcher) { Calc = calc };
         var combat = new CombatView(lookups, enemies, watcher);
         var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
+        var money = new MoneyView(lookups) { Calc = calc, Combat = combat };
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
@@ -99,6 +102,9 @@ public static class ToolHost
             enemies.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
         api.MapGet("/equipment", () => equipment.State());
         api.MapGet("/calc", () => calc.List());
+        api.MapGet("/quests", () => quests.List());
+        api.MapGet("/live", () => live.Get());
+        api.MapGet("/money", () => money.Get());
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>
             calc.Table(skill, req.Query.ToDictionary(q => q.Key, q => (string?)q.Value.ToString())) is { } t ? Results.Ok(t) : Results.NotFound());
 

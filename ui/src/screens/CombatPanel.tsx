@@ -3,10 +3,12 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import type { CalcColumn, CombatEnemyRow, CombatResult } from "../api/types";
 import { EffectText } from "../components/EffectText";
+import { IconPicker } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { formatNumber } from "../lib/format";
 import { combatRequestOf, useCombatLoadout } from "../data/combatLoadout";
+import { useGameData } from "../data/GameDataContext";
 import { FightSetup } from "../components/combat/FightSetup";
 
 const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
@@ -187,15 +189,21 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<string>();
   const [grouped, setGrouped] = useState(true);
+  const { items } = useGameData();
+  const [itemFilter, setItemFilter] = useState<string | undefined>();
+  const itemOptions = useMemo(() => items.map((i) => ({ id: i.id, name: i.name, icon: i.icon })), [items]);
+  const pickedItem = itemFilter ? items.find((i) => i.id === itemFilter) : undefined;
+  const dropsOf = (r: CombatEnemyRow) => (itemFilter ? r.drops.find((d) => d.item.id === itemFilter)?.perHour ?? 0 : 0);
   const primary = columns.find((c) => c.primary);
 
   const sorted = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = rows.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.area ?? "").toLowerCase().includes(q));
+    if (itemFilter) return [...list].sort((a, b) => dropsOf(b) - dropsOf(a) || a.name.localeCompare(b.name));
     const asc = ASCENDING.has(sortKey);
     const val = (r: CombatEnemyRow) => (sortKey === "level" ? r.combatLevel : (r.values[sortKey] ?? (asc ? Infinity : -Infinity)));
     return [...list].sort((a, b) => (sortKey === "level" || asc ? 1 : -1) * (val(a) - val(b)) || a.name.localeCompare(b.name));
-  }, [rows, query, sortKey]);
+  }, [rows, query, sortKey, itemFilter]);
 
   const sections = useMemo(() => {
     if (!grouped) return [{ name: "", rows: sorted }];
@@ -206,11 +214,21 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
   }, [sorted, grouped]);
 
   const best = primary ? Math.max(...rows.filter((r) => r.risk !== "deadly").map((r) => r.values[primary.key] ?? 0), 0) : undefined;
-  const colCount = columns.length + 3;
+  const colCount = columns.length + 3 + (itemFilter ? 1 : 0);
   return (
     <section className="combat-enemies">
       <div className="calc-controls">
         <input className="input bank-search" type="search" placeholder="Search enemy or area…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="field field--inline">
+          <span className="field-label">Item</span>
+          <IconPicker
+            value={itemFilter}
+            options={itemOptions}
+            noneLabel="Any item"
+            placeholder="Sort by drops / h of…"
+            onChange={setItemFilter}
+          />
+        </div>
         <label className="toggle">
           <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
           Group by area
@@ -229,6 +247,11 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
                 {c.label}
               </th>
             ))}
+            {itemFilter ? (
+              <th className="sorted" title={`Enemies sorted by how much ${pickedItem?.name ?? "this item"} they drop per hour`}>
+                <ItemIcon icon={pickedItem?.icon} name={pickedItem?.name ?? "item"} size={14} /> Drops / h
+              </th>
+            ) : null}
           </tr>
         </thead>
         <tbody>
@@ -268,6 +291,11 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
                         )}
                       </td>
                     ))}
+                    {itemFilter ? (
+                      <td className={dropsOf(r) > 0 ? "" : "calc-item--none"}>
+                        {dropsOf(r) > 0 ? formatNumber(Math.round(dropsOf(r) * 100) / 100) : "—"}
+                      </td>
+                    ) : null}
                   </tr>
                   {open === r.id ? (
                     <tr className="calc-breakdown-row">

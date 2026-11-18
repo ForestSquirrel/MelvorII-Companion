@@ -6,7 +6,7 @@ namespace Melvor.Core.Saves;
 /// <summary>Save header (SaveHeader.ReadFrom in the game).</summary>
 public sealed record SaveHeader(
     Guid Uuid, string CharacterName, string Gamemode, DateTime Timestamp,
-    string ActiveEntityName, string ActiveActionName,
+    string ActiveEntityName, string ActiveEntityIcon, string ActiveActionName, string ActiveActionIcon,
     int TotalLevel, long GP, long SlayerCoins, bool IsDemo);
 
 /// <summary>
@@ -127,21 +127,21 @@ public sealed class SaveFile
         string name = r.ReadString();
         string mode = r.ReadString();
         var ts = DateTime.FromBinary(r.ReadInt64());
-        string entityName = "", actionName = "";
+        string entityName = "", entityIcon = "", actionName = "", actionIcon = "";
         if (version < VersionLocalization)
             r.ReadString();
         else
         {
             entityName = r.ReadString();
-            r.ReadString(); // entity icon
+            entityIcon = r.ReadString(); // entity icon
             actionName = r.ReadString();
-            r.ReadString(); // action icon
+            actionIcon = r.ReadString(); // action icon
         }
         int total = r.ReadInt32();
         long gp = r.ReadInt64();
         long sc = r.ReadInt64();
         bool demo = version >= VersionAlpha0_11_0 && r.ReadBoolean();
-        return new SaveHeader(uuid, name, mode, ts, entityName, actionName, total, gp, sc, demo);
+        return new SaveHeader(uuid, name, mode, ts, entityName, entityIcon, actionName, actionIcon, total, gp, sc, demo);
     }
 
     private static Dictionary<string, byte[]> ReadComponents(byte[] region, string entityId)

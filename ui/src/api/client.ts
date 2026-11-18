@@ -22,6 +22,9 @@ import type {
   CombatSetup,
   OptimizeRequest,
   OptimizeResult,
+  Quest,
+  LiveState,
+  Money,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -67,6 +70,9 @@ export const api = {
   enemy: (id: string) => request<EnemyDetail>(`/api/enemies/${encodeURIComponent(id)}`),
   equipment: () => request<EquipmentState>("/api/equipment"),
   calcSkills: () => request<CalcSkill[]>("/api/calc"),
+  quests: () => request<Quest[]>("/api/quests"),
+  live: () => request<LiveState>("/api/live"),
+  money: () => request<Money>("/api/money"),
   combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
   combatOptimize: (body: OptimizeRequest) =>
     request<OptimizeResult>("/api/combat/optimize", { method: "POST", body: JSON.stringify(body) }),

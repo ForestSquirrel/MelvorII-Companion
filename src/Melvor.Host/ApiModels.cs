@@ -130,3 +130,28 @@ public sealed record SaveSummaryDto(
 public sealed record SaveListDto(string? SelectedId, IReadOnlyList<SaveSummaryDto> Saves);
 
 public sealed record SelectSaveRequest(string Id);
+
+// ---------- Quests ----------
+
+public sealed record QuestStepDto(string Id, string Description, string State, IReadOnlyList<string> Goals);
+
+public sealed record QuestDto(
+    string Id, string Name, string? Icon, string Category, string? Description, string State,
+    string? Requirement, bool Completable, string? Blocker, IReadOnlyList<QuestStepDto> Steps);
+
+// ---------- Live & Stats ----------
+
+public sealed record LivePetDto(string Id, string Name, string? Icon, bool Obtained, double? ChancePerHour);
+
+public sealed record LiveDto(
+    string? EntityId, string EntityName, string? EntityIcon,
+    string? ActionId, string? ActionName, string? ActionIcon, string Kind,
+    string? Skill, int Level, double Xp, double? XpPerHour, double? HoursToNextLevel,
+    string? ActivityNote, IReadOnlyList<ObjectRefDto> Loadout, IReadOnlyList<LivePetDto> Pets,
+    CalcRowDto? Activity);
+
+// ---------- Money making ----------
+
+public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Skill, string? Detail, double RawGp, double SellGp);
+
+public sealed record MoneyDto(IReadOnlyList<MoneyRowDto> Rows);

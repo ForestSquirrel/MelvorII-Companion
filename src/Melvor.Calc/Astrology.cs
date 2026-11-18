@@ -11,6 +11,7 @@ public sealed record AstrologyResult(
     string ConstellationId, string Name, string? Icon, int LevelRequired, string? Requirement, bool Unlocked,
     double IntervalMs, double KnowledgePerStudy, double XpPerStudy, double StudiesPerHour, double XpPerHour, double KnowledgePerHour,
     double Knowledge, int MinorNodesUnlocked, int MinorNodesAvailable, double? KnowledgeToNextNode, double? HoursToNextNode,
+    int MajorNodesUnlocked, int MajorNodesAvailable, double? KnowledgeToNextMajorNode, double? HoursToNextMajorNode,
     IReadOnlyList<ItemRate> Items, IReadOnlyList<EventRate> Events, IReadOnlyList<StatBreakdown> Breakdown, AstrologyStats? Stats = null);
 
 /// <summary>A top-level event rolled every study: its modified chance and whether its requirements are met (null: unknown, e.g. a quest step).</summary>
@@ -96,6 +97,22 @@ public static class Astrology
         double? toNext = available < thresholds.Count ? thresholds[available] - have : null;
         double? hours = toNext is { } n && knowledge > 0 && studies > 0 ? n / (knowledge * studies) : null;
 
+        // Major nodes unlock every MinorNodesPerMajorNode minor nodes (4 minor → 1 major). The save's
+        // Major list is authoritative; the next one needs the minor threshold at that boundary.
+        int minorPerMajor = Math.Max(1, (int)ActionCtx.Num(j, "MinorNodesPerMajorNode"));
+        int majorTotal = j.TryGetProperty("MajorNodes", out var majors) ? majors.GetArrayLength() : 0;
+        int majorUnlocked = saved?.Major.Count ?? 0;
+        double? toNextMajor = null, hoursMajor = null;
+        if (majorUnlocked < majorTotal)
+        {
+            int minorIndex = (majorUnlocked + 1) * minorPerMajor - 1; // 0-based minor node that grants the next major
+            if (minorIndex < thresholds.Count)
+            {
+                toNextMajor = Math.Max(0, thresholds[minorIndex] - have);
+                hoursMajor = toNextMajor > 0 && knowledge > 0 && studies > 0 ? toNextMajor / (knowledge * studies) : null;
+            }
+        }
+
         int lvl = ActionCtx.LevelRequired(con, Entity);
         bool? met = state is null ? null : state.AllMet(j.TryGetProperty("SecondaryRequirements", out var sr) ? sr : default);
         string? requirement = j.TryGetProperty("SecondaryRequirements", out var sr2) && sr2.ValueKind == JsonValueKind.Array && sr2.GetArrayLength() > 0
@@ -103,6 +120,7 @@ public static class Astrology
                 ? $"{Skills.Name(ActionCtx.Str(c, "Entity") ?? "")} {ActionCtx.Num(d, "Level")}" : "")) : null;
         return new AstrologyResult(con.Id, con.DisplayName ?? con.Id, con.Icon, lvl, requirement, level >= lvl && met != false,
             interval, knowledge, xp, studies, studies * xp, studies * knowledge, have, saved?.Minor.Count ?? 0, available, toNext, hours,
+            majorUnlocked, majorTotal, toNextMajor, hoursMajor,
             items, events, a.Breakdown, new AstrologyStats(interval, knowledge, xp, dbl, simEvents));
     }
 }

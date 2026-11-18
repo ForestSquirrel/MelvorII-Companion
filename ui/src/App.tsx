@@ -8,6 +8,9 @@ import { EnemiesScreen } from "./screens/EnemiesScreen";
 import { LoadoutScreen } from "./screens/LoadoutScreen";
 import { SimulatorsScreen } from "./screens/SimulatorsScreen";
 import { CombatSimScreen } from "./screens/CombatSimScreen";
+import { QuestsScreen } from "./screens/QuestsScreen";
+import { LiveScreen } from "./screens/LiveScreen";
+import { MoneyScreen } from "./screens/MoneyScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
 import { NavigationContext } from "./data/Navigation";
@@ -118,6 +121,9 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "combatsim" ? <CombatSimScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "quests" ? <QuestsScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
     </NavigationContext.Provider>
   );

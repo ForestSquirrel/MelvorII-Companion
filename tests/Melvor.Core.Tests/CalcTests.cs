@@ -162,6 +162,20 @@ public class ModifierSourceTests
 
 public class SkillCalcTests
 {
+    [GameDataFact]
+    public void Astrology_major_node_unlocks_every_four_minor_nodes()
+    {
+        var mods = new ModifierSet();
+        var terra = Melvor.Calc.Astrology.All(TestEnv.Data, mods, 99, null).First(r => r.ConstellationId == "MelvorBase:Terra");
+        Assert.Equal(4, terra.MajorNodesAvailable);
+        Assert.Equal(0, terra.MajorNodesUnlocked); // no save → nothing unlocked
+        var thresholds = TestEnv.Data.Get("AstrologyConstellation", "MelvorBase:Terra")!.Json
+            .GetProperty("MinorNodeUnlockKnowledge").EnumerateArray().Select(x => x.GetDouble()).ToList();
+        // The first major node comes with the 4th minor node (index 3).
+        Assert.Equal(thresholds[3], terra.KnowledgeToNextMajorNode!.Value, 6);
+        Assert.True(terra.HoursToNextMajorNode > 0);
+    }
+
     [Fact]
     public void Artisan_steps_and_thieving_stages()
     {

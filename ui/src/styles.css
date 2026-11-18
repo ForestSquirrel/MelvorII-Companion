@@ -3635,3 +3635,275 @@ button.sync-badge:focus-visible,
   letter-spacing: 0.04em;
   color: var(--text-faint);
 }
+
+/* ---------- Quests ---------- */
+
+.quests-screen {
+  max-width: 960px;
+}
+
+.quest-category {
+  margin-bottom: 22px;
+}
+
+.quest-count {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.quest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quest-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.quest-card--done {
+  opacity: 0.55;
+}
+
+.quest-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.quest-card-head:hover {
+  background: var(--bg-panel-2);
+}
+
+.quest-card-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quest-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.quest-state {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.quest-tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.quest-tag--ready {
+  color: var(--good);
+  background: rgba(87, 201, 139, 0.12);
+}
+
+.quest-tag--blocked {
+  color: var(--warn);
+  background: rgba(224, 178, 90, 0.12);
+}
+
+.quest-caret {
+  color: var(--text-faint);
+}
+
+.quest-card-body {
+  padding: 0 14px 14px 48px;
+}
+
+.quest-description {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.quest-req {
+  margin: 0 0 10px;
+  color: var(--warn);
+  font-size: 13px;
+}
+
+.quest-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quest-step {
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+
+.quest-step--complete {
+  border-left-color: var(--good);
+  opacity: 0.8;
+}
+
+.quest-step--active {
+  border-left-color: var(--accent);
+}
+
+.quest-step-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.quest-step-no {
+  color: var(--text-faint);
+  font-weight: 600;
+}
+
+.quest-step-desc {
+  flex: 1;
+  font-weight: 500;
+}
+
+.quest-step-state {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.quest-goals {
+  margin: 6px 0 0;
+  padding: 0 0 0 20px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+/* ---------- Calculator item filter ---------- */
+
+.calc-item--none {
+  color: var(--text-faint);
+}
+
+/* ---------- Live & Stats ---------- */
+
+.live-screen {
+  max-width: 960px;
+}
+
+.live-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.live-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  padding: 12px 14px;
+}
+
+.live-card h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.live-now {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.live-stat {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.live-sub {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.live-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.live-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.live-row .k {
+  color: var(--text-muted);
+}
+
+.live-row .v {
+  font-weight: 500;
+  text-align: right;
+}
+
+.live-pet {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.live-pet--got {
+  opacity: 0.6;
+}
+
+.live-pet--live {
+  outline: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+
+/* ---------- Money making ---------- */
+
+.money-screen {
+  max-width: 1100px;
+}
+
+.money-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.money-cols {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 14px;
+}

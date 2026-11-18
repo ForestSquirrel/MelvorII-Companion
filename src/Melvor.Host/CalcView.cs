@@ -122,6 +122,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
     private int Level(PlayerState? state, string entity) => state is null ? 99 : state.Level(entity);
 
+    /// <summary>The calculator key ("woodcutting") for a skill entity id, or null.</summary>
+    public string? SkillKey(string entity) => Skills.FirstOrDefault(s => s.Entity == entity).Key;
+
     public IReadOnlyList<CalcSkillDto> List()
     {
         var (_, state) = Load();
@@ -283,11 +286,12 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
             case "astrology":
                 cols = [Col("interval", "Study every", "seconds"), Col("knowledge", "Knowledge / h", "number", true), Col("xp", "XP / h", "number", true, true),
-                    Col("next", "Next node in", "hours", true)];
+                    Col("next", "Next node in", "hours", true), Col("nextmajor", "Next major in", "hours", true)];
                 rows = Melvor.Calc.Astrology.All(lk.Data, mods, level, state).Select(r => Row(r.ConstellationId, r.Name, r.Icon,
                     $"{r.MinorNodesUnlocked} nodes unlocked · {r.Knowledge:0} knowledge", r.LevelRequired, r.Requirement,
                     Unlocked(state, "AstrologyConstellation", r.ConstellationId, r.Unlocked),
-                    V(("interval", r.IntervalMs), ("knowledge", r.KnowledgePerHour), ("xp", r.XpPerHour), ("next", r.HoursToNextNode)),
+                    V(("interval", r.IntervalMs), ("knowledge", r.KnowledgePerHour), ("xp", r.XpPerHour), ("next", r.HoursToNextNode),
+                        ("nextmajor", r.HoursToNextMajorNode)),
                     Items(r.Items), [], [.. r.Breakdown, .. r.Events.Select(e => new StatBreakdown($"Event: {e.Name}", e.PerHour,
                         $"{e.Kind}, {e.Chance:P4} per study → {e.PerHour:0.###} per hour", []))])).ToList();
                 break;
