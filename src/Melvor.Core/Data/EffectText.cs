@@ -161,6 +161,9 @@ public sealed partial class EffectText
         };
     }
 
+    /// <summary>How a trigger fires ("Per Woodcutting XP gained"), for pets and other chance triggers.</summary>
+    public string TriggerDescription(JsonElement trigger) => TriggerText(trigger);
+
     // ---------- SmartFormat-style templates ----------
 
     [GeneratedRegex(@"\{([^{}:]+)(?::([^{}]*))?\}")]

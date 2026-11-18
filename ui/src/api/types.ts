@@ -27,7 +27,7 @@ export interface Price {
 }
 
 export interface ItemSummary extends ObjectRef {
-  type: "Item";
+  type: "Item" | "Pet";
   /** Bank tab / category label shown in filters. */
   category: string;
   sellsFor?: Price;
@@ -39,6 +39,8 @@ export interface ItemSummary extends ObjectRef {
   tags?: string[];
   /** Where it is obtained (never where it is used): ["Woodcutting", "Farming", "Combat"…], best first. */
   obtainedFrom?: string[];
+  /** For pets: how the pet is obtained, e.g. "Per Woodcutting XP gained". */
+  petHow?: string;
 }
 
 export interface TagInfo {
@@ -159,6 +161,15 @@ export interface ItemDetail extends ItemSummary {
   toolbelt?: ToolbeltInfo;
   /** Openable items: what one opening gives (one roll on the table + guaranteed items). */
   contents?: Drop[];
+  /** Present for pets: what the pet does and how it is obtained. */
+  pet?: PetInfo;
+}
+
+export interface PetInfo {
+  /** How the pet is obtained, e.g. "Per Woodcutting XP gained". */
+  how?: string;
+  /** The bonuses the pet gives. */
+  effects: EffectLine[];
 }
 
 export interface EnemySummary {
@@ -529,6 +540,8 @@ export interface LivePet {
   obtained: boolean;
   /** Drop odds per hour for the activity you're doing now (only the matching pet). */
   chancePerHour?: number;
+  /** What the pet does. */
+  effects: EffectLine[];
 }
 
 export interface LiveState {

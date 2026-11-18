@@ -104,7 +104,8 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
                 && c.TryGetProperty("Entity", out var e) && e.GetString() == entityId
                 && d.TryGetProperty("ScaleFactor", out var sf) && sf.ValueKind == System.Text.Json.JsonValueKind.Number && sf.GetDouble() > 0)
                 perHour = xph / sf.GetDouble();
-            result.Add(new LivePetDto(pet.Id, pet.DisplayName ?? Skills.Name(pet.Id), pet.Icon, obtained, perHour));
+            result.Add(new LivePetDto(pet.Id, pet.DisplayName ?? Skills.Name(pet.Id), pet.Icon, obtained, perHour,
+                pet.Json.TryGetProperty("Bonuses", out var b) ? lk.Lines(b) : []));
         }
         return result.OrderByDescending(p => p.Obtained).ThenBy(p => p.Name, StringComparer.Ordinal).ToList();
     }

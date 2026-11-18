@@ -3639,7 +3639,14 @@ button.sync-badge:focus-visible,
 /* ---------- Quests ---------- */
 
 .quests-screen {
-  max-width: 960px;
+  /* span the whole main column */
+}
+
+.quests-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 22px 40px;
 }
 
 .quest-category {
@@ -3809,7 +3816,14 @@ button.sync-badge:focus-visible,
 /* ---------- Live & Stats ---------- */
 
 .live-screen {
-  max-width: 960px;
+  /* span the whole main column */
+}
+
+.live-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 22px 40px;
 }
 
 .live-grid {
@@ -3888,10 +3902,29 @@ button.sync-badge:focus-visible,
   padding: 2px 4px;
 }
 
+.live-pet-trigger {
+  display: block;
+  min-width: 0;
+}
+
+.pet-tooltip-effects {
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border);
+  max-width: 320px;
+}
+
 /* ---------- Money making ---------- */
 
 .money-screen {
-  max-width: 1100px;
+  /* span the whole main column */
+}
+
+.money-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 22px 40px;
 }
 
 .money-tabs {

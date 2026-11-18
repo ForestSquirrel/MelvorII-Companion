@@ -10,7 +10,9 @@ public sealed record ItemSummaryDto(
     string Id, string Type, string Name, string? Icon, string Category,
     PriceDto? SellsFor, long? Owned, bool? Found, IReadOnlyList<string> Tags,
     /// <summary>Where the item is obtained (skills, Combat, Bank, Shop, Quests), best first; never "used in".</summary>
-    IReadOnlyList<string> ObtainedFrom);
+    IReadOnlyList<string> ObtainedFrom,
+    /// <summary>For pets: how the pet is obtained ("Per Woodcutting XP gained").</summary>
+    string? PetHow = null);
 
 /// <summary>Bank tag (mostly skills) with its icon, for the item filter chips.</summary>
 public sealed record TagDto(string Id, string Name, string Icon, int Count);
@@ -109,6 +111,9 @@ public sealed record TreePersonalDto(
     /// <summary>Available only after finishing quests you can complete from here (not yet done).</summary>
     bool? Quest = null);
 
+/// <summary>A pet: how it is obtained and the bonuses it gives.</summary>
+public sealed record PetInfoDto(string? How, IReadOnlyList<EffectLineDto> Effects);
+
 public sealed record ItemDetailDto(
     string Id, string Type, string Name, string? Icon, string Category,
     PriceDto? SellsFor, long? Owned, bool? Found, string? Description,
@@ -117,7 +122,9 @@ public sealed record ItemDetailDto(
     /// <summary>Skill/combat toolbelt items: the slot they fit and their bonuses while equipped.</summary>
     ToolbeltDto? Toolbelt,
     /// <summary>Openable items (chests, geodes…): what one opening gives (one table roll + guaranteed items).</summary>
-    IReadOnlyList<DropDto>? Contents);
+    IReadOnlyList<DropDto>? Contents,
+    /// <summary>Set for pets (type "Pet"): what the pet does and how it is obtained.</summary>
+    PetInfoDto? Pet = null);
 
 public sealed record SyncStatusDto(
     string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId);
@@ -141,7 +148,7 @@ public sealed record QuestDto(
 
 // ---------- Live & Stats ----------
 
-public sealed record LivePetDto(string Id, string Name, string? Icon, bool Obtained, double? ChancePerHour);
+public sealed record LivePetDto(string Id, string Name, string? Icon, bool Obtained, double? ChancePerHour, IReadOnlyList<EffectLineDto> Effects);
 
 public sealed record LiveDto(
     string? EntityId, string EntityName, string? EntityIcon,

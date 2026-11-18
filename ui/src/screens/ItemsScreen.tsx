@@ -36,6 +36,7 @@ const SPECIAL_ICONS: Record<string, string> = {
   Bank: "Assets/Icons/Bank.png",
   Shop: "Assets/Icons/Shop.png",
   Quests: "Assets/Icons/Quests.png",
+  Pets: "Assets/Icons/friends.png",
 };
 
 /** Skills use Assets/Icons/<Skill>.png like the host's skill groups. */

@@ -53,18 +53,20 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
         </label>
       </header>
 
-      {categories.map((cat) => (
-        <section className="quest-category" key={cat.name}>
-          <h2 className="section-heading">
-            {cat.name} <span className="quest-count">{cat.items.length}</span>
-          </h2>
-          <div className="quest-list">
-            {cat.items.map((q) => (
-              <QuestCard key={q.id} q={q} open={open === q.id} onToggle={() => setOpen(open === q.id ? undefined : q.id)} />
-            ))}
-          </div>
-        </section>
-      ))}
+      <div className="quests-scroll">
+        {categories.map((cat) => (
+          <section className="quest-category" key={cat.name}>
+            <h2 className="section-heading">
+              {cat.name} <span className="quest-count">{cat.items.length}</span>
+            </h2>
+            <div className="quest-list">
+              {cat.items.map((q) => (
+                <QuestCard key={q.id} q={q} open={open === q.id} onToggle={() => setOpen(open === q.id ? undefined : q.id)} />
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
     </div>
   );
 }

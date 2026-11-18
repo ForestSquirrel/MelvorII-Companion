@@ -79,6 +79,18 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
     private bool? Found(string id) => save?.Current is null ? null : save.Found.Contains(id);
 
+    private (SaveFile? Save, HashSet<string> Pets)? _pets;
+
+    /// <summary>Pets the save has unlocked, cached per save read.</summary>
+    private HashSet<string> UnlockedPets()
+    {
+        var current = save?.Current;
+        if (_pets is { } p && ReferenceEquals(p.Save, current)) return p.Pets;
+        var pets = current?.ReadUnlockedPets() ?? new HashSet<string>(StringComparer.Ordinal);
+        _pets = (current, pets);
+        return pets;
+    }
+
     public ObjectRefDto? GroupRef(string sourceType, string sourceId) =>
         Skills.GroupOf(sourceType, sourceId) is { } g ? new ObjectRefDto(g.Id, "Skill", g.Name, g.Icon) : null;
 
@@ -127,12 +139,19 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     public ItemSummaryDto Summary(GameObject i) =>
         new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id), Tags(i), SourceGroups(i.Id));
 
-    public IReadOnlyList<ItemSummaryDto> Items() => Data.OfType(ItemType).Select(Summary).ToList();
+    /// <summary>A pet as an Items-DB entry: its own "Pets" source group, obtained from the save.</summary>
+    public ItemSummaryDto PetSummary(GameObject pet) =>
+        new(pet.Id, "Pet", pet.DisplayName ?? Skills.Name(pet.Id), pet.Icon, "Pets",
+            null, null, UnlockedPets().Contains(pet.Id), [], ["Pets"],
+            pet.Json.TryGetProperty("Trigger", out var t) ? lk.Effects.TriggerDescription(t) : null);
+
+    public IReadOnlyList<ItemSummaryDto> Items() =>
+        Data.OfType(ItemType).Select(Summary).Concat(Data.OfType("Pet").Select(PetSummary)).ToList();
 
     public ItemDetailDto? Detail(string id)
     {
         var i = Data.Get(ItemType, id);
-        if (i is null) return null;
+        if (i is null) return PetDetail(id);
         string? desc = i.Json.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
         var target = Ref(ItemType, id);
         IndexEdgeDto Dto(IndexEdge e) => new(e.Role.ToString().ToLowerInvariant(), SourceRef(e.SourceType, e.SourceId), target,
@@ -149,6 +168,20 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             Equipment(i),
             Toolbelt(i),
             Contents(id));
+    }
+
+    /// <summary>A pet's detail: what it does (its bonuses) and how it is obtained (its trigger).</summary>
+    private ItemDetailDto? PetDetail(string id)
+    {
+        var pet = Data.Get("Pet", id);
+        if (pet is null) return null;
+        bool obtained = UnlockedPets().Contains(pet.Id);
+        string? desc = pet.Json.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+        var effects = pet.Json.TryGetProperty("Bonuses", out var b) ? lk.Lines(b) : [];
+        string? how = pet.Json.TryGetProperty("Trigger", out var t) ? lk.Effects.TriggerDescription(t) : null;
+        var s = PetSummary(pet);
+        return new ItemDetailDto(id, "Pet", s.Name, s.Icon, s.Category, null, null, obtained, Lookups.PlainText(desc),
+            [], [], null, null, null, null, new PetInfoDto(how, effects));
     }
 
     /// <summary>

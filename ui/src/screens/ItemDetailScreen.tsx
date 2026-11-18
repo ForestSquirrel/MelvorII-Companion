@@ -4,6 +4,7 @@ import { ItemIcon } from "../components/ItemIcon";
 import { EdgeRow } from "../components/EdgeRow";
 import { DropTable } from "../components/DropTable";
 import { EquipmentPanel, ToolbeltPanel } from "../components/EquipmentPanel";
+import { EffectText } from "../components/EffectText";
 import { useNavigation } from "../data/Navigation";
 import { formatFound, formatNumber, formatOwned, formatPrice } from "../lib/format";
 import { useItemDetail } from "../data/GameDataContext";
@@ -128,6 +129,7 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
   const { openItem } = useNavigation();
   // Until the detail arrives, show the summary with empty sections.
   const detail = loaded ?? { ...item, sources: [], uses: [] };
+  const isPet = detail.type === "Pet";
   const sourceGroups = useMemo(() => groupEdges(detail.sources), [detail.sources]);
   const useGroups = useMemo(() => groupEdges(detail.uses), [detail.uses]);
 
@@ -147,33 +149,37 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
           </div>
 
           <div className="detail-heading">
-            <div className="detail-eyebrow">{item.category}</div>
+            <div className="detail-eyebrow">{isPet ? "Pet" : item.category}</div>
             <h1 className="detail-title">{item.name}</h1>
             {detail.description ? <p className="detail-description">{detail.description}</p> : null}
             <div className="detail-facts">
-              <span className="fact">
-                <span className="fact-label">Owned</span>
-                <strong>{formatOwned(item.owned)}</strong>
-              </span>
-              <span className="fact">
-                <span className="fact-label">Sell price</span>
-                <strong>{formatPrice(item.sellsFor)}</strong>
-              </span>
-              <span className="fact">
-                <span className="fact-label">Found</span>
-                <strong
-                  className={
-                    item.found === false ? "fact-value--bad" : item.found ? "fact-value--good" : ""
-                  }
-                >
-                  {formatFound(item.found)}
-                </strong>
-              </span>
+              {isPet ? (
+                <span className="fact">
+                  <span className="fact-label">Obtained</span>
+                  <strong className={item.found ? "fact-value--good" : "fact-value--bad"}>
+                    {item.found ? "Yes" : "No"}
+                  </strong>
+                </span>
+              ) : (
+                <>
+                  <span className="fact">
+                    <span className="fact-label">Owned</span>
+                    <strong>{formatOwned(item.owned)}</strong>
+                  </span>
+                  <span className="fact">
+                    <span className="fact-label">Sell price</span>
+                    <strong>{formatPrice(item.sellsFor)}</strong>
+                  </span>
+                  <span className="fact">
+                    <span className="fact-label">Found</span>
+                    <strong className={item.found === false ? "fact-value--bad" : item.found ? "fact-value--good" : ""}>
+                      {formatFound(item.found)}
+                    </strong>
+                  </span>
+                </>
+              )}
               {detail.cycleGroup !== undefined ? (
-                <span
-                  className="fact fact--cycle"
-                  title={`Strongly connected production group #${detail.cycleGroup}`}
-                >
+                <span className="fact fact--cycle" title={`Strongly connected production group #${detail.cycleGroup}`}>
                   ↻ Part of a production cycle
                 </span>
               ) : null}
@@ -181,14 +187,17 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
           </div>
 
           <div className="detail-actions">
-            <button type="button" className="btn btn--primary" onClick={onShowTree}>
-              Show acquisition tree
-            </button>
+            {!isPet ? (
+              <button type="button" className="btn btn--primary" onClick={onShowTree}>
+                Show acquisition tree
+              </button>
+            ) : null}
           </div>
         </header>
 
         {detail.equipment ? <EquipmentPanel equipment={detail.equipment} /> : null}
         {detail.toolbelt ? <ToolbeltPanel toolbelt={detail.toolbelt} /> : null}
+        {detail.pet ? <PetPanel how={detail.pet.how} effects={detail.pet.effects} /> : null}
 
         {detail.contents ? (
           <section className="panel contents-panel">
@@ -207,21 +216,49 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
           </section>
         ) : null}
 
-        <div className="detail-sections">
-          <EdgeSection
-            title="How to get it"
-            description="Every way the game gives this item, with where to find it."
-            groups={sourceGroups}
-            emptyText={loaded ? "No known way to obtain this item." : (error ?? "Loading…")}
-          />
-          <EdgeSection
-            title="Used in"
-            description="Recipes, actions, and equipment slots that consume it."
-            groups={useGroups}
-            emptyText={loaded ? "Nothing uses this item." : (error ?? "Loading…")}
-          />
-        </div>
+        {!isPet ? (
+          <div className="detail-sections">
+            <EdgeSection
+              title="How to get it"
+              description="Every way the game gives this item, with where to find it."
+              groups={sourceGroups}
+              emptyText={loaded ? "No known way to obtain this item." : (error ?? "Loading…")}
+            />
+            <EdgeSection
+              title="Used in"
+              description="Recipes, actions, and equipment slots that consume it."
+              groups={useGroups}
+              emptyText={loaded ? "Nothing uses this item." : (error ?? "Loading…")}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
+  );
+}
+
+function PetPanel({ how, effects }: { how?: string; effects: import("../api/types").EffectLine[] }) {
+  return (
+    <section className="panel pet-panel">
+      <header className="panel-head">
+        <div>
+          <h2 className="panel-title">Pet</h2>
+          <p className="panel-subtitle">{how ? `Obtained: ${how}` : "A companion pet."}</p>
+        </div>
+      </header>
+      <div className="panel-body">
+        {effects.length > 0 ? (
+          <ul className="effect-list">
+            {effects.map((e, i) => (
+              <li key={i}>
+                <EffectText line={e} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="empty-inline">No bonuses.</p>
+        )}
+      </div>
+    </section>
   );
 }

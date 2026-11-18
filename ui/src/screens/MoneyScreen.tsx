@@ -56,47 +56,49 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
         </div>
       </header>
 
-      <div className="money-cols">
-        <div className="field field--inline">
-          <span className="field-label">Show</span>
-          <div className="tabs calc-tabs" role="tablist">
-            <button type="button" className={mode === "raw" ? "tab tab--active" : "tab"} onClick={() => setMode("raw")}>
-              Raw money
-            </button>
-            <button type="button" className={mode === "selling" ? "tab tab--active" : "tab"} onClick={() => setMode("selling")}>
-              Selling
-            </button>
-          </div>
-        </div>
-        <div className="field field--inline">
-          <span className="field-label">Top</span>
-          <div className="tabs calc-tabs" role="tablist">
-            {[5, 10, 20].map((n) => (
-              <button key={n} type="button" className={count === n ? "tab tab--active" : "tab"} onClick={() => setCount(n)}>
-                {n}
+      <div className="money-scroll">
+        <div className="money-cols">
+          <div className="field field--inline">
+            <span className="field-label">Show</span>
+            <div className="tabs calc-tabs" role="tablist">
+              <button type="button" className={mode === "raw" ? "tab tab--active" : "tab"} onClick={() => setMode("raw")}>
+                Raw money
               </button>
-            ))}
+              <button type="button" className={mode === "selling" ? "tab tab--active" : "tab"} onClick={() => setMode("selling")}>
+                Selling
+              </button>
+            </div>
           </div>
+          <div className="field field--inline">
+            <span className="field-label">Top</span>
+            <div className="tabs calc-tabs" role="tablist">
+              {[5, 10, 20].map((n) => (
+                <button key={n} type="button" className={count === n ? "tab tab--active" : "tab"} onClick={() => setCount(n)}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+          {mode === "selling" ? (
+            <label className="toggle" title="Count the whole production chain from raw materials, not just the final action">
+              <input type="checkbox" checked={fullChain} onChange={(e) => setFullChain(e.target.checked)} />
+              Full chain
+            </label>
+          ) : null}
         </div>
-        {mode === "selling" ? (
-          <label className="toggle" title="Count the whole production chain from raw materials, not just the final action">
-            <input type="checkbox" checked={fullChain} onChange={(e) => setFullChain(e.target.checked)} />
-            Full chain
-          </label>
-        ) : null}
-      </div>
 
-      <section className="money-section">
-        <h2 className="section-heading">Overall best</h2>
-        <MoneyTable rows={overall} mode={mode} fullChain={fullChain} />
-      </section>
-
-      {skills.map((s) => (
-        <section className="money-section" key={s.name}>
-          <h2 className="section-heading">{s.name}</h2>
-          <MoneyTable rows={s.list.slice(0, count)} mode={mode} fullChain={fullChain} />
+        <section className="money-section">
+          <h2 className="section-heading">Overall best</h2>
+          <MoneyTable rows={overall} mode={mode} fullChain={fullChain} />
         </section>
-      ))}
+
+        {skills.map((s) => (
+          <section className="money-section" key={s.name}>
+            <h2 className="section-heading">{s.name}</h2>
+            <MoneyTable rows={s.list.slice(0, count)} mode={mode} fullChain={fullChain} />
+          </section>
+        ))}
+      </div>
     </div>
   );
 }
