@@ -19,6 +19,7 @@ import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber, formatOwned } from "../lib/format";
+import { CombatPanel } from "./CombatPanel";
 
 /** slot id → what is in it. `blockedBy` marks a slot taken by a two-handed item elsewhere. */
 type Gear = Record<string, { item: Equippable; quantity: number } | { blockedBy: string }>;
@@ -171,10 +172,10 @@ export function LoadoutScreen({ hostConnected }: { hostConnected: boolean }) {
     );
   }
   if (!state.value) return <div className="screen"><p className="empty-inline">{state.error ?? "Loading gear…"}</p></div>;
-  return <LoadoutEditor state={state.value} />;
+  return <LoadoutEditor state={state.value} version={version} />;
 }
 
-function LoadoutEditor({ state }: { state: EquipmentState }) {
+function LoadoutEditor({ state, version }: { state: EquipmentState; version: string }) {
   const byId = useMemo(() => new Map(state.equippable.map((e) => [e.item.id, e])), [state.equippable]);
   const sources = useMemo(() => [CURRENT, ...Object.keys(state.loadouts)], [state.loadouts]);
   const [source, setSource] = useState(CURRENT);
@@ -240,14 +241,20 @@ function LoadoutEditor({ state }: { state: EquipmentState }) {
   }
 
   const stats = totals(gear);
+  // Worn items for the combat calculator (slot → item; slots blocked by a two-hander left out).
+  const wornMap = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const [slot, entry] of Object.entries(gear)) if ("item" in entry) m[slot] = entry.item.item.id;
+    return m;
+  }, [gear]);
   return (
     <div className="screen loadout-screen">
       <header className="screen-header">
         <div>
-          <h1 className="screen-title">Loadout</h1>
+          <h1 className="screen-title">Combat</h1>
           <p className="screen-subtitle">
-            Drag gear from your bank onto a slot; only matching slots accept it. Drag back to the bank to unequip. Changes stay in
-            the tool (equipping in game is Phase 4).
+            Drag gear from your bank onto a slot (only matching slots accept it; drag back to unequip). The stats, effects and the fight
+            against every enemy below update as you change gear. Changes stay in the tool (equipping in game is Phase 4).
           </p>
         </div>
         <div className="items-toolbar">
@@ -287,7 +294,7 @@ function LoadoutEditor({ state }: { state: EquipmentState }) {
               </div>
             </section>
             <section className="loadout-section summary">
-              <h2 className="section-heading">Total stats</h2>
+              <h2 className="section-heading">Gear stat totals</h2>
               {stats.length === 0 ? <p className="empty-inline">Nothing equipped.</p> : null}
               <div className="stat-groups">
                 {stats.map((s) => (
@@ -324,6 +331,7 @@ function LoadoutEditor({ state }: { state: EquipmentState }) {
             </div>
           </section>
         </div>
+        <CombatPanel gear={wornMap} version={version} />
         <DragOverlay dropAnimation={null}>
           {dragging ? (
             <div className="bank-item bank-item--overlay">

@@ -625,3 +625,63 @@ export interface SimResult {
   food?: ObjectRef;
   foodAtStart?: number;
 }
+
+// ---------- Combat calculator (Phase 3) ----------
+
+export interface CombatRequest {
+  equipment?: Record<string, string>;
+  stance?: string;
+  spell?: string;
+  prayers?: string[];
+  food?: string;
+}
+
+export interface CombatChoice {
+  item: ObjectRef;
+  sub?: string;
+}
+
+export interface CombatSetup {
+  levels: Record<string, number>;
+  stance?: string;
+  stances: ObjectRef[];
+  spell?: string;
+  spells: CombatChoice[];
+  prayers: string[];
+  prayerChoices: CombatChoice[];
+  prayerSlots: number;
+  food?: string;
+  foods: CombatChoice[];
+}
+
+export interface CombatStatLine {
+  name: string;
+  value: string;
+  hint?: string;
+}
+
+export interface CombatEnemyRow {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  area?: string;
+  combatLevel: number;
+  hp: number;
+  values: Record<string, number | null | undefined>;
+  risk?: "safe" | "careful" | "deadly";
+  drops: ItemRateInfo[];
+  breakdown: StatBreakdownInfo[];
+  enemyAttacks: string[];
+}
+
+export interface CombatResult {
+  setup: CombatSetup;
+  offence: CombatStatLine[];
+  defence: CombatStatLine[];
+  effects: { item: ObjectRef; lines: EffectLine[] }[];
+  survival?: CalcSurvival;
+  columns: CalcColumn[];
+  enemies: CombatEnemyRow[];
+  notModelled: string[];
+  computeMs: number;
+}

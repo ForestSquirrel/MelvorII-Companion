@@ -138,6 +138,82 @@ public static class MoreProgressReader
         return r.ReadBoolean() ? r.ReadString() : null;
     }
 
+    /// <summary>
+    /// Selected attack stance per weapon type (PlayerComponent: GlobalHealth region, CharacterComponent
+    /// state, then count × (weapon type, stance)). The character state before it has no fixed size, so
+    /// the list is found by scanning for a count followed by that many known (weapon type, stance) ids.
+    /// </summary>
+    public static Dictionary<string, string> ReadSelectedStances(this SaveFile save, ISet<string> weaponTypes, ISet<string> stances)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!save.HasComponent("MelvorBase:Combat", "Player")) return result;
+        byte[] bytes;
+        using (var r = save.OpenComponent("MelvorBase:Combat", "Player")) bytes = r.ReadBytes((int)(r.BaseStream.Length - r.BaseStream.Position));
+        for (int start = 0; start + 4 < bytes.Length; start++)
+        {
+            int n = BitConverter.ToInt32(bytes, start);
+            if (n < 1 || n > 32) continue;
+            var found = new Dictionary<string, string>(StringComparer.Ordinal);
+            int pos = start + 4;
+            bool ok = true;
+            for (int i = 0; i < n && ok; i++)
+            {
+                if (!TryString(bytes, ref pos, out var wt) || !weaponTypes.Contains(wt)) { ok = false; break; }
+                if (!TryString(bytes, ref pos, out var st) || !stances.Contains(st)) { ok = false; break; }
+                found[wt] = st;
+            }
+            if (ok && found.Count == n) return found;
+        }
+        return result;
+    }
+
+    /// <summary>BinaryReader.ReadString format: 7-bit encoded length, UTF-8 bytes.</summary>
+    private static bool TryString(byte[] b, ref int pos, out string value)
+    {
+        value = "";
+        int len = 0, shift = 0, p = pos;
+        while (p < b.Length && shift < 35)
+        {
+            byte x = b[p++];
+            len |= (x & 0x7F) << shift;
+            shift += 7;
+            if ((x & 0x80) == 0) break;
+        }
+        if (len <= 0 || len > 200 || p + len > b.Length) return false;
+        value = Encoding.UTF8.GetString(b, p, len);
+        if (!value.StartsWith("MelvorBase:", StringComparison.Ordinal)) return false;
+        pos = p + len;
+        return true;
+    }
+
+    /// <summary>MagicSpellsComponent: [selected spell], [imbuement], [spell book] (each a bool + id).</summary>
+    public static (string? Spell, string? Imbuement, string? Book) ReadSelectedSpell(this SaveFile save)
+    {
+        if (!save.HasComponent("MelvorBase:Combat", "MagicSpells")) return (null, null, null);
+        using var r = save.OpenComponent("MelvorBase:Combat", "MagicSpells");
+        string? spell = r.ReadBoolean() ? r.ReadString() : null;
+        string? imbuement = r.ReadBoolean() ? r.ReadString() : null;
+        string? book = r.ReadBoolean() ? r.ReadString() : null;
+        return (spell, imbuement, book);
+    }
+
+    /// <summary>PrayerComponent: count × { slot, region { bool, [selected prayer], bool, [int state, prayer] } } → the prayer chosen per slot.</summary>
+    public static Dictionary<string, string> ReadSelectedPrayers(this SaveFile save)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!save.HasComponent("MelvorBase:Combat", "Prayer")) return result;
+        using var r = save.OpenComponent("MelvorBase:Combat", "Prayer");
+        int n = r.ReadInt32();
+        for (int i = 0; i < n; i++)
+        {
+            string slot = r.ReadString();
+            byte[] region = r.ReadBytes(r.ReadInt32());
+            using var c = new BinaryReader(new MemoryStream(region), Encoding.UTF8);
+            if (region.Length > 0 && c.ReadBoolean()) result[slot] = c.ReadString();
+        }
+        return result;
+    }
+
     /// <summary>The two counters written after the journal entries: unique rare species and collectables found.</summary>
     public static (int RareSpecies, int Collectables) ReadHuntingJournalCounts(this SaveFile save)
     {

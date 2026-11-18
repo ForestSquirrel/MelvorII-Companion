@@ -151,6 +151,38 @@ switch (cmd)
         }
         break;
     }
+    case "combat":
+    {
+        // melvor-cli combat <dataDir> <save.sav> [enemyId…]: player combat stats and fights from the save's setup
+        using var data = GameData.LoadDirectory(args[1]);
+        var save = Melvor.Core.Saves.SaveFile.Load(args[2]);
+        var xp = Melvor.Core.Saves.ProgressReader.ReadExperience(save);
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, l =>
+            Melvor.Core.Saves.ExperienceTable.LevelFromXp(xp.GetValueOrDefault(l.Json.GetProperty("Component").GetProperty("Entity").GetString()!)));
+        var eq = Melvor.Core.Saves.EquipmentReader.ReadEquipment(save)!;
+        var gear = eq.Slots.Where(x => x.ItemId is not null && !x.IsOccupied).ToDictionary(x => x.SlotId, x => x.ItemId!);
+        var stances = Melvor.Core.Saves.MoreProgressReader.ReadSelectedStances(save, data.OfType("WeaponType").Select(o => o.Id).ToHashSet(), data.OfType("AttackStance").Select(o => o.Id).ToHashSet());
+        string? food = Melvor.Core.Saves.MoreProgressReader.ReadSelectedFood(save, "MelvorBase:Combat");
+        var loadout0 = new Melvor.Calc.CombatLoadout(gear, null, Melvor.Core.Saves.MoreProgressReader.ReadSelectedSpell(save).Spell,
+            Melvor.Core.Saves.MoreProgressReader.ReadSelectedPrayers(save).Values.ToList(), food);
+        string? wt = Melvor.Calc.CombatFight.WeaponType(data, loadout0)?.Id;
+        var loadout = loadout0 with { StanceId = wt is not null ? stances.GetValueOrDefault(wt) : null };
+        var mods = Melvor.Calc.SkillFood.With(Melvor.Core.Modifiers.PlayerModifiers.Build(data, save), food is null ? null : data.Get("Item", food), "MelvorBase:Combat");
+        Console.WriteLine("levels " + string.Join(" ", levels.Select(kv => $"{kv.Key.Replace("MelvorBase:", "")}={kv.Value}")) + $"; weapon type {wt}, stance {loadout.StanceId}");
+        foreach (var id in args.Skip(3).DefaultIfEmpty("MelvorBase:Golbin"))
+        {
+            var enemy = data.Get("Enemy", id)!;
+            var r = Melvor.Calc.CombatFight.Fight(data, enemy, levels, loadout, mods, null, 0);
+            var p = r.Player;
+            Console.WriteLine($"== {r.Name}: hp {r.EnemyHp}");
+            Console.WriteLine($"  player: style {p.StyleId} acc {p.AccuracyRating} max {p.MaxHit} min {p.MinHit} int {p.AttackInterval} hp {p.MaxHitpoints} armour {p.Armour} ev(stab/slash/crush) {p.EvasionRatings.GetValueOrDefault("MelvorBase:Stab")}/{p.EvasionRatings.GetValueOrDefault("MelvorBase:Slash")}/{p.EvasionRatings.GetValueOrDefault("MelvorBase:Crush")} power {string.Join(",", p.Power.Values)} prot {string.Join(",", p.Protection.Values)}");
+            Console.WriteLine($"  enemy: acc {r.Enemy.AccuracyRating} max {r.Enemy.MaxHit} int {r.Enemy.AttackInterval} armour {r.Enemy.Armour}");
+            Console.WriteLine($"  hit {r.HitChance:P1} dmg/hit {r.DamagePerHit:0.0} attacks/kill {r.AttacksPerKill:0.00} kill {r.KillSeconds:0.0}s kills/h {r.KillsPerHour:0.0} xp/h {r.XpPerHour:0}");
+            Console.WriteLine($"  enemy hit {r.EnemyHitChance:P1} max {r.EnemyMaxHit} dmg/h {r.DamageTakenPerHour:0} food/h {r.FoodPerHour:0.0} prayer/h {r.PrayerPointsPerHour:0}");
+            foreach (var b in r.Breakdown) Console.WriteLine($"    {b.Name} = {b.Value:0.###} [{b.Formula}]");
+        }
+        break;
+    }
     case "save":
     {
         string path = args.ElementAtOrDefault(1)
@@ -162,6 +194,15 @@ switch (cmd)
             Console.WriteLine($"  {entity}: {string.Join(", ", comps.Select(c => $"{c.Key}[{c.Value.Length}]"))}");
         foreach (var (animal, (disc, jxp)) in Melvor.Core.Saves.MoreProgressReader.ReadHuntingJournal(save).Take(3))
             Console.WriteLine($"journal {animal}: discovered={disc} xp={jxp} level={Melvor.Core.Saves.MoreProgressReader.JournalLevel(jxp)}");
+        {
+            using var gd = GameData.LoadDirectory(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "cache", "data"));
+            var wts = gd.OfType("WeaponType").Select(o => o.Id).ToHashSet();
+            var sts = gd.OfType("AttackStance").Select(o => o.Id).ToHashSet();
+            Console.WriteLine("stances: " + string.Join(", ", Melvor.Core.Saves.MoreProgressReader.ReadSelectedStances(save, wts, sts).Select(kv => $"{kv.Key}={kv.Value}")));
+            Console.WriteLine($"spell: {Melvor.Core.Saves.MoreProgressReader.ReadSelectedSpell(save)}");
+            Console.WriteLine("prayers: " + string.Join(", ", Melvor.Core.Saves.MoreProgressReader.ReadSelectedPrayers(save).Select(kv => $"{kv.Key}={kv.Value}")));
+            Console.WriteLine($"combat food: {Melvor.Core.Saves.MoreProgressReader.ReadSelectedFood(save, "MelvorBase:Combat")}");
+        }
         foreach (var (t, txp) in Melvor.Core.Saves.MoreProgressReader.ReadAgilityTechniques(save))
             Console.WriteLine($"technique {t}: xp={txp}");
         var bank = Melvor.Core.Saves.BankReader.ReadBank(save);

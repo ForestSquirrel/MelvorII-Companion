@@ -1,0 +1,314 @@
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { api } from "../api/client";
+import type { CalcColumn, CombatChoice, CombatEnemyRow, CombatRequest, CombatResult } from "../api/types";
+import { EffectText } from "../components/EffectText";
+import { IconPicker } from "../components/IconPicker";
+import type { IconOption } from "../components/IconPicker";
+import { ItemIcon } from "../components/ItemIcon";
+import { ObjectRefChip } from "../components/ObjectRefChip";
+import { formatNumber } from "../lib/format";
+
+const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
+
+function fmt(v: number | null | undefined, col: CalcColumn): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  switch (col.format) {
+    case "seconds":
+      return v >= 60_000 ? `${(v / 60_000).toFixed(1)} min` : `${(v / 1000).toFixed(1)}s`;
+    case "percent":
+      return `${(v * 100).toFixed(v >= 0.995 || v === 0 ? 0 : 1)}%`;
+    case "int":
+      return formatNumber(Math.round(v));
+    default:
+      return v >= 100 ? formatNumber(Math.round(v)) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+  }
+}
+
+const choice = (c: CombatChoice): IconOption => ({ id: c.item.id, name: c.item.name, icon: c.item.icon, sub: c.sub });
+
+/** Smaller is better for these columns (sort ascending). */
+const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "prayer"]);
+
+/**
+ * Combat calculator for a gear set: stance/spell/prayers/food, the stats the gear gives (with effects
+ * like "chance to inflict Bleed on hit"), and a fight against every enemy.
+ */
+export function CombatPanel({ gear, version }: { gear: Record<string, string>; version: string }) {
+  const [setup, setSetup] = useState<Omit<CombatRequest, "equipment">>({});
+  const [result, setResult] = useState<CombatResult>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const request = useMemo(() => ({ ...setup, equipment: gear }), [setup, gear]);
+  const key = JSON.stringify(request) + version;
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    // Debounced: dragging gear around fires many changes.
+    const t = setTimeout(() => {
+      api
+        .combat(request)
+        .then((r) => !cancelled && (setResult(r), setError(undefined)))
+        .catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : "Failed"))
+        .finally(() => !cancelled && setLoading(false));
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  if (!result) return <p className="empty-inline">{error ?? "Calculating fights…"}</p>;
+  const s = result.setup;
+  const prayers = [...s.prayers];
+  const setPrayer = (i: number, id?: string) => {
+    const next = [...prayers];
+    if (id) next[i] = id;
+    else next.splice(i, 1);
+    setSetup((p) => ({ ...p, prayers: next.filter(Boolean) }));
+  };
+
+  return (
+    <div className={loading ? "combat-panel combat-panel--loading" : "combat-panel"}>
+      <section className="loadout-section combat-setup">
+        <h2 className="section-heading">Fighting setup</h2>
+        <div className="combat-setup-grid">
+          <label className="field">
+            <span className="field-label">Stance</span>
+            <select className="select" value={s.stance ?? ""} onChange={(e) => setSetup((p) => ({ ...p, stance: e.target.value }))}>
+              {s.stances.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="field">
+            <span className="field-label">Spell (magic weapons)</span>
+            <IconPicker value={s.spell} options={s.spells.map(choice)} noneLabel="No spell" onChange={(id) => setSetup((p) => ({ ...p, spell: id }))} />
+          </div>
+          {Array.from({ length: s.prayerSlots }, (_, i) => (
+            <div className="field" key={i}>
+              <span className="field-label">Prayer {i + 1}</span>
+              <IconPicker value={prayers[i]} options={s.prayerChoices.map(choice)} noneLabel="No prayer" onChange={(id) => setPrayer(i, id)} />
+            </div>
+          ))}
+          <div className="field">
+            <span className="field-label">Food</span>
+            <IconPicker
+              value={s.food}
+              options={s.foods.map(choice)}
+              noneLabel="No food"
+              onChange={(id) => setSetup((p) => ({ ...p, food: id ?? "none" }))}
+            />
+          </div>
+        </div>
+      </section>
+
+      <div className="combat-stats">
+        <StatCard title="Offence" lines={result.offence} />
+        <StatCard title="Defence" lines={result.defence} />
+        <section className="loadout-section combat-effects">
+          <h2 className="section-heading">Gear effects</h2>
+          {result.effects.length === 0 ? <p className="empty-inline">No special effects on this gear.</p> : null}
+          {result.effects.map((g) => (
+            <div className="combat-effect" key={g.item.id}>
+              <ObjectRefChip objectRef={g.item} />
+              <ul>
+                {g.lines.map((l, i) => (
+                  <li key={i}>
+                    <EffectText line={l} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </section>
+      </div>
+
+      {result.survival ? (
+        <div className="banner survival-banner">
+          <span>
+            <strong>{formatNumber(result.survival.maxHp)} HP</strong> · auto-eat when HP ≤ {formatNumber(result.survival.autoEatHp - 1)} (
+            {Math.round(result.survival.threshold * 100)}%){result.survival.food ? <> with <ObjectRefChip objectRef={result.survival.food} /></> : <strong className="risk-text--deadly"> · no food selected</strong>}
+          </span>
+          <span className="survival-bands">
+            Enemy max hit: <span className="risk risk--safe">Safe &lt; {formatNumber(Math.ceil(0.9 * result.survival.autoEatHp))}</span>
+            <span className="risk risk--careful">Careful up to {formatNumber(result.survival.autoEatHp - 1)}</span>
+            <span className="risk risk--deadly">Death risk ≥ {formatNumber(result.survival.autoEatHp)}</span>
+          </span>
+        </div>
+      ) : null}
+      <p className="sim-hint">
+        {result.enemies.length} enemies computed in {Math.round(result.computeMs)} ms. Not modelled yet: {result.notModelled.join("; ")}.
+      </p>
+      <EnemyTable columns={result.columns} rows={result.enemies} />
+    </div>
+  );
+}
+
+function StatCard({ title, lines }: { title: string; lines: CombatResult["offence"] }) {
+  return (
+    <section className="loadout-section">
+      <h2 className="section-heading">{title}</h2>
+      <div className="stat-groups">
+        {lines.map((l) => (
+          <div className="stat-row" key={l.name} title={l.hint}>
+            <span>{l.name}</span>
+            <span className="stat-value">
+              {l.value}
+              {l.hint ? <span className="combat-hint"> · {l.hint}</span> : null}
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnemyRow[] }) {
+  const [sortKey, setSortKey] = useState("xp");
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState<string>();
+  const [grouped, setGrouped] = useState(true);
+  const primary = columns.find((c) => c.primary);
+
+  const sorted = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = rows.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.area ?? "").toLowerCase().includes(q));
+    const asc = ASCENDING.has(sortKey);
+    const val = (r: CombatEnemyRow) => (sortKey === "level" ? r.combatLevel : (r.values[sortKey] ?? (asc ? Infinity : -Infinity)));
+    return [...list].sort((a, b) => (sortKey === "level" || asc ? 1 : -1) * (val(a) - val(b)) || a.name.localeCompare(b.name));
+  }, [rows, query, sortKey]);
+
+  const sections = useMemo(() => {
+    if (!grouped) return [{ name: "", rows: sorted }];
+    const map = new Map<string, CombatEnemyRow[]>();
+    for (const r of sorted) map.set(r.area ?? "Elsewhere", [...(map.get(r.area ?? "Elsewhere") ?? []), r]);
+    const minLevel = (l: CombatEnemyRow[]) => Math.min(...l.map((r) => r.combatLevel));
+    return [...map.entries()].map(([name, list]) => ({ name, rows: list })).sort((a, b) => minLevel(a.rows) - minLevel(b.rows));
+  }, [sorted, grouped]);
+
+  const best = primary ? Math.max(...rows.filter((r) => r.risk !== "deadly").map((r) => r.values[primary.key] ?? 0), 0) : undefined;
+  const colCount = columns.length + 3;
+  return (
+    <section className="combat-enemies">
+      <div className="calc-controls">
+        <input className="input bank-search" type="search" placeholder="Search enemy or area…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <label className="toggle">
+          <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
+          Group by area
+        </label>
+      </div>
+      <table className="calc-table">
+        <thead>
+          <tr>
+            <th>Enemy</th>
+            <th className={sortKey === "level" ? "sortable sorted" : "sortable"} onClick={() => setSortKey("level")}>
+              Level
+            </th>
+            <th>HP</th>
+            {columns.map((c) => (
+              <th key={c.key} className={[c.sortable ? "sortable" : "", sortKey === c.key ? "sorted" : ""].join(" ")} onClick={() => c.sortable && setSortKey(c.key)}>
+                {c.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sections.map((sec) => (
+            <Fragment key={sec.name || "all"}>
+              {sec.name ? (
+                <tr className="calc-section-row">
+                  <td colSpan={colCount}>{sec.name}</td>
+                </tr>
+              ) : null}
+              {sec.rows.map((r) => (
+                <Fragment key={r.id}>
+                  <tr
+                    className={[open === r.id ? "calc-row--open" : "", primary && r.risk !== "deadly" && (r.values[primary.key] ?? 0) === best ? "calc-row--best" : ""].join(" ")}
+                    onClick={() => setOpen(open === r.id ? undefined : r.id)}
+                  >
+                    <td>
+                      <span className="calc-name">
+                        <span className="calc-caret">{open === r.id ? "▾" : "▸"}</span>
+                        <ItemIcon icon={r.icon} name={r.name} size={24} />
+                        {r.name}
+                      </span>
+                    </td>
+                    <td>{r.combatLevel}</td>
+                    <td>{formatNumber(r.hp)}</td>
+                    {columns.map((c) => (
+                      <td key={c.key}>
+                        {c.key === "maxhit" ? (
+                          <span className={r.risk ? `risk risk--${r.risk}` : "risk risk--none"} title={r.risk ? RISK_LABEL[r.risk] : "Can't hit you"}>
+                            {fmt(r.values[c.key], c)}
+                            {r.risk ? ` · ${RISK_LABEL[r.risk]}` : ""}
+                          </span>
+                        ) : c.primary ? (
+                          <strong>{fmt(r.values[c.key], c)}</strong>
+                        ) : (
+                          fmt(r.values[c.key], c)
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                  {open === r.id ? (
+                    <tr className="calc-breakdown-row">
+                      <td colSpan={colCount}>
+                        <div className="calc-detail">
+                          <div className="rate-list">
+                            <h4 className="skill-title">Enemy attacks</h4>
+                            {r.enemyAttacks.map((a, i) => (
+                              <div className="rate-row" key={i}>
+                                {a}
+                              </div>
+                            ))}
+                          </div>
+                          <div className="rate-list">
+                            <h4 className="skill-title">Drops per hour</h4>
+                            {r.drops.map((d, i) => (
+                              <div className="rate-row" key={`${d.item.id}-${i}`}>
+                                <ObjectRefChip objectRef={d.item} />
+                                <span className="rate-value">{d.perHour >= 10 ? formatNumber(Math.round(d.perHour)) : d.perHour.toFixed(2)} / h</span>
+                                <span className="rate-when">{d.chance < 1 ? `${(d.chance * 100).toFixed(d.chance < 0.01 ? 3 : 1)}% per kill` : d.when}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="breakdown">
+                          {r.breakdown.map((b, i) => (
+                            <div className="breakdown-stat" key={i}>
+                              <div className="breakdown-head">
+                                <strong>{b.name}</strong> = {Math.round(b.value * 1000) / 1000}
+                                <span className="breakdown-formula">{b.formula}</span>
+                              </div>
+                              {b.parts
+                                .filter((p) => p.entries.length > 0)
+                                .map((p) => (
+                                  <div className="breakdown-part" key={p.stat}>
+                                    <span className="breakdown-part-name">{p.stat}</span>
+                                    {p.entries.map((e, k) => (
+                                      <span key={k} className={e.notCounted ? "breakdown-entry breakdown-entry--skipped" : "breakdown-entry"}>
+                                        {e.value > 0 ? "+" : ""}
+                                        {Math.abs(e.value) < 1 ? `${Math.round(e.value * 1000) / 10}%` : e.value} {e.kind}: {e.source}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ))}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : null}
+                </Fragment>
+              ))}
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}

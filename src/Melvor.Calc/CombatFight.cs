@@ -1,0 +1,343 @@
+using System.Text.Json;
+using Melvor.Core.Data;
+using Melvor.Core.Modifiers;
+
+namespace Melvor.Calc;
+
+/// <summary>The player's combat setup: gear (slot → item), stance, spell, prayers and food.</summary>
+public sealed record CombatLoadout(
+    IReadOnlyDictionary<string, string> Equipment, string? StanceId, string? SpellId, IReadOnlyList<string> Prayers, string? FoodId);
+
+/// <summary>One enemy attack choice: chance, and per hit (count, damage range or fixed share).</summary>
+public sealed record EnemyAttackInfo(string Id, string Name, double Chance, int Hits, bool Avoidable, double MeanPerHit, int MaxPerHit,
+    IReadOnlyList<string> OnHitEffects);
+
+public sealed record FightResult(
+    string EnemyId, string Name, string? Icon, int CombatLevel, int EnemyHp,
+    double HitChance, int PlayerMinDamage, int PlayerMaxDamage, double DamagePerHit, double AttacksPerKill, double KillSeconds,
+    double SpawnSeconds, double KillsPerHour, double XpPerHour, IReadOnlyDictionary<string, double> XpBySkill,
+    double EnemyHitChance, int EnemyMaxHit, double EnemyAttacksPerHour, double DamageTakenPerHour, double LifestealPerHour,
+    double FoodPerHour, double PrayerPointsPerHour, bool Immune, IReadOnlyList<EnemyAttackInfo> EnemyAttacks,
+    IReadOnlyList<ItemRate> Drops, CombatantStats Player, CombatantStats Enemy, IReadOnlyList<StatBreakdown> Breakdown);
+
+/// <summary>
+/// Combat calculator (expected values): player and enemy stats from <see cref="CombatModel"/>, attacks
+/// per kill solved exactly over the enemy's HP when small enough (else HP ÷ mean damage + ½), enemy
+/// damage from its attack table (normal attack fills the remaining chance). Not modelled yet: combat
+/// effects (burn, poison, bleed…), weapon special attacks, ward, armour breaking, passives' effects,
+/// slayer and dungeon bonuses, loot modifiers.
+/// </summary>
+public static class CombatFight
+{
+    public const string Entity = "MelvorBase:Combat";
+    public const string DefaultWeapon = "MelvorBase:DefaultWeapon";
+
+    private static JsonElement? Cap(GameObject item, string cap) =>
+        item.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty(cap, out var x) ? x : null;
+
+    /// <summary>The weapon's WeaponType (allowed stances), or the default weapon's.</summary>
+    public static GameObject? WeaponType(GameData data, CombatLoadout l)
+    {
+        var weapon = data.Get("Item", l.Equipment.GetValueOrDefault("MelvorBase:Weapon") ?? DefaultWeapon) ?? data.Get("Item", DefaultWeapon);
+        return weapon is not null && Cap(weapon, "MelvorBase:Weapon") is { } w && ActionCtx.Str(w, "Type") is { } t ? data.Get("WeaponType", t) : null;
+    }
+
+    public static IReadOnlyList<string> Stances(GameData data, CombatLoadout l) =>
+        WeaponType(data, l) is { } wt && wt.Json.TryGetProperty("Stances", out var s) ? s.EnumerateArray().Select(x => x.GetString()!).ToList() : ["MelvorBase:Stab"];
+
+    /// <summary>Player setup: summed gear stats (default weapon when unarmed), the spell's stats for magic.</summary>
+    public static CombatantSetup PlayerSetup(GameData data, IReadOnlyDictionary<string, int> levels, CombatLoadout l, ModifierSet mods, int darkness)
+    {
+        var stats = new Dictionary<string, double>(StringComparer.Ordinal);
+        var power = new Dictionary<string, int>(StringComparer.Ordinal);
+        var protection = new Dictionary<string, int>(StringComparer.Ordinal);
+        void AddStats(JsonElement s)
+        {
+            if (s.TryGetProperty("Stats", out var st) && st.ValueKind == JsonValueKind.Array)
+                foreach (var x in st.EnumerateArray()) if (ActionCtx.Str(x, "Stat") is { } id) stats[id] = stats.GetValueOrDefault(id) + ActionCtx.Num(x, "Value");
+            foreach (var (key, dict) in new[] { ("PowerRatings", power), ("ProtectionRatings", protection) })
+                if (s.TryGetProperty(key, out var r) && r.ValueKind == JsonValueKind.Array)
+                    foreach (var x in r.EnumerateArray()) if (ActionCtx.Str(x, "DamageType") is { } dt) dict[dt] = dict.GetValueOrDefault(dt) + (int)ActionCtx.Num(x, "Value");
+        }
+        var items = l.Equipment.Values.ToList();
+        if (!l.Equipment.ContainsKey("MelvorBase:Weapon")) items.Add(DefaultWeapon);
+        string element = "MelvorBase:Neutral", damageType = "MelvorBase:Normal";
+        foreach (var id in items)
+        {
+            if (data.Get("Item", id) is not { } item) continue;
+            if (Cap(item, "MelvorBase:Equipment") is { } eq && eq.TryGetProperty("Stats", out var s) && s.ValueKind == JsonValueKind.Object) AddStats(s);
+            if (Cap(item, "MelvorBase:Weapon") is { } w)
+            {
+                damageType = ActionCtx.Str(w, "DamageType") ?? damageType;
+                if (w.TryGetProperty("Elements", out var els) && els.ValueKind == JsonValueKind.Array && els.GetArrayLength() > 0) element = els[0].GetString() ?? element;
+            }
+        }
+        var stances = Stances(data, l);
+        string stance = l.StanceId is { } want && stances.Contains(want) ? want : stances[0];
+        string style = data.Get("AttackStance", stance) is { } so ? ActionCtx.Str(so.Json, "CombatStyle") ?? "" : "";
+        if (data.Get("CombatStyle", style) is { } styleObj && styleObj.Json.TryGetProperty("UsesSpells", out var us) && us.ValueKind == JsonValueKind.True
+            && l.SpellId is not null && data.Get("MagicSpell", l.SpellId) is { } spell)
+        {
+            if (spell.Json.TryGetProperty("Stats", out var ss) && ss.ValueKind == JsonValueKind.Object) AddStats(ss);
+            element = ActionCtx.Str(spell.Json, "Element") ?? element;
+        }
+        return new CombatantSetup("Player", stance, levels, stats, power, protection, element, damageType, darkness, mods);
+    }
+
+    /// <summary>Enemy setup for one of its stances.</summary>
+    public static CombatantSetup EnemySetup(GameObject enemy, string stance, ModifierSet mods)
+    {
+        var j = enemy.Json;
+        var levels = j.TryGetProperty("Levels", out var ls) && ls.ValueKind == JsonValueKind.Array
+            ? ls.EnumerateArray().ToDictionary(x => ActionCtx.Str(x, "Key") ?? "", x => (int)ActionCtx.Num(x, "Value"), StringComparer.Ordinal)
+            : new Dictionary<string, int>();
+        var stats = new Dictionary<string, double>(StringComparer.Ordinal);
+        var power = new Dictionary<string, int>(StringComparer.Ordinal);
+        var protection = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (j.TryGetProperty("Stats", out var s) && s.ValueKind == JsonValueKind.Object)
+        {
+            if (s.TryGetProperty("Stats", out var st) && st.ValueKind == JsonValueKind.Array)
+                foreach (var x in st.EnumerateArray()) if (ActionCtx.Str(x, "Stat") is { } id) stats[id] = stats.GetValueOrDefault(id) + ActionCtx.Num(x, "Value");
+            foreach (var (key, dict) in new[] { ("PowerRatings", power), ("ProtectionRatings", protection) })
+                if (s.TryGetProperty(key, out var r) && r.ValueKind == JsonValueKind.Array)
+                    foreach (var x in r.EnumerateArray()) if (ActionCtx.Str(x, "DamageType") is { } dt) dict[dt] = dict.GetValueOrDefault(dt) + (int)ActionCtx.Num(x, "Value");
+        }
+        return new CombatantSetup("Enemy", stance, levels, stats, power, protection,
+            ActionCtx.Str(j, "Element") ?? "MelvorBase:Neutral", ActionCtx.Str(j, "DamageType") ?? "MelvorBase:Normal", 0, mods);
+    }
+
+    /// <summary>Weighted stances of an enemy.</summary>
+    public static IReadOnlyList<(string Stance, double Weight)> EnemyStances(GameObject enemy) =>
+        enemy.Json.TryGetProperty("Stances", out var s) && s.ValueKind == JsonValueKind.Array && s.GetArrayLength() > 0
+            ? s.EnumerateArray().Select(x => (ActionCtx.Str(x, "Stance") ?? "MelvorBase:Stab", Math.Max(ActionCtx.Num(x, "Weight"), 0))).ToList()
+            : [("MelvorBase:Stab", 1.0)];
+
+    /// <summary>
+    /// Modifiers for one fight: the player's, plus prayers, the combat triangle (player style vs enemy
+    /// style), the enemy's and the area's passives.
+    /// </summary>
+    public static ModifierSet FightModifiers(GameData data, ModifierSet playerMods, CombatLoadout l, string playerStyle, GameObject enemy, string enemyStyle, GameObject? area)
+    {
+        var m = new ModifierSet();
+        m.AddEntries(playerMods);
+        foreach (var p in l.Prayers)
+            if (data.Get("Prayer", p) is { } prayer && prayer.Json.TryGetProperty("Bonuses", out var b)) m.Add(new ModifierSource("Prayer", prayer.DisplayName ?? p), b);
+        foreach (var t in data.OfType("CombatTriangleBonus"))
+            if (ActionCtx.Str(t.Json, "PlayerStyle") == playerStyle && ActionCtx.Str(t.Json, "EnemyStyle") == enemyStyle && t.Json.TryGetProperty("Bonuses", out var tb))
+                m.Add(new ModifierSource("Combat triangle", t.DisplayName ?? t.Id), tb);
+        foreach (var src in new[] { enemy, area })
+            if (src is not null && src.Json.TryGetProperty("Passives", out var ps) && ps.ValueKind == JsonValueKind.Array)
+                foreach (var pid in ps.EnumerateArray().Select(x => x.GetString()).OfType<string>())
+                    if (data.Get("CombatPassive", pid) is { } passive && passive.Json.TryGetProperty("Modifiers", out var pm))
+                        m.Add(new ModifierSource("Passive", passive.DisplayName ?? pid), pm);
+        return m;
+    }
+
+    /// <summary>Damage range one hit of an attack deals before reductions (by formula type).</summary>
+    private static (double Min, double Max) HitRange(JsonElement hit, CombatantStats attacker, CombatantStats defender, bool worstCase)
+    {
+        double lo = 0, hi = 0;
+        if (!hit.TryGetProperty("Damage", out var ds) || ds.ValueKind != JsonValueKind.Array) return (attacker.MinHit, attacker.MaxHit);
+        foreach (var d in ds.EnumerateArray())
+        {
+            var who = ActionCtx.Str(d, "Character") == "Defender" ? defender : attacker;
+            var f = d.TryGetProperty("Formula", out var ff) ? ff : default;
+            double pct = f.ValueKind == JsonValueKind.Object && f.TryGetProperty("Data", out var fd) ? ActionCtx.Num(fd, "Percent") : 1;
+            switch (f.ValueKind == JsonValueKind.Object ? ActionCtx.Str(f, "Type") : null)
+            {
+                case "MelvorBase:NormalDamage":
+                    lo += (int)(who.MinHit * pct); hi += (int)(who.MaxHit * pct); break;
+                case "MelvorBase:MaxHit":
+                    lo += (int)(who.MaxHit * pct); hi += (int)(who.MaxHit * pct); break;
+                case "MelvorBase:CurrentHitpoints":
+                    // Depends on the defender's current HP: full HP for the worst case, ~65 % on average.
+                    lo += (int)(who.MaxHitpoints * pct * (worstCase ? 1 : 0.65)); hi += (int)(who.MaxHitpoints * pct * (worstCase ? 1 : 0.65)); break;
+                case "MelvorBase:MaxHitpoints":
+                    lo += (int)(who.MaxHitpoints * pct); hi += (int)(who.MaxHitpoints * pct); break;
+                default:
+                    lo += who.MinHit * pct; hi += who.MaxHit * pct; break;
+            }
+        }
+        return (lo, hi);
+    }
+
+    /// <summary>Normalised attack table (AttackChances; the default attack fills up to 100 %).</summary>
+    private static List<(GameObject Attack, double Chance)> AttackTable(GameData data, GameObject? character)
+    {
+        var list = new List<(GameObject, double)>();
+        if (character is not null && character.Json.TryGetProperty("Attacks", out var a) && a.ValueKind == JsonValueKind.Array)
+            foreach (var x in a.EnumerateArray())
+                if (ActionCtx.Str(x, "Attack") is { } id && data.Get("Attack", id) is { } atk) list.Add((atk, ActionCtx.Num(x, "Chance")));
+        double total = list.Sum(x => x.Item2);
+        if (total < 1 && data.Get("Attack", "MelvorBase:Normal") is { } normal) list.Add((normal, 1 - total));
+        else if (total > 1) list = list.Select(x => (x.Item1, x.Item2 / total)).ToList();
+        return list;
+    }
+
+    /// <summary>Expected attacks to deal hp damage: exact over HP (E[T(h)] = (1 + p Σ P(d) E[T(h−d)]) / p) when small, else hp / (p·mean) + ½.</summary>
+    public static double AttacksToKill(int hp, double p, IReadOnlyList<(int Damage, double P)> dist, double mean)
+    {
+        if (p <= 0 || mean <= 0) return double.PositiveInfinity;
+        if ((long)hp * dist.Count > 4_000_000) return hp / (p * mean) + 0.5;
+        var e = new double[hp + 1];
+        double pDamage = dist.Sum(x => x.P); // the rest: negated hits that deal nothing
+        if (pDamage <= 0) return double.PositiveInfinity;
+        for (int h = 1; h <= hp; h++)
+        {
+            double s = 0;
+            foreach (var (d, pd) in dist) s += pd * (d >= h ? 0 : e[h - d]);
+            e[h] = (1 + p * s) / (p * pDamage);
+        }
+        return e[hp];
+    }
+
+    public static FightResult Fight(GameData data, GameObject enemy, IReadOnlyDictionary<string, int> levels, CombatLoadout l,
+        ModifierSet playerMods, GameObject? area, int combatLevel)
+    {
+        int darkness = area is not null ? (int)ActionCtx.Num(area.Json, "Darkness") : 0;
+        var breakdown = new List<StatBreakdown>();
+        var probe = PlayerSetup(data, levels, l, playerMods, darkness);
+        string playerStyle = data.Get("AttackStance", probe.StanceId) is { } ps ? ActionCtx.Str(ps.Json, "CombatStyle") ?? "" : "";
+        var stances = EnemyStances(enemy);
+        double totalW = Math.Max(1e-9, stances.Sum(s => s.Weight));
+        string enemyStyle = data.Get("AttackStance", stances.MaxBy(s => s.Weight).Stance) is { } es ? ActionCtx.Str(es.Json, "CombatStyle") ?? "" : "";
+        var mods = FightModifiers(data, playerMods, l, playerStyle, enemy, enemyStyle, area);
+        var player = CombatModel.Compute(data, PlayerSetup(data, levels, l, mods, darkness));
+
+        // Player → enemy (against the enemy's first-weighted stance for the defensive side).
+        var enemyStats = CombatModel.Compute(data, EnemySetup(enemy, stances.MaxBy(s => s.Weight).Stance, mods));
+        bool immune = CombatModel.Immune(player, enemyStats, mods);
+        double hit = immune ? 0 : CombatModel.HitChance(player, enemyStats, mods);
+        double factor = CombatModel.DamageFactor(player, enemyStats, mods, player.Setup.DamageTypeId);
+        var (mean, dist) = CombatModel.HitDamage(player.MinHit, player.MaxHit, player.CritChance, player.CritMultiplier,
+            enemyStats.DamageNegationChance, factor, enemyStats.Armour);
+        int enemyHp = enemyStats.MaxHitpoints;
+        double attacks = AttacksToKill(enemyHp, hit, dist, mean);
+        double killSec = attacks * player.AttackInterval / 1000;
+        var spawnCtx = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Action") };
+        double spawnMs = Math.Max((int)(3000 * (1 + mods.Query("MelvorBase:CombatAction", "PercentSpawnInterval", spawnCtx).Total)
+            + mods.Query("MelvorBase:CombatAction", "FlatSpawnInterval", spawnCtx).Total), 250);
+        double cycle = killSec + spawnMs / 1000;
+        double kills = double.IsFinite(cycle) && cycle > 0 ? 3600 / cycle : 0;
+        breakdown.Add(new StatBreakdown("Hit chance", hit,
+            $"accuracy {player.AccuracyRating} vs evasion {enemyStats.EvasionRatings.GetValueOrDefault(player.Setup.StanceId)}{(immune ? " (immune!)" : "")}", []));
+        breakdown.Add(new StatBreakdown("Damage per landed hit", mean,
+            $"roll {player.MinHit}–{player.MaxHit} × {factor:0.###} (damage dealt/taken, resistance {CombatModel.Resistance(player, enemyStats, mods, player.Setup.DamageTypeId):P1}) − armour {enemyStats.Armour}, crit {player.CritChance:P0} × {player.CritMultiplier:0.##}", []));
+        breakdown.Add(new StatBreakdown("Attacks per kill", attacks, $"{enemyHp} HP; {player.AttackInterval} ms per attack; respawn {spawnMs} ms", []));
+
+        // Enemy → player, per enemy stance (weighted), per attack (normal attack fills the rest).
+        var attacksInfo = new List<EnemyAttackInfo>();
+        double expectedPerAttack = 0, enemyHitW = 0;
+        int enemyMax = 0;
+        double enemyInterval = enemyStats.AttackInterval;
+        foreach (var (st, w) in stances)
+        {
+            var e = CombatModel.Compute(data, EnemySetup(enemy, st, mods));
+            bool pImmune = CombatModel.Immune(e, player, mods);
+            double q = pImmune ? 0 : CombatModel.HitChance(e, player, mods);
+            double f = CombatModel.DamageFactor(e, player, mods, e.Setup.DamageTypeId);
+            enemyHitW += q * w / totalW;
+            foreach (var (atk, chance) in AttackTable(data, enemy))
+            {
+                bool avoidable = !(atk.Json.TryGetProperty("IsAvoidable", out var ia) && ia.ValueKind == JsonValueKind.False);
+                int hitsCount = 0;
+                double perAttack = 0, meanPerHit = 0;
+                int maxPerHit = 0;
+                foreach (var h in atk.Json.TryGetProperty("Hits", out var hs) ? hs.EnumerateArray() : default(JsonElement.ArrayEnumerator))
+                {
+                    int count = Math.Max(1, (int)ActionCtx.Num(h, "Count"));
+                    var (lo, hi) = HitRange(h, e, player, worstCase: false);
+                    var (_, hiWorst) = HitRange(h, e, player, worstCase: true);
+                    var (m, _) = CombatModel.HitDamage((int)lo, (int)hi, e.CritChance, e.CritMultiplier, player.DamageNegationChance, f, player.Armour);
+                    perAttack += count * (avoidable ? q : 1) * m;
+                    hitsCount += count;
+                    meanPerHit = m;
+                    maxPerHit = Math.Max(maxPerHit, (int)Math.Max(hiWorst * (e.CritChance > 0 ? e.CritMultiplier : 1) * f, 1));
+                }
+                expectedPerAttack += chance * w / totalW * perAttack;
+                enemyMax = Math.Max(enemyMax, maxPerHit);
+                if (st == stances[0].Stance)
+                    attacksInfo.Add(new EnemyAttackInfo(atk.Id, atk.DisplayName ?? atk.Id, chance, hitsCount, avoidable, meanPerHit, maxPerHit,
+                        atk.Json.TryGetProperty("OnHitEffects", out var oh) && oh.ValueKind == JsonValueKind.Array
+                            ? oh.EnumerateArray().Select(x => x.TryGetProperty("Effect", out var ef) ? EffectName(data, ef) : "?").ToList() : []));
+            }
+        }
+        double fightShare = cycle > 0 && double.IsFinite(cycle) ? killSec / cycle : 0;
+        double enemyAttacksPerHour = enemyInterval > 0 ? fightShare * 3_600_000 / enemyInterval : 0;
+        double damageTaken = enemyAttacksPerHour * expectedPerAttack;
+        double lifesteal = kills * enemyHp * player.Lifesteal;
+        breakdown.Add(new StatBreakdown("Enemy hit chance", enemyHitW, $"enemy accuracy vs your evasion for its stance{(stances.Count > 1 ? "s (weighted)" : "")}", []));
+        breakdown.Add(new StatBreakdown("Damage taken per hour", damageTaken, $"{enemyAttacksPerHour:0} enemy attacks / h (only while fighting) × {expectedPerAttack:0.##} expected per attack", []));
+
+        // Food, prayer points.
+        double food = 0;
+        if (l.FoodId is { } fid && data.Get("Item", fid) is { } fo)
+        {
+            var (heal, _, pres) = SurvivalInfo.FoodStats(mods, Entity, fo);
+            food = heal > 0 ? Math.Max(0, damageTaken - lifesteal) / heal * (1 - pres) : 0;
+        }
+        double prayerPoints = 0;
+        foreach (var p in l.Prayers)
+            if (data.Get("Prayer", p) is { } prayer && prayer.Json.TryGetProperty("Cost", out var cost))
+                prayerPoints += ActionCtx.Num(cost, "Quantity") * enemyAttacksPerHour;
+
+        // XP: per point of damage dealt (an enemy's HP per kill) × the stance's XP per damage, with XP modifiers.
+        var xpBy = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (data.Get("AttackStance", player.Setup.StanceId) is { } so && so.Json.TryGetProperty("ExperienceGain", out var gains))
+            foreach (var g in gains.EnumerateArray())
+            {
+                string? skill = g.TryGetProperty("Component", out var c) ? ActionCtx.Str(c, "Entity") : null;
+                if (skill is null) continue;
+                var ctx = new HashSet<string> { ModifierSet.ComponentKey(skill, "Experience") };
+                var from = new HashSet<string> { ModifierSet.ComponentKey(Entity, "ExperienceGain"), $"CombatStyle={player.StyleId}", $"AttackStance={player.Setup.StanceId}" };
+                double pct = mods.Query("MelvorBase:Experience", "PercentXPGained", ctx, from, "GlobalPercentXpGained").Total;
+                xpBy[skill] = kills * enemyHp * ActionCtx.Num(g, "ExperiencePerDamage") * (1 + pct);
+            }
+
+        return new FightResult(enemy.Id, enemy.DisplayName ?? enemy.Id, ActionCtx.Str(enemy.Json, "Sprite"), combatLevel, enemyHp,
+            hit, (int)Math.Max(player.MinHit * factor - enemyStats.Armour, 1), (int)Math.Max(player.MaxHit * factor - enemyStats.Armour, 1), mean, attacks, killSec,
+            spawnMs / 1000, kills, xpBy.Values.Sum(), xpBy, enemyHitW, enemyMax, enemyAttacksPerHour, damageTaken, lifesteal, food, prayerPoints, immune,
+            attacksInfo, Drops(enemy, kills), player, enemyStats, breakdown);
+    }
+
+    private static string EffectName(GameData data, JsonElement effect)
+    {
+        string? id = effect.ValueKind == JsonValueKind.String ? effect.GetString()
+            : effect.ValueKind == JsonValueKind.Object && effect.TryGetProperty("Data", out var d) ? ActionCtx.Str(d, "Effect") : null;
+        if (id is null) return effect.ValueKind == JsonValueKind.Object ? (ActionCtx.Str(effect, "Type") ?? "effect").Replace("MelvorBase:", "") : "effect";
+        foreach (var t in new[] { "DamageOverTimeEffect", "StunEffect", "TurnCountingEffect", "StackingEffect", "EndOfTurnDamageEffect", "AttackChargingEffect", "AttackCountingEffect" })
+            if (data.Get(t, id) is { } o) return o.DisplayName ?? id;
+        return id.Replace("MelvorBase:", "");
+    }
+
+    /// <summary>Expected drops per hour: fixed items/currencies every kill, item tables at their chance (weighted).</summary>
+    public static IReadOnlyList<ItemRate> Drops(GameObject enemy, double killsPerHour)
+    {
+        var rates = new Dictionary<string, (double PerHour, double Chance, int Qty, string When)>(StringComparer.Ordinal);
+        if (!enemy.Json.TryGetProperty("Drops", out var d) || d.ValueKind != JsonValueKind.Object) return [];
+        void Add(string id, double perKill, double chance, int qty, string when)
+        {
+            var prev = rates.GetValueOrDefault(id);
+            rates[id] = (prev.PerHour + perKill * killsPerHour, Math.Max(prev.Chance, chance), Math.Max(prev.Qty, qty), prev.When ?? when);
+        }
+        double Avg(JsonElement x) => (ActionCtx.Num(x, "MinQuantity") + ActionCtx.Num(x, "MaxQuantity")) / 2;
+        if (d.TryGetProperty("FixedItems", out var fi))
+            foreach (var x in fi.EnumerateArray()) if (ActionCtx.Str(x, "Item") is { } id) Add(id, Avg(x), 1, (int)ActionCtx.Num(x, "MaxQuantity"), "every kill");
+        if (d.TryGetProperty("FixedCurrencies", out var fc))
+            foreach (var x in fc.EnumerateArray()) if (ActionCtx.Str(x, "Currency") is { } id) Add(id, Avg(x), 1, (int)ActionCtx.Num(x, "MaxQuantity"), "every kill");
+        if (d.TryGetProperty("ItemTables", out var it))
+            foreach (var t in it.EnumerateArray())
+            {
+                double chance = ActionCtx.Num(t, "Chance");
+                if (!t.TryGetProperty("Table", out var tab)) continue;
+                double total = tab.EnumerateArray().Sum(x => ActionCtx.Num(x, "Weight"));
+                foreach (var x in tab.EnumerateArray())
+                    if (ActionCtx.Str(x, "Item") is { } id && total > 0)
+                    {
+                        double share = chance * ActionCtx.Num(x, "Weight") / total;
+                        Add(id, share * Avg(x), share, (int)ActionCtx.Num(x, "MaxQuantity"), "drop");
+                    }
+            }
+        return rates.Select(kv => new ItemRate(kv.Key, kv.Value.PerHour, kv.Value.Chance, kv.Value.Qty, kv.Value.When)).OrderByDescending(r => r.PerHour).ToList();
+    }
+}

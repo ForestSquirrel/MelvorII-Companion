@@ -27,8 +27,10 @@ public static class PlayerModifiers
     /// Per skill entity, toolbelt slots to replace (slot id → item id, or null for an empty slot), e.g. a
     /// simulator loadout. Other slots and skills keep the save's items.
     /// </param>
+    /// <param name="wornOverride">Worn equipment (slot → item) to use instead of the save's (a combat loadout).</param>
     public static ModifierSet Build(GameData data, SaveFile? save,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string?>>? toolbeltOverride = null)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string?>>? toolbeltOverride = null,
+        IReadOnlyDictionary<string, string>? wornOverride = null)
     {
         var set = new ModifierSet();
         set.NotYetRead.AddRange(Pending);
@@ -37,8 +39,8 @@ public static class PlayerModifiers
         set.LevelOf = skill => ExperienceTable.LevelFromXp(xp.GetValueOrDefault(skill));
 
         // Equipment: each worn item's bonuses, and set bonuses whose item count is reached.
-        var worn = save.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied).Select(s => s.ItemId!).ToHashSet()
-            ?? [];
+        var worn = wornOverride is not null ? wornOverride.Values.ToHashSet()
+            : save.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied).Select(s => s.ItemId!).ToHashSet() ?? [];
         foreach (var id in worn)
             if (data.Get("Item", id) is { } item && Capability(item, "MelvorBase:Equipment") is { } eq && eq.TryGetProperty("Bonuses", out var b))
                 set.Add(new ModifierSource("Equipment", item.DisplayName ?? id), b);

@@ -18,7 +18,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "enemies", label: "Enemies", icon: "☠", hint: "Drops & stats" },
   { id: "calc", label: "Calculators", icon: "∑", hint: "Rates per hour" },
   { id: "sim", label: "Simulators", icon: "⟳", hint: "Tick by tick, rare events" },
-  { id: "loadout", label: "Loadout", icon: "⚔", hint: "Gear builder" },
+  { id: "loadout", label: "Combat", icon: "⚔", hint: "Gear, stats, fights" },
 ];
 
 export interface AppShellProps {

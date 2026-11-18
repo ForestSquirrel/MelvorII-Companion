@@ -51,6 +51,7 @@ public static class ToolHost
         var calc = new CalcView(lookups, watcher);
         view.Calc = calc;
         var sim = new SimView(lookups, watcher);
+        var combat = new CombatView(lookups, enemies, watcher);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
@@ -99,6 +100,7 @@ public static class ToolHost
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>
             calc.Table(skill, req.Query.ToDictionary(q => q.Key, q => (string?)q.Value.ToString())) is { } t ? Results.Ok(t) : Results.NotFound());
 
+        api.MapPost("/combat", (CombatRequest req) => combat.Compute(req));
         api.MapGet("/sim", () => sim.List());
         api.MapGet("/sim/{skill}", (string skill) => sim.Setup(skill) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapGet("/sim/{skill}/targets", (string skill, string action) => sim.Targets(skill, GameData.Qualify("MelvorBase", action)));
