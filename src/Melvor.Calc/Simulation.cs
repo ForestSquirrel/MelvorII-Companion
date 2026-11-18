@@ -67,6 +67,42 @@ public abstract class SkillSim
     /// <summary>The skill's aurora is active: stats include its bonuses.</summary>
     protected bool AuroraActive => _auroraCharges > 0;
 
+    private IReadOnlyList<ToolUse> _tools = [];
+    private readonly Dictionary<string, long> _toolLeft = new(StringComparer.Ordinal);
+    private Action<string>? _toolDepleted;
+    private Func<string, string> _toolName = id => id;
+
+    /// <summary>
+    /// Consumable toolbelt items (see <see cref="ToolUse"/>). When one runs out, <paramref name="depleted"/>
+    /// is told the slot (so the stats lose its bonuses) and the stats are recomputed.
+    /// </summary>
+    public SkillSim WithTools(IReadOnlyList<ToolUse> tools, Action<string> depleted, Func<string, string> name)
+    {
+        _tools = tools;
+        foreach (var t in tools) _toolLeft[t.SlotId] = t.Quantity;
+        _toolDepleted = depleted;
+        _toolName = name;
+        return this;
+    }
+
+    /// <summary>A ConsumesOn trigger fired (success: the action's outcome, for success/fail-only triggers).</summary>
+    protected void Trigger(string type, bool? success = null)
+    {
+        foreach (var t in _tools)
+        {
+            if (t.Trigger != type || (t.Success is { } want && want != success)) continue;
+            if (_toolLeft.GetValueOrDefault(t.SlotId) <= 0) continue;
+            if (!Roll(t.Chance) || Roll(t.Preservation)) continue;
+            Spend(t.ItemId, 1);
+            if (--_toolLeft[t.SlotId] == 0)
+            {
+                Occur(t.ItemId, "tool", $"Ran out of {_toolName(t.ItemId)}: its bonuses end", log: true);
+                _toolDepleted?.Invoke(t.SlotId);
+                OnStatsChanged();
+            }
+        }
+    }
+
     /// <summary>Enables the timed rare event (null: requirements not met or none).</summary>
     public SkillSim WithAurora(SimAurora? aurora)
     {
@@ -74,8 +110,8 @@ public abstract class SkillSim
         return this;
     }
 
-    /// <summary>The aurora started or ended: recompute stats.</summary>
-    protected abstract void OnAuroraChanged();
+    /// <summary>The aurora started or ended, or a tool ran out: recompute stats.</summary>
+    protected abstract void OnStatsChanged();
 
     private void AuroraTimer()
     {
@@ -89,7 +125,7 @@ public abstract class SkillSim
                 if (--_auroraCharges == 0)
                 {
                     Log.Add(new SimLogEntry(_nextAuroraTick * TickMs / 3_600_000, "aurora", _aurora.Id, $"{_aurora.Name} ended"));
-                    OnAuroraChanged();
+                    OnStatsChanged();
                 }
             }
             else if (Roll(_aurora.Chance))
@@ -98,7 +134,7 @@ public abstract class SkillSim
                 Count("Auroras");
                 Occurrences[_aurora.Id] = Occurrences.GetValueOrDefault(_aurora.Id) + 1;
                 Log.Add(new SimLogEntry(_nextAuroraTick * TickMs / 3_600_000, "rare", _aurora.Id, $"{_aurora.Name} ({_aurora.Charges} min of bonuses)"));
-                OnAuroraChanged();
+                OnStatsChanged();
             }
             _nextAuroraTick += period;
         }
@@ -248,7 +284,7 @@ public sealed class ThievingSim : SkillSim
     }
 
     protected override bool SuppliesLeft => _food is not null && _foodLeft > 0;
-    protected override void OnAuroraChanged() => _s = _statsAt(Level, AuroraActive);
+    protected override void OnStatsChanged() => _s = _statsAt(Level, AuroraActive);
     protected override long Start() => Ticks(_s.IntervalMs);
 
     protected override long Step()
@@ -259,7 +295,9 @@ public sealed class ThievingSim : SkillSim
             return Ticks(_s.IntervalMs);
         }
         Count("Attempts");
-        if (!Roll(_s.SuccessChance))
+        bool success = Roll(_s.SuccessChance);
+        Trigger("ThievingActionPerformed", success);
+        if (!success)
         {
             Count("Failed attempts");
             int dmg = NextInclusive(1, Math.Max(1, _s.Damage));
@@ -289,6 +327,7 @@ public sealed class ThievingSim : SkillSim
             Count("Completions");
             Drop(_completion, "completion", log: true);
             if (AddXp(_s.XpPerCompletion)) _s = _statsAt(Level, AuroraActive);
+            Trigger("GainExperience");
             _stage = 1;
         }
         return Ticks(_s.IntervalMs);
@@ -397,7 +436,7 @@ public sealed class HuntingSim : SkillSim
     protected override bool SuppliesLeft => (_s.Trapless || _traps > 0) && (!_usesBait || _bait > 0);
     private bool _usesBait;
     private void Restat() => _s = _statsAt(Level, _journalLevel, _usesBait && _bait > 0, AuroraActive);
-    protected override void OnAuroraChanged() => Restat();
+    protected override void OnStatsChanged() => Restat();
 
     protected override long Start()
     {
@@ -535,6 +574,7 @@ public sealed class HuntingSim : SkillSim
                 }
         }
         bool lv = AddXp(_s.XpPerCatch * size);
+        Trigger("GainExperience");
         _allowSurvey = true;
         ResetTracking();
         _state = State.Surveying;
@@ -566,7 +606,7 @@ public sealed class AstrologySim : SkillSim
     }
 
     protected override bool SuppliesLeft => true;
-    protected override void OnAuroraChanged() => _s = _statsAt(Level, AuroraActive);
+    protected override void OnStatsChanged() => _s = _statsAt(Level, AuroraActive);
     protected override long Start() => Ticks(_s.IntervalMs);
 
     protected override long Step()
@@ -574,6 +614,8 @@ public sealed class AstrologySim : SkillSim
         Count("Studies");
         Count("Knowledge", _s.Knowledge);
         bool levelUp = AddXp(_s.Xp);
+        Trigger("AstrologyConstellationStudied");
+        Trigger("GainExperience");
         foreach (var e in _s.Events)
             if (e.RequirementsMet == true && Roll(e.Chance)) Execute(e.Id, 0);
         if (levelUp) _s = _statsAt(Level, AuroraActive);

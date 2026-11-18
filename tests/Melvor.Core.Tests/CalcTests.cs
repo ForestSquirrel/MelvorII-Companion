@@ -228,6 +228,20 @@ public class SkillCalcTests
     }
 
     [GameDataFact]
+    public void Consumable_tools_follow_their_trigger_filters()
+    {
+        var belt = new Dictionary<string, (string, int)> { ["MelvorBase:CookingGloves"] = ("MelvorBase:RabbitOvenMitts", 500) };
+        var recipes = TestEnv.Data.OfType("CookingRecipe").ToList();
+        var basic = recipes.First(r => ActionCtx.Str(r.Json, "Category") == "MelvorBase:BasicRecipes");
+        var other = recipes.First(r => ActionCtx.Str(r.Json, "Category") is { } c && c != "MelvorBase:BasicRecipes");
+        var use = Assert.Single(ToolbeltUse.For(TestEnv.Data, new ModifierSet(), Cooking.Entity, belt, basic));
+        Assert.Equal(("CookRecipe", 1.0, 500L), (use.Trigger, use.PerEvent, use.Quantity));
+        Assert.Empty(ToolbeltUse.For(TestEnv.Data, new ModifierSet(), Cooking.Entity, belt, other)); // mitts only wear out on basic recipes
+        var rate = Assert.Single(ToolbeltUse.Rates([use], new Dictionary<string, double> { ["CookRecipe"] = 1200 }));
+        Assert.Equal(1200, rate.PerHour);
+    }
+
+    [GameDataFact]
     public void Skill_food_bonuses_apply_only_in_their_skill()
     {
         var sushi = TestEnv.Data.Get("Item", "MelvorBase:TroutSushi")!;

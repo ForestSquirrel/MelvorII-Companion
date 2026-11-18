@@ -243,9 +243,10 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
                 survival = Survival(mods, state, skill.Entity, foodId);
                 var sv = survival;
+                var (foodCol, foodPerHour) = FoodRate(mods, skill.Entity, foodId);
                 cols = [Col("interval", "Attempt every", "seconds"), Col("success", "Success", "percent", true), Col("stages", "Successes / completion", "number"),
                     Col("xp", "XP / h", "number", true, true), Col("gp", "Currency / h", "number", true), Col("maxhit", "Max hit", "int", true),
-                    Col("damage", "Damage taken / h", "number")];
+                    Col("damage", "Damage taken / h", "number"), foodCol];
                 groupRows = true;
                 rows = Thieving.All(lk.Data, lk.Skills, mods, level).Select(r =>
                 {
@@ -254,7 +255,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                     return Row(r.RecipeId, r.Name, r.Icon, r.Location, r.LevelRequired, Req("ThievingRecipe", r.RecipeId),
                         Unlocked(state, "ThievingRecipe", r.RecipeId, r.Unlocked),
                         V(("interval", r.IntervalMs), ("success", r.SuccessChance), ("stages", r.SuccessesPerCompletion), ("xp", r.XpPerHour),
-                            ("gp", r.CurrencyPerHour), ("maxhit", maxHit), ("damage", r.DamagePerHour)),
+                            ("gp", r.CurrencyPerHour), ("maxhit", maxHit), ("damage", r.DamagePerHour), ("food", foodPerHour(r.DamagePerHour))),
                         [.. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per success") }), .. Items(r.Items)], [], r.Breakdown,
                         detail: r.RecipeType, risk: RiskName(risk));
                 }).ToList();
@@ -341,10 +342,11 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
                 survival = Survival(mods, state, skill.Entity, foodId);
                 var sv2 = survival;
+                var (foodCol, foodPerHour) = FoodRate(mods, skill.Entity, foodId);
                 var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
                 cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),
                     Col("runs", "Runs / h", "number", true), Col("xp", "XP / h", "number", true, true), Col("maxhit", "Max hit", "int", true),
-                    Col("damage", "Damage / h", "number"), Col("lasts", "Bank lasts", "hours", true)];
+                    Col("damage", "Damage / h", "number"), foodCol, Col("lasts", "Bank lasts", "hours", true)];
                 rows = Agility.All(lk.Data, lk.Skills, mods, level, tech).Select(r =>
                 {
                     // Only obstacles that can fail can hit; the max hit shown is the worst of all of them.
@@ -354,7 +356,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                     return Row($"{r.CourseId}/{r.PathId}", r.Name, r.Icon, r.Location,
                         r.LevelRequired, Req("AgilityCourse", r.CourseId), Unlocked(state, "AgilityCourse", r.CourseId, r.Unlocked),
                         V(("run", r.SecondsPerRun * 1000), ("clean", r.CleanRunChance), ("fails", r.FailsPerRun), ("runs", r.RunsPerHour),
-                            ("xp", r.XpPerHour), ("maxhit", maxHit), ("damage", r.DamagePerHour), ("lasts", BankLasts(r.Costs))),
+                            ("xp", r.XpPerHour), ("maxhit", maxHit), ("damage", r.DamagePerHour), ("food", foodPerHour(r.DamagePerHour)),
+                            ("lasts", BankLasts(r.Costs))),
                         Items(r.Items), Costs(r.Costs), r.Breakdown, risk: RiskName(risk));
                 }).ToList();
                 break;
@@ -404,10 +407,128 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 return null;
         }
 
+        var toolbelt = Toolbelt(skill.Entity);
+        if (toolbelt is { Count: > 0 }) rows = rows.Select(r => WithTools(key, skill.Entity, mods, toolbelt, r)).ToList();
+
         return new CalcTableDto(key, Melvor.Core.Data.Skills.Name(skill.Entity), Melvor.Core.Data.Skills.Icon(skill.Entity), level,
             mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead, mods.Notes, notModelled, cols, opts, rows, groupRows,
             survival is null ? null : new SurvivalDto(survival.MaxHp, survival.Threshold, survival.AutoEatHp, survival.FoodId is null ? null : lk.Ref("Item", survival.FoodId)));
     }
+
+    private (SaveFile? Save, Dictionary<string, Dictionary<string, (string Item, int Quantity)>> Belts)? _belts;
+
+    /// <summary>The save's toolbelt of one skill (slot → item, quantity), read once per save.</summary>
+    private Dictionary<string, (string Item, int Quantity)>? Toolbelt(string entity)
+    {
+        var current = save?.Current;
+        if (current is null) return null;
+        if (_belts is not { } b || !ReferenceEquals(b.Save, current)) _belts = b = (current, current.ReadToolbelts());
+        return b.Belts.GetValueOrDefault(entity);
+    }
+
+    private static readonly Dictionary<string, string> ActionType = new()
+    {
+        ["woodcutting"] = "WoodcuttingRecipe", ["fishing"] = "FishingRecipe", ["mining"] = "MiningRecipe", ["thieving"] = "ThievingRecipe",
+        ["smithing"] = "ArtisanRecipe", ["crafting"] = "ArtisanRecipe", ["fletching"] = "ArtisanRecipe", ["runecrafting"] = "ArtisanRecipe",
+        ["beastcrafting"] = "ArtisanRecipe", ["firemaking"] = "FiremakingRecipe", ["cooking"] = "CookingRecipe", ["astrology"] = "AstrologyConstellation",
+        ["herblore"] = "HerbloreRecipe", ["hunting"] = "HuntingAnimal", ["agility"] = "AgilityCoursePath", ["farming"] = "FarmingRecipe",
+        ["ranching"] = "RanchingAnimal",
+    };
+
+    /// <summary>
+    /// Adds the consumable toolbelt items a row spends (ConsumesOn triggers) to its costs. Trigger events
+    /// per hour come from the row: XP gains (XP per hour ÷ XP per action), hits, casts, attempts, crafts…
+    /// </summary>
+    private CalcRowDto WithTools(string key, string entity, ModifierSet mods, Dictionary<string, (string Item, int Quantity)> belt, CalcRowDto r)
+    {
+        double V(string k) => r.Values.TryGetValue(k, out var v) && v is { } d && double.IsFinite(d) ? d : 0;
+        double PerHour(double ms) => ms > 0 ? 3_600_000 / ms : 0;
+        double xpPer = r.Breakdown.FirstOrDefault(b => b.Name == "XP per action")?.Value ?? 0;
+        double xpEvents = xpPer > 0 ? V("xp") / xpPer : V("crafts");
+        var e = new Dictionary<string, double>();
+        switch (key)
+        {
+            case "woodcutting":
+                e["WoodcuttingDamageTree"] = PerHour(V("interval"));
+                e["WoodcuttingCutTree"] = V("hits") > 0 ? PerHour(V("interval")) / V("hits") : 0;
+                e["GainExperience"] = xpEvents;
+                break;
+            case "fishing":
+                e["FishingFishRecipe"] = PerHour(V("interval"));
+                e["GainExperience"] = xpEvents;
+                break;
+            case "mining":
+                e["MiningMineRock"] = PerHour(V("interval"));
+                e["GainExperience"] = xpEvents;
+                break;
+            case "thieving":
+            {
+                double completions = xpEvents, successes = completions * V("stages"), success = V("success");
+                double attempts = success > 0 ? successes / success : 0;
+                e["ThievingActionPerformed"] = attempts;
+                e["ThievingActionPerformed:success"] = successes;
+                e["ThievingActionPerformed:fail"] = attempts - successes;
+                e["GainExperience"] = completions;
+                break;
+            }
+            case "smithing" or "crafting" or "fletching" or "runecrafting" or "beastcrafting":
+                e["ArtisanPerformStep"] = V("crafts") * Math.Max(1, V("steps"));
+                e["ArtisanCreateRecipe"] = V("crafts");
+                e["GainExperience"] = V("crafts");
+                break;
+            case "firemaking":
+                e["FiremakingBurnRecipe"] = V("crafts");
+                e["GainExperience"] = V("crafts");
+                break;
+            case "cooking":
+                e["CookRecipe"] = V("crafts");
+                e["ActionGainItem"] = V("crafts") * (r.Values.ContainsKey("success") ? V("success") : 1);
+                e["GainExperience"] = xpEvents;
+                break;
+            case "herblore":
+                e["ActionGainItem"] = V("crafts");
+                e["GainExperience"] = xpEvents;
+                break;
+            case "hunting":
+                e["GainExperience"] = PerHour(V("cycle"));
+                break;
+            case "agility":
+            {
+                int obstacles = r.Breakdown.Count(b => b.Name.StartsWith("Obstacle:", StringComparison.Ordinal));
+                e["AgilityObstacleAttempted"] = V("runs") * (obstacles + V("fails"));
+                e["AgilityObstacleAttempted:success"] = V("runs") * obstacles;
+                e["GainExperience"] = V("runs") * Math.Max(1, obstacles);
+                break;
+            }
+            case "astrology":
+                e["AstrologyConstellationStudied"] = PerHour(V("interval"));
+                e["GainExperience"] = PerHour(V("interval"));
+                break;
+            default:
+                return r;
+        }
+        string actionId = key == "agility" && r.Id.IndexOf('/') is var slash and > 0 ? r.Id[(slash + 1)..] : r.Id;
+        var action = ActionType.TryGetValue(key, out var type) ? lk.Data.Get(type, actionId) : null;
+        var tools = ToolbeltUse.Rates(ToolbeltUse.For(lk.Data, mods, entity, belt, action), e).ToList();
+        if (tools.Count == 0) return r;
+        var extra = tools.Select(x => new ItemRateDto(lk.Ref("Item", x.Tool.ItemId), x.PerHour, x.Tool.PerEvent, 1,
+            $"toolbelt: {x.Tool.Quantity:N0} equipped, lasts {HoursText(x.Tool.Quantity / x.PerHour)}")).ToList();
+        return r with { Costs = [.. r.Costs, .. extra] };
+    }
+
+    /// <summary>
+    /// Food eaten per hour for a damage rate: every HP lost is healed by auto-eat, HealPerFood per food,
+    /// and a meal is free with the food preservation chance. The column is named after the food.
+    /// </summary>
+    private (CalcColumnDto Column, Func<double, double?> PerHour) FoodRate(ModifierSet mods, string entity, string? foodId)
+    {
+        if (foodId is null || lk.Data.Get("Item", foodId) is not { } food) return (Col("food", "Food / h", "number"), _ => null);
+        var (heal, _, pres) = SurvivalInfo.FoodStats(mods, entity, food);
+        return (Col("food", $"{food.DisplayName} / h", "number", true), dmg => heal > 0 ? dmg / heal * (1 - pres) : null);
+    }
+
+    private static string HoursText(double h) =>
+        double.IsInfinity(h) ? "forever" : h < 1 ? $"{Math.Max(1, Math.Round(h * 60))} min" : h < 48 ? $"{h:0.#} h" : $"{h / 24:0.#} d";
 
     private static CalcColumnDto Col(string key, string label, string format, bool sortable = false, bool primary = false) =>
         new(key, label, format, sortable, primary);

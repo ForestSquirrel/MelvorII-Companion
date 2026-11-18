@@ -172,6 +172,22 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
         return (SkillFood.With(mods, foodId is null ? null : Data.Get("Item", foodId), entity), State);
     }
 
+    /// <summary>
+    /// Consumable tools of the loadout for this action. Quantity: the save's toolbelt count for an
+    /// unchanged slot, else the bank's count; a tool you don't own (a what-if) or unlimited supplies: plenty.
+    /// </summary>
+    private IReadOnlyList<ToolUse> Tools(string entity, SimRequest req, ModifierSet mods, GameObject action)
+    {
+        var saved = save?.Current?.ReadToolbelts().GetValueOrDefault(entity) ?? new Dictionary<string, (string Item, int Quantity)>();
+        var slots = new Dictionary<string, (string Item, int Quantity)>(saved, StringComparer.Ordinal);
+        foreach (var (slot, item) in req.Toolbelt ?? [])
+            if (string.IsNullOrEmpty(item)) slots.Remove(slot);
+            else slots[slot] = (item, saved.TryGetValue(slot, out var had) && had.Item == item ? had.Quantity : (int)Math.Min(int.MaxValue, Bank?.GetValueOrDefault(item) ?? 0));
+        const long Plenty = long.MaxValue / 4;
+        return ToolbeltUse.For(Data, mods, entity, slots, action)
+            .Select(t => t with { Quantity = req.Unlimited || t.Quantity <= 0 ? Plenty : t.Quantity }).ToList();
+    }
+
     // ---------- Rare targets and history ----------
 
     /// <summary>Rare things of an action with the calculator's rates for the save as it is (no loadout changes).</summary>
@@ -356,7 +372,16 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
                         && tb.TryGetProperty("CanEquipQuantity", out var cq) && cq.ValueKind == JsonValueKind.True;
                     return new SimToolbeltSlot(s.Id, eq.Item, Math.Max(eq.Quantity, 1), canQty);
                 }).ToList();
-                result = new ThievingSim(recipe, At, xp, survival, food, slots, Name, stop, req.Seed).WithAurora(aurora).Run();
+                var overrideNow = new Dictionary<string, string?>(req.Toolbelt ?? []);
+                void Depleted(string slot)
+                {
+                    overrideNow[slot] = null;
+                    mods = Loadout(entity, req with { Toolbelt = overrideNow }, foodId).Mods;
+                    auroraMods = AuroraFor(entity, mods, state).WithBonuses;
+                    cache.Clear();
+                }
+                result = new ThievingSim(recipe, At, xp, survival, food, slots, Name, stop, req.Seed).WithAurora(aurora)
+                    .WithTools(Tools(entity, req, mods, recipe), Depleted, Name).Run();
                 break;
             }
             case "hunting":
@@ -390,7 +415,14 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
                                 e.TryGetProperty("IsCollectable", out var ic) && ic.ValueKind == JsonValueKind.True)).ToList()
                             : new List<(string, int, double, bool)>();
                         return (sp?.DisplayName ?? sid, (IReadOnlyList<(string, int, double, bool)>)extras);
-                    }, stop, req.Seed).WithAurora(aurora).Run();
+                    }, stop, req.Seed).WithAurora(aurora).WithTools(Tools(entity, req, mods, animal), slot =>
+                    {
+                        var overrideNow = new Dictionary<string, string?>(req.Toolbelt ?? []) { [slot] = null };
+                        req = req with { Toolbelt = overrideNow };
+                        mods = Loadout(entity, req, foodId).Mods;
+                        auroraMods = AuroraFor(entity, mods, state).WithBonuses;
+                        cache.Clear();
+                    }, Name).Run();
                 break;
             }
             default:
@@ -406,7 +438,13 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
                     var e = Data.Get("AstrologyItemEvent", id) ?? Data.Get("AstrologyTableEvent", id) ?? Data.Get("AstrologyObservationEvent", id) ?? Data.Get("AstrologyBonusesEvent", id);
                     return e is null || state is null || !e.Json.TryGetProperty("Requirements", out var r) || state.AllMet(r) == true;
                 }
-                result = new AstrologySim(Data, At, xp, ReqMet, stop, req.Seed).WithAurora(aurora).Run();
+                result = new AstrologySim(Data, At, xp, ReqMet, stop, req.Seed).WithAurora(aurora).WithTools(Tools(entity, req, mods, con), slot =>
+                {
+                    req = req with { Toolbelt = new Dictionary<string, string?>(req.Toolbelt ?? []) { [slot] = null } };
+                    mods = Loadout(entity, req, foodId).Mods;
+                    auroraMods = AuroraFor(entity, mods, state).WithBonuses;
+                    cache.Clear();
+                }, Name).Run();
                 break;
             }
         }
