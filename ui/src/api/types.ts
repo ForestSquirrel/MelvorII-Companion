@@ -127,6 +127,17 @@ export interface EquipmentInfo {
   ammoType?: string;
 }
 
+/** Toolbelt capability: the slot it fits, bonuses while equipped, when a stackable item is used up. */
+export interface ToolbeltInfo {
+  slot: string;
+  slotName: string;
+  requirement?: string;
+  effects: EffectLine[];
+  stackable: boolean;
+  /** "10% chance per item gained (Herblore)". */
+  usedUp: string[];
+}
+
 export interface InputRef {
   ref: ObjectRef;
   quantity?: number;
@@ -144,6 +155,8 @@ export interface ItemDetail extends ItemSummary {
   cycleGroup?: number;
   /** Present for gear. */
   equipment?: EquipmentInfo;
+  /** Present for skill/combat toolbelt items (skill gear, potions, utilities). */
+  toolbelt?: ToolbeltInfo;
   /** Openable items: what one opening gives (one roll on the table + guaranteed items). */
   contents?: Drop[];
 }

@@ -3,7 +3,7 @@ import type { EdgeRole, IndexEdge, ItemSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { EdgeRow } from "../components/EdgeRow";
 import { DropTable } from "../components/DropTable";
-import { EquipmentPanel } from "../components/EquipmentPanel";
+import { EquipmentPanel, ToolbeltPanel } from "../components/EquipmentPanel";
 import { useNavigation } from "../data/Navigation";
 import { formatFound, formatNumber, formatOwned, formatPrice } from "../lib/format";
 import { useItemDetail } from "../data/GameDataContext";
@@ -188,6 +188,7 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
         </header>
 
         {detail.equipment ? <EquipmentPanel equipment={detail.equipment} /> : null}
+        {detail.toolbelt ? <ToolbeltPanel toolbelt={detail.toolbelt} /> : null}
 
         {detail.contents ? (
           <section className="panel contents-panel">

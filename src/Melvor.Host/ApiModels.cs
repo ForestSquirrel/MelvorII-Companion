@@ -35,6 +35,10 @@ public sealed record EquipmentDto(
     string Slot, string SlotName, IReadOnlyList<string> OccupiesSlots, string? Requirement,
     IReadOnlyList<StatDto> Stats, IReadOnlyList<EffectLineDto> Effects, IReadOnlyList<AttackDto> Attacks, string? AmmoType);
 
+/// <summary>Toolbelt capability: slot, requirement, bonuses while equipped, and when a stackable item gets used up.</summary>
+public sealed record ToolbeltDto(string Slot, string SlotName, string? Requirement, IReadOnlyList<EffectLineDto> Effects,
+    bool Stackable, IReadOnlyList<string> UsedUp);
+
 public sealed record AttackDto(string Id, string Name, double? Chance, IReadOnlyList<EffectLineDto> Lines);
 
 public sealed record EnemySummaryDto(
@@ -108,6 +112,8 @@ public sealed record ItemDetailDto(
     PriceDto? SellsFor, long? Owned, bool? Found, string? Description,
     IReadOnlyList<IndexEdgeDto> Sources, IReadOnlyList<IndexEdgeDto> Uses, int? CycleGroup,
     EquipmentDto? Equipment,
+    /// <summary>Skill/combat toolbelt items: the slot they fit and their bonuses while equipped.</summary>
+    ToolbeltDto? Toolbelt,
     /// <summary>Openable items (chests, geodes…): what one opening gives (one table roll + guaranteed items).</summary>
     IReadOnlyList<DropDto>? Contents);
 

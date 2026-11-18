@@ -1,4 +1,4 @@
-import type { EquipmentInfo, Stat } from "../api/types";
+import type { EquipmentInfo, Stat, ToolbeltInfo } from "../api/types";
 import { EffectText } from "./EffectText";
 
 function groupStats(stats: Stat[]): [string, Stat[]][] {
@@ -61,6 +61,50 @@ export function EquipmentPanel({ equipment, title = "Equipment" }: { equipment: 
         ) : (
           <p className="empty-inline">No stats.</p>
         )}
+      </div>
+    </section>
+  );
+}
+
+/** Toolbelt item: slot, requirement, bonuses while equipped and when it gets used up. */
+export function ToolbeltPanel({ toolbelt }: { toolbelt: ToolbeltInfo }) {
+  return (
+    <section className="panel equip-panel">
+      <header className="panel-head">
+        <div>
+          <h2 className="panel-title">Toolbelt</h2>
+          <p className="panel-subtitle">
+            {toolbelt.slotName}
+            {toolbelt.stackable ? " · stackable" : ""}
+            {toolbelt.requirement ? ` · requires ${toolbelt.requirement}` : ""}
+          </p>
+        </div>
+      </header>
+      <div className="panel-body equip-body">
+        <div className="equip-effects">
+          <h3 className="role-title">Special effects</h3>
+          {toolbelt.effects.length > 0 ? (
+            <ul className="effect-list">
+              {toolbelt.effects.map((e, i) => (
+                <li key={i}>
+                  <EffectText line={e} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="empty-inline">No bonuses.</p>
+          )}
+        </div>
+        {toolbelt.usedUp.length > 0 ? (
+          <div className="equip-effects">
+            <h3 className="role-title">Used up</h3>
+            <ul className="effect-list">
+              {toolbelt.usedUp.map((u, i) => (
+                <li key={i}>{u}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     </section>
   );

@@ -143,6 +143,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             Index.UsesOf(id).Select(Dto).ToList(),
             Index.CycleGroupOf(id),
             Equipment(i),
+            Toolbelt(i),
             Contents(id));
     }
 
@@ -177,6 +178,77 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         var reqHolder = new GameObject(item.Id, "EquipmentCapability", eq);
         return new EquipmentDto(slot, slot.Length > 0 ? lk.NameOf("EquipmentType", slot) : "", occupies.Select(o => lk.NameOf("EquipmentSlot", o)).ToList(),
             Skills.DescribeRequirements(reqHolder), stats, effects, attacks, ammo);
+    }
+
+    /// <summary>Toolbelt capability (skill gear, potions, combat utilities): slot, requirement, bonuses, consumption.</summary>
+    public ToolbeltDto? Toolbelt(GameObject item)
+    {
+        if (!item.Json.TryGetProperty("Capabilities", out var caps) || caps.ValueKind != JsonValueKind.Object
+            || !caps.TryGetProperty("MelvorBase:Toolbelt", out var tb) || tb.ValueKind != JsonValueKind.Object)
+            return null;
+        string slot = tb.TryGetProperty("FitsInSlot", out var f) && f.GetString() is { } fs ? fs : "";
+        var effects = tb.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object ? lk.Lines(b) : [];
+        bool stackable = tb.TryGetProperty("CanEquipQuantity", out var cq) && cq.ValueKind == JsonValueKind.True;
+        var usedUp = new List<string>();
+        if (tb.TryGetProperty("ConsumesOn", out var co) && co.ValueKind == JsonValueKind.Array)
+            foreach (var t in co.EnumerateArray())
+                if (UsedUp(t) is { } line) usedUp.Add(line);
+        var reqHolder = new GameObject(item.Id, "ToolbeltCapability", tb);
+        return new ToolbeltDto(slot, slot.Length > 0 ? lk.NameOf(slot) : "", Skills.DescribeRequirements(reqHolder), effects, stackable, usedUp);
+    }
+
+    /// <summary>One ConsumesOn trigger → "10% chance per item gained (Herblore)".</summary>
+    private string? UsedUp(JsonElement trigger)
+    {
+        if (!trigger.TryGetProperty("Type", out var tt) || tt.GetString() is not { } type) return null;
+        var d = trigger.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
+        string name = type[(type.IndexOf(':') + 1)..];
+        string evt = name switch
+        {
+            "CharacterTurnEnded" => "turn",
+            "GainExperience" => "XP gain",
+            "ArtisanPerformStep" => "recipe step",
+            "ArtisanCreateRecipe" => "item made",
+            "CharacterAttacked" => "attack",
+            "CharacterFightStarted" => "fight",
+            "CookRecipe" => "dish cooked",
+            "AgilityObstacleAttempted" => "obstacle attempt",
+            "MiningMineRock" => "rock mined",
+            "FarmingRecipeGrown" => "crop grown",
+            "FarmingRecipePlanted" => "crop planted",
+            "FarmingRecipeHarvested" => "harvest",
+            "ThievingActionPerformed" => "thieving action",
+            "ActionGainItem" => "item gained",
+            "ActionGainCurrency" => "currency gained",
+            "WoodcuttingDamageTree" => "tree hit",
+            "WoodcuttingCutTree" => "tree cut",
+            "FiremakingBurnRecipe" => "log burned",
+            "FishingFishRecipe" => "fish caught",
+            "AstrologyConstellationStudied" => "constellation studied",
+            "FoodEaten" => "food eaten",
+            "RanchingAnimalFed" => "animal fed",
+            "EnemyKilled" => "kill",
+            _ => Skills.Humanize(name).ToLowerInvariant(),
+        };
+        var parts = new List<string>();
+        if (d.ValueKind == JsonValueKind.Object)
+        {
+            if (d.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object
+                && c.TryGetProperty("Entity", out var en) && en.GetString() is { } entity)
+                parts.Add(Skills.Name(entity));
+            foreach (var key in new[] { "Recipe", "RecipeType", "Category", "Subcategory", "Enemy", "Currency", "Item", "Obstacle", "Constellation", "Animal" })
+                if (d.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { } vid)
+                    parts.Add(lk.NameOf(vid));
+            if (d.TryGetProperty("MinRecipeSteps", out var ms) && ms.ValueKind == JsonValueKind.Number)
+                parts.Add($"recipes with {ms.GetInt32()}+ steps");
+            if ((d.TryGetProperty("SuccessfulActionOnly", out var so) && so.ValueKind == JsonValueKind.True)
+                || (d.TryGetProperty("MustBeSuccessful", out var mb) && mb.ValueKind == JsonValueKind.True))
+                parts.Add("successful only");
+            if (d.TryGetProperty("FailedActionOnly", out var fo) && fo.ValueKind == JsonValueKind.True) parts.Add("failed only");
+        }
+        double chance = d.ValueKind == JsonValueKind.Object && d.TryGetProperty("Chance", out var ch) && ch.ValueKind == JsonValueKind.Number ? ch.GetDouble() : 1;
+        string head = chance >= 1 ? $"1 per {evt}" : $"{chance * 100:0.##}% chance per {evt}";
+        return parts.Count == 0 ? head : $"{head} ({string.Join(", ", parts)})";
     }
 
     /// <summary>{ "Attack": id, "Chance": p } → name, chance, hits and on-hit effects.</summary>
