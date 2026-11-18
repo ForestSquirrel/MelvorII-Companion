@@ -19,6 +19,7 @@ import type {
   SimSetup,
   SimSkill,
   SimTarget,
+  CombatSetup,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -65,6 +66,7 @@ export const api = {
   equipment: () => request<EquipmentState>("/api/equipment"),
   calcSkills: () => request<CalcSkill[]>("/api/calc"),
   combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
+  combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
   simSkills: () => request<SimSkill[]>("/api/sim"),
   simSetup: (skill: string) => request<SimSetup>(`/api/sim/${skill}`),
   simTargets: (skill: string, action: string) => request<SimTarget[]>(`/api/sim/${skill}/targets?action=${encodeURIComponent(action)}`),

@@ -596,6 +596,8 @@ export interface SimRequest {
   stopValue: number;
   stopTarget?: string;
   seed?: number;
+  /** Combat simulator: the Combat tab's gear and fighting setup. */
+  combat?: CombatRequest;
 }
 
 export interface SimAmount {

@@ -3511,3 +3511,11 @@ button.sync-badge:focus-visible,
   min-height: 84px;
   padding: 6px;
 }
+
+/* Combat simulator: the worn gear as a row of icons */
+.sim-gear {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0;
+}

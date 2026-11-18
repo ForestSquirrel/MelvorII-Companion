@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
+using Melvor.Core.Saves;
 
 namespace Melvor.Calc;
 
@@ -18,7 +19,7 @@ public sealed record CombatSetupInput(
 /// <summary>Totals of a combat run (counts, damage by cause, resources, XP, drops, effect uptime).</summary>
 public sealed class CombatTally
 {
-    public long Ticks, FightTicks, Kills, Deaths;
+    public long Ticks, FightTicks, Kills, Deaths, Events;
     public long PlayerTurns, PlayerAttacks, PlayerHits, EnemyTurns, EnemyAttacks, EnemyHits, PlayerStunnedTurns, EnemyStunnedTurns;
     public double FoodEaten, FoodHealed, PrayerPoints, PrayerXp;
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
@@ -26,6 +27,8 @@ public sealed class CombatTally
     public readonly Dictionary<string, double> Healed = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Xp = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Drops = new(StringComparer.Ordinal);
+    /// <summary>How many kills dropped each item (not the quantity).</summary>
+    public readonly Dictionary<string, long> DropEvents = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Used = new(StringComparer.Ordinal);
     /// <summary>Effect applications: "player:MelvorBase:Bleed" = on the player.</summary>
     public readonly Dictionary<string, long> Applied = new(StringComparer.Ordinal);
@@ -129,6 +132,9 @@ public sealed class CombatEngine
     private bool _dirty = true;
     private ModifierSet _base;
     private readonly string _playerStyle, _playerElement;
+    private readonly Dictionary<string, int> _levels;
+    private Dictionary<string, double>? _xpNow;
+    private readonly Dictionary<string, string> _levelOfSkill = new(StringComparer.Ordinal);
     private State _state = State.Idle;
     private int _spawnTicks;
     private bool _spawnNextQueued;
@@ -162,10 +168,13 @@ public sealed class CombatEngine
         _defs = CombatDefs.Of(_data);
         _rng = seed is { } s ? new Random(s) : new Random();
         _p.Other = _e; _e.Other = _p;
+        _levels = new Dictionary<string, int>(input.Levels, StringComparer.Ordinal);
+        foreach (var lvl in _data.OfType("CombatLevel"))
+            if (lvl.Json.TryGetProperty("Component", out var lc) && ActionCtx.Str(lc, "Entity") is { } skillEntity) _levelOfSkill[skillEntity] = lvl.Id;
         _enemyStances = CombatFight.EnemyStances(input.Enemy);
         _enemyStance = _enemyStances[0].Stance;
         _base = BaseMods(input.PlayerMods);
-        var probe = CombatFight.PlayerSetup(_data, input.Levels, input.Loadout, _base, 0);
+        var probe = CombatFight.PlayerSetup(_data, _levels, input.Loadout, _base, 0);
         _playerStyle = _data.Get("AttackStance", probe.StanceId) is { } pst ? ActionCtx.Str(pst.Json, "CombatStyle") ?? "" : "";
         _playerElement = probe.ElementId;
 
@@ -347,7 +356,7 @@ public sealed class CombatEngine
         foreach (var e in effects)
             mods.Add(new ModifierSource("Effect", $"{e.Def.Name} on {(e.Target.IsPlayer ? "you" : "the enemy")}"), e.Def.Modifiers!.Value, e.ModMult,
                 new Dictionary<string, string> { ["Component"] = ModifierSet.ComponentKey(CombatFight.Entity, e.Target.IsPlayer ? "Player" : "Enemy") });
-        var p = CombatModel.Compute(_data, CombatFight.PlayerSetup(_data, _in.Levels, _in.Loadout, mods, Darkness));
+        var p = CombatModel.Compute(_data, CombatFight.PlayerSetup(_data, _levels, _in.Loadout, mods, Darkness));
         var en = CombatModel.Compute(_data, CombatFight.EnemySetup(_in.Enemy, _enemyStance, mods));
         string dp = _p.DamageType, de = _e.DamageType;
         return new StatState
@@ -408,6 +417,7 @@ public sealed class CombatEngine
             long dt = NextEvent();
             if (dt > 1) Advance(dt - 1);
             DoTick();
+            Tally.Events++;
         }
     }
 
@@ -554,9 +564,38 @@ public sealed class CombatEngine
     {
         Tally.Kills++;
         var e = S(_e);
-        foreach (var (skill, per, pct) in _xp)
-            CombatTally.Add(Tally.Xp, skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));
+        foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));
         if (_dropsLoot) RollLoot();
+    }
+
+    /// <summary>
+    /// Tracks levels from these starting XP values: a combat level going up changes the player's stats
+    /// (as in game, from the next stat read). Without it levels stay as given.
+    /// </summary>
+    public CombatEngine WithProgress(IReadOnlyDictionary<string, double> startXp)
+    {
+        _xpNow = new Dictionary<string, double>(startXp, StringComparer.Ordinal);
+        return this;
+    }
+
+    public int LevelOf(string skill) => ExperienceTable.LevelFromXp(_xpNow?.GetValueOrDefault(skill) ?? 0);
+
+    private void AddXp(string skill, double amount, bool countInTotal = true)
+    {
+        if (countInTotal) CombatTally.Add(Tally.Xp, skill, amount);
+        if (_xpNow is null) return;
+        double before = _xpNow.GetValueOrDefault(skill);
+        int l0 = ExperienceTable.LevelFromXp(before);
+        _xpNow[skill] = before + amount;
+        int l1 = ExperienceTable.LevelFromXp(before + amount);
+        if (l1 == l0) return;
+        Log.Add(new SimLogEntry(Tally.Hours, "level", skill, $"{skill.Replace("MelvorBase:", "")} level {l1}"));
+        if (_levelOfSkill.TryGetValue(skill, out var lvlId))
+        {
+            _levels[lvlId] = l1;
+            _cache.Clear();
+            Dirty();
+        }
     }
 
     private void RollLoot()
@@ -569,6 +608,7 @@ public sealed class CombatEngine
             if (_data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
                 && c.TryGetProperty("MelvorBase:Bury", out _) && Roll(_buriableDoubling)) qty *= 2;
             CombatTally.Add(Tally.Drops, id, qty);
+            Tally.DropEvents[id] = Tally.DropEvents.GetValueOrDefault(id) + 1;
         }
         if (d.TryGetProperty("FixedItems", out var fi))
             foreach (var x in fi.EnumerateArray())
@@ -601,6 +641,7 @@ public sealed class CombatEngine
                     long q = Inclusive((int)ActionCtx.Num(x, "MinQuantity"), (int)ActionCtx.Num(x, "MaxQuantity"));
                     if (Roll(_currencyDoubling)) q *= 2;
                     CombatTally.Add(Tally.Drops, id, q);
+                    Tally.DropEvents[id] = Tally.DropEvents.GetValueOrDefault(id) + 1;
                 }
     }
 
@@ -885,8 +926,13 @@ public sealed class CombatEngine
         foreach (var e in f.AttackedSubs.ToArray()) EffectAttacked(e, hit);
         if (f.IsPlayer && hit && health > 0)
         {
-            foreach (var (skill, per, pct) in _xp) CombatTally.Add(Tally.Xp, skill, per * (1 + pct) * health);
-            if (_prayers.Count > 0) Tally.PrayerXp += Math.Sqrt(3.0 + 0.2 * health * _prayerBaseCost);
+            foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (1 + pct) * health);
+            if (_prayers.Count > 0)
+            {
+                double px = Math.Sqrt(3.0 + 0.2 * health * _prayerBaseCost);
+                Tally.PrayerXp += px;
+                AddXp("MelvorBase:Prayer", px, countInTotal: false);
+            }
         }
     }
 

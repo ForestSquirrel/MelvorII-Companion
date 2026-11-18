@@ -114,7 +114,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
         />
       ) : null}
       {!pickingSave && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} target={calcTarget} /> : null}
-      {!pickingSave && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} onEditCombat={() => setScreen("loadout")} /> : null}
       {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
     </NavigationContext.Provider>

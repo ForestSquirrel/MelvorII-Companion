@@ -52,7 +52,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     private const int SimKills = 300;
     private const double SimHours = 10;
 
-    private Dictionary<string, int> Levels()
+    internal Dictionary<string, int> Levels()
     {
         var xp = save?.Current?.ReadExperience() ?? new Dictionary<string, double>();
         return Data.OfType("CombatLevel").ToDictionary(l => l.Id, l =>
@@ -62,9 +62,12 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         }, StringComparer.Ordinal);
     }
 
-    public CombatDto Compute(CombatRequest req)
+    /// <summary>A combat request resolved against the save: levels, the loadout, modifiers with and without food.</summary>
+    internal sealed record Resolved(Dictionary<string, int> Levels, CombatLoadout Loadout, IReadOnlyList<string> StanceIds,
+        ModifierSet Mods, ModifierSet WithoutFood, string? Food, string? SavedFood, string? Imbuement);
+
+    internal Resolved Resolve(CombatRequest req, IReadOnlyDictionary<string, string?>? combatToolbelt = null)
     {
-        var clock = Stopwatch.StartNew();
         var current = save?.Current;
         var levels = Levels();
         var gear = req.Equipment ?? current?.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied)
@@ -86,8 +89,25 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         string? savedImbuement = current?.ReadSelectedSpell().Imbuement;
         string? imbuement = req.Imbuement switch { null or "" => savedImbuement, "none" => null, var i => i };
 
-        var withoutFood = PlayerModifiers.Build(Data, current, wornOverride: gear);
+        var tbOver = combatToolbelt is null ? null : new Dictionary<string, IReadOnlyDictionary<string, string?>> { [CombatFight.Entity] = combatToolbelt };
+        var withoutFood = PlayerModifiers.Build(Data, current, tbOver, gear);
         var mods = SkillFood.With(withoutFood, food is null ? null : Data.Get("Item", food), CombatFight.Entity);
+        return new Resolved(levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement);
+    }
+
+    /// <summary>Just the fighting setup (stances, spells, prayers, food, imbuement choices) for a request.</summary>
+    public CombatSetupDto SetupFor(CombatRequest req)
+    {
+        var r = Resolve(req);
+        return Setup(r.Levels, r.Loadout, r.StanceIds, r.SavedFood, r.Imbuement);
+    }
+
+    public CombatDto Compute(CombatRequest req)
+    {
+        var clock = Stopwatch.StartNew();
+        var (levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement) = Resolve(req);
+        string stance = loadout.StanceId!;
+        var gear = loadout.Equipment;
         var combatFood = food is null ? null : new CombatFood(food, null, withoutFood);
 
         // Player stats without an enemy (no triangle, no darkness), with prayers.

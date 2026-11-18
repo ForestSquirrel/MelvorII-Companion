@@ -31,7 +31,7 @@ public sealed record SimTargetDto(string Id, string Name, string? Icon, string K
 
 public sealed record SimRequest(
     string Action, Dictionary<string, string?>? Toolbelt, string? Food, long? FoodCount, string? Trap, bool Trapless, bool Bait,
-    bool Unlimited, string StopKind, double StopValue, string? StopTarget, int? Seed);
+    bool Unlimited, string StopKind, double StopValue, string? StopTarget, int? Seed, CombatRequest? Combat = null);
 
 public sealed record SimAmountDto(ObjectRefDto Item, double Total, double PerHour, double? Expected);
 
@@ -46,10 +46,10 @@ public sealed record SimResultDto(
     IReadOnlyList<SimLogDto> Log, IReadOnlyList<SimTargetDto> Targets, SurvivalDto? Survival, ObjectRefDto? Food, long? FoodAtStart);
 
 /// <summary>Per-tick simulators (Thieving, Hunting, Astrology) fed by the save and a loadout chosen in the UI.</summary>
-internal sealed class SimView(Lookups lk, SaveWatcher? save)
+internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView combat, EnemyView enemies)
 {
     private static readonly (string Key, string Entity)[] SimSkills =
-        [("thieving", Thieving.Entity), ("hunting", Hunting.Entity), ("astrology", Melvor.Calc.Astrology.Entity)];
+        [("thieving", Thieving.Entity), ("hunting", Hunting.Entity), ("astrology", Melvor.Calc.Astrology.Entity), ("combat", CombatFight.Entity)];
 
     private GameData Data => lk.Data;
     private PlayerState? State => save?.Current is { } s ? new PlayerState(s) : null;
@@ -58,7 +58,9 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
     public IReadOnlyList<SimSkillDto> List()
     {
         var state = State;
-        return SimSkills.Select(s => new SimSkillDto(s.Key, Skills.Name(s.Entity), Skills.Icon(s.Entity), state?.Level(s.Entity) ?? 99)).ToList();
+        return SimSkills.Select(s => s.Key == "combat"
+            ? new SimSkillDto(s.Key, "Combat", Skills.Icon("MelvorBase:Attack"), state?.Level("MelvorBase:Hitpoints") ?? 99)
+            : new SimSkillDto(s.Key, Skills.Name(s.Entity), Skills.Icon(s.Entity), state?.Level(s.Entity) ?? 99)).ToList();
     }
 
     private static string? EntityOf(string key) => SimSkills.FirstOrDefault(s => s.Key == key).Entity;
@@ -67,6 +69,7 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
 
     public SimSetupDto? Setup(string key)
     {
+        if (key == "combat") return CombatSetup();
         if (EntityOf(key) is not { } entity) return null;
         var state = State;
         var bank = Bank;
@@ -107,7 +110,18 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
                 break;
         }
 
-        // Toolbelt: the skill's slots (EntityConfig.ToolbeltSlots) and every item whose FitsInSlot is the slot's type.
+        var slots = ToolbeltSlotDtos(entity);
+        var foods = new List<SimFoodDto>();
+        if (key == "thieving") foods = FoodChoices(entity);
+        string? savedFood = save?.Current?.ReadSelectedFood(entity);
+        return new SimSetupDto(key, Skills.Name(entity), Skills.Icon(entity), level, state?.Xp.GetValueOrDefault(entity) ?? ExperienceTable.XpForLevel(99),
+            key == "thieving", actions, slots, savedFood is null ? null : Item(savedFood), foods);
+    }
+
+    /// <summary>The skill's toolbelt slots (EntityConfig.ToolbeltSlots) and every item whose FitsInSlot is the slot's type.</summary>
+    private List<SimSlotDto> ToolbeltSlotDtos(string entity)
+    {
+        var bank = Bank;
         var saved = save?.Current?.ReadToolbelts().GetValueOrDefault(entity);
         var slots = new List<SimSlotDto>();
         foreach (var (slotId, slot) in ToolbeltSlots(entity))
@@ -120,10 +134,14 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
             int x = grid.ValueKind == JsonValueKind.Object ? (int)ActionCtx.Num(grid, "X") : 0, y = grid.ValueKind == JsonValueKind.Object ? (int)ActionCtx.Num(grid, "Y") : slots.Count;
             slots.Add(new SimSlotDto(slotId, slot.DisplayName ?? slotId, x, y, current, choices));
         }
+        return slots;
+    }
 
-        // Food: every food (any heals with auto-eat); the ones with a bonus in this skill first.
+    /// <summary>Every food (any heals with auto-eat); the ones with a bonus in this skill first.</summary>
+    private List<SimFoodDto> FoodChoices(string entity)
+    {
+        var bank = Bank;
         var foods = new List<SimFoodDto>();
-        if (key == "thieving")
         {
             var mods = PlayerModifiers.Build(Data, save?.Current);
             foreach (var f in Data.OfType("Item").Where(i => SkillFood.Bonuses(i) is not null || FoodCap(i) is not null))
@@ -136,9 +154,7 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
             }
             foods = foods.OrderByDescending(f => f.Bonus is not null).ThenByDescending(f => f.Owned > 0).ThenByDescending(f => f.Healing).ToList();
         }
-        string? savedFood = save?.Current?.ReadSelectedFood(entity);
-        return new SimSetupDto(key, Skills.Name(entity), Skills.Icon(entity), level, state?.Xp.GetValueOrDefault(entity) ?? ExperienceTable.XpForLevel(99),
-            key == "thieving", actions, slots, savedFood is null ? null : Item(savedFood), foods);
+        return foods;
     }
 
     private static bool Met(PlayerState? state, GameObject o)
@@ -150,7 +166,7 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
         return true;
     }
 
-    private IEnumerable<(string Id, GameObject Slot)> ToolbeltSlots(string entity)
+    internal IEnumerable<(string Id, GameObject Slot)> ToolbeltSlots(string entity)
     {
         if (Data.Get(GameData.EntityConfigType, entity) is not { } cfg || !cfg.Json.TryGetProperty("ToolbeltSlots", out var ts)) yield break;
         foreach (var s in ts.EnumerateArray())
@@ -193,6 +209,7 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
     /// <summary>Rare things of an action with the calculator's rates for the save as it is (no loadout changes).</summary>
     public IReadOnlyList<SimTargetDto> Targets(string key, string actionId)
     {
+        if (key == "combat") return CombatTargets(actionId, null);
         if (EntityOf(key) is not { } entity) return [];
         var state = State;
         var mods = PlayerModifiers.Build(Data, save?.Current);
@@ -325,6 +342,7 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
 
     public SimResultDto? Run(string key, SimRequest req)
     {
+        if (key == "combat") return RunCombat(req);
         if (EntityOf(key) is not { } entity) return null;
         if (req.StopKind == "event" && (req.StopTarget is null || Targets(key, req.Action).FirstOrDefault(t => t.Id == req.StopTarget) is not { PerHour: > 0 } && req.StopTarget != "death"))
             throw new InvalidOperationException("That can't happen with this action (no chance of it here), so the simulation would never stop.");

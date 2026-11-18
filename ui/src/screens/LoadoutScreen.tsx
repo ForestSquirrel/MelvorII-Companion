@@ -6,6 +6,7 @@ import type { IconOption } from "../components/IconPicker";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber, formatOwned } from "../lib/format";
+import { getCombatLoadout, setCombatLoadout } from "../data/combatLoadout";
 import { CombatPanel } from "./CombatPanel";
 
 /** slot id → what is in it. `blockedBy` marks a slot taken by a two-handed item elsewhere. */
@@ -58,6 +59,16 @@ function gearFrom(entries: EquippedEntry[], byId: Map<string, Equippable>): Gear
   return gear;
 }
 
+/** Gear from worn items (slot → item id), e.g. edits kept from an earlier visit to the tab. */
+function gearFromWorn(worn: Record<string, string>, byId: Map<string, Equippable>): Gear {
+  let gear: Gear = {};
+  for (const [slot, id] of Object.entries(worn)) {
+    const item = byId.get(id);
+    if (item) gear = equip(gear, slot, item);
+  }
+  return gear;
+}
+
 function totals(gear: Gear): Stat[] {
   const sum = new Map<string, Stat>();
   for (const entry of Object.values(gear)) {
@@ -94,9 +105,15 @@ export function LoadoutScreen({ hostConnected }: { hostConnected: boolean }) {
 function LoadoutEditor({ state, version }: { state: EquipmentState; version: string }) {
   const byId = useMemo(() => new Map(state.equippable.map((e) => [e.item.id, e])), [state.equippable]);
   const sources = useMemo(() => [CURRENT, ...Object.keys(state.loadouts)], [state.loadouts]);
-  const [source, setSource] = useState(CURRENT);
-  const [gear, setGear] = useState<Gear>(() => gearFrom(state.equipped, byId));
-  const [dirty, setDirty] = useState(false);
+  // Start where the user left the tab (edits survive switching screens).
+  const kept = getCombatLoadout();
+  const [source, setSource] = useState(sources.includes(kept.source) ? kept.source : CURRENT);
+  const [dirty, setDirty] = useState(kept.dirty && !!kept.equipment);
+  const [gear, setGear] = useState<Gear>(() =>
+    kept.dirty && kept.equipment
+      ? gearFromWorn(kept.equipment, byId)
+      : gearFrom(source === CURRENT ? state.equipped : (state.loadouts[source] ?? []), byId),
+  );
 
   // Follow the save while the user hasn't edited (a save sync must not throw edits away). The game
   // autosaves every few seconds: only rebuild when the worn gear actually changed.
@@ -130,6 +147,10 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
     return m;
   }, [gear]);
   const rows = [...new Set(state.slots.map((s) => s.y))].sort((a, b) => a - b);
+  // Share with the combat simulator: the save's gear needs no list, anything else does.
+  useEffect(() => {
+    setCombatLoadout({ source, dirty, equipment: dirty || source !== CURRENT ? wornMap : undefined });
+  }, [wornMap, dirty, source]);
 
   return (
     <div className="screen loadout-screen">

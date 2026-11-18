@@ -8,6 +8,7 @@ import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { formatNumber } from "../lib/format";
+import { getCombatLoadout, setCombatLoadout } from "../data/combatLoadout";
 
 const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
 
@@ -35,7 +36,8 @@ const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "praye
  * like "chance to inflict Bleed on hit"), and a fight against every enemy.
  */
 export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string, string>; version: string; gearPanel: ReactNode }) {
-  const [setup, setSetup] = useState<Omit<CombatRequest, "equipment">>({});
+  const [setup, setSetup] = useState<Omit<CombatRequest, "equipment">>(() => getCombatLoadout().setup);
+  useEffect(() => setCombatLoadout({ setup }), [setup]);
   const [result, setResult] = useState<CombatResult>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
