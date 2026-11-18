@@ -18,6 +18,11 @@ public sealed class PlayerState
     public IReadOnlyDictionary<string, ConstellationNodes> Astrology { get; }
     public IReadOnlySet<string> ToolbeltItems { get; }
     public IReadOnlySet<string> WornItems { get; }
+    /// <summary>Agility technique → level (uncapped curve; requirement levels never exceed a cap).</summary>
+    public IReadOnlyDictionary<string, int> TechniqueLevels { get; }
+    /// <summary>Hunting journal levels of every animal with an entry.</summary>
+    public IReadOnlyList<int> JournalLevels { get; }
+    public (int RareSpecies, int Collectables) JournalCounts { get; }
 
     public PlayerState(SaveFile save)
     {
@@ -29,6 +34,9 @@ public sealed class PlayerState
         ToolbeltItems = save.ReadToolbelts().Values.SelectMany(s => s.Values.Select(v => v.Item)).ToHashSet(StringComparer.Ordinal);
         WornItems = save.ReadEquipment()?.Slots.Where(s => s.ItemId is not null).Select(s => s.ItemId!).ToHashSet(StringComparer.Ordinal)
             ?? new HashSet<string>();
+        TechniqueLevels = save.ReadAgilityTechniques().ToDictionary(kv => kv.Key, kv => MoreProgressReader.TechniqueLevel(kv.Value, 999), StringComparer.Ordinal);
+        JournalLevels = save.ReadHuntingJournal().Values.Select(e => MoreProgressReader.JournalLevel(e.Xp)).ToList();
+        JournalCounts = save.ReadHuntingJournalCounts();
     }
 
     public int Level(string skill) => ExperienceTable.LevelFromXp(Xp.GetValueOrDefault(skill));
@@ -79,6 +87,16 @@ public sealed class PlayerState
                 return count >= Value("Count");
             case "MelvorBase:AstrologyMajorNodeUnlocked":
                 return Str("MajorNode") is { } major && Astrology.Values.Any(n => n.Major.Contains(major));
+            case "MelvorBase:AgilityTechniqueLevel":
+                return Str("Technique") is { } tech && TechniqueLevels.GetValueOrDefault(tech, 1) >= Value("Level");
+            case "MelvorBase:AgilityNumTechniquesLevel":
+                return TechniqueLevels.Values.Count(l => l >= Value("Level")) >= Value("NumTechniques");
+            case "MelvorBase:HuntingMaxLevelAnimals":
+                return JournalLevels.Count(l => l >= Value("Level")) >= Value("Count");
+            case "MelvorBase:HuntingUniqueRareSpeciesFound":
+                return JournalCounts.RareSpecies >= Value("Count");
+            case "MelvorBase:HuntingUniqueCollectablesFound":
+                return JournalCounts.Collectables >= Value("Count");
             case "MelvorBase:ValueStatistic":
                 return Str("Statistic") is { } simple ? Stats.Simple.GetValueOrDefault(simple) >= Value("Value") : null;
         }

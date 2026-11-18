@@ -28,6 +28,8 @@ public static class PlayerModifiers
         var set = new ModifierSet();
         set.NotYetRead.AddRange(Pending);
         if (save is null) return set;
+        var xp = save.ReadExperience();
+        set.LevelOf = skill => ExperienceTable.LevelFromXp(xp.GetValueOrDefault(skill));
 
         // Equipment: each worn item's bonuses, and set bonuses whose item count is reached.
         var worn = save.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied).Select(s => s.ItemId!).ToHashSet()

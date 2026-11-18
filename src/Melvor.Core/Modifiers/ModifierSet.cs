@@ -50,6 +50,7 @@ public sealed class ModifierSet
         NotYetRead.AddRange(other.NotYetRead);
         Notes.AddRange(other.Notes);
         Guild = other.Guild;
+        LevelOf ??= other.LevelOf;
     }
 
     /// <summary>Adds a bonuses block { Global[], Component[] } (or a bare component modifier list) × multiplier.</summary>
@@ -68,6 +69,24 @@ public sealed class ModifierSet
 
     private IReadOnlyDictionary<string, string>? _placeholders;
 
+    /// <summary>
+    /// Skill level lookup for modifiers that scale with a level (Scaling { Type: Level, Data.Experience.Entity }):
+    /// value × level, as LevelModifierScaling does. Without it such modifiers are listed, not counted.
+    /// </summary>
+    public Func<string, int>? LevelOf { get; set; }
+
+    private (double Value, string? Unevaluated) Evaluate(JsonElement m, double multiplier)
+    {
+        double v = Num(m, "Value") * multiplier;
+        if (LevelOf is not null && m.TryGetProperty("Scaling", out var s) && s.ValueKind == JsonValueKind.Object
+            && s.TryGetProperty("Type", out var t) && t.GetString() == "MelvorBase:Level"
+            && s.TryGetProperty("Data", out var d) && d.TryGetProperty("Experience", out var ex) && ex.TryGetProperty("Entity", out var en)
+            && en.GetString() is { } entity
+            && !(m.TryGetProperty("Condition", out var c) && c.ValueKind == JsonValueKind.Object))
+            return (v * LevelOf(entity), null);
+        return (v, Unevaluated(m));
+    }
+
     private void AddInner(ModifierSource source, JsonElement bonuses, double multiplier)
     {
         if (bonuses.ValueKind == JsonValueKind.Array)
@@ -80,7 +99,8 @@ public sealed class ModifierSet
             foreach (var m in g.EnumerateArray())
             {
                 if (!m.TryGetProperty("StatGroup", out var sg) || sg.GetString() is not { } group) continue;
-                _entries.Add(new ModifierEntry(source, null, group, EmptySet, Num(m, "Value") * multiplier, IsGlobal: true, null, Unevaluated(m)));
+                var (gv, gu) = Evaluate(m, multiplier);
+                _entries.Add(new ModifierEntry(source, null, group, EmptySet, gv, IsGlobal: true, null, gu));
             }
         if (bonuses.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Array)
             foreach (var m in c.EnumerateArray()) AddComponent(source, m, multiplier);
@@ -91,9 +111,10 @@ public sealed class ModifierSet
         if (!m.TryGetProperty("Stat", out var stat) || stat.ValueKind != JsonValueKind.Object) return;
         string statsType = stat.GetProperty("StatsType").GetString()!;
         string name = stat.GetProperty("Name").GetString()!;
-        _entries.Add(new ModifierEntry(source, statsType, name, ContextOf(m, "LocalContext", _placeholders), Num(m, "Value") * multiplier, IsGlobal: false,
+        var (v, u) = Evaluate(m, multiplier);
+        _entries.Add(new ModifierEntry(source, statsType, name, ContextOf(m, "LocalContext", _placeholders), v, IsGlobal: false,
             m.TryGetProperty("FromContext", out var fc) && fc.ValueKind == JsonValueKind.Object ? ContextOf(m, "FromContext", _placeholders) : null,
-            Unevaluated(m)));
+            u));
     }
 
     private static readonly IReadOnlySet<string> EmptySet = new HashSet<string>();

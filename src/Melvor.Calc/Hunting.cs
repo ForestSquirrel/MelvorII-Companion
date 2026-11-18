@@ -67,6 +67,13 @@ public static class Hunting
         if (baitItem is not null && j.TryGetProperty("BaitModifierTemplate", out var bt) && bt.ValueKind == JsonValueKind.Array)
             mods.Add(new ModifierSource("Bait", data.Get("Item", baitItem)?.DisplayName ?? baitItem), bt);
 
+        // Journal level bonuses (HuntingJournalBonus, every tier up to this animal's journal level), for this animal only.
+        int journalLevel = Melvor.Core.Saves.MoreProgressReader.JournalLevel(journal.TryGetValue(animal.Id, out var jEntry) ? jEntry.Xp : 0);
+        foreach (var jb in data.OfType("HuntingJournalBonus"))
+            if (ActionCtx.Num(jb.Json, "UnlockLevel") is var ul && ul <= journalLevel
+                && jb.Json.TryGetProperty("JournalModifierTemplate", out var jt) && jt.ValueKind == JsonValueKind.Array)
+                mods.Add(new ModifierSource("Journal", $"{animal.DisplayName} level {ul:0}"), jt);
+
         var a = new ActionCtx(mods, Entity, StatsType, "Action", ("Animal", animal.Id), ("Location", location), ("Tool", tool), ("TrapType", trapType));
 
         (double Min, double Max, ModifierTotal[] Parts) Range(string what, string baseMin, string baseMax)

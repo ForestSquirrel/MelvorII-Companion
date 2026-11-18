@@ -91,6 +91,26 @@ public class CalcTests
         Assert.Equal(0, set.Query("T:Xp", "PercentXPGained", xpCtx, willow).Total, 9);
     }
 
+    [Fact]
+    public void Level_scaled_modifiers_multiply_by_the_skill_level()
+    {
+        // Terra Major 2: +0.4 % rock break chance per Strength level (in-game 74 Strength → +29.6 %).
+        const string bonus = """
+        [ { "Stat": { "StatsType": "T:Mining", "Name": "PercentIncreaseRockBreakChance" }, "Value": 0.004,
+            "Scaling": { "Type": "MelvorBase:Level", "Data": { "Experience": { "Entity": "T:Strength", "Component": "Experience" } } },
+            "LocalContext": { "Component": { "Entity": "T:Mining", "Component": "Action" } } } ]
+        """;
+        var ctx = new HashSet<string> { ModifierSet.ComponentKey("T:Mining", "Action") };
+        var unknown = new ModifierSet();
+        unknown.Add(new ModifierSource("Test", "x"), Json(bonus), multiplier: 1);
+        Assert.Equal(0, unknown.Query("T:Mining", "PercentIncreaseRockBreakChance", ctx).Total, 9);
+        Assert.Single(unknown.Query("T:Mining", "PercentIncreaseRockBreakChance", ctx).Skipped);
+
+        var known = new ModifierSet { LevelOf = skill => skill == "T:Strength" ? 74 : 1 };
+        known.Add(new ModifierSource("Test", "x"), Json(bonus), multiplier: 1);
+        Assert.Equal(0.296, known.Query("T:Mining", "PercentIncreaseRockBreakChance", ctx).Total, 9);
+    }
+
     [GameDataFact]
     public void Woodcutting_without_modifiers_uses_base_values()
     {
@@ -228,7 +248,7 @@ public class SkillCalcTests
             foreach (var r in Hunting.All(TestEnv.Data, skills, mods, 99, null, noJournal, null, trap, true)) { Ok(r.XpPerHour); Ok(r.SecondsPerCatch); }
         foreach (var r in Agility.All(TestEnv.Data, skills, mods, 99, new Dictionary<string, double>())) Assert.False(double.IsNaN(r.XpPerHour));
         foreach (var r in Farming.All(TestEnv.Data, skills, mods, 99, "MelvorBase:Compost", true)) Ok(r.XpPerHourPerPlot);
-        foreach (var care in Enum.GetValues<RanchingCare>())
+        foreach (var care in new[] { RanchingCare.Basic, RanchingCare.Full, new RanchingCare(1, true, 8) })
             foreach (var r in Ranching.All(TestEnv.Data, mods, 99, care)) Ok(r.XpPerHour);
         Assert.Equal(22, Woodcutting.All(TestEnv.Data, skills, mods, 99).Count);
     }

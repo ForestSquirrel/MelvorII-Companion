@@ -130,6 +130,16 @@ public static class MoreProgressReader
         return result;
     }
 
+    /// <summary>The two counters written after the journal entries: unique rare species and collectables found.</summary>
+    public static (int RareSpecies, int Collectables) ReadHuntingJournalCounts(this SaveFile save)
+    {
+        if (!save.HasComponent("MelvorBase:Hunting", "Journal")) return (0, 0);
+        using var r = save.OpenComponent("MelvorBase:Hunting", "Journal");
+        int n = r.ReadInt32();
+        for (int i = 0; i < n; i++) { r.ReadString(); r.ReadBytes(r.ReadInt32()); }
+        return (r.ReadInt32(), r.ReadInt32());
+    }
+
     /// <summary>Agility technique → XP. AgilityTechniquesComponent: count × { technique, region { double xp, … } }.</summary>
     public static Dictionary<string, double> ReadAgilityTechniques(this SaveFile save)
     {

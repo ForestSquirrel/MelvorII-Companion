@@ -4,7 +4,18 @@ using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc;
 
-public enum RanchingCare { Basic, Full }
+/// <summary>
+/// Care given to each animal: the first <paramref name="Treats"/> treats in the animal's list, petting
+/// (animals that want pets), and the number of the same animal in the enclosure (pack bonuses).
+/// </summary>
+public sealed record RanchingCare(int Treats, bool Pet, int PackSize)
+{
+    public static readonly RanchingCare Basic = new(0, false, 1);
+    public static readonly RanchingCare Full = new(int.MaxValue, true, int.MaxValue);
+    public override string ToString() =>
+        $"{(Treats == 0 ? "no treats" : Treats == int.MaxValue ? "all treats" : $"{Treats} treat{(Treats > 1 ? "s" : "")}")}, {(Pet ? "petted" : "not petted")}, "
+        + (PackSize == int.MaxValue ? "full pack" : $"{PackSize} in enclosure");
+}
 
 public sealed record RanchingResult(
     string AnimalId, string Name, string? Icon, int LevelRequired, bool Unlocked,
@@ -46,14 +57,11 @@ public static class Ranching
         double child = Math.Min(life, Interval("BaseVariantInterval", "BaseVariantInterval"));
 
         double satisfaction = 0.9;
-        if (care == RanchingCare.Full)
-        {
-            if (j.TryGetProperty("Treats", out var tr) && tr.ValueKind == JsonValueKind.Array)
-                satisfaction += tr.EnumerateArray().Sum(t => ActionCtx.Num(t, "Satisfaction"));
-            if (j.TryGetProperty("RequiresPets", out var rp) && rp.ValueKind == JsonValueKind.True) satisfaction += 0.04;
-            if (j.TryGetProperty("PackSatisfactionBonuses", out var pk) && pk.ValueKind == JsonValueKind.Array)
-                satisfaction += pk.EnumerateArray().Sum(x => ActionCtx.Num(x, "Satisfaction"));
-        }
+        if (j.TryGetProperty("Treats", out var tr) && tr.ValueKind == JsonValueKind.Array)
+            satisfaction += tr.EnumerateArray().Take(care.Treats).Sum(t => ActionCtx.Num(t, "Satisfaction"));
+        if (care.Pet && j.TryGetProperty("RequiresPets", out var rp) && rp.ValueKind == JsonValueKind.True) satisfaction += 0.04;
+        if (j.TryGetProperty("PackSatisfactionBonuses", out var pk) && pk.ValueKind == JsonValueKind.Array)
+            satisfaction += pk.EnumerateArray().Where(x => care.PackSize >= ActionCtx.Num(x, "AnimalCount")).Sum(x => ActionCtx.Num(x, "Satisfaction"));
 
         Phase Evaluate(GameObject? variant, double weight)
         {
@@ -94,7 +102,7 @@ public static class Ranching
         var a1 = new ActionCtx(baseMods, Entity, StatsType, "Passive", ("Animal", animal.Id));
         var happy = a1.Q("FlatHappiness");
         double adultHappiness = Math.Max(0, 0.6 + satisfaction * 0.4 + happy.Total);
-        a1.Add("Happiness", adultHappiness, $"0.3 fed + 0.3 safe + 0.4 × satisfaction {satisfaction:0.##} + flat ({care} care)", ("FlatHappiness", happy));
+        a1.Add("Happiness", adultHappiness, $"0.3 fed + 0.3 safe + 0.4 × satisfaction {satisfaction:0.##} + flat ({care})", ("FlatHappiness", happy));
         a1.Add("Life", life / HourMs, $"child {child / HourMs:0.#} h, then a weighted adult variant",
             ("FlatLifespanInterval", a1.Q("FlatLifespanInterval")), ("PercentLifespanInterval", a1.Q("PercentLifespanInterval")),
             ("FlatBaseVariantInterval", a1.Q("FlatBaseVariantInterval")), ("PercentBaseVariantInterval", a1.Q("PercentBaseVariantInterval")));
@@ -125,8 +133,8 @@ public static class Ranching
                 double q = Math.Max(1, (int)((ActionCtx.Num(e, "Quantity") + flatEat.Total) * (1 + pctEat.Total))) * (1 - Math.Clamp(foodKeep.Total, 0, 1));
                 costs.Add(new IngredientRate(e.GetProperty("Item").GetString()!, "Item", q, q * HourMs / foodInterval));
             }
-        if (care == RanchingCare.Full && j.TryGetProperty("Treats", out var treats) && treats.ValueKind == JsonValueKind.Array)
-            foreach (var t in treats.EnumerateArray())
+        if (j.TryGetProperty("Treats", out var treats) && treats.ValueKind == JsonValueKind.Array)
+            foreach (var t in treats.EnumerateArray().Take(care.Treats))
             {
                 double q = ActionCtx.Num(t, "Quantity");
                 costs.Add(new IngredientRate(t.GetProperty("Item").GetString()!, "Item", q, q / 24));
