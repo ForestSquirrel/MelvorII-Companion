@@ -125,7 +125,7 @@ export interface ItemDetailScreenProps {
 }
 
 export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenProps) {
-  const { detail: loaded, error } = useItemDetail(item.id);
+  const { detail: loaded, error } = useItemDetail(item.id, item.type);
   const { openItem } = useNavigation();
   // Until the detail arrives, show the summary with empty sections.
   const detail = loaded ?? { ...item, sources: [], uses: [] };

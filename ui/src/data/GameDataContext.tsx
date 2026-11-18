@@ -10,12 +10,13 @@ import { acquisitionTree as mockTree } from "../mock/tree";
 export interface GameData {
   items: ItemSummary[];
   categories: string[];
-  lookup: (id: string) => ItemSummary | undefined;
+  /** Look up by id; ids repeat across types ("Ash" is a pet and a log), so pass the type. */
+  lookup: (id: string, type?: "Item" | "Pet") => ItemSummary | undefined;
   loading: boolean;
   error?: string;
   /** Changes whenever owned/found data may have changed (new save read). */
   version: string;
-  getDetail: (id: string) => Promise<ItemDetail>;
+  getDetail: (id: string, type?: string) => Promise<ItemDetail>;
   /** Mock mode always returns the one mock tree. */
   getTree: (id: string, options: TreeOptions) => Promise<AcquisitionNode>;
 }
@@ -59,13 +60,13 @@ export function GameDataProvider({ mode, status, children }: { mode: HostMode; s
     () => (mode === "host" ? (hostItems ?? []) : mode === "mock" ? mockItems : []),
     [mode, hostItems],
   );
-  const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
+  const byId = useMemo(() => new Map(items.map((i) => [`${i.type}:${i.id}`, i])), [items]);
   const categories = useMemo(() => Array.from(new Set(items.map((i) => i.category))).sort(), [items]);
-  const lookup = useCallback((id: string) => byId.get(id), [byId]);
+  const lookup = useCallback((id: string, type: "Item" | "Pet" = "Item") => byId.get(`${type}:${id}`), [byId]);
 
   const getDetail = useCallback(
-    async (id: string): Promise<ItemDetail> => {
-      if (mode === "host") return api.itemDetail(id);
+    async (id: string, type?: string): Promise<ItemDetail> => {
+      if (mode === "host") return api.itemDetail(id, type);
       const item = byId.get(id);
       if (!item) throw new Error(`Unknown item ${id}`);
       return getItemDetail(item);
@@ -93,20 +94,20 @@ export function GameDataProvider({ mode, status, children }: { mode: HostMode; s
 }
 
 /** Item detail for one id; refetched when the item or the save data changes. */
-export function useItemDetail(id: string | undefined) {
+export function useItemDetail(id: string | undefined, type?: string) {
   const { getDetail, version } = useGameData();
   const [state, setState] = useState<{ id?: string; detail?: ItemDetail; error?: string }>({});
 
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
-    getDetail(id)
+    getDetail(id, type)
       .then((detail) => !cancelled && setState({ id, detail }))
       .catch((e: unknown) => !cancelled && setState({ id, error: e instanceof Error ? e.message : "Failed to load" }));
     return () => {
       cancelled = true;
     };
-  }, [id, getDetail, version]);
+  }, [id, type, getDetail, version]);
 
   // Keep showing the previous detail of the same item while refetching (no flicker on save re-read).
   const current = state.id === id ? state : {};

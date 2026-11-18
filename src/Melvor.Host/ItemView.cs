@@ -148,8 +148,10 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     public IReadOnlyList<ItemSummaryDto> Items() =>
         Data.OfType(ItemType).Select(Summary).Concat(Data.OfType("Pet").Select(PetSummary)).ToList();
 
-    public ItemDetailDto? Detail(string id)
+    public ItemDetailDto? Detail(string id, string? type = null)
     {
+        // Pets and items share ids ("Ash" is both a pet and a log); the requested type disambiguates.
+        if (type == "Pet") return PetDetail(id);
         var i = Data.Get(ItemType, id);
         if (i is null) return PetDetail(id);
         string? desc = i.Json.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;

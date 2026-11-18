@@ -58,7 +58,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   status: () => request<SyncStatus>("/api/status", { signal: AbortSignal.timeout(2500) }),
   items: () => request<ItemSummary[]>("/api/items"),
-  itemDetail: (id: string) => request<ItemDetail>(`/api/items/${encodeURIComponent(id)}`),
+  itemDetail: (id: string, type?: string) =>
+    request<ItemDetail>(`/api/items/${encodeURIComponent(id)}${type ? `?type=${encodeURIComponent(type)}` : ""}`),
   tree: (id: string, o: TreeOptions) =>
     request<AcquisitionNode>(
       `/api/items/${encodeURIComponent(id)}/tree?qty=${o.quantity}&alternatives=${o.alternatives}&depth=${o.depth}` +

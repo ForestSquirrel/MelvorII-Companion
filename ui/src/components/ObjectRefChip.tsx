@@ -42,7 +42,7 @@ export function ObjectRefChip({ objectRef, quantity, quantityMax, chance, muted 
   };
   let summary: ItemSummary | undefined;
   if (objectRef.type === "Item") {
-    summary = lookup(objectRef.id) ?? {
+    summary = lookup(objectRef.id, "Item") ?? {
       ...objectRef,
       type: "Item",
       category: "Item",

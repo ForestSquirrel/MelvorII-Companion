@@ -270,7 +270,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
                 >
                   {rowItems.map((item) => (
                     <RichTooltip
-                      key={item.id}
+                      key={`${item.type}:${item.id}`}
                       className="item-card-trigger"
                       content={<ItemTooltipCard item={item} />}
                     >

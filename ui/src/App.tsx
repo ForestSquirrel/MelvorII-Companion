@@ -33,7 +33,7 @@ export default function App() {
 function Main({ host }: { host: ReturnType<typeof useHost> }) {
   const { items, lookup } = useGameData();
   const [screen, setScreen] = useState<ScreenId>("items");
-  const [selectedId, setSelectedId] = useState<string | undefined>();
+  const [selected, setSelected] = useState<{ id: string; type: "Item" | "Pet" } | undefined>();
   const [pickingSave, setPickingSave] = useState(false);
   const [enemyFocus, setEnemyFocus] = useState<{ kind: "enemy" | "area"; id: string; seq: number } | undefined>();
   const [calcTarget, setCalcTarget] = useState<{ skill: string; row: string; seq: number } | undefined>();
@@ -43,10 +43,10 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
     setScreen("calc");
   }, []);
 
-  const selectedItem = (selectedId ? lookup(selectedId) : undefined) ?? items[0];
+  const selectedItem = (selected ? lookup(selected.id, selected.type) : undefined) ?? items[0];
 
   const handleSelect = (item: ItemSummary) => {
-    setSelectedId(item.id);
+    setSelected({ id: item.id, type: item.type });
     setScreen("detail");
   };
 
@@ -61,7 +61,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
   }
 
   const openItem = (id: string) => {
-    setSelectedId(id);
+    setSelected({ id, type: "Item" });
     setScreen("detail");
     setPickingSave(false);
   };
@@ -90,7 +90,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
         />
       ) : null}
       {!pickingSave && screen === "items" ? (
-        <ItemsScreen selectedId={selectedId} onSelect={handleSelect} />
+        <ItemsScreen selectedId={selected?.id} onSelect={handleSelect} />
       ) : null}
       {!pickingSave && screen === "detail" && selectedItem ? (
         <ItemDetailScreen
@@ -103,7 +103,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
         <AcquisitionTreeScreen
           item={selectedItem}
           onBack={() => setScreen("detail")}
-          onSelectItem={(id) => setSelectedId(id)}
+          onSelectItem={(id) => setSelected({ id, type: "Item" })}
           onOpenCalc={openCalc}
         />
       ) : null}
@@ -112,7 +112,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           hostConnected={host.mode === "host"}
           focus={enemyFocus}
           onOpenItem={(id) => {
-            setSelectedId(id);
+            setSelected({ id, type: "Item" });
             setScreen("detail");
           }}
         />
