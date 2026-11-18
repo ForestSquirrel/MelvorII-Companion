@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { SimAction, SimFood, SimRequest, SimResult, SimSetup, SimStopKind, SimTarget } from "../api/types";
+import type { SimAction, SimChoice, SimFood, SimRequest, SimResult, SimSetup, SimSlot, SimStopKind, SimTarget } from "../api/types";
+import { IconPicker } from "../components/IconPicker";
+import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
@@ -150,16 +152,13 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
         {action?.traps && action.traps.length > 0 ? (
           <section className="sim-section">
             <h4 className="skill-title">Trap & bait</h4>
-            <label className="field">
-              <span className="field-label">Trap</span>
-              <select className="select" value={trap ?? action.defaultTrap ?? ""} disabled={trapless} onChange={(e) => setTrap(e.target.value)}>
-                {action.traps.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <IconPicker
+              value={trap ?? action.defaultTrap}
+              options={action.traps.map(choiceOption)}
+              onChange={(id) => id && setTrap(id)}
+              disabled={trapless}
+              title={trapless ? "Trapless: no trap used" : undefined}
+            />
             {action.trapless ? (
               <label className="toggle">
                 <input type="checkbox" checked={trapless} onChange={(e) => setTrapless(e.target.checked)} />
@@ -184,57 +183,21 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
               </button>
             ) : null}
           </h4>
-          {setup.toolbelt.map((slot) => {
-            const changed = slot.id in toolbelt;
-            const value = changed ? (toolbelt[slot.id] ?? "") : (slot.current?.id ?? "");
-            return (
-              <label key={slot.id} className={changed ? "field sim-slot sim-slot--changed" : "field sim-slot"}>
-                <span className="field-label">{slot.name}</span>
-                <select
-                  className="select"
-                  value={value}
-                  onChange={(e) => {
-                    const v = e.target.value || null;
-                    setToolbelt((t) => {
-                      const next = { ...t };
-                      if (v === (slot.current?.id ?? null)) delete next[slot.id];
-                      else next[slot.id] = v;
-                      return next;
-                    });
-                  }}
-                >
-                  <option value="">Empty</option>
-                  {slot.current && !slot.choices.some((c) => c.id === slot.current!.id) ? (
-                    <option value={slot.current.id}>{slot.current.name}</option>
-                  ) : null}
-                  {slot.choices.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                      {c.id === slot.current?.id ? " · equipped" : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            );
-          })}
+          <ToolbeltGrid slots={setup.toolbelt} overrides={toolbelt} onChange={setToolbelt} />
           <p className="sim-hint">Shop upgrades, pets, astrology, guild ranks and other skill bonuses come from your save.</p>
         </section>
 
         {setup.takesDamage ? (
           <section className="sim-section">
             <h4 className="skill-title">Food</h4>
-            <label className="field">
-              <span className="field-label">Auto-eat food</span>
-              <select className="select" value={food} onChange={(e) => setFood(e.target.value)}>
-                <option value="">As in game: {setup.savedFood?.name ?? "none"}</option>
-                <option value="none">No food</option>
-                {setup.foods.map((f) => (
-                  <option key={f.item.id} value={f.item.id}>
-                    {f.item.name} · heals {f.healing} · {formatNumber(f.owned)} owned{f.bonus ? ` · ${f.bonus}` : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <IconPicker
+              value={food === "none" ? undefined : (food || setup.savedFood?.id)}
+              options={setup.foods.map((f) => foodOption(f, setup.savedFood?.id))}
+              noneLabel="No food"
+              onChange={(id) => setFood(id === undefined ? "none" : id === setup.savedFood?.id ? "" : id)}
+              changed={food !== "" && food !== setup.savedFood?.id}
+              title="Auto-eat food"
+            />
             {food !== "none" ? (
               <label className="field field--inline">
                 <span className="field-label">How many</span>
@@ -292,6 +255,69 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
         {result ? <Results result={result} /> : <p className="empty-inline">Pick an action and press Simulate.</p>}
         <Targets targets={result?.targets ?? targets.value ?? []} ran={!!result} />
       </div>
+    </div>
+  );
+}
+
+function choiceOption(c: SimChoice): IconOption {
+  return {
+    id: c.item.id,
+    name: c.item.name,
+    icon: c.item.icon,
+    sub: c.owned === undefined ? undefined : `${formatNumber(c.owned)} in bank`,
+    dim: c.owned === 0,
+  };
+}
+
+function foodOption(f: SimFood, saved?: string): IconOption {
+  return {
+    id: f.item.id,
+    name: `${f.item.name}${f.item.id === saved ? " · in game" : ""}`,
+    icon: f.item.icon,
+    sub: [`heals ${f.healing}`, `${formatNumber(f.owned)} owned`, f.bonus].filter(Boolean).join(" · "),
+    dim: f.owned === 0,
+  };
+}
+
+/** The skill's toolbelt in the game's grid (empty rows dropped); click a slot to swap its item. */
+function ToolbeltGrid({
+  slots,
+  overrides,
+  onChange,
+}: {
+  slots: SimSlot[];
+  overrides: Record<string, string | null>;
+  onChange: (next: Record<string, string | null>) => void;
+}) {
+  const rows = [...new Set(slots.map((s) => s.y))].sort((a, b) => a - b);
+  return (
+    <div className="toolbelt-grid">
+      {slots.map((slot) => {
+        const changed = slot.id in overrides;
+        const value = changed ? (overrides[slot.id] ?? undefined) : slot.current?.id;
+        const options = slot.choices.map(choiceOption);
+        if (slot.current && !options.some((o) => o.id === slot.current!.id))
+          options.unshift({ id: slot.current.id, name: slot.current.name, icon: slot.current.icon });
+        return (
+          <div key={slot.id} style={{ gridColumn: slot.x + 1, gridRow: rows.indexOf(slot.y) + 1 }}>
+            <IconPicker
+              variant="tile"
+              label={slot.name.replace(/^(Thieving|Hunting|Astrology) /, "")}
+              value={value}
+              options={options.map((o) => (o.id === slot.current?.id ? { ...o, name: `${o.name} · equipped` } : o))}
+              noneLabel="Empty"
+              changed={changed}
+              disabled={options.length === 0}
+              onChange={(id) => {
+                const next = { ...overrides };
+                if ((id ?? null) === (slot.current?.id ?? null)) delete next[slot.id];
+                else next[slot.id] = id ?? null;
+                onChange(next);
+              }}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }

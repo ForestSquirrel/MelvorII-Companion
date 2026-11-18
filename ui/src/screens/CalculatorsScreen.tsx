@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { CalcColumn, CalcRow, CalcSurvival, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";
+import { IconPicker } from "../components/IconPicker";
+import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
@@ -115,6 +117,14 @@ function SurvivalBanner({ s }: { s: CalcSurvival }) {
   );
 }
 
+/** An item choice; a trailing "(N in bank)" in its name becomes the second line. */
+function itemChoice(c: { id: string; name: string; icon?: string }): IconOption {
+  const m = /^(.*) \(([\d,.\s]+) in bank\)$/.exec(c.name);
+  return m
+    ? { id: c.id, name: m[1], icon: c.icon, sub: `${m[2]} in bank`, dim: /^0$/.test(m[2].trim()) }
+    : { id: c.id, name: c.name, icon: c.icon };
+}
+
 function formatValue(v: number | null | undefined, col: CalcColumn): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   switch (col.format) {
@@ -182,7 +192,18 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
       <Coverage calc={table} />
       {table.survival ? <SurvivalBanner s={table.survival} /> : null}
       <div className="calc-controls">
-        {table.options.map((o) => (
+        {table.options.map((o) =>
+          o.choices.length > 0 && o.choices.every((c) => c.type === "Item") ? (
+            <div key={o.key} className="field field--inline">
+              <span className="field-label">{o.label}</span>
+              <IconPicker
+                value={options[o.key]}
+                options={o.choices.map(itemChoice)}
+                noneLabel={o.noneLabel ?? "None"}
+                onChange={(id) => setOptions((p) => ({ ...p, [o.key]: id }))}
+              />
+            </div>
+          ) : (
           <label key={o.key} className="field field--inline">
             <span className="field-label">{o.label}</span>
             <select className="select" value={options[o.key] ?? ""} onChange={(e) => setOptions((p) => ({ ...p, [o.key]: e.target.value || undefined }))}>
@@ -194,7 +215,8 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
               ))}
             </select>
           </label>
-        ))}
+          ),
+        )}
         <label className="toggle">
           <input type="checkbox" checked={onlyUnlocked} onChange={(e) => setOnlyUnlocked(e.target.checked)} />
           Only what I can do

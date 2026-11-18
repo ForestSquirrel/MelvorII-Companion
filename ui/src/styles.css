@@ -3191,3 +3191,186 @@ button.sync-badge:focus-visible,
     max-height: none;
   }
 }
+
+/* Icon picker (sprite selects) */
+.icon-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.icon-picker-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.icon-picker-button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.icon-picker-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.icon-picker--changed .icon-picker-button {
+  border-color: var(--warn);
+}
+
+.icon-picker-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.icon-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icon-picker-sub {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icon-picker-caret {
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.icon-picker-empty {
+  display: inline-block;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+}
+
+.icon-picker-empty--small {
+  width: 22px;
+  height: 22px;
+}
+
+.icon-picker-menu {
+  position: absolute;
+  z-index: 50;
+  top: calc(100% + 4px);
+  left: 0;
+  display: grid;
+  gap: 6px;
+  width: max(100%, 300px);
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+}
+
+.icon-picker-menu-title {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.icon-picker-search {
+  width: 100%;
+}
+
+.icon-picker-list {
+  display: grid;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.icon-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.icon-picker-option:hover {
+  background: var(--bg-panel);
+}
+
+.icon-picker-option--on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.icon-picker-option--dim {
+  opacity: 0.6;
+}
+
+/* Tile variant: a compact toolbelt slot */
+.icon-picker--tile .icon-picker-button {
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  width: 64px;
+  height: 64px;
+  padding: 4px 2px;
+  text-align: center;
+}
+
+.icon-picker-label {
+  overflow: hidden;
+  max-width: 100%;
+  color: var(--text-faint);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbelt-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 64px);
+  gap: 6px;
+  justify-content: center;
+}
+
+/* Menus open under the whole grid, at its full width, so none sticks out of the panel. */
+.toolbelt-grid {
+  position: relative;
+}
+
+.toolbelt-grid .icon-picker {
+  position: static;
+}
+
+.toolbelt-grid .icon-picker-menu {
+  right: 0;
+  left: 0;
+  width: auto;
+}
+
+.calc-controls .icon-picker {
+  min-width: 220px;
+}

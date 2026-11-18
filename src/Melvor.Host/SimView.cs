@@ -10,12 +10,15 @@ namespace Melvor.Host;
 
 public sealed record SimSkillDto(string Key, string Name, string Icon, int Level);
 
+/// <summary>An item to choose, with how many the bank holds (null without a save).</summary>
+public sealed record SimChoiceDto(ObjectRefDto Item, long? Owned);
+
 /// <summary>An action to simulate. Hunting: the traps that fit, the preferred bait, whether trapless is possible.</summary>
 public sealed record SimActionDto(string Id, string Name, string? Icon, string? Group, int LevelRequired, bool Unlocked,
-    IReadOnlyList<ObjectRefDto>? Traps = null, ObjectRefDto? Bait = null, bool Trapless = false, string? DefaultTrap = null);
+    IReadOnlyList<SimChoiceDto>? Traps = null, ObjectRefDto? Bait = null, bool Trapless = false, string? DefaultTrap = null);
 
-/// <summary>A toolbelt slot of the skill: the save's item and every item that fits.</summary>
-public sealed record SimSlotDto(string Id, string Name, ObjectRefDto? Current, IReadOnlyList<ObjectRefDto> Choices);
+/// <summary>A toolbelt slot of the skill (game grid position): the save's item and every item that fits.</summary>
+public sealed record SimSlotDto(string Id, string Name, int X, int Y, ObjectRefDto? Current, IReadOnlyList<SimChoiceDto> Choices);
 
 /// <summary>A food: healing, how many you own, and its bonus in this skill (null: none).</summary>
 public sealed record SimFoodDto(ObjectRefDto Item, int Healing, long Owned, string? Bonus);
@@ -89,7 +92,7 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
                     string? loc = ActionCtx.Str(j, "Location");
                     actions.Add(new SimActionDto(a.Id, a.DisplayName ?? a.Id, a.Icon, loc is null ? null : Data.Get("HuntingLocation", loc)?.DisplayName,
                         lvl, level >= lvl && Met(state, a),
-                        traps.Select(t => lk.Ref("Item", t.Id) with { Name = $"{t.DisplayName}{(bank is null ? "" : $" ({bank.GetValueOrDefault(t.Id):N0})")}" }).ToList(),
+                        traps.Select(t => new SimChoiceDto(Item(t.Id), bank?.GetValueOrDefault(t.Id))).ToList(),
                         ActionCtx.Str(j, "PreferredBait") is { } b ? Item(b) : null,
                         j.TryGetProperty("EnableTrapless", out var et) && et.ValueKind == JsonValueKind.True,
                         Hunting.BestOwned(traps, bank)?.Id));
@@ -111,9 +114,11 @@ internal sealed class SimView(Lookups lk, SaveWatcher? save)
         {
             string? fits = ActionCtx.Str(slot.Json, "FitsType");
             var choices = Data.OfType("Item").Where(i => ToolbeltCap(i) is { } tb && ActionCtx.Str(tb, "FitsInSlot") == fits)
-                .Select(i => lk.Ref("Item", i.Id) with { Name = $"{i.DisplayName}{(bank is null ? "" : $" ({bank.GetValueOrDefault(i.Id):N0})")}" }).ToList();
+                .Select(i => new SimChoiceDto(Item(i.Id), bank?.GetValueOrDefault(i.Id))).ToList();
             var current = saved is not null && saved.TryGetValue(slotId, out var cur) ? Item(cur.Item) : null;
-            if (choices.Count > 0 || current is not null) slots.Add(new SimSlotDto(slotId, slot.DisplayName ?? slotId, current, choices));
+            var grid = slot.Json.TryGetProperty("GridPosition", out var gp) && gp.ValueKind == JsonValueKind.Object ? gp : default;
+            int x = grid.ValueKind == JsonValueKind.Object ? (int)ActionCtx.Num(grid, "X") : 0, y = grid.ValueKind == JsonValueKind.Object ? (int)ActionCtx.Num(grid, "Y") : slots.Count;
+            slots.Add(new SimSlotDto(slotId, slot.DisplayName ?? slotId, x, y, current, choices));
         }
 
         // Food: every food (any heals with auto-eat); the ones with a bonus in this skill first.

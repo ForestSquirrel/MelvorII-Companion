@@ -520,6 +520,12 @@ export interface SimSkill {
   level: number;
 }
 
+export interface SimChoice {
+  item: ObjectRef;
+  /** In the bank (absent without a save). */
+  owned?: number;
+}
+
 export interface SimAction {
   id: string;
   name: string;
@@ -528,7 +534,7 @@ export interface SimAction {
   levelRequired: number;
   unlocked: boolean;
   /** Hunting: traps that fit (name includes the bank count), preferred bait, trapless possible, best trap owned. */
-  traps?: ObjectRef[];
+  traps?: SimChoice[];
   bait?: ObjectRef;
   trapless?: boolean;
   defaultTrap?: string;
@@ -537,8 +543,11 @@ export interface SimAction {
 export interface SimSlot {
   id: string;
   name: string;
+  /** Position in the game's toolbelt grid. */
+  x: number;
+  y: number;
   current?: ObjectRef;
-  choices: ObjectRef[];
+  choices: SimChoice[];
 }
 
 export interface SimFood {
