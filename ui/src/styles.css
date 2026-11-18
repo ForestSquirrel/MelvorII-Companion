@@ -3399,24 +3399,28 @@ button.sync-badge:focus-visible,
   padding-right: 6px;
 }
 
-/* Slots and the item picker side by side; the picker is as tall as the slot grid. */
-.combat-gear-row {
+/* Combat gear: game-shaped grid of sprite tiles; a slot's list opens under the whole grid, full width. */
+.gear-grid {
+  position: relative;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 12px;
-  align-items: stretch;
+  grid-template-columns: repeat(3, 76px);
+  gap: 8px;
+  justify-content: center;
 }
 
-/* The bank list fills its panel (flex: 1), so the panel needs a bounded height or it collapses to 0. */
-.combat-left .bank-panel {
-  flex: none;
-  height: 100%;
-  min-height: 300px;
-  max-height: 520px;
+.gear-grid .icon-picker {
+  position: static;
 }
 
-.combat-right .banner {
-  margin: 0;
+.gear-grid .icon-picker--tile .icon-picker-button {
+  width: 76px;
+  height: 76px;
+}
+
+.gear-grid .icon-picker-menu {
+  right: 0;
+  left: 0;
+  width: auto;
 }
 
 .combat-panel--loading {

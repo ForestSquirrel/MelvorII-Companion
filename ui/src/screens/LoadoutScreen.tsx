@@ -1,21 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  DndContext,
-  DragOverlay,
-  KeyboardSensor,
-  PointerSensor,
-  pointerWithin,
-  useDraggable,
-  useDroppable,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
-import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { api } from "../api/client";
-import type { Equippable, EquippedEntry, EquipmentState, SlotInfo, Stat } from "../api/types";
-import { ItemIcon } from "../components/ItemIcon";
-import { ItemTooltipCard } from "../components/ItemTooltipCard";
-import { RichTooltip } from "../components/RichTooltip";
+import type { Equippable, EquippedEntry, EquipmentState, Stat } from "../api/types";
+import { IconPicker } from "../components/IconPicker";
+import type { IconOption } from "../components/IconPicker";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber, formatOwned } from "../lib/format";
@@ -25,10 +12,6 @@ import { CombatPanel } from "./CombatPanel";
 type Gear = Record<string, { item: Equippable; quantity: number } | { blockedBy: string }>;
 
 const CURRENT = "Current gear";
-
-function canEquip(item: Equippable, slot: SlotInfo): boolean {
-  return item.type === slot.fitsType;
-}
 
 /** Equip into a slot: replaces what is there, clears slots a two-hander blocks, and frees a blocker. */
 function equip(gear: Gear, slotId: string, item: Equippable): Gear {
@@ -89,73 +72,6 @@ function totals(gear: Gear): Stat[] {
     .map((s) => ({ ...s, text: s.text.includes("%") ? `${s.value > 0 ? "+" : ""}${Math.round(s.value * 100)}%` : s.text.endsWith("s") ? `${s.value / 1000}s` : `${s.value > 0 ? "+" : ""}${formatNumber(s.value)}` }));
 }
 
-// ---------- Drag & drop pieces ----------
-
-function BankCard({ item, onQuickEquip }: { item: Equippable; onQuickEquip: () => void }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: `bank:${item.item.id}`, data: { item } });
-  return (
-    <RichTooltip content={<ItemTooltipCard item={item.item} />} className="bank-item-trigger">
-      <div
-        ref={setNodeRef}
-        className={isDragging ? "bank-item bank-item--dragging" : "bank-item"}
-        onDoubleClick={onQuickEquip}
-        title="Drag to a slot, or double-click to equip"
-        {...listeners}
-        {...attributes}
-      >
-        <ItemIcon icon={item.item.icon} name={item.item.name} size={28} />
-        <span className="bank-item-body">
-          <span className="bank-item-name">{item.item.name}</span>
-          <span className="bank-item-category">{item.type.replace(/^.*:/, "")}</span>
-        </span>
-        <span className="bank-item-owned">{formatOwned(item.item.owned)}</span>
-      </div>
-    </RichTooltip>
-  );
-}
-
-function SlotCard({ slot, entry, dragging }: { slot: SlotInfo; entry: Gear[string] | undefined; dragging?: Equippable }) {
-  const { setNodeRef, isOver } = useDroppable({ id: `slot:${slot.id}`, data: { slot } });
-  const valid = dragging ? canEquip(dragging, slot) : undefined;
-  const item = entry && "item" in entry ? entry : undefined;
-  const drag = useDraggable({ id: `equipped:${slot.id}`, data: { item: item?.item }, disabled: !item });
-  const className = [
-    "slot",
-    item ? "slot--filled" : "",
-    entry && "blockedBy" in entry ? "slot--blocked" : "",
-    valid === true ? "slot--valid" : "",
-    valid === false ? "slot--invalid" : "",
-    isOver && valid ? "slot--over" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return (
-    <div ref={setNodeRef} className={className} style={{ gridColumn: slot.x + 1, gridRow: slot.y + 1 }}>
-      <span className="slot-label">{slot.name}</span>
-      {item ? (
-        <RichTooltip content={<ItemTooltipCard item={item.item.item} />} className="slot-item-trigger">
-          <div
-            ref={drag.setNodeRef}
-            className={drag.isDragging ? "slot-item slot-item--dragging" : "slot-item"}
-            {...drag.listeners}
-            {...drag.attributes}
-          >
-            <ItemIcon icon={item.item.item.icon} name={item.item.item.name} size={38} />
-            <span className="slot-item-name">{item.item.item.name}</span>
-            {item.quantity > 1 ? <span className="slot-item-qty">×{formatNumber(item.quantity)}</span> : null}
-          </div>
-        </RichTooltip>
-      ) : entry && "blockedBy" in entry ? (
-        <span className="slot-blocked">two-handed</span>
-      ) : (
-        <span className="slot-silhouette" aria-label={`${slot.name} slot is empty`}>
-          <span className="slot-silhouette-inner" />
-        </span>
-      )}
-    </div>
-  );
-}
-
 // ---------- Screen ----------
 
 export function LoadoutScreen({ hostConnected }: { hostConnected: boolean }) {
@@ -181,11 +97,6 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
   const [source, setSource] = useState(CURRENT);
   const [gear, setGear] = useState<Gear>(() => gearFrom(state.equipped, byId));
   const [dirty, setDirty] = useState(false);
-  const [query, setQuery] = useState("");
-  const [showAll, setShowAll] = useState(false);
-  const [typeFilter, setTypeFilter] = useState("all");
-  const [dragging, setDragging] = useState<Equippable | undefined>();
-  const { setNodeRef: setBankRef, isOver: bankOver } = useDroppable({ id: "bank" });
 
   // Follow the save while the user hasn't edited (a save sync must not throw edits away). The game
   // autosaves every few seconds: only rebuild when the worn gear actually changed.
@@ -197,52 +108,19 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceKey, dirty]);
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }), useSensor(KeyboardSensor));
-
-  const types = useMemo(() => [...new Set(state.slots.map((s) => s.fitsType))], [state.slots]);
-  const bank = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return state.equippable
-      .filter((e) => showAll || (e.item.owned ?? 0) > 0)
-      .filter((e) => typeFilter === "all" || e.type === typeFilter)
-      .filter((e) => !needle || e.item.name.toLowerCase().includes(needle))
-      .sort((a, b) => a.item.name.localeCompare(b.item.name));
-  }, [state.equippable, showAll, typeFilter, query]);
+  // Per slot type: every item that fits, owned first, then by name.
+  const byType = useMemo(() => {
+    const map = new Map<string, Equippable[]>();
+    for (const e of state.equippable) map.set(e.type, [...(map.get(e.type) ?? []), e]);
+    for (const list of map.values())
+      list.sort((a, b) => Number((b.item.owned ?? 0) > 0) - Number((a.item.owned ?? 0) > 0) || a.item.name.localeCompare(b.item.name));
+    return map;
+  }, [state.equippable]);
 
   const change = (next: Gear) => {
     setGear(next);
     setDirty(true);
   };
-
-  const quickEquip = (item: Equippable) => {
-    // First matching slot, preferring an empty one (rings have two).
-    const fits = state.slots.filter((s) => canEquip(item, s));
-    const target = fits.find((s) => !gear[s.id]) ?? fits[0];
-    if (target) change(equip(gear, target.id, item));
-  };
-
-  function onDragStart(e: DragStartEvent) {
-    setDragging(e.active.data.current?.item as Equippable | undefined);
-  }
-
-  function onDragEnd(e: DragEndEvent) {
-    const item = e.active.data.current?.item as Equippable | undefined;
-    const from = String(e.active.id);
-    const to = e.over ? String(e.over.id) : null;
-    setDragging(undefined);
-    if (!item || !to) return;
-    if (to === "bank" && from.startsWith("equipped:")) {
-      change(unequip(gear, from.slice("equipped:".length)));
-      return;
-    }
-    if (to.startsWith("slot:")) {
-      const slot = state.slots.find((s) => s.id === to.slice("slot:".length));
-      if (!slot || !canEquip(item, slot)) return; // e.g. boots onto the helmet slot: refused
-      let next = gear;
-      if (from.startsWith("equipped:")) next = unequip(next, from.slice("equipped:".length));
-      change(equip(next, slot.id, item));
-    }
-  }
 
   const stats = totals(gear);
   // Worn items for the combat calculator (slot → item; slots blocked by a two-hander left out).
@@ -251,14 +129,16 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
     for (const [slot, entry] of Object.entries(gear)) if ("item" in entry) m[slot] = entry.item.item.id;
     return m;
   }, [gear]);
+  const rows = [...new Set(state.slots.map((s) => s.y))].sort((a, b) => a - b);
+
   return (
     <div className="screen loadout-screen">
       <header className="screen-header">
         <div>
           <h1 className="screen-title">Combat</h1>
           <p className="screen-subtitle">
-            Drag gear from your bank onto a slot (only matching slots accept it; drag back to unequip). The stats, effects and the fight
-            against every enemy below update as you change gear. Changes stay in the tool (equipping in game is Phase 4).
+            Click a slot to pick its item (owned gear first). The stats, effects and the fight against every enemy update as you change
+            gear. Changes stay in the tool (equipping in game is Phase 4).
           </p>
         </div>
         <div className="items-toolbar">
@@ -287,44 +167,45 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
         </div>
       </header>
 
-      <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(undefined)}>
-        <CombatPanel
-          gear={wornMap}
-          version={version}
-          gearPanel={
-            <>
-            <div className="combat-gear-row">
+      <CombatPanel
+        gear={wornMap}
+        version={version}
+        gearPanel={
+          <>
             <section className="loadout-section">
-              <div className="slot-grid slot-grid--game">
-                {state.slots.map((slot) => (
-                  <SlotCard key={slot.id} slot={slot} entry={gear[slot.id]} dragging={dragging} />
-                ))}
+              <div className="gear-grid">
+                {state.slots.map((slot) => {
+                  const entry = gear[slot.id];
+                  const worn = entry && "item" in entry ? entry : undefined;
+                  const blocked = entry && "blockedBy" in entry;
+                  const options: IconOption[] = (byType.get(slot.fitsType) ?? []).map((e) => ({
+                    id: e.item.id,
+                    name: e.item.name,
+                    icon: e.item.icon,
+                    sub: [e.item.owned !== undefined ? `${formatOwned(e.item.owned)} owned` : "", e.occupiesSlots.length ? "two-handed" : ""]
+                      .filter(Boolean)
+                      .join(" · "),
+                    dim: e.item.owned === 0,
+                  }));
+                  return (
+                    <div key={slot.id} style={{ gridColumn: slot.x + 1, gridRow: rows.indexOf(slot.y) + 1 }}>
+                      <IconPicker
+                        variant="tile"
+                        label={blocked ? `${slot.name} · two-handed` : slot.name}
+                        value={worn?.item.item.id}
+                        options={options}
+                        noneLabel="Empty"
+                        disabled={options.length === 0}
+                        onChange={(id) => {
+                          const item = id ? byId.get(id) : undefined;
+                          change(item ? equip(gear, slot.id, item) : unequip(gear, slot.id));
+                        }}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </section>
-          <section ref={setBankRef} className={bankOver ? "bank-panel bank-panel--over" : "bank-panel"}>
-            <div className="bank-head">
-              <input className="input bank-search" type="search" placeholder="Search gear…" value={query} onChange={(e) => setQuery(e.target.value)} />
-              <select className="select" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-                <option value="all">All slots</option>
-                {types.map((t) => (
-                  <option key={t} value={t}>
-                    {t.replace(/^.*:/, "")}
-                  </option>
-                ))}
-              </select>
-              <label className="toggle">
-                <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
-                Not owned too
-              </label>
-            </div>
-            <div className="bank-list">
-              {bank.length === 0 ? <p className="empty-inline">No matching gear.</p> : null}
-              {bank.map((item) => (
-                <BankCard key={item.item.id} item={item} onQuickEquip={() => quickEquip(item)} />
-              ))}
-            </div>
-          </section>
-            </div>
             <details className="loadout-section summary">
               <summary className="section-heading">Gear stat totals</summary>
               {stats.length === 0 ? <p className="empty-inline">Nothing equipped.</p> : null}
@@ -337,18 +218,9 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
                 ))}
               </div>
             </details>
-            </>
-          }
-        />
-        <DragOverlay dropAnimation={null}>
-          {dragging ? (
-            <div className="bank-item bank-item--overlay">
-              <ItemIcon icon={dragging.item.icon} name={dragging.item.name} size={28} />
-              <span className="bank-item-name">{dragging.item.name}</span>
-            </div>
-          ) : null}
-        </DragOverlay>
-      </DndContext>
+          </>
+        }
+      />
     </div>
   );
 }
