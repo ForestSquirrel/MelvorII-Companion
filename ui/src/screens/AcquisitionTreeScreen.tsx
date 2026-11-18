@@ -5,7 +5,7 @@ import type { Edge, Node, NodeMouseHandler, NodeProps, NodeTypes } from "@xyflow
 import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkNode } from "elkjs/lib/elk-api";
 import "@xyflow/react/dist/style.css";
-import type { AcquisitionNode, CostKind, IconPath, ItemSummary, TreeOptions } from "../api/types";
+import type { AcquisitionNode, CostKind, IconPath, ItemSummary, TreeOptions, TreePersonal } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { WaysPopup } from "../components/WaysPopup";
 import { useGameData } from "../data/GameDataContext";
@@ -25,6 +25,7 @@ interface ItemNodeData extends Record<string, unknown> {
   satisfied?: boolean;
   cost?: CostKind;
   root: boolean;
+  personal?: TreePersonal;
 }
 
 interface ActionNodeData extends Record<string, unknown> {
@@ -41,6 +42,8 @@ interface ActionNodeData extends Record<string, unknown> {
   times?: number;
   approximate?: boolean;
   once?: boolean;
+  personal?: TreePersonal;
+  onOpenCalc?: (skill: string, row: string) => void;
 }
 
 interface LinkNodeData extends Record<string, unknown> {
@@ -81,6 +84,18 @@ function formatTimes(times: number | undefined, approximate?: boolean): string {
   return `≈ ×${times >= 100 ? formatNumber(Math.round(times)) : times.toFixed(1)}`;
 }
 
+/** "45 min", "3.4 h", "2.5 d". */
+export function formatHours(h: number): string {
+  if (h <= 0) return "0";
+  if (h < 1) return `${Math.max(1, Math.round(h * 60))} min`;
+  if (h < 48) return `${h.toFixed(h < 10 ? 1 : 0)} h`;
+  return `${(h / 24).toFixed(1)} d`;
+}
+
+function rateText(perHour: number): string {
+  return perHour >= 10 ? `${formatNumber(Math.round(perHour))}/h` : `${perHour.toFixed(2)}/h`;
+}
+
 // ---------- Node components ----------
 
 function NodeShell({ kind, extra, children }: { kind: string; extra?: string; children: ReactNode }) {
@@ -112,6 +127,12 @@ function ItemNode({ data }: NodeProps<ItemFlowNode>) {
             {data.owned !== undefined ? ` · ${formatNumber(data.owned)} owned` : ""}
             {short !== undefined && short > 0 && data.owned ? ` · need ${formatNumber(short)}` : ""}
           </span>
+          {data.personal?.totalHours !== undefined && data.personal.totalHours > 0 ? (
+            <span className="flow-time" title="Fastest available way, including its inputs (the part your bank doesn't cover)">
+              ⏱ {formatHours(data.personal.totalHours)}
+              {data.personal.partial ? " +?" : ""}
+            </span>
+          ) : null}
         </div>
         {data.satisfied ? <span className="flow-tag flow-tag--good" title="Your bank covers this">✓</span> : null}
         {data.cost && data.cost !== "perAction" ? <span className="flow-tag">{COST_LABEL[data.cost]}</span> : null}
@@ -123,8 +144,12 @@ function ItemNode({ data }: NodeProps<ItemFlowNode>) {
 function ActionNode({ data }: NodeProps<ActionFlowNode>) {
   // Location minus the skill (already shown) and the action name (shown below).
   const place = data.location && data.location.length > 2 ? data.location.slice(1, -1).join(" › ") : undefined;
+  const p = data.personal;
+  const extra = [data.ways ? "flow-node--group" : "", p?.available === false ? "flow-node--locked" : "", p?.best ? "flow-node--best" : ""]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <NodeShell kind="action" extra={data.ways ? "flow-node--group" : undefined}>
+    <NodeShell kind="action" extra={extra || undefined}>
       <div className="flow-action" title={data.location?.join(" › ")}>
         <div className="flow-action-top">
           {data.skillIcon ? <ItemIcon icon={data.skillIcon} name={data.skillName ?? "?"} size={14} /> : null}
@@ -134,6 +159,8 @@ function ActionNode({ data }: NodeProps<ActionFlowNode>) {
               ▸ {data.ways} ways
             </span>
           ) : null}
+          {p?.best ? <span className="flow-tag flow-tag--best">fastest</span> : null}
+          {p?.available === false ? <span className="flow-tag flow-tag--locked">locked</span> : null}
           <span className="flow-action-times" title={data.approximate ? "Expected value (chance or random amount)" : undefined}>
             {data.once ? "once" : formatTimes(data.times, data.approximate)}
           </span>
@@ -144,6 +171,30 @@ function ActionNode({ data }: NodeProps<ActionFlowNode>) {
         </span>
         {place ? <div className="flow-action-place">{place}</div> : null}
         {data.requirement ? <div className="flow-action-req">{data.requirement}</div> : null}
+        {p?.perHour ? (
+          <div className="flow-rate">
+            <span title="Your rate of this item with your save's levels and modifiers">{rateText(p.perHour)}</span>
+            {p.hours !== undefined ? <span title="Time for the amount needed">⏱ {formatHours(p.hours)}</span> : null}
+            {p.totalHours !== undefined && p.hours !== undefined && p.totalHours - p.hours > 0.005 ? (
+              <span title="Including making the inputs your bank doesn't cover">
+                · {formatHours(p.totalHours)} with inputs{p.partial ? " +?" : ""}
+              </span>
+            ) : null}
+            {p.calcSkill && p.calcRow && data.onOpenCalc ? (
+              <button
+                type="button"
+                className="flow-calc-link nodrag"
+                title="Open this action in the calculator"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  data.onOpenCalc?.(p.calcSkill!, p.calcRow!);
+                }}
+              >
+                calc ↗
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </NodeShell>
   );
@@ -192,7 +243,7 @@ function sizeFor(node: AcquisitionNode): { width: number; height: number } {
     case "action":
     case "group": {
       const place = node.location && node.location.length > 2;
-      return { width: 260, height: 54 + (node.requirement ? 16 : 0) + (place ? 15 : 0) };
+      return { width: 270, height: 54 + (node.requirement ? 16 : 0) + (place ? 15 : 0) + (node.personal?.perHour ? 18 : 0) };
     }
     case "cycle":
     case "seeAbove":
@@ -200,13 +251,13 @@ function sizeFor(node: AcquisitionNode): { width: number; height: number } {
     case "more":
       return { width: 160, height: 36 };
     default:
-      return { width: 230, height: 58 };
+      return { width: 230, height: node.kind === "item" && (node.personal?.totalHours ?? 0) > 0 ? 70 : 58 };
   }
 }
 
 // ---------- Tree → flow graph ----------
 
-function toFlowNode(node: AcquisitionNode, root: boolean): TreeFlowNode {
+function toFlowNode(node: AcquisitionNode, root: boolean, onOpenCalc?: (skill: string, row: string) => void): TreeFlowNode {
   const base = {
     id: node.key,
     position: { x: 0, y: 0 },
@@ -230,6 +281,7 @@ function toFlowNode(node: AcquisitionNode, root: boolean): TreeFlowNode {
           satisfied: node.satisfied,
           cost: node.cost,
           root,
+          personal: node.personal,
         },
       };
     case "action":
@@ -250,6 +302,8 @@ function toFlowNode(node: AcquisitionNode, root: boolean): TreeFlowNode {
           times: node.times,
           approximate: node.approximate,
           once: node.once,
+          personal: node.personal,
+          onOpenCalc,
         },
       };
     case "cycle":
@@ -277,36 +331,43 @@ interface FlatTree {
   edges: Edge[];
 }
 
-function flattenTree(root: AcquisitionNode): FlatTree {
+/** Edges along the fastest available way from the root are drawn green. */
+function flattenTree(root: AcquisitionNode, onOpenCalc?: (skill: string, row: string) => void): FlatTree {
   const nodes: TreeFlowNode[] = [];
   const edges: Edge[] = [];
-  const visit = (node: AcquisitionNode, isRoot: boolean) => {
-    nodes.push(toFlowNode(node, isRoot));
+  const visit = (node: AcquisitionNode, isRoot: boolean, onPath: boolean) => {
+    nodes.push(toFlowNode(node, isRoot, onOpenCalc));
     if (node.kind !== "item" && node.kind !== "action" && node.kind !== "group") return;
     for (const child of node.children ?? []) {
       const isLink = child.kind === "cycle" || child.kind === "seeAbove";
       const dim = child.kind === "more" || (child.kind === "item" && child.cost !== undefined && child.cost !== "perAction");
+      // Item → its best way; action → all its inputs.
+      const childOnPath =
+        onPath && (node.kind === "item" ? (child.kind === "action" || child.kind === "group") && !!child.personal?.best : child.kind === "item");
+      const color = childOnPath ? "#57c98b" : isLink ? "#b08d4f" : "#55637d";
       edges.push({
         id: `${node.key}->${child.key}`,
         source: node.key,
         target: child.key,
         type: "smoothstep",
-        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: isLink ? "#b08d4f" : "#55637d" },
-        style: isLink
-          ? { stroke: "#b08d4f", strokeWidth: 1.4, strokeDasharray: "5 4" }
-          : dim
-            ? { stroke: "#3c475b", strokeWidth: 1.2, strokeDasharray: "2 4" }
-            : { stroke: "#55637d", strokeWidth: 1.4 },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
+        style: childOnPath
+          ? { stroke: color, strokeWidth: 2.2 }
+          : isLink
+            ? { stroke: color, strokeWidth: 1.4, strokeDasharray: "5 4" }
+            : dim
+              ? { stroke: "#3c475b", strokeWidth: 1.2, strokeDasharray: "2 4" }
+              : { stroke: color, strokeWidth: 1.4 },
       });
-      visit(child, false);
+      visit(child, false, childOnPath);
     }
   };
-  visit(root, true);
+  visit(root, true, true);
   return { nodes, edges };
 }
 
-async function layoutTree(root: AcquisitionNode): Promise<FlatTree> {
-  const flat = flattenTree(root);
+async function layoutTree(root: AcquisitionNode, onOpenCalc?: (skill: string, row: string) => void): Promise<FlatTree> {
+  const flat = flattenTree(root, onOpenCalc);
   const elk = new ELK();
   const graph: ElkNode = {
     id: "acquisition-root",
@@ -353,11 +414,26 @@ function miniMapColor(node: Node): string {
 
 // ---------- Screen ----------
 
+/** Root summary: time along the fastest available way. */
+function TreeSummary({ personal }: { personal: TreePersonal }) {
+  if (personal.totalHours === undefined)
+    return <p className="tree-summary tree-summary--none">No way with a calculator rate is available to you yet for this item.</p>;
+  if (personal.totalHours === 0) return <p className="tree-summary tree-summary--good">Your bank already covers this.</p>;
+  return (
+    <p className="tree-summary">
+      Fastest available way (green path): <strong>≈ {formatHours(personal.totalHours)}</strong> of skilling for what your bank doesn't cover
+      {personal.partial ? ", plus some inputs that have no rate yet (shop, combat, quests)" : ""}.
+    </p>
+  );
+}
+
 export interface AcquisitionTreeScreenProps {
   item: ItemSummary;
   onBack: () => void;
   /** Re-root the tree on another item (clicking an item node). */
   onSelectItem: (id: string) => void;
+  /** Open an action's row in the calculators. */
+  onOpenCalc?: (skill: string, row: string) => void;
 }
 
 const DEFAULT_OPTIONS: TreeOptions = {
@@ -367,12 +443,20 @@ const DEFAULT_OPTIONS: TreeOptions = {
   quests: true,
   automation: false,
   group: true,
+  available: false,
 };
 
-export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: AcquisitionTreeScreenProps) {
+export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }: AcquisitionTreeScreenProps) {
   const { getTree, version } = useGameData();
   const [options, setOptions] = useState<TreeOptions>(DEFAULT_OPTIONS);
-  const [state, setState] = useState<{ key: string; viewKey?: string; tree?: FlatTree; count?: number; error?: string }>({ key: "" });
+  const [state, setState] = useState<{
+    key: string;
+    viewKey?: string;
+    tree?: FlatTree;
+    count?: number;
+    root?: TreePersonal;
+    error?: string;
+  }>({ key: "" });
   // The tree is refetched when the save changes (bank counts), but the view only resets when the
   // question changes (item or options): viewKey keys the canvas, requestKey the data.
   const viewKey = `${item.id}|${JSON.stringify(options)}`;
@@ -383,8 +467,9 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
     let cancelled = false;
     getTree(item.id, options)
       .then(async (root) => {
-        const laid = await layoutTree(root);
-        if (!cancelled) setState({ key: requestKey, viewKey, tree: laid, count: countTreeNodes(root) });
+        const laid = await layoutTree(root, onOpenCalc);
+        if (!cancelled)
+          setState({ key: requestKey, viewKey, tree: laid, count: countTreeNodes(root), root: root.kind === "item" ? root.personal : undefined });
       })
       .catch((reason: unknown) => {
         if (!cancelled) setState({ key: requestKey, error: reason instanceof Error ? reason.message : "Could not build the tree" });
@@ -393,7 +478,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
       cancelled = true;
     };
     // requestKey changes with the save version, so the tree refreshes when the bank does.
-  }, [getTree, item.id, options, requestKey, viewKey]);
+  }, [getTree, item.id, options, requestKey, viewKey, onOpenCalc]);
 
   const onNodeClick: NodeMouseHandler<TreeFlowNode> = (_, node) => {
     const d = node.data;
@@ -413,9 +498,10 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
         <div>
           <h1 className="screen-title">How to get {item.name}</h1>
           <p className="screen-subtitle">
-            {state.count !== undefined ? `${state.count} nodes · ` : ""}best ways first · ≈ expected values from chances ·
+            {state.count !== undefined ? `${state.count} nodes · ` : ""}fastest ways for you first · ≈ expected values from chances ·
             green: your bank covers it, amber: you own some · click an item for its own tree
           </p>
+          {state.root ? <TreeSummary personal={state.root} /> : null}
         </div>
         <div className="tree-header-right">
           <div className="tree-controls">
@@ -452,6 +538,10 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem }: Acquisitio
             <label className="toggle" title="Collapse ways of the same skill into one node">
               <input type="checkbox" checked={options.group} onChange={(e) => set("group", e.target.checked)} />
               Group by skill
+            </label>
+            <label className="toggle" title="Hide ways you can't do yet (levels, requirements)">
+              <input type="checkbox" checked={options.available} onChange={(e) => set("available", e.target.checked)} />
+              Only what I can do
             </label>
             <label className="toggle" title="Quest rewards as ways to get items (each quest only once)">
               <input type="checkbox" checked={options.quests} onChange={(e) => set("quests", e.target.checked)} />

@@ -1,16 +1,26 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { CalcColumn, CalcRow, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";
+import type { CalcColumn, CalcRow, CalcSurvival, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 
-export function CalculatorsScreen({ hostConnected }: { hostConnected: boolean }) {
+/** A row to open (from the acquisition tree's "calc" links); seq makes repeated jumps re-trigger. */
+export interface CalcTarget {
+  skill: string;
+  row: string;
+  seq: number;
+}
+
+export function CalculatorsScreen({ hostConnected, target }: { hostConnected: boolean; target?: CalcTarget }) {
   const { version } = useGameData();
   const skills = useFetch(hostConnected ? api.calcSkills : null, `skills@${version}`);
-  const [skill, setSkill] = useState("woodcutting");
+  const [skill, setSkill] = useState(target?.skill ?? "woodcutting");
+  useEffect(() => {
+    if (target) setSkill(target.skill);
+  }, [target]);
   if (!hostConnected) {
     return (
       <div className="screen">
@@ -45,7 +55,7 @@ export function CalculatorsScreen({ hostConnected }: { hostConnected: boolean })
           </button>
         ))}
       </div>
-      <SkillCalc key={skill} skill={skill} version={version} />
+      <SkillCalc key={skill} skill={skill} version={version} focusRow={target?.skill === skill ? target : undefined} />
     </div>
   );
 }
@@ -75,6 +85,36 @@ function Coverage({ calc }: { calc: CalcTable }) {
   );
 }
 
+const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
+
+/** Hitpoints vs the auto-eat threshold, and the three max-hit bands. */
+function SurvivalBanner({ s }: { s: CalcSurvival }) {
+  const careful = Math.ceil(0.9 * s.autoEatHp);
+  return (
+    <div className="banner survival-banner">
+      <span>
+        <strong>{formatNumber(s.maxHp)} HP</strong> · auto-eat when HP ≤ {formatNumber(s.autoEatHp - 1)} ({Math.round(s.threshold * 100)}%)
+        {s.food ? (
+          <>
+            {" "}
+            with <ObjectRefChip objectRef={s.food} />
+          </>
+        ) : (
+          <strong className="risk-text--deadly"> · no food selected in this skill, so any hit can kill</strong>
+        )}
+      </span>
+      <span className="survival-bands">
+        Max hit: <span className="risk risk--safe">Safe &lt; {formatNumber(careful)}</span>
+        <span className="risk risk--careful">
+          Careful {formatNumber(careful)}–{formatNumber(s.autoEatHp - 1)}
+        </span>
+        <span className="risk risk--deadly">Death risk ≥ {formatNumber(s.autoEatHp)}</span>
+        <span className="survival-note">Only actions that can fail are rated; a hit lands only on a failure.</span>
+      </span>
+    </div>
+  );
+}
+
 function formatValue(v: number | null | undefined, col: CalcColumn): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   switch (col.format) {
@@ -91,12 +131,24 @@ function formatValue(v: number | null | undefined, col: CalcColumn): string {
   }
 }
 
-function SkillCalc({ skill, version }: { skill: string; version: string }) {
+function SkillCalc({ skill, version, focusRow }: { skill: string; version: string; focusRow?: CalcTarget }) {
   const [options, setOptions] = useState<Record<string, string | undefined>>({});
   const calc = useFetch(() => api.calc(skill, options), `${skill}@${version}@${JSON.stringify(options)}`);
   const [sortKey, setSortKey] = useState<string>("level");
   const [open, setOpen] = useState<string | undefined>();
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const loaded = !!calc.value;
+  // Jump from the tree: open the row and scroll to it once the table is there.
+  useEffect(() => {
+    if (!focusRow || !loaded) return;
+    setOpen(focusRow.row);
+    setCollapsed({});
+    requestAnimationFrame(() =>
+      bodyRef.current?.querySelector(`[data-row="${CSS.escape(focusRow.row)}"]`)?.scrollIntoView({ block: "center" }),
+    );
+  }, [focusRow, loaded]);
 
   const table = calc.value;
   const primary = table?.columns.find((c) => c.primary);
@@ -109,13 +161,26 @@ function SkillCalc({ skill, version }: { skill: string; version: string }) {
     return [...list].sort((a, b) => (asc ? -1 : 1) * (key(a) - key(b)) || a.name.localeCompare(b.name));
   }, [table, sortKey, onlyUnlocked]);
 
+  // Sections by area (in order of their lowest level requirement), rows keep the chosen sort inside.
+  const sections = useMemo(() => {
+    if (!table?.groupRows) return [{ name: "", rows }];
+    const map = new Map<string, CalcRow[]>();
+    for (const r of rows) {
+      const g = r.group ?? "Other";
+      map.set(g, [...(map.get(g) ?? []), r]);
+    }
+    const minLevel = (list: CalcRow[]) => Math.min(...list.map((r) => r.levelRequired));
+    return [...map.entries()].map(([name, list]) => ({ name, rows: list })).sort((a, b) => minLevel(a.rows) - minLevel(b.rows));
+  }, [table, rows]);
+
   if (!table) return <p className="empty-inline calc-body">{calc.error ?? "Calculating…"}</p>;
   const best = primary ? Math.max(...table.rows.filter((r) => r.unlocked).map((r) => r.values[primary.key] ?? 0), 0) : undefined;
   const colCount = table.columns.length + 3;
 
   return (
-    <div className="calc-body">
+    <div className="calc-body" ref={bodyRef}>
       <Coverage calc={table} />
+      {table.survival ? <SurvivalBanner s={table.survival} /> : null}
       <div className="calc-controls">
         {table.options.map((o) => (
           <label key={o.key} className="field field--inline">
@@ -155,52 +220,107 @@ function SkillCalc({ skill, version }: { skill: string; version: string }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
-            <Fragment key={r.id}>
-              <tr
-                className={[
-                  r.unlocked ? "" : "calc-row--locked",
-                  open === r.id ? "calc-row--open" : "",
-                  primary && r.unlocked && (r.values[primary.key] ?? 0) === best ? "calc-row--best" : "",
-                ].join(" ")}
-                onClick={() => setOpen(open === r.id ? undefined : r.id)}
-              >
-                <td>
-                  <span className="calc-name">
-                    <span className="calc-caret">{open === r.id ? "▾" : "▸"}</span>
-                    <ItemIcon icon={r.icon} name={r.name} size={22} />
-                    <span>
-                      {r.name}
-                      {r.group ? <span className="calc-group">{r.group}</span> : null}
-                    </span>
-                  </span>
-                </td>
-                <td title={r.requirement}>{r.levelRequired > 0 ? `Lvl ${r.levelRequired}` : (r.requirement ?? "—")}</td>
-                {table.columns.map((c) => (
-                  <td key={c.key}>{c.primary ? <strong>{formatValue(r.values[c.key], c)}</strong> : formatValue(r.values[c.key], c)}</td>
-                ))}
-                <td>
-                  <Rates rates={r.items.slice(0, 4)} />
-                  {r.items.length > 4 ? <span className="calc-more">+{r.items.length - 4}</span> : null}
-                </td>
-              </tr>
-              {open === r.id ? (
-                <tr className="calc-breakdown-row">
+          {sections.map((sec) => (
+            <Fragment key={sec.name || "all"}>
+              {sec.name ? (
+                <tr className="calc-section-row" onClick={() => setCollapsed((c) => ({ ...c, [sec.name]: !c[sec.name] }))}>
                   <td colSpan={colCount}>
-                    <div className="calc-detail">
-                      {r.requirement ? <p className="calc-req">Requires: {r.requirement}</p> : null}
-                      <RateList title="Gives per hour" rates={r.items} />
-                      {r.costs.length > 0 ? <RateList title="Spends per hour" rates={r.costs} /> : null}
-                    </div>
-                    <Breakdown stats={r.breakdown} />
+                    <span className="calc-caret">{collapsed[sec.name] ? "▸" : "▾"}</span> {sec.name}
+                    <span className="calc-section-count">
+                      {sec.rows.filter((r) => r.unlocked).length} / {sec.rows.length} available
+                    </span>
                   </td>
                 </tr>
               ) : null}
+              {collapsed[sec.name]
+                ? null
+                : sec.rows.map((r) => (
+                    <CalcRowView
+                      key={r.id}
+                      r={r}
+                      table={table}
+                      open={open === r.id}
+                      best={!!primary && r.unlocked && (r.values[primary.key] ?? 0) === best}
+                      colCount={colCount}
+                      onToggle={() => setOpen(open === r.id ? undefined : r.id)}
+                    />
+                  ))}
             </Fragment>
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+function CalcRowView(props: {
+  r: CalcRow;
+  table: CalcTable;
+  open: boolean;
+  best: boolean;
+  colCount: number;
+  onToggle: () => void;
+}) {
+  const { r, table, open, best, colCount, onToggle } = props;
+  return (
+    <>
+      <tr
+        data-row={r.id}
+        className={[
+          r.unlocked ? "" : "calc-row--locked",
+          open ? "calc-row--open" : "",
+          best ? "calc-row--best" : "",
+        ].join(" ")}
+        onClick={onToggle}
+      >
+        <td>
+          <span className="calc-name">
+            <span className="calc-caret">{open ? "▾" : "▸"}</span>
+            <ItemIcon icon={r.icon} name={r.name} size={22} />
+            <span>
+              {r.name}
+              {(r.tags ?? []).map((t) => (
+                <span key={t.id} className="calc-tag" title={t.name}>
+                  <ItemIcon icon={t.icon} name={t.name} size={14} />
+                </span>
+              ))}
+              {r.detail || (!table.groupRows && r.group) ? <span className="calc-group">{r.detail ?? r.group}</span> : null}
+            </span>
+          </span>
+        </td>
+        <td title={r.requirement}>{r.levelRequired > 0 ? `Lvl ${r.levelRequired}` : (r.requirement ?? "—")}</td>
+        {table.columns.map((c) => (
+          <td key={c.key}>
+            {c.key === "maxhit" ? (
+              <span className={r.risk ? `risk risk--${r.risk}` : "risk risk--none"} title={r.risk ? RISK_LABEL[r.risk] : "Never fails, so never hit"}>
+                {formatValue(r.values[c.key], c)}
+                {r.risk ? ` · ${RISK_LABEL[r.risk]}` : ""}
+              </span>
+            ) : c.primary ? (
+              <strong>{formatValue(r.values[c.key], c)}</strong>
+            ) : (
+              formatValue(r.values[c.key], c)
+            )}
+          </td>
+        ))}
+        <td>
+          <Rates rates={r.items.slice(0, 4)} />
+          {r.items.length > 4 ? <span className="calc-more">+{r.items.length - 4}</span> : null}
+        </td>
+      </tr>
+      {open ? (
+        <tr className="calc-breakdown-row">
+          <td colSpan={colCount}>
+            <div className="calc-detail">
+              {r.requirement ? <p className="calc-req">Requires: {r.requirement}</p> : null}
+              <RateList title="Gives per hour" rates={r.items} />
+              {r.costs.length > 0 ? <RateList title="Spends per hour" rates={r.costs} /> : null}
+            </div>
+            <Breakdown stats={r.breakdown} />
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 }
 

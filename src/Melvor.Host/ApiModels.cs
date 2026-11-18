@@ -91,7 +91,17 @@ public sealed record TreeNodeDto(
     ObjectRefDto? Skill, string? Requirement, double? Times, bool? Approximate, bool? Once,
     int? Hidden, string? Reason,
     IReadOnlyList<TreeNodeDto>? Children,
-    IReadOnlyList<string>? Location, string? Item);
+    IReadOnlyList<string>? Location, string? Item,
+    TreePersonalDto? Personal = null);
+
+/// <summary>
+/// Phase 2 numbers on a tree node, from the calculators with the save's modifiers. Actions: rate of the
+/// parent item, hours for the amount needed, availability, the calculator row. Both kinds: total hours
+/// including inputs along the fastest available way (Partial: some inputs have no rate yet).
+/// </summary>
+public sealed record TreePersonalDto(
+    double? PerHour, double? Hours, double? TotalHours, bool? Partial, bool? Available, bool? Best,
+    string? CalcSkill, string? CalcRow);
 
 public sealed record ItemDetailDto(
     string Id, string Type, string Name, string? Icon, string Category,

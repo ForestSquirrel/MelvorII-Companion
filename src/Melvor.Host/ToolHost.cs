@@ -49,6 +49,7 @@ public static class ToolHost
         var enemies = new EnemyView(lookups, view);
         var equipment = new EquipmentView(lookups, view, watcher);
         var calc = new CalcView(lookups, watcher);
+        view.Calc = calc;
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
@@ -82,10 +83,10 @@ public static class ToolHost
         api.MapGet("/items", () => view.Items());
         api.MapGet("/items/{id}", (string id) =>
             view.Detail(GameData.Qualify("MelvorBase", id)) is { } d ? Results.Ok(d) : Results.NotFound());
-        // ?qty=1&alternatives=4&depth=6&bank=true&quests=true&automation=false&group=true
-        api.MapGet("/items/{id}/tree", (string id, double? qty, int? alternatives, int? depth, bool? bank, bool? quests, bool? automation, bool? group) =>
+        // ?qty=1&alternatives=4&depth=6&bank=true&quests=true&automation=false&group=true&available=false
+        api.MapGet("/items/{id}/tree", (string id, double? qty, int? alternatives, int? depth, bool? bank, bool? quests, bool? automation, bool? group, bool? available) =>
             view.Tree(GameData.Qualify("MelvorBase", id), qty ?? 1, alternatives ?? 4, depth ?? 6, bank ?? true,
-                quests ?? true, automation ?? false, group ?? true) is { } t
+                quests ?? true, automation ?? false, group ?? true, available ?? false) is { } t
                 ? Results.Ok(t) : Results.NotFound());
         api.MapGet("/enemies", () => enemies.List());
         api.MapGet("/areas", () => enemies.Areas());

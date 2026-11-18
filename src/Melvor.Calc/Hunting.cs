@@ -5,11 +5,18 @@ using Melvor.Core.Progress;
 
 namespace Melvor.Calc;
 
-public enum TrapChoice { Basic, Best, Trapless }
+/// <summary>
+/// Hunting options: the trap item to use per trap type (missing → the best one in the bank, else the
+/// basic one), trapless where the animal allows it and it's unlocked, and the preferred bait.
+/// </summary>
+public sealed record HuntingSetup(IReadOnlyDictionary<string, string> TrapByType, bool Trapless, bool Bait)
+{
+    public static readonly HuntingSetup Default = new(new Dictionary<string, string>(), false, false);
+}
 
 public sealed record HuntingResult(
     string AnimalId, string Name, string? Icon, string? Location, int LevelRequired, bool Unlocked,
-    string Method, double SecondsPerCatch, double TrapSuccess, double TrackSuccess, double StepsPerHunt, double SizeMultiplier,
+    string Method, string? TrapTypeId, string? TrapItemId, double SecondsPerCatch, double TrapSuccess, double TrackSuccess, double StepsPerHunt, double SizeMultiplier,
     int JournalLevel, double RareSpeciesChance, double XpPerCatch, double CatchesPerHour, double XpPerHour,
     IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown);
 
@@ -21,7 +28,8 @@ public sealed record HuntingResult(
 /// the trap (unless preserved) and bait, then retries at once (reattempt chance) or tracks the minimum
 /// steps again. A catch gives products and XP × the size multiplier (average 0.9 + journal level / 100),
 /// doubled products on a rare species plus its extra products. Trap and bait are calculator options.
-/// Not modelled: trap fail bonuses, journal level bonuses, surveying XP/insights.
+/// Journal level bonuses apply to the animal; trap fail bonuses stack once per failed attempt and reset
+/// on a catch (solved exactly over the attempt number). Not modelled: surveying XP/insights.
 /// </summary>
 public static class Hunting
 {
@@ -29,13 +37,14 @@ public static class Hunting
     private const string StatsType = "MelvorBase:HuntingAction";
 
     public static IReadOnlyList<HuntingResult> All(GameData data, Skills skills, ModifierSet mods, int level, PlayerState? state,
-        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, TrapChoice trap, bool bait) =>
-        data.OfType("HuntingAnimal").Select(a => Calculate(data, a, mods, level, state, journal, bank, trap, bait))
+        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, HuntingSetup setup) =>
+        data.OfType("HuntingAnimal").Select(a => Calculate(data, a, mods, level, state, journal, bank, setup))
             .OrderBy(r => r.LevelRequired).ToList();
 
     public static HuntingResult Calculate(GameData data, GameObject animal, ModifierSet baseMods, int level, PlayerState? state,
-        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, TrapChoice choice, bool useBait)
+        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, HuntingSetup setup)
     {
+        bool useBait = setup.Bait;
         var j = animal.Json;
         string? location = ActionCtx.Str(j, "Location"), tool = ActionCtx.Str(j, "Tool"), trapType = ActionCtx.Str(j, "TrapType");
 
@@ -46,22 +55,25 @@ public static class Hunting
         string? trapItem = null;
         bool traplessOk = j.TryGetProperty("EnableTrapless", out var et) && et.ValueKind == JsonValueKind.True
             && (state is null || !j.TryGetProperty("TraplessRequirements", out var tr) || state.AllMet(tr) != false);
-        if (choice == TrapChoice.Trapless && traplessOk)
+        JsonElement? failBonuses = null;
+        if (setup.Trapless && traplessOk)
         {
             method = "Trapless";
             if (j.TryGetProperty("TraplessBonuses", out var tb)) mods.Add(new ModifierSource("Trapless", animal.DisplayName ?? animal.Id), tb);
         }
         else
         {
-            var traps = data.OfType("Item").Where(i => Trap(i) is { } t && ActionCtx.Str(t, "TrapType") == trapType).ToList();
-            GameObject? pick = choice == TrapChoice.Best
-                ? traps.Where(t => bank is null || bank.GetValueOrDefault(t.Id) > 0).OrderByDescending(TrapScore).FirstOrDefault()
-                : null;
-            pick ??= traps.OrderBy(TrapScore).FirstOrDefault();
+            var traps = TrapsOfType(data, trapType);
+            GameObject? pick = trapType is not null && setup.TrapByType.TryGetValue(trapType, out var chosen) ? traps.FirstOrDefault(t => t.Id == chosen) : null;
+            pick ??= BestOwned(traps, bank);
             trapItem = pick?.Id;
             method = pick?.DisplayName ?? "No trap";
-            if (pick is not null && Trap(pick) is { } tcap && tcap.TryGetProperty("TrapBonuses", out var tbon) && tbon.ValueKind == JsonValueKind.Array)
-                mods.Add(new ModifierSource("Trap", pick.DisplayName ?? pick.Id), tbon);
+            if (pick is not null && Trap(pick) is { } tcap)
+            {
+                if (tcap.TryGetProperty("TrapBonuses", out var tbon) && tbon.ValueKind == JsonValueKind.Array)
+                    mods.Add(new ModifierSource("Trap", pick.DisplayName ?? pick.Id), tbon);
+                if (tcap.TryGetProperty("FailBonuses", out var fb) && fb.ValueKind == JsonValueKind.Array && fb.GetArrayLength() > 0) failBonuses = fb;
+            }
         }
         string? baitItem = useBait ? ActionCtx.Str(j, "PreferredBait") : null;
         if (baitItem is not null && j.TryGetProperty("BaitModifierTemplate", out var bt) && bt.ValueKind == JsonValueKind.Array)
@@ -128,11 +140,33 @@ public static class Hunting
         var flatTrap = a.Q("FlatTrappingSuccessChance");
         var incTrap = a.Q("IncreasedTrappingSuccessChance");
         var reattempt = a.Q("TrappingReattemptChance");
+        var doubling = a.Q("DoublingChance");
+        var pres = a.Q("PreservationChance");
+        // Trap fail bonuses: added once per consecutive failed attempt (AddOrUpdate × TrapFailCount), cleared on a catch.
+        double dFlat = 0, dInc = 0, dDbl = 0, dPres = 0;
+        if (failBonuses is { } fbs)
+        {
+            var fm = new ModifierSet();
+            fm.Add(new ModifierSource("Trap fail bonus", method), fbs);
+            var fa = new ActionCtx(fm, Entity, StatsType, "Action", ("Animal", animal.Id), ("Location", location), ("Tool", tool), ("TrapType", trapType));
+            dFlat = fa.Q("FlatTrappingSuccessChance").Total; dInc = fa.Q("IncreasedTrappingSuccessChance").Total;
+            dDbl = fa.Q("DoublingChance").Total; dPres = fa.Q("PreservationChance").Total;
+        }
         double bp = ActionCtx.Num(j, "BaseTrapSuccessChance");
         double p = Math.Clamp(bp + flatTrap.Total + bp * incTrap.Total, 0.0001, 1);
-        double attempts = 1 / p;
+        // Attempt k (k − 1 fails so far): chance p_k; reaching it has probability S_(k-1) = Π (1 − p_i).
+        double attempts = 0, trapsSpent = 0, dbl = 0, reach = 1;
+        for (int k = 1; k <= 10_000 && reach > 1e-12; k++)
+        {
+            double pk = Math.Clamp(bp + flatTrap.Total + (k - 1) * dFlat + bp * (incTrap.Total + (k - 1) * dInc), 0.0001, 1);
+            attempts += reach;
+            trapsSpent += reach * (1 - Math.Clamp(pres.Total + (k - 1) * dPres, 0, 1));
+            dbl += reach * pk * Math.Clamp(doubling.Total + (k - 1) * dDbl, 0, 1);
+            reach *= 1 - pk;
+        }
         double retrack = (attempts - 1) * (1 - Math.Clamp(reattempt.Total, 0, 1)) * Artisan.StepsDp(sMin, sk) * trackI;
-        a.Add("Trap attempts per catch", attempts, $"trapping chance {p:P1}; a failed attempt re-tracks {sMin} steps unless reattempted",
+        a.Add("Trap attempts per catch", attempts,
+            $"trapping chance {p:P1}{(dFlat != 0 || dInc != 0 ? $", +{dFlat + bp * dInc:P1} per failed attempt until a catch" : "")}; a failed attempt re-tracks {sMin} steps unless reattempted",
             ("FlatTrappingSuccessChance", flatTrap), ("IncreasedTrappingSuccessChance", incTrap), ("TrappingReattemptChance", reattempt));
 
         double cycleMs = surveys * survey + steps * trackI + attempts * trapI + retrack;
@@ -145,9 +179,6 @@ public static class Hunting
         double br = ActionCtx.Num(j, "BaseRareSpeciesChance");
         bool hasSpecies = j.TryGetProperty("RareSpecies", out var rs) && rs.ValueKind == JsonValueKind.Array && rs.GetArrayLength() > 0;
         double rare = hasSpecies ? Math.Clamp(br + flatRare.Total + br * incRare.Total, 0, 1) : 0;
-        var doubling = a.Q("DoublingChance");
-        var pres = a.Q("PreservationChance");
-        double dbl = Math.Clamp(doubling.Total, 0, 1);
         a.Add("Per catch", size, $"products and XP × size {size:0.00} (journal level {jl}); rare species {rare:P2} doubles products",
             ("DoublingChance", doubling), ("FlatRareSpeciesChance", flatRare), ("IncreasedRareSpeciesChance", incRare), ("PreservationChance", pres));
         double xp = a.Xp(ActionCtx.Num(j, "BaseExperience")) * size;
@@ -189,7 +220,7 @@ public static class Hunting
         var costs = new List<IngredientRate>();
         if (trapItem is not null)
         {
-            double perCatch = attempts * (1 - Math.Clamp(pres.Total, 0, 1));
+            double perCatch = trapsSpent;
             costs.Add(new IngredientRate(trapItem, "Item", perCatch, perCatch * catches));
         }
         if (baitItem is not null) costs.Add(new IngredientRate(baitItem, "Item", attempts, attempts * catches));
@@ -197,19 +228,30 @@ public static class Hunting
         int lvl = ActionCtx.LevelRequired(animal, Entity);
         return new HuntingResult(animal.Id, animal.DisplayName ?? animal.Id, animal.Icon,
             location is null ? null : data.Get("HuntingLocation", location)?.DisplayName, lvl, level >= lvl,
-            method, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown);
+            method, trapType, trapItem, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown);
     }
 
     private static JsonElement? Trap(GameObject item) =>
         item.Json.TryGetProperty("Capabilities", out var c) && c.TryGetProperty("MelvorBase:HuntingTrap", out var t) ? t : null;
 
-    /// <summary>Trap quality for "best": its trapping-success bonus plus a little for any other bonus.</summary>
+    /// <summary>Trap items of one trap type, in data order (basic first).</summary>
+    public static IReadOnlyList<GameObject> TrapsOfType(GameData data, string? trapType) =>
+        data.OfType("Item").Where(i => Trap(i) is { } t && ActionCtx.Str(t, "TrapType") == trapType).ToList();
+
+    /// <summary>The best trap owned (by trapping-success bonus), else the weakest one of the type.</summary>
+    public static GameObject? BestOwned(IReadOnlyList<GameObject> traps, IReadOnlyDictionary<string, long>? bank) =>
+        traps.Where(t => bank is null || bank.GetValueOrDefault(t.Id) > 0).OrderByDescending(TrapScore).FirstOrDefault()
+        ?? traps.OrderBy(TrapScore).FirstOrDefault();
+
+    /// <summary>Trap quality: its trapping-success bonus (fail bonus counted at half), plus a little for any other bonus.</summary>
     private static double TrapScore(GameObject item)
     {
-        if (Trap(item) is not { } t || !t.TryGetProperty("TrapBonuses", out var b) || b.ValueKind != JsonValueKind.Array) return 0;
+        if (Trap(item) is not { } t) return 0;
         double score = 0;
-        foreach (var m in b.EnumerateArray())
-            score += m.TryGetProperty("Stat", out var s) && ActionCtx.Str(s, "Name") == "FlatTrappingSuccessChance" ? ActionCtx.Num(m, "Value") * 10 : 0.01;
+        foreach (var (key, weight) in new[] { ("TrapBonuses", 10.0), ("FailBonuses", 5.0) })
+            if (t.TryGetProperty(key, out var b) && b.ValueKind == JsonValueKind.Array)
+                foreach (var m in b.EnumerateArray())
+                    score += m.TryGetProperty("Stat", out var s) && ActionCtx.Str(s, "Name") == "FlatTrappingSuccessChance" ? ActionCtx.Num(m, "Value") * weight : 0.01;
         return score;
     }
 }

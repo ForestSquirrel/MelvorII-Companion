@@ -25,6 +25,14 @@ public sealed record TreeOptions
     /// one Group node showing the best way, with the group's size for the UI to list the rest.
     /// </summary>
     public Func<string, string, string?>? GroupOf { get; init; }
+    /// <summary>
+    /// The player's view of a way (Phase 2 calculators): can they do it now, and how many of the item
+    /// it gives per hour. Ways are ordered available-with-a-rate first (fastest first), then other
+    /// available ways, then locked ones; null keeps the data order.
+    /// </summary>
+    public Func<IndexEdge, (bool? Available, double? PerHour)>? Personal { get; init; }
+    /// <summary>Leave out ways the player can't do yet (needs <see cref="Personal"/>).</summary>
+    public bool OnlyAvailable { get; init; }
 }
 
 public sealed class TreeNode
@@ -93,6 +101,13 @@ public static class AcquisitionTree
 
     private sealed class Builder(ReverseIndex index, TreeOptions o)
     {
+        private int PersonalTier(IndexEdge e)
+        {
+            if (o.Personal is null) return 0;
+            var (available, perHour) = o.Personal(e);
+            return available == false ? 2 : perHour is > 0 ? 0 : 1;
+        }
+
         private readonly HashSet<string> _path = new(StringComparer.Ordinal);
         private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
         private int _nodes;
@@ -129,9 +144,12 @@ public static class AcquisitionTree
                 var sources = index.SourcesOf(id)
                     .Where(e => o.IsUnavailable?.Invoke(e.SourceType, e.SourceId) != true)
                     .Where(e => o.IncludeQuests || !OnceOnly.Contains(e.SourceType))
+                    .Where(e => !o.OnlyAvailable || o.Personal?.Invoke(e).Available != false)
                     .GroupBy(e => (e.SourceType, e.SourceId))
                     .Select(g => g.MaxBy(PerAction)!)
-                    .OrderBy(Rank)
+                    .OrderBy(PersonalTier)
+                    .ThenByDescending(e => o.Personal?.Invoke(e).PerHour ?? 0)
+                    .ThenBy(Rank)
                     .ToList();
                 // Collapse per group (skill / Bank / Shop): the best way stands for the group.
                 var groups = o.GroupOf is null

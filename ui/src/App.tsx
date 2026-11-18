@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import type { ItemSummary } from "./api/types";
 import { AcquisitionTreeScreen } from "./screens/AcquisitionTreeScreen";
 import { ItemDetailScreen } from "./screens/ItemDetailScreen";
@@ -31,6 +31,12 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
   const [selectedId, setSelectedId] = useState<string | undefined>();
   const [pickingSave, setPickingSave] = useState(false);
   const [enemyFocus, setEnemyFocus] = useState<{ kind: "enemy" | "area"; id: string; seq: number } | undefined>();
+  const [calcTarget, setCalcTarget] = useState<{ skill: string; row: string; seq: number } | undefined>();
+  // Stable: the tree re-lays out when its callbacks change.
+  const openCalc = useCallback((skill: string, row: string) => {
+    setCalcTarget({ skill, row, seq: Date.now() });
+    setScreen("calc");
+  }, []);
 
   const selectedItem = (selectedId ? lookup(selectedId) : undefined) ?? items[0];
 
@@ -93,6 +99,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           item={selectedItem}
           onBack={() => setScreen("detail")}
           onSelectItem={(id) => setSelectedId(id)}
+          onOpenCalc={openCalc}
         />
       ) : null}
       {!pickingSave && screen === "enemies" ? (
@@ -105,7 +112,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           }}
         />
       ) : null}
-      {!pickingSave && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} target={calcTarget} /> : null}
       {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
     </NavigationContext.Provider>

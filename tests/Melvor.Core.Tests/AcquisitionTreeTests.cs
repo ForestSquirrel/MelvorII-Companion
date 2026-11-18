@@ -36,6 +36,26 @@ public class AcquisitionTreeTests
     }
 
     [Fact]
+    public void Personal_rates_put_the_fastest_available_way_first_and_locked_ways_last()
+    {
+        // Bar: Smelt (locked), Melt (no rate), Goblin (available, 100/h).
+        var options = new TreeOptions
+        {
+            Personal = e => e.SourceId switch
+            {
+                "T:Smelt" => (false, 500),
+                "T:Goblin" => (true, 100),
+                _ => (null, null),
+            },
+        };
+        var root = AcquisitionTree.Build(Index(), "T:Bar", 1, options);
+        Assert.Equal(["T:Goblin", "T:Melt", "T:Smelt"], root.Children.Where(c => c.Kind == TreeNodeKind.Action).Select(c => c.Id));
+
+        var available = AcquisitionTree.Build(Index(), "T:Bar", 1, options with { OnlyAvailable = true });
+        Assert.DoesNotContain(available.Children, c => c.Id == "T:Smelt");
+    }
+
+    [Fact]
     public void Quantities_scale_through_recipes()
     {
         var root = AcquisitionTree.Build(Index(), "T:Sword", 3);

@@ -130,6 +130,14 @@ public static class MoreProgressReader
         return result;
     }
 
+    /// <summary>A skill's selected food (FoodComponent.ReadFrom: bool selected, [item id], …), or null.</summary>
+    public static string? ReadSelectedFood(this SaveFile save, string entity)
+    {
+        if (!save.HasComponent(entity, "Food")) return null;
+        using var r = save.OpenComponent(entity, "Food");
+        return r.ReadBoolean() ? r.ReadString() : null;
+    }
+
     /// <summary>The two counters written after the journal entries: unique rare species and collectables found.</summary>
     public static (int RareSpecies, int Collectables) ReadHuntingJournalCounts(this SaveFile save)
     {

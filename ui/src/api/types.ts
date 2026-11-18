@@ -254,6 +254,23 @@ export type CostKind = "perAction" | "oneTime" | "upkeep" | "automation";
  * Acquisition tree for "how do I get X", built by the host (GET /api/items/{id}/tree).
  * Items list the ways to get them; actions list their inputs, already scaled to the need.
  */
+/**
+ * Phase 2 numbers on a tree node (calculators with the save's modifiers). Actions: rate of the parent
+ * item, own hours for the amount needed, availability, calculator row; best = the fastest available
+ * way of its item. Items and actions: total hours including inputs along the fastest available way.
+ */
+export interface TreePersonal {
+  perHour?: number;
+  hours?: number;
+  totalHours?: number;
+  /** Some inputs have no rate yet (shop, combat, quests): the total leaves them out. */
+  partial?: boolean;
+  available?: boolean;
+  best?: boolean;
+  calcSkill?: string;
+  calcRow?: string;
+}
+
 export type AcquisitionNode =
   | {
       kind: "item";
@@ -267,6 +284,7 @@ export type AcquisitionNode =
       satisfied?: boolean;
       /** Set when this input is paid once / as upkeep rather than per action. */
       cost?: CostKind;
+      personal?: TreePersonal;
       children?: AcquisitionNode[];
     }
   | {
@@ -288,12 +306,13 @@ export type AcquisitionNode =
       location?: string[];
       /** The item this way produces (for listing all ways in a popup). */
       item?: ObjectId;
+      personal?: TreePersonal;
       children?: AcquisitionNode[];
     }
   /** Revisiting an item already on the current path: rendered as a link, never expanded. */
-  | { kind: "cycle"; key: string; ref: ObjectRef; quantity?: number; owned?: number; satisfied?: boolean }
+  | { kind: "cycle"; key: string; ref: ObjectRef; quantity?: number; owned?: number; satisfied?: boolean; personal?: TreePersonal }
   /** Item already expanded elsewhere in this tree: rendered as a link to it. */
-  | { kind: "seeAbove"; key: string; ref: ObjectRef; quantity?: number; owned?: number; satisfied?: boolean }
+  | { kind: "seeAbove"; key: string; ref: ObjectRef; quantity?: number; owned?: number; satisfied?: boolean; personal?: TreePersonal }
   /** Alternatives left out (hidden > 0) or a depth/size limit reached. */
   | { kind: "more"; key: string; hidden?: number; reason?: string; item?: ObjectId };
 
@@ -307,6 +326,8 @@ export interface TreeOptions {
   automation: boolean;
   /** Collapse ways of the same skill into one node. */
   group: boolean;
+  /** Leave out ways you can't do yet (needs the tool running with a save). */
+  available: boolean;
 }
 
 export interface EquipmentSlot {
@@ -413,8 +434,14 @@ export interface CalcRow {
   id: string;
   name: string;
   icon?: IconPath;
-  /** Sub-label: location, category, type… */
+  /** Location, category, type…: a sub-label, or the section header when the table groups rows. */
   group?: string;
+  /** Extra sub-label (shown under the name; e.g. the trap used). */
+  detail?: string;
+  /** Worst single hit vs auto-eat: safe, careful or deadly (absent: can't be hit). */
+  risk?: "safe" | "careful" | "deadly";
+  /** Objects shown as small icons next to the name (e.g. the trap). */
+  tags?: ObjectRef[];
   levelRequired: number;
   requirement?: string;
   unlocked: boolean;
@@ -447,6 +474,18 @@ export interface CalcTable {
   columns: CalcColumn[];
   options: CalcOption[];
   rows: CalcRow[];
+  /** Show rows in sections by their group (area). */
+  groupRows?: boolean;
+  /** Health and auto-eat for skills that can hit the player. */
+  survival?: CalcSurvival;
+}
+
+export interface CalcSurvival {
+  maxHp: number;
+  threshold: number;
+  /** Lowest HP between hits without auto-eat firing: a hit this big or bigger can kill. */
+  autoEatHp: number;
+  food?: ObjectRef;
 }
 
 export interface CalcSkill {

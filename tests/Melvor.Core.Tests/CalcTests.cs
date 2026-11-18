@@ -244,8 +244,19 @@ public class SkillCalcTests
         foreach (var r in Melvor.Calc.Astrology.All(TestEnv.Data, mods, 99, null)) Ok(r.XpPerHour);
         foreach (var r in Herblore.All(TestEnv.Data, skills, mods, 99)) Ok(r.XpPerHour);
         var noJournal = new Dictionary<string, (bool, double)>();
-        foreach (var trap in Enum.GetValues<TrapChoice>())
-            foreach (var r in Hunting.All(TestEnv.Data, skills, mods, 99, null, noJournal, null, trap, true)) { Ok(r.XpPerHour); Ok(r.SecondsPerCatch); }
+        var setups = new[]
+        {
+            HuntingSetup.Default,
+            new HuntingSetup(new Dictionary<string, string> { ["MelvorBase:Snare"] = "MelvorBase:DragonruneSnare", ["MelvorBase:SpiritBox"] = "MelvorBase:BlackSpiritBox" }, false, true),
+            new HuntingSetup(new Dictionary<string, string>(), true, true),
+        };
+        foreach (var setup in setups)
+            foreach (var r in Hunting.All(TestEnv.Data, skills, mods, 99, null, noJournal, null, setup)) { Ok(r.XpPerHour); Ok(r.SecondsPerCatch); }
+        // Fail bonuses make later attempts likelier: a Dragonrune Snare needs fewer attempts than 1 / first chance.
+        var chicken = Hunting.All(TestEnv.Data, skills, mods, 1, null, noJournal, null, setups[1]).First(r => r.AnimalId == "MelvorBase:WildChicken");
+        Assert.Equal("MelvorBase:DragonruneSnare", chicken.TrapItemId);
+        double att = chicken.Breakdown.First(b => b.Name == "Trap attempts per catch").Value;
+        Assert.True(att < 1 / chicken.TrapSuccess - 1e-6, $"{att} vs {1 / chicken.TrapSuccess}");
         foreach (var r in Agility.All(TestEnv.Data, skills, mods, 99, new Dictionary<string, double>())) Assert.False(double.IsNaN(r.XpPerHour));
         foreach (var r in Farming.All(TestEnv.Data, skills, mods, 99, "MelvorBase:Compost", true)) Ok(r.XpPerHourPerPlot);
         foreach (var care in new[] { RanchingCare.Basic, RanchingCare.Full, new RanchingCare(1, true, 8) })

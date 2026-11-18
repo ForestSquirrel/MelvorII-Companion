@@ -21,16 +21,24 @@ public sealed record CalcColumnDto(string Key, string Label, string Format, bool
 public sealed record CalcRowDto(
     string Id, string Name, string? Icon, string? Group, int LevelRequired, string? Requirement, bool Unlocked,
     IReadOnlyDictionary<string, double?> Values,
-    IReadOnlyList<ItemRateDto> Items, IReadOnlyList<ItemRateDto> Costs, IReadOnlyList<StatDto2> Breakdown);
+    IReadOnlyList<ItemRateDto> Items, IReadOnlyList<ItemRateDto> Costs, IReadOnlyList<StatDto2> Breakdown,
+    string? Detail = null, string? Risk = null, IReadOnlyList<ObjectRefDto>? Tags = null);
+
+/// <summary>Health and auto-eat of the skill: hits of AutoEatHp or more can kill.</summary>
+public sealed record SurvivalDto(int MaxHp, double Threshold, int AutoEatHp, ObjectRefDto? Food);
 
 public sealed record CalcOptionDto(string Key, string Label, IReadOnlyList<ObjectRefDto> Choices, string? Selected, string NoneLabel = "None");
 
 public sealed record CalcTableDto(
     string Skill, string Name, string Icon, int Level, int ModifierCount,
     IReadOnlyList<string> Read, IReadOnlyList<string> NotYetRead, IReadOnlyList<string> Notes, IReadOnlyList<string> NotModelled,
-    IReadOnlyList<CalcColumnDto> Columns, IReadOnlyList<CalcOptionDto> Options, IReadOnlyList<CalcRowDto> Rows);
+    IReadOnlyList<CalcColumnDto> Columns, IReadOnlyList<CalcOptionDto> Options, IReadOnlyList<CalcRowDto> Rows,
+    bool GroupRows = false, SurvivalDto? Survival = null);
 
 public sealed record CalcSkillDto(string Key, string Name, string Icon, int Level);
+
+/// <summary>One calculator row as a way to get items: per-hour gains with the save's modifiers (default options).</summary>
+public sealed record RateEntry(string Skill, string RowId, string Name, bool Unlocked, IReadOnlyDictionary<string, double> Gives);
 
 /// <summary>Skill calculators fed by the synced save's modifiers, as generic tables for the UI.</summary>
 internal sealed class CalcView(Lookups lk, SaveWatcher? save)
@@ -66,6 +74,50 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         var copy = new ModifierSet();
         copy.AddEntries(mods);
         return copy;
+    }
+
+    private (SaveFile? Save, Dictionary<string, List<RateEntry>> Book)? _rates;
+
+    /// <summary>Which calculator(s) a source type of the reverse index is computed by.</summary>
+    private static readonly Dictionary<string, string[]> SkillsOfSource = new()
+    {
+        ["WoodcuttingRecipe"] = ["woodcutting"], ["FishingRecipe"] = ["fishing"], ["MiningRecipe"] = ["mining"],
+        ["ThievingRecipe"] = ["thieving"], ["ArtisanRecipe"] = ["smithing", "crafting", "fletching", "runecrafting", "beastcrafting"],
+        ["FiremakingRecipe"] = ["firemaking"], ["CookingRecipe"] = ["cooking"], ["AstrologyConstellation"] = ["astrology"],
+        ["HerbloreRecipe"] = ["herblore"], ["HuntingAnimal"] = ["hunting"], ["AgilityCoursePath"] = ["agility"], ["AgilityCourse"] = ["agility"],
+        ["FarmingRecipe"] = ["farming"], ["RanchingAnimal"] = ["ranching"],
+    };
+
+    /// <summary>
+    /// Every calculator row (default options) keyed by its id (agility rows also by path id), rebuilt
+    /// when a new save read arrives. Used by the acquisition tree for rates and availability.
+    /// </summary>
+    public RateEntry? Rate(string sourceType, string sourceId)
+    {
+        if (!SkillsOfSource.TryGetValue(sourceType, out var skills)) return null;
+        var current = save?.Current;
+        if (_rates is not { } r || !ReferenceEquals(r.Save, current))
+        {
+            var book = new Dictionary<string, List<RateEntry>>(StringComparer.Ordinal);
+            var none = new Dictionary<string, string?>();
+            foreach (var (key, _) in Skills)
+                if (Table(key, none) is { } t)
+                    foreach (var row in t.Rows)
+                    {
+                        var gives = row.Items.GroupBy(i => i.Item.Id).ToDictionary(g => g.Key, g => g.Sum(x => x.PerHour), StringComparer.Ordinal);
+                        var e = new RateEntry(key, row.Id, row.Name, row.Unlocked, gives);
+                        Add(book, row.Id, e);
+                        if (row.Id.IndexOf('/') is var slash && slash > 0) Add(book, row.Id[(slash + 1)..], e);
+                    }
+            _rates = r = (current, book);
+        }
+        return r.Book.TryGetValue(sourceId, out var list) ? list.FirstOrDefault(e => skills.Contains(e.Skill)) : null;
+
+        static void Add(Dictionary<string, List<RateEntry>> book, string id, RateEntry e)
+        {
+            if (!book.TryGetValue(id, out var list)) book[id] = list = [];
+            list.Add(e);
+        }
     }
 
     private int Level(PlayerState? state, string entity) => state is null ? 99 : state.Level(entity);
@@ -140,6 +192,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         var opts = new List<CalcOptionDto>();
         IReadOnlyList<CalcColumnDto> cols;
         List<CalcRowDto> rows;
+        bool groupRows = false;
+        SurvivalInfo? survival = null;
 
         switch (key)
         {
@@ -184,15 +238,27 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 break;
 
             case "thieving":
+            {
                 notModelled.Add("Same-area pickpocketing");
+                survival = Survival(mods, state, skill.Entity);
+                var sv = survival;
                 cols = [Col("interval", "Attempt every", "seconds"), Col("success", "Success", "percent", true), Col("stages", "Successes / completion", "number"),
-                    Col("xp", "XP / h", "number", true, true), Col("gp", "Currency / h", "number", true), Col("damage", "Damage taken / h", "number")];
-                rows = Thieving.All(lk.Data, lk.Skills, mods, level).Select(r => Row(r.RecipeId, r.Name, r.Icon, $"{r.Location} · {r.RecipeType}",
-                    r.LevelRequired, Req("ThievingRecipe", r.RecipeId), Unlocked(state, "ThievingRecipe", r.RecipeId, r.Unlocked),
-                    V(("interval", r.IntervalMs), ("success", r.SuccessChance), ("stages", r.SuccessesPerCompletion), ("xp", r.XpPerHour),
-                        ("gp", r.CurrencyPerHour), ("damage", r.DamagePerHour)),
-                    [.. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per success") }), .. Items(r.Items)], [], r.Breakdown)).ToList();
+                    Col("xp", "XP / h", "number", true, true), Col("gp", "Currency / h", "number", true), Col("maxhit", "Max hit", "int", true),
+                    Col("damage", "Damage taken / h", "number")];
+                groupRows = true;
+                rows = Thieving.All(lk.Data, lk.Skills, mods, level).Select(r =>
+                {
+                    double maxHit = lk.Data.Get("ThievingRecipe", r.RecipeId) is { } tr ? ActionCtx.Num(tr.Json, "Damage") : 0;
+                    var risk = sv.Risk(maxHit, r.SuccessChance < 1);
+                    return Row(r.RecipeId, r.Name, r.Icon, r.Location, r.LevelRequired, Req("ThievingRecipe", r.RecipeId),
+                        Unlocked(state, "ThievingRecipe", r.RecipeId, r.Unlocked),
+                        V(("interval", r.IntervalMs), ("success", r.SuccessChance), ("stages", r.SuccessesPerCompletion), ("xp", r.XpPerHour),
+                            ("gp", r.CurrencyPerHour), ("maxhit", maxHit), ("damage", r.DamagePerHour)),
+                        [.. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per success") }), .. Items(r.Items)], [], r.Breakdown,
+                        detail: r.RecipeType, risk: RiskName(risk));
+                }).ToList();
                 break;
+            }
 
             case "smithing" or "crafting" or "fletching" or "runecrafting" or "beastcrafting":
                 notModelled.Add("Alternative reward modes (Astral Offerings, Sacrificial Anvil)");
@@ -231,36 +297,64 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
             case "hunting":
             {
-                string? trapOpt = options.GetValueOrDefault("trap");
-                var trap = trapOpt switch { "best" => TrapChoice.Best, "trapless" => TrapChoice.Trapless, _ => TrapChoice.Basic };
+                var bank = save?.Current is null ? null : save.Bank;
+                string[] order = ["Snare", "SmallBirdCatcher", "ButterflyKit", "Net", "PitfallTrap", "LargeBirdNet", "SpiritBox", "ToragTrap"];
+                var trapTypes = lk.Data.OfType("HuntingTrapType")
+                    .OrderBy(t => Array.IndexOf(order, t.Id.Replace("MelvorBase:", "")) is var i && i >= 0 ? i : order.Length).ToList();
+                var byType = new Dictionary<string, string>();
+                foreach (var tt in trapTypes)
+                {
+                    var traps = Hunting.TrapsOfType(lk.Data, tt.Id);
+                    if (traps.Count == 0) continue;
+                    string optKey = "trap:" + tt.Id;
+                    string? chosen = options.GetValueOrDefault(optKey);
+                    if (chosen is not null && traps.Any(t => t.Id == chosen)) byType[tt.Id] = chosen; else chosen = null;
+                    var best = Hunting.BestOwned(traps, bank);
+                    opts.Add(new CalcOptionDto(optKey, Plural(tt.DisplayName ?? tt.Id),
+                        traps.Select(t => new ObjectRefDto(t.Id, "Item", $"{t.DisplayName}{(bank is not null ? $" ({bank.GetValueOrDefault(t.Id):N0} in bank)" : "")}", lk.Ref("Item", t.Id).Icon)).ToList(),
+                        chosen, best is null ? "Best in bank" : $"Best in bank: {best.DisplayName}"));
+                }
+                bool trapless = options.GetValueOrDefault("trapless") == "on";
                 bool bait = options.GetValueOrDefault("bait") == "on";
-                opts.Add(new CalcOptionDto("trap", "Trap", [Choice("best", "Best trap in bank"), Choice("trapless", "Trapless (where unlocked)")], trapOpt, "Basic trap"));
+                opts.Add(new CalcOptionDto("trapless", "Trapless", [Choice("on", "Trapless where unlocked")], trapless ? "on" : null, "Use traps"));
                 opts.Add(new CalcOptionDto("bait", "Bait", [Choice("on", "Preferred bait")], bait ? "on" : null, "No bait"));
-                notModelled.Add("Trap fail bonuses, journal level bonuses, surveying XP and insights");
+                notModelled.Add("Surveying XP and insights");
                 var journal = save?.Current is { } sv ? sv.ReadHuntingJournal() : new Dictionary<string, (bool, double)>();
                 cols = [Col("cycle", "Per catch", "seconds"), Col("track", "Track chance", "percent"), Col("trap", "Trap chance", "percent", true),
                     Col("steps", "Steps", "number"), Col("size", "Size ×", "number"), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
-                rows = Hunting.All(lk.Data, lk.Skills, mods, level, state, journal, save?.Current is null ? null : save.Bank, trap, bait)
-                    .Select(r => Row(r.AnimalId, r.Name, r.Icon, $"{r.Location} · {r.Method} · journal {r.JournalLevel}", r.LevelRequired,
+                groupRows = true;
+                rows = Hunting.All(lk.Data, lk.Skills, mods, level, state, journal, bank, new HuntingSetup(byType, trapless, bait))
+                    .Select(r => Row(r.AnimalId, r.Name, r.Icon, r.Location, r.LevelRequired,
                         Req("HuntingAnimal", r.AnimalId), Unlocked(state, "HuntingAnimal", r.AnimalId, r.Unlocked),
                         V(("cycle", r.SecondsPerCatch * 1000), ("track", r.TrackSuccess), ("trap", r.TrapSuccess), ("steps", r.StepsPerHunt),
                             ("size", r.SizeMultiplier), ("xp", r.XpPerHour), ("lasts", BankLasts(r.Costs))),
-                        Items(r.Items), Costs(r.Costs), r.Breakdown)).ToList();
+                        Items(r.Items), Costs(r.Costs), r.Breakdown,
+                        detail: $"{(r.TrapTypeId is null ? "" : lk.Data.Get("HuntingTrapType", r.TrapTypeId)?.DisplayName + ": ")}{r.Method} · journal {r.JournalLevel}",
+                        tags: r.TrapItemId is null ? null : [lk.Ref("Item", r.TrapItemId)])).ToList();
                 break;
             }
 
             case "agility":
             {
-                notModelled.Add("Dying (toolbelt item loss), technique XP, timed rewards use the clean-run time");
+                notModelled.Add("Technique XP; timed rewards use the clean-run time");
+                survival = Survival(mods, state, skill.Entity);
+                var sv2 = survival;
                 var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
                 cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),
-                    Col("runs", "Runs / h", "number", true), Col("xp", "XP / h", "number", true, true), Col("damage", "Damage / h", "number"),
-                    Col("lasts", "Bank lasts", "hours", true)];
-                rows = Agility.All(lk.Data, lk.Skills, mods, level, tech).Select(r => Row($"{r.CourseId}/{r.PathId}", r.Name, r.Icon, r.Location,
-                    r.LevelRequired, Req("AgilityCourse", r.CourseId), Unlocked(state, "AgilityCourse", r.CourseId, r.Unlocked),
-                    V(("run", r.SecondsPerRun * 1000), ("clean", r.CleanRunChance), ("fails", r.FailsPerRun), ("runs", r.RunsPerHour),
-                        ("xp", r.XpPerHour), ("damage", r.DamagePerHour), ("lasts", BankLasts(r.Costs))),
-                    Items(r.Items), Costs(r.Costs), r.Breakdown)).ToList();
+                    Col("runs", "Runs / h", "number", true), Col("xp", "XP / h", "number", true, true), Col("maxhit", "Max hit", "int", true),
+                    Col("damage", "Damage / h", "number"), Col("lasts", "Bank lasts", "hours", true)];
+                rows = Agility.All(lk.Data, lk.Skills, mods, level, tech).Select(r =>
+                {
+                    // Only obstacles that can fail can hit; the max hit shown is the worst of all of them.
+                    double maxHit = r.Obstacles.Select(o => o.Damage).DefaultIfEmpty(0).Max();
+                    double maxFailHit = r.Obstacles.Where(o => o.SuccessChance < 1).Select(o => o.Damage).DefaultIfEmpty(0).Max();
+                    var risk = sv2.Risk(maxFailHit, maxFailHit > 0);
+                    return Row($"{r.CourseId}/{r.PathId}", r.Name, r.Icon, r.Location,
+                        r.LevelRequired, Req("AgilityCourse", r.CourseId), Unlocked(state, "AgilityCourse", r.CourseId, r.Unlocked),
+                        V(("run", r.SecondsPerRun * 1000), ("clean", r.CleanRunChance), ("fails", r.FailsPerRun), ("runs", r.RunsPerHour),
+                            ("xp", r.XpPerHour), ("maxhit", maxHit), ("damage", r.DamagePerHour), ("lasts", BankLasts(r.Costs))),
+                        Items(r.Items), Costs(r.Costs), r.Breakdown, risk: RiskName(risk));
+                }).ToList();
                 break;
             }
 
@@ -309,7 +403,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         }
 
         return new CalcTableDto(key, Melvor.Core.Data.Skills.Name(skill.Entity), Melvor.Core.Data.Skills.Icon(skill.Entity), level,
-            mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead, mods.Notes, notModelled, cols, opts, rows);
+            mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead, mods.Notes, notModelled, cols, opts, rows, groupRows,
+            survival is null ? null : new SurvivalDto(survival.MaxHp, survival.Threshold, survival.AutoEatHp, survival.FoodId is null ? null : lk.Ref("Item", survival.FoodId)));
     }
 
     private static CalcColumnDto Col(string key, string label, string format, bool sortable = false, bool primary = false) =>
@@ -332,6 +427,18 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         Costs(r.Ingredients), r.Breakdown);
 
     private static CalcRowDto Row(string id, string name, string? icon, string? group, int level, string? req, bool unlocked,
-        IReadOnlyDictionary<string, double?> values, IReadOnlyList<ItemRateDto> items, IReadOnlyList<ItemRateDto> costs, IEnumerable<StatBreakdown> breakdown) =>
-        new(id, name, icon, group, level, req, unlocked, values, items, costs, Stats(breakdown));
+        IReadOnlyDictionary<string, double?> values, IReadOnlyList<ItemRateDto> items, IReadOnlyList<ItemRateDto> costs, IEnumerable<StatBreakdown> breakdown,
+        string? detail = null, string? risk = null, IReadOnlyList<ObjectRefDto>? tags = null) =>
+        new(id, name, icon, group, level, req, unlocked, values, items, costs, Stats(breakdown), detail, risk, tags);
+
+    private static string? RiskName(HitRisk r) => r switch
+    {
+        HitRisk.Safe => "safe", HitRisk.Careful => "careful", HitRisk.Deadly => "deadly", _ => null,
+    };
+
+    /// <summary>Hitpoints and this skill's auto-eat food from the save (none without a save).</summary>
+    private SurvivalInfo Survival(ModifierSet mods, PlayerState? state, string entity) =>
+        SurvivalInfo.For(mods, entity, state?.Level("MelvorBase:Hitpoints") ?? 10, save?.Current?.ReadSelectedFood(entity));
+
+    private static string Plural(string name) => name.EndsWith('s') ? name : name.EndsWith("Box") ? name + "es" : name + "s";
 }

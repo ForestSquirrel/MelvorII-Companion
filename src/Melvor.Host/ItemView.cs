@@ -7,6 +7,9 @@ namespace Melvor.Host;
 /// <summary>Shapes Core data + save state into the item API models.</summary>
 internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 {
+    /// <summary>Calculator rates for the acquisition tree (set by the host; null: no Phase 2 numbers).</summary>
+    public CalcView? Calc { get; set; }
+
     private const string ItemType = "Item";
     private GameData Data => lk.Data;
     private ReverseIndex Index => lk.Index;
@@ -206,9 +209,12 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     }
 
     /// <summary>Acquisition tree for an item, using the synced bank unless <paramref name="useBank"/> is false.</summary>
-    public TreeNodeDto? Tree(string id, double quantity, int alternatives, int depth, bool useBank, bool quests, bool automation, bool group)
+    public TreeNodeDto? Tree(string id, double quantity, int alternatives, int depth, bool useBank, bool quests, bool automation, bool group,
+        bool onlyAvailable = false)
     {
         if (Data.Get(ItemType, id) is null) return null;
+        var calc = Calc;
+        RateEntry? RateOf(IndexEdge e) => calc?.Rate(e.SourceType, e.SourceId);
         var root = AcquisitionTree.Build(Index, id, quantity, new TreeOptions
         {
             MaxAlternatives = Math.Clamp(alternatives, 1, 12),
@@ -220,14 +226,93 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             IncludeQuests = quests,
             IncludeAutomation = automation,
             GroupOf = group ? (t, sid) => Skills.GroupOf(t, sid)?.Id : null,
+            Personal = calc is null ? null : e => RateOf(e) is { } r
+                ? (r.Unlocked, r.Gives.GetValueOrDefault(e.TargetId) is var ph && ph > 0 ? ph : null)
+                : (null, null),
+            OnlyAvailable = onlyAvailable && calc is not null,
         });
-        return ToDto(root, id);
+        var personal = calc is null ? null : Personalize(root, RateOf);
+        return ToDto(root, id, personal);
     }
 
-    private TreeNodeDto ToDto(TreeNode n, string parentItem)
+    private sealed record Totals(double? Total, bool Partial);
+
+    /// <summary>
+    /// Phase 2 pass over a built tree: each action's own hours (amount ÷ rate) plus its inputs' totals;
+    /// each item takes its fastest available way (scaled to the part the bank doesn't cover) and that
+    /// way is marked best. Currencies cost no time; ways without a rate (shop, combat, quests) are unknown.
+    /// </summary>
+    private static Dictionary<string, TreePersonalDto> Personalize(TreeNode root, Func<IndexEdge, RateEntry?> rateOf)
+    {
+        var result = new Dictionary<string, TreePersonalDto>(StringComparer.Ordinal);
+        var unitHours = new Dictionary<string, Totals>(StringComparer.Ordinal); // per missing unit, for see-above links
+
+        Totals Item(TreeNode n)
+        {
+            if (n.Kind is TreeNodeKind.More) return new(null, true);
+            if (n.Type != "Item") return new(0, false);
+            double missing = n.Satisfied ? 0 : Math.Max(0, n.Quantity - (n.Owned ?? 0));
+            if (n.Kind == TreeNodeKind.Cycle) return Mark(n, missing <= 0 ? new(0, false) : new(null, true));
+            if (n.Kind == TreeNodeKind.SeeAbove)
+                return Mark(n, missing <= 0 ? new(0, false)
+                    : unitHours.TryGetValue(n.Id, out var u) && u.Total is { } per ? new(per * missing, u.Partial) : new(null, true));
+
+            TreeNode? best = null;
+            Totals bestT = new(null, true);
+            foreach (var c in n.Children.Where(c => c.Kind is TreeNodeKind.Action or TreeNodeKind.Group))
+            {
+                var t = Action(c, n);
+                if (t.Total is not { } total || result[c.Key].Available == false) continue;
+                if (bestT.Total is null || total < bestT.Total) { best = c; bestT = t; }
+            }
+            foreach (var c in n.Children.Where(c => c.Kind is TreeNodeKind.More)) Item(c);
+            if (best is not null) result[best.Key] = result[best.Key] with { Best = true };
+            // The fastest way is worked out for the full amount (the tree shows the full recipe); the item only
+            // costs time for the part the bank doesn't cover.
+            if (bestT.Total is { } full) unitHours.TryAdd(n.Id, new(full / Math.Max(n.Quantity, 1e-9), bestT.Partial));
+            var mine = missing <= 0 ? new Totals(0, false)
+                : bestT.Total is { } bt ? new Totals(bt * missing / Math.Max(n.Quantity, 1e-9), bestT.Partial) : bestT;
+            return Mark(n, mine);
+        }
+
+        Totals Mark(TreeNode n, Totals t)
+        {
+            result[n.Key] = new TreePersonalDto(null, null, t.Total, t.Partial ? true : null, null, null, null, null);
+            return t;
+        }
+
+        Totals Action(TreeNode a, TreeNode parent)
+        {
+            var rate = a.Via is null ? null : rateOf(a.Via);
+            double? perHour = rate is not null && rate.Gives.GetValueOrDefault(parent.Id) is var ph && ph > 0 ? ph : null;
+            double? own = perHour is { } p ? parent.Quantity / p : null;
+            double inputs = 0;
+            bool partial = false;
+            foreach (var c in a.Children)
+            {
+                var t = Item(c);
+                if (t.Total is { } v) inputs += v;
+                partial |= t.Partial || t.Total is null;
+            }
+            double? total = own is { } o ? o + inputs : null;
+            result[a.Key] = new TreePersonalDto(perHour, own, total, partial && total is not null ? true : null, rate?.Unlocked, null,
+                rate?.Skill, rate?.RowId);
+            return new(total, partial);
+        }
+
+        Item(root);
+        return result;
+    }
+
+    private TreeNodeDto ToDto(TreeNode n, string parentItem, IReadOnlyDictionary<string, TreePersonalDto>? personal)
     {
         string childParent = n.Kind == TreeNodeKind.Item ? n.Id : parentItem;
-        var children = n.Children.Count == 0 ? null : n.Children.Select(c => ToDto(c, childParent)).ToList();
+        var children = n.Children.Count == 0 ? null : n.Children.Select(c => ToDto(c, childParent, personal)).ToList();
+        return ToDtoInner(n, parentItem, children) with { Personal = personal?.GetValueOrDefault(n.Key) };
+    }
+
+    private TreeNodeDto ToDtoInner(TreeNode n, string parentItem, List<TreeNodeDto>? children)
+    {
         IReadOnlyList<string>? Loc(TreeNode a) => a.Via is { } v ? lk.LocationsOf(v.SourceType, v.SourceId).FirstOrDefault() : null;
         return n.Kind switch
         {

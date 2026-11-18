@@ -42,7 +42,7 @@ export const api = {
   tree: (id: string, o: TreeOptions) =>
     request<AcquisitionNode>(
       `/api/items/${encodeURIComponent(id)}/tree?qty=${o.quantity}&alternatives=${o.alternatives}&depth=${o.depth}` +
-        `&quests=${o.quests}&automation=${o.automation}&group=${o.group}`,
+        `&quests=${o.quests}&automation=${o.automation}&group=${o.group}&available=${o.available}`,
     ),
   enemies: () => request<EnemySummary[]>("/api/enemies"),
   areas: () => request<AreaInfo[]>("/api/areas"),
