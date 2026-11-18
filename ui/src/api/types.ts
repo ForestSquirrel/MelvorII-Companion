@@ -657,6 +657,8 @@ export interface CombatSetup {
   foods: CombatChoice[];
   imbuement?: string;
   imbuements: CombatChoice[];
+  /** Every stance; sub = its style id. */
+  allStances: CombatChoice[];
 }
 
 /** A combat effect the player can apply (from gear, prayers, imbuement, astrology…). */
@@ -722,6 +724,8 @@ export interface OptimizeRequest {
   /** Best of the unlocked ones, the fighting setup's, or none. */
   prayers: "search" | "keep" | "none";
   imbuement: "search" | "keep" | "none";
+  /** Only toolbelt items that are never used up. */
+  nonConsumableToolbelt: boolean;
 }
 
 export interface OptimizeCandidate {

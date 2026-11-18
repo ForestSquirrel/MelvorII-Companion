@@ -21,7 +21,7 @@ public sealed record CombatChoiceDto(ObjectRefDto Item, string? Sub = null);
 public sealed record CombatSetupDto(
     IReadOnlyDictionary<string, int> Levels, string? Stance, IReadOnlyList<ObjectRefDto> Stances, string? Spell, IReadOnlyList<CombatChoiceDto> Spells,
     IReadOnlyList<string> Prayers, IReadOnlyList<CombatChoiceDto> PrayerChoices, int PrayerSlots, string? Food, IReadOnlyList<CombatChoiceDto> Foods,
-    string? Imbuement, IReadOnlyList<CombatChoiceDto> Imbuements);
+    string? Imbuement, IReadOnlyList<CombatChoiceDto> Imbuements, IReadOnlyList<CombatChoiceDto> AllStances);
 
 /// <summary>A combat effect the player (or an enemy) can apply: what, when, how likely, from where.</summary>
 public sealed record CombatEffectDto(string Text, string When, double Chance, bool OnSelf, IReadOnlyList<string> Sources, string? Icon);
@@ -248,7 +248,9 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             .Select(x => new CombatChoiceDto(lk.Ref("Item", x.Item.Id), $"heals {x.Heal:0} · {Owned(x.Item.Id)}{(SkillFood.AffectsSkill(x.Item, CombatFight.Entity) ? " · has a combat bonus" : "")}")).ToList();
         int slots = Data.Get(GameData.EntityConfigType, CombatFight.Entity) is { } cfg && cfg.Json.TryGetProperty("PrayerSlots", out var ps) ? ps.GetArrayLength() : 2;
         return new CombatSetupDto(levels, l.StanceId, stanceIds.Select(s => lk.Ref("AttackStance", s) with { Icon = Data.Get("AttackStance", s)?.Icon }).ToList(),
-            l.SpellId, spells, l.Prayers, prayers, slots, l.FoodId, foods, imbuement, imbuements);
+            l.SpellId, spells, l.Prayers, prayers, slots, l.FoodId, foods, imbuement, imbuements,
+            // Every stance with its style id as Sub (for the loadout finder's stance choice).
+            Data.OfType("AttackStance").Select(st => new CombatChoiceDto(lk.Ref("AttackStance", st.Id) with { Icon = st.Icon }, ActionCtx.Str(st.Json, "CombatStyle"))).ToList());
     }
 
     private string StatName(string id) => lk.NameOf("CombatStat", id);

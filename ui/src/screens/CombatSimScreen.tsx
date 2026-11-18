@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { EquipmentState, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
+import type { CombatChoice, EquipmentState, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
 import { FightSetup } from "../components/combat/FightSetup";
 import { GearEditor } from "../components/combat/GearEditor";
 import { IconPicker } from "../components/IconPicker";
@@ -226,6 +226,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 targetName={setup.actions.find((a) => a.id === actionId)?.name ?? ""}
                 dungeon={!!setup.actions.find((a) => a.id === actionId)?.group?.startsWith("Dungeons")}
                 equipment={equipment}
+                stances={fs?.allStances ?? []}
                 toolbeltSlots={setup.toolbelt}
                 toolbelt={toolbelt}
                 onToolbelt={setToolbelt}
@@ -243,11 +244,12 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
 }
 
 /** "Find the best loadout" for the chosen fight, with what can't change (pins) and what to count. */
-function BestLoadout({ target, targetName, dungeon, equipment, toolbeltSlots, toolbelt, onToolbelt }: {
+function BestLoadout({ target, targetName, dungeon, equipment, stances, toolbeltSlots, toolbelt, onToolbelt }: {
   target: string;
   targetName: string;
   dungeon: boolean;
   equipment: EquipmentState;
+  stances: CombatChoice[];
   toolbeltSlots: SimSlot[];
   toolbelt: Record<string, string | null>;
   onToolbelt: (next: Record<string, string | null>) => void;
@@ -257,7 +259,8 @@ function BestLoadout({ target, targetName, dungeon, equipment, toolbeltSlots, to
   const [includeRare, setIncludeRare] = useState(false);
   const [pins, setPins] = useState<Record<string, boolean>>({});
   const [style, setStyle] = useState("");
-  const [pinStance, setPinStance] = useState(false);
+  const [stance, setStance] = useState("");
+  const [nonConsumable, setNonConsumable] = useState(false);
   const [prayerMode, setPrayerMode] = useState<"search" | "keep" | "none">("search");
   const [imbMode, setImbMode] = useState<"search" | "keep" | "none">("search");
   const [result, setResult] = useState<OptimizeResult>();
@@ -282,7 +285,8 @@ function BestLoadout({ target, targetName, dungeon, equipment, toolbeltSlots, to
       includeRare,
       pinned,
       style: style || undefined,
-      stance: pinStance ? loadout.setup.stance : undefined,
+      stance: stance || undefined,
+      nonConsumableToolbelt: nonConsumable,
       prayers: prayerMode,
       imbuement: imbMode,
       toolbelt: Object.keys(toolbelt).length ? toolbelt : undefined,
@@ -365,15 +369,33 @@ function BestLoadout({ target, targetName, dungeon, equipment, toolbeltSlots, to
             })}
           </div>
           <div className="csim-best-row">
-            <select className="select" value={style} onChange={(e) => setStyle(e.target.value)}>
+            <select
+              className="select"
+              value={style}
+              onChange={(e) => {
+                setStyle(e.target.value);
+                // A stance of another style can't be kept.
+                if (e.target.value && stances.find((x) => x.item.id === stance)?.sub !== e.target.value) setStance("");
+              }}
+            >
               {STYLES.map(([id, name]) => (
                 <option key={id} value={id}>
                   {name}
                 </option>
               ))}
             </select>
-            <label className="toggle">
-              <input type="checkbox" checked={pinStance} onChange={(e) => setPinStance(e.target.checked)} /> keep the stance
+            <select className="select" value={stance} onChange={(e) => setStance(e.target.value)} title="Only this stance (weapons that have it)">
+              <option value="">Any stance</option>
+              {stances
+                .filter((x) => !style || x.sub === style)
+                .map((x) => (
+                  <option key={x.item.id} value={x.item.id}>
+                    {x.item.name}
+                  </option>
+                ))}
+            </select>
+            <label className="toggle" title="Only toolbelt items with no use-up trigger (e.g. Bruiser Belt, Tainted Treant Cutting): no potions or charges">
+              <input type="checkbox" checked={nonConsumable} onChange={(e) => setNonConsumable(e.target.checked)} /> non-consumable toolbelt items only
             </label>
             <label className="field field--inline">
               <span className="field-label">Prayers</span>

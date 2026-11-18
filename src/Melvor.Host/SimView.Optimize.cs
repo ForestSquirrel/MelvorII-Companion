@@ -18,7 +18,8 @@ namespace Melvor.Host;
 /// </summary>
 public sealed record OptimizeRequest(
     string Target, CombatRequest? Combat, string Scope, bool IncludeRare, Dictionary<string, string?>? Pinned,
-    string? Stance, string? Style, Dictionary<string, string?>? Toolbelt, string Prayers = "search", string Imbuement = "search");
+    string? Stance, string? Style, Dictionary<string, string?>? Toolbelt, string Prayers = "search", string Imbuement = "search",
+    bool NonConsumableToolbelt = false);
 
 public sealed record OptimizeCandidateDto(
     IReadOnlyDictionary<string, string> Equipment, IReadOnlyList<ObjectRefDto> Items, ObjectRefDto Stance, ObjectRefDto? Spell,
@@ -83,10 +84,12 @@ internal sealed partial class SimView
             var pool = Data.OfType("Item").Where(i => i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
                     && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && ActionCtx.Str(tb, "FitsInSlot") == fits
                     && (state is null || !tb.TryGetProperty("Requirements", out var rq) || rq.ValueKind != JsonValueKind.Array || state.AllMet(rq) != false)
-                    && (Allowed(i.Id) || savedTb.ContainsValue(i.Id)))
+                    && (Allowed(i.Id) || savedTb.ContainsValue(i.Id))
+                    // "Non-consumable only": items with no ConsumesOn (never used up), e.g. Bruiser Belt.
+                    && (!req.NonConsumableToolbelt || !tb.TryGetProperty("ConsumesOn", out var co) || co.ValueKind != JsonValueKind.Array || co.GetArrayLength() == 0))
                 .Select(i => i.Id).ToList();
             slots.Add(new OptimizerSlot(CombatOptimizer.ToolbeltPrefix + slotId, fits ?? "", pool));
-            if (savedTb.GetValueOrDefault(slotId) is { } cur) start[CombatOptimizer.ToolbeltPrefix + slotId] = cur;
+            if (savedTb.GetValueOrDefault(slotId) is { } cur && pool.Contains(cur)) start[CombatOptimizer.ToolbeltPrefix + slotId] = cur;
         }
 
         // Prayers per prayer slot you unlocked; the imbuements you unlocked.
