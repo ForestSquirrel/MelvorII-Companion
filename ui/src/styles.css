@@ -3399,10 +3399,20 @@ button.sync-badge:focus-visible,
   padding-right: 6px;
 }
 
-/* The bank list fills its panel (flex: 1); in this column the panel needs a real height, or it collapses to 0. */
+/* Slots and the item picker side by side; the picker is as tall as the slot grid. */
+.combat-gear-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+/* The bank list fills its panel (flex: 1), so the panel needs a bounded height or it collapses to 0. */
 .combat-left .bank-panel {
   flex: none;
-  height: 380px;
+  height: 100%;
+  min-height: 300px;
+  max-height: 520px;
 }
 
 .combat-right .banner {

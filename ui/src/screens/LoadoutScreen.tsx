@@ -293,6 +293,7 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
           version={version}
           gearPanel={
             <>
+            <div className="combat-gear-row">
             <section className="loadout-section">
               <div className="slot-grid slot-grid--game">
                 {state.slots.map((slot) => (
@@ -323,6 +324,7 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
               ))}
             </div>
           </section>
+            </div>
             <details className="loadout-section summary">
               <summary className="section-heading">Gear stat totals</summary>
               {stats.length === 0 ? <p className="empty-inline">Nothing equipped.</p> : null}
