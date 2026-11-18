@@ -105,7 +105,9 @@ public sealed record TreeNodeDto(
 /// </summary>
 public sealed record TreePersonalDto(
     double? PerHour, double? Hours, double? TotalHours, bool? Partial, bool? Available, bool? Best,
-    string? CalcSkill, string? CalcRow);
+    string? CalcSkill, string? CalcRow,
+    /// <summary>Available only after finishing quests you can complete from here (not yet done).</summary>
+    bool? Quest = null);
 
 public sealed record ItemDetailDto(
     string Id, string Type, string Name, string? Icon, string Category,

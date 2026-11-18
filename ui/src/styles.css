@@ -2451,6 +2451,12 @@ button.sync-badge:focus-visible,
   color: var(--bad);
 }
 
+.flow-tag--quest {
+  margin-left: 0;
+  border-color: rgba(229, 192, 92, 0.5);
+  color: var(--warn, #e5c05c);
+}
+
 .flow-node--best {
   border-color: rgba(87, 201, 139, 0.7) !important;
   box-shadow: 0 0 0 1px rgba(87, 201, 139, 0.35), 0 3px 12px rgba(0, 0, 0, 0.28);

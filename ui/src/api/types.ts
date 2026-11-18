@@ -282,6 +282,8 @@ export interface TreePersonal {
   best?: boolean;
   calcSkill?: string;
   calcRow?: string;
+  /** Open only after quests you can complete from here (not done yet). */
+  quest?: boolean;
 }
 
 export type AcquisitionNode =

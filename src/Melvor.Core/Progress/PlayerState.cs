@@ -23,6 +23,50 @@ public sealed class PlayerState
     /// <summary>Hunting journal levels of every animal with an entry.</summary>
     public IReadOnlyList<int> JournalLevels { get; }
     public (int RareSpecies, int Collectables) JournalCounts { get; }
+    /// <summary>Quest id → progress (absent: unstarted).</summary>
+    public IReadOnlyDictionary<string, QuestProgress> Quests { get; }
+
+    /// <summary>What-if: quests counted as claimed although the save hasn't claimed them yet.</summary>
+    public IReadOnlySet<string> AssumedClaimed { get; private init; } = new HashSet<string>();
+    /// <summary>What-if: this quest step counted as the active one (earlier steps complete).</summary>
+    public (string Quest, int Step)? AssumedActiveStep { get; private init; }
+    /// <summary>What-if: an "item equipped" condition counts as met when this says the item can be had and put on.</summary>
+    public Func<string, bool>? CanEquip { get; private init; }
+
+    private PlayerState(PlayerState o)
+    {
+        Xp = o.Xp; Stats = o.Stats; ShopPurchases = o.ShopPurchases; Pets = o.Pets; Astrology = o.Astrology;
+        ToolbeltItems = o.ToolbeltItems; WornItems = o.WornItems; TechniqueLevels = o.TechniqueLevels;
+        JournalLevels = o.JournalLevels; JournalCounts = o.JournalCounts; Quests = o.Quests;
+    }
+
+    /// <summary>The same player with quests assumed claimed and/or a quest step assumed active.</summary>
+    public PlayerState With(IEnumerable<string>? claimed = null, (string Quest, int Step)? activeStep = null, Func<string, bool>? canEquip = null) => new(this)
+    {
+        AssumedClaimed = claimed is null ? AssumedClaimed : claimed.ToHashSet(StringComparer.Ordinal),
+        AssumedActiveStep = activeStep ?? AssumedActiveStep,
+        CanEquip = canEquip ?? CanEquip,
+    };
+
+    public bool QuestClaimed(string quest) =>
+        AssumedClaimed.Contains(quest) || Quests.GetValueOrDefault(quest)?.State == QuestState.Claimed;
+
+    private QuestStepState StepState(string quest, int step)
+    {
+        if (QuestClaimed(quest)) return QuestStepState.Complete;
+        if (AssumedActiveStep is { } a && a.Quest == quest)
+            return step < a.Step ? QuestStepState.Complete : step == a.Step ? QuestStepState.Active : QuestStepState.Inactive;
+        return Quests.GetValueOrDefault(quest)?.Steps.GetValueOrDefault(step.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? QuestStepState.Inactive;
+    }
+
+    private QuestStepState TaskState(string quest, int step, int task)
+    {
+        var st = StepState(quest, step);
+        if (st != QuestStepState.Active) return st;
+        if (AssumedActiveStep is { } a && a.Quest == quest && a.Step == step) return QuestStepState.Active;
+        var tasks = Quests.GetValueOrDefault(quest)?.Tasks.GetValueOrDefault(step.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return tasks?.GetValueOrDefault(task.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? QuestStepState.Active;
+    }
 
     public PlayerState(SaveFile save)
     {
@@ -37,6 +81,7 @@ public sealed class PlayerState
         TechniqueLevels = save.ReadAgilityTechniques().ToDictionary(kv => kv.Key, kv => MoreProgressReader.TechniqueLevel(kv.Value, 999), StringComparer.Ordinal);
         JournalLevels = save.ReadHuntingJournal().Values.Select(e => MoreProgressReader.JournalLevel(e.Xp)).ToList();
         JournalCounts = save.ReadHuntingJournalCounts();
+        Quests = save.ReadQuests();
     }
 
     public int Level(string skill) => ExperienceTable.LevelFromXp(Xp.GetValueOrDefault(skill));
@@ -45,15 +90,21 @@ public sealed class PlayerState
     public bool? AllMet(JsonElement requirements)
     {
         if (requirements.ValueKind != JsonValueKind.Array) return true;
+        // ConditionGroup: an IsOr condition joins an any-of group with the condition before it (A, B|, C| = A or B or C);
+        // groups are separate, and everything else must hold.
+        var items = requirements.EnumerateArray().Select(r => (Or: r.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object
+            && d.TryGetProperty("IsOr", out var o) && o.ValueKind == JsonValueKind.True, Met: Check(r))).ToList();
         var and = new List<bool?>();
-        var or = new List<bool?>();
-        foreach (var r in requirements.EnumerateArray())
+        for (int i = 0; i < items.Count; i++)
         {
-            bool isOr = r.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object
-                && d.TryGetProperty("IsOr", out var o) && o.ValueKind == JsonValueKind.True;
-            (isOr ? or : and).Add(Check(r));
+            if (i + 1 < items.Count && items[i + 1].Or)
+            {
+                var group = new List<bool?> { items[i].Met };
+                while (i + 1 < items.Count && items[i + 1].Or) group.Add(items[++i].Met);
+                and.Add(group.Any(x => x == true) ? true : group.Any(x => x is null) ? null : false);
+            }
+            else and.Add(items[i].Met);
         }
-        if (or.Count > 0) and.Add(or.Any(x => x == true) ? true : or.Any(x => x is null) ? null : false);
         return and.Any(x => x == false) ? false : and.Any(x => x is null) ? null : true;
     }
 
@@ -76,9 +127,9 @@ public sealed class PlayerState
             case "MelvorBase:PetUnlocked":
                 return Str("Pet") is { } pet && Pets.Contains(pet);
             case "MelvorBase:ToolbeltItemEquipped":
-                return Str("Item") is { } tool && ToolbeltItems.Contains(tool);
+                return Str("Item") is { } tool && (ToolbeltItems.Contains(tool) || CanEquip?.Invoke(tool) == true);
             case "MelvorBase:EquipmentItemEquipped":
-                return Str("Item") is { } gear && WornItems.Contains(gear);
+                return Str("Item") is { } gear && (WornItems.Contains(gear) || CanEquip?.Invoke(gear) == true);
             case "MelvorBase:AstrologyMinorNodeUnlockCount":
             case "MelvorBase:AstrologyMajorNodeUnlockCount":
                 if (Str("Constellation") is not { } con) return null;
@@ -97,6 +148,20 @@ public sealed class PlayerState
                 return JournalCounts.RareSpecies >= Value("Count");
             case "MelvorBase:HuntingUniqueCollectablesFound":
                 return JournalCounts.Collectables >= Value("Count");
+            // QuestsComponent conditions: complete = Claimed; step/goal active only while that step (task) is.
+            case "MelvorBase:QuestComplete":
+                return Str("Quest") is { } quest && QuestClaimed(quest);
+            case "MelvorBase:QuestStepComplete":
+                return Str("Quest") is { } q1 && StepState(q1, (int)Value("Step")) == QuestStepState.Complete;
+            case "MelvorBase:QuestStepActive":
+            {
+                if (Str("Quest") is not { } q2) return null;
+                bool hasTask = d.TryGetProperty("Task", out var tk) && tk.ValueKind == JsonValueKind.Number;
+                return hasTask ? TaskState(q2, (int)Value("Step"), tk.GetInt32()) == QuestStepState.Active
+                    : StepState(q2, (int)Value("Step")) == QuestStepState.Active;
+            }
+            case "MelvorBase:QuestTaskGoalActive":
+                return Str("Quest") is { } q3 && TaskState(q3, (int)Value("Step"), (int)Value("Task")) == QuestStepState.Active;
             case "MelvorBase:ValueStatistic":
                 return Str("Statistic") is { } simple ? Stats.Simple.GetValueOrDefault(simple) >= Value("Value") : null;
         }

@@ -151,13 +151,16 @@ internal sealed partial class SimView
 
     /// <summary>
     /// A way to get the item with your levels: an unlocked skill action, a drop in an area or dungeon you can
-    /// enter, a shop purchase you can buy, or a chest you could get (one level deep).
+    /// enter, a shop purchase you can buy, a quest reward or a chest you could get (one level deep). Areas,
+    /// actions and purchases behind quests count when <see cref="Unlocks"/> finds those quests completable
+    /// from here; behind a quest you can't finish (a level you don't have), they don't.
     /// </summary>
     private bool Reachable(string id, int depth, Dictionary<string, bool> memo, bool includeRare)
     {
         if (memo.TryGetValue(id, out var known)) return known;
         memo[id] = false; // cycles
         var state = State;
+        var unlocks = Unlocks;
         bool ok = false;
         foreach (var e in lk.Index.SourcesOf(id))
         {
@@ -167,17 +170,20 @@ internal sealed partial class SimView
             switch (e.SourceType)
             {
                 case "Enemy":
-                    ok = lk.Locations.AreasOf(e.SourceId).Any(a => a.Type != "Dungeon" && Unlocked(state, a));
+                    ok = unlocks is not null ? unlocks.Enemy(e.SourceId) != Access.Locked
+                        : lk.Locations.AreasOf(e.SourceId).Any(a => a.Type != "Dungeon" && Unlocked(state, a));
                     break;
                 case "Dungeon" or "CombatArea":
-                    ok = src is not null && Unlocked(state, src);
+                    ok = src is not null && (unlocks is not null ? unlocks.Of(src) != Access.Locked : Unlocked(state, src));
                     break;
                 case "Item":
                     // Opened from a chest (or similar): the chest must be reachable or owned.
                     ok = depth > 0 && (Bank?.GetValueOrDefault(e.SourceId) > 0 || Reachable(e.SourceId, depth - 1, memo, includeRare));
                     break;
                 default:
-                    if (Calc?.Rate(e.SourceType, e.SourceId) is { } rate) ok = rate.Unlocked;
+                    var rate = Calc?.Rate(e.SourceType, e.SourceId);
+                    if (unlocks?.Source(e, rate) is { } access) ok = access != Access.Locked;
+                    else if (rate is not null) ok = rate.Unlocked;
                     else ok = src is not null && RequirementsMet(state, src);
                     // A recipe or purchase also needs its item inputs: owned, or gettable themselves.
                     if (ok)

@@ -52,7 +52,10 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
         [("thieving", Thieving.Entity), ("hunting", Hunting.Entity), ("astrology", Melvor.Calc.Astrology.Entity), ("combat", CombatFight.Entity)];
 
     private GameData Data => lk.Data;
-    private PlayerState? State => save?.Current is { } s ? new PlayerState(s) : null;
+    private PlayerState? State => Unlocks?.Current?.State ?? (save?.Current is { } s ? new PlayerState(s) : null);
+
+    /// <summary>Quest-aware unlocks (set by the host), for "If I farm a bit".</summary>
+    public Unlocks? Unlocks { get; set; }
     private IReadOnlyDictionary<string, long>? Bank => save?.Current is null ? null : save.Bank;
 
     public IReadOnlyList<SimSkillDto> List()

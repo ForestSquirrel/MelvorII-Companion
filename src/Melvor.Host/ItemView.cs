@@ -10,6 +10,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// <summary>Calculator rates for the acquisition tree (set by the host; null: no Phase 2 numbers).</summary>
     public CalcView? Calc { get; set; }
 
+    /// <summary>Quest-aware unlocks (set by the host): ways behind quests you can finish are marked, not dropped.</summary>
+    public Unlocks? Unlocks { get; set; }
+
     private const string ItemType = "Item";
     private GameData Data => lk.Data;
     private ReverseIndex Index => lk.Index;
@@ -286,7 +289,20 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     {
         if (Data.Get(ItemType, id) is null) return null;
         var calc = Calc;
+        var unlocks = Unlocks;
         RateEntry? RateOf(IndexEdge e) => calc?.Rate(e.SourceType, e.SourceId);
+        // Open / after quests count as available (after quests is tagged); locked is hidden by "Only what I can do".
+        (bool? Available, bool Quest) AccessOf(IndexEdge e)
+        {
+            var rate = RateOf(e);
+            return unlocks?.Source(e, rate) switch
+            {
+                Access.Open => (true, false),
+                Access.AfterQuests => (true, true),
+                Access.Locked => (false, false),
+                _ => (rate?.Unlocked, false),
+            };
+        }
         var root = AcquisitionTree.Build(Index, id, quantity, new TreeOptions
         {
             MaxAlternatives = Math.Clamp(alternatives, 1, 12),
@@ -298,12 +314,11 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             IncludeQuests = quests,
             IncludeAutomation = automation,
             GroupOf = group ? (t, sid) => Skills.GroupOf(t, sid)?.Id : null,
-            Personal = calc is null ? null : e => RateOf(e) is { } r
-                ? (r.Unlocked, r.Gives.GetValueOrDefault(e.TargetId) is var ph && ph > 0 ? ph : null)
-                : (null, null),
+            Personal = calc is null ? null : e => (AccessOf(e).Available,
+                RateOf(e) is { } r && r.Gives.GetValueOrDefault(e.TargetId) is var ph && ph > 0 ? ph : null),
             OnlyAvailable = onlyAvailable && calc is not null,
         });
-        var personal = calc is null ? null : Personalize(root, RateOf);
+        var personal = calc is null ? null : Personalize(root, RateOf, AccessOf);
         return ToDto(root, id, personal);
     }
 
@@ -314,7 +329,8 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// each item takes its fastest available way (scaled to the part the bank doesn't cover) and that
     /// way is marked best. Currencies cost no time; ways without a rate (shop, combat, quests) are unknown.
     /// </summary>
-    private static Dictionary<string, TreePersonalDto> Personalize(TreeNode root, Func<IndexEdge, RateEntry?> rateOf)
+    private static Dictionary<string, TreePersonalDto> Personalize(TreeNode root, Func<IndexEdge, RateEntry?> rateOf,
+        Func<IndexEdge, (bool? Available, bool Quest)> accessOf)
     {
         var result = new Dictionary<string, TreePersonalDto>(StringComparer.Ordinal);
         var unitHours = new Dictionary<string, Totals>(StringComparer.Ordinal); // per missing unit, for see-above links
@@ -349,7 +365,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
         Totals Mark(TreeNode n, Totals t)
         {
-            result[n.Key] = new TreePersonalDto(null, null, t.Total, t.Partial ? true : null, null, null, null, null);
+            result[n.Key] = new TreePersonalDto(null, null, t.Total, t.Partial ? true : null, null, null, null, null, null);
             return t;
         }
 
@@ -367,8 +383,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                 partial |= t.Partial || t.Total is null;
             }
             double? total = own is { } o ? o + inputs : null;
-            result[a.Key] = new TreePersonalDto(perHour, own, total, partial && total is not null ? true : null, rate?.Unlocked, null,
-                rate?.Skill, rate?.RowId);
+            var (available, quest) = a.Via is null ? (rate?.Unlocked, false) : accessOf(a.Via);
+            result[a.Key] = new TreePersonalDto(perHour, own, total, partial && total is not null ? true : null, available, null,
+                rate?.Skill, rate?.RowId, quest ? true : null);
             return new(total, partial);
         }
 

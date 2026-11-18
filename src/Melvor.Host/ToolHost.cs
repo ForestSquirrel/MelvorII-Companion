@@ -50,8 +50,10 @@ public static class ToolHost
         var equipment = new EquipmentView(lookups, view, watcher);
         var calc = new CalcView(lookups, watcher);
         view.Calc = calc;
+        var unlocks = new Unlocks(lookups, watcher);
+        view.Unlocks = unlocks;
         var combat = new CombatView(lookups, enemies, watcher);
-        var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc };
+        var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");

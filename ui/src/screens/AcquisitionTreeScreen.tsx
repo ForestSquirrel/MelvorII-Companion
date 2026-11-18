@@ -161,6 +161,11 @@ function ActionNode({ data }: NodeProps<ActionFlowNode>) {
           ) : null}
           {p?.best ? <span className="flow-tag flow-tag--best">fastest</span> : null}
           {p?.available === false ? <span className="flow-tag flow-tag--locked">locked</span> : null}
+          {p?.quest ? (
+            <span className="flow-tag flow-tag--quest" title="Opens after quests you can complete from here">
+              quest
+            </span>
+          ) : null}
           <span className="flow-action-times" title={data.approximate ? "Expected value (chance or random amount)" : undefined}>
             {data.once ? "once" : formatTimes(data.times, data.approximate)}
           </span>
@@ -539,7 +544,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }
               <input type="checkbox" checked={options.group} onChange={(e) => set("group", e.target.checked)} />
               Group by skill
             </label>
-            <label className="toggle" title="Hide ways you can't do yet (levels, requirements)">
+            <label className="toggle" title="Hide ways you can't do yet (levels, requirements, quests you can't finish yet)">
               <input type="checkbox" checked={options.available} onChange={(e) => set("available", e.target.checked)} />
               Only what I can do
             </label>

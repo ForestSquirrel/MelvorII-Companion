@@ -150,7 +150,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return QuestOnly(o) ? (req is null ? "Quest only" : req + " · quest only") : req;
     }
 
-    /// <summary>Shown only while a quest step is active (DisplayRequirements: QuestStepActive). Quest progress isn't read yet.</summary>
+    /// <summary>Shown only while a quest step is active (DisplayRequirements: QuestStepActive / QuestTaskGoalActive).</summary>
     private static bool QuestOnly(GameObject o) =>
         o.Json.TryGetProperty("DisplayRequirements", out var d) && d.ValueKind == JsonValueKind.Array
         && d.EnumerateArray().Any(r => r.TryGetProperty("Type", out var t) && t.GetString() is "MelvorBase:QuestStepActive" or "MelvorBase:QuestTaskGoalActive");
@@ -162,7 +162,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     private bool Unlocked(PlayerState? state, string type, string id, bool levelOk)
     {
         if (!levelOk) return false;
-        if (lk.Data.Get(type, id) is { } q && QuestOnly(q)) return false;
+        if (lk.Data.Get(type, id) is { } q && QuestOnly(q)
+            && (state is null || state.AllMet(q.Json.GetProperty("DisplayRequirements")) != true)) return false; // only while its quest step is active
         if (state is null || lk.Data.Get(type, id) is not { } o) return levelOk;
         bool? met = true;
         foreach (var key in new[] { "Requirements", "AccessRequirements", "SecondaryRequirements" })
