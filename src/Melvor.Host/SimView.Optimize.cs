@@ -11,15 +11,18 @@ namespace Melvor.Host;
 /// Find the best loadout for one enemy or dungeon. Scope "owned": items in the bank or worn (or in a saved
 /// loadout); "reachable" ("If I farm a bit"): also items with a way to get them at your levels (a recipe
 /// you can do, a drop from an area or dungeon you can enter, a shop purchase you can buy, a chest you can
-/// get), very rare drops (under 1 in 1,000) only with <see cref="OptimizeRequest.IncludeRare"/>. Equip
-/// requirements always apply.
+/// get) whose ingredients you have or can get too, very rare drops (under 1 in 1,000) only with
+/// <see cref="OptimizeRequest.IncludeRare"/>. Equip requirements always apply. Prayers and the imbuement:
+/// "search" (best of the ones you unlocked), "keep" (the fighting setup's) or "none". Pinned keys:
+/// equipment slots, "tb:" + combat toolbelt slot.
 /// </summary>
 public sealed record OptimizeRequest(
     string Target, CombatRequest? Combat, string Scope, bool IncludeRare, Dictionary<string, string?>? Pinned,
-    string? Stance, string? Style, bool UsePrayers, bool UseImbuement, Dictionary<string, string?>? Toolbelt);
+    string? Stance, string? Style, Dictionary<string, string?>? Toolbelt, string Prayers = "search", string Imbuement = "search");
 
 public sealed record OptimizeCandidateDto(
     IReadOnlyDictionary<string, string> Equipment, IReadOnlyList<ObjectRefDto> Items, ObjectRefDto Stance, ObjectRefDto? Spell,
+    IReadOnlyDictionary<string, string> Toolbelt, IReadOnlyList<ObjectRefDto> ToolbeltItems, IReadOnlyList<ObjectRefDto> Prayers, ObjectRefDto? Imbuement,
     double KillsPerHour, double DungeonsPerHour, double XpPerHour, double DamageTakenPerHour, double FoodPerHour, double AmmoPerHour,
     double DeathsPerHour, double PrayerPointsPerHour, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<ObjectRefDto> NotOwned);
 
@@ -46,11 +49,14 @@ internal sealed partial class SimView
             foreach (var sl in eq.Slots) if (sl.ItemId is not null && !sl.IsOccupied) copies[sl.ItemId] = copies.GetValueOrDefault(sl.ItemId) + 1;
             foreach (var lo in eq.Loadouts.Values) foreach (var sl in lo) if (sl.ItemId is not null && !sl.IsOccupied) copies[sl.ItemId] = copies.GetValueOrDefault(sl.ItemId) + 1;
         }
+        if (save?.Current?.ReadToolbelts() is { } allTb)
+            foreach (var tbs in allTb.Values)
+                foreach (var kv in tbs) copies[kv.Value.Item] = copies.GetValueOrDefault(kv.Value.Item) + Math.Max(kv.Value.Quantity, 1);
         var owned = copies.Keys.ToHashSet(StringComparer.Ordinal);
         bool noSave = bank is null;
         if (noSave) notes.Add("No save: every item counts as available.");
         var reach = new Dictionary<string, bool>(StringComparer.Ordinal);
-        bool Allowed(string id) => noSave || owned.Contains(id) || (req.Scope == "reachable" && Reachable(id, 2, reach, req.IncludeRare));
+        bool Allowed(string id) => noSave || owned.Contains(id) || (req.Scope == "reachable" && Reachable(id, 4, reach, req.IncludeRare));
 
         var slots = new List<OptimizerSlot>();
         var items = Data.OfType("Item").Select(i => (Item: i, Eq: i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
@@ -64,19 +70,65 @@ internal sealed partial class SimView
                 .Select(x => x.Item.Id).ToList();
             slots.Add(new OptimizerSlot(slot.Id, fits, pool));
         }
+        var start = new Dictionary<string, string>(r.Loadout.Equipment, StringComparer.Ordinal);
+        var pinned = new Dictionary<string, string?>(req.Pinned ?? [], StringComparer.Ordinal);
+
+        // Combat toolbelt: every item that fits each slot (potions and tools are assumed not to run out).
+        var savedTb = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var (slotId, (item, _)) in save?.Current?.ReadToolbelts().GetValueOrDefault(CombatFight.Entity) ?? []) savedTb[slotId] = item;
+        foreach (var (slotId, item) in req.Toolbelt ?? []) savedTb[slotId] = string.IsNullOrEmpty(item) ? null : item;
+        foreach (var (slotId, slot) in ToolbeltSlots(CombatFight.Entity))
+        {
+            string? fits = ActionCtx.Str(slot.Json, "FitsType");
+            var pool = Data.OfType("Item").Where(i => i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
+                    && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && ActionCtx.Str(tb, "FitsInSlot") == fits
+                    && (state is null || !tb.TryGetProperty("Requirements", out var rq) || rq.ValueKind != JsonValueKind.Array || state.AllMet(rq) != false)
+                    && (Allowed(i.Id) || savedTb.ContainsValue(i.Id)))
+                .Select(i => i.Id).ToList();
+            slots.Add(new OptimizerSlot(CombatOptimizer.ToolbeltPrefix + slotId, fits ?? "", pool));
+            if (savedTb.GetValueOrDefault(slotId) is { } cur) start[CombatOptimizer.ToolbeltPrefix + slotId] = cur;
+        }
+
+        // Prayers per prayer slot you unlocked; the imbuements you unlocked.
+        bool Unlock(GameObject o) => state is null || !o.Json.TryGetProperty("UnlockRequirements", out var u) || u.ValueKind != JsonValueKind.Array || state.AllMet(u) != false;
+        var prayerSlots = Data.OfType("PrayerSlot").Where(ps => ActionCtx.Str(ps.Json, "FitsType") == "MelvorBase:CombatPrayer" && Unlock(ps)).ToList();
+        for (int i = 0; i < prayerSlots.Count; i++)
+        {
+            string key = $"{CombatOptimizer.PrayerPrefix}{i}";
+            string? mine = i < r.Loadout.Prayers.Count ? r.Loadout.Prayers[i] : null;
+            switch (req.Prayers)
+            {
+                case "keep": pinned[key] = mine; break;
+                case "none": pinned[key] = null; break;
+                default:
+                    slots.Add(new OptimizerSlot(key, "MelvorBase:CombatPrayer",
+                        Data.OfType("Prayer").Where(pr => ActionCtx.Str(pr.Json, "FitsInSlot") == "MelvorBase:CombatPrayer" && Unlock(pr)).Select(pr => pr.Id).ToList()));
+                    if (mine is not null) start[key] = mine;
+                    break;
+            }
+        }
+        switch (req.Imbuement)
+        {
+            case "keep": pinned[CombatOptimizer.ImbuementKey] = r.Imbuement; break;
+            case "none": pinned[CombatOptimizer.ImbuementKey] = null; break;
+            default:
+                slots.Add(new OptimizerSlot(CombatOptimizer.ImbuementKey, "Imbuement", Data.OfType("Imbuement").Where(Unlock).Select(x => x.Id).ToList()));
+                if (r.Imbuement is not null) start[CombatOptimizer.ImbuementKey] = r.Imbuement;
+                break;
+        }
 
         // Spells you can cast (unlock requirements met).
         var spells = Data.OfType("MagicSpell").Where(s => state is null || !s.Json.TryGetProperty("UnlockRequirements", out var u)
             || u.ValueKind != JsonValueKind.Array || state.AllMet(u) != false).Select(s => s.Id).ToList();
 
+        // Without gear and without the combat toolbelt: the search adds both.
+        var emptyTb = ToolbeltSlots(CombatFight.Entity).ToDictionary(x => x.Id, _ => (string?)null);
         var baseMods = PlayerModifiers.Build(Data, save?.Current,
-            req.Toolbelt is null ? null : new Dictionary<string, IReadOnlyDictionary<string, string?>> { [CombatFight.Entity] = req.Toolbelt },
-            new Dictionary<string, string>());
+            new Dictionary<string, IReadOnlyDictionary<string, string?>> { [CombatFight.Entity] = emptyTb }, new Dictionary<string, string>());
         baseMods = SkillFood.With(baseMods, r.Food is null ? null : Data.Get("Item", r.Food), CombatFight.Entity);
 
         var result = CombatOptimizer.Find(new OptimizerInput(Data, r.Levels, baseMods, t.Enemy, t.Area, slots,
-            req.Pinned ?? new Dictionary<string, string?>(), r.Loadout.Equipment, req.Stance, req.Style,
-            req.UsePrayers ? r.Loadout.Prayers : [], req.UseImbuement ? r.Imbuement : null, r.Food, spells,
+            pinned, start, req.Stance, req.Style, r.Food, spells,
             // "Items I have": as many copies as you own; items you'd still get: no limit.
             req.Scope == "owned" && !noSave ? copies : null));
         notes.AddRange(result.Notes);
@@ -84,10 +136,13 @@ internal sealed partial class SimView
             c.Equipment, c.Equipment.Values.Select(Item).ToList(),
             lk.Ref("AttackStance", c.Stance) with { Icon = Data.Get("AttackStance", c.Stance)?.Icon },
             c.Spell is null ? null : lk.Ref("MagicSpell", c.Spell) with { Icon = Data.Get("MagicSpell", c.Spell)?.Icon },
+            c.Toolbelt, c.Toolbelt.Values.Select(Item).ToList(),
+            c.Prayers.Select(p => lk.Ref("Prayer", p) with { Icon = Data.Get("Prayer", p)?.Icon }).ToList(),
+            c.Imbuement is null ? null : lk.Ref("Imbuement", c.Imbuement) with { Icon = Data.Get("Imbuement", c.Imbuement)?.Icon },
             c.Run.KillsPerHour, c.Run.DungeonsPerHour, c.Run.XpPerHour, c.Run.DamageTakenPerHour, c.Run.FoodPerHour, c.AmmoPerHour,
             c.Run.DeathsPerHour, c.Run.PrayerPointsPerHour,
             c.Run.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null).Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, "used")).ToList(),
-            noSave ? [] : c.Equipment.Values.Where(id => !owned.Contains(id)).Select(Item).ToList())).ToList();
+            noSave ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList())).ToList();
         return new OptimizeResultDto(best, result.Screened, result.Simulated, clock.Elapsed.TotalMilliseconds, notes);
     }
 
@@ -121,6 +176,12 @@ internal sealed partial class SimView
                 default:
                     if (Calc?.Rate(e.SourceType, e.SourceId) is { } rate) ok = rate.Unlocked;
                     else ok = src is not null && RequirementsMet(state, src);
+                    // A recipe or purchase also needs its item inputs: owned, or gettable themselves.
+                    if (ok)
+                        foreach (var input in lk.Index.Outgoing(e.SourceId).Where(x => x.SourceType == e.SourceType && x.Role == Melvor.Core.Index.EdgeRole.Consumes
+                                     && x.TargetType == "Item" && x.Cost != Melvor.Core.Index.CostKind.Automation))
+                            if (!(Bank?.GetValueOrDefault(input.TargetId) > 0) && (depth <= 0 || !Reachable(input.TargetId, depth - 1, memo, includeRare)))
+                            { ok = false; break; }
                     break;
             }
             if (ok) break;

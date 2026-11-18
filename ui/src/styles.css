@@ -3613,3 +3613,10 @@ button.sync-badge:focus-visible,
   outline: 1px dashed var(--text-faint);
   border-radius: 4px;
 }
+
+.csim-prayer {
+  margin-left: 6px;
+  padding: 2px;
+  border-radius: 50%;
+  background: rgba(120, 160, 255, 0.12);
+}

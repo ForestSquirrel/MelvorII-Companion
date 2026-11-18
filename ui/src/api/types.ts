@@ -714,13 +714,14 @@ export interface OptimizeRequest {
   combat?: CombatRequest;
   scope: "owned" | "reachable";
   includeRare: boolean;
-  /** Slot → item kept as is (null: keep the slot empty). */
+  /** Slot → item kept as is (null: keep the slot empty); combat toolbelt slots as "tb:" + slot. */
   pinned?: Record<string, string | null>;
   stance?: string;
   style?: string;
-  usePrayers: boolean;
-  useImbuement: boolean;
   toolbelt?: Record<string, string | null>;
+  /** Best of the unlocked ones, the fighting setup's, or none. */
+  prayers: "search" | "keep" | "none";
+  imbuement: "search" | "keep" | "none";
 }
 
 export interface OptimizeCandidate {
@@ -728,6 +729,10 @@ export interface OptimizeCandidate {
   items: ObjectRef[];
   stance: ObjectRef;
   spell?: ObjectRef;
+  toolbelt: Record<string, string>;
+  toolbeltItems: ObjectRef[];
+  prayers: ObjectRef[];
+  imbuement?: ObjectRef;
   killsPerHour: number;
   dungeonsPerHour: number;
   xpPerHour: number;

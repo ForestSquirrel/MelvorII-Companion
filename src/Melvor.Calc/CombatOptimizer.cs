@@ -5,22 +5,25 @@ using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc;
 
-/// <summary>An equipment slot and the items allowed in it (already filtered by scope and equip requirements).</summary>
+/// <summary>
+/// A slot to fill and what may go in it (already filtered by scope and requirements). Keys: equipment
+/// slot ids, "tb:" + combat toolbelt slot (items), "pr:" + prayer slot (prayers), "imb" (imbuements).
+/// </summary>
 public sealed record OptimizerSlot(string SlotId, string FitsType, IReadOnlyList<string> Pool);
 
 /// <summary>
 /// What the loadout finder searches. <see cref="BaseMods"/>: the player's modifiers without any worn
-/// gear (food bonuses included). <see cref="Pinned"/>: slots fixed by the user (null = keep empty).
-/// <see cref="Start"/>: the current gear, the search's starting point.
+/// gear and no combat toolbelt (food bonuses included). <see cref="Pinned"/>: slots fixed by the user
+/// (null = keep empty), same keys as the slots. <see cref="Start"/>: the current choices, the starting point.
 /// </summary>
 public sealed record OptimizerInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, ModifierSet BaseMods, GameObject Enemy, GameObject? Area,
     IReadOnlyList<OptimizerSlot> Slots, IReadOnlyDictionary<string, string?> Pinned, IReadOnlyDictionary<string, string> Start,
-    string? Stance, string? Style, IReadOnlyList<string> Prayers, string? Imbuement, string? Food, IReadOnlyList<string> Spells,
+    string? Stance, string? Style, string? Food, IReadOnlyList<string> Spells,
     IReadOnlyDictionary<string, long>? Copies = null);
 
-public sealed record OptimizerCandidate(IReadOnlyDictionary<string, string> Equipment, string Stance, string? Spell, RunSummary Run,
-    double ScreenKillsPerHour, double AmmoPerHour);
+public sealed record OptimizerCandidate(IReadOnlyDictionary<string, string> Equipment, IReadOnlyDictionary<string, string> Toolbelt,
+    IReadOnlyList<string> Prayers, string? Imbuement, string Stance, string? Spell, RunSummary Run, double ScreenKillsPerHour, double AmmoPerHour);
 
 public sealed record OptimizerResult(IReadOnlyList<OptimizerCandidate> Best, int Screened, int Simulated, IReadOnlyList<string> Notes);
 
@@ -34,6 +37,24 @@ public sealed record OptimizerResult(IReadOnlyList<OptimizerCandidate> Best, int
 public static class CombatOptimizer
 {
     private const string Weapon = "MelvorBase:Weapon";
+    public const string ToolbeltPrefix = "tb:", PrayerPrefix = "pr:", ImbuementKey = "imb";
+    private static string? Group(string key) => key.StartsWith(PrayerPrefix) ? PrayerPrefix : key.StartsWith(ToolbeltPrefix) ? ToolbeltPrefix : null;
+    private static bool IsGear(string key) => !key.StartsWith(ToolbeltPrefix) && !key.StartsWith(PrayerPrefix) && key != ImbuementKey;
+
+    private static Dictionary<string, string> GearOf(Dictionary<string, string> st) => st.Where(kv => IsGear(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+    private static List<string> PrayersOf(Dictionary<string, string> st) => st.Where(kv => kv.Key.StartsWith(PrayerPrefix)).OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
+    private static string? ImbOf(Dictionary<string, string> st) => st.GetValueOrDefault(ImbuementKey);
+    private static Dictionary<string, string> ToolbeltOf(Dictionary<string, string> st) =>
+        st.Where(kv => kv.Key.StartsWith(ToolbeltPrefix)).ToDictionary(kv => kv.Key[ToolbeltPrefix.Length..], kv => kv.Value);
+
+    /// <summary>The combat toolbelt items' bonuses (as the save's toolbelt would add them).</summary>
+    public static void AddToolbelt(GameData data, ModifierSet m, IEnumerable<string> items)
+    {
+        foreach (var id in items)
+            if (data.Get("Item", id) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
+                && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.TryGetProperty("Bonuses", out var b))
+                m.Add(new ModifierSource("Combat toolbelt", it.DisplayName ?? id), b);
+    }
 
     private sealed class ItemInfo
     {
@@ -42,6 +63,7 @@ public static class CombatOptimizer
         public required IReadOnlyList<string> Occupies;
         public string? AmmoType, RequiredAmmo, WeaponType;
         public bool Special; // effects or attacks the formulas don't value
+        public bool HasBonuses;
         public required Dictionary<string, double> Stats;
     }
 
@@ -74,14 +96,32 @@ public static class CombatOptimizer
                 AmmoType = ActionCtx.Str(eq, "AmmoType"),
                 RequiredAmmo = w.ValueKind == JsonValueKind.Object ? ActionCtx.Str(w, "RequiredAmmoType") : null,
                 WeaponType = w.ValueKind == JsonValueKind.Object ? ActionCtx.Str(w, "Type") : null,
-                Special = m.CombatEffects.Count > 0 || m.Entries.Count > 0 || (eq.TryGetProperty("Attacks", out var at) && at.ValueKind == JsonValueKind.Array && at.GetArrayLength() > 0),
+                Special = m.CombatEffects.Count > 0 || (eq.TryGetProperty("Attacks", out var at) && at.ValueKind == JsonValueKind.Array && at.GetArrayLength() > 0),
+                HasBonuses = m.Entries.Count > 0,
             };
             info[id] = x;
             return x;
         }
-        foreach (var s in input.Slots) foreach (var id in s.Pool) Info(id);
-        foreach (var id in input.Start.Values) Info(id);
-        foreach (var id in input.Pinned.Values.OfType<string>()) Info(id);
+        // Toolbelt items: their bonuses; prayers: effects they apply (the formulas can't value those).
+        var tbMods = new Dictionary<string, ModifierSet>(StringComparer.Ordinal);
+        var special = new HashSet<string>(StringComparer.Ordinal);
+        void Note(string key, string id)
+        {
+            if (IsGear(key)) { if (Info(id) is { Special: true }) special.Add(id); return; }
+            if (key.StartsWith(ToolbeltPrefix) && !tbMods.ContainsKey(id))
+            {
+                var m = new ModifierSet();
+                AddToolbelt(data, m, [id]);
+                tbMods[id] = m;
+                if (m.CombatEffects.Count > 0) special.Add(id);
+            }
+            if (key.StartsWith(PrayerPrefix) && data.Get("Prayer", id) is { } pr && pr.Json.TryGetProperty("Bonuses", out var pb)
+                && pb.TryGetProperty("CombatEffect", out var ce) && ce.ValueKind == JsonValueKind.Array && ce.GetArrayLength() > 0) special.Add(id);
+            if (key == ImbuementKey) special.Add(id);
+        }
+        foreach (var s in input.Slots) foreach (var id in s.Pool) Note(s.SlotId, id);
+        foreach (var (k, id) in input.Start) Note(k, id);
+        foreach (var (k, id) in input.Pinned) if (id is not null) Note(k, id);
         var setItems = data.OfType("EquipmentSetBonus").SelectMany(sb => sb.Json.TryGetProperty("Items", out var it) ? it.EnumerateArray().Select(v => v.GetString()) : [])
             .OfType<string>().ToHashSet();
 
@@ -126,16 +166,19 @@ public static class CombatOptimizer
         foreach (var s in input.Slots.Where(s => s.SlotId != Weapon))
         {
             if (input.Pinned.TryGetValue(s.SlotId, out var pin)) { pools[s.SlotId] = [pin]; continue; }
+            if (!IsGear(s.SlotId)) { pools[s.SlotId] = [.. s.Pool.Distinct().Cast<string?>(), null]; continue; }
             var items = s.Pool.Where(id => Info(id) is not null).Distinct().ToList();
             var kept = items.Where(a =>
             {
                 var ia = info[a];
-                if (ia.Special || setItems.Contains(a) || ia.AmmoType is not null) return true;
+                if (ia.Special || ia.HasBonuses || setItems.Contains(a) || ia.AmmoType is not null) return true;
                 return !items.Any(b => b != a && Dominates(info[b], ia));
             }).Cast<string?>().ToList();
             kept.Add(null);
             pools[s.SlotId] = kept;
         }
+
+        foreach (var (k, id) in input.Pinned) if (!pools.ContainsKey(k) && k != Weapon) pools[k] = [id];
 
         // Screening only needs combat stats: a much smaller modifier list, and one fight base per enemy (and imbuement state).
         var combatBase = input.BaseMods.Filter(e => e.IsGlobal || e.StatsType is "MelvorBase:Character" or "MelvorBase:Target"
@@ -148,18 +191,21 @@ public static class CombatOptimizer
             var gear = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (slot, id) in input.Start)
                 if (slot != Weapon && pools.TryGetValue(slot, out var p) && p.Contains(id)
-                    && (input.Copies is not { } cp || gear.Values.Count(v => v == id) < cp.GetValueOrDefault(id, long.MaxValue))) gear[slot] = id;
+                    && (!IsGear(slot) || input.Copies is not { } cp || gear.Values.Count(v => v == id) < cp.GetValueOrDefault(id, long.MaxValue))) gear[slot] = id;
             foreach (var (slot, id) in input.Pinned) { if (id is null) gear.Remove(slot); else gear[slot] = id; }
+            foreach (var slot in gear.Keys.Where(k => Group(k) is not null).ToList())
+                if (gear.Any(kv => kv.Key != slot && Group(kv.Key) == Group(slot) && kv.Value == gear[slot] && string.CompareOrdinal(kv.Key, slot) < 0)
+                    && !input.Pinned.ContainsKey(slot)) gear.Remove(slot);
             if (combo.Weapon is { } wid) Place(gear, Weapon, wid); else gear.Remove(Weapon);
             var wi = combo.Weapon is null ? null : info[combo.Weapon];
             // Ammo: only of the weapon's type (none otherwise, unless pinned).
-            List<string?> AllowedIn(string slot) => pools[slot].Where(id => id is null
+            List<string?> AllowedIn(string slot) => !IsGear(slot) ? pools[slot] : pools[slot].Where(id => id is null
                 || info[id].AmmoType is not { } at || (wi?.RequiredAmmo == at) || input.Pinned.ContainsKey(slot)).ToList();
             foreach (var slot in gear.Keys.ToList())
-                if (slot != Weapon && gear.TryGetValue(slot, out var id) && info[id].AmmoType is { } at && wi?.RequiredAmmo != at && !input.Pinned.ContainsKey(slot)) gear.Remove(slot);
-            if (wi?.RequiredAmmo is { } need && !gear.Values.Any(id => info[id].AmmoType == need))
+                if (slot != Weapon && IsGear(slot) && gear.TryGetValue(slot, out var id) && info[id].AmmoType is { } at && wi?.RequiredAmmo != at && !input.Pinned.ContainsKey(slot)) gear.Remove(slot);
+            if (wi?.RequiredAmmo is { } need && !GearOf(gear).Values.Any(id => info[id].AmmoType == need))
             {
-                var ammoSlot = pools.Keys.FirstOrDefault(sl => pools[sl].Any(id => id is not null && info[id].AmmoType == need));
+                var ammoSlot = pools.Keys.Where(IsGear).FirstOrDefault(sl => pools[sl].Any(id => id is not null && info[id].AmmoType == need));
                 if (ammoSlot is null) return; // can't fire this weapon
                 gear[ammoSlot] = pools[ammoSlot].First(id => id is not null && info[id].AmmoType == need)!;
             }
@@ -167,6 +213,8 @@ public static class CombatOptimizer
             foreach (var b in blocked) gear.Remove(b);
 
             string? spell = null;
+            bool magic = CombatFight.UsesSpells(data, new CombatLoadout(new Dictionary<string, string>(), combo.Stance, null, [], null));
+            if (!magic) gear.Remove(ImbuementKey);
             var spells = SpellsFor(data, combo.Weapon, combo.Stance, input.Spells);
             double best = Score(gear, combo.Stance, spells.FirstOrDefault()).Kph;
             if (spells.Count > 0)
@@ -181,14 +229,20 @@ public static class CombatOptimizer
                 foreach (var slot in pools.Keys)
                 {
                     if (input.Pinned.ContainsKey(slot) || blocked.Contains(slot)) continue;
+                    if (slot == ImbuementKey && !magic) continue;
                     foreach (var id in AllowedIn(slot))
                     {
                         gear.TryGetValue(slot, out var had);
                         if (id == had) continue;
-                        if (wi?.RequiredAmmo is { } need2 && had is not null && info[had].AmmoType == need2 && (id is null || info[id].AmmoType != need2)) continue;
-                        if (id is not null && info[id].Occupies.Contains(Weapon)) continue;
-                        // Only as many of an item as you have (two rings need two).
-                        if (id is not null && input.Copies is { } copies && gear.Values.Count(v => v == id) >= copies.GetValueOrDefault(id, long.MaxValue)) continue;
+                        // The same prayer or toolbelt item can't sit in two slots.
+                        if (id is not null && Group(slot) is { } grp && gear.Any(kv => kv.Key != slot && kv.Key.StartsWith(grp) && kv.Value == id)) continue;
+                        if (IsGear(slot))
+                        {
+                            if (wi?.RequiredAmmo is { } need2 && had is not null && info[had].AmmoType == need2 && (id is null || info[id].AmmoType != need2)) continue;
+                            if (id is not null && info[id].Occupies.Contains(Weapon)) continue;
+                            // Only as many of an item as you have (two rings need two).
+                            if (id is not null && input.Copies is { } copies && GearOf(gear).Values.Count(v => v == id) >= copies.GetValueOrDefault(id, long.MaxValue)) continue;
+                        }
                         var trial = new Dictionary<string, string>(gear);
                         if (id is null) trial.Remove(slot); else trial[slot] = id;
                         var v = Score(trial, combo.Stance, spell);
@@ -203,16 +257,20 @@ public static class CombatOptimizer
         (double Kph, double Taken) Score(Dictionary<string, string> gear, string stance, string? spell)
         {
             Interlocked.Increment(ref screened);
-            var l = new CombatLoadout(gear, stance, spell, input.Prayers, input.Food);
+            var worn = GearOf(gear);
+            var l = new CombatLoadout(worn, stance, spell, PrayersOf(gear), input.Food);
+            string? imbId = ImbOf(gear);
             double cycle = 0, taken = 0, weightSum = 0;
             foreach (var (enemy, count) in fights)
             {
-                string imb = CombatFight.ActiveImbuement(data, l, input.Imbuement)?.Id ?? "";
-                var fb = fightBases.GetOrAdd($"{enemy.Id}|{imb}", _ => CombatFight.FightModifiers(data, combatBase, l, enemy, input.Area, input.Imbuement));
+                string imb = CombatFight.ActiveImbuement(data, l, imbId)?.Id ?? "";
+                var fb = fightBases.GetOrAdd($"{enemy.Id}|{imb}|{string.Join(",", l.Prayers.Order())}",
+                    _ => CombatFight.FightModifiers(data, combatBase, l, enemy, input.Area, imbId));
                 var m = new ModifierSet();
                 m.AddEntries(fb);
-                foreach (var id in gear.Values) m.AddEntries(info[id].Mods);
-                AddSets(data, m, gear.Values.ToHashSet());
+                foreach (var id in worn.Values) m.AddEntries(info[id].Mods);
+                foreach (var id in ToolbeltOf(gear).Values) if (tbMods.TryGetValue(id, out var tm)) m.AddEntries(tm);
+                AddSets(data, m, worn.Values.ToHashSet());
                 var probe = CombatFight.PlayerSetup(data, input.Levels, l, m, darkness);
                 string pStyle = data.Get("AttackStance", probe.StanceId) is { } ps ? ActionCtx.Str(ps.Json, "CombatStyle") ?? "" : "";
                 var est = CombatFight.EnemyStances(enemy).MaxBy(x => x.Weight).Stance;
@@ -245,7 +303,7 @@ public static class CombatOptimizer
         var seen = new HashSet<string>(StringComparer.Ordinal);
         void AddFinal(Dictionary<string, string> g, string st, string? sp, double kph)
         {
-            string key = $"{st}|{sp}|{string.Join(",", g.Values.Order(StringComparer.Ordinal))}"; // ring 1/ring 2 swapped is the same
+            string key = $"{st}|{sp}|{string.Join(",", g.Select(kv => (IsGear(kv.Key) ? "" : kv.Key[..Math.Min(3, kv.Key.Length)]) + kv.Value).Order(StringComparer.Ordinal))}"; // ring 1/ring 2 swapped is the same
             if (seen.Add(key)) finals.Add((g, st, sp, kph));
         }
         foreach (var r in ranked.Take(12)) AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
@@ -255,9 +313,11 @@ public static class CombatOptimizer
             foreach (var (slot, pool) in pools)
             {
                 if (input.Pinned.ContainsKey(slot) || (wi?.Occupies.Contains(slot) ?? false)) continue;
-                foreach (var id in pool.OfType<string>().Where(id => info[id].Special && info[id].AmmoType is null))
+                foreach (var id in pool.OfType<string>().Where(id => special.Contains(id) && (!IsGear(slot) || info[id].AmmoType is null)))
                 {
                     if (finals.Count >= 45) break;
+                    if (Group(slot) is { } grp && r.Gear.Any(kv => kv.Key != slot && kv.Key.StartsWith(grp) && kv.Value == id)) continue;
+                    if (slot == ImbuementKey && !CombatFight.UsesSpells(data, new CombatLoadout(new Dictionary<string, string>(), r.Stance, null, [], null))) continue;
                     var g = new Dictionary<string, string>(r.Gear) { [slot] = id };
                     AddFinal(g, r.Stance, r.Spell, r.Kph);
                 }
@@ -267,17 +327,21 @@ public static class CombatOptimizer
         var sims = new ConcurrentBag<OptimizerCandidate>();
         Parallel.ForEach(finals, new ParallelOptions { CancellationToken = cancel }, f =>
         {
-            var l = new CombatLoadout(f.Gear, f.Stance, f.Spell, input.Prayers, input.Food);
+            var worn = GearOf(f.Gear);
+            var tb = ToolbeltOf(f.Gear);
+            var l = new CombatLoadout(worn, f.Stance, f.Spell, PrayersOf(f.Gear), input.Food);
             var mods = new ModifierSet();
             mods.AddEntries(input.BaseMods);
-            PlayerModifiers.AddEquipment(data, mods, f.Gear.Values.ToHashSet());
+            PlayerModifiers.AddEquipment(data, mods, worn.Values.ToHashSet());
+            AddToolbelt(data, mods, tb.Values);
             var food = input.Food is null ? null : new CombatFood(input.Food, null, mods);
             try
             {
-                var run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, input.Imbuement),
+                var run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(f.Gear)),
                     dungeon ? 20 : 150, 5);
-                double ammo = f.Gear.Values.Where(id => info[id].AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
-                if (run.CantAttack is null) sims.Add(new OptimizerCandidate(f.Gear, f.Stance, f.Spell, run, f.Kph, ammo));
+                double ammo = worn.Values.Where(id => info[id].AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
+                if (run.CantAttack is null)
+                    sims.Add(new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo));
             }
             catch (Exception) { }
         });
