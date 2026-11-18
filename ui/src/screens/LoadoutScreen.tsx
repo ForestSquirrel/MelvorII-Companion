@@ -284,8 +284,11 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
       </header>
 
       <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(undefined)}>
-        <div className="loadout-body">
-          <div className="loadout-left">
+        <CombatPanel
+          gear={wornMap}
+          version={version}
+          gearPanel={
+            <>
             <section className="loadout-section">
               <div className="slot-grid slot-grid--game">
                 {state.slots.map((slot) => (
@@ -293,20 +296,6 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
                 ))}
               </div>
             </section>
-            <section className="loadout-section summary">
-              <h2 className="section-heading">Gear stat totals</h2>
-              {stats.length === 0 ? <p className="empty-inline">Nothing equipped.</p> : null}
-              <div className="stat-groups">
-                {stats.map((s) => (
-                  <div className="stat-row" key={s.id}>
-                    <span>{s.name}</span>
-                    <span className={s.value < 0 ? "stat-value stat-value--neg" : "stat-value"}>{s.text}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-
           <section ref={setBankRef} className={bankOver ? "bank-panel bank-panel--over" : "bank-panel"}>
             <div className="bank-head">
               <input className="input bank-search" type="search" placeholder="Search gear…" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -330,8 +319,21 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
               ))}
             </div>
           </section>
-        </div>
-        <CombatPanel gear={wornMap} version={version} />
+            <details className="loadout-section summary">
+              <summary className="section-heading">Gear stat totals</summary>
+              {stats.length === 0 ? <p className="empty-inline">Nothing equipped.</p> : null}
+              <div className="stat-groups">
+                {stats.map((s) => (
+                  <div className="stat-row" key={s.id}>
+                    <span>{s.name}</span>
+                    <span className={s.value < 0 ? "stat-value stat-value--neg" : "stat-value"}>{s.text}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+            </>
+          }
+        />
         <DragOverlay dropAnimation={null}>
           {dragging ? (
             <div className="bank-item bank-item--overlay">

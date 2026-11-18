@@ -294,7 +294,7 @@ public static class CombatFight
                 xpBy[skill] = kills * enemyHp * ActionCtx.Num(g, "ExperiencePerDamage") * (1 + pct);
             }
 
-        return new FightResult(enemy.Id, enemy.DisplayName ?? enemy.Id, ActionCtx.Str(enemy.Json, "Sprite"), combatLevel, enemyHp,
+        return new FightResult(enemy.Id, enemy.DisplayName ?? enemy.Id, enemy.Icon, combatLevel, enemyHp,
             hit, (int)Math.Max(player.MinHit * factor - enemyStats.Armour, 1), (int)Math.Max(player.MaxHit * factor - enemyStats.Armour, 1), mean, attacks, killSec,
             spawnMs / 1000, kills, xpBy.Values.Sum(), xpBy, enemyHitW, enemyMax, enemyAttacksPerHour, damageTaken, lifesteal, food, prayerPoints, immune,
             attacksInfo, Drops(enemy, kills), player, enemyStats, breakdown);

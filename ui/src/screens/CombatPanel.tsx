@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { api } from "../api/client";
 import type { CalcColumn, CombatChoice, CombatEnemyRow, CombatRequest, CombatResult } from "../api/types";
 import { EffectText } from "../components/EffectText";
@@ -33,7 +34,7 @@ const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "praye
  * Combat calculator for a gear set: stance/spell/prayers/food, the stats the gear gives (with effects
  * like "chance to inflict Bleed on hit"), and a fight against every enemy.
  */
-export function CombatPanel({ gear, version }: { gear: Record<string, string>; version: string }) {
+export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string, string>; version: string; gearPanel: ReactNode }) {
   const [setup, setSetup] = useState<Omit<CombatRequest, "equipment">>({});
   const [result, setResult] = useState<CombatResult>();
   const [error, setError] = useState<string>();
@@ -59,7 +60,15 @@ export function CombatPanel({ gear, version }: { gear: Record<string, string>; v
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  if (!result) return <p className="empty-inline">{error ?? "Calculating fights…"}</p>;
+  if (!result)
+    return (
+      <div className="combat-layout">
+        <aside className="combat-left">{gearPanel}</aside>
+        <div className="combat-right">
+          <p className="empty-inline">{error ?? "Calculating fights…"}</p>
+        </div>
+      </div>
+    );
   const s = result.setup;
   const prayers = [...s.prayers];
   const setPrayer = (i: number, id?: string) => {
@@ -70,7 +79,9 @@ export function CombatPanel({ gear, version }: { gear: Record<string, string>; v
   };
 
   return (
-    <div className={loading ? "combat-panel combat-panel--loading" : "combat-panel"}>
+    <div className="combat-layout">
+      <aside className="combat-left">
+      {gearPanel}
       <section className="loadout-section combat-setup">
         <h2 className="section-heading">Fighting setup</h2>
         <div className="combat-setup-grid">
@@ -127,6 +138,8 @@ export function CombatPanel({ gear, version }: { gear: Record<string, string>; v
         </section>
       </div>
 
+      </aside>
+      <div className={loading ? "combat-right combat-panel--loading" : "combat-right"}>
       {result.survival ? (
         <div className="banner survival-banner">
           <span>
@@ -144,6 +157,7 @@ export function CombatPanel({ gear, version }: { gear: Record<string, string>; v
         {result.enemies.length} enemies computed in {Math.round(result.computeMs)} ms. Not modelled yet: {result.notModelled.join("; ")}.
       </p>
       <EnemyTable columns={result.columns} rows={result.enemies} />
+      </div>
     </div>
   );
 }
