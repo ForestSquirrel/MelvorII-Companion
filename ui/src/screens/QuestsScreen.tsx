@@ -18,6 +18,14 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
   const [open, setOpen] = useState<string | undefined>();
   const [hideDone, setHideDone] = useState(false);
 
+  const list = quests.value ?? [];
+  const shown = useMemo(() => list.filter((q) => !hideDone || q.state !== "Claimed"), [list, hideDone]);
+  const categories = useMemo(() => {
+    const map = new Map<string, Quest[]>();
+    for (const q of shown) map.set(q.category || "Other", [...(map.get(q.category || "Other") ?? []), q]);
+    return [...map.entries()].map(([name, items]) => ({ name, items }));
+  }, [shown]);
+
   if (!hostConnected) {
     return (
       <div className="screen">
@@ -28,15 +36,6 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
       </div>
     );
   }
-
-  const list = quests.value ?? [];
-  const shown = useMemo(() => list.filter((q) => !hideDone || q.state !== "Claimed"), [list, hideDone]);
-  const categories = useMemo(() => {
-    const map = new Map<string, Quest[]>();
-    for (const q of shown) map.set(q.category || "Other", [...(map.get(q.category || "Other") ?? []), q]);
-    return [...map.entries()].map(([name, items]) => ({ name, items }));
-  }, [shown]);
-
   if (!quests.value) return <p className="empty-inline">{quests.error ?? "Loading quests…"}</p>;
 
   return (

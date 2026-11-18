@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { MoneyRow } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
@@ -15,6 +15,22 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
   const [count, setCount] = useState<number>(10);
   const [fullChain, setFullChain] = useState(false);
 
+  const value = useCallback(
+    (r: MoneyRow) => (mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp),
+    [mode, fullChain],
+  );
+  const rows = useMemo(() => {
+    const all = money.value?.rows ?? [];
+    const list = mode === "raw" ? all.filter((r) => r.rawGp > 0) : all;
+    return [...list].sort((a, b) => value(b) - value(a) || a.name.localeCompare(b.name));
+  }, [money.value, mode, value]);
+
+  const skills = useMemo(() => {
+    const map = new Map<string, MoneyRow[]>();
+    for (const r of rows) map.set(r.skill, [...(map.get(r.skill) ?? []), r]);
+    return [...map.entries()].map(([name, list]) => ({ name, list })).sort((a, b) => value(b.list[0]) - value(a.list[0]));
+  }, [rows, value]);
+
   if (!hostConnected) {
     return (
       <div className="screen">
@@ -26,19 +42,6 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
     );
   }
   if (!money.value) return <p className="empty-inline">{money.error ?? "Crunching the numbers…"}</p>;
-
-  const value = (r: MoneyRow) =>
-    mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp;
-  const rows = useMemo(() => {
-    const list = mode === "raw" ? money.value!.rows.filter((r) => r.rawGp > 0) : money.value!.rows;
-    return [...list].sort((a, b) => value(b) - value(a) || a.name.localeCompare(b.name));
-  }, [money.value, mode, fullChain]);
-
-  const skills = useMemo(() => {
-    const map = new Map<string, MoneyRow[]>();
-    for (const r of rows) map.set(r.skill, [...(map.get(r.skill) ?? []), r]);
-    return [...map.entries()].map(([name, list]) => ({ name, list })).sort((a, b) => value(b.list[0]) - value(a.list[0]));
-  }, [rows]);
 
   const overall = rows.slice(0, count);
 
