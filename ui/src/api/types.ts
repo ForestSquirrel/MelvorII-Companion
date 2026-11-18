@@ -560,8 +560,10 @@ export interface MoneyRow {
   detail?: string;
   /** Currency gained directly per hour (Thieving, combat GP drops). */
   rawGp: number;
-  /** Item drops × shop price per hour. */
+  /** Item drops × shop price per hour (the final action only). */
   sellGp: number;
+  /** Selling the main product counting the whole production chain from scratch. */
+  chainGp: number;
 }
 
 export interface Money {

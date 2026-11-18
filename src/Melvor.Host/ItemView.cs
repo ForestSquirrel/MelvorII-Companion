@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
+using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
@@ -320,6 +321,66 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         });
         var personal = calc is null ? null : Personalize(root, RateOf, AccessOf);
         return ToDto(root, id, personal);
+    }
+
+    private (SaveFile? Save, IReadOnlyDictionary<string, double?> Hours)? _unitHours;
+
+    /// <summary>
+    /// Hours to produce one unit of each item from scratch (no bank), following its fastest available
+    /// way through the chain: own work (1 ÷ rate) plus each per-action ingredient's own hours. Mirrors
+    /// the acquisition tree's fastest-path pass. Items in a cycle or with no unlocked rate are null.
+    /// </summary>
+    public IReadOnlyDictionary<string, double?> UnitHoursFromScratch()
+    {
+        var current = save?.Current;
+        if (_unitHours is { } u && ReferenceEquals(u.Save, current)) return u.Hours;
+        var hours = ComputeUnitHours();
+        _unitHours = (current, hours);
+        return hours;
+    }
+
+    private IReadOnlyDictionary<string, double?> ComputeUnitHours()
+    {
+        var calc = Calc;
+        var memo = new Dictionary<string, double?>(StringComparer.Ordinal);
+        var onPath = new HashSet<string>(StringComparer.Ordinal);
+
+        double? Hours(string itemId)
+        {
+            if (memo.TryGetValue(itemId, out var known)) return known;
+            if (!onPath.Add(itemId)) return null; // cycle: can't resolve from scratch
+            double? best = null;
+            try
+            {
+                foreach (var e in Index.SourcesOf(itemId))
+                {
+                    if (!e.Role.IsSource()) continue;
+                    if (lk.Locations.UnavailableReason(e.SourceType, e.SourceId) is not null) continue;
+                    if (calc?.Rate(e.SourceType, e.SourceId) is not { Unlocked: true } rate) continue;
+                    double perHour = rate.Gives.GetValueOrDefault(itemId);
+                    if (perHour <= 0) continue;
+                    double per = AcquisitionTree.PerAction(e);
+                    if (per <= 0) continue;
+                    double total = 1 / perHour; // own work for one unit
+                    bool unknown = false;
+                    foreach (var input in Index.InputsOf(e.SourceType, e.SourceId))
+                    {
+                        if (input.TargetType != "Item" || input.Cost != CostKind.PerAction) continue;
+                        double qty = (input.Quantity ?? input.MinQuantity ?? 1) / per;
+                        if (Hours(input.TargetId!) is not { } inputHours) { unknown = true; break; }
+                        total += qty * inputHours;
+                    }
+                    if (unknown) continue;
+                    if (best is null || total < best) best = total;
+                }
+            }
+            finally { onPath.Remove(itemId); }
+            return memo[itemId] = best;
+        }
+
+        var result = new Dictionary<string, double?>(StringComparer.Ordinal);
+        foreach (var item in Data.OfType(ItemType)) result[item.Id] = Hours(item.Id);
+        return result;
     }
 
     private sealed record Totals(double? Total, bool Partial);

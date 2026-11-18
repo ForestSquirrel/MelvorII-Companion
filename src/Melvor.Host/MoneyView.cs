@@ -1,17 +1,20 @@
 using System.Text.Json;
 using Melvor.Core.Data;
+using Melvor.Core.Index;
 
 namespace Melvor.Host;
 
 /// <summary>
 /// The Money making workspace: every unlocked way to make GP per hour, split into raw currency
-/// (Thieving, combat drops) and selling (items × their shop price). Revenue only — nothing is
-/// subtracted for what you spend or use along the way, and the bank is not required.
+/// (Thieving, combat drops) and selling (items × their shop price), plus a full-chain figure that
+/// counts the whole production path from the very beginning. Revenue only — nothing is subtracted
+/// for what you spend or use along the way, and the bank is not required.
 /// </summary>
 internal sealed class MoneyView(Lookups lk)
 {
     public CalcView? Calc { get; set; }
     public CombatView? Combat { get; set; }
+    public ItemView? Items { get; set; }
 
     private GameData Data => lk.Data;
     private const string GoldPieces = "MelvorBase:GoldPieces";
@@ -19,8 +22,10 @@ internal sealed class MoneyView(Lookups lk)
     public MoneyDto Get()
     {
         var rows = new List<MoneyRowDto>();
+        // Full-chain hours per unit (from scratch, no bank) for every item, computed once per save.
+        var unitHours = Items?.UnitHoursFromScratch() ?? new Dictionary<string, double?>();
 
-        // Skilling calculators: raw currency (Thieving) and items × sell price.
+        // Skilling calculators: raw currency (Thieving), items × sell price, and the full chain.
         if (Calc is not null)
             foreach (var skill in Calc.List())
             {
@@ -30,12 +35,13 @@ internal sealed class MoneyView(Lookups lk)
                 {
                     double raw = r.Values.TryGetValue("gp", out var gp) ? gp ?? 0 : 0;
                     double sell = r.Items.Sum(i => SellGp(i.Item.Id) * i.PerHour);
-                    if (raw <= 0 && sell <= 0) continue;
-                    rows.Add(new MoneyRowDto(r.Id, r.Name, r.Icon, skill.Name, r.Group, raw, sell));
+                    double chain = ChainGp(skill.Key, r, sell, unitHours);
+                    if (raw <= 0 && sell <= 0 && chain <= 0) continue;
+                    rows.Add(new MoneyRowDto(r.Id, r.Name, r.Icon, skill.Name, r.Group, raw, sell, chain));
                 }
             }
 
-        // Combat: the current loadout's GP and item drops per enemy.
+        // Combat: the current loadout's GP and item drops per enemy (drops have no crafting chain).
         if (Combat is not null)
             try
             {
@@ -45,12 +51,34 @@ internal sealed class MoneyView(Lookups lk)
                     double raw = e.Values.TryGetValue("gp", out var gp) ? gp ?? 0 : 0;
                     double sell = e.Drops.Sum(d => SellGp(d.Item.Id) * d.PerHour);
                     if (raw <= 0 && sell <= 0) continue;
-                    rows.Add(new MoneyRowDto(e.Id, e.Name, e.Icon, "Combat", e.Area, raw, sell));
+                    rows.Add(new MoneyRowDto(e.Id, e.Name, e.Icon, "Combat", e.Area, raw, sell, sell));
                 }
             }
             catch { /* combat needs a save; skip when there isn't one */ }
 
         return new MoneyDto(rows);
+    }
+
+    /// <summary>
+    /// Full-chain sell GP/h. Actions that consume items (crafting) are slowed by their whole production
+    /// path: each product's price ÷ the hours to make one from scratch. Gathering and drops have no
+    /// item inputs, so their chain is just their direct sell rate.
+    /// </summary>
+    private double ChainGp(string skillKey, CalcRowDto r, double sell, IReadOnlyDictionary<string, double?> unitHours)
+    {
+        string sourceId = r.Id.IndexOf('/') is var slash and > 0 ? r.Id[(slash + 1)..] : r.Id;
+        bool hasInputs = Calc?.SourceType(skillKey) is { } sourceType
+            && lk.Index.InputsOf(sourceType, sourceId).Any(i => i.TargetType == "Item" && i.Cost == CostKind.PerAction);
+        if (!hasInputs) return sell;
+        double total = 0;
+        foreach (var p in r.Items)
+        {
+            double price = SellGp(p.Item.Id);
+            if (price <= 0) continue;
+            if (unitHours.TryGetValue(p.Item.Id, out var h) && h is { } hours and > 0)
+                total += price / hours;
+        }
+        return total;
     }
 
     /// <summary>The GP a shop pays for one item (only Gold Pieces; other currencies don't count).</summary>

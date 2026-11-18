@@ -56,7 +56,7 @@ public static class ToolHost
         var live = new LiveView(lookups, watcher) { Calc = calc };
         var combat = new CombatView(lookups, enemies, watcher);
         var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
-        var money = new MoneyView(lookups) { Calc = calc, Combat = combat };
+        var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");

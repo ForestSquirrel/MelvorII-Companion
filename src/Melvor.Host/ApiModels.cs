@@ -152,6 +152,6 @@ public sealed record LiveDto(
 
 // ---------- Money making ----------
 
-public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Skill, string? Detail, double RawGp, double SellGp);
+public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Skill, string? Detail, double RawGp, double SellGp, double ChainGp);
 
 public sealed record MoneyDto(IReadOnlyList<MoneyRowDto> Rows);

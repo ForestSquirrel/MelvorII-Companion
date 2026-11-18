@@ -13,6 +13,7 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
   const money = useFetch(hostConnected ? api.money : null, `money@${version}`);
   const [mode, setMode] = useState<Mode>("selling");
   const [count, setCount] = useState<number>(10);
+  const [fullChain, setFullChain] = useState(false);
 
   if (!hostConnected) {
     return (
@@ -26,11 +27,12 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
   }
   if (!money.value) return <p className="empty-inline">{money.error ?? "Crunching the numbers…"}</p>;
 
-  const value = (r: MoneyRow) => (mode === "raw" ? r.rawGp : r.sellGp + r.rawGp);
+  const value = (r: MoneyRow) =>
+    mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp;
   const rows = useMemo(() => {
     const list = mode === "raw" ? money.value!.rows.filter((r) => r.rawGp > 0) : money.value!.rows;
     return [...list].sort((a, b) => value(b) - value(a) || a.name.localeCompare(b.name));
-  }, [money.value, mode]);
+  }, [money.value, mode, fullChain]);
 
   const skills = useMemo(() => {
     const map = new Map<string, MoneyRow[]>();
@@ -73,24 +75,32 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
             ))}
           </div>
         </div>
+        {mode === "selling" ? (
+          <label className="toggle" title="Count the whole production chain from raw materials, not just the final action">
+            <input type="checkbox" checked={fullChain} onChange={(e) => setFullChain(e.target.checked)} />
+            Full chain
+          </label>
+        ) : null}
       </div>
 
       <section className="money-section">
         <h2 className="section-heading">Overall best</h2>
-        <MoneyTable rows={overall} mode={mode} />
+        <MoneyTable rows={overall} mode={mode} fullChain={fullChain} />
       </section>
 
       {skills.map((s) => (
         <section className="money-section" key={s.name}>
           <h2 className="section-heading">{s.name}</h2>
-          <MoneyTable rows={s.list.slice(0, count)} mode={mode} />
+          <MoneyTable rows={s.list.slice(0, count)} mode={mode} fullChain={fullChain} />
         </section>
       ))}
     </div>
   );
 }
 
-function MoneyTable({ rows, mode }: { rows: MoneyRow[]; mode: Mode }) {
+function MoneyTable({ rows, mode, fullChain }: { rows: MoneyRow[]; mode: Mode; fullChain: boolean }) {
+  const total = (r: MoneyRow) => (mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp);
+  const loot = (r: MoneyRow) => (fullChain ? r.chainGp : r.sellGp);
   return (
     <table className="calc-table">
       <thead>
@@ -98,7 +108,7 @@ function MoneyTable({ rows, mode }: { rows: MoneyRow[]; mode: Mode }) {
           <th>Action</th>
           <th className="sortable sorted">GP / h</th>
           {mode === "selling" ? <th>Raw money / h</th> : null}
-          {mode === "selling" ? <th>Loot sold / h</th> : null}
+          {mode === "selling" ? <th>{fullChain ? "Full chain / h" : "Loot sold / h"}</th> : null}
         </tr>
       </thead>
       <tbody>
@@ -115,10 +125,10 @@ function MoneyTable({ rows, mode }: { rows: MoneyRow[]; mode: Mode }) {
                 </span>
               </td>
               <td>
-                <strong>{formatNumber(Math.round(mode === "raw" ? r.rawGp : r.sellGp + r.rawGp))}</strong>
+                <strong>{formatNumber(Math.round(total(r)))}</strong>
               </td>
               {mode === "selling" ? <td>{r.rawGp > 0 ? formatNumber(Math.round(r.rawGp)) : "—"}</td> : null}
-              {mode === "selling" ? <td>{r.sellGp > 0 ? formatNumber(Math.round(r.sellGp)) : "—"}</td> : null}
+              {mode === "selling" ? <td>{loot(r) > 0 ? formatNumber(Math.round(loot(r))) : "—"}</td> : null}
             </tr>
           </Fragment>
         ))}

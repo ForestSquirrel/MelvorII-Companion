@@ -125,6 +125,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     /// <summary>The calculator key ("woodcutting") for a skill entity id, or null.</summary>
     public string? SkillKey(string entity) => Skills.FirstOrDefault(s => s.Entity == entity).Key;
 
+    /// <summary>The source-object type a skill's calculator rows come from (e.g. "ArtisanRecipe").</summary>
+    public string? SourceType(string skillKey) => ActionType.GetValueOrDefault(skillKey);
+
     public IReadOnlyList<CalcSkillDto> List()
     {
         var (_, state) = Load();
