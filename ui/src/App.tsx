@@ -7,6 +7,7 @@ import { CalculatorsScreen } from "./screens/CalculatorsScreen";
 import { EnemiesScreen } from "./screens/EnemiesScreen";
 import { LoadoutScreen } from "./screens/LoadoutScreen";
 import { SimulatorsScreen } from "./screens/SimulatorsScreen";
+import { CombatSimScreen } from "./screens/CombatSimScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
 import { NavigationContext } from "./data/Navigation";
@@ -114,8 +115,9 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
         />
       ) : null}
       {!pickingSave && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} target={calcTarget} /> : null}
-      {!pickingSave && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} onEditCombat={() => setScreen("loadout")} /> : null}
+      {!pickingSave && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "combatsim" ? <CombatSimScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
     </NavigationContext.Provider>
   );

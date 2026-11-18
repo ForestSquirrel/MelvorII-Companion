@@ -8,6 +8,12 @@ namespace Melvor.Calc;
 public sealed record CombatLoadout(
     IReadOnlyDictionary<string, string> Equipment, string? StanceId, string? SpellId, IReadOnlyList<string> Prayers, string? FoodId);
 
+/// <summary>Rates per hour from an engine run (see <see cref="CombatFight.Summarize"/>).</summary>
+public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, double XpPerHour, IReadOnlyDictionary<string, double> XpBySkill,
+    double DamageTakenPerHour, double FoodPerHour, double DeathsPerHour, double PrayerPointsPerHour,
+    IReadOnlyDictionary<string, double> UsedPerHour, IReadOnlyDictionary<string, double> DropsPerHour,
+    IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack);
+
 /// <summary>One enemy attack choice: chance, and per hit (count, damage range or fixed share).</summary>
 public sealed record EnemyAttackInfo(string Id, string Name, double Chance, int Hits, bool Avoidable, double MeanPerHit, int MaxPerHit,
     IReadOnlyList<string> OnHitEffects);
@@ -125,8 +131,8 @@ public static class CombatFight
         m.AddEntries(playerMods);
         foreach (var p in l.Prayers)
             if (data.Get("Prayer", p) is { } prayer && prayer.Json.TryGetProperty("Bonuses", out var b)) m.Add(new ModifierSource("Prayer", prayer.DisplayName ?? p), b);
-        if (imbuementId is not null && data.Get("Imbuement", imbuementId) is { } imb && imb.Json.TryGetProperty("Bonuses", out var ib))
-            m.Add(new ModifierSource("Imbuement", imb.DisplayName ?? imbuementId), ib);
+        if (ActiveImbuement(data, l, imbuementId) is { } imb && imb.Json.TryGetProperty("Bonuses", out var ib))
+            m.Add(new ModifierSource("Imbuement", imb.DisplayName ?? imb.Id), ib);
         foreach (var src in new[] { enemy, area })
             if (src is not null && src.Json.TryGetProperty("Passives", out var ps) && ps.ValueKind == JsonValueKind.Array)
                 foreach (var pid in ps.EnumerateArray().Select(x => x.GetString()).OfType<string>())
@@ -141,6 +147,27 @@ public static class CombatFight
             if (mag > 0) m.Add(new ModifierSource("Area effect", area.DisplayName ?? area.Id), am, mag);
         }
         return m;
+    }
+
+    /// <summary>
+    /// The imbuement in effect: it sits with the spells (only usable in a magic stance, Empowered or
+    /// Focused) and needs a weapon of its element (MagicSpellsComponent.SetAvailableElements).
+    /// </summary>
+    public static GameObject? ActiveImbuement(GameData data, CombatLoadout l, string? imbuementId)
+    {
+        if (imbuementId is null || data.Get("Imbuement", imbuementId) is not { } imb) return null;
+        if (!UsesSpells(data, l)) return null;
+        var weapon = data.Get("Item", l.Equipment.GetValueOrDefault("MelvorBase:Weapon") ?? DefaultWeapon);
+        var elements = weapon is not null && Cap(weapon, "MelvorBase:Weapon") is { } w && w.TryGetProperty("Elements", out var els) && els.ValueKind == JsonValueKind.Array
+            ? els.EnumerateArray().Select(x => x.GetString()).ToHashSet() : [];
+        return elements.Contains(ActionCtx.Str(imb.Json, "Element")) ? imb : null;
+    }
+
+    /// <summary>The stance's style casts spells (Magic).</summary>
+    public static bool UsesSpells(GameData data, CombatLoadout l)
+    {
+        string style = data.Get("AttackStance", l.StanceId ?? "") is { } st ? ActionCtx.Str(st.Json, "CombatStyle") ?? "" : "";
+        return data.Get("CombatStyle", style) is { } so && so.Json.TryGetProperty("UsesSpells", out var us) && us.ValueKind == JsonValueKind.True;
     }
 
     /// <summary>Combat triangle (player style vs enemy style) and elemental bonuses (player element vs enemy element), applied while fighting.</summary>
@@ -324,6 +351,23 @@ public static class CombatFight
             attacksInfo, Drops(enemy, kills, mods), player, enemyStats, breakdown);
     }
 
+    /// <summary>
+    /// A seeded engine run with unlimited food and supplies, until <paramref name="minDone"/> kills (or
+    /// dungeon completions when the area is a dungeon) or <paramref name="maxHours"/>; rates per hour.
+    /// </summary>
+    public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345)
+    {
+        bool dungeon = input.Area?.Type == "Dungeon";
+        var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null }, seed);
+        engine.Run(e => (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
+        var t = engine.Tally;
+        double h = Math.Max(t.Hours, 1e-9);
+        return new RunSummary(t.Kills / h, t.Dungeons / h, t.Xp.Values.Sum() / h, t.Xp.ToDictionary(kv => kv.Key, kv => kv.Value / h),
+            t.DamageTaken.Values.Sum() / h, t.FoodEaten / h, t.Deaths / h, t.PrayerPoints / h,
+            t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Drops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
+            t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine));
+    }
+
     /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>
     public static bool PrayerOnPlayerTurn(GameObject prayer) =>
         prayer.Json.TryGetProperty("ConsumesOn", out var co) && co.TryGetProperty("Data", out var cd)
@@ -389,14 +433,17 @@ public static class CombatFight
     }
 
     /// <summary>Expected drops per hour: fixed items/currencies every kill, item tables at their chance (weighted).</summary>
-    public static IReadOnlyList<ItemRate> Drops(GameObject enemy, double killsPerHour, ModifierSet? mods = null)
+    public static IReadOnlyList<ItemRate> Drops(GameObject enemy, double killsPerHour, ModifierSet? mods = null) =>
+        enemy.Json.TryGetProperty("Drops", out var d) && d.ValueKind == JsonValueKind.Object ? Drops(d, killsPerHour, mods) : [];
+
+    /// <summary>Expected items from a drop block (enemy Drops or a dungeon's Rewards) rolled <paramref name="rollsPerHour"/> times an hour.</summary>
+    public static IReadOnlyList<ItemRate> Drops(JsonElement d, double killsPerHour, ModifierSet? mods = null)
     {
         // CombatLootComponent.ProvideDrops: one item-doubling roll per kill for all items, buriable doubling per item, currency doubling.
         var lootCtx = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Loot") };
         double itemX = 1 + Math.Clamp(mods?.Query("MelvorBase:CombatLoot", "ItemDoublingChance", lootCtx).Total ?? 0, 0, 1);
         double currencyX = 1 + Math.Clamp(mods?.Query("MelvorBase:CombatLoot", "CurrencyDoublingChance", lootCtx).Total ?? 0, 0, 1);
         var rates = new Dictionary<string, (double PerHour, double Chance, int Qty, string When)>(StringComparer.Ordinal);
-        if (!enemy.Json.TryGetProperty("Drops", out var d) || d.ValueKind != JsonValueKind.Object) return [];
         void Add(string id, double perKill, double chance, int qty, string when)
         {
             var prev = rates.GetValueOrDefault(id);

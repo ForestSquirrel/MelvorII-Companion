@@ -28,6 +28,22 @@ public static class PlayerModifiers
     /// simulator loadout. Other slots and skills keep the save's items.
     /// </param>
     /// <param name="wornOverride">Worn equipment (slot → item) to use instead of the save's (a combat loadout).</param>
+    /// <summary>Each worn item's bonuses, and set bonuses whose item count is reached.</summary>
+    public static void AddEquipment(GameData data, ModifierSet set, IReadOnlySet<string> worn)
+    {
+        foreach (var id in worn)
+            if (data.Get("Item", id) is { } item && Capability(item, "MelvorBase:Equipment") is { } eq && eq.TryGetProperty("Bonuses", out var b))
+                set.Add(new ModifierSource("Equipment", item.DisplayName ?? id), b);
+        foreach (var setBonus in data.OfType("EquipmentSetBonus"))
+        {
+            if (!setBonus.Json.TryGetProperty("Items", out var items) || !setBonus.Json.TryGetProperty("Bonuses", out var tiers)) continue;
+            int count = items.EnumerateArray().Count(i => i.GetString() is { } s && worn.Contains(s));
+            foreach (var tier in tiers.EnumerateArray())
+                if (tier.TryGetProperty("ItemCount", out var ic) && count >= ic.GetInt32() && tier.TryGetProperty("Modifiers", out var mods))
+                    set.Add(new ModifierSource("Equipment set", $"{setBonus.DisplayName} ({ic.GetInt32()} pieces)"), mods);
+        }
+    }
+
     public static ModifierSet Build(GameData data, SaveFile? save,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string?>>? toolbeltOverride = null,
         IReadOnlyDictionary<string, string>? wornOverride = null)
@@ -41,17 +57,7 @@ public static class PlayerModifiers
         // Equipment: each worn item's bonuses, and set bonuses whose item count is reached.
         var worn = wornOverride is not null ? wornOverride.Values.ToHashSet()
             : save.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied).Select(s => s.ItemId!).ToHashSet() ?? [];
-        foreach (var id in worn)
-            if (data.Get("Item", id) is { } item && Capability(item, "MelvorBase:Equipment") is { } eq && eq.TryGetProperty("Bonuses", out var b))
-                set.Add(new ModifierSource("Equipment", item.DisplayName ?? id), b);
-        foreach (var setBonus in data.OfType("EquipmentSetBonus"))
-        {
-            if (!setBonus.Json.TryGetProperty("Items", out var items) || !setBonus.Json.TryGetProperty("Bonuses", out var tiers)) continue;
-            int count = items.EnumerateArray().Count(i => i.GetString() is { } s && worn.Contains(s));
-            foreach (var tier in tiers.EnumerateArray())
-                if (tier.TryGetProperty("ItemCount", out var ic) && count >= ic.GetInt32() && tier.TryGetProperty("Modifiers", out var mods))
-                    set.Add(new ModifierSource("Equipment set", $"{setBonus.DisplayName} ({ic.GetInt32()} pieces)"), mods);
-        }
+        AddEquipment(data, set, worn);
 
         // Toolbelts (tools, potions, catalysts) in every skill.
         foreach (var (entity, slots) in ApplyOverride(save.ReadToolbelts(), toolbeltOverride))

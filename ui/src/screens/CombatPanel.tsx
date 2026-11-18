@@ -1,14 +1,13 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcColumn, CombatChoice, CombatEnemyRow, CombatRequest, CombatResult } from "../api/types";
+import type { CalcColumn, CombatEnemyRow, CombatResult } from "../api/types";
 import { EffectText } from "../components/EffectText";
-import { IconPicker } from "../components/IconPicker";
-import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { formatNumber } from "../lib/format";
-import { getCombatLoadout, setCombatLoadout } from "../data/combatLoadout";
+import { combatRequestOf, useCombatLoadout } from "../data/combatLoadout";
+import { FightSetup } from "../components/combat/FightSetup";
 
 const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
 
@@ -26,7 +25,6 @@ function fmt(v: number | null | undefined, col: CalcColumn): string {
   }
 }
 
-const choice = (c: CombatChoice): IconOption => ({ id: c.item.id, name: c.item.name, icon: c.item.icon, sub: c.sub });
 
 /** Smaller is better for these columns (sort ascending). */
 const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "prayer", "deaths"]);
@@ -35,13 +33,12 @@ const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "praye
  * Combat calculator for a gear set: stance/spell/prayers/food, the stats the gear gives (with effects
  * like "chance to inflict Bleed on hit"), and a fight against every enemy.
  */
-export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string, string>; version: string; gearPanel: ReactNode }) {
-  const [setup, setSetup] = useState<Omit<CombatRequest, "equipment">>(() => getCombatLoadout().setup);
-  useEffect(() => setCombatLoadout({ setup }), [setup]);
+export function CombatPanel({ version, gearPanel }: { version: string; gearPanel: ReactNode }) {
+  const lo = useCombatLoadout();
   const [result, setResult] = useState<CombatResult>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
-  const request = useMemo(() => ({ ...setup, equipment: gear }), [setup, gear]);
+  const request = useMemo(() => combatRequestOf(lo), [lo]);
   const requestKey = JSON.stringify(request);
   const key = requestKey + version;
   const lastJson = useRef<string | undefined>(undefined);
@@ -89,62 +86,11 @@ export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string,
         </div>
       </div>
     );
-  const s = result.setup;
-  const prayers = [...s.prayers];
-  const setPrayer = (i: number, id?: string) => {
-    const next = [...prayers];
-    if (id) next[i] = id;
-    else next.splice(i, 1);
-    setSetup((p) => ({ ...p, prayers: next.filter(Boolean) }));
-  };
-
   return (
     <div className="combat-layout">
       <aside className="combat-left">
       {gearPanel}
-      <section className="loadout-section combat-setup">
-        <h2 className="section-heading">Fighting setup</h2>
-        <div className="combat-setup-grid">
-          <label className="field">
-            <span className="field-label">Stance</span>
-            <select className="select" value={s.stance ?? ""} onChange={(e) => setSetup((p) => ({ ...p, stance: e.target.value }))}>
-              {s.stances.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="field">
-            <span className="field-label">Spell (magic weapons)</span>
-            <IconPicker value={s.spell} options={s.spells.map(choice)} noneLabel="No spell" onChange={(id) => setSetup((p) => ({ ...p, spell: id }))} />
-          </div>
-          <div className="field">
-            <span className="field-label">Imbuement</span>
-            <IconPicker
-              value={s.imbuement}
-              options={s.imbuements.map(choice)}
-              noneLabel="No imbuement"
-              onChange={(id) => setSetup((p) => ({ ...p, imbuement: id ?? "none" }))}
-            />
-          </div>
-          {Array.from({ length: s.prayerSlots }, (_, i) => (
-            <div className="field" key={i}>
-              <span className="field-label">Prayer {i + 1}</span>
-              <IconPicker value={prayers[i]} options={s.prayerChoices.map(choice)} noneLabel="No prayer" onChange={(id) => setPrayer(i, id)} />
-            </div>
-          ))}
-          <div className="field">
-            <span className="field-label">Food</span>
-            <IconPicker
-              value={s.food}
-              options={s.foods.map(choice)}
-              noneLabel="No food"
-              onChange={(id) => setSetup((p) => ({ ...p, food: id ?? "none" }))}
-            />
-          </div>
-        </div>
-      </section>
+      <FightSetup setup={result.setup} />
 
       <div className="combat-stats">
         <StatCard title="Offence" lines={result.offence} />

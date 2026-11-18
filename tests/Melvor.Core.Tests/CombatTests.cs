@@ -139,4 +139,36 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         // XP comes from attack damage only: with part of each kill done by Bleed, XP per kill drops.
         Assert.True(bleed.Xp.Values.Sum() / bleed.Kills < plain.Xp.Values.Sum() / plain.Kills * 0.99);
     }
+
+    [GameDataFact]
+    public void Dungeon_runs_give_their_rewards_once_per_completion_and_enemies_drop_nothing()
+    {
+        var data = TestEnv.Data;
+        var (l, levels) = Melee99("MelvorBase:DragonSword");
+        var dungeon = data.Get("Dungeon", "MelvorBase:HobgolbinCamp")!;
+        var first = data.Get("Enemy", "MelvorBase:Golbin")!;
+        var mods = new ModifierSet();
+        var engine = new CombatEngine(new CombatSetupInput(data, levels, l, mods, first, dungeon, new CombatFood("MelvorBase:Shark", null, mods)), 3);
+        engine.Run(e => e.Tally.Dungeons >= 50, (long)(20 * CombatEngine.TicksPerHour));
+        var t = engine.Tally;
+        Assert.Equal(50, t.Dungeons);
+        Assert.Equal(50, t.Drops.GetValueOrDefault("MelvorBase:HobgolbinChest"));
+        // 5 enemies a run: kills = 5 × runs plus the run in progress.
+        Assert.InRange(t.Kills, 250, 254);
+        Assert.Equal(new[] { "MelvorBase:GoldPieces", "MelvorBase:HobgolbinChest" }, t.Drops.Keys.Order().ToArray());
+    }
+
+    [GameDataFact]
+    public void Imbuements_only_count_in_a_magic_stance_with_a_weapon_of_their_element()
+    {
+        var data = TestEnv.Data;
+        var imb = data.OfType("Imbuement").First();
+        string element = ActionCtx.Str(imb.Json, "Element")!;
+        var staff = data.OfType("Item").First(i => i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
+            && c.TryGetProperty("MelvorBase:Weapon", out var w) && ActionCtx.Str(w, "Type") == "MelvorBase:Staff"
+            && w.TryGetProperty("Elements", out var e) && e.EnumerateArray().Any(x => x.GetString() == element));
+        var magic = new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = staff.Id }, "MelvorBase:Offensive", null, [], null);
+        Assert.NotNull(CombatFight.ActiveImbuement(data, magic, imb.Id));
+        Assert.Null(CombatFight.ActiveImbuement(data, magic with { Equipment = new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:IronSword" }, StanceId = "MelvorBase:Slash" }, imb.Id));
+    }
 }

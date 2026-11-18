@@ -8,10 +8,9 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
-import { combatRequestOf, useCombatLoadout } from "../data/combatLoadout";
 
 /** "12 min", "5.2 h", "3 d 4 h". */
-function formatDuration(h: number): string {
+export function formatDuration(h: number): string {
   if (h < 1) return `${Math.max(1, Math.round(h * 60))} min`;
   if (h < 48) return `${h.toFixed(h < 10 ? 1 : 0)} h`;
   const d = Math.floor(h / 24);
@@ -32,7 +31,7 @@ function every(perHour?: number): string {
   return `every ~${formatDuration(1 / perHour)}`;
 }
 
-export function SimulatorsScreen({ hostConnected, onEditCombat }: { hostConnected: boolean; onEditCombat?: () => void }) {
+export function SimulatorsScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
   const skills = useFetch(hostConnected ? api.simSkills : null, `sim-skills@${version}`);
   const [skill, setSkill] = useState("thieving");
@@ -72,7 +71,7 @@ export function SimulatorsScreen({ hostConnected, onEditCombat }: { hostConnecte
           </button>
         ))}
       </div>
-      {skill === "combat" ? <CombatSim version={version} onEditCombat={onEditCombat} /> : <SkillSim key={skill} skill={skill} version={version} />}
+      <SkillSim key={skill} skill={skill} version={version} />
     </div>
   );
 }
@@ -260,208 +259,6 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
   );
 }
 
-const COMBAT_SKILLS: [string, string][] = [
-  ["", "stance's main skill"],
-  ["MelvorBase:Attack", "Attack"],
-  ["MelvorBase:Strength", "Strength"],
-  ["MelvorBase:Defence", "Defence"],
-  ["MelvorBase:Hitpoints", "Hitpoints"],
-  ["MelvorBase:Ranged", "Ranged"],
-  ["MelvorBase:Magic", "Magic"],
-  ["MelvorBase:Prayer", "Prayer"],
-];
-
-/**
- * Combat: one enemy fought again and again with the Combat tab's gear and fighting setup, tick by
- * tick, with food running out, deaths, level-ups and every drop rolled.
- */
-function CombatSim({ version, onEditCombat }: { version: string; onEditCombat?: () => void }) {
-  const setupFetch = useFetch(() => api.simSetup("combat"), `combat@${version}`);
-  const setup = setupFetch.value;
-  const loadout = useCombatLoadout();
-  const creq = combatRequestOf(loadout);
-  const creqKey = JSON.stringify(creq);
-  const fighting = useFetch(() => api.combatSetup(creq), `fight|${creqKey}|${version}`);
-  const equipment = useFetch(api.equipment, `equipment@${version}`);
-  const [actionId, setActionId] = useState<string>();
-  const [toolbelt, setToolbelt] = useState<Record<string, string | null>>({});
-  const [food, setFood] = useState(""); // "" = the Combat tab's (else the save's), "none", or an item id
-  const [foodCount, setFoodCount] = useState("");
-  const [unlimited, setUnlimited] = useState(false);
-  const [stopKind, setStopKind] = useState<SimStopKind>("hours");
-  const [stopValue, setStopValue] = useState<Record<SimStopKind, string>>({ hours: "8", level: "", supplies: "", event: "100" });
-  const [levelSkill, setLevelSkill] = useState("");
-  const [stopTarget, setStopTarget] = useState<string>();
-  const [result, setResult] = useState<SimResult>();
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string>();
-  const targets = useFetch(actionId ? () => api.simTargets("combat", actionId) : null, `combat|${actionId}|${version}`);
-  useEffect(() => {
-    if (setup && !actionId) setActionId(setup.actions[0]?.id);
-  }, [setup, actionId]);
-  useEffect(() => {
-    setStopTarget(undefined);
-    setResult(undefined);
-  }, [actionId]);
-
-  if (!setup) return <p className="empty-inline calc-body">{setupFetch.error ?? "Loading…"}</p>;
-  const fs = fighting.value;
-  const tabFood = loadout.setup.food && loadout.setup.food !== "none" ? loadout.setup.food : undefined;
-  const effectiveFood = food === "none" ? undefined : food || (loadout.setup.food === "none" ? undefined : tabFood ?? setup.savedFood?.id);
-  const chosenFood = setup.foods.find((f) => f.item.id === effectiveFood);
-  const byId = new Map((equipment.value?.equippable ?? []).map((e) => [e.item.id, e.item]));
-  const worn = loadout.equipment
-    ? Object.values(loadout.equipment).map((id) => byId.get(id)).filter((x) => x !== undefined)
-    : (equipment.value?.equipped ?? []).filter((e) => !e.occupied).map((e) => e.item);
-  const nameIn = (list: { item: { id: string; name: string } }[] | undefined, id?: string) => list?.find((c) => c.item.id === id)?.item.name;
-
-  const run = async () => {
-    if (!actionId) return;
-    setRunning(true);
-    setError(undefined);
-    const req: SimRequest = {
-      action: actionId,
-      toolbelt: Object.keys(toolbelt).length ? toolbelt : undefined,
-      food: effectiveFood ?? "none",
-      foodCount: foodCount ? Number(foodCount) : chosenFood && chosenFood.owned === 0 ? 1000 : undefined,
-      trapless: false,
-      bait: false,
-      unlimited,
-      stopKind,
-      stopValue: Number(stopValue[stopKind]) || 0,
-      stopTarget: stopKind === "event" ? (stopTarget ?? targets.value?.[0]?.id) : stopKind === "level" ? levelSkill || undefined : undefined,
-      combat: creq,
-    };
-    try {
-      setResult(await api.simRun("combat", req));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Simulation failed");
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  return (
-    <div className="calc-body sim-body">
-      <aside className="sim-setup">
-        <ActionPicker setup={setup} value={actionId} onChange={setActionId} title="Enemy" levelLabel="combat lvl" />
-
-        <section className="sim-section">
-          <h4 className="skill-title">
-            Loadout · from the Combat tab{" "}
-            {onEditCombat ? (
-              <button type="button" className="btn btn--ghost btn--small" onClick={onEditCombat}>
-                edit
-              </button>
-            ) : null}
-          </h4>
-          <div className="sim-gear">
-            {worn.map((it) => (
-              <span key={it.id} title={it.name}>
-                <ItemIcon icon={it.icon} name={it.name} size={28} />
-              </span>
-            ))}
-          </div>
-          {fs ? (
-            <p className="sim-hint">
-              {loadout.dirty ? "Edited gear" : loadout.source} · {fs.stances.find((x) => x.id === fs.stance)?.name ?? "—"}
-              {nameIn(fs.spells, fs.spell) ? ` · ${nameIn(fs.spells, fs.spell)}` : ""}
-              {nameIn(fs.imbuements, fs.imbuement) ? ` · ${nameIn(fs.imbuements, fs.imbuement)}` : ""}
-              {fs.prayers.length ? ` · ${fs.prayers.map((p) => nameIn(fs.prayerChoices, p) ?? p).join(", ")}` : " · no prayers"}
-            </p>
-          ) : null}
-        </section>
-
-        <section className="sim-section">
-          <h4 className="skill-title">
-            Combat toolbelt{" "}
-            {Object.keys(toolbelt).length ? (
-              <button type="button" className="btn btn--ghost btn--small" onClick={() => setToolbelt({})}>
-                reset to save
-              </button>
-            ) : null}
-          </h4>
-          <ToolbeltGrid slots={setup.toolbelt} overrides={toolbelt} onChange={setToolbelt} />
-        </section>
-
-        <section className="sim-section">
-          <h4 className="skill-title">Food</h4>
-          <IconPicker
-            value={effectiveFood}
-            options={setup.foods.map((f) => foodOption(f, setup.savedFood?.id))}
-            noneLabel="No food"
-            onChange={(id) => setFood(id === undefined ? "none" : id)}
-            changed={food !== ""}
-            title="Auto-eat food"
-          />
-          {effectiveFood ? (
-            <label className="field field--inline">
-              <span className="field-label">How many</span>
-              <input
-                className="input sim-number"
-                type="number"
-                min={0}
-                placeholder={chosenFood ? `${formatNumber(chosenFood.owned || 1000)} ${chosenFood.owned ? "(bank)" : "(assumed)"}` : "bank"}
-                value={foodCount}
-                onChange={(e) => setFoodCount(e.target.value)}
-              />
-            </label>
-          ) : null}
-        </section>
-
-        <section className="sim-section">
-          <h4 className="skill-title">Run until</h4>
-          <StopRow kind="hours" current={stopKind} onPick={setStopKind}>
-            <input className="input sim-number" type="number" min={0.1} step="any" value={stopValue.hours}
-              onChange={(e) => setStopValue((v) => ({ ...v, hours: e.target.value }))} /> hours
-          </StopRow>
-          <StopRow kind="level" current={stopKind} onPick={setStopKind}>
-            <select className="select sim-target" value={levelSkill} onChange={(e) => setLevelSkill(e.target.value)}>
-              {COMBAT_SKILLS.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>{" "}
-            level <input className="input sim-number sim-number--small" type="number" min={2} max={120} placeholder="80" value={stopValue.level}
-              onChange={(e) => setStopValue((v) => ({ ...v, level: e.target.value }))} />
-          </StopRow>
-          <StopRow kind="supplies" current={stopKind} onPick={setStopKind}>
-            the food runs out
-          </StopRow>
-          <StopRow kind="event" current={stopKind} onPick={setStopKind}>
-            <input className="input sim-number sim-number--small" type="number" min={1} value={stopValue.event}
-              onChange={(e) => setStopValue((v) => ({ ...v, event: e.target.value }))} /> ×
-            <select className="select sim-target" value={stopTarget ?? targets.value?.[0]?.id ?? ""} onChange={(e) => setStopTarget(e.target.value)}>
-              {(targets.value ?? []).map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.kind})
-                </option>
-              ))}
-            </select>
-          </StopRow>
-          <label className="toggle" title="Ignore how much food you own">
-            <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
-            Unlimited food
-          </label>
-          <button type="button" className="btn btn--primary sim-run" disabled={running || !actionId || (stopKind === "level" && !stopValue.level)} onClick={run}>
-            {running ? "Simulating…" : "Simulate"}
-          </button>
-          {error ? <p className="sim-error">{error}</p> : null}
-          <p className="sim-hint">
-            Runes, ammo and prayer points are counted, not limited. After a death the fight restarts (the game would stop and take an item).
-          </p>
-        </section>
-      </aside>
-
-      <div className="sim-results">
-        {result ? <Results result={result} /> : <p className="empty-inline">Pick an enemy and press Simulate.</p>}
-        <Targets targets={result?.targets ?? targets.value ?? []} ran={!!result} />
-      </div>
-    </div>
-  );
-}
-
 function choiceOption(c: SimChoice): IconOption {
   return {
     id: c.item.id,
@@ -472,7 +269,7 @@ function choiceOption(c: SimChoice): IconOption {
   };
 }
 
-function foodOption(f: SimFood, saved?: string): IconOption {
+export function foodOption(f: SimFood, saved?: string): IconOption {
   return {
     id: f.item.id,
     name: `${f.item.name}${f.item.id === saved ? " · in game" : ""}`,
@@ -483,7 +280,7 @@ function foodOption(f: SimFood, saved?: string): IconOption {
 }
 
 /** The skill's toolbelt in the game's grid (empty rows dropped); click a slot to swap its item. */
-function ToolbeltGrid({
+export function ToolbeltGrid({
   slots,
   overrides,
   onChange,
@@ -525,7 +322,7 @@ function ToolbeltGrid({
   );
 }
 
-function ActionPicker({ setup, value, onChange, title = "What to do", levelLabel = "lvl" }: { setup: SimSetup; value?: string; onChange: (id: string) => void; title?: string; levelLabel?: string }) {
+export function ActionPicker({ setup, value, onChange, title = "What to do", levelLabel = "lvl" }: { setup: SimSetup; value?: string; onChange: (id: string) => void; title?: string; levelLabel?: string }) {
   const groups = useMemo(() => {
     const map = new Map<string, SimAction[]>();
     for (const a of [...setup.actions].sort((x, y) => x.levelRequired - y.levelRequired)) {
@@ -558,7 +355,7 @@ function ActionPicker({ setup, value, onChange, title = "What to do", levelLabel
   );
 }
 
-function StopRow({ kind, current, onPick, children }: { kind: SimStopKind; current: SimStopKind; onPick: (k: SimStopKind) => void; children: React.ReactNode }) {
+export function StopRow({ kind, current, onPick, children }: { kind: SimStopKind; current: SimStopKind; onPick: (k: SimStopKind) => void; children: React.ReactNode }) {
   return (
     <label className={current === kind ? "sim-stop sim-stop--on" : "sim-stop"}>
       <input type="radio" name="sim-stop" checked={current === kind} onChange={() => onPick(kind)} />
@@ -567,7 +364,7 @@ function StopRow({ kind, current, onPick, children }: { kind: SimStopKind; curre
   );
 }
 
-function Results({ result: r }: { result: SimResult }) {
+export function Results({ result: r }: { result: SimResult }) {
   const count = (name: string) => r.counters.find((c) => c.name === name);
   const deaths = count("Deaths")?.total ?? 0;
   const xpDiff = r.expectedXpPerHour ? (r.xpPerHour / r.expectedXpPerHour - 1) * 100 : undefined;
@@ -677,7 +474,7 @@ function AmountTable({ title, rows, hours, expected }: { title: string; rows: Si
 }
 
 /** Rare things of the action: expected rate, already seen in the save, and this run. */
-function Targets({ targets, ran }: { targets: SimTarget[]; ran: boolean }) {
+export function Targets({ targets, ran }: { targets: SimTarget[]; ran: boolean }) {
   if (!targets.length) return null;
   return (
     <section className="sim-section sim-targets">

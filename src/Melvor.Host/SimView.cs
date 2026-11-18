@@ -58,9 +58,9 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     public IReadOnlyList<SimSkillDto> List()
     {
         var state = State;
-        return SimSkills.Select(s => s.Key == "combat"
-            ? new SimSkillDto(s.Key, "Combat", Skills.Icon("MelvorBase:Attack"), state?.Level("MelvorBase:Hitpoints") ?? 99)
-            : new SimSkillDto(s.Key, Skills.Name(s.Entity), Skills.Icon(s.Entity), state?.Level(s.Entity) ?? 99)).ToList();
+        // Combat has its own screen (Combat simulator).
+        return SimSkills.Where(s => s.Key != "combat")
+            .Select(s => new SimSkillDto(s.Key, Skills.Name(s.Entity), Skills.Icon(s.Entity), state?.Level(s.Entity) ?? 99)).ToList();
     }
 
     private static string? EntityOf(string key) => SimSkills.FirstOrDefault(s => s.Key == key).Entity;

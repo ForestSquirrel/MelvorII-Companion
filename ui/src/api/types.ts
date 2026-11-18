@@ -707,3 +707,43 @@ export interface CombatResult {
   notModelled: string[];
   computeMs: number;
 }
+
+/** "Find the best loadout" for one enemy or dungeon. */
+export interface OptimizeRequest {
+  target: string;
+  combat?: CombatRequest;
+  scope: "owned" | "reachable";
+  includeRare: boolean;
+  /** Slot → item kept as is (null: keep the slot empty). */
+  pinned?: Record<string, string | null>;
+  stance?: string;
+  style?: string;
+  usePrayers: boolean;
+  useImbuement: boolean;
+  toolbelt?: Record<string, string | null>;
+}
+
+export interface OptimizeCandidate {
+  equipment: Record<string, string>;
+  items: ObjectRef[];
+  stance: ObjectRef;
+  spell?: ObjectRef;
+  killsPerHour: number;
+  dungeonsPerHour: number;
+  xpPerHour: number;
+  damageTakenPerHour: number;
+  foodPerHour: number;
+  ammoPerHour: number;
+  deathsPerHour: number;
+  prayerPointsPerHour: number;
+  used: ItemRateInfo[];
+  notOwned: ObjectRef[];
+}
+
+export interface OptimizeResult {
+  best: OptimizeCandidate[];
+  screened: number;
+  simulated: number;
+  ms: number;
+  notes: string[];
+}

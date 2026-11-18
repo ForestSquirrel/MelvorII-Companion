@@ -1,0 +1,56 @@
+import type { CombatChoice, CombatSetup } from "../../api/types";
+import { IconPicker } from "../IconPicker";
+import type { IconOption } from "../IconPicker";
+import { getCombatLoadout, setCombatLoadout } from "../../data/combatLoadout";
+import type { CombatLoadoutState } from "../../data/combatLoadout";
+
+const choice = (c: CombatChoice): IconOption => ({ id: c.item.id, name: c.item.name, icon: c.item.icon, sub: c.sub });
+
+/** Stance, spell, imbuement, prayers and food, kept in the shared combat loadout. */
+export function FightSetup({ setup: s, hideFood = false }: { setup: CombatSetup; hideFood?: boolean }) {
+  const set = (patch: Partial<CombatLoadoutState["setup"]>) => setCombatLoadout({ setup: { ...getCombatLoadout().setup, ...patch } });
+  const prayers = [...s.prayers];
+  const setPrayer = (i: number, id?: string) => {
+    const next = [...prayers];
+    if (id) next[i] = id;
+    else next.splice(i, 1);
+    set({ prayers: next.filter(Boolean) });
+  };
+  return (
+    <section className="loadout-section combat-setup">
+      <h2 className="section-heading">Fighting setup</h2>
+      <div className="combat-setup-grid">
+        <label className="field">
+          <span className="field-label">Stance</span>
+          <select className="select" value={s.stance ?? ""} onChange={(e) => set({ stance: e.target.value })}>
+            {s.stances.map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="field">
+          <span className="field-label">Spell (magic weapons)</span>
+          <IconPicker value={s.spell} options={s.spells.map(choice)} noneLabel="No spell" onChange={(id) => set({ spell: id })} />
+        </div>
+        <div className="field">
+          <span className="field-label">Imbuement (magic stances)</span>
+          <IconPicker value={s.imbuement} options={s.imbuements.map(choice)} noneLabel="No imbuement" onChange={(id) => set({ imbuement: id ?? "none" })} />
+        </div>
+        {Array.from({ length: s.prayerSlots }, (_, i) => (
+          <div className="field" key={i}>
+            <span className="field-label">Prayer {i + 1}</span>
+            <IconPicker value={prayers[i]} options={s.prayerChoices.map(choice)} noneLabel="No prayer" onChange={(id) => setPrayer(i, id)} />
+          </div>
+        ))}
+        {hideFood ? null : (
+          <div className="field">
+            <span className="field-label">Food</span>
+            <IconPicker value={s.food} options={s.foods.map(choice)} noneLabel="No food" onChange={(id) => set({ food: id ?? "none" })} />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

@@ -1,23 +1,28 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Melvor.Calc;
 using Melvor.Core.Data;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
-/// <summary>The combat simulator: one enemy fought again and again with the Combat tab's loadout (CombatEngine).</summary>
+/// <summary>
+/// The combat simulator: one enemy fought again and again, or a dungeon run wave after wave, with the
+/// Combat loadout (CombatEngine). The run ends at the first death, as combat does in game.
+/// </summary>
 internal sealed partial class SimView
 {
     private SimSetupDto CombatSetup()
     {
         var state = State;
         var actions = new List<SimActionDto>();
+        foreach (var d in Data.OfType("Dungeon"))
+            actions.Add(new SimActionDto(d.Id, d.DisplayName ?? d.Id, d.Icon, "Dungeons (full runs)", DungeonLevel(d), Unlocked(state, d)));
         foreach (var e in Data.OfType("Enemy"))
         {
-            var area = lk.Locations.AreasOf(e.Id).FirstOrDefault();
+            var area = lk.Locations.AreasOf(e.Id).FirstOrDefault(a => a.Type != "Dungeon");
             if (area is null) continue;
-            string group = area.Type == "Dungeon" ? $"{area.DisplayName} (dungeon, no drops)" : area.DisplayName ?? area.Id;
-            actions.Add(new SimActionDto(e.Id, e.DisplayName ?? e.Id, e.Icon, group, enemies.CombatLevel(e), true));
+            actions.Add(new SimActionDto(e.Id, e.DisplayName ?? e.Id, e.Icon, area.DisplayName ?? area.Id, enemies.CombatLevel(e), Unlocked(state, area)));
         }
         string? savedFood = save?.Current?.ReadSelectedFood(CombatFight.Entity);
         return new SimSetupDto("combat", "Combat", Skills.Icon("MelvorBase:Attack"), state?.Level("MelvorBase:Hitpoints") ?? 99,
@@ -25,55 +30,90 @@ internal sealed partial class SimView
             ToolbeltSlotDtos(CombatFight.Entity), savedFood is null ? null : Item(savedFood), FoodChoices(CombatFight.Entity));
     }
 
-    /// <summary>The calculator's view of the fight (seeded run, unlimited food): expected rates for the targets and the comparison.</summary>
-    private FightResult? CombatExpected(GameObject enemy, CombatView.Resolved r)
+    private static bool Unlocked(Melvor.Core.Progress.PlayerState? state, GameObject area) =>
+        state is null || !area.Json.TryGetProperty("UnlockRequirements", out var u) || u.ValueKind != JsonValueKind.Array || state.AllMet(u) != false;
+
+    /// <summary>A dungeon's highest enemy combat level (for the picker).</summary>
+    private int DungeonLevel(GameObject dungeon) =>
+        DungeonEnemies(dungeon).Select(enemies.CombatLevel).DefaultIfEmpty(1).Max();
+
+    internal IEnumerable<GameObject> DungeonEnemies(GameObject dungeon) =>
+        dungeon.Json.TryGetProperty("Enemies", out var w) && w.ValueKind == JsonValueKind.Array
+            ? w.EnumerateArray().SelectMany(x => x.TryGetProperty("Enemies", out var es) && es.ValueKind == JsonValueKind.Array ? es.EnumerateArray() : [])
+                .Select(x => Data.Get("Enemy", ActionCtx.Str(x, "Enemy") ?? "")).OfType<GameObject>().Distinct()
+            : [];
+
+    /// <summary>The fight to simulate: an enemy in its first (non-dungeon) area, or a dungeon (Area = the dungeon).</summary>
+    internal (GameObject Enemy, GameObject? Area, bool IsDungeon)? Target(string id)
     {
-        var area = lk.Locations.AreasOf(enemy.Id).FirstOrDefault();
+        if (Data.Get("Dungeon", id) is { } d && DungeonEnemies(d).FirstOrDefault() is { } first) return (first, d, true);
+        if (Data.Get("Enemy", id) is { } e) return (e, lk.Locations.AreasOf(e.Id).FirstOrDefault(a => a.Type != "Dungeon"), false);
+        return null;
+    }
+
+    /// <summary>The calculator's view of the fight (seeded run, unlimited food and supplies).</summary>
+    private RunSummary? CombatExpected((GameObject Enemy, GameObject? Area, bool IsDungeon) t, CombatView.Resolved r)
+    {
         try
         {
-            var exact = CombatFight.Fight(Data, enemy, r.Levels, r.Loadout, r.Mods, area, enemies.CombatLevel(enemy), r.Imbuement);
             var food = r.Food is null ? null : new CombatFood(r.Food, null, r.WithoutFood);
-            return CombatFight.Simulate(exact, new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, enemy, area, food, r.Imbuement), 300, 10);
+            return CombatFight.Summarize(new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, t.Enemy, t.Area, food, r.Imbuement), t.IsDungeon ? 30 : 300, 10);
         }
         catch (Exception) { return null; }
     }
 
-    private IReadOnlyList<SimTargetDto> CombatTargets(string enemyId, FightResult? expected)
+    private IReadOnlyList<SimTargetDto> CombatTargets(string id, RunSummary? expected)
     {
-        if (Data.Get("Enemy", enemyId) is not { } enemy) return [];
-        expected ??= CombatExpected(enemy, combat.Resolve(new CombatRequest(null, null, null, null, null)));
+        if (Target(id) is not { } t) return [];
+        expected ??= CombatExpected(t, combat.Resolve(new CombatRequest(null, null, null, null, null)));
         var state = State;
-        double kills = expected?.KillsPerHour ?? 0;
-        var list = new List<SimTargetDto>
-        {
-            new("kills", $"{enemy.DisplayName} killed", enemy.Icon, "kills", kills > 0 ? kills : null, null),
-            new("death", "You die", null, "event", expected?.DeathsPerHour, null),
-        };
-        foreach (var d in (expected?.Drops ?? CombatFight.Drops(enemy, 0)).OrderBy(d => d.Chance))
+        double kills = expected?.KillsPerHour ?? 0, runs = expected?.DungeonsPerHour ?? 0;
+        var list = new List<SimTargetDto>();
+        if (t.IsDungeon) list.Add(new("dungeons", $"{t.Area!.DisplayName} completed", t.Area.Icon, "dungeon runs", runs > 0 ? runs : null, null));
+        list.Add(new("kills", t.IsDungeon ? "Enemies killed" : $"{t.Enemy.DisplayName} killed", t.Enemy.Icon, "kills", kills > 0 ? kills : null, null));
+        list.Add(new("death", "You die (ends the run)", null, "event", expected?.DeathsPerHour, null));
+        var drops = t.IsDungeon
+            ? t.Area!.Json.TryGetProperty("Rewards", out var rw) && rw.ValueKind == JsonValueKind.Object ? CombatFight.Drops(rw, runs) : []
+            : CombatFight.Drops(t.Enemy, kills);
+        double per = t.IsDungeon ? runs : kills;
+        foreach (var d in drops.OrderBy(d => d.Chance))
         {
             if (Data.Get("Item", d.ItemId) is not { } item) continue;
-            list.Add(new SimTargetDto(d.ItemId, item.DisplayName ?? d.ItemId, item.Icon, d.Chance >= 1 ? "every kill" : d.Chance < 0.01 ? "rare drop" : "drop",
-                kills > 0 ? d.Chance * kills : null, state?.Stats.Get(StatisticsReader.ItemFound, d.ItemId) ?? 0));
+            list.Add(new SimTargetDto(d.ItemId, item.DisplayName ?? d.ItemId, item.Icon,
+                t.IsDungeon ? "dungeon reward" : d.Chance >= 1 ? "every kill" : d.Chance < 0.01 ? "rare drop" : "drop",
+                per > 0 ? d.Chance * per : null, state?.Stats.Get(StatisticsReader.ItemFound, d.ItemId) ?? 0));
         }
         return list;
+    }
+
+    /// <summary>Runes in the bank and the ammo in the quiver (the bank's if it's another ammo than the save's).</summary>
+    private Dictionary<string, long>? Supplies(CombatView.Resolved r)
+    {
+        if (Bank is not { } bank) return null;
+        var s = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var (id, q) in bank) s[id] = q;
+        var worn = save?.Current?.ReadEquipment()?.Slots ?? [];
+        foreach (var id in r.Loadout.Equipment.Values)
+            if (worn.FirstOrDefault(w => w.ItemId == id && w.Quantity > 1) is { } slot) s[id] = slot.Quantity;
+        return s;
     }
 
     private SimResultDto RunCombat(SimRequest req)
     {
         var clock = Stopwatch.StartNew();
-        var enemy = Data.Get("Enemy", req.Action) ?? throw new InvalidOperationException("Pick an enemy to fight.");
-        var area = lk.Locations.AreasOf(enemy.Id).FirstOrDefault();
+        var t = Target(req.Action) ?? throw new InvalidOperationException("Pick an enemy or a dungeon.");
         var creq = (req.Combat ?? new CombatRequest(null, null, null, null, null)) with { Food = req.Food };
         var r = combat.Resolve(creq, req.Toolbelt);
-        var expected = CombatExpected(enemy, r);
-        var targets = CombatTargets(enemy.Id, expected);
-        if (req.StopKind == "event" && req.StopTarget is { } st && st != "death" && targets.FirstOrDefault(t => t.Id == st) is not { PerHour: > 0 })
-            throw new InvalidOperationException("That can't happen in this fight (you can't kill this enemy with this setup, or it doesn't drop that), so the simulation would never stop.");
+        var expected = CombatExpected(t, r);
+        var targets = CombatTargets(req.Action, expected);
+        if (req.StopKind == "event" && req.StopTarget is { } st && st != "death" && targets.FirstOrDefault(x => x.Id == st) is not { PerHour: > 0 })
+            throw new InvalidOperationException("That can't happen in this fight (you can't win it with this setup, or it doesn't drop that), so the simulation would never stop.");
 
         long? foodCount = r.Food is null || req.Unlimited ? null : req.FoodCount ?? Bank?.GetValueOrDefault(r.Food) ?? 1000;
+        var supplies = req.Unlimited ? null : Supplies(r);
         var startXp = State?.Xp ?? new Dictionary<string, double>();
-        var engine = new CombatEngine(new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, enemy, area,
-            r.Food is null ? null : new CombatFood(r.Food, foodCount, r.WithoutFood), r.Imbuement), req.Seed).WithProgress(startXp);
+        var engine = new CombatEngine(new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, t.Enemy, t.Area,
+            r.Food is null ? null : new CombatFood(r.Food, foodCount, r.WithoutFood), r.Imbuement, supplies), req.Seed).WithProgress(startXp);
 
         // The skill whose level the result shows (and a level stop counts): the one asked for, else the stance's main skill.
         var gains = Data.Get("AttackStance", r.Loadout.StanceId ?? "") is { } so && so.Json.TryGetProperty("ExperienceGain", out var g)
@@ -86,21 +126,23 @@ internal sealed partial class SimView
         double v = Math.Max(0, req.StopValue);
         engine.Run(e =>
         {
-            var t = e.Tally;
-            if ((t.Events & 0x3FF) == 0 && clock.Elapsed > SkillSim.MaxWallClock)
+            var tl = e.Tally;
+            if ((tl.Events & 0x3FF) == 0 && clock.Elapsed > SkillSim.MaxWallClock)
             {
-                reason = $"Stopped after {SkillSim.MaxWallClock.TotalSeconds:0} s of computing ({t.Hours:N0} hours simulated)";
+                reason = $"Stopped after {SkillSim.MaxWallClock.TotalSeconds:0} s of computing ({tl.Hours:N0} hours simulated)";
                 cap = true;
                 return true;
             }
-            if (e.OutOfSupplies) { reason = "No ammo for this weapon: you can't attack"; return true; }
+            // Dying ends combat in game: the run ends there.
+            if (tl.Deaths > 0) { reason = $"You died after {tl.Kills:N0} kills{(t.IsDungeon ? $" ({tl.Dungeons:N0} runs)" : "")}"; return true; }
+            if (e.OutOfSupplies) { reason = e.OutOfSuppliesReason ?? "Out of supplies"; return true; }
             switch (req.StopKind)
             {
-                case "hours" when t.Hours >= v: reason = $"Simulated {v:N0} hours"; return true;
+                case "hours" when tl.Hours >= v: reason = $"Simulated {v:N0} hours"; return true;
                 case "level" when e.LevelOf(mainSkill) >= v: reason = $"Reached {Skills.Name(mainSkill)} level {e.LevelOf(mainSkill)}"; return true;
                 case "supplies" when e.OutOfFood: reason = "Ran out of food"; return true;
                 case "event" when req.StopTarget is { } target:
-                    long n = target switch { "kills" => t.Kills, "death" => t.Deaths, _ => t.DropEvents.GetValueOrDefault(target) };
+                    long n = target switch { "kills" => tl.Kills, "death" => tl.Deaths, "dungeons" => tl.Dungeons, _ => tl.DropEvents.GetValueOrDefault(target) };
                     if (n >= v) { reason = $"Reached {v:N0} × {targets.FirstOrDefault(x => x.Id == target)?.Name ?? target}"; return true; }
                     break;
             }
@@ -111,20 +153,27 @@ internal sealed partial class SimView
         var tally = engine.Tally;
         double h = Math.Max(tally.Hours, 1e-9);
         ObjectRefDto RefOf(string id) => Data.Get("Item", id) is not null ? Item(id) : Data.Get("Currency", id) is not null ? lk.Ref("Currency", id) : new ObjectRefDto(id, "Other", Skills.Name(id), null);
-        var expectedDrops = (expected?.Drops ?? []).GroupBy(d => d.ItemId).ToDictionary(x => x.Key, x => x.Sum(d => d.PerHour));
-        var gained = tally.Drops.Select(kv => new SimAmountDto(RefOf(kv.Key), kv.Value, kv.Value / h, expectedDrops.TryGetValue(kv.Key, out var e) ? e : null))
-            .OrderByDescending(x => x.Item.Type == "Currency").ThenByDescending(x => x.Total).ToList();
+        var expectedDrops = expected?.DropsPerHour ?? new Dictionary<string, double>();
+        var gained = new List<SimAmountDto>();
+        // XP per combat skill first, then currencies and items.
+        foreach (var (skill, xp) in tally.Xp.OrderByDescending(kv => kv.Value))
+            gained.Add(new SimAmountDto(new ObjectRefDto(skill, "Skill", $"{Skills.Name(skill)} XP", Skills.Icon(skill)), xp, xp / h, expected?.XpBySkill.GetValueOrDefault(skill)));
+        if (tally.PrayerXp > 0)
+            gained.Add(new SimAmountDto(new ObjectRefDto("MelvorBase:Prayer", "Skill", "Prayer XP", Skills.Icon("MelvorBase:Prayer")), tally.PrayerXp, tally.PrayerXp / h, null));
+        gained.AddRange(tally.Drops.Select(kv => new SimAmountDto(RefOf(kv.Key), kv.Value, kv.Value / h, expectedDrops.TryGetValue(kv.Key, out var e) ? e : null))
+            .OrderByDescending(x => x.Item.Type == "Currency").ThenByDescending(x => x.Total));
         foreach (var (id, e) in expectedDrops)
             if (!tally.Drops.ContainsKey(id) && e > 0) gained.Add(new SimAmountDto(RefOf(id), 0, 0, e));
 
         var spent = new List<SimAmountDto>();
         if (r.Food is not null && tally.FoodEaten > 0) spent.Add(new SimAmountDto(Item(r.Food), tally.FoodEaten, tally.FoodEaten / h, expected?.FoodPerHour));
         foreach (var (id, q) in tally.Used.OrderByDescending(kv => kv.Value))
-            spent.Add(new SimAmountDto(RefOf(id), q, q / h, expected?.UsedPerHour?.GetValueOrDefault(id)));
+            spent.Add(new SimAmountDto(RefOf(id), q, q / h, expected?.UsedPerHour.GetValueOrDefault(id)));
         if (tally.PrayerPoints > 0) spent.Add(new SimAmountDto(lk.Ref("Currency", "MelvorBase:PrayerPoints"), tally.PrayerPoints, tally.PrayerPoints / h, expected?.PrayerPointsPerHour));
 
         var counters = new List<SimCounterDto>();
         void C(string name, double total) { if (total != 0 || name is "Kills" or "Deaths") counters.Add(new SimCounterDto(name, total, total / h)); }
+        if (t.IsDungeon) C("Dungeon runs", tally.Dungeons);
         C("Kills", tally.Kills);
         C("Deaths", tally.Deaths);
         C("Food eaten", tally.FoodEaten);
@@ -139,8 +188,6 @@ internal sealed partial class SimView
         C("Enemy hits", tally.EnemyHits);
         C("Stuns", tally.PlayerStunnedTurns);
         C("Enemy stunned turns", tally.EnemyStunnedTurns);
-        foreach (var (skill, xp) in tally.Xp.OrderByDescending(kv => kv.Value)) C($"XP: {Skills.Name(skill)}", xp);
-        C("XP: Prayer", tally.PrayerXp);
         var defs = CombatDefs.Of(Data);
         foreach (var (k, n) in tally.Applied.OrderByDescending(kv => kv.Value))
         {
@@ -148,12 +195,15 @@ internal sealed partial class SimView
             C($"Effect: {defs.Effect(id)?.Name ?? id} on {(k.StartsWith("player:") ? "you" : "enemy")}", n);
         }
         if (tally.MaxHitTaken > 0) counters.Add(new SimCounterDto("Biggest hit taken", tally.MaxHitTaken, 0));
+        if (engine.SuppliesLeft is { } left)
+            foreach (var id in tally.Used.Keys)
+                counters.Add(new SimCounterDto($"Left: {Data.Get("Item", id)?.DisplayName ?? id}", left.GetValueOrDefault(id), 0));
 
         var log = engine.Log.Take(2000).Select(l => new SimLogDto(l.Hours, l.Kind, l.Kind == "drop" ? $"{Data.Get("Item", l.Id)?.DisplayName}: {l.Text}" : l.Text,
             Data.Get("Item", l.Id) is not null ? Item(l.Id) : null)).ToList();
-        var inRun = targets.Select(t => t with
+        var inRun = targets.Select(x => x with
         {
-            InRun = (int)Math.Min(int.MaxValue, t.Id switch { "kills" => tally.Kills, "death" => tally.Deaths, _ => tally.DropEvents.GetValueOrDefault(t.Id) }),
+            InRun = (int)Math.Min(int.MaxValue, x.Id switch { "kills" => tally.Kills, "death" => tally.Deaths, "dungeons" => tally.Dungeons, _ => tally.DropEvents.GetValueOrDefault(x.Id) }),
         }).ToList();
 
         // Auto-eat, as on the Combat tab.

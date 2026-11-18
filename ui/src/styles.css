@@ -3519,3 +3519,97 @@ button.sync-badge:focus-visible,
   gap: 4px;
   margin: 4px 0;
 }
+
+.gear-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+/* Combat simulator */
+.csim-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  align-items: start;
+  margin-bottom: 12px;
+}
+
+.csim-best {
+  margin-bottom: 12px;
+}
+
+.csim-best-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.csim-best-head .section-heading {
+  margin: 0;
+  margin-right: auto;
+}
+
+.csim-best-scope,
+.csim-best-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.csim-pins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.csim-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid rgba(53, 66, 89, 0.7);
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.csim-pin--on {
+  border-color: var(--accent, #4f8cff);
+  background: rgba(79, 140, 255, 0.12);
+}
+
+.csim-candidates {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 8px;
+}
+
+.csim-candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.csim-candidate--dies {
+  opacity: 0.7;
+}
+
+.csim-stance {
+  color: var(--text-muted);
+}
+
+.csim-missing {
+  opacity: 0.45;
+  outline: 1px dashed var(--text-faint);
+  border-radius: 4px;
+}
