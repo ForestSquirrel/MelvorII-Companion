@@ -634,6 +634,7 @@ export interface CombatRequest {
   spell?: string;
   prayers?: string[];
   food?: string;
+  imbuement?: string;
 }
 
 export interface CombatChoice {
@@ -652,6 +653,18 @@ export interface CombatSetup {
   prayerSlots: number;
   food?: string;
   foods: CombatChoice[];
+  imbuement?: string;
+  imbuements: CombatChoice[];
+}
+
+/** A combat effect the player can apply (from gear, prayers, imbuement, astrology…). */
+export interface CombatEffectInfo {
+  text: string;
+  when: string;
+  chance: number;
+  onSelf: boolean;
+  sources: string[];
+  icon?: IconPath;
 }
 
 export interface CombatStatLine {
@@ -672,6 +685,11 @@ export interface CombatEnemyRow {
   drops: ItemRateInfo[];
   breakdown: StatBreakdownInfo[];
   enemyAttacks: string[];
+  /** Rates come from a seeded tick-by-tick run (effects, ward, armour breaking…). */
+  simulated: boolean;
+  notes: string[];
+  used: ItemRateInfo[];
+  enemyEffects: string[];
 }
 
 export interface CombatResult {
@@ -679,6 +697,8 @@ export interface CombatResult {
   offence: CombatStatLine[];
   defence: CombatStatLine[];
   effects: { item: ObjectRef; lines: EffectLine[] }[];
+  playerEffects: CombatEffectInfo[];
+  playerAttacks: string[];
   survival?: CalcSurvival;
   columns: CalcColumn[];
   enemies: CombatEnemyRow[];

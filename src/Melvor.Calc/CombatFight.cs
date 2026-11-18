@@ -18,7 +18,9 @@ public sealed record FightResult(
     double SpawnSeconds, double KillsPerHour, double XpPerHour, IReadOnlyDictionary<string, double> XpBySkill,
     double EnemyHitChance, int EnemyMaxHit, double EnemyAttacksPerHour, double DamageTakenPerHour, double LifestealPerHour,
     double FoodPerHour, double PrayerPointsPerHour, bool Immune, IReadOnlyList<EnemyAttackInfo> EnemyAttacks,
-    IReadOnlyList<ItemRate> Drops, CombatantStats Player, CombatantStats Enemy, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyList<ItemRate> Drops, CombatantStats Player, CombatantStats Enemy, IReadOnlyList<StatBreakdown> Breakdown,
+    double DeathsPerHour = 0, bool Simulated = false, IReadOnlyList<string>? EffectNotes = null, double SimulatedHours = 0,
+    IReadOnlyDictionary<string, double>? UsedPerHour = null);
 
 /// <summary>
 /// Combat calculator (expected values): player and enemy stats from <see cref="CombatModel"/>, attacks
@@ -113,24 +115,43 @@ public static class CombatFight
             : [("MelvorBase:Stab", 1.0)];
 
     /// <summary>
-    /// Modifiers for one fight: the player's, plus prayers, the combat triangle (player style vs enemy
-    /// style), the enemy's and the area's passives.
+    /// Modifiers for one fight: the player's, plus prayers, the selected imbuement, the enemy's and the
+    /// area's passives and the area effect (× its magnitude). The combat triangle and elemental bonuses
+    /// depend on both sides' styles: <see cref="AddMatchupModifiers"/>.
     /// </summary>
-    public static ModifierSet FightModifiers(GameData data, ModifierSet playerMods, CombatLoadout l, string playerStyle, GameObject enemy, string enemyStyle, GameObject? area)
+    public static ModifierSet FightModifiers(GameData data, ModifierSet playerMods, CombatLoadout l, GameObject? enemy, GameObject? area, string? imbuementId = null)
     {
         var m = new ModifierSet();
         m.AddEntries(playerMods);
         foreach (var p in l.Prayers)
             if (data.Get("Prayer", p) is { } prayer && prayer.Json.TryGetProperty("Bonuses", out var b)) m.Add(new ModifierSource("Prayer", prayer.DisplayName ?? p), b);
-        foreach (var t in data.OfType("CombatTriangleBonus"))
-            if (ActionCtx.Str(t.Json, "PlayerStyle") == playerStyle && ActionCtx.Str(t.Json, "EnemyStyle") == enemyStyle && t.Json.TryGetProperty("Bonuses", out var tb))
-                m.Add(new ModifierSource("Combat triangle", t.DisplayName ?? t.Id), tb);
+        if (imbuementId is not null && data.Get("Imbuement", imbuementId) is { } imb && imb.Json.TryGetProperty("Bonuses", out var ib))
+            m.Add(new ModifierSource("Imbuement", imb.DisplayName ?? imbuementId), ib);
         foreach (var src in new[] { enemy, area })
             if (src is not null && src.Json.TryGetProperty("Passives", out var ps) && ps.ValueKind == JsonValueKind.Array)
                 foreach (var pid in ps.EnumerateArray().Select(x => x.GetString()).OfType<string>())
                     if (data.Get("CombatPassive", pid) is { } passive && passive.Json.TryGetProperty("Modifiers", out var pm))
                         m.Add(new ModifierSource("Passive", passive.DisplayName ?? pid), pm);
+        if (area is not null && area.Json.TryGetProperty("Effect", out var ae) && ae.ValueKind == JsonValueKind.Object && ae.TryGetProperty("Modifiers", out var am))
+        {
+            // CombatAreasStats.AreaEffectMagnitude: max(0, ⌊flat × 100⌋ + magnitude), 0 if disabled.
+            var actx = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Areas"), $"CombatArea={area.Id}" };
+            int mag = m.Query("MelvorBase:CombatAreas", "DisableAreaEffect", actx).Total > 0 ? 0
+                : Math.Max(0, (int)(m.Query("MelvorBase:CombatAreas", "FlatAreaEffectMagnitude", actx).Total * 100) + (int)ActionCtx.Num(ae, "Magnitude"));
+            if (mag > 0) m.Add(new ModifierSource("Area effect", area.DisplayName ?? area.Id), am, mag);
+        }
         return m;
+    }
+
+    /// <summary>Combat triangle (player style vs enemy style) and elemental bonuses (player element vs enemy element), applied while fighting.</summary>
+    public static void AddMatchupModifiers(GameData data, ModifierSet m, string playerStyle, string enemyStyle, string playerElement, string enemyElement)
+    {
+        foreach (var t in data.OfType("CombatTriangleBonus"))
+            if (ActionCtx.Str(t.Json, "PlayerStyle") == playerStyle && ActionCtx.Str(t.Json, "EnemyStyle") == enemyStyle && t.Json.TryGetProperty("Bonuses", out var tb))
+                m.Add(new ModifierSource("Combat triangle", t.DisplayName ?? t.Id), tb);
+        foreach (var e in data.OfType("ElementalBonus"))
+            if (ActionCtx.Str(e.Json, "PlayerElement") == playerElement && ActionCtx.Str(e.Json, "EnemyElement") == enemyElement && e.Json.TryGetProperty("Bonuses", out var eb))
+                m.Add(new ModifierSource("Elements", e.DisplayName ?? e.Id), eb);
     }
 
     /// <summary>Damage range one hit of an attack deals before reductions (by formula type).</summary>
@@ -192,7 +213,7 @@ public static class CombatFight
     }
 
     public static FightResult Fight(GameData data, GameObject enemy, IReadOnlyDictionary<string, int> levels, CombatLoadout l,
-        ModifierSet playerMods, GameObject? area, int combatLevel)
+        ModifierSet playerMods, GameObject? area, int combatLevel, string? imbuementId = null)
     {
         int darkness = area is not null ? (int)ActionCtx.Num(area.Json, "Darkness") : 0;
         var breakdown = new List<StatBreakdown>();
@@ -201,7 +222,8 @@ public static class CombatFight
         var stances = EnemyStances(enemy);
         double totalW = Math.Max(1e-9, stances.Sum(s => s.Weight));
         string enemyStyle = data.Get("AttackStance", stances.MaxBy(s => s.Weight).Stance) is { } es ? ActionCtx.Str(es.Json, "CombatStyle") ?? "" : "";
-        var mods = FightModifiers(data, playerMods, l, playerStyle, enemy, enemyStyle, area);
+        var mods = FightModifiers(data, playerMods, l, enemy, area, imbuementId);
+        AddMatchupModifiers(data, mods, playerStyle, enemyStyle, probe.ElementId, ActionCtx.Str(enemy.Json, "Element") ?? "MelvorBase:Neutral");
         var player = CombatModel.Compute(data, PlayerSetup(data, levels, l, mods, darkness));
 
         // Player → enemy (against the enemy's first-weighted stance for the defensive side).
@@ -276,10 +298,11 @@ public static class CombatFight
             var (heal, _, pres) = SurvivalInfo.FoodStats(mods, Entity, fo);
             food = heal > 0 ? Math.Max(0, damageTaken - lifesteal) / heal * (1 - pres) : 0;
         }
-        double prayerPoints = 0;
+        // Prayers cost points per attack turn of the player or of the enemy (Prayer.ConsumesOn AttackTurn).
+        double prayerPoints = 0, playerTurnsPerHour = player.AttackInterval > 0 ? fightShare * 3_600_000 / player.AttackInterval : 0;
         foreach (var p in l.Prayers)
             if (data.Get("Prayer", p) is { } prayer && prayer.Json.TryGetProperty("Cost", out var cost))
-                prayerPoints += ActionCtx.Num(cost, "Quantity") * enemyAttacksPerHour;
+                prayerPoints += ActionCtx.Num(cost, "Quantity") * (PrayerOnPlayerTurn(prayer) ? playerTurnsPerHour : enemyAttacksPerHour);
 
         // XP: per point of damage dealt (an enemy's HP per kill) × the stance's XP per damage, with XP modifiers.
         var xpBy = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -291,13 +314,68 @@ public static class CombatFight
                 var ctx = new HashSet<string> { ModifierSet.ComponentKey(skill, "Experience") };
                 var from = new HashSet<string> { ModifierSet.ComponentKey(Entity, "ExperienceGain"), $"CombatStyle={player.StyleId}", $"AttackStance={player.Setup.StanceId}" };
                 double pct = mods.Query("MelvorBase:Experience", "PercentXPGained", ctx, from, "GlobalPercentXpGained").Total;
-                xpBy[skill] = kills * enemyHp * ActionCtx.Num(g, "ExperiencePerDamage") * (1 + pct);
+                // Per damage dealt by attacks, plus a kill bonus of (4 × base armour + 50 × base ward) × the same rate (CombatExperienceStats).
+                xpBy[skill] = kills * (enemyHp + 4.0 * enemyStats.BaseArmour + 50.0 * enemyStats.BaseMaxWard) * ActionCtx.Num(g, "ExperiencePerDamage") * (1 + pct);
             }
 
         return new FightResult(enemy.Id, enemy.DisplayName ?? enemy.Id, enemy.Icon, combatLevel, enemyHp,
             hit, (int)Math.Max(player.MinHit * factor - enemyStats.Armour, 1), (int)Math.Max(player.MaxHit * factor - enemyStats.Armour, 1), mean, attacks, killSec,
             spawnMs / 1000, kills, xpBy.Values.Sum(), xpBy, enemyHitW, enemyMax, enemyAttacksPerHour, damageTaken, lifesteal, food, prayerPoints, immune,
-            attacksInfo, Drops(enemy, kills), player, enemyStats, breakdown);
+            attacksInfo, Drops(enemy, kills, mods), player, enemyStats, breakdown);
+    }
+
+    /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>
+    public static bool PrayerOnPlayerTurn(GameObject prayer) =>
+        prayer.Json.TryGetProperty("ConsumesOn", out var co) && co.TryGetProperty("Data", out var cd)
+        && cd.TryGetProperty("Character", out var ch) && ActionCtx.Str(ch, "Component") == "Player";
+
+    /// <summary>
+    /// The fight run through <see cref="CombatEngine"/> (seeded, so the same inputs give the same numbers):
+    /// kill time, XP, damage taken, food, prayer points, runes and ammo come from the run; the per-hit
+    /// numbers, max hit and stat breakdowns from <paramref name="analytic"/>. Unlimited food.
+    /// </summary>
+    public static FightResult Simulate(FightResult analytic, CombatSetupInput input, long minKills, double maxHours, int seed = 12345)
+    {
+        var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null }, seed);
+        long maxTicks = (long)(maxHours * CombatEngine.TicksPerHour);
+        engine.Run(e => e.Tally.Kills >= minKills, maxTicks);
+        var t = engine.Tally;
+        double h = Math.Max(t.Hours, 1e-9);
+        double kills = t.Kills / h;
+        var lootCtx = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Loot") };
+        var notes = new List<string>();
+        foreach (var (k, ticks) in t.Uptime.OrderByDescending(kv => kv.Value))
+        {
+            string side = k.StartsWith("player:") ? "you" : "enemy";
+            string id = k[(k.IndexOf(':') + 1)..];
+            var def = CombatDefs.Of(input.Data).Effect(id);
+            double fight = Math.Max(t.FightTicks, 1);
+            notes.Add($"{def?.Name ?? id} on {side}: up {Math.Min(1, ticks / fight):P0} of fight time, applied {t.Applied.GetValueOrDefault(k) / h:N0}/h");
+        }
+        foreach (var (cause, dmg) in t.DamageDealt.Where(kv => kv.Key != "Attacks")) notes.Add($"{cause} dealt {dmg / h:N0} damage/h");
+        foreach (var (cause, dmg) in t.DamageTaken.Where(kv => kv.Key != "Attacks")) notes.Add($"{cause} hit you for {dmg / h:N0}/h");
+        notes.AddRange(engine.Skipped.Select(s => "Not modelled (condition): " + s));
+        return analytic with
+        {
+            HitChance = t.PlayerAttacks > 0 ? (double)t.PlayerHits / t.PlayerAttacks : analytic.HitChance,
+            AttacksPerKill = t.Kills > 0 ? (double)t.PlayerAttacks / t.Kills : double.PositiveInfinity,
+            KillSeconds = t.Kills > 0 ? t.FightTicks / CombatEngine.TicksPerSecond / t.Kills : double.PositiveInfinity,
+            KillsPerHour = kills,
+            XpPerHour = t.Xp.Values.Sum() / h,
+            XpBySkill = t.Xp.ToDictionary(kv => kv.Key, kv => kv.Value / h),
+            EnemyHitChance = t.EnemyAttacks > 0 ? (double)t.EnemyHits / t.EnemyAttacks : 0,
+            EnemyAttacksPerHour = t.EnemyAttacks / h,
+            DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
+            LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
+            FoodPerHour = t.FoodEaten / h,
+            PrayerPointsPerHour = t.PrayerPoints / h,
+            Drops = Drops(input.Enemy, kills, engine.BaseModifiers),
+            DeathsPerHour = t.Deaths / h,
+            Simulated = true,
+            EffectNotes = notes,
+            SimulatedHours = t.Hours,
+            UsedPerHour = t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h),
+        };
     }
 
     private static string EffectName(GameData data, JsonElement effect)
@@ -311,8 +389,12 @@ public static class CombatFight
     }
 
     /// <summary>Expected drops per hour: fixed items/currencies every kill, item tables at their chance (weighted).</summary>
-    public static IReadOnlyList<ItemRate> Drops(GameObject enemy, double killsPerHour)
+    public static IReadOnlyList<ItemRate> Drops(GameObject enemy, double killsPerHour, ModifierSet? mods = null)
     {
+        // CombatLootComponent.ProvideDrops: one item-doubling roll per kill for all items, buriable doubling per item, currency doubling.
+        var lootCtx = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Loot") };
+        double itemX = 1 + Math.Clamp(mods?.Query("MelvorBase:CombatLoot", "ItemDoublingChance", lootCtx).Total ?? 0, 0, 1);
+        double currencyX = 1 + Math.Clamp(mods?.Query("MelvorBase:CombatLoot", "CurrencyDoublingChance", lootCtx).Total ?? 0, 0, 1);
         var rates = new Dictionary<string, (double PerHour, double Chance, int Qty, string When)>(StringComparer.Ordinal);
         if (!enemy.Json.TryGetProperty("Drops", out var d) || d.ValueKind != JsonValueKind.Object) return [];
         void Add(string id, double perKill, double chance, int qty, string when)
@@ -322,9 +404,9 @@ public static class CombatFight
         }
         double Avg(JsonElement x) => (ActionCtx.Num(x, "MinQuantity") + ActionCtx.Num(x, "MaxQuantity")) / 2;
         if (d.TryGetProperty("FixedItems", out var fi))
-            foreach (var x in fi.EnumerateArray()) if (ActionCtx.Str(x, "Item") is { } id) Add(id, Avg(x), 1, (int)ActionCtx.Num(x, "MaxQuantity"), "every kill");
+            foreach (var x in fi.EnumerateArray()) if (ActionCtx.Str(x, "Item") is { } id) Add(id, Avg(x) * itemX, 1, (int)ActionCtx.Num(x, "MaxQuantity"), "every kill");
         if (d.TryGetProperty("FixedCurrencies", out var fc))
-            foreach (var x in fc.EnumerateArray()) if (ActionCtx.Str(x, "Currency") is { } id) Add(id, Avg(x), 1, (int)ActionCtx.Num(x, "MaxQuantity"), "every kill");
+            foreach (var x in fc.EnumerateArray()) if (ActionCtx.Str(x, "Currency") is { } id) Add(id, Avg(x) * currencyX, 1, (int)ActionCtx.Num(x, "MaxQuantity"), "every kill");
         if (d.TryGetProperty("ItemTables", out var it))
             foreach (var t in it.EnumerateArray())
             {
@@ -335,7 +417,7 @@ public static class CombatFight
                     if (ActionCtx.Str(x, "Item") is { } id && total > 0)
                     {
                         double share = chance * ActionCtx.Num(x, "Weight") / total;
-                        Add(id, share * Avg(x), share, (int)ActionCtx.Num(x, "MaxQuantity"), "drop");
+                        Add(id, share * Avg(x) * itemX, share, (int)ActionCtx.Num(x, "MaxQuantity"), "drop");
                     }
             }
         return rates.Select(kv => new ItemRate(kv.Key, kv.Value.PerHour, kv.Value.Chance, kv.Value.Qty, kv.Value.When)).OrderByDescending(r => r.PerHour).ToList();

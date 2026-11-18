@@ -28,7 +28,7 @@ function fmt(v: number | null | undefined, col: CalcColumn): string {
 const choice = (c: CombatChoice): IconOption => ({ id: c.item.id, name: c.item.name, icon: c.item.icon, sub: c.sub });
 
 /** Smaller is better for these columns (sort ascending). */
-const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "prayer"]);
+const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "prayer", "deaths"]);
 
 /**
  * Combat calculator for a gear set: stance/spell/prayers/food, the stats the gear gives (with effects
@@ -117,6 +117,15 @@ export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string,
             <span className="field-label">Spell (magic weapons)</span>
             <IconPicker value={s.spell} options={s.spells.map(choice)} noneLabel="No spell" onChange={(id) => setSetup((p) => ({ ...p, spell: id }))} />
           </div>
+          <div className="field">
+            <span className="field-label">Imbuement</span>
+            <IconPicker
+              value={s.imbuement}
+              options={s.imbuements.map(choice)}
+              noneLabel="No imbuement"
+              onChange={(id) => setSetup((p) => ({ ...p, imbuement: id ?? "none" }))}
+            />
+          </div>
           {Array.from({ length: s.prayerSlots }, (_, i) => (
             <div className="field" key={i}>
               <span className="field-label">Prayer {i + 1}</span>
@@ -138,6 +147,32 @@ export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string,
       <div className="combat-stats">
         <StatCard title="Offence" lines={result.offence} />
         <StatCard title="Defence" lines={result.defence} />
+        <section className="loadout-section combat-effects">
+          <h2 className="section-heading">Your combat effects</h2>
+          {result.playerEffects.length === 0 ? <p className="empty-inline">Nothing applies effects in combat.</p> : null}
+          {result.playerEffects.map((e, i) => (
+            <div className="combat-effect combat-effect--applier" key={i}>
+              {e.icon ? <ItemIcon icon={e.icon} name={e.text} size={20} /> : <span />}
+              <div>
+                <div>
+                  <strong>{(e.chance * 100).toFixed(e.chance < 0.1 ? 1 : 0)}%</strong> {e.when}: {e.onSelf ? "you gain " : ""}
+                  {e.text}
+                </div>
+                <div className="combat-effect-source">{e.sources.join(" · ")}</div>
+              </div>
+            </div>
+          ))}
+          {result.playerAttacks.length > 0 ? (
+            <>
+              <h3 className="skill-title">Your attacks</h3>
+              <ul>
+                {result.playerAttacks.map((a, i) => (
+                  <li key={i}>{a}</li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </section>
         <section className="loadout-section combat-effects">
           <h2 className="section-heading">Gear effects</h2>
           {result.effects.length === 0 ? <p className="empty-inline">No special effects on this gear.</p> : null}
@@ -172,7 +207,7 @@ export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string,
         </div>
       ) : null}
       <p className="sim-hint">
-        {result.enemies.length} enemies computed in {Math.round(result.computeMs)} ms. Not modelled yet: {result.notModelled.join("; ")}.
+        {result.enemies.length} enemies computed in {Math.round(result.computeMs)} ms, each fight simulated tick by tick (300 kills or 10 h, unlimited food) with every combat effect, ward, armour breaking, reflect and special attacks. Not modelled yet: {result.notModelled.join("; ")}.
       </p>
       <EnemyTable columns={result.columns} rows={result.enemies} />
       </div>
@@ -298,6 +333,37 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
                               </div>
                             ))}
                           </div>
+                          {r.enemyEffects.length > 0 ? (
+                            <div className="rate-list">
+                              <h4 className="skill-title">Enemy passives</h4>
+                              {r.enemyEffects.map((a, i) => (
+                                <div className="rate-row" key={i}>
+                                  {a}
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                          {r.notes.length > 0 ? (
+                            <div className="rate-list">
+                              <h4 className="skill-title">Effects in this fight</h4>
+                              {r.notes.map((a, i) => (
+                                <div className="rate-row" key={i}>
+                                  {a}
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                          {r.used.length > 0 ? (
+                            <div className="rate-list">
+                              <h4 className="skill-title">Used per hour</h4>
+                              {r.used.map((d, i) => (
+                                <div className="rate-row" key={`${d.item.id}-${i}`}>
+                                  <ObjectRefChip objectRef={d.item} />
+                                  <span className="rate-value">{d.perHour >= 10 ? formatNumber(Math.round(d.perHour)) : d.perHour.toFixed(2)} / h</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
                           <div className="rate-list">
                             <h4 className="skill-title">Drops per hour</h4>
                             {r.drops.map((d, i) => (

@@ -22,6 +22,18 @@ public sealed record ModifierEntry(
     /// <summary>Has a Condition (e.g. "while on a slayer task") or Scaling we don't evaluate: never counted.</summary>
     string? Unevaluated);
 
+/// <summary>
+/// A combat effect bonus (Bonuses.CombatEffect[]): when <see cref="Character"/>'s trigger fires, roll
+/// <see cref="Chance"/> and apply the effect to itself or its target. <see cref="Modifier"/> is the raw
+/// { Effect, Trigger, AppliesTo } (CombatEffectModifier); entries with the same one share a table
+/// whose chances add up (CombatEffectModifierTable).
+/// </summary>
+public sealed record CombatEffectEntry(ModifierSource Source, string? Character, JsonElement Modifier, double Chance, string? Unevaluated)
+{
+    /// <summary>Structural identity: character + effect + trigger + target.</summary>
+    public string Key => $"{Character}|{Modifier.GetRawText()}";
+}
+
 /// <summary>A stat's total plus the entries that made it (counted and skipped).</summary>
 public sealed record ModifierTotal(double Total, IReadOnlyList<ModifierEntry> Counted, IReadOnlyList<ModifierEntry> Skipped);
 
@@ -33,6 +45,10 @@ public sealed class ModifierSet
 {
     private readonly List<ModifierEntry> _entries = [];
     public IReadOnlyList<ModifierEntry> Entries => _entries;
+
+    private readonly List<CombatEffectEntry> _combatEffects = [];
+    /// <summary>Combat effect bonuses (applied by triggers in combat), from every source added.</summary>
+    public IReadOnlyList<CombatEffectEntry> CombatEffects => _combatEffects;
 
     /// <summary>Sources the calculator knows about but doesn't read from the save yet.</summary>
     public List<string> NotYetRead { get; } = [];
@@ -47,6 +63,7 @@ public sealed class ModifierSet
     public void AddEntries(ModifierSet other)
     {
         _entries.AddRange(other._entries);
+        _combatEffects.AddRange(other._combatEffects);
         NotYetRead.AddRange(other.NotYetRead);
         Notes.AddRange(other.Notes);
         Guild = other.Guild;
@@ -104,7 +121,30 @@ public sealed class ModifierSet
             }
         if (bonuses.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Array)
             foreach (var m in c.EnumerateArray()) AddComponent(source, m, multiplier);
+        if (bonuses.TryGetProperty("CombatEffect", out var ce) && ce.ValueKind == JsonValueKind.Array)
+            foreach (var e in ce.EnumerateArray())
+            {
+                if (!e.TryGetProperty("Modifier", out var mod) || mod.ValueKind != JsonValueKind.Object) continue;
+                string? who = e.TryGetProperty("Character", out var ch) && ch.ValueKind == JsonValueKind.Object
+                    && ch.TryGetProperty("Entity", out var en) && ch.TryGetProperty("Component", out var co)
+                    ? ComponentKey(en.GetString()!, co.GetString()!) : null;
+                _combatEffects.Add(new CombatEffectEntry(source, who, mod, Num(e, "Chance") * multiplier, Unevaluated(e)));
+            }
     }
+
+    /// <summary>A copy with only the entries <paramref name="keep"/> accepts (combat effects and notes are kept).</summary>
+    public ModifierSet Filter(Func<ModifierEntry, bool> keep)
+    {
+        var m = new ModifierSet { Guild = Guild, LevelOf = LevelOf };
+        m._entries.AddRange(_entries.Where(keep));
+        m._combatEffects.AddRange(_combatEffects);
+        m.NotYetRead.AddRange(NotYetRead);
+        m.Notes.AddRange(Notes);
+        return m;
+    }
+
+    /// <summary>Adds entries (e.g. an active combat effect's modifiers) from another set.</summary>
+    public void AddRange(IEnumerable<ModifierEntry> entries) => _entries.AddRange(entries);
 
     private void AddComponent(ModifierSource source, JsonElement m, double multiplier)
     {
@@ -128,7 +168,11 @@ public sealed class ModifierSet
         foreach (var p in lc.EnumerateObject())
         {
             if (p.Value.ValueKind == JsonValueKind.Object && p.Value.TryGetProperty("Entity", out var e) && p.Value.TryGetProperty("Component", out var comp))
-                set.Add(ComponentKey(e.GetString()!, comp.GetString()!));
+            {
+                // Effect templates leave the component as a placeholder, filled with the affected character.
+                if (e.GetString() == "Placeholder:Placeholder" && placeholders is not null && placeholders.TryGetValue(p.Name, out var who)) set.Add(who);
+                else set.Add(ComponentKey(e.GetString()!, comp.GetString()!));
+            }
             else if (p.Value.ValueKind == JsonValueKind.String)
             {
                 string id = p.Value.GetString()!;

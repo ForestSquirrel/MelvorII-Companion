@@ -1,4 +1,6 @@
 using Melvor.Calc;
+using Melvor.Core.Data;
+using Xunit.Abstractions;
 using Melvor.Core.Modifiers;
 
 namespace Melvor.Core.Tests;
@@ -30,5 +32,111 @@ public class CombatTests
         Assert.Equal(990, p.MaxHitpoints);
         // Equal accuracy and evasion: 50 % to hit.
         Assert.Equal(0.5, CombatModel.HitChance(p, p with { EvasionRatings = new Dictionary<string, int> { ["MelvorBase:Slash"] = p.AccuracyRating } }, mods), 9);
+    }
+}
+
+public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
+{
+    private static (CombatLoadout L, Dictionary<string, int> Levels) Melee99(string weapon = "MelvorBase:IronSword")
+    {
+        var levels = TestEnv.Data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+        return (new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = weapon }, "MelvorBase:Slash", null, [], null), levels);
+    }
+
+    [GameDataFact]
+    public void Engine_matches_the_exact_kill_rate_without_effects()
+    {
+        var (l, levels) = Melee99();
+        // An enemy with no armour, ward, passives or special attacks: the closed form is exact.
+        var data = TestEnv.Data;
+        var enemy = data.OfType("Enemy").First(e =>
+            CombatFight.EnemySetup(e, CombatFight.EnemyStances(e)[0].Stance, new ModifierSet()) is var s
+            && CombatModel.Compute(data, s) is var st && st.Armour == 0 && st.MaxWard == 0 && st.MaxHitpoints > 200
+            && !(e.Json.TryGetProperty("Passives", out var p) && p.GetArrayLength() > 0)
+            && !(e.Json.TryGetProperty("Attacks", out var a) && a.GetArrayLength() > 0)
+            && CombatFight.EnemyStances(e).Count == 1);
+        var mods = new ModifierSet();
+        var exact = CombatFight.Fight(data, enemy, levels, l, mods, null, 1);
+        var food = new CombatFood("MelvorBase:Shark", null, mods);
+        var sim = CombatFight.Simulate(exact, new CombatSetupInput(data, levels, l, mods, enemy, null, food), 3000, 50);
+        output.WriteLine($"{enemy.Id}: exact {exact.KillsPerHour:0.0} kills/h, {exact.AttacksPerKill:0.00} attacks, taken {exact.DamageTakenPerHour:0}; sim {sim.KillsPerHour:0.0}, {sim.AttacksPerKill:0.00}, taken {sim.DamageTakenPerHour:0}, deaths {sim.DeathsPerHour:0.00}/h ({sim.SimulatedHours:0.0} h)");
+        Assert.Equal(0, sim.DeathsPerHour);
+        Assert.InRange(sim.AttacksPerKill / exact.AttacksPerKill, 0.97, 1.03);
+        // Kill time: the closed form counts attack intervals; each fight also loses the turn that started it.
+        Assert.InRange(sim.KillsPerHour / exact.KillsPerHour, 0.95, 1.05);
+        Assert.InRange(sim.XpPerHour / exact.XpPerHour, 0.95, 1.05);
+    }
+
+    [GameDataFact]
+    public void Engine_runs_every_enemy_quickly()
+    {
+        var (l, levels) = Melee99("MelvorBase:DragonSword");
+        var data = TestEnv.Data;
+        var mods = new ModifierSet();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int n = 0;
+        var slow = new List<(string, double)>();
+        System.Threading.Tasks.Parallel.ForEach(data.OfType("Enemy"), enemy =>
+        {
+            var c = System.Diagnostics.Stopwatch.StartNew();
+            var exact = CombatFight.Fight(data, enemy, levels, l, mods, null, 1);
+            var sim = CombatFight.Simulate(exact, new CombatSetupInput(data, levels, l, mods, enemy, null, new CombatFood("MelvorBase:Shark", null, mods)), 300, 3);
+            lock (slow) { n++; slow.Add((enemy.Id + $" {exact.KillsPerHour:0}→{sim.KillsPerHour:0} kills/h, taken {exact.DamageTakenPerHour:0}→{sim.DamageTakenPerHour:0}, deaths {sim.DeathsPerHour:0.0}", c.Elapsed.TotalMilliseconds)); }
+        });
+        output.WriteLine($"{n} enemies in {clock.ElapsedMilliseconds} ms");
+        foreach (var (id, ms) in slow.OrderByDescending(x => x.Item2).Take(15)) output.WriteLine($"  {ms:0} ms {id}");
+    }
+
+    private static ModifierSet WithOnHit(string type, string effect, double chance)
+    {
+        var m = new ModifierSet();
+        string json = "{\"CombatEffect\":[{\"Character\":{\"Entity\":\"MelvorBase:Combat\",\"Component\":\"Player\"},"
+            + "\"Modifier\":{\"Effect\":{\"Type\":\"MelvorBase:" + type + "\",\"Data\":{\"Effect\":\"MelvorBase:" + effect + "\",\"Configuration\":{}}},"
+            + "\"Trigger\":{\"Type\":\"MelvorBase:OnAttack\",\"Data\":{\"Type\":\"OnHit\"}},\"AppliesTo\":\"Target\"},"
+            + "\"Chance\":" + chance.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"Condition\":null,\"Scaling\":null}]}";
+        m.Add(new ModifierSource("Test", effect), System.Text.Json.JsonDocument.Parse(json).RootElement);
+        return m;
+    }
+
+    private static GameObject PlainEnemy() => TestEnv.Data.OfType("Enemy").First(e =>
+        CombatModel.Compute(TestEnv.Data, CombatFight.EnemySetup(e, CombatFight.EnemyStances(e)[0].Stance, new ModifierSet())) is var st
+        && st.Armour == 0 && st.MaxWard == 0 && st.MaxHitpoints > 200
+        && !(e.Json.TryGetProperty("Passives", out var p) && p.GetArrayLength() > 0)
+        && !(e.Json.TryGetProperty("Attacks", out var a) && a.GetArrayLength() > 0));
+
+    private static CombatTally Run(ModifierSet mods, GameObject enemy)
+    {
+        var (l, levels) = Melee99();
+        var engine = new CombatEngine(new CombatSetupInput(TestEnv.Data, levels, l, mods, enemy, null, new CombatFood("MelvorBase:Shark", null, mods)), 7);
+        engine.Run(e => e.Tally.Kills >= 1500, (long)(50 * CombatEngine.TicksPerHour));
+        return engine.Tally;
+    }
+
+    [GameDataFact]
+    public void Stun_on_every_hit_slows_the_enemy_until_staggered_wears_off()
+    {
+        var enemy = PlainEnemy();
+        var plain = Run(new ModifierSet(), enemy);
+        var stun = Run(WithOnHit("Stun", "Stun", 1), enemy);
+        double perKillPlain = (double)plain.EnemyAttacks / plain.Kills, perKillStun = (double)stun.EnemyAttacks / stun.Kills;
+        output.WriteLine($"enemy attacks per kill: {perKillPlain:0.00} → {perKillStun:0.00}; stunned turns {stun.EnemyStunnedTurns}, stuns {stun.Applied.GetValueOrDefault("enemy:MelvorBase:Stun")}, staggered {stun.Applied.GetValueOrDefault("enemy:MelvorBase:Staggered")}");
+        Assert.True(perKillStun < perKillPlain * 0.9);
+        // Each stun ends in Staggered (stun immunity), so stuns ≈ staggers.
+        Assert.InRange(stun.Applied.GetValueOrDefault("enemy:MelvorBase:Staggered"), stun.Applied["enemy:MelvorBase:Stun"] - stun.Kills, stun.Applied["enemy:MelvorBase:Stun"]);
+        Assert.True(stun.EnemyStunnedTurns > 0);
+    }
+
+    [GameDataFact]
+    public void Bleed_adds_damage_over_time_that_gives_no_xp()
+    {
+        var enemy = PlainEnemy();
+        var plain = Run(new ModifierSet(), enemy);
+        var bleed = Run(WithOnHit("DamageOverTime", "Bleed", 1), enemy);
+        double bleedDamage = bleed.DamageDealt.GetValueOrDefault("Bleed");
+        output.WriteLine($"kills/h {plain.Kills / plain.Hours:0.0} → {bleed.Kills / bleed.Hours:0.0}; bleed share {bleedDamage / bleed.DamageDealt.Values.Sum():P1}; xp/kill {plain.Xp.Values.Sum() / plain.Kills:0.0} → {bleed.Xp.Values.Sum() / bleed.Kills:0.0}");
+        Assert.True(bleedDamage > 0);
+        Assert.True(bleed.Kills / bleed.Hours > plain.Kills / plain.Hours);
+        // XP comes from attack damage only: with part of each kill done by Bleed, XP per kill drops.
+        Assert.True(bleed.Xp.Values.Sum() / bleed.Kills < plain.Xp.Values.Sum() / plain.Kills * 0.99);
     }
 }

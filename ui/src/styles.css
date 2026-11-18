@@ -3474,6 +3474,22 @@ button.sync-badge:focus-visible,
   border-top: 0;
 }
 
+.combat-effect--applier {
+  grid-template-columns: 20px 1fr;
+  gap: 8px;
+  align-items: start;
+  font-size: 12.5px;
+}
+
+.combat-effect-source {
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.combat-effects .skill-title {
+  margin: 8px 0 2px;
+}
+
 .combat-effect ul {
   margin: 0;
   padding-left: 18px;

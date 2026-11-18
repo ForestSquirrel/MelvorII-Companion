@@ -195,6 +195,22 @@ public static class CombatModel
         return Math.Clamp(r * (1 + mods.Query(TargetStats, "ResistanceCombatTriangle", ctx).Total), 0, 1);
     }
 
+    /// <summary>TargetCharacterStats.PercentDamageTakenFrom (any damage from this attacker).</summary>
+    public static double TakenFrom(CombatantStats attacker, CombatantStats defender, ModifierSet mods) =>
+        mods.Query(TargetStats, "PercentDamageTakenFrom", DefenderContext(attacker, defender)).Total;
+
+    /// <summary>TargetCharacterStats.PercentDamageTakenFromAttacks (attacks only, not effects).</summary>
+    public static double TakenFromAttacks(CombatantStats attacker, CombatantStats defender, ModifierSet mods) =>
+        mods.Query(TargetStats, "PercentDamageTakenFromAttacks", DefenderContext(attacker, defender)).Total;
+
+    /// <summary>A Character stat of this combatant not kept in <see cref="CombatantStats"/> (reflect, double ward damage…).</summary>
+    public static double Stat(CombatantStats c, ModifierSet mods, string name) =>
+        mods.Query(CharacterStats, name, Context(c.Setup.Component, c.StyleId, c.Setup.StanceId, c.Setup.ElementId)).Total;
+
+    /// <summary>A CombatEffectStats value for an effect on (or from) this combatant: AvoidanceChance, PercentDamageTaken, EffectLifesteal.</summary>
+    public static double EffectStat(CombatantStats c, ModifierSet mods, string name, string effectId) =>
+        mods.Query("MelvorBase:CombatEffect", name, new HashSet<string> { Ctx(c.Setup.Component), $"Effect={effectId}" }).Total;
+
     /// <summary>Damage multiplier before armour: (1 + dealt) × (1 + taken + taken-from + taken-from-attacks) × (1 − resistance).</summary>
     public static double DamageFactor(CombatantStats attacker, CombatantStats defender, ModifierSet mods, string damageType)
     {
