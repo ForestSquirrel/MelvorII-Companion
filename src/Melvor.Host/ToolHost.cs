@@ -50,6 +50,7 @@ public static class ToolHost
         var equipment = new EquipmentView(lookups, view, watcher);
         var calc = new CalcView(lookups, watcher);
         view.Calc = calc;
+        var sim = new SimView(lookups, watcher);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
@@ -97,6 +98,21 @@ public static class ToolHost
         api.MapGet("/calc", () => calc.List());
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>
             calc.Table(skill, req.Query.ToDictionary(q => q.Key, q => (string?)q.Value.ToString())) is { } t ? Results.Ok(t) : Results.NotFound());
+
+        api.MapGet("/sim", () => sim.List());
+        api.MapGet("/sim/{skill}", (string skill) => sim.Setup(skill) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapGet("/sim/{skill}/targets", (string skill, string action) => sim.Targets(skill, GameData.Qualify("MelvorBase", action)));
+        api.MapPost("/sim/{skill}/run", (string skill, SimRequest req) =>
+        {
+            try
+            {
+                return sim.Run(skill, req with { Action = GameData.Qualify("MelvorBase", req.Action) }) is { } r ? Results.Ok(r) : Results.NotFound();
+            }
+            catch (InvalidOperationException e)
+            {
+                return Results.BadRequest(new { error = e.Message });
+            }
+        });
 
         // Icons: /icons/Assets/Items/Foo.webp from the cache; missing art falls back like the game does.
         var icons = new PhysicalFileProvider(cache.IconsDir);

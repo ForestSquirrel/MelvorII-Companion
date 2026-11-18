@@ -18,7 +18,20 @@ public sealed record HuntingResult(
     string AnimalId, string Name, string? Icon, string? Location, int LevelRequired, bool Unlocked,
     string Method, string? TrapTypeId, string? TrapItemId, double SecondsPerCatch, double TrapSuccess, double TrackSuccess, double StepsPerHunt, double SizeMultiplier,
     int JournalLevel, double RareSpeciesChance, double XpPerCatch, double CatchesPerHour, double XpPerHour,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown, HuntingStats? Stats = null);
+
+/// <summary>One product roll: item, modified quantity, chance.</summary>
+public sealed record ProductRoll(string Item, int Quantity, double Chance);
+
+/// <summary>Per-step stats of one hunting animal with the chosen trap/bait (for the simulator).</summary>
+public sealed record HuntingStats(
+    double SurveyMs, double TrackMinMs, double TrackMaxMs, double TrapMinMs, double TrapMaxMs,
+    double TrackChance, int StepsMin, int StepsMax, double SkipStep, bool Discovered, int JournalLevel,
+    double TrapBase, double TrapFlat, double TrapIncreased, double FailFlat, double FailIncreased, double FailDoubling, double FailPreservation,
+    double Reattempt, double RareSpeciesChance, double Doubling, double Preservation, double XpPerCatch,
+    double JournalTrackXp, double JournalTrapXp,
+    IReadOnlyList<ProductRoll> Products, IReadOnlyList<ProductRoll> SurveyProducts,
+    IReadOnlyList<(string Species, double Weight)> Species, string? TrapItem, string? BaitItem, bool Trapless);
 
 /// <summary>
 /// Hunting, ported from HuntingActionComponent / ActiveHuntingAnimal / HuntingActionStats (0.11.6).
@@ -80,7 +93,8 @@ public static class Hunting
             mods.Add(new ModifierSource("Bait", data.Get("Item", baitItem)?.DisplayName ?? baitItem), bt);
 
         // Journal level bonuses (HuntingJournalBonus, every tier up to this animal's journal level), for this animal only.
-        int journalLevel = Melvor.Core.Saves.MoreProgressReader.JournalLevel(journal.TryGetValue(animal.Id, out var jEntry) ? jEntry.Xp : 0);
+        int journalCap = j.TryGetProperty("LogToJournal", out var ltj) && ltj.ValueKind == JsonValueKind.False ? 1 : Melvor.Core.Saves.MoreProgressReader.JournalLevelCap;
+        int journalLevel = Melvor.Core.Saves.MoreProgressReader.JournalLevel(journal.TryGetValue(animal.Id, out var jEntry) ? jEntry.Xp : 0, journalCap);
         foreach (var jb in data.OfType("HuntingJournalBonus"))
             if (ActionCtx.Num(jb.Json, "UnlockLevel") is var ul && ul <= journalLevel
                 && jb.Json.TryGetProperty("JournalModifierTemplate", out var jt) && jt.ValueKind == JsonValueKind.Array)
@@ -172,7 +186,7 @@ public static class Hunting
         double cycleMs = surveys * survey + steps * trackI + attempts * trapI + retrack;
         double catches = cycleMs > 0 ? 3_600_000 / cycleMs : 0;
 
-        int jl = Melvor.Core.Saves.MoreProgressReader.JournalLevel(jxp);
+        int jl = journalLevel;
         double size = 0.9 + jl / 100.0;
         var flatRare = a.Q("FlatRareSpeciesChance");
         var incRare = a.Q("IncreasedRareSpeciesChance");
@@ -191,7 +205,10 @@ public static class Hunting
                 double fq = a.QWith("FlatProductQuantity", ("Item", item)).Total, pq = a.QWith("PercentProductQuantity", ("Item", item)).Total;
                 int q = Math.Max(1, (int)((ActionCtx.Num(pr, "Quantity") + fq) * (1 + pq)));
                 double ch = pr.TryGetProperty("Chance", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetDouble() : 1;
-                items.Add(new ItemRate(item, catches * ch * Math.Max(1, q * size) * (1 + dbl) * (1 + rare), ch, q, "per catch"));
+                // OnAnimalTrapped: floor(max(1, q × size) × 2 if doubled × 2 if rare species), size random per catch.
+                double perCatch = (1 - dbl) * (1 - rare) * ExpectedCatchQuantity(q, jl, 1) + (dbl * (1 - rare) + (1 - dbl) * rare) * ExpectedCatchQuantity(q, jl, 2)
+                    + dbl * rare * ExpectedCatchQuantity(q, jl, 4);
+                items.Add(new ItemRate(item, catches * ch * perCatch, ch, q, "per catch"));
             }
         if (hasSpecies)
         {
@@ -225,14 +242,59 @@ public static class Hunting
         }
         if (baitItem is not null) costs.Add(new IngredientRate(baitItem, "Item", attempts, attempts * catches));
 
+        var productRolls = new List<ProductRoll>();
+        if (j.TryGetProperty("Products", out var ps2) && ps2.ValueKind == JsonValueKind.Array)
+            foreach (var pr in ps2.EnumerateArray())
+            {
+                string item = pr.GetProperty("Item").GetString()!;
+                double fq = a.QWith("FlatProductQuantity", ("Item", item)).Total, pq = a.QWith("PercentProductQuantity", ("Item", item)).Total;
+                productRolls.Add(new ProductRoll(item, Math.Max(1, (int)((ActionCtx.Num(pr, "Quantity") + fq) * (1 + pq))),
+                    pr.TryGetProperty("Chance", out var c2) && c2.ValueKind == JsonValueKind.Number ? c2.GetDouble() : 1));
+            }
+        var surveyRolls = new List<ProductRoll>();
+        if (j.TryGetProperty("SurveyingProducts", out var sp2) && sp2.ValueKind == JsonValueKind.Array)
+            foreach (var pr in sp2.EnumerateArray())
+            {
+                string item = pr.GetProperty("Item").GetString()!;
+                double fq = a.QWith("FlatProductQuantity", ("Item", item)).Total, pq = a.QWith("PercentProductQuantity", ("Item", item)).Total;
+                surveyRolls.Add(new ProductRoll(item, Math.Max(1, (int)((ActionCtx.Num(pr, "Quantity") + fq) * (1 + pq))), ActionCtx.Num(pr, "Chance")));
+            }
+        var speciesW = hasSpecies
+            ? rs.EnumerateArray().Select(x => (ActionCtx.Str(x, "Species") ?? "", ActionCtx.Num(x, "Weight"))).ToList()
+            : new List<(string, double)>();
+        var stats = new HuntingStats(survey, track.Min, track.Max, trapR.Min, trapR.Max, t, sMin, sMax, sk, discovered, jl,
+            bp, flatTrap.Total, incTrap.Total, dFlat, dInc, dDbl, dPres, Math.Clamp(reattempt.Total, 0, 1), rare,
+            doubling.Total, pres.Total, a.Xp(ActionCtx.Num(j, "BaseExperience")),
+            ActionCtx.Num(j, "BaseJournalTrackingExperience"), ActionCtx.Num(j, "BaseJournalTrappingExperience"),
+            productRolls, surveyRolls, speciesW, trapItem, baitItem, method == "Trapless");
+
         int lvl = ActionCtx.LevelRequired(animal, Entity);
         return new HuntingResult(animal.Id, animal.DisplayName ?? animal.Id, animal.Icon,
             location is null ? null : data.Get("HuntingLocation", location)?.DisplayName, lvl, level >= lvl,
-            method, trapType, trapItem, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown);
+            method, trapType, trapItem, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown, stats);
     }
 
     private static JsonElement? Trap(GameObject item) =>
         item.Json.TryGetProperty("Capabilities", out var c) && c.TryGetProperty("MelvorBase:HuntingTrap", out var t) ? t : null;
+
+    /// <summary>
+    /// Expected floor(max(1, q × size) × mult) for one catch. Size is the average of two rolls uniform in
+    /// [0.5 + L/100, 1.3 + L/100] (HuntingAnimalJournalEntry.GenerateStatEntry), a triangular distribution.
+    /// </summary>
+    public static double ExpectedCatchQuantity(int q, int journalLevel, int mult)
+    {
+        const int n = 400;
+        double a = 0.5 + journalLevel / 100.0, w = 0.8, sum = 0, weight = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double x = (i + 0.5) / n;                       // position in [0, 1] of the size range
+            double density = x < 0.5 ? x : 1 - x;           // triangular, peak in the middle
+            double size = a + w * x;
+            sum += density * Math.Floor(Math.Max(1, q * size) * mult);
+            weight += density;
+        }
+        return sum / weight;
+    }
 
     /// <summary>Trap items of one trap type, in data order (basic first).</summary>
     public static IReadOnlyList<GameObject> TrapsOfType(GameData data, string? trapType) =>

@@ -1,3 +1,4 @@
+using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc;
@@ -23,6 +24,24 @@ public sealed record SurvivalInfo(int MaxHp, double Threshold, int AutoEatHp, st
         var ctx = new HashSet<string> { ModifierSet.ComponentKey(skillEntity, "Food") };
         double threshold = Math.Clamp(0.25 + mods.Query("MelvorBase:CombatFood", "FlatAutoEatThreshold", ctx, "GlobalFlatAutoEatThreshold").Total, 0, 1);
         return new SurvivalInfo(maxHp, threshold, (int)Math.Round(threshold * maxHp, MidpointRounding.ToEven) + 1, foodId);
+    }
+
+    /// <summary>
+    /// Auto-eat with this food (CombatFoodStats / FoodComponent.AutoEat): HP healed per food eaten
+    /// (max(1, ⌊max(1, ⌊base × (1 + %) + flat⌋) × efficiency⌋)), the HP fraction it eats up to, and the
+    /// chance a meal costs no food.
+    /// </summary>
+    public static (int HealPerFood, double Limit, double Preservation) FoodStats(ModifierSet mods, string skillEntity, GameObject food)
+    {
+        var ctx = new HashSet<string> { ModifierSet.ComponentKey(skillEntity, "Food"), $"Item={food.Id}" };
+        double Q(string stat, params string[] groups) => mods.Query("MelvorBase:CombatFood", stat, ctx, groups).Total;
+        double baseHeal = food.Json.TryGetProperty("Capabilities", out var c) && c.TryGetProperty("MelvorBase:Food", out var f)
+            ? ActionCtx.Num(f, "BaseHealing") : 0;
+        int healing = Math.Max((int)(baseHeal * (1 + Q("PercentHealing")) + Q("FlatHealing")), 1);
+        double efficiency = Math.Max(1 + Q("FlatAutoEatEfficiency", "GlobalFlatAutoEatEfficiency"), 0.01);
+        int perFood = Math.Max((int)(healing * efficiency), 1);
+        double limit = Math.Clamp(1 + Q("FlatAutoEatLimit", "GlobalFlatAutoEatLimit"), 0, 1);
+        return (perFood, limit, Math.Clamp(Q("FoodPreservationChance"), 0, 1));
     }
 
     /// <summary>

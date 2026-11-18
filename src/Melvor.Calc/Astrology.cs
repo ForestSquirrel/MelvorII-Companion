@@ -11,7 +11,13 @@ public sealed record AstrologyResult(
     string ConstellationId, string Name, string? Icon, int LevelRequired, string? Requirement, bool Unlocked,
     double IntervalMs, double KnowledgePerStudy, double XpPerStudy, double StudiesPerHour, double XpPerHour, double KnowledgePerHour,
     double Knowledge, int MinorNodesUnlocked, int MinorNodesAvailable, double? KnowledgeToNextNode, double? HoursToNextNode,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<EventRate> Events, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<EventRate> Events, IReadOnlyList<StatBreakdown> Breakdown, AstrologyStats? Stats = null);
+
+/// <summary>A top-level event rolled every study: its modified chance and whether its requirements are met (null: unknown, e.g. a quest step).</summary>
+public sealed record StudyEvent(string Id, double Chance, bool? RequirementsMet);
+
+/// <summary>Per-study stats of one constellation (for the simulator).</summary>
+public sealed record AstrologyStats(double IntervalMs, double Knowledge, double Xp, double ItemDoubling, IReadOnlyList<StudyEvent> Events);
 
 /// <summary>
 /// Astrology, ported from AstrologyActionComponent / AstrologyActionStats (0.11.6). Each study takes
@@ -25,10 +31,14 @@ public static class Astrology
     public const string Entity = "MelvorBase:Astrology";
     private const string StatsType = "MelvorBase:AstrologyAction";
 
+    /// <summary>Events every constellation rolls (EntityConfig GlobalEvents).</summary>
+    public static IReadOnlyList<string> GlobalEvents(GameData data) =>
+        data.Get(GameData.EntityConfigType, Entity) is { } cfg && cfg.Json.TryGetProperty("GlobalEvents", out var ge)
+            ? ge.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).OfType<string>().ToList() : [];
+
     public static IReadOnlyList<AstrologyResult> All(GameData data, ModifierSet mods, int level, PlayerState? state)
     {
-        var global = data.Get(GameData.EntityConfigType, Entity) is { } cfg && cfg.Json.TryGetProperty("GlobalEvents", out var ge)
-            ? ge.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).OfType<string>().ToList() : [];
+        var global = GlobalEvents(data);
         return data.OfType("AstrologyConstellation").Select(c => Calculate(data, c, mods, level, state, global))
             .OrderBy(r => r.LevelRequired).ToList();
     }
@@ -56,17 +66,20 @@ public static class Astrology
 
         var items = new List<ItemRate>();
         var events = new List<EventRate>();
+        var simEvents = new List<StudyEvent>();
         var eventIds = globalEvents.Concat(j.TryGetProperty("Events", out var ev) ? ev.EnumerateArray().Select(x => x.GetString()).OfType<string>() : []);
         foreach (var id in eventIds)
         {
             var e = data.Get("AstrologyItemEvent", id) ?? data.Get("AstrologyTableEvent", id) ?? data.Get("AstrologyObservationEvent", id)
                 ?? data.Get("AstrologyBonusesEvent", id);
-            if (e is null || e.Type == "AstrologyObservationEvent") continue; // observations give nothing
-            if (state is not null && e.Json.TryGetProperty("Requirements", out var req) && state.AllMet(req) == false) continue;
+            if (e is null) continue;
+            bool? eventMet = state is null || !e.Json.TryGetProperty("Requirements", out var req) ? true : state.AllMet(req);
             var ectx = new HashSet<string>(a.Context) { $"Event={id}" };
             double pct = mods.Query(StatsType, "PercentEventChance", ectx).Total;
             double flat = mods.Query(StatsType, "FlatEventChance", ectx).Total;
             double chance = Math.Clamp(ActionCtx.Num(e.Json, "Chance") * (1 + pct) + flat, 0, 1);
+            simEvents.Add(new StudyEvent(id, chance, eventMet));
+            if (e.Type == "AstrologyObservationEvent" || eventMet == false) continue; // observations give nothing
             events.Add(new EventRate(id, e.DisplayName ?? id, Skills.Name(e.Type.Replace("Astrology", "").Replace("Event", "")), chance, studies * chance));
             if (e.Type == "AstrologyItemEvent" && ActionCtx.Str(e.Json, "Item") is { } item)
             {
@@ -90,6 +103,6 @@ public static class Astrology
                 ? $"{Skills.Name(ActionCtx.Str(c, "Entity") ?? "")} {ActionCtx.Num(d, "Level")}" : "")) : null;
         return new AstrologyResult(con.Id, con.DisplayName ?? con.Id, con.Icon, lvl, requirement, level >= lvl && met != false,
             interval, knowledge, xp, studies, studies * xp, studies * knowledge, have, saved?.Minor.Count ?? 0, available, toNext, hours,
-            items, events, a.Breakdown);
+            items, events, a.Breakdown, new AstrologyStats(interval, knowledge, xp, dbl, simEvents));
     }
 }

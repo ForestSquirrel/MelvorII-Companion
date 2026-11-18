@@ -12,6 +12,11 @@ import type {
   CalcTable,
   SyncStatus,
   TreeOptions,
+  SimResult,
+  SimRequest,
+  SimSetup,
+  SimSkill,
+  SimTarget,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -30,7 +35,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     signal: init?.signal,
     headers: { Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
   });
-  if (!res.ok) throw new ApiError(res.status, `${init?.method ?? "GET"} ${path}: ${res.status}`);
+  if (!res.ok) {
+    // The host explains bad requests as { error }.
+    const detail = await res
+      .json()
+      .then((b: { error?: string }) => b?.error)
+      .catch(() => undefined);
+    throw new ApiError(res.status, detail ?? `${init?.method ?? "GET"} ${path}: ${res.status}`);
+  }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -50,6 +62,11 @@ export const api = {
   enemy: (id: string) => request<EnemyDetail>(`/api/enemies/${encodeURIComponent(id)}`),
   equipment: () => request<EquipmentState>("/api/equipment"),
   calcSkills: () => request<CalcSkill[]>("/api/calc"),
+  simSkills: () => request<SimSkill[]>("/api/sim"),
+  simSetup: (skill: string) => request<SimSetup>(`/api/sim/${skill}`),
+  simTargets: (skill: string, action: string) => request<SimTarget[]>(`/api/sim/${skill}/targets?action=${encodeURIComponent(action)}`),
+  simRun: (skill: string, body: SimRequest) =>
+    request<SimResult>(`/api/sim/${skill}/run`, { method: "POST", body: JSON.stringify(body) }),
   calc: (skill: string, options: Record<string, string | undefined>) => {
     const q = Object.entries(options)
       .filter(([, v]) => v)

@@ -510,3 +510,109 @@ export interface SkillCalc<T> {
   notModelled: string[];
   rows: T[];
 }
+
+// ---------- Simulators (Phase 2) ----------
+
+export interface SimSkill {
+  key: string;
+  name: string;
+  icon: IconPath;
+  level: number;
+}
+
+export interface SimAction {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  group?: string;
+  levelRequired: number;
+  unlocked: boolean;
+  /** Hunting: traps that fit (name includes the bank count), preferred bait, trapless possible, best trap owned. */
+  traps?: ObjectRef[];
+  bait?: ObjectRef;
+  trapless?: boolean;
+  defaultTrap?: string;
+}
+
+export interface SimSlot {
+  id: string;
+  name: string;
+  current?: ObjectRef;
+  choices: ObjectRef[];
+}
+
+export interface SimFood {
+  item: ObjectRef;
+  healing: number;
+  owned: number;
+  bonus?: string;
+}
+
+export interface SimSetup {
+  skill: string;
+  name: string;
+  icon: IconPath;
+  level: number;
+  xp: number;
+  takesDamage: boolean;
+  actions: SimAction[];
+  toolbelt: SimSlot[];
+  savedFood?: ObjectRef;
+  foods: SimFood[];
+}
+
+/** A rare thing: expected per hour (calculator), times seen in the save, times in the last run. */
+export interface SimTarget {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  kind: string;
+  perHour?: number;
+  found?: number;
+  inRun?: number;
+}
+
+export type SimStopKind = "hours" | "level" | "supplies" | "event";
+
+export interface SimRequest {
+  action: string;
+  toolbelt?: Record<string, string | null>;
+  food?: string;
+  foodCount?: number;
+  trap?: string;
+  trapless: boolean;
+  bait: boolean;
+  unlimited: boolean;
+  stopKind: SimStopKind;
+  stopValue: number;
+  stopTarget?: string;
+  seed?: number;
+}
+
+export interface SimAmount {
+  item: ObjectRef;
+  total: number;
+  perHour: number;
+  expected?: number;
+}
+
+export interface SimResult {
+  hours: number;
+  actions: number;
+  xpGained: number;
+  xpPerHour: number;
+  expectedXpPerHour?: number;
+  startLevel: number;
+  endLevel: number;
+  stopReason: string;
+  hitCap: boolean;
+  wallMs: number;
+  gained: SimAmount[];
+  spent: SimAmount[];
+  counters: { name: string; total: number; perHour: number }[];
+  log: { hours: number; kind: string; text: string; ref?: ObjectRef }[];
+  targets: SimTarget[];
+  survival?: CalcSurvival;
+  food?: ObjectRef;
+  foodAtStart?: number;
+}

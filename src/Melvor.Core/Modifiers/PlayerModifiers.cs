@@ -23,7 +23,12 @@ public static class PlayerModifiers
     /// </summary>
     public static readonly string[] Pending = ["Rare bonus events (temporary)"];
 
-    public static ModifierSet Build(GameData data, SaveFile? save)
+    /// <param name="toolbeltOverride">
+    /// Per skill entity, toolbelt slots to replace (slot id → item id, or null for an empty slot), e.g. a
+    /// simulator loadout. Other slots and skills keep the save's items.
+    /// </param>
+    public static ModifierSet Build(GameData data, SaveFile? save,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string?>>? toolbeltOverride = null)
     {
         var set = new ModifierSet();
         set.NotYetRead.AddRange(Pending);
@@ -47,7 +52,7 @@ public static class PlayerModifiers
         }
 
         // Toolbelts (tools, potions, catalysts) in every skill.
-        foreach (var (entity, slots) in save.ReadToolbelts())
+        foreach (var (entity, slots) in ApplyOverride(save.ReadToolbelts(), toolbeltOverride))
             foreach (var (_, (itemId, _)) in slots)
                 if (data.Get("Item", itemId) is { } item && Capability(item, "MelvorBase:Toolbelt") is { } tb && tb.TryGetProperty("Bonuses", out var b))
                     set.Add(new ModifierSource($"{Skills.Name(entity)} toolbelt", item.DisplayName ?? itemId), b);
@@ -144,6 +149,22 @@ public static class PlayerModifiers
                     set.Notes.Add($"Heist bonus {heist.DisplayName}: requirement can't be checked yet, not counted");
             }
         }
+    }
+
+    /// <summary>The save's toolbelts with <paramref name="over"/> applied (null item = empty slot).</summary>
+    public static Dictionary<string, Dictionary<string, (string Item, int Quantity)>> ApplyOverride(
+        Dictionary<string, Dictionary<string, (string Item, int Quantity)>> toolbelts,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string?>>? over)
+    {
+        if (over is null) return toolbelts;
+        foreach (var (entity, slots) in over)
+        {
+            if (!toolbelts.TryGetValue(entity, out var current)) toolbelts[entity] = current = new(StringComparer.Ordinal);
+            foreach (var (slot, item) in slots)
+                if (item is null) current.Remove(slot);
+                else current[slot] = (item, current.TryGetValue(slot, out var had) && had.Item == item ? had.Quantity : 1);
+        }
+        return toolbelts;
     }
 
     private static string Name(GameData data, string? id) => id is null ? "?" : data.Get("MasteryGuildRank", id)?.DisplayName ?? Skills.Name(id);

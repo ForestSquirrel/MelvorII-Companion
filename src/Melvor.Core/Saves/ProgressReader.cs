@@ -175,15 +175,20 @@ public static class MoreProgressReader
         return l;
     }
 
-    /// <summary>Hunting journal level curve (HuntingAnimalExperienceTable).</summary>
-    public static int JournalLevel(double xp)
+    /// <summary>Journal level cap (HuntingAnimalJournalEntry._levelCap; 1 for animals not logged to the journal).</summary>
+    public const int JournalLevelCap = 25;
+
+    /// <summary>Hunting journal level curve (HuntingAnimalExperienceTable), capped.</summary>
+    public static int JournalLevel(double xp, int cap = JournalLevelCap)
     {
-        static double XpFor(int level) => level < 2 ? 0
-            : Math.Floor(1.0 / 12 * (Math.Pow(level, 2) - level + 100 * ((Math.Pow(2, level / 3.5) - Math.Pow(2, 1.0 / 7)) / (Math.Pow(2, 1.0 / 7) - 1))));
         int l = 1;
-        while (l < 200 && XpFor(l + 1) <= xp) l++;
+        while (l < cap && JournalXpFor(l + 1) <= xp) l++;
         return l;
     }
+
+    /// <summary>Journal XP needed for a journal level.</summary>
+    public static double JournalXpFor(int level) => level < 2 ? 0
+        : Math.Floor(1.0 / 12 * (Math.Pow(level, 2) - level + 100 * ((Math.Pow(2, level / 3.5) - Math.Pow(2, 1.0 / 7)) / (Math.Pow(2, 1.0 / 7) - 1))));
 
     /// <summary>
     /// The burning bonfire, if any: Firemaking "Bonfire" = FillableTimer (int max, int left, bool paused),

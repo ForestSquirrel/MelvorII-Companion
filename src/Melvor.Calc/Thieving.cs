@@ -9,7 +9,13 @@ public sealed record ThievingResult(
     double IntervalMs, double SuccessChance, double Stealth, double Perception, int Stages, double SuccessesPerCompletion,
     double StunIntervalMs, double XpPerCompletion, double AttemptsPerHour, double CompletionsPerHour, double XpPerHour,
     double CurrencyPerHour, string? CurrencyId, double DamagePerHour,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<StatBreakdown> Breakdown, ThievingStats? Stats = null);
+
+/// <summary>Per-attempt stats of one thieving action (for the simulator).</summary>
+public sealed record ThievingStats(
+    double IntervalMs, double SuccessChance, double StunMs, double StunAvoid, double DamageAvoid, int Damage,
+    int Stages, double SkipStage, double XpPerCompletion, double CommonChance, double RareChance, double CurrencyChance,
+    string? CurrencyId, long CurrencyMin, long CurrencyMax, double Fortune, double Doubling);
 
 /// <summary>
 /// Thieving, ported from ThievingActionComponent / ThievingActionStats (0.11.6). Each attempt takes
@@ -112,6 +118,7 @@ public static class Thieving
         // Currency: uniform in floor((min + flat) × (1 + %)) .. floor((max + flat) × (1 + %)).
         string? currency = null;
         double currencyPerHour = 0;
+        double curLo = 0, curHi = 0;
         if (j.TryGetProperty("CurrencyReward", out var cr) && cr.ValueKind == JsonValueKind.Object)
         {
             currency = ActionCtx.Str(cr, "Currency");
@@ -120,6 +127,7 @@ public static class Thieving
             double lo = Math.Max(0, Math.Floor((ActionCtx.Num(cr, "MinQuantity") + flatC.Total) * (1 + pctC.Total)));
             double hi = Math.Max(0, Math.Floor((ActionCtx.Num(cr, "MaxQuantity") + flatC.Total) * (1 + pctC.Total)));
             currencyPerHour = successes * curr * (lo + hi) / 2;
+            (curLo, curHi) = (lo, hi);
             a.Add("Currency per success", curr * (lo + hi) / 2, $"{curr:P1} × average of {lo}–{hi}", ("FlatCurrencyReward", flatC), ("PercentCurrencyReward", pctC));
         }
 
@@ -136,7 +144,9 @@ public static class Thieving
             interval, success, stealth, perception, stages, perCompletion, stun, xp, attempts, completions, completions * xp,
             currencyPerHour, currency, damagePerHour,
             items.Select(kv => new ItemRate(kv.Key, kv.Value.PerHour, kv.Value.Chance, kv.Value.Qty, kv.Value.When)).ToList(),
-            a.Breakdown);
+            a.Breakdown,
+            new ThievingStats(interval, success, stun, Math.Clamp(stunAvoid.Total, 0, 1), Math.Clamp(dmgAvoid.Total, 0, 1), (int)damage,
+                stages, Math.Clamp(skip.Total, 0, 1), xp, common, rare, curr, currency, (long)curLo, (long)curHi, fortune, dbl));
     }
 
     /// <summary>Expected successes to pass <paramref name="stages"/> stages when a skip advances two.</summary>
