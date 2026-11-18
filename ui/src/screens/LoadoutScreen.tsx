@@ -187,11 +187,15 @@ function LoadoutEditor({ state, version }: { state: EquipmentState; version: str
   const [dragging, setDragging] = useState<Equippable | undefined>();
   const { setNodeRef: setBankRef, isOver: bankOver } = useDroppable({ id: "bank" });
 
-  // Follow the save while the user hasn't edited (a save sync must not throw edits away).
+  // Follow the save while the user hasn't edited (a save sync must not throw edits away). The game
+  // autosaves every few seconds: only rebuild when the worn gear actually changed.
+  const sourceEntries = source === CURRENT ? state.equipped : (state.loadouts[source] ?? []);
+  const sourceKey = JSON.stringify(sourceEntries.map((e) => [e.slot, e.item.id, e.quantity, e.occupied]));
   useEffect(() => {
     if (dirty) return;
-    setGear(gearFrom(source === CURRENT ? state.equipped : (state.loadouts[source] ?? []), byId));
-  }, [state, source, byId, dirty]);
+    setGear(gearFrom(sourceEntries, byId));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceKey, dirty]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }), useSensor(KeyboardSensor));
 

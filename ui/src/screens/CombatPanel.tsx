@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "../api/client";
 import type { CalcColumn, CombatChoice, CombatEnemyRow, CombatRequest, CombatResult } from "../api/types";
@@ -40,19 +40,37 @@ export function CombatPanel({ gear, version, gearPanel }: { gear: Record<string,
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
   const request = useMemo(() => ({ ...setup, equipment: gear }), [setup, gear]);
-  const key = JSON.stringify(request) + version;
+  const requestKey = JSON.stringify(request);
+  const key = requestKey + version;
+  const lastJson = useRef<string | undefined>(undefined);
+  const lastRequest = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    // Dim only when the question changed (gear, stance…); a new save read refreshes quietly.
+    const userChange = lastRequest.current !== requestKey;
+    lastRequest.current = requestKey;
+    if (userChange) setLoading(true);
     // Debounced: dragging gear around fires many changes.
-    const t = setTimeout(() => {
-      api
-        .combat(request)
-        .then((r) => !cancelled && (setResult(r), setError(undefined)))
-        .catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : "Failed"))
-        .finally(() => !cancelled && setLoading(false));
-    }, 250);
+    const t = setTimeout(
+      () => {
+        api
+          .combat(request)
+          .then((r) => {
+            if (cancelled) return;
+            // Skip the re-render when nothing changed (the save was re-read but the numbers are the same).
+            const json = JSON.stringify({ ...r, computeMs: 0 });
+            if (json !== lastJson.current) {
+              lastJson.current = json;
+              setResult(r);
+            }
+            setError(undefined);
+          })
+          .catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : "Failed"))
+          .finally(() => !cancelled && setLoading(false));
+      },
+      userChange ? 250 : 0,
+    );
     return () => {
       cancelled = true;
       clearTimeout(t);
