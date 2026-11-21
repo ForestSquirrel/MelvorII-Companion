@@ -30,6 +30,8 @@ public static class StatisticsReader
     public const string ComponentId = "Statistics";
     /// <summary>ItemFoundStatistic: the game's "found" flag is this value &gt; 0 (ItemCompletionComponent.IsItemFound).</summary>
     public const string ItemFound = "MelvorBase:BankItemFound";
+    /// <summary>ItemOpenedStatistic: how many of each openable item the player has opened (value &gt; 0).</summary>
+    public const string ItemOpened = "MelvorBase:BankItemOpened";
 
     public static Statistics ReadStatistics(this SaveFile save, string entityId)
     {
@@ -116,5 +118,20 @@ public static class StatisticsReader
         return stats.Item.TryGetValue(ItemFound, out var found)
             ? found.Where(kv => kv.Value > 0).Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal)
             : [];
+    }
+
+    /// <summary>
+    /// Item id → "Times Opened" for every openable item (geodes, chests, bird nests, survey findings,
+    /// …). Whole-number counts, stored by the game as double; empty when the save has no bank
+    /// statistics or nothing has been opened.
+    /// </summary>
+    public static IReadOnlyDictionary<string, double> ReadOpenedItems(this SaveFile save)
+    {
+        if (!save.HasComponent(BankReader.BankEntity, ComponentId))
+            return new Dictionary<string, double>(StringComparer.Ordinal);
+        var stats = save.ReadStatistics(BankReader.BankEntity);
+        return stats.Item.TryGetValue(ItemOpened, out var opened)
+            ? opened.Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal)
+            : new Dictionary<string, double>(StringComparer.Ordinal);
     }
 }

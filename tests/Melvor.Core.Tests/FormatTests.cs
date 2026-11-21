@@ -173,4 +173,70 @@ public class FormatTests
         }
         finally { File.Delete(path); }
     }
+
+    /// <summary>
+    /// A version-31 save whose Bank has a Statistics component holding the per-item "Times Opened"
+    /// statistic (<paramref name="opened"/>), laid out exactly like StatisticsComponent.WriteTo:
+    /// simple stats, then item stats { id, region { count, { double value, string objectId } } }, then
+    /// currency stats.
+    /// </summary>
+    private static byte[] SyntheticOpenedSave(IReadOnlyDictionary<string, double> opened)
+    {
+        static byte[] Region(Action<BinaryWriter> body)
+        {
+            var ms = new MemoryStream();
+            body(new BinaryWriter(ms, Encoding.UTF8));
+            return ms.ToArray();
+        }
+        byte[] stats = Region(w =>
+        {
+            w.Write(0); // simple statistics
+            w.Write(1); // one item-statistic block
+            w.Write("MelvorBase:BankItemOpened");
+            byte[] region = Region(w2 =>
+            {
+                w2.Write(opened.Count);
+                foreach (var (item, count) in opened) { w2.Write(count); w2.Write(item); }
+            });
+            w.Write(region.Length);
+            w.Write(region);
+            w.Write(0); // currency statistics
+        });
+        byte[] bankEntity = Region(w =>
+        {
+            w.Write(1); w.Write("Statistics"); w.Write(stats.Length); w.Write(stats);
+        });
+        byte[] raw = Region(w =>
+        {
+            w.Write(31);
+            w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
+            w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
+            w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
+            w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
+            w.Write(1); w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
+            w.Write(new byte[16]); // trailing global state, ignored
+        });
+        var outMs = new MemoryStream();
+        var brotli = new BrotliStream(outMs, CompressionLevel.Optimal);
+        brotli.Write(raw);
+        brotli.Flush(); // like the game: flushed, never disposed, so no end marker
+        return outMs.ToArray();
+    }
+
+    [Fact]
+    public void ReadOpenedItems_reads_per_item_opened_counts()
+    {
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticOpenedSave(new Dictionary<string, double>
+        {
+            ["MelvorBase:Geode"] = 3,
+            ["MelvorBase:BirdNest"] = 17,
+        })));
+        var opened = save.ReadOpenedItems();
+        Assert.Equal(2, opened.Count);
+        Assert.Equal(3, opened["MelvorBase:Geode"]);
+        Assert.Equal(17, opened["MelvorBase:BirdNest"]);
+
+        // A save with no bank Statistics component reads as empty.
+        Assert.Empty(SaveFile.Parse(SaveFile.Decompress(SyntheticSave())).ReadOpenedItems());
+    }
 }
