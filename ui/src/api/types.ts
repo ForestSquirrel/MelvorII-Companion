@@ -941,3 +941,87 @@ export interface OptimizeResult {
   ms: number;
   notes: string[];
 }
+
+// ---------- Mastery ----------
+
+export interface MasterySkill {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  points: number;
+  pointsMax: number;
+  totalPoints: number;
+  /** Current rank name (lower bound when some tasks can't be checked yet). */
+  rank?: string;
+  tasksDone: number;
+  tasksUnknown: number;
+  tasksTotal: number;
+}
+
+export interface MasteryCategory {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  basePoints: number;
+  taskCount: number;
+  done: number;
+}
+
+/** One requirement of a mastery task (goal, condition or trigger) with its saved progress. */
+export interface MasteryRequirement {
+  kind: "goal" | "condition" | "trigger";
+  /** Readable text, e.g. "Craft ×150" or "Found". */
+  label: string;
+  /** The object the requirement names (item for find/equip, recipe/category for craft). */
+  ref?: ObjectRef;
+  quantity?: number;
+  progress?: number;
+  max?: number;
+  /** Whether the requirement is met/complete (undefined = can't be read yet). */
+  met?: boolean;
+  /** Item a non-item ref (recipe, category…) produces, for bank comparison / Ctrl+click. */
+  jump?: string;
+}
+
+export interface MasteryTask {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  category: string;
+  points: number;
+  requirements: MasteryRequirement[];
+  state: "Complete" | "InProgress" | "NotStarted" | "Unknown";
+  progress?: number;
+  max?: number;
+}
+
+export interface MasteryRank {
+  id: string;
+  name: string;
+  pointPercentRequired: number;
+  pointsRequired: number;
+  reached: boolean;
+  rewards: EffectLine[];
+}
+
+export interface Mastery {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  categories: MasteryCategory[];
+  tasks: MasteryTask[];
+  ranks: MasteryRank[];
+  points: number;
+  pointsMax: number;
+  totalPoints: number;
+  currentRank?: string;
+  currentRankMax?: string;
+  nextRank?: string;
+  /** Fraction of the way to the next rank (1 at the top rank). */
+  progressToNext?: number;
+  tasksDone: number;
+  tasksUnknown: number;
+  tasksTotal: number;
+  /** Condition kinds not read from the save yet (keeps ranks a range). */
+  unknownConditions: string[];
+}

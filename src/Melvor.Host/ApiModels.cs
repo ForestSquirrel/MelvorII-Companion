@@ -192,3 +192,46 @@ public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Sk
 public sealed record MoneyItemDto(ObjectRefDto Item, double PerHour, double GpPerHour);
 
 public sealed record MoneyDto(IReadOnlyList<MoneyRowDto> Rows);
+
+// ---------- Mastery ----------
+
+/// <summary>One mastery skill in the list (GET /api/mastery): points and rank at a glance.</summary>
+public sealed record MasterySkillDto(
+    string Id, string Name, string? Icon,
+    int Points, int PointsMax, int TotalPoints,
+    string? Rank, int TasksDone, int TasksUnknown, int TasksTotal);
+
+/// <summary>A mastery guild category (Novice/Easy/…): its base points and task tallies.</summary>
+public sealed record MasteryCategoryDto(string Id, string Name, string? Icon, int BasePoints, int TaskCount, int Done);
+
+/// <summary>
+/// One requirement of a mastery task (its goal, condition or trigger) as "Label [Ref ×Quantity]",
+/// with the saved/evaluated progress. Kind: goal | condition | trigger. Jump: the item a non-item
+/// ref (a recipe, category…) produces, for bank comparison / Ctrl+click.
+/// </summary>
+public sealed record MasteryRequirementDto(
+    string Kind, string Label, ObjectRefDto? Ref,
+    double? Quantity, double? Progress, double? Max, bool? Met, string? Jump);
+
+/// <summary>A mastery task: what it needs, how far along it is, and whether it is complete.</summary>
+public sealed record MasteryTaskDto(
+    string Id, string Name, string? Icon, string Category, int Points,
+    IReadOnlyList<MasteryRequirementDto> Requirements,
+    /// <summary>Complete | InProgress | NotStarted | Unknown (a condition can't be read yet).</summary>
+    string State, double? Progress, double? Max);
+
+/// <summary>A mastery guild rank: how many points it needs, whether it is reached, and its rewards.</summary>
+public sealed record MasteryRankDto(
+    string Id, string Name, double PointPercentRequired, int PointsRequired, bool Reached,
+    IReadOnlyList<EffectLineDto> Rewards);
+
+public sealed record MasteryDto(
+    string Id, string Name, string? Icon,
+    IReadOnlyList<MasteryCategoryDto> Categories,
+    IReadOnlyList<MasteryTaskDto> Tasks,
+    IReadOnlyList<MasteryRankDto> Ranks,
+    int Points, int PointsMax, int TotalPoints,
+    string? CurrentRank, string? CurrentRankMax, string? NextRank,
+    double? ProgressToNext,
+    int TasksDone, int TasksUnknown, int TasksTotal,
+    IReadOnlyList<string> UnknownConditions);

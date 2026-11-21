@@ -25,6 +25,8 @@ import type {
   Quest,
   LiveState,
   Money,
+  MasterySkill,
+  Mastery,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -74,6 +76,8 @@ export const api = {
   quests: () => request<Quest[]>("/api/quests"),
   live: () => request<LiveState>("/api/live"),
   money: () => request<Money>("/api/money"),
+  masterySkills: () => request<MasterySkill[]>("/api/mastery"),
+  mastery: (skill: string) => request<Mastery>(`/api/mastery/${encodeURIComponent(skill)}`),
   combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
   combatOptimize: (body: OptimizeRequest) =>
     request<OptimizeResult>("/api/combat/optimize", { method: "POST", body: JSON.stringify(body) }),

@@ -10,6 +10,25 @@ public sealed record GuildStanding(
     string Skill, int TotalPoints, int PointsMin, int PointsMax,
     string? RankMin, string? RankMax, int TasksDone, int TasksUnknown, IReadOnlyList<string> UnknownConditions);
 
+/// <summary>Saved state of one mastery guild task (goal progress + flag, trigger flag).</summary>
+public sealed record SavedMasteryTask(double Progress, bool GoalComplete, bool TriggerMet);
+
+/// <summary>A task as the game evaluates it: what is met and whether it is complete.</summary>
+public sealed record MasteryTaskInfo(
+    string TaskId, string CategoryId, int BasePoints,
+    bool HasGoal, double? GoalProgress, double? GoalMax, bool GoalComplete,
+    bool HasCondition, bool? ConditionMet,
+    bool HasTrigger, bool TriggerMet,
+    /// <summary>Complete: true/false; null when a condition can't be checked yet.</summary>
+    bool? Complete);
+
+/// <summary>A skill's full mastery guild state (standing + per-task detail).</summary>
+public sealed record MasteryGuildInfo(
+    string Skill, int TotalPoints, int PointsMin, int PointsMax,
+    string? RankMin, string? RankMax, int TasksDone, int TasksUnknown,
+    IReadOnlyList<string> UnknownConditions,
+    IReadOnlyList<MasteryTaskInfo> Tasks);
+
 /// <summary>
 /// Rebuilds Mastery Guild ranks from the save, as MasteryGuildComponent does on load: a task counts
 /// when its goal is complete (saved progress/flag, or its linked task's progress), its condition goal
@@ -18,31 +37,40 @@ public sealed record GuildStanding(
 /// </summary>
 public sealed class MasteryGuild(GameData data)
 {
-    private const string ComponentId = "MasteryGuild";
-
-    private sealed record SavedTask(double Progress, bool GoalComplete, bool TriggerMet);
+    public const string ComponentId = "MasteryGuild";
 
     private PlayerState _state = null!;
 
-    public IReadOnlyList<GuildStanding> Read(SaveFile save, PlayerState? state = null)
+    public IReadOnlyList<GuildStanding> Read(SaveFile save, PlayerState? state = null) =>
+        Analyze(save, state).Select(Standing).ToList();
+
+    /// <summary>Full per-skill state, reading task progress straight from the save.</summary>
+    public IReadOnlyList<MasteryGuildInfo> Analyze(SaveFile save, PlayerState? state = null) =>
+        Analyze(ReadAllTasks(save), state ?? new PlayerState(save));
+
+    /// <summary>Full per-skill state from already-read task progress (e.g. the SaveWatcher cache).</summary>
+    public IReadOnlyList<MasteryGuildInfo> Analyze(
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>> saved, PlayerState state)
     {
-        _state = state ?? new PlayerState(save);
-        var stats = _state.Stats;
-        var xp = _state.Xp;
-        var result = new List<GuildStanding>();
+        _state = state;
+        var result = new List<MasteryGuildInfo>();
         foreach (var entity in data.OfType(GameData.EntityConfigType))
         {
-            if (!entity.Json.TryGetProperty("MasteryGuildTasks", out var taskList) || taskList.ValueKind != JsonValueKind.Array) continue;
-            var saved = save.HasComponent(entity.Id, ComponentId) ? ReadTasks(save, entity.Id) : [];
-            result.Add(Evaluate(entity, taskList, saved, stats, xp));
+            if (!entity.Json.TryGetProperty("MasteryGuildTasks", out var taskList) || taskList.ValueKind != JsonValueKind.Array)
+                continue;
+            saved.TryGetValue(entity.Id, out var tasks);
+            result.Add(Evaluate(entity, taskList, tasks ?? new Dictionary<string, SavedMasteryTask>()));
         }
         return result;
     }
 
+    private static GuildStanding Standing(MasteryGuildInfo g) =>
+        new(g.Skill, g.TotalPoints, g.PointsMin, g.PointsMax, g.RankMin, g.RankMax, g.TasksDone, g.TasksUnknown, g.UnknownConditions);
+
     /// <summary>MasteryGuildComponent.ReadFrom: bool hasCategory, [category], count × { task, region { bool hasGoal, [goalId, region { double progress, bool complete, bool active, … }], bool triggerMet } }.</summary>
-    private static Dictionary<string, SavedTask> ReadTasks(SaveFile save, string entity)
+    public static IReadOnlyDictionary<string, SavedMasteryTask> ReadTasks(SaveFile save, string entity)
     {
-        var tasks = new Dictionary<string, SavedTask>(StringComparer.Ordinal);
+        var tasks = new Dictionary<string, SavedMasteryTask>(StringComparer.Ordinal);
         using var r = save.OpenComponent(entity, ComponentId);
         if (r.ReadBoolean()) r.ReadString();
         int n = r.ReadInt32();
@@ -64,18 +92,28 @@ public sealed class MasteryGuild(GameData data)
                 }
             }
             bool trigger = t.BaseStream.Position < region.Length && t.ReadBoolean();
-            tasks[task] = new SavedTask(progress, complete, trigger);
+            tasks[task] = new SavedMasteryTask(progress, complete, trigger);
         }
         return tasks;
     }
 
-    private GuildStanding Evaluate(GameObject entity, JsonElement taskList, Dictionary<string, SavedTask> saved,
-        AllStatistics stats, IReadOnlyDictionary<string, double> xp)
+    /// <summary>Every entity's saved mastery task progress, for the SaveWatcher to cache.</summary>
+    public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>> ReadAllTasks(SaveFile save)
+    {
+        var result = new Dictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>>(StringComparer.Ordinal);
+        foreach (var (entity, comps) in save.Entities)
+            if (comps.ContainsKey(ComponentId))
+                result[entity] = ReadTasks(save, entity);
+        return result;
+    }
+
+    private MasteryGuildInfo Evaluate(GameObject entity, JsonElement taskList, IReadOnlyDictionary<string, SavedMasteryTask> saved)
     {
         var tasks = taskList.EnumerateArray().Select(x => x.TryGetProperty("Id", out var id) ? id.GetString() : x.GetString())
             .OfType<string>().Select(id => data.Get("MasteryGuildTask", id)).OfType<GameObject>().ToList();
         int total = 0, min = 0, max = 0, done = 0, unknown = 0;
         var unknownKinds = new SortedSet<string>(StringComparer.Ordinal);
+        var taskInfos = new List<MasteryTaskInfo>(tasks.Count);
         foreach (var task in tasks)
         {
             var j = task.Json;
@@ -84,30 +122,44 @@ public sealed class MasteryGuild(GameData data)
             total += points;
             saved.TryGetValue(task.Id, out var s);
 
-            bool? goalMet = true;
-            if (j.TryGetProperty("Goal", out var goal) && goal.ValueKind == JsonValueKind.Object)
+            bool hasGoal = j.TryGetProperty("Goal", out var goal) && goal.ValueKind == JsonValueKind.Object;
+            double? goalProgress = null, goalMax = null;
+            bool goalComplete = true;
+            if (hasGoal)
             {
                 double maxProgress = goal.TryGetProperty("Data", out var gd) && gd.TryGetProperty("MaxProgress", out var mp) ? mp.GetDouble() : 1;
                 double progress = s?.Progress ?? 0;
                 // Linked tasks share progress (ActiveMasteryGuildTask.UpdateForLinkedTaskProgress).
                 if (j.TryGetProperty("LinkedTask", out var lt) && lt.GetString() is { } linked && saved.TryGetValue(linked, out var ls))
                     progress = Math.Max(progress, ls.Progress);
-                goalMet = (s?.GoalComplete ?? false) || progress >= maxProgress;
+                goalProgress = progress;
+                goalMax = maxProgress;
+                goalComplete = (s?.GoalComplete ?? false) || progress >= maxProgress;
             }
+
+            bool hasCondition = j.TryGetProperty("ConditionGoal", out var cond) && cond.ValueKind == JsonValueKind.Object;
             bool? conditionMet = true;
-            if (j.TryGetProperty("ConditionGoal", out var cond) && cond.ValueKind == JsonValueKind.Object)
+            if (hasCondition)
             {
                 conditionMet = _state.Check(cond);
                 if (conditionMet is null) unknownKinds.Add(Skills.Name(cond.GetProperty("Type").GetString()!));
             }
-            bool triggerOk = !(j.TryGetProperty("TriggerGoal", out var trig) && trig.ValueKind == JsonValueKind.Object) || (s?.TriggerMet ?? false);
 
-            bool definitelyDone = goalMet == true && conditionMet == true && triggerOk;
-            bool maybeDone = goalMet == true && conditionMet != false && triggerOk;
+            bool hasTrigger = j.TryGetProperty("TriggerGoal", out var trig) && trig.ValueKind == JsonValueKind.Object;
+            bool triggerMet = !hasTrigger || (s?.TriggerMet ?? false);
+
+            bool definitelyDone = goalComplete && conditionMet == true && triggerMet;
+            bool maybeDone = goalComplete && conditionMet != false && triggerMet;
             if (definitelyDone) { min += points; max += points; done++; }
             else if (maybeDone) { max += points; unknown++; }
+
+            taskInfos.Add(new MasteryTaskInfo(task.Id,
+                j.TryGetProperty("Category", out var cc) && cc.GetString() is { } cid ? cid : "",
+                points, hasGoal, goalProgress, goalMax, goalComplete, hasCondition, conditionMet, hasTrigger, triggerMet,
+                definitelyDone ? true : maybeDone ? null : false));
         }
-        return new GuildStanding(entity.Id, total, min, max, RankFor(entity, total, min), RankFor(entity, total, max), done, unknown, [.. unknownKinds]);
+        return new MasteryGuildInfo(entity.Id, total, min, max,
+            RankFor(entity, total, min), RankFor(entity, total, max), done, unknown, [.. unknownKinds], taskInfos);
     }
 
     /// <summary>Highest rank with points ≥ ceil(total × PointPercentRequired) (MasteryGuildComponent.GetRankForPoints).</summary>
@@ -128,5 +180,4 @@ public sealed class MasteryGuild(GameData data)
         }
         return current.Id;
     }
-
 }

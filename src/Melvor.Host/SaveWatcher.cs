@@ -1,3 +1,4 @@
+using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -22,6 +23,9 @@ public sealed class SaveWatcher : IDisposable
     public Dictionary<string, long> Bank { get; private set; } = [];
     /// <summary>Items the game counts as found (bank statistic BankItemFound &gt; 0).</summary>
     public HashSet<string> Found { get; private set; } = [];
+    /// <summary>Mastery guild task progress per entity per task, read with the save on every poll.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>> Mastery { get; private set; }
+        = new Dictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>>();
     public DateTime? ReadAtUtc { get; private set; }
     public string? Error { get; private set; }
     public bool Reading => _busy != 0;
@@ -47,7 +51,8 @@ public sealed class SaveWatcher : IDisposable
             {
                 if (_lastPath is not null || Current is not null)
                 {
-                    (Current, Bank, Found, ReadAtUtc, Error, _lastPath) = (null, [], [], null, null, null);
+                    (Current, Bank, Found, Mastery, ReadAtUtc, Error, _lastPath) =
+                        (null, [], [], new Dictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>>(), null, null, null);
                     Changed?.Invoke();
                 }
                 return;
@@ -57,7 +62,8 @@ public sealed class SaveWatcher : IDisposable
             var save = SaveFile.Load(path);
             var bank = save.ReadBank();
             var found = save.ReadFoundItems();
-            (Bank, Found, Current) = (bank, found, save);
+            var mastery = MasteryGuild.ReadAllTasks(save);
+            (Bank, Found, Mastery, Current) = (bank, found, mastery, save);
             (_lastPath, _lastWrite, ReadAtUtc, Error, _failures) = (path, write, DateTime.UtcNow, null, 0);
             Changed?.Invoke();
         }
@@ -69,7 +75,8 @@ public sealed class SaveWatcher : IDisposable
             if (path != _lastPath)
             {
                 // Switched to a save we can't read: never keep showing the previous character.
-                (Current, Bank, Found, ReadAtUtc, _lastPath) = (null, [], [], null, path);
+                (Current, Bank, Found, Mastery, ReadAtUtc, _lastPath) =
+                    (null, [], [], new Dictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>>(), null, path);
                 _lastWrite = default;
                 Changed?.Invoke();
             }
