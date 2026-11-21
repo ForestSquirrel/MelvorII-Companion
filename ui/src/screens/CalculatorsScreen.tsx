@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { CalcColumn, CalcRow, CalcSurvival, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";
+import type { CalcColumn, CalcProgressRate, CalcRow, CalcSurvival, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";
 import { IconPicker } from "../components/IconPicker";
 import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
@@ -201,7 +201,16 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
       {table.survival ? <SurvivalBanner s={table.survival} /> : null}
       <div className="calc-controls">
         {table.options.map((o) =>
-          o.choices.length > 0 && o.choices.every((c) => c.type === "Item") ? (
+          o.toggle ? (
+            <label key={o.key} className="toggle" title={o.hint}>
+              <input
+                type="checkbox"
+                checked={options[o.key] === "on"}
+                onChange={(e) => setOptions((p) => ({ ...p, [o.key]: e.target.checked ? "on" : undefined }))}
+              />
+              {o.label}
+            </label>
+          ) : o.choices.length > 0 && o.choices.every((c) => c.type === "Item") ? (
             <div key={o.key} className="field field--inline">
               <span className="field-label">{o.label}</span>
               <IconPicker
@@ -310,6 +319,7 @@ function CalcRowView(props: {
   onToggle: () => void;
 }) {
   const { r, table, open, best, colCount, itemGives, onToggle } = props;
+  const chips = compactRates(r.items);
   return (
     <>
       <tr
@@ -357,8 +367,8 @@ function CalcRowView(props: {
           </td>
         ) : null}
         <td>
-          <Rates rates={r.items.slice(0, 4)} />
-          {r.items.length > 4 ? <span className="calc-more">+{r.items.length - 4}</span> : null}
+          <Rates rates={chips.slice(0, 4)} />
+          {chips.length > 4 ? <span className="calc-more">+{chips.length - 4}</span> : null}
         </td>
       </tr>
       {open ? (
@@ -367,6 +377,7 @@ function CalcRowView(props: {
             <div className="calc-detail">
               {r.requirement ? <p className="calc-req">Requires: {r.requirement}</p> : null}
               <RateList title="Gives per hour" rates={r.items} />
+              {r.progress?.length ? <ProgressList title="Technique XP per hour" rates={r.progress} /> : null}
               {r.costs.length > 0 ? <RateList title="Spends per hour" rates={r.costs} /> : null}
             </div>
             <Breakdown stats={r.breakdown} />
@@ -377,15 +388,56 @@ function CalcRowView(props: {
   );
 }
 
+/** "3.2 h" / "4.1 d" / "12 min" for a number of hours. */
+function hoursText(h: number): string {
+  return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${h.toFixed(1)} h` : `${formatNumber(Math.round((h / 24) * 10) / 10)} d`;
+}
+
+/** Per-hour amount; rare ones (under 0.1 / h) as "1 / 3.2 h" so they don't read as 0.00. */
 function rateText(x: ItemRateInfo): string {
+  if (x.perHour > 0 && x.perHour < 0.1) return `1 / ${hoursText(1 / x.perHour)}`;
   return x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2);
+}
+
+/** "1 in 1,667" for a tiny expected amount per craft/action. */
+function oneIn(perAction: number): string {
+  return `1 in ${formatNumber(Math.round(1 / perAction))}`;
+}
+
+function chanceText(c: number): string {
+  return c < 0.01 ? oneIn(c) : `${(c * 100).toFixed(1)}%`;
+}
+
+/** Rates with every pool's items merged into one entry (icon of its likeliest item) for the compact row view. */
+function compactRates(rates: ItemRateInfo[]): ItemRateInfo[] {
+  const out: ItemRateInfo[] = [];
+  const pools = new Map<string, ItemRateInfo>();
+  for (const x of rates) {
+    if (!x.pool) {
+      out.push(x);
+      continue;
+    }
+    const p = pools.get(x.pool);
+    if (p) {
+      pools.set(x.pool, { ...p, perHour: p.perHour + x.perHour, chance: p.chance + x.chance, share: 1 });
+    } else {
+      const merged = { ...x, item: { ...x.item, name: x.pool } };
+      pools.set(x.pool, merged);
+      out.push(merged);
+    }
+  }
+  return out.map((x) => (x.pool ? pools.get(x.pool)! : x));
 }
 
 function Rates({ rates }: { rates: ItemRateInfo[] }) {
   return (
     <>
       {rates.map((x, i) => (
-        <span key={`${x.item.id}-${i}`} className="calc-extra" title={`${x.item.name}: ${(x.chance * 100).toFixed(2)}% ${x.when}`}>
+        <span
+          key={`${x.item.id}-${i}`}
+          className="calc-extra"
+          title={x.pool ? `Any ${x.pool}: ${oneIn(x.chance)} ${x.when.replace(/^per /, "")}s · ${rateText(x)}` : `${x.item.name}: ${(x.chance * 100).toFixed(2)}% ${x.when}`}
+        >
           <ItemIcon icon={x.item.icon} name={x.item.name} size={16} />
           {rateText(x)}
         </span>
@@ -395,16 +447,63 @@ function Rates({ rates }: { rates: ItemRateInfo[] }) {
 }
 
 function RateList({ title, rates }: { title: string; rates: ItemRateInfo[] }) {
+  const plain = rates.filter((x) => !x.pool);
+  const pools = new Map<string, ItemRateInfo[]>();
+  for (const x of rates) if (x.pool) pools.set(x.pool, [...(pools.get(x.pool) ?? []), x]);
   return (
     <div className="rate-list">
       <h4 className="skill-title">{title}</h4>
-      {rates.map((x, i) => (
+      {plain.map((x, i) => (
         <div className="rate-row" key={`${x.item.id}-${i}`}>
           <ObjectRefChip objectRef={x.item} />
-          <span className="rate-value">{rateText(x)} / h</span>
+          <span className="rate-value">{rateText(x)}{rateText(x).startsWith("1 / ") ? "" : " / h"}</span>
           <span className="rate-when">
             {x.when}
-            {x.chance < 1 ? ` · ${(x.chance * 100).toFixed(x.chance < 0.01 ? 3 : 1)}%` : ""}
+            {x.chance < 1 ? ` · ${chanceText(x.chance)}` : ""}
+          </span>
+        </div>
+      ))}
+      {[...pools.entries()].map(([pool, list]) => {
+        const perHour = list.reduce((s, x) => s + x.perHour, 0);
+        const perCraft = list.reduce((s, x) => s + x.chance, 0);
+        const unit = list[0].when.replace(/^per /, "");
+        return (
+          <div className="rate-pool" key={pool}>
+            <div className="rate-pool-head">
+              <strong>Any {pool}</strong>
+              <span className="rate-value">{oneIn(perCraft)} {unit}s</span>
+              <span className="rate-when">about 1 every {hoursText(1 / perHour)}</span>
+            </div>
+            <div className="rate-pool-hint">When one drops it is one of these (weighted):</div>
+            {[...list]
+              .sort((a, b) => (b.share ?? 0) - (a.share ?? 0))
+              .map((x, i) => (
+                <div className="rate-row rate-row--pool" key={`${x.item.id}-${i}`}>
+                  <ObjectRefChip objectRef={x.item} />
+                  <span className="rate-value">{((x.share ?? 0) * 100).toFixed(1)}%</span>
+                  <span className="rate-when">
+                    {oneIn(x.chance)} {unit}s · 1 every {hoursText(1 / x.perHour)}
+                  </span>
+                </div>
+              ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ProgressList({ title, rates }: { title: string; rates: CalcProgressRate[] }) {
+  return (
+    <div className="rate-list">
+      <h4 className="skill-title">{title}</h4>
+      {rates.map((x) => (
+        <div className="rate-row" key={x.target.id}>
+          <ObjectRefChip objectRef={x.target} />
+          <span className="rate-value">{x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2)} / h</span>
+          <span className="rate-when">
+            {formatNumber(Math.round(x.perAction * 100) / 100)} {x.note} · lvl {x.level}/{x.cap}
+            {x.level >= x.cap ? " (maxed)" : x.hoursToNext != null ? ` · next level in ${hoursText(x.hoursToNext)}` : ""}
           </span>
         </div>
       ))}

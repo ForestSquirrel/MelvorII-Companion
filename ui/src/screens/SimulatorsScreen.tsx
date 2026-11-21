@@ -323,33 +323,29 @@ export function ToolbeltGrid({
 }
 
 export function ActionPicker({ setup, value, onChange, title = "What to do", levelLabel = "lvl" }: { setup: SimSetup; value?: string; onChange: (id: string) => void; title?: string; levelLabel?: string }) {
-  const groups = useMemo(() => {
-    const map = new Map<string, SimAction[]>();
+  // Grouped by area (groups in order of their lowest level), each group sorted by level.
+  const options = useMemo<IconOption[]>(() => {
+    const groups = new Map<string, SimAction[]>();
     for (const a of [...setup.actions].sort((x, y) => x.levelRequired - y.levelRequired)) {
       const g = a.group ?? setup.name;
-      map.set(g, [...(map.get(g) ?? []), a]);
+      groups.set(g, [...(groups.get(g) ?? []), a]);
     }
-    return [...map.entries()];
-  }, [setup]);
+    return [...groups.entries()].flatMap(([g, list]) =>
+      list.map((a) => ({
+        id: a.id,
+        name: a.name,
+        icon: a.icon,
+        group: g,
+        sub: `${levelLabel} ${a.levelRequired}${a.unlocked ? "" : " · locked"}`,
+        dim: !a.unlocked,
+      })),
+    );
+  }, [setup, levelLabel]);
   const action = setup.actions.find((a) => a.id === value);
   return (
     <section className="sim-section">
       <h4 className="skill-title">{title}</h4>
-      <div className="sim-action">
-        {action ? <ItemIcon icon={action.icon} name={action.name} size={32} /> : null}
-        <select className="select" value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
-          {groups.map(([g, list]) => (
-            <optgroup key={g} label={g}>
-              {list.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.unlocked ? "" : "🔒 "}
-                  {a.name} ({levelLabel} {a.levelRequired})
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-      </div>
+      <IconPicker value={value} options={options} placeholder="Choose…" title={title} onChange={(id) => id && onChange(id)} />
       {action && !action.unlocked ? <p className="sim-hint sim-hint--warn">You can't do this yet; the simulation shows what it would be like.</p> : null}
     </section>
   );

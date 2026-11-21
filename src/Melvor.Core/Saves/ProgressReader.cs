@@ -262,13 +262,15 @@ public static class MoreProgressReader
     /// <summary>Agility technique level curve (AgilityTechniqueExperienceTable), capped by the technique's LevelCap.</summary>
     public static int TechniqueLevel(double xp, int cap)
     {
-        static double XpFor(int level) => level < 1 ? 0
-            : Math.Floor(1.0 / 6 * (Math.Pow(level, 2) - level + 600 * ((Math.Pow(2, level / 3.25) - Math.Pow(2, 1260.0 / 4095)) / (Math.Pow(2, 1260.0 / 4095) - 1))));
         if (xp <= 0) return 1;
         int l = 1;
-        while (l < cap && XpFor(l + 1) <= xp) l++;
+        while (l < cap && TechniqueXpFor(l + 1) <= xp) l++;
         return l;
     }
+
+    /// <summary>Technique XP needed for a technique level (AgilityTechniqueExperienceTable).</summary>
+    public static double TechniqueXpFor(int level) => level < 1 ? 0
+        : Math.Floor(1.0 / 6 * (Math.Pow(level, 2) - level + 600 * ((Math.Pow(2, level / 3.25) - Math.Pow(2, 1260.0 / 4095)) / (Math.Pow(2, 1260.0 / 4095) - 1))));
 
     /// <summary>Journal level cap (HuntingAnimalJournalEntry._levelCap; 1 for animals not logged to the journal).</summary>
     public const int JournalLevelCap = 25;

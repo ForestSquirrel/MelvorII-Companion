@@ -2961,6 +2961,30 @@ button.sync-badge:focus-visible,
   font-size: 10.5px;
 }
 
+/* A weighted pool of items (e.g. anvil collectables): one header with the pool's odds, then each item's share */
+.rate-pool {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+
+.rate-pool-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.rate-pool-hint {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  margin: 2px 0;
+}
+
+.rate-row--pool {
+  padding-left: 4px;
+}
+
 /* Simulators */
 .sim-body {
   display: grid;
@@ -2999,12 +3023,6 @@ button.sync-badge:focus-visible,
 .sim-section .select {
   width: 100%;
   min-width: 0;
-}
-
-.sim-action {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 
 .sim-slot--changed .field-label::after {

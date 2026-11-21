@@ -4,7 +4,11 @@ using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc;
 
-public sealed record ItemRate(string ItemId, double PerHour, double Chance, int Quantity, string When);
+/// <summary>
+/// An item gained per hour. Pool: the name of a weighted roll this item is one outcome of (e.g. the
+/// Sacrificial Anvil's collectables); Share: this item's share of that pool's outcomes.
+/// </summary>
+public sealed record ItemRate(string ItemId, double PerHour, double Chance, int Quantity, string When, string? Pool = null, double Share = 0);
 
 public sealed record WoodcuttingResult(
     string RecipeId, string Name, string? Icon, int LevelRequired, bool Unlocked,

@@ -444,6 +444,21 @@ export interface ItemRateInfo {
   chance: number;
   quantity: number;
   when: string;
+  /** Name of a weighted roll this item is one outcome of (e.g. anvil collectables); shown as one block. */
+  pool?: string;
+  /** This item's share of its pool's outcomes (0–1). */
+  share?: number;
+}
+
+export interface CalcProgressRate {
+  target: ObjectRef;
+  perAction: number;
+  perHour: number;
+  level: number;
+  cap: number;
+  /** Hours to the next level; absent at the cap or without a save. */
+  hoursToNext?: number | null;
+  note: string;
 }
 
 export interface CalcColumn {
@@ -468,6 +483,8 @@ export interface CalcRow {
   risk?: "safe" | "careful" | "deadly";
   /** Objects shown as small icons next to the name (e.g. the trap). */
   tags?: ObjectRef[];
+  /** XP given to something other than the skill (agility techniques). */
+  progress?: CalcProgressRate[];
   levelRequired: number;
   requirement?: string;
   unlocked: boolean;
@@ -485,6 +502,10 @@ export interface CalcOption {
   choices: ObjectRef[];
   selected?: string;
   noneLabel?: string;
+  /** A single "on" choice shown as a checkbox labelled `label`. */
+  toggle?: boolean;
+  /** Tooltip explaining the option (e.g. what it does, why it is locked). */
+  hint?: string;
 }
 
 export interface CalcTable {

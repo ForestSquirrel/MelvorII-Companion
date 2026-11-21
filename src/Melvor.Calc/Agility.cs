@@ -7,11 +7,16 @@ namespace Melvor.Calc;
 public sealed record AgilityObstacleResult(string Id, string Name, string? Technique, int TechniqueLevel, double Difficulty,
     double SuccessChance, double IntervalMs, double Damage);
 
+/// <summary>Technique XP from completing a path: per completed run (raw, no modifiers) and per hour, with progress to the next level.</summary>
+public sealed record TechniqueXpRate(string TechniqueId, bool Primary, double XpPerRun, double XpPerHour,
+    int Level, int LevelCap, double Xp, double? XpToNextLevel, double? HoursToNextLevel);
+
 public sealed record AgilityResult(
     string CourseId, string PathId, string Name, string? Icon, string? Location, int LevelRequired, bool Unlocked,
     double SecondsPerRun, double CleanRunChance, double FailsPerRun, double DamagePerHour,
     double RunsPerHour, double XpPerRun, double XpPerHour, IReadOnlyList<AgilityObstacleResult> Obstacles,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown,
+    IReadOnlyList<TechniqueXpRate> Techniques);
 
 /// <summary>
 /// Agility, ported from AgilityActionComponent / ActiveAgilityCoursePath / ActiveAgilityObstacle (0.11.6).
@@ -20,6 +25,8 @@ public sealed record AgilityResult(
 /// skip the next obstacle; a fail damages (unless avoided) and restarts the path (paying the entry cost
 /// again) unless "repeat failed obstacle" rolls. When the technique level ≥ difficulty its DifficultyMet
 /// bonuses apply to that obstacle. Expected time per completed run is solved exactly as a Markov chain.
+/// Technique XP (<see cref="TechniqueXp"/>): on each completed run of a course with GivesTechniqueXP, every
+/// technique used by one of the path's obstacles gains raw max(1, BaseTechniqueExperience × (primary ? 1 : 0.25)).
 /// </summary>
 public static class Agility
 {
@@ -162,11 +169,50 @@ public static class Agility
         foreach (var o in obstacles)
             pa.Add($"Obstacle: {o.R.Name}", o.P, $"{(o.R.Technique is null ? "no technique" : $"{o.R.Technique} {o.R.TechniqueLevel} vs difficulty {o.R.Difficulty}")}, {o.T} ms, damage {o.R.Damage}");
 
+        var techniques = TechniqueXp(data, course, path, runs, techniqueXp);
+        foreach (var t in techniques)
+            pa.Add($"Technique XP: {data.Get("AgilityTechnique", t.TechniqueId)?.DisplayName ?? t.TechniqueId}", t.XpPerHour,
+                $"{t.XpPerRun:0.##} per run ({(t.Primary ? "primary technique" : "secondary: × 0.25")}) × {runs:0.#} runs / h; level {t.Level}/{t.LevelCap}");
+
         int lvl = ActionCtx.LevelRequired(course, Entity);
         string name = $"{course.DisplayName ?? course.Id} · {path.DisplayName ?? path.Id}";
         return new AgilityResult(course.Id, path.Id, name, course.Icon,
             location is null ? null : data.Get("AgilityLocation", location)?.DisplayName, lvl, level >= lvl,
-            runMs / 1000, clean, fails, damage * runs, runs, xp, runs * xp, obstacles.Select(o => o.R).ToList(), items, costs, pa.Breakdown);
+            runMs / 1000, clean, fails, damage * runs, runs, xp, runs * xp, obstacles.Select(o => o.R).ToList(), items, costs, pa.Breakdown, techniques);
+    }
+
+    /// <summary>
+    /// ActiveAgilityCoursePath.GetTechniqueExperience (0.11.6): nothing unless the course GivesTechniqueXP. The
+    /// primary technique is the most common Technique among the path's obstacles (a group of technique-less
+    /// obstacles counts too, so it can be none; ties go to the first one in path order). Every technique of an
+    /// obstacle on the path gains max(1, BaseTechniqueExperience × (primary ? 1 : 0.25)) raw XP per completed run.
+    /// XP keeps accruing past the LevelCap, but the level stops there.
+    /// </summary>
+    public static IReadOnlyList<TechniqueXpRate> TechniqueXp(GameData data, GameObject course, GameObject path, double runsPerHour,
+        IReadOnlyDictionary<string, double> techniqueXp)
+    {
+        if (!(course.Json.TryGetProperty("GivesTechniqueXP", out var g) && g.ValueKind == JsonValueKind.True)) return [];
+        var used = (path.Json.TryGetProperty("Obstacles", out var os) && os.ValueKind == JsonValueKind.Array ? os.EnumerateArray() : default)
+            .Select(x => x.GetString()).OfType<string>().Select(id => data.Get("AgilityObstacle", id)).OfType<GameObject>()
+            .Select(o => ActionCtx.Str(o.Json, "Technique")).ToList();
+        string? primary = used.GroupBy(t => t ?? "").OrderByDescending(gr => gr.Count()).FirstOrDefault()?.Key;
+        double baseXp = ActionCtx.Num(path.Json, "BaseTechniqueExperience");
+        var result = new List<TechniqueXpRate>();
+        foreach (var tech in data.OfType("AgilityTechnique"))
+        {
+            string id = used.FirstOrDefault(t => t is not null && data.Get("AgilityTechnique", t) == tech) ?? "";
+            if (id.Length == 0) continue;
+            bool isPrimary = id == primary;
+            double perRun = Math.Max(1, baseXp * (isPrimary ? 1 : 0.25));
+            int cap = (int)Math.Max(1, ActionCtx.Num(tech.Json, "LevelCap"));
+            double xp = techniqueXp.GetValueOrDefault(id);
+            int level = Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(xp, cap);
+            double? toNext = level >= cap ? null : Math.Max(0, Melvor.Core.Saves.MoreProgressReader.TechniqueXpFor(level + 1) - xp);
+            double perHour = perRun * runsPerHour;
+            result.Add(new TechniqueXpRate(id, isPrimary, perRun, perHour, level, cap, xp, toNext,
+                toNext is { } n && perHour > 0 ? n / perHour : null));
+        }
+        return result.OrderByDescending(t => t.Primary).ThenByDescending(t => t.XpPerHour).ToList();
     }
 
     /// <summary>

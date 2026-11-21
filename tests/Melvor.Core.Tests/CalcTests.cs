@@ -304,4 +304,113 @@ public class SkillCalcTests
             foreach (var r in Ranching.All(TestEnv.Data, mods, 99, care)) Ok(r.XpPerHour);
         Assert.Equal(22, Woodcutting.All(TestEnv.Data, skills, mods, 99).Count);
     }
+    [Fact]
+    public void Sacrificial_anvil_expectations_match_the_reward_rolls()
+    {
+        var anvil = new SacrificialAnvil("A", "Anvil", 49999, 1.1, 49999, 1.1, 2,
+            [("X", 1, 1, 3), ("Y", 1, 3, 1)], null, default);
+        Assert.Equal(0.49999, anvil.XpChance, 12);
+        Assert.Equal(1 + 0.49999 * 0.1, anvil.ExpectedXpFactor, 12);
+        // Sale value is truncated to whole currency as in game: 7 × 1.1 = 7.7 → 7.
+        Assert.Equal(7, anvil.ExpectedSale(1, 7), 12);
+        Assert.Equal((1 - 0.49999) * 100 + 0.49999 * 110, anvil.ExpectedSale(10, 10), 9);
+        var rates = anvil.CollectableRates(50_000, 2).ToList(); // 100k rolls / h
+        Assert.Equal(2 * 0.75, rates[0].PerHour, 9);       // 2 collectable rolls per 100k, weight 3/4, qty 1
+        Assert.Equal(2 * 0.25 * 2, rates[1].PerHour, 9);   // weight 1/4, average qty (1+3)/2
+        Assert.Equal(2 * 0.00002 * 0.75, rates[0].Chance, 12); // per craft (2 rolls)
+        Assert.Equal((0.75, "Anvil collectable"), (rates[0].Share, rates[0].Pool));
+        Assert.True(anvil.Allows(null));
+        Assert.False((anvil with { AllowedCategories = new HashSet<string> { "C" } }).Allows("D"));
+    }
+
+    [GameDataFact]
+    public void Sacrificial_anvil_sells_smithing_products()
+    {
+        var anvil = Assert.IsType<SacrificialAnvil>(ArtisanRewardMode.For(TestEnv.Data, "MelvorBase:Smithing"));
+        Assert.Null(ArtisanRewardMode.For(TestEnv.Data, "MelvorBase:Crafting"));
+        Assert.Equal(20, anvil.Collectables.Count);
+        var skills = new Melvor.Core.Data.Skills(TestEnv.Data, TestEnv.Index);
+        var mods = new ModifierSet();
+        var plain = Artisan.All(TestEnv.Data, skills, mods, "MelvorBase:Smithing", 99);
+        var sold = Artisan.All(TestEnv.Data, skills, mods, "MelvorBase:Smithing", 99, anvil);
+        Assert.Equal(plain.Count, sold.Count);
+        foreach (var (p, s) in plain.Zip(sold))
+        {
+            Assert.Equal(p.RecipeId, s.RecipeId);
+            Assert.Equal(p.CraftsPerHour, s.CraftsPerHour, 9);                    // speed unchanged
+            Assert.Equal(p.XpPerHour * anvil.ExpectedXpFactor, s.XpPerHour, 6);
+            Assert.Equal("MelvorBase:GoldPieces", s.CurrencyId);
+            // Quest recipes have a chance-0 placeholder product: nothing to sell.
+            Assert.Equal(p.Products.Any(x => x.Chance > 0), s.CurrencyPerHour > 0);
+            Assert.DoesNotContain(s.Products, x => p.Products.Any(q => q.ItemId == x.ItemId)); // products are not banked
+            Assert.All(s.Products, x => Assert.EndsWith("Collectable", x.ItemId));
+            Assert.Equal(p.Ingredients.Sum(x => x.PerHour), s.Ingredients.Sum(x => x.PerHour), 9);
+        }
+    }
+
+    [GameDataFact]
+    public void Astral_offerings_trade_beast_gear_for_gifts()
+    {
+        var offer = Assert.IsType<AstralOfferings>(ArtisanRewardMode.For(TestEnv.Data, "MelvorBase:Beastcrafting"));
+        Assert.Equal(1 - Math.Pow(0.99, 3), AstralOfferings.OfferChance(3), 12);
+        var skills = new Melvor.Core.Data.Skills(TestEnv.Data, TestEnv.Index);
+        var mods = new ModifierSet();
+        var plain = Artisan.All(TestEnv.Data, skills, mods, "MelvorBase:Beastcrafting", 99);
+        var offered = Artisan.All(TestEnv.Data, skills, mods, "MelvorBase:Beastcrafting", 99, offer);
+        int affected = 0;
+        foreach (var (p, o) in plain.Zip(offered))
+        {
+            Assert.Equal(p.XpPerHour, o.XpPerHour, 9);                                    // XP as normal either way
+            var recipe = TestEnv.Data.Get("ArtisanRecipe", p.RecipeId)!;
+            if (!offer.Allows(ActionCtx.Str(recipe.Json, "Category")))
+            {
+                Assert.Equal(0, o.RewardModeChance);
+                Assert.Equal(p.Products.Sum(x => x.PerHour), o.Products.Sum(x => x.PerHour), 9);
+                continue;
+            }
+            affected++;
+            double c = AstralOfferings.OfferChance((int)Math.Max(1, ActionCtx.Num(recipe.Json, "Steps")));
+            Assert.Equal(c, o.RewardModeChance, 12);
+            foreach (var x in p.Products)
+                Assert.Equal(x.PerHour * (1 - c), o.Products.First(y => y.ItemId == x.ItemId).PerHour, 9);
+            var gift = Assert.Single(o.Products, y => y.ItemId.Contains("GiftOfCeedyr"));
+            Assert.Equal(o.LevelRequired >= 80 ? "MelvorBase:CharitableGiftOfCeedyr" : "MelvorBase:SimpleGiftOfCeedyr", gift.ItemId);
+            Assert.Equal(o.CraftsPerHour * c, gift.PerHour, 9);
+        }
+        Assert.True(affected > 0);
+    }
+
+    [GameDataFact]
+    public void Agility_paths_give_technique_xp_to_their_obstacles_techniques()
+    {
+        var none = new Dictionary<string, double>();
+        int checkedPaths = 0;
+        foreach (var course in TestEnv.Data.OfType("AgilityCourse"))
+        {
+            bool gives = course.Json.TryGetProperty("GivesTechniqueXP", out var g) && g.ValueKind == JsonValueKind.True;
+            foreach (var pid in course.Json.GetProperty("Paths").EnumerateArray().Select(x => x.GetString()!))
+            {
+                var path = TestEnv.Data.Get("AgilityCoursePath", pid)!;
+                var rates = Agility.TechniqueXp(TestEnv.Data, course, path, 10, none);
+                if (!gives) { Assert.Empty(rates); continue; }
+                var used = path.Json.GetProperty("Obstacles").EnumerateArray()
+                    .Select(o => ActionCtx.Str(TestEnv.Data.Get("AgilityObstacle", o.GetString()!)!.Json, "Technique")).ToList();
+                Assert.Equal(used.OfType<string>().Distinct().Count(), rates.Count);
+                Assert.True(rates.Count(r => r.Primary) <= 1);
+                double baseXp = ActionCtx.Num(path.Json, "BaseTechniqueExperience");
+                foreach (var r in rates)
+                {
+                    Assert.Equal(Math.Max(1, baseXp * (r.Primary ? 1 : 0.25)), r.XpPerRun, 9);
+                    Assert.Equal(r.XpPerRun * 10, r.XpPerHour, 9);
+                    Assert.Equal(1, r.Level);
+                    Assert.Equal(Melvor.Core.Saves.MoreProgressReader.TechniqueXpFor(2), r.XpToNextLevel);
+                }
+                // The primary is the most common technique on the path (when technique-less obstacles aren't the majority).
+                var top = used.GroupBy(t => t ?? "").OrderByDescending(x => x.Count()).First().Key;
+                Assert.Equal(top.Length > 0, rates.Any(r => r.Primary && r.TechniqueId == top));
+                checkedPaths++;
+            }
+        }
+        Assert.True(checkedPaths > 0);
+    }
 }
