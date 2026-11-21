@@ -5,6 +5,7 @@ import { PetTooltipCard } from "../components/PetTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
+import type { LivePet } from "../api/types";
 import { formatNumber, formatProbability } from "../lib/format";
 
 export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
@@ -97,36 +98,7 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
           ) : null}
         </div>
 
-        <section className="live-pets" style={{ marginTop: 16 }}>
-          <h2 className="section-heading">Pets</h2>
-          <p className="sim-hint">
-            {s.pets.filter((p) => p.obtained).length} / {s.pets.length} obtained. The one for your current activity is highlighted.
-          </p>
-          <div className="live-grid">
-            {s.pets.map((p) => (
-              <RichTooltip key={p.id} className="live-pet-trigger" content={<PetTooltipCard pet={p} />} hoverDelay={80}>
-                <span
-                  className={["live-pet", p.obtained ? "live-pet--got" : "", p.chancePerHour != null ? "live-pet--live" : ""].filter(Boolean).join(" ")}
-                >
-                  <ItemIcon icon={p.icon} name={p.name} size={22} />
-                  <span className="live-pet-info">
-                    <span className="live-pet-name">{p.name}</span>
-                    {p.chanceHave != null && p.chanceMissing != null ? (
-                      <span className="live-sub" title="Cumulative odds at your current XP in this skill">
-                        having by now {formatProbability(p.chanceHave)} · not having by now {formatProbability(p.chanceMissing)}
-                      </span>
-                    ) : null}
-                    {p.chancePerHour != null ? (
-                      <span className="live-sub" title="Drop chance per hour at your current rate">
-                        {(p.chancePerHour * 100).toPrecision(2)}% / h now
-                      </span>
-                    ) : null}
-                  </span>
-                </span>
-              </RichTooltip>
-            ))}
-          </div>
-        </section>
+        <PetsSection pets={s.pets} />
       </div>
     </div>
   );
@@ -134,4 +106,93 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
 
 function Hours(h: number): string {
   return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${h.toFixed(1)} h` : `${(h / 24).toFixed(1)} d`;
+}
+
+function PetsSection({ pets }: { pets: LivePet[] }) {
+  const got = pets.filter((p) => p.obtained);
+  // The pet for the current activity first, then the most "overdue" ones.
+  const missing = pets
+    .filter((p) => !p.obtained)
+    .sort((a, b) => Number(b.chancePerHour != null) - Number(a.chancePerHour != null) || (b.chanceHave ?? -1) - (a.chanceHave ?? -1));
+  const pct = pets.length > 0 ? (got.length / pets.length) * 100 : 0;
+
+  return (
+    <section className="live-pets">
+      <div className="pets-head">
+        <h2 className="section-heading">Pets</h2>
+        <div className="pets-progress" title={`${got.length} of ${pets.length} pets obtained`}>
+          <div className="pets-progress-bar">
+            <div className="pets-progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+          <span className="pets-progress-label">
+            <strong>{got.length}</strong> / {pets.length}
+          </span>
+        </div>
+      </div>
+
+      {missing.length > 0 ? (
+        <>
+          <h3 className="pets-group-title">
+            Still hunting <span className="pets-group-count">{missing.length}</span>
+          </h3>
+          <div className="pets-grid">
+            {missing.map((p) => (
+              <PetTile key={p.id} pet={p} />
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {got.length > 0 ? (
+        <>
+          <h3 className="pets-group-title">
+            Collected <span className="pets-group-count">{got.length}</span>
+          </h3>
+          <div className="pets-grid">
+            {got.map((p) => (
+              <PetTile key={p.id} pet={p} />
+            ))}
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function PetTile({ pet: p }: { pet: LivePet }) {
+  const live = p.chancePerHour != null;
+  const cls = ["pet-tile", p.obtained ? "pet-tile--got" : "pet-tile--missing", live ? "pet-tile--live" : ""].filter(Boolean).join(" ");
+  return (
+    <RichTooltip className="pet-tile-trigger" content={<PetTooltipCard pet={p} />} hoverDelay={80}>
+      <div className={cls}>
+        <div className="pet-tile-icon">
+          <ItemIcon icon={p.icon} name={p.name} size={36} />
+          {p.obtained ? (
+            <span className="pet-tile-check" aria-label="Obtained">
+              ✓
+            </span>
+          ) : null}
+        </div>
+        <div className="pet-tile-body">
+          <div className="pet-tile-name">{p.name}</div>
+          {live ? (
+            <span className="pet-tile-live" title="Drop chance per hour at your current rate">
+              <span className="pet-tile-dot" />
+              {(p.chancePerHour! * 100).toPrecision(2)}% / h now
+            </span>
+          ) : null}
+          {!p.obtained && p.chanceHave != null ? (
+            <div className="pet-tile-luck" title="Odds you'd have it by now at your total XP in this skill">
+              <div className="pet-tile-luck-bar">
+                <div className="pet-tile-luck-fill" style={{ width: `${Math.min(100, p.chanceHave * 100)}%` }} />
+              </div>
+              <span className="pet-tile-luck-label">{formatProbability(p.chanceHave)} by now</span>
+            </div>
+          ) : null}
+          {p.obtained ? <span className="pet-tile-status">Obtained</span> : null}
+          {!p.obtained && p.chanceHave == null && !live ? <span className="pet-tile-status">Not found yet</span> : null}
+        </div>
+      </div>
+    </RichTooltip>
+  );
 }

@@ -1,0 +1,97 @@
+# BRIDGE.md — the C# ↔ UI bridge
+
+How the React/TypeScript frontend talks to the C# backend. The two sides are deliberately
+decoupled: the UI only knows an HTTP/JSON API, never the C# types, and the host only emits JSON
+DTOs, never DOM/React.
+
+## Transport
+
+- `Melvor.Host` (`src/Melvor.Host/ToolHost.cs`) runs an ASP.NET Core minimal API bound to
+  **`http://127.0.0.1:5177`** (loopback only, never exposed to the network).
+- JSON serialization is `System.Text.Json` with **camelCase** property names and **null values
+  omitted** (`WhenWritingNull`). Keep DTO property names camelCase-friendly on the C# side
+  (`CamelCase` policy handles PascalCase members).
+- Two URL namespaces:
+  - `/api/*` — JSON endpoints (status, saves, items, enemies, calculators, simulators, combat).
+  - `/icons/*` — game icons served from the cache (`webp`), with missing-art fallback to
+    `Assets/Icons/missing_artwork.webp`.
+
+## Two run modes
+
+| Mode | UI source | API |
+|---|---|---|
+| **Development** | Vite dev server (`npm run dev`) in a browser | Vite proxies `/api` and `/icons` to `127.0.0.1:5177` (`ui/vite.config.ts`) |
+| **Packaged** | `ui/dist` embedded in `MelvorCalc.exe` as resources | Host serves the files itself via `ManifestEmbeddedFileProvider` |
+
+The host detects the mode from `ToolHostOptions.UiFiles` (null in dev, an embedded file provider
+in the packaged exe). `src/Melvor.App` builds the embedded provider; `Melvor.Cli` runs the same
+host headless with no UI files.
+
+## The contract
+
+- **`ui/src/api/types.ts`** is the single source of truth for the wire shapes. Its comment header
+  says it mirrors what Core produces; UI code must `import` these types, never redefine shapes.
+- **`src/Melvor.Host/ApiModels.cs`** holds the C# DTO records that serialize to those shapes.
+- Keeping the two in sync is manual: when you change one side, update the other, and the
+  TypeScript build (`tsc -b`) plus `dotnet build` are the check.
+
+## Request flow
+
+```
+React component
+  → api.* helper (ui/src/api/client.ts)         // typed fetch wrapper, throws ApiError on non-2xx
+  → fetch("/api/...")                            // Vite proxy in dev; same-origin in the exe
+  → ToolHost route (MapGet/MapPost/MapPut)       // src/Melvor.Host/ToolHost.cs
+  → View (ItemView, EnemyView, CalcView, SimView, CombatView, …)
+       reads Core (GameData, ReverseIndex, SaveWatcher, Melvor.Calc) and projects to DTOs
+  → JSON (camelCase, null omitted)
+  → api.* parses into the types.ts shape
+```
+
+The **View objects** in `Melvor.Host` are the seam: they own no state except the dependencies
+handed to them in `ToolHost.Build` (`Lookups`, `SaveWatcher`, other views), and each method turns
+a domain question into a response DTO.
+
+## Save sync & status
+
+- `SaveWatcher` polls the selected `.sav` (mtime-based; WSL drvfs does not fire inotify) and holds
+  the last good read.
+- The UI polls `GET /api/status` every 3s (`ui/src/api/useHost.ts`) and reports
+  `noSave | selectSave | synced | reading | error`.
+- If the host is unreachable on the first poll, the UI falls back to **mock mode** (`ui/src/mock/`)
+  so `npm run dev` alone still renders.
+
+## Endpoints (source of truth: `ToolHost.cs`)
+
+| Method + path | Purpose |
+|---|---|
+| `GET /api/status` | Sync/version/connection status |
+| `GET /api/saves`, `PUT /api/saves/selected` | List save slots; select the active save |
+| `GET /api/items`, `GET /api/items/{id}`, `GET /api/items/{id}/tree` | Item list, detail, acquisition tree |
+| `GET /api/enemies`, `GET /api/enemies/{id}`, `GET /api/areas` | Enemies and combat areas/dungeons |
+| `GET /api/tags`, `GET /api/equipment`, `GET /api/quests` | Tags, gear state, quests |
+| `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |
+| `GET /api/live`, `GET /api/money` | Live activity, money-making |
+| `POST /api/combat`, `POST /api/combat/setup`, `POST /api/combat/optimize` | Combat calculator + optimizer |
+| `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators |
+| `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
+
+Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
+
+## Adding / changing an endpoint
+
+1. Decide the response shape and add/adjust it in **`ui/src/api/types.ts`**.
+2. Add/adjust the matching **DTO record(s)** in `src/Melvor.Host/ApiModels.cs`.
+3. Add a route in `ToolHost.Build` and a method on the relevant **View** that builds the DTO from
+   Core/Calc data.
+4. Add the typed helper to **`ui/src/api/client.ts`**.
+5. Verify: `dotnet test`, `ui` typecheck/build (`npm run build`), then `tools/publish.sh` (see
+   `AGENTS.md`). If symbols changed, reindex with codebase-memory-mcp.
+
+## Gotchas
+
+- Object IDs cross the wire as full form `MelvorBase:Foo`; the host qualifies bare ids with
+  `GameData.Qualify("MelvorBase", id)` and the UI encodes them (`encodeURIComponent`) in paths.
+- Icons: data stores `res://` paths without the scheme (e.g. `Assets/Items/CopperOre.png`); the
+  host serves them with a `.webp` extension — use `iconUrl()` from `ui/src/api/icons.ts`.
+- `204 No Content` (`PUT /api/saves/selected`) deserializes to `undefined` on the client.
