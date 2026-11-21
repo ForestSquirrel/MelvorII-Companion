@@ -105,6 +105,63 @@ public class FormatTests
         Assert.Equal(0, bank["T:Gem"]);
     }
 
+    /// <summary>
+    /// A version-31 save with an Agility Action component, so ReadAgilityCurrentPath can be tested
+    /// without a real save caught mid-run. <paramref name="course"/>/<paramref name="path"/> are the
+    /// current course/path ids; when course is null the save is idle (no current course).
+    /// </summary>
+    private static byte[] SyntheticAgilitySave(string? course, string? path)
+    {
+        static byte[] Region(Action<BinaryWriter> body)
+        {
+            var ms = new MemoryStream();
+            body(new BinaryWriter(ms, Encoding.UTF8));
+            return ms.ToArray();
+        }
+        byte[] action = Region(w =>
+        {
+            w.Write(true);                       // ActionComponent.IsStarted
+            w.Write(false);                      // has selected location
+            w.Write(course is not null);         // has current course
+            if (course is not null)
+            {
+                w.Write(course);
+                w.Write(path is not null);       // has current path
+                if (path is not null) w.Write(path);
+            }
+            w.Write(0);                          // per-course state count (not read here)
+        });
+        byte[] agilityEntity = Region(w =>
+        {
+            w.Write(1); w.Write("Action"); w.Write(action.Length); w.Write(action);
+        });
+        byte[] raw = Region(w =>
+        {
+            w.Write(31);
+            w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
+            w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
+            w.Write("Agility"); w.Write(""); w.Write(course is null ? "" : "Climb 3"); w.Write("");
+            w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
+            w.Write(1); w.Write("MelvorBase:Agility"); w.Write(agilityEntity.Length); w.Write(agilityEntity);
+            w.Write(new byte[16]); // trailing global state, ignored
+        });
+        var outMs = new MemoryStream();
+        var brotli = new BrotliStream(outMs, CompressionLevel.Optimal);
+        brotli.Write(raw);
+        brotli.Flush(); // like the game: flushed, never disposed, so no end marker
+        return outMs.ToArray();
+    }
+
+    [Fact]
+    public void ReadAgilityCurrentPath_reads_the_current_course_and_path()
+    {
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticAgilitySave("MelvorBase:Climb3", "MelvorBase:Climb3AdvancedPath")));
+        Assert.Equal(("MelvorBase:Climb3", "MelvorBase:Climb3AdvancedPath"), save.ReadAgilityCurrentPath());
+
+        var idle = SaveFile.Parse(SaveFile.Decompress(SyntheticAgilitySave(null, null)));
+        Assert.Equal(((string?)null, (string?)null), idle.ReadAgilityCurrentPath());
+    }
+
     [Fact]
     public void Save_loads_from_export_string()
     {

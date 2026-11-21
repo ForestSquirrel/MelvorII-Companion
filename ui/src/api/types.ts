@@ -527,8 +527,20 @@ export interface QuestStep {
   id: string;
   description: string;
   state: "Inactive" | "Active" | "Complete";
-  /** Readable goals and costs: "Kill Sea Griffin ×10", "Give SeaGriffin Arrow ×100". */
-  goals: string[];
+  /** Goals and costs: "Kill [Sea Griffin] ×10", "Give [Sea Griffin Arrow] ×100". */
+  goals: QuestPart[];
+}
+
+/** "before [ref ×quantity] after"; plain text when ref is absent. */
+export interface QuestPart {
+  before?: string;
+  ref?: ObjectRef;
+  quantity?: number;
+  after?: string;
+  /** Joined to the previous part with "or". */
+  or?: boolean;
+  /** Item a non-item chip (recipe, purchase) opens on Ctrl+click. */
+  jump?: string;
 }
 
 // ---------- Live & Stats ----------
@@ -540,6 +552,10 @@ export interface LivePet {
   obtained: boolean;
   /** Drop odds per hour for the activity you're doing now (only the matching pet). */
   chancePerHour?: number;
+  /** Cumulative odds at your current total XP in this skill: 1 − e^(−X/ScaleFactor). */
+  chanceHave?: number;
+  /** Cumulative odds of still being dry: e^(−X/ScaleFactor). */
+  chanceMissing?: number;
   /** What the pet does. */
   effects: EffectLine[];
 }
@@ -570,6 +586,7 @@ export interface MoneyRow {
   name: string;
   icon?: IconPath;
   skill: string;
+  skillIcon: IconPath;
   detail?: string;
   /** Currency gained directly per hour (Thieving, combat GP drops). */
   rawGp: number;
@@ -577,6 +594,16 @@ export interface MoneyRow {
   sellGp: number;
   /** Selling the main product counting the whole production chain from scratch. */
   chainGp: number;
+  /** The enemy (combat) or the main item sold (skilling): where the action chip jumps to. */
+  target?: ObjectRef;
+  /** Items sold, most GP per hour first. */
+  sells: MoneyItem[];
+}
+
+export interface MoneyItem {
+  item: ObjectRef;
+  perHour: number;
+  gpPerHour: number;
 }
 
 export interface Money {
@@ -591,6 +618,8 @@ export interface Quest {
   description?: string;
   state: "Unstarted" | "InProgress" | "Completed" | "Claimed";
   requirement?: string;
+  /** The same requirements as chips. */
+  requirements: QuestPart[];
   /** Can be finished with what's unlocked now (levels, areas, purchases — not the bank). */
   completable: boolean;
   /** What stops it (the first step/task/level in the way), when not completable. */

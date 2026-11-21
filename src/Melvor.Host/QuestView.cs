@@ -33,7 +33,7 @@ internal sealed class QuestView(Lookups lk, SaveWatcher? save)
             string questState = progress?.State.ToString() ?? QuestState.Unstarted.ToString();
             list.Add(new QuestDto(
                 q.Id, q.DisplayName ?? Skills.Name(q.Id), q.Icon, Category(q), Lookups.PlainText(Description(q)),
-                questState, Skills.DescribeRequirements(q), completable.Contains(q.Id),
+                questState, Skills.DescribeRequirements(q), RequirementParts(q.Json), completable.Contains(q.Id),
                 blocked.GetValueOrDefault(q.Id), Steps(q, progress)));
         }
         return list;
@@ -65,7 +65,7 @@ internal sealed class QuestView(Lookups lk, SaveWatcher? save)
         {
             string stepId = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             string desc = step.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? Lookups.PlainText(d.GetString() ?? "") ?? "" : "";
-            var goals = new List<string>();
+            var goals = new List<QuestPartDto>();
             if (step.TryGetProperty("TasksInOrder", out var tasks) && tasks.ValueKind == JsonValueKind.Array)
                 foreach (var task in tasks.EnumerateArray())
                     goals.AddRange(TaskLines(task));
@@ -86,9 +86,9 @@ internal sealed class QuestView(Lookups lk, SaveWatcher? save)
         return "Inactive";
     }
 
-    private IReadOnlyList<string> TaskLines(JsonElement task)
+    private IReadOnlyList<QuestPartDto> TaskLines(JsonElement task)
     {
-        var lines = new List<string>();
+        var lines = new List<QuestPartDto>();
         if (task.TryGetProperty("Goals", out var goals) && goals.ValueKind == JsonValueKind.Array)
             foreach (var g in goals.EnumerateArray())
                 lines.Add(GoalLine(g));
@@ -96,34 +96,105 @@ internal sealed class QuestView(Lookups lk, SaveWatcher? save)
             && costs.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
             foreach (var c in items.EnumerateArray())
                 if (Str(c, "Item") is { } item)
-                    lines.Add($"Give {Name(item)} ×{Num(c, "Quantity"):0}");
+                    lines.Add(new QuestPartDto("Give", lk.Ref("Item", item), Num(c, "Quantity"), null));
         if (task.TryGetProperty("ConditionGoals", out var cg) && cg.ValueKind == JsonValueKind.Array && cg.GetArrayLength() > 0)
-        {
-            using var doc = JsonDocument.Parse($"{{\"Requirements\":{cg.GetRawText()}}}");
-            var req = Skills.DescribeRequirements(new GameObject("", "", doc.RootElement));
-            if (req is not null) lines.Add(req);
-        }
-        return lines;
+            lines.AddRange(Requirements(cg));
+        return lines.Select(WithJump).ToList();
     }
 
-    private string GoalLine(JsonElement goal)
+    /// <summary>Goal data keys that name an object, with the type to look it up as (null = whatever has that id).</summary>
+    private static readonly (string Key, string? Type)[] GoalTargets =
+    [
+        ("Item", "Item"), ("Enemy", "Enemy"), ("Dungeon", "Dungeon"), ("Recipe", null), ("Target", null),
+        ("Animal", "HuntingAnimal"), ("Course", "AgilityCourse"), ("Event", "AstrologyTimedEvent"),
+    ];
+
+    private QuestPartDto GoalLine(JsonElement goal)
     {
         string type = Str(goal, "Type") ?? "";
         var d = goal.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
         double max = Num(d, "MaxProgress");
-        string qty = max > 1 ? $" ×{max:0}" : "";
-        string? target = null;
-        foreach (var key in new[] { "Item", "Enemy", "Dungeon", "Recipe", "Target", "Animal", "Course", "Event" })
-            if (Str(d, key) is { } t) { target = t; break; }
-        string name = target is null ? Skills.Humanize(type) : Name(target);
+        double? qty = max > 1 ? max : null;
+        ObjectRefDto? target = null;
+        foreach (var (key, t) in GoalTargets)
+            if (Str(d, key) is { } id) { target = RefOf(t, id); break; }
         return type switch
         {
-            "MelvorBase:CombatKillEnemy" => $"Kill {name}{qty}",
-            "MelvorBase:CompleteDungeon" => $"Complete {name}{qty}",
-            "MelvorBase:ActionGainItem" => $"Get {name}{qty}{(SkillOf(d) is { } s ? $" ({s})" : "")}",
-            _ => $"{Skills.Humanize(type)}{(target is null ? "" : $" {name}")}{qty}",
+            "MelvorBase:CombatKillEnemy" => new("Kill", target, qty, null),
+            "MelvorBase:CompleteDungeon" => new("Complete", target, qty, null),
+            "MelvorBase:ActionGainItem" => new("Get", target, qty, SkillOf(d) is { } s ? $"({s})" : null),
+            _ => new(Skills.Humanize(type), target, qty, null),
         };
     }
+
+    private ObjectRefDto RefOf(string? type, string id) =>
+        type is not null && Data.Get(type, id) is not null ? lk.Ref(type, id)
+        : Data.ById(id).FirstOrDefault() is { } o ? lk.Ref(o.Type, id)
+        : lk.Ref(type ?? "Unknown", id);
+
+    /// <summary>The quest's own requirements (all three requirement lists) as parts.</summary>
+    private IReadOnlyList<QuestPartDto> RequirementParts(JsonElement json)
+    {
+        var parts = new List<QuestPartDto>();
+        foreach (var key in new[] { "Requirements", "UnlockRequirements", "AccessRequirements" })
+            if (json.TryGetProperty(key, out var reqs) && reqs.ValueKind == JsonValueKind.Array)
+                parts.AddRange(Requirements(reqs));
+        return parts;
+    }
+
+    /// <summary>
+    /// Requirements whose subject is a game object become chips ("Kill [Enemy] ×10", "[Item] equipped");
+    /// the rest fall back to the readable text.
+    /// </summary>
+    private IEnumerable<QuestPartDto> Requirements(JsonElement reqs)
+    {
+        foreach (var req in reqs.EnumerateArray())
+        {
+            if (Str(req, "Type") is not { } tag) continue;
+            var d = req.TryGetProperty("Data", out var data) && data.ValueKind == JsonValueKind.Object ? data : default;
+            bool or = d.ValueKind == JsonValueKind.Object && d.TryGetProperty("IsOr", out var o) && o.ValueKind == JsonValueKind.True;
+            double v = Num(d, "Value");
+            double? count = v > 1 ? v : null;
+            string? stat = Str(d, "Statistic");
+            QuestPartDto? part = Melvor.Core.Data.Skills.Name(tag) switch
+            {
+                "Level" when SkillEntity(d) is { } skill => new(null, SkillRef(skill), null, $"level {Num(d, "Level"):0}"),
+                "ShopPurchase" when Str(d, "ShopPurchase") is { } sp => new("Bought", RefOf("ShopPurchase", sp), Num(d, "Amount") > 1 ? Num(d, "Amount") : null, null),
+                "ItemStatistic" when Str(d, "Item") is { } it && stat == "MelvorBase:BankItemFound" && v <= 1 => new("Found", RefOf("Item", it), null, null),
+                "ItemStatistic" when Str(d, "Item") is { } it => new($"{Skills.Humanize(stat)}:", RefOf("Item", it), null, $"≥ {v:0.##}"),
+                "QuestComplete" when Str(d, "Quest") is { } q => new("Completed quest", RefOf("Quest", q), null, null),
+                "QuestStepActive" when Str(d, "Quest") is { } q => new("During quest", RefOf("Quest", q), null, $"(step {Num(d, "Step") + 1:0})"),
+                "ToolbeltItemEquipped" when Str(d, "Item") is { } it => new(null, RefOf("Item", it), null, "in toolbelt"),
+                "EquipmentItemEquipped" when Str(d, "Item") is { } it => new(null, RefOf("Item", it), null, "equipped"),
+                "EnemyStatistic" when Str(d, "Enemy") is { } en => stat switch
+                {
+                    "MelvorBase:CombatEnemyKilled" => new("Kill", RefOf("Enemy", en), count, null),
+                    "MelvorBase:EnemyTasksCompleted" => new($"{v:0.##} slayer tasks:", RefOf("Enemy", en), null, null),
+                    _ => new($"{Skills.Humanize(stat)}:", RefOf("Enemy", en), null, $"≥ {v:0.##}"),
+                },
+                "DungeonStatistic" when Str(d, "Dungeon") is { } dg => stat == "MelvorBase:CombatDungeonCompleted"
+                    ? new("Complete", RefOf("Dungeon", dg), count, null)
+                    : new($"{Skills.Humanize(stat)}:", RefOf("Dungeon", dg), null, $"≥ {v:0.##}"),
+                "FarmingRecipe" when Str(d, "Recipe") is { } r => new("Harvest", RefOf("FarmingRecipe", r), count, null),
+                "AgilityCourseStatistic" when Str(d, "Course") is { } c => new("Complete", RefOf("AgilityCourse", c), count, null),
+                "AstrologyEventStatistic" when Str(d, "Event") is { } e => new("Observe", RefOf("AstrologyTimedEvent", e), count, null),
+                _ => null,
+            };
+            yield return WithJump((part ?? new QuestPartDto(Skills.DescribeRequirement(tag, d), null, null, null)) with { Or = or });
+        }
+    }
+
+    /// <summary>A recipe or shop purchase chip opens the item it makes or sells.</summary>
+    private QuestPartDto WithJump(QuestPartDto p) =>
+        p.Ref is { } r && r.Type is not ("Item" or "Enemy" or "Dungeon" or "CombatArea" or "Skill" or "Quest") && lk.Index.MainOutputOf(r.Type, r.Id) is { } item
+            ? p with { Jump = item }
+            : p;
+
+    private static string? SkillEntity(JsonElement d) =>
+        d.ValueKind == JsonValueKind.Object && d.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object ? Str(c, "Entity") : null;
+
+    private static ObjectRefDto SkillRef(string skill) =>
+        new(skill, "Skill", Melvor.Core.Data.Skills.Name(skill), Melvor.Core.Data.Skills.Icon(skill));
 
     private string? SkillOf(JsonElement d)
     {

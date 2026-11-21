@@ -37,7 +37,9 @@ internal sealed class MoneyView(Lookups lk)
                     double sell = r.Items.Sum(i => SellGp(i.Item.Id) * i.PerHour);
                     double chain = ChainGp(skill.Key, r, sell, unitHours);
                     if (raw <= 0 && sell <= 0 && chain <= 0) continue;
-                    rows.Add(new MoneyRowDto(r.Id, r.Name, r.Icon, skill.Name, r.Group, raw, sell, chain));
+                    var sells = Sells(r.Items);
+                    rows.Add(new MoneyRowDto(r.Id, r.Name, r.Icon, skill.Name, skill.Icon, r.Group, raw, sell, chain,
+                        sells.FirstOrDefault()?.Item, sells));
                 }
             }
 
@@ -51,7 +53,8 @@ internal sealed class MoneyView(Lookups lk)
                     double raw = e.Values.TryGetValue("gp", out var gp) ? gp ?? 0 : 0;
                     double sell = e.Drops.Sum(d => SellGp(d.Item.Id) * d.PerHour);
                     if (raw <= 0 && sell <= 0) continue;
-                    rows.Add(new MoneyRowDto(e.Id, e.Name, e.Icon, "Combat", e.Area, raw, sell, sell));
+                    rows.Add(new MoneyRowDto(e.Id, e.Name, e.Icon, "Combat", Melvor.Core.Data.Skills.Icon("MelvorBase:Attack"), e.Area,
+                        raw, sell, sell, lk.Ref("Enemy", e.Id), Sells(e.Drops)));
                 }
             }
             catch { /* combat needs a save; skip when there isn't one */ }
@@ -80,6 +83,15 @@ internal sealed class MoneyView(Lookups lk)
         }
         return total;
     }
+
+    /// <summary>Items that sell for GP, merged by item, most GP per hour first.</summary>
+    private List<MoneyItemDto> Sells(IEnumerable<ItemRateDto> rates) =>
+        rates.Where(x => x.Item.Id != GoldPieces && double.IsFinite(x.PerHour))
+            .GroupBy(x => x.Item.Id)
+            .Select(g => new MoneyItemDto(g.First().Item, g.Sum(x => x.PerHour), SellGp(g.Key) * g.Sum(x => x.PerHour)))
+            .Where(x => x.GpPerHour > 0)
+            .OrderByDescending(x => x.GpPerHour)
+            .ToList();
 
     /// <summary>The GP a shop pays for one item (only Gold Pieces; other currencies don't count).</summary>
     private double SellGp(string itemId)

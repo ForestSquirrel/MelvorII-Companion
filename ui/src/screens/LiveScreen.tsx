@@ -5,7 +5,7 @@ import { PetTooltipCard } from "../components/PetTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import { formatNumber } from "../lib/format";
+import { formatNumber, formatProbability } from "../lib/format";
 
 export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
@@ -109,12 +109,19 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                   className={["live-pet", p.obtained ? "live-pet--got" : "", p.chancePerHour != null ? "live-pet--live" : ""].filter(Boolean).join(" ")}
                 >
                   <ItemIcon icon={p.icon} name={p.name} size={22} />
-                  <span>{p.name}</span>
-                  {p.chancePerHour != null ? (
-                    <span className="live-sub" title="Drop chance per hour at your current rate">
-                      {(p.chancePerHour * 100).toPrecision(2)}% / h
-                    </span>
-                  ) : null}
+                  <span className="live-pet-info">
+                    <span className="live-pet-name">{p.name}</span>
+                    {p.chanceHave != null && p.chanceMissing != null ? (
+                      <span className="live-sub" title="Cumulative odds at your current XP in this skill">
+                        having by now {formatProbability(p.chanceHave)} · not having by now {formatProbability(p.chanceMissing)}
+                      </span>
+                    ) : null}
+                    {p.chancePerHour != null ? (
+                      <span className="live-sub" title="Drop chance per hour at your current rate">
+                        {(p.chancePerHour * 100).toPrecision(2)}% / h now
+                      </span>
+                    ) : null}
+                  </span>
                 </span>
               </RichTooltip>
             ))}

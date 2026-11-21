@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { Quest } from "../api/types";
+import type { Quest, QuestPart } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
+import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 
@@ -17,6 +18,15 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
   const quests = useFetch(hostConnected ? api.quests : null, `quests@${version}`);
   const [open, setOpen] = useState<string | undefined>();
   const [hideDone, setHideDone] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Ctrl+click on a quest chip: show that quest (even if it's a hidden completed one) and scroll to it.
+  const openQuest = useCallback((id: string) => {
+    setHideDone(false);
+    setOpen(id);
+    requestAnimationFrame(() =>
+      scrollRef.current?.querySelector(`[data-quest="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }),
+    );
+  }, []);
 
   const list = quests.value ?? [];
   const shown = useMemo(() => list.filter((q) => !hideDone || q.state !== "Claimed"), [list, hideDone]);
@@ -53,7 +63,7 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
         </label>
       </header>
 
-      <div className="quests-scroll">
+      <div className="quests-scroll" ref={scrollRef}>
         {categories.map((cat) => (
           <section className="quest-category" key={cat.name}>
             <h2 className="section-heading">
@@ -61,7 +71,13 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
             </h2>
             <div className="quest-list">
               {cat.items.map((q) => (
-                <QuestCard key={q.id} q={q} open={open === q.id} onToggle={() => setOpen(open === q.id ? undefined : q.id)} />
+                <QuestCard
+                  key={q.id}
+                  q={q}
+                  open={open === q.id}
+                  onToggle={() => setOpen(open === q.id ? undefined : q.id)}
+                  onOpenQuest={openQuest}
+                />
               ))}
             </div>
           </section>
@@ -71,10 +87,11 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
   );
 }
 
-function QuestCard({ q, open, onToggle }: { q: Quest; open: boolean; onToggle: () => void }) {
+function QuestCard(props: { q: Quest; open: boolean; onToggle: () => void; onOpenQuest: (id: string) => void }) {
+  const { q, open, onToggle, onOpenQuest } = props;
   const done = q.state === "Claimed";
   return (
-    <div className={["quest-card", done ? "quest-card--done" : "", open ? "quest-card--open" : ""].filter(Boolean).join(" ")}>
+    <div data-quest={q.id} className={["quest-card", done ? "quest-card--done" : "", open ? "quest-card--open" : ""].filter(Boolean).join(" ")}>
       <button type="button" className="quest-card-head" onClick={onToggle}>
         <ItemIcon icon={q.icon ?? "Assets/Icons/Quests.png"} name={q.name} size={26} />
         <span className="quest-card-name">
@@ -90,7 +107,14 @@ function QuestCard({ q, open, onToggle }: { q: Quest; open: boolean; onToggle: (
       {open ? (
         <div className="quest-card-body">
           {q.description ? <p className="quest-description">{q.description}</p> : null}
-          {q.requirement ? <p className="quest-req">Requires: {q.requirement}</p> : null}
+          {q.requirements.length > 0 ? (
+            <div className="quest-req">
+              <span className="quest-req-label">Requires</span>
+              <PartList parts={q.requirements} onOpenQuest={onOpenQuest} />
+            </div>
+          ) : q.requirement ? (
+            <p className="quest-req">Requires: {q.requirement}</p>
+          ) : null}
           <ol className="quest-steps">
             {q.steps.map((s, i) => (
               <li key={s.id} className={["quest-step", `quest-step--${s.state.toLowerCase()}`].join(" ")}>
@@ -102,7 +126,9 @@ function QuestCard({ q, open, onToggle }: { q: Quest; open: boolean; onToggle: (
                 {s.goals.length > 0 ? (
                   <ul className="quest-goals">
                     {s.goals.map((g, j) => (
-                      <li key={j}>{g}</li>
+                      <li key={j}>
+                        <Part p={g} onOpenQuest={onOpenQuest} />
+                      </li>
                     ))}
                   </ul>
                 ) : null}
@@ -112,5 +138,37 @@ function QuestCard({ q, open, onToggle }: { q: Quest; open: boolean; onToggle: (
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** "Kill [Sea Griffin ×10]": verb, a jumpable/hoverable chip, then any trailing note. */
+function Part({ p, onOpenQuest }: { p: QuestPart; onOpenQuest: (id: string) => void }) {
+  return (
+    <span className="quest-part">
+      {p.before ? <span className="quest-part-text">{p.before}</span> : null}
+      {p.ref ? (
+        <ObjectRefChip
+          objectRef={p.ref}
+          quantity={p.quantity}
+          jump={p.jump}
+          onJump={p.ref.type === "Quest" ? () => onOpenQuest(p.ref!.id) : undefined}
+        />
+      ) : null}
+      {p.after ? <span className="quest-part-text">{p.after}</span> : null}
+    </span>
+  );
+}
+
+/** Requirements in a row, joined with "and"/"or" like the game. */
+function PartList({ parts, onOpenQuest }: { parts: QuestPart[]; onOpenQuest: (id: string) => void }) {
+  return (
+    <span className="quest-part-list">
+      {parts.map((p, i) => (
+        <span key={i} className="quest-part-item">
+          {i > 0 ? <span className="quest-part-join">{p.or ? "or" : "and"}</span> : null}
+          <Part p={p} onOpenQuest={onOpenQuest} />
+        </span>
+      ))}
+    </span>
   );
 }

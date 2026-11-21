@@ -1,19 +1,26 @@
-import { Fragment, useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { MoneyRow } from "../api/types";
+import type { MoneyRow, ObjectRef } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
+import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 
 type Mode = "raw" | "selling";
 
+const OVERALL = "";
+const TOP_CHOICES = [5, 10, 20, 0] as const; // 0 = all
+const SELLS_SHOWN = 3;
+
 export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
-  const { version } = useGameData();
+  const { version, lookup } = useGameData();
+  const gpIcon = lookup("MelvorBase:GoldPieces", "Item")?.icon;
   const money = useFetch(hostConnected ? api.money : null, `money@${version}`);
   const [mode, setMode] = useState<Mode>("selling");
   const [count, setCount] = useState<number>(10);
   const [fullChain, setFullChain] = useState(false);
+  const [skill, setSkill] = useState<string>(OVERALL);
 
   const value = useCallback(
     (r: MoneyRow) => (mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp),
@@ -25,10 +32,15 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
     return [...list].sort((a, b) => value(b) - value(a) || a.name.localeCompare(b.name));
   }, [money.value, mode, value]);
 
+  // One chip per skill, best earner first (rows are already sorted, so list[0] is each skill's best).
   const skills = useMemo(() => {
-    const map = new Map<string, MoneyRow[]>();
-    for (const r of rows) map.set(r.skill, [...(map.get(r.skill) ?? []), r]);
-    return [...map.entries()].map(([name, list]) => ({ name, list })).sort((a, b) => value(b.list[0]) - value(a.list[0]));
+    const map = new Map<string, { name: string; icon: string; list: MoneyRow[] }>();
+    for (const r of rows) {
+      const s = map.get(r.skill) ?? { name: r.skill, icon: r.skillIcon, list: [] };
+      s.list.push(r);
+      map.set(r.skill, s);
+    }
+    return [...map.values()].sort((a, b) => value(b.list[0]) - value(a.list[0]));
   }, [rows, value]);
 
   if (!hostConnected) {
@@ -43,7 +55,10 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
   }
   if (!money.value) return <p className="empty-inline">{money.error ?? "Crunching the numbers…"}</p>;
 
-  const overall = rows.slice(0, count);
+  // A skill that drops out (e.g. no raw money) falls back to the overall list.
+  const picked = skills.find((s) => s.name === skill);
+  const list = picked ? picked.list : rows;
+  const shown = count > 0 ? list.slice(0, count) : list;
 
   return (
     <div className="screen money-screen">
@@ -56,28 +71,50 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
         </div>
       </header>
 
+      <div className="tabs calc-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!picked}
+          className={!picked ? "tab tab--active" : "tab"}
+          onClick={() => setSkill(OVERALL)}
+        >
+          <ItemIcon icon={gpIcon} name="Overall" size={16} />
+          Overall
+          <span className="tab-count">{rows.length}</span>
+        </button>
+        {skills.map((s) => (
+          <button
+            key={s.name}
+            type="button"
+            role="tab"
+            aria-selected={picked?.name === s.name}
+            className={picked?.name === s.name ? "tab tab--active" : "tab"}
+            onClick={() => setSkill(s.name)}
+          >
+            <ItemIcon icon={s.icon} name={s.name} size={16} />
+            {s.name}
+            <span className="tab-count">{s.list.length}</span>
+          </button>
+        ))}
+      </div>
+
       <div className="money-scroll">
-        <div className="money-cols">
+        <div className="calc-controls money-controls">
           <div className="field field--inline">
             <span className="field-label">Show</span>
-            <div className="tabs calc-tabs" role="tablist">
-              <button type="button" className={mode === "raw" ? "tab tab--active" : "tab"} onClick={() => setMode("raw")}>
-                Raw money
-              </button>
-              <button type="button" className={mode === "selling" ? "tab tab--active" : "tab"} onClick={() => setMode("selling")}>
-                Selling
-              </button>
-            </div>
+            <Segmented
+              value={mode}
+              options={[
+                { value: "raw", label: "Raw money" },
+                { value: "selling", label: "Selling" },
+              ]}
+              onChange={setMode}
+            />
           </div>
           <div className="field field--inline">
             <span className="field-label">Top</span>
-            <div className="tabs calc-tabs" role="tablist">
-              {[5, 10, 20].map((n) => (
-                <button key={n} type="button" className={count === n ? "tab tab--active" : "tab"} onClick={() => setCount(n)}>
-                  {n}
-                </button>
-              ))}
-            </div>
+            <Segmented value={count} options={TOP_CHOICES.map((n) => ({ value: n, label: n === 0 ? "All" : String(n) }))} onChange={setCount} />
           </div>
           {mode === "selling" ? (
             <label className="toggle" title="Count the whole production chain from raw materials, not just the final action">
@@ -85,61 +122,109 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
               Full chain
             </label>
           ) : null}
+          <span className="money-showing">
+            {shown.length} of {list.length}
+          </span>
         </div>
 
-        <section className="money-section">
-          <h2 className="section-heading">Overall best</h2>
-          <MoneyTable rows={overall} mode={mode} fullChain={fullChain} />
-        </section>
-
-        {skills.map((s) => (
-          <section className="money-section" key={s.name}>
-            <h2 className="section-heading">{s.name}</h2>
-            <MoneyTable rows={s.list.slice(0, count)} mode={mode} fullChain={fullChain} />
-          </section>
-        ))}
+        <MoneyTable rows={shown} mode={mode} fullChain={fullChain} showSkill={!picked} />
       </div>
     </div>
   );
 }
 
-function MoneyTable({ rows, mode, fullChain }: { rows: MoneyRow[]; mode: Mode; fullChain: boolean }) {
+function Segmented<T extends string | number>(props: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="segmented" role="radiogroup">
+      {props.options.map((o) => (
+        <button
+          key={String(o.value)}
+          type="button"
+          role="radio"
+          aria-checked={props.value === o.value}
+          className={props.value === o.value ? "segmented-btn segmented-btn--active" : "segmented-btn"}
+          onClick={() => props.onChange(o.value)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function gp(v: number): string {
+  return v > 0 ? formatNumber(Math.round(v)) : "—";
+}
+
+/** The action as a chip: combat rows jump to the enemy, skilling rows to the main item they sell. */
+function actionRef(r: MoneyRow): { objectRef: ObjectRef; jump?: string } {
+  if (r.target?.type === "Enemy") return { objectRef: { ...r.target, name: r.name, icon: r.icon ?? r.target.icon } };
+  return { objectRef: { id: r.id, type: "Action", name: r.name, icon: r.icon }, jump: r.target?.id };
+}
+
+function MoneyTable({ rows, mode, fullChain, showSkill }: { rows: MoneyRow[]; mode: Mode; fullChain: boolean; showSkill: boolean }) {
+  const selling = mode === "selling";
   const total = (r: MoneyRow) => (mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp);
   const loot = (r: MoneyRow) => (fullChain ? r.chainGp : r.sellGp);
+  const cols = selling ? 6 : 4;
   return (
-    <table className="calc-table">
+    <table className="calc-table money-table">
+      <colgroup>
+        <col className="money-col-rank" />
+        <col className="money-col-action" />
+        <col />
+        <col className="money-col-num" />
+        {selling ? <col className="money-col-num" /> : null}
+        {selling ? <col className="money-col-num" /> : null}
+      </colgroup>
       <thead>
         <tr>
+          <th className="num">#</th>
           <th>Action</th>
-          <th className="sortable sorted">GP / h</th>
-          {mode === "selling" ? <th>Raw money / h</th> : null}
-          {mode === "selling" ? <th>{fullChain ? "Full chain / h" : "Loot sold / h"}</th> : null}
+          <th>{selling ? "Sells / h" : "Where"}</th>
+          <th className="num sorted">GP / h</th>
+          {selling ? <th className="num">Raw money / h</th> : null}
+          {selling ? <th className="num">{fullChain ? "Full chain / h" : "Loot sold / h"}</th> : null}
         </tr>
       </thead>
       <tbody>
-        {rows.map((r) => (
-          <Fragment key={`${r.skill}:${r.id}`}>
-            <tr>
+        {rows.map((r, i) => {
+          const a = actionRef(r);
+          const where = showSkill ? [r.skill, r.detail].filter(Boolean).join(" · ") : r.detail;
+          return (
+            <tr key={`${r.skill}:${r.id}`} className={i === 0 ? "calc-row--best" : undefined}>
+              <td className="num money-rank">{i + 1}</td>
               <td>
-                <span className="calc-name">
-                  <ItemIcon icon={r.icon} name={r.name} size={22} />
-                  <span>
-                    {r.name}
-                    {r.detail ? <span className="calc-group">{r.detail}</span> : null}
-                  </span>
+                <span className="money-action">
+                  {showSkill ? <ItemIcon icon={r.skillIcon} name={r.skill} size={14} /> : null}
+                  <ObjectRefChip objectRef={a.objectRef} jump={a.jump} />
                 </span>
+                {selling && where ? <span className="calc-group money-where">{where}</span> : null}
               </td>
-              <td>
-                <strong>{formatNumber(Math.round(total(r)))}</strong>
+              <td className="money-sells">
+                {selling ? (
+                  <>
+                    {r.sells.slice(0, SELLS_SHOWN).map((s) => (
+                      <ObjectRefChip key={s.item.id} objectRef={s.item} quantity={Math.round(s.perHour)} />
+                    ))}
+                    {r.sells.length > SELLS_SHOWN ? <span className="calc-more">+{r.sells.length - SELLS_SHOWN}</span> : null}
+                    {r.sells.length === 0 ? <span className="money-none">—</span> : null}
+                  </>
+                ) : (
+                  <span className="money-where-inline">{where ?? "—"}</span>
+                )}
               </td>
-              {mode === "selling" ? <td>{r.rawGp > 0 ? formatNumber(Math.round(r.rawGp)) : "—"}</td> : null}
-              {mode === "selling" ? <td>{loot(r) > 0 ? formatNumber(Math.round(loot(r))) : "—"}</td> : null}
+              <td className="num">
+                <strong>{gp(total(r))}</strong>
+              </td>
+              {selling ? <td className="num">{gp(r.rawGp)}</td> : null}
+              {selling ? <td className="num">{gp(loot(r))}</td> : null}
             </tr>
-          </Fragment>
-        ))}
+          );
+        })}
         {rows.length === 0 ? (
           <tr>
-            <td colSpan={mode === "selling" ? 4 : 2} className="empty-inline">
+            <td colSpan={cols} className="empty-inline">
               Nothing here yet.
             </td>
           </tr>

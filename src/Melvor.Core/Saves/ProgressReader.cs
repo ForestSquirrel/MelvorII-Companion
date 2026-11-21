@@ -240,6 +240,25 @@ public static class MoreProgressReader
         return result;
     }
 
+    /// <summary>
+    /// The agility course + path currently being run, read from the save's Agility Action component
+    /// (AgilityActionComponent.ReadFrom, after ActionComponent's IsStarted bool): bool hasLocation
+    /// [AgilityLocation], bool hasCourse [AgilityCourse, bool hasPath [AgilityCoursePath]], then the
+    /// per-course state and the action timer. The save header's ActiveActionName is only the course
+    /// (CurrentDescription = the course), so the exact path has to come from here.
+    /// </summary>
+    public static (string? Course, string? Path) ReadAgilityCurrentPath(this SaveFile save)
+    {
+        if (!save.HasComponent("MelvorBase:Agility", "Action")) return (null, null);
+        using var r = save.OpenComponent("MelvorBase:Agility", "Action");
+        r.ReadBoolean();                       // ActionComponent.IsStarted
+        if (r.ReadBoolean()) r.ReadString();   // selected location (has + id)
+        if (!r.ReadBoolean()) return (null, null); // no current course → idle
+        string? course = r.ReadString();
+        string? path = r.ReadBoolean() ? r.ReadString() : null;
+        return (course, path);
+    }
+
     /// <summary>Agility technique level curve (AgilityTechniqueExperienceTable), capped by the technique's LevelCap.</summary>
     public static int TechniqueLevel(double xp, int cap)
     {

@@ -1,7 +1,7 @@
 # Extracted from the game: copyrighted, regenerate with tools/extract_game.py
 cache/
 # ILSpy output of GamesByMalcs.Melvor2.dll (reference only)
-ref/decompiled/
+ref/
 # Build output
 bin/
 obj/

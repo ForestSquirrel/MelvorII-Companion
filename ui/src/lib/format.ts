@@ -15,6 +15,22 @@ export function formatChance(chance: number): string {
   return `${percent.toFixed(1)}%`;
 }
 
+/**
+ * A probability in [0, 1] as a percentage, keeping the tail visible (small values keep
+ * significant digits, near-100% doesn't collapse to "100%"). Used for cumulative pet odds.
+ */
+export function formatProbability(p: number): string {
+  if (!Number.isFinite(p)) return "—";
+  const v = p * 100;
+  if (v <= 0) return "0%";
+  if (v >= 99.9995) return "≈100%";
+  if (v < 0.0005) return "≈0%";
+  if (v < 0.1) return `${v.toPrecision(2)}%`; // 0.034%
+  if (v < 1) return `${v.toFixed(2)}%`; // 0.34%
+  if (v < 99.95) return `${v.toFixed(1)}%`; // 36.8%
+  return `${v.toFixed(2)}%`; // 99.97%
+}
+
 export function formatOwned(owned: number | undefined): string {
   return owned === undefined ? "—" : formatNumber(owned);
 }

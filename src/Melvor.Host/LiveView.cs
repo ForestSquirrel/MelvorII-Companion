@@ -36,7 +36,7 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         {
             skillKey = key;
             var table = Calc.Table(key, new Dictionary<string, string?>());
-            activity = table?.Rows.FirstOrDefault(r => NameMatches(r.Name, header.ActiveActionName) || r.Id.EndsWith(":" + header.ActiveActionName, StringComparison.Ordinal));
+            activity = FindActivity(table, key, header.ActiveActionName, current);
             if (activity is not null)
             {
                 xpPerHour = activity.Values.TryGetValue("xp", out var x) ? x : null;
@@ -61,6 +61,31 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
             actionId, header.ActiveActionName, StripRes(header.ActiveActionIcon), kind,
             skillKey, level, xp, xpPerHour, hoursToNext, activityNote,
             Loadout(current, entityId), Pets(state, entityId, xpPerHour), activity);
+    }
+
+    /// <summary>
+    /// The calculator row for what the save says the player is doing. Agility is special: the save's
+    /// "active action" is the course (CurrentDescription = the course), while the calculator rows are
+    /// per path, so read the exact course + path from the agility Action component and match by id.
+    /// </summary>
+    private CalcRowDto? FindActivity(CalcTableDto? table, string key, string activeActionName, SaveFile save)
+    {
+        if (table is null) return null;
+        if (key == "agility")
+        {
+            var (course, path) = save.ReadAgilityCurrentPath();
+            if (course is not null && path is not null)
+            {
+                string full = $"{course}/{path}";
+                var exact = table.Rows.FirstOrDefault(r => r.Id == full);
+                if (exact is not null) return exact;
+            }
+            if (course is not null)
+                return table.Rows.FirstOrDefault(r => r.Id.StartsWith(course + "/", StringComparison.Ordinal));
+            return null;
+        }
+        return table.Rows.FirstOrDefault(r => NameMatches(r.Name, activeActionName)
+            || r.Id.EndsWith(":" + activeActionName, StringComparison.Ordinal));
     }
 
     private static string? NextNodeNote(CalcRowDto row)
@@ -96,18 +121,39 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         foreach (var pet in Data.OfType("Pet"))
         {
             bool obtained = state.Pets.Contains(pet.Id);
+            var (triggerEntity, scaleFactor) = TriggerOf(pet.Json);
+
+            // Drop odds per hour for the current activity (only the pet of the skill being trained).
             double? perHour = null;
             if (!obtained && entityId is not null && xpPerHour is { } xph and > 0
-                && pet.Json.TryGetProperty("Trigger", out var trig) && trig.ValueKind == System.Text.Json.JsonValueKind.Object
-                && trig.TryGetProperty("Data", out var d) && d.ValueKind == System.Text.Json.JsonValueKind.Object
-                && d.TryGetProperty("Component", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
-                && c.TryGetProperty("Entity", out var e) && e.GetString() == entityId
-                && d.TryGetProperty("ScaleFactor", out var sf) && sf.ValueKind == System.Text.Json.JsonValueKind.Number && sf.GetDouble() > 0)
-                perHour = xph / sf.GetDouble();
+                && triggerEntity == entityId && scaleFactor > 0)
+                perHour = xph / scaleFactor;
+
+            // Cumulative odds at the player's current total XP in that skill: P(have) = 1 − e^(−X/SF).
+            double? chanceHave = null, chanceMissing = null;
+            if (triggerEntity is not null && scaleFactor > 0
+                && state.Xp.TryGetValue(triggerEntity, out var totalXp) && totalXp >= 0)
+            {
+                chanceMissing = Math.Exp(-totalXp / scaleFactor);
+                chanceHave = 1 - chanceMissing;
+            }
+
             result.Add(new LivePetDto(pet.Id, pet.DisplayName ?? Skills.Name(pet.Id), pet.Icon, obtained, perHour,
-                pet.Json.TryGetProperty("Bonuses", out var b) ? lk.Lines(b) : []));
+                chanceHave, chanceMissing, pet.Json.TryGetProperty("Bonuses", out var b) ? lk.Lines(b) : []));
         }
         return result.OrderByDescending(p => p.Obtained).ThenBy(p => p.Name, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>The skill entity and scale factor a ChancePerExperience pet listens to, or (null, 0).</summary>
+    private static (string? Entity, double ScaleFactor) TriggerOf(System.Text.Json.JsonElement pet)
+    {
+        if (pet.TryGetProperty("Trigger", out var trig) && trig.ValueKind == System.Text.Json.JsonValueKind.Object
+            && trig.TryGetProperty("Data", out var d) && d.ValueKind == System.Text.Json.JsonValueKind.Object
+            && d.TryGetProperty("Component", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
+            && c.TryGetProperty("Entity", out var e) && e.ValueKind == System.Text.Json.JsonValueKind.String
+            && d.TryGetProperty("ScaleFactor", out var sf) && sf.ValueKind == System.Text.Json.JsonValueKind.Number)
+            return (e.GetString(), sf.GetDouble());
+        return (null, 0);
     }
 
     private string? ResolveEntity(string name, string? icon)

@@ -114,7 +114,8 @@ public sealed class Skills
         return text.Length == 0 ? null : text.ToString();
     }
 
-    private string DescribeRequirement(string tag, JsonElement d)
+    /// <summary>One requirement (its Type tag and Data block) as readable text.</summary>
+    public string DescribeRequirement(string tag, JsonElement d)
     {
         string? Str(string k) => d.ValueKind == JsonValueKind.Object && d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         double? Num(string k) => d.ValueKind == JsonValueKind.Object && d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;

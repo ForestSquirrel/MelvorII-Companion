@@ -140,15 +140,27 @@ public sealed record SelectSaveRequest(string Id);
 
 // ---------- Quests ----------
 
-public sealed record QuestStepDto(string Id, string Description, string State, IReadOnlyList<string> Goals);
+/// <summary>
+/// One goal or requirement as "Before [chip ×Quantity] After"; Ref is null for plain text (Before only).
+/// Or: joined to the previous part with "or" instead of "and". Jump: the item a non-item chip opens (a recipe's product).
+/// </summary>
+public sealed record QuestPartDto(string? Before, ObjectRefDto? Ref, double? Quantity, string? After, bool Or = false, string? Jump = null);
+
+public sealed record QuestStepDto(string Id, string Description, string State, IReadOnlyList<QuestPartDto> Goals);
 
 public sealed record QuestDto(
     string Id, string Name, string? Icon, string Category, string? Description, string State,
-    string? Requirement, bool Completable, string? Blocker, IReadOnlyList<QuestStepDto> Steps);
+    string? Requirement, IReadOnlyList<QuestPartDto> Requirements, bool Completable, string? Blocker, IReadOnlyList<QuestStepDto> Steps);
 
 // ---------- Live & Stats ----------
 
-public sealed record LivePetDto(string Id, string Name, string? Icon, bool Obtained, double? ChancePerHour, IReadOnlyList<EffectLineDto> Effects);
+public sealed record LivePetDto(
+    string Id, string Name, string? Icon, bool Obtained, double? ChancePerHour,
+    /// <summary>Cumulative odds at the player's current total XP in the pet's skill: 1 − e^(−X/ScaleFactor).</summary>
+    double? ChanceHave,
+    /// <summary>Cumulative odds of still being dry: e^(−X/ScaleFactor).</summary>
+    double? ChanceMissing,
+    IReadOnlyList<EffectLineDto> Effects);
 
 public sealed record LiveDto(
     string? EntityId, string EntityName, string? EntityIcon,
@@ -159,6 +171,11 @@ public sealed record LiveDto(
 
 // ---------- Money making ----------
 
-public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Skill, string? Detail, double RawGp, double SellGp, double ChainGp);
+/// <param name="Target">What the row is: the enemy for combat, else the main item it sells (for the jump chip).</param>
+/// <param name="Sells">Each sold item with its amount and GP per hour (final action), most GP first.</param>
+public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Skill, string SkillIcon, string? Detail,
+    double RawGp, double SellGp, double ChainGp, ObjectRefDto? Target, IReadOnlyList<MoneyItemDto> Sells);
+
+public sealed record MoneyItemDto(ObjectRefDto Item, double PerHour, double GpPerHour);
 
 public sealed record MoneyDto(IReadOnlyList<MoneyRowDto> Rows);

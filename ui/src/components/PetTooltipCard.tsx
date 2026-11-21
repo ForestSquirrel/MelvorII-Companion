@@ -1,8 +1,9 @@
 import type { LivePet } from "../api/types";
+import { formatProbability } from "../lib/format";
 import { EffectText } from "./EffectText";
 import { ItemIcon } from "./ItemIcon";
 
-/** Hover card for a pet: obtained status, live drop odds and what the pet does. */
+/** Hover card for a pet: obtained status, live drop odds, cumulative odds and what the pet does. */
 export function PetTooltipCard({ pet }: { pet: LivePet }) {
   return (
     <div className="item-tooltip pet-tooltip">
@@ -22,6 +23,14 @@ export function PetTooltipCard({ pet }: { pet: LivePet }) {
           <>
             <span className="item-tooltip-label">Chance now</span>
             <span className="item-tooltip-value">{(pet.chancePerHour * 100).toPrecision(2)}% / h</span>
+          </>
+        ) : null}
+        {pet.chanceHave != null && pet.chanceMissing != null ? (
+          <>
+            <span className="item-tooltip-label">Having by now</span>
+            <span className="item-tooltip-value">{formatProbability(pet.chanceHave)}</span>
+            <span className="item-tooltip-label">Not having by now</span>
+            <span className="item-tooltip-value">{formatProbability(pet.chanceMissing)}</span>
           </>
         ) : null}
       </div>
