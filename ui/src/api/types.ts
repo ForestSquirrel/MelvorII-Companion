@@ -588,7 +588,8 @@ export interface LiveState {
   actionId?: string;
   actionName?: string;
   actionIcon?: IconPath;
-  kind: "skill" | "combat" | "other";
+  /** "idle" when the save has no active action (only the collections are filled). */
+  kind: "skill" | "combat" | "other" | "idle";
   skill?: string;
   level: number;
   xp: number;
@@ -598,6 +599,37 @@ export interface LiveState {
   loadout: ObjectRef[];
   pets: LivePet[];
   activity?: CalcRow;
+  /** Every openable item, most opened first. */
+  openables: LiveOpenable[];
+}
+
+/** An openable item (chest, geode, bird nest…) with how many you have opened. */
+export interface LiveOpenable {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  /** Times opened (BankItemOpened statistic). */
+  opened: number;
+  /** How many are in the bank now. */
+  owned: number;
+  drops: LiveOpenableDrop[];
+}
+
+export interface LiveOpenableDrop {
+  ref: ObjectRef;
+  min?: number;
+  max?: number;
+  /** Per opening (share of one table roll). Undefined for fixed drops (every opening). */
+  chance?: number;
+  fixed: boolean;
+  /** Whether the game counts the item as found; undefined for currency. */
+  found?: boolean;
+  /** Expected quantity received over all openings so far. */
+  expected: number;
+  /** Odds of having seen it at least once by now: 1 − (1 − p)^n. */
+  chanceHave: number;
+  /** Odds of still being dry: (1 − p)^n. */
+  chanceMissing: number;
 }
 
 // ---------- Money making ----------

@@ -167,7 +167,20 @@ public sealed record LiveDto(
     string? ActionId, string? ActionName, string? ActionIcon, string Kind,
     string? Skill, int Level, double Xp, double? XpPerHour, double? HoursToNextLevel,
     string? ActivityNote, IReadOnlyList<ObjectRefDto> Loadout, IReadOnlyList<LivePetDto> Pets,
-    CalcRowDto? Activity);
+    CalcRowDto? Activity, IReadOnlyList<LiveOpenableDto> Openables);
+
+/// <summary>An openable item with how many the player has opened (BankItemOpened statistic).</summary>
+public sealed record LiveOpenableDto(
+    string Id, string Name, string? Icon, double Opened, long Owned, IReadOnlyList<LiveOpenableDropDto> Drops);
+
+/// <param name="Chance">Per opening (weight share of one table roll); null for AlwaysDrops (every opening).</param>
+/// <param name="Found">Whether the game counts the item as found; null for non-item drops (currency).</param>
+/// <param name="Expected">Expected quantity received over all openings so far.</param>
+/// <param name="ChanceHave">Odds of having seen it at least once in that many openings: 1 − (1 − p)^n.</param>
+/// <param name="ChanceMissing">Odds of still being dry: (1 − p)^n.</param>
+public sealed record LiveOpenableDropDto(
+    ObjectRefDto Ref, double? Min, double? Max, double? Chance, bool Fixed, bool? Found,
+    double Expected, double ChanceHave, double ChanceMissing);
 
 // ---------- Money making ----------
 

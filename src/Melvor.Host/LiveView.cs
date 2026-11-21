@@ -1,4 +1,5 @@
 using Melvor.Core.Data;
+using Melvor.Core.Index;
 using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
@@ -6,7 +7,8 @@ namespace Melvor.Host;
 
 /// <summary>
 /// The Live & Stats workspace: what the save says the player is doing right now, the calculator row
-/// for that one action, time to the next level, and the pets (with the live drop odds).
+/// for that one action, time to the next level, the pets (with the live drop odds) and the openable
+/// items (times opened and the odds of having seen each of their drops).
 /// </summary>
 internal sealed class LiveView(Lookups lk, SaveWatcher? save)
 {
@@ -19,9 +21,12 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         var current = save?.Current;
         if (current is null) return null;
         var header = current.Header;
-        if (string.IsNullOrEmpty(header.ActiveEntityName)) return null;
-
         var state = new PlayerState(current);
+        // Idle character: no activity, but the pet and openable collections still apply.
+        if (string.IsNullOrEmpty(header.ActiveEntityName))
+            return new LiveDto(null, "Idle", null, null, null, null, "idle", null, 0, 0, null, null, null,
+                [], Pets(state, null, null), null, Openables(current));
+
         var entityId = ResolveEntity(header.ActiveEntityName, header.ActiveEntityIcon);
         string entityName = entityId is null ? header.ActiveEntityName : Skills.Name(entityId);
         string kind = entityId == "MelvorBase:Combat" ? "combat" : entityId is not null ? "skill" : "other";
@@ -60,7 +65,7 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
             entityId, entityName, StripRes(header.ActiveEntityIcon),
             actionId, header.ActiveActionName, StripRes(header.ActiveActionIcon), kind,
             skillKey, level, xp, xpPerHour, hoursToNext, activityNote,
-            Loadout(current, entityId), Pets(state, entityId, xpPerHour), activity);
+            Loadout(current, entityId), Pets(state, entityId, xpPerHour), activity, Openables(current));
     }
 
     /// <summary>
@@ -142,6 +147,56 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
                 chanceHave, chanceMissing, pet.Json.TryGetProperty("Bonuses", out var b) ? lk.Lines(b) : []));
         }
         return result.OrderByDescending(p => p.Obtained).ThenBy(p => p.Name, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// Every openable item (chests, geodes, bird nests, survey findings…) with how many the player has
+    /// opened and, per possible drop, the odds of having seen it by now. ItemOpeningComponent.OpenItem:
+    /// each opening rolls the weighted DropTable once and grants every AlwaysDrops entry, so a drop with
+    /// per-opening chance p has P(seen in n openings) = 1 − (1 − p)^n.
+    /// </summary>
+    private IReadOnlyList<LiveOpenableDto> Openables(SaveFile current)
+    {
+        var opened = current.ReadOpenedItems();
+        var found = current.ReadFoundItems();
+        var bank = save?.Bank;
+        var result = new List<LiveOpenableDto>();
+        foreach (var item in Data.OfType("Item"))
+        {
+            if (!item.Json.TryGetProperty("Capabilities", out var caps) || caps.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !caps.TryGetProperty("MelvorBase:Openable", out _))
+                continue;
+            var edges = lk.Index.Outgoing(item.Id)
+                .Where(e => e.SourceType == "Item" && e.Role.IsSource() && e.Path.Contains("Openable", StringComparison.Ordinal)
+                    && e.TargetType is not null)
+                .ToList();
+            if (edges.Count == 0) continue;
+            double n = opened.GetValueOrDefault(item.Id);
+
+            // The same item can sit in the table more than once (different quantities): one roll, so
+            // its per-opening chance is the sum of its entries' shares.
+            var drops = edges
+                .GroupBy(e => (Type: e.TargetType!, e.TargetId, Fixed: e.Path.Contains("AlwaysDrops", StringComparison.Ordinal)))
+                .Select(g =>
+                {
+                    double p = g.Key.Fixed ? 1 : Math.Min(1, g.Sum(e => e.Chance ?? 0));
+                    double? min = g.Min(e => e.Quantity ?? e.MinQuantity);
+                    double? max = g.Max(e => e.Quantity ?? e.MaxQuantity ?? e.MinQuantity);
+                    double avgQty = g.Sum(e => (e.Chance ?? 1) * ((e.Quantity ?? ((e.MinQuantity ?? 1) + (e.MaxQuantity ?? e.MinQuantity ?? 1)) / 2)))
+                        / Math.Max(1e-12, g.Sum(e => e.Chance ?? 1));
+                    double missing = n <= 0 ? 1 : Math.Pow(1 - p, n);
+                    bool? isFound = g.Key.Type == "Item" ? found.Contains(g.Key.TargetId) : null;
+                    return new LiveOpenableDropDto(lk.Ref(g.Key.Type, g.Key.TargetId), min, max == min ? null : max,
+                        g.Key.Fixed ? null : p, g.Key.Fixed, isFound, n * p * avgQty, 1 - missing, missing);
+                })
+                .OrderByDescending(d => d.Fixed).ThenByDescending(d => d.Chance ?? 1)
+                .ThenBy(d => d.Ref.Name, StringComparer.Ordinal)
+                .ToList();
+
+            result.Add(new LiveOpenableDto(item.Id, item.DisplayName ?? lk.NameOf(item.Id), item.Icon, n,
+                bank?.GetValueOrDefault(item.Id) ?? 0, drops));
+        }
+        return result.OrderByDescending(o => o.Opened).ThenBy(o => o.Name, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>The skill entity and scale factor a ChancePerExperience pet listens to, or (null, 0).</summary>

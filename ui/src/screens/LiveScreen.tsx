@@ -1,16 +1,38 @@
+import { useState } from "react";
 import { api } from "../api/client";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
+import { OpenableTooltipCard } from "../components/OpenableTooltipCard";
 import { PetTooltipCard } from "../components/PetTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import type { LivePet } from "../api/types";
+import type { LiveOpenable, LivePet } from "../api/types";
 import { formatNumber, formatProbability } from "../lib/format";
+
+type Collection = "pets" | "openables";
+const COLLECTION_KEY = "live.collection";
+
+function loadCollection(): Collection {
+  try {
+    return localStorage.getItem(COLLECTION_KEY) === "openables" ? "openables" : "pets";
+  } catch {
+    return "pets";
+  }
+}
 
 export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
   const live = useFetch(hostConnected ? api.live : null, `live@${version}`);
+  const [collection, setCollectionState] = useState<Collection>(loadCollection);
+  const setCollection = (c: Collection) => {
+    setCollectionState(c);
+    try {
+      localStorage.setItem(COLLECTION_KEY, c);
+    } catch {
+      // per-viewer convenience only
+    }
+  };
 
   if (!hostConnected) {
     return (
@@ -35,70 +57,128 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
       </header>
 
       <div className="live-scroll">
-        <div className="live-now">
-          <ItemIcon icon={s.actionIcon ?? s.entityIcon} name={s.actionName ?? s.entityName} size={48} />
-          <div>
-            <div className="live-stat">
-              {s.actionName ?? s.entityName}
-              <span className="live-sub"> · {s.entityName}</span>
+        {s.kind === "idle" ? (
+          <IdleCard />
+        ) : (
+          <>
+            <div className="live-now">
+              <ItemIcon icon={s.actionIcon ?? s.entityIcon} name={s.actionName ?? s.entityName} size={48} />
+              <div>
+                <div className="live-stat">
+                  {s.actionName ?? s.entityName}
+                  <span className="live-sub"> · {s.entityName}</span>
+                </div>
+                <div className="live-sub">Level {s.level}</div>
+              </div>
             </div>
-            <div className="live-sub">Level {s.level}</div>
-          </div>
-        </div>
 
-        <div className="live-grid" style={{ marginTop: 16 }}>
-          <div className="live-card">
-            <h3>Progress</h3>
-            <div className="live-rows">
-              <div className="live-row">
-                <span className="k">XP / h</span>
-                <span className="v">{s.xpPerHour != null ? formatNumber(Math.round(s.xpPerHour)) : "—"}</span>
+            <div className="live-grid" style={{ marginTop: 16 }}>
+              <div className="live-card">
+                <h3>Progress</h3>
+                <div className="live-rows">
+                  <div className="live-row">
+                    <span className="k">XP / h</span>
+                    <span className="v">{s.xpPerHour != null ? formatNumber(Math.round(s.xpPerHour)) : "—"}</span>
+                  </div>
+                  <div className="live-row">
+                    <span className="k">Next level</span>
+                    <span className="v">{s.hoursToNextLevel != null ? Hours(s.hoursToNextLevel) : "—"}</span>
+                  </div>
+                  {s.activityNote ? (
+                    <div className="live-row">
+                      <span className="k">Next unlock</span>
+                      <span className="v">{s.activityNote}</span>
+                    </div>
+                  ) : null}
+                </div>
               </div>
-              <div className="live-row">
-                <span className="k">Next level</span>
-                <span className="v">{s.hoursToNextLevel != null ? Hours(s.hoursToNextLevel) : "—"}</span>
+
+              <div className="live-card">
+                <h3>Current loadout</h3>
+                {s.loadout.length === 0 ? (
+                  <p className="empty-inline">Nothing equipped.</p>
+                ) : (
+                  <div className="live-rows">
+                    {s.loadout.map((o) => (
+                      <div className="live-row" key={o.id}>
+                        <ObjectRefChip objectRef={o} />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-              {s.activityNote ? (
-                <div className="live-row">
-                  <span className="k">Next unlock</span>
-                  <span className="v">{s.activityNote}</span>
+
+              {s.activity ? (
+                <div className="live-card">
+                  <h3>This activity gives / h</h3>
+                  <div className="live-rows">
+                    {s.activity.items.map((x, i) => (
+                      <div className="live-row" key={`${x.item.id}-${i}`}>
+                        <ObjectRefChip objectRef={x.item} />
+                        <span className="v">{x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2)}</span>
+                      </div>
+                    ))}
+                    {s.activity.items.length === 0 ? <p className="empty-inline">No item drops.</p> : null}
+                  </div>
                 </div>
               ) : null}
             </div>
-          </div>
+          </>
+        )}
 
-          <div className="live-card">
-            <h3>Current loadout</h3>
-            {s.loadout.length === 0 ? (
-              <p className="empty-inline">Nothing equipped.</p>
-            ) : (
-              <div className="live-rows">
-                {s.loadout.map((o) => (
-                  <div className="live-row" key={o.id}>
-                    <ObjectRefChip objectRef={o} />
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {s.activity ? (
-            <div className="live-card">
-              <h3>This activity gives / h</h3>
-              <div className="live-rows">
-                {s.activity.items.map((x, i) => (
-                  <div className="live-row" key={`${x.item.id}-${i}`}>
-                    <ObjectRefChip objectRef={x.item} />
-                    <span className="v">{x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2)}</span>
-                  </div>
-                ))}
-                {s.activity.items.length === 0 ? <p className="empty-inline">No item drops.</p> : null}
-              </div>
-            </div>
-          ) : null}
+        <div className="tabs tabs--inline live-collection-tabs" role="tablist" aria-label="Collection">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collection === "pets"}
+            className={collection === "pets" ? "tab tab--active" : "tab"}
+            onClick={() => setCollection("pets")}
+          >
+            Pets
+            <span className="tab-count">
+              {s.pets.filter((p) => p.obtained).length} / {s.pets.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collection === "openables"}
+            className={collection === "openables" ? "tab tab--active" : "tab"}
+            onClick={() => setCollection("openables")}
+          >
+            Openables
+            <span className="tab-count">
+              {s.openables.filter((o) => o.opened > 0).length} / {s.openables.length}
+            </span>
+          </button>
         </div>
 
-        <PetsSection pets={s.pets} />
+        {collection === "pets" ? <PetsSection pets={s.pets} /> : <OpenablesSection openables={s.openables} />}
+      </div>
+    </div>
+  );
+}
+
+const IDLE_LINES = [
+  "WOW. You just managed to idle in the idler.",
+  "Your character is staring at the bank. The bank stares back.",
+  "Zero XP per hour. A bold strategy.",
+  "Even the Melvor mascot is doing more than you right now.",
+  "Taking a well-deserved break from doing nothing automatically.",
+  "Somewhere, a pet is waiting for you to start a skill.",
+];
+
+function IdleCard() {
+  const [line] = useState(() => IDLE_LINES[Math.floor(Math.random() * IDLE_LINES.length)]);
+  return (
+    <div className="live-idle">
+      <div className="live-idle-zz" aria-hidden="true">
+        z<span>z</span>
+        <span>z</span>
+      </div>
+      <div>
+        <div className="live-stat">{line}</div>
+        <div className="live-sub">Your save has no active action. Pick something in game to see rates here.</div>
       </div>
     </div>
   );
@@ -191,6 +271,94 @@ function PetTile({ pet: p }: { pet: LivePet }) {
           ) : null}
           {p.obtained ? <span className="pet-tile-status">Obtained</span> : null}
           {!p.obtained && p.chanceHave == null && !live ? <span className="pet-tile-status">Not found yet</span> : null}
+        </div>
+      </div>
+    </RichTooltip>
+  );
+}
+
+function OpenablesSection({ openables }: { openables: LiveOpenable[] }) {
+  const opened = openables.filter((o) => o.opened > 0);
+  const unopened = openables.filter((o) => o.opened <= 0).sort((a, b) => b.owned - a.owned || a.name.localeCompare(b.name));
+  const total = opened.reduce((n, o) => n + o.opened, 0);
+  const pct = openables.length > 0 ? (opened.length / openables.length) * 100 : 0;
+
+  return (
+    <section className="live-pets">
+      <div className="pets-head">
+        <h2 className="section-heading">Openables</h2>
+        <div className="pets-progress" title={`${opened.length} of ${openables.length} openables opened at least once`}>
+          <div className="pets-progress-bar">
+            <div className="pets-progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+          <span className="pets-progress-label">
+            <strong>{opened.length}</strong> / {openables.length}
+          </span>
+        </div>
+        <span className="pets-progress-label">{formatNumber(total)} opened in total</span>
+      </div>
+
+      {opened.length > 0 ? (
+        <>
+          <h3 className="pets-group-title">
+            Opened <span className="pets-group-count">{opened.length}</span>
+          </h3>
+          <div className="pets-grid">
+            {opened.map((o) => (
+              <OpenableTile key={o.id} openable={o} />
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {unopened.length > 0 ? (
+        <>
+          <h3 className="pets-group-title">
+            Not opened yet <span className="pets-group-count">{unopened.length}</span>
+          </h3>
+          <div className="pets-grid">
+            {unopened.map((o) => (
+              <OpenableTile key={o.id} openable={o} />
+            ))}
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function OpenableTile({ openable: o }: { openable: LiveOpenable }) {
+  const items = o.drops.filter((d) => d.found !== undefined);
+  const found = items.filter((d) => d.found).length;
+  const complete = items.length > 0 && found === items.length;
+  const cls = ["pet-tile", o.opened > 0 ? "" : "pet-tile--missing", complete ? "pet-tile--got" : ""].filter(Boolean).join(" ");
+  return (
+    <RichTooltip className="pet-tile-trigger" content={<OpenableTooltipCard openable={o} />} hoverDelay={80}>
+      <div className={cls}>
+        <div className="pet-tile-icon">
+          <ItemIcon icon={o.icon} name={o.name} size={36} />
+          {complete ? (
+            <span className="pet-tile-check" aria-label="Every drop found">
+              ✓
+            </span>
+          ) : null}
+        </div>
+        <div className="pet-tile-body">
+          <div className="pet-tile-name">{o.name}</div>
+          <span className="pet-tile-status openable-tile-count">
+            {o.opened > 0 ? `Opened ×${formatNumber(o.opened)}` : "Never opened"}
+            {o.owned > 0 ? ` · ${formatNumber(o.owned)} in bank` : ""}
+          </span>
+          {items.length > 0 ? (
+            <div className="pet-tile-luck" title="Drops from this item you have found">
+              <div className="pet-tile-luck-bar">
+                <div className="pet-tile-luck-fill openable-found-fill" style={{ width: `${(found / items.length) * 100}%` }} />
+              </div>
+              <span className="pet-tile-luck-label">
+                {found} / {items.length} found
+              </span>
+            </div>
+          ) : null}
         </div>
       </div>
     </RichTooltip>
