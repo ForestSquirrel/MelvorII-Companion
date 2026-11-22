@@ -53,6 +53,50 @@ public static class CombatFight
     public static IReadOnlyList<string> Stances(GameData data, CombatLoadout l) =>
         WeaponType(data, l) is { } wt && wt.Json.TryGetProperty("Stances", out var s) ? s.EnumerateArray().Select(x => x.GetString()!).ToList() : ["MelvorBase:Stab"];
 
+    /// <summary>The stance the player fights in: the loadout's if the weapon allows it, else the weapon's first.</summary>
+    public static string Stance(GameData data, CombatLoadout l)
+    {
+        var stances = Stances(data, l);
+        return l.StanceId is { } want && stances.Contains(want) ? want : stances[0];
+    }
+
+    private static string StyleOf(GameData data, string stance) =>
+        data.Get("AttackStance", stance) is { } so ? ActionCtx.Str(so.Json, "CombatStyle") ?? "" : "";
+
+    /// <summary>
+    /// Whether a modifier Condition holds for the player with this loadout (null: not one we can tell from
+    /// the loadout, e.g. "on a slayer task", or about the enemy, whose stance changes during a fight):
+    /// <list type="bullet">
+    /// <item>CharacterUsingStance (UsingAttackStanceCondition): the player's attack stance is that stance.</item>
+    /// <item>CharacterUsingCombatStyle (UsingCombatStyleCondition): the stance's combat style is that style.</item>
+    /// <item>EquipmentSlotEquipped (SlotEquippedCondition): an item is in that slot (not just blocked by a two-handed weapon).</item>
+    /// </list>
+    /// </summary>
+    public static bool? PlayerCondition(GameData data, CombatLoadout l, JsonElement condition)
+    {
+        string type = (ActionCtx.Str(condition, "Type") ?? "").Replace("MelvorBase:", "");
+        if (!condition.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object) return null;
+        string? component = d.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object
+            && ActionCtx.Str(c, "Entity") == Entity ? ActionCtx.Str(c, "Component") : null;
+        switch (type)
+        {
+            case "CharacterUsingStance" when component == "Player" && ActionCtx.Str(d, "Stance") is { } want:
+                return Stance(data, l) == want;
+            case "CharacterUsingCombatStyle" when component == "Player" && ActionCtx.Str(d, "Style") is { } want:
+                return StyleOf(data, Stance(data, l)) == want;
+            case "EquipmentSlotEquipped" when component == "Equipment" && ActionCtx.Str(d, "Slot") is { } slot:
+                return l.Equipment.TryGetValue(slot, out var item) && !string.IsNullOrEmpty(item) && !OccupiedByOther(data, l, slot);
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Another worn item also takes up this slot (a two-handed weapon's offhand): the slot counts as occupied.</summary>
+    private static bool OccupiedByOther(GameData data, CombatLoadout l, string slot) =>
+        l.Equipment.Any(kv => kv.Key != slot && data.Get("Item", kv.Value) is { } it && Cap(it, "MelvorBase:Equipment") is { } eq
+            && eq.TryGetProperty("OccupiesSlots", out var occ) && occ.ValueKind == JsonValueKind.Array
+            && occ.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.GetString() == slot));
+
     /// <summary>Player setup: summed gear stats (default weapon when unarmed), the spell's stats for magic.</summary>
     public static CombatantSetup PlayerSetup(GameData data, IReadOnlyDictionary<string, int> levels, CombatLoadout l, ModifierSet mods, int darkness)
     {
@@ -80,9 +124,8 @@ public static class CombatFight
                 if (w.TryGetProperty("Elements", out var els) && els.ValueKind == JsonValueKind.Array && els.GetArrayLength() > 0) element = els[0].GetString() ?? element;
             }
         }
-        var stances = Stances(data, l);
-        string stance = l.StanceId is { } want && stances.Contains(want) ? want : stances[0];
-        string style = data.Get("AttackStance", stance) is { } so ? ActionCtx.Str(so.Json, "CombatStyle") ?? "" : "";
+        string stance = Stance(data, l);
+        string style = StyleOf(data, stance);
         if (data.Get("CombatStyle", style) is { } styleObj && styleObj.Json.TryGetProperty("UsesSpells", out var us) && us.ValueKind == JsonValueKind.True
             && l.SpellId is not null && data.Get("MagicSpell", l.SpellId) is { } spell)
         {
@@ -146,7 +189,8 @@ public static class CombatFight
                 : Math.Max(0, (int)(m.Query("MelvorBase:CombatAreas", "FlatAreaEffectMagnitude", actx).Total * 100) + (int)ActionCtx.Num(ae, "Magnitude"));
             if (mag > 0) m.Add(new ModifierSource("Area effect", area.DisplayName ?? area.Id), am, mag);
         }
-        return m;
+        // Conditions on the player's stance, style or equipment are known from the loadout.
+        return m.ResolveConditions(c => PlayerCondition(data, l, c));
     }
 
     /// <summary>

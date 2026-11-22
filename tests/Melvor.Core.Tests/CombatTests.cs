@@ -172,3 +172,151 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Null(CombatFight.ActiveImbuement(data, magic with { Equipment = new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:IronSword" }, StanceId = "MelvorBase:Slash" }, imb.Id));
     }
 }
+
+/// <summary>Astrology (and other) bonuses with conditions on the player's stance, style or equipment, prayer XP bonuses, combat potions.</summary>
+public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
+{
+    private static System.Text.Json.JsonElement Json(string s) => System.Text.Json.JsonDocument.Parse(s).RootElement;
+
+    [Fact]
+    public void Resolved_conditions_count_when_met_and_stay_listed_when_not()
+    {
+        var bonuses = Json("""
+            { "Component": [ { "Stat": { "StatsType": "MelvorBase:Character", "Name": "AttackDamageNegationChance" }, "Value": 0.04,
+                "Condition": { "Type": "MelvorBase:EquipmentSlotEquipped", "Data": { "Slot": "MelvorBase:Offhand" } } } ] }
+            """);
+        var m = new ModifierSet();
+        m.Add(new ModifierSource("Astrology", "Tellus"), bonuses);
+        var empty = new HashSet<string>();
+        Assert.Equal(0, m.Query("MelvorBase:Character", "AttackDamageNegationChance", empty).Total);
+
+        var met = m.ResolveConditions(_ => true).Query("MelvorBase:Character", "AttackDamageNegationChance", empty);
+        Assert.Equal(0.04, met.Total, 9);
+        var unmet = m.ResolveConditions(_ => false).Query("MelvorBase:Character", "AttackDamageNegationChance", empty);
+        Assert.Equal(0, unmet.Total);
+        Assert.StartsWith("condition not met", Assert.Single(unmet.Skipped).Unevaluated);
+        // Unknown stays unevaluated (and can still be resolved later).
+        Assert.NotNull(Assert.Single(m.ResolveConditions(_ => null).Entries).Conditional);
+    }
+
+    private static ModifierSet Node(params string[] ids)
+    {
+        var m = new ModifierSet();
+        foreach (var id in ids)
+            m.Add(new ModifierSource("Astrology", id), TestEnv.Data.Get("AstrologyNode", "MelvorBase:" + id)!.Json.GetProperty("Bonuses"));
+        return m;
+    }
+
+    private static Dictionary<string, int> Levels99() => TestEnv.Data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+
+    private static CombatLoadout Gear(string stance, params (string Slot, string Item)[] items) =>
+        new(items.ToDictionary(x => "MelvorBase:" + x.Slot, x => "MelvorBase:" + x.Item), "MelvorBase:" + stance, null, [], null);
+
+    private static IReadOnlyList<EffectApplier> PlayerAppliers(ModifierSet mods, CombatLoadout l) =>
+        CombatDefs.Of(TestEnv.Data).Appliers(CombatFight.FightModifiers(TestEnv.Data, mods, l, null, null)).Where(a => a.OnPlayer).ToList();
+
+    [GameDataFact]
+    public void Terra_armour_dent_needs_a_crush_powerful_or_offensive_stance()
+    {
+        var mods = Node("TerraMajor3");
+        // Three entries (one per stance) share one table: only the stance in use counts, at 10 %.
+        var crush = Assert.Single(PlayerAppliers(mods, Gear("Crush", ("Weapon", "StoneMallet"))));
+        Assert.Equal("MelvorBase:ArmourDent", crush.Effect.Def.Id);
+        Assert.Equal(0.1, crush.Chance, 9);
+        Assert.True(crush.ToTarget);
+        Assert.Empty(PlayerAppliers(mods, Gear("Slash", ("Weapon", "IronSword"))));
+    }
+
+    [GameDataFact]
+    public void Chaining_and_ensnare_need_their_combat_style()
+    {
+        var melee = Gear("Slash", ("Weapon", "IronSword"));
+        Assert.Equal("MelvorBase:MeleeChaining", Assert.Single(PlayerAppliers(Node("IridanMajor4"), melee)).Effect.Def.Id);
+        Assert.Empty(PlayerAppliers(Node("SylliaMajor3", "SylliaMajor4", "ArachiMajor4"), melee));
+
+        var bow = TestEnv.Data.OfType("Item").First(i => i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
+            && c.TryGetProperty("MelvorBase:Weapon", out var w) && ActionCtx.Str(w, "Type") == "MelvorBase:Bow");
+        var ranged = new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = bow.Id }, "MelvorBase:Accurate", null, [], null);
+        var ids = PlayerAppliers(Node("IridanMajor4", "SylliaMajor3", "SylliaMajor4", "ArachiMajor4"), ranged).Select(a => a.Effect.Def.Id).Order().ToArray();
+        Assert.Equal(new[] { "MelvorBase:Ensnared", "MelvorBase:RangedChaining" }, ids);
+    }
+
+    [GameDataFact]
+    public void Tellus_negation_needs_an_offhand_item_not_blocked_by_a_two_handed_weapon()
+    {
+        double Negation(CombatLoadout l) => CombatFight.FightModifiers(TestEnv.Data, Node("TellusMajor4"), l, null, null)
+            .Query("MelvorBase:Character", "AttackDamageNegationChance", new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Player") }).Total;
+        Assert.Equal(0.04, Negation(Gear("Slash", ("Weapon", "IronSword"), ("Offhand", "CopperShield"))), 9);
+        Assert.Equal(0, Negation(Gear("Slash", ("Weapon", "IronSword"))));
+        Assert.Equal(0, Negation(Gear("Crush", ("Weapon", "StoneMallet"), ("Offhand", "CopperShield"))));
+    }
+
+    private static GameObject PlainEnemy() => TestEnv.Data.OfType("Enemy").First(e =>
+        CombatModel.Compute(TestEnv.Data, CombatFight.EnemySetup(e, CombatFight.EnemyStances(e)[0].Stance, new ModifierSet())) is var st
+        && st.Armour == 0 && st.MaxWard == 0 && st.MaxHitpoints > 200
+        && !(e.Json.TryGetProperty("Passives", out var p) && p.GetArrayLength() > 0)
+        && !(e.Json.TryGetProperty("Attacks", out var a) && a.GetArrayLength() > 0));
+
+    [GameDataFact]
+    public void Melee_chaining_charges_in_the_simulation()
+    {
+        var mods = Node("IridanMajor4");
+        var engine = new CombatEngine(new CombatSetupInput(TestEnv.Data, Levels99(), Gear("Slash", ("Weapon", "IronSword")), mods, PlainEnemy(), null,
+            new CombatFood("MelvorBase:Shark", null, mods)), 5);
+        engine.Run(e => e.Tally.Kills >= 200, (long)(20 * CombatEngine.TicksPerHour));
+        Assert.True(engine.Tally.Applied.GetValueOrDefault("player:MelvorBase:MeleeChaining") > 0);
+        Assert.DoesNotContain(engine.Skipped, s => s.Contains("Chaining"));
+    }
+
+    [GameDataFact]
+    public void Hyden_nodes_raise_prayer_xp_by_two_percent_each()
+    {
+        var l = Gear("Slash", ("Weapon", "IronSword")) with { Prayers = [TestEnv.Data.OfType("Prayer").First(p => p.Json.TryGetProperty("Cost", out _)).Id] };
+        double PrayerXp(ModifierSet mods)
+        {
+            var engine = new CombatEngine(new CombatSetupInput(TestEnv.Data, Levels99(), l, mods, PlainEnemy(), null, new CombatFood("MelvorBase:Shark", null, mods)), 11);
+            engine.Run(e => e.Tally.Kills >= 100, (long)(20 * CombatEngine.TicksPerHour));
+            return engine.Tally.PrayerXp;
+        }
+        double plain = PrayerXp(new ModifierSet()), hyden = PrayerXp(Node("HydenA1", "HydenA2", "HydenA3", "HydenA4"));
+        output.WriteLine($"prayer xp {plain:0.0} → {hyden:0.0}");
+        Assert.True(plain > 0);
+        // Same seed, XP bonuses don't change the fight: exactly +8 %.
+        Assert.Equal(1.08, hyden / plain, 9);
+    }
+
+    [GameDataFact]
+    public void Combat_potions_are_spent_each_turn_with_preservation_and_their_bonuses_end_at_zero()
+    {
+        var data = TestEnv.Data;
+        const string potion = "MelvorBase:MeleePotionP1A", slot = "MelvorBase:CombatPotion";
+        var item = data.Get("Item", potion)!;
+        ModifierSet With(params string[] nodes)
+        {
+            var m = Node(nodes);
+            m.Add(new ModifierSource("Combat toolbelt", item.DisplayName!), item.Json.GetProperty("Capabilities").GetProperty("MelvorBase:Toolbelt").GetProperty("Bonuses"));
+            return m;
+        }
+        var l = Gear("Slash", ("Weapon", "IronSword"));
+        var tb = new Dictionary<string, string> { [slot] = potion };
+        CombatEngine Run(ModifierSet mods, Dictionary<string, long>? supplies, int kills)
+        {
+            var e = new CombatEngine(new CombatSetupInput(data, Levels99(), l, mods, PlainEnemy(), null, new CombatFood("MelvorBase:Shark", null, mods), null, supplies, tb), 3);
+            e.Run(x => x.Tally.Kills >= kills, (long)(50 * CombatEngine.TicksPerHour));
+            return e;
+        }
+
+        var plain = Run(With(), null, 300).Tally;
+        var qimican = Run(With("QimicanMajor2"), null, 300).Tally;
+        double perTurn = plain.Used[potion] / plain.PlayerTurns, perTurnQ = qimican.Used[potion] / qimican.PlayerTurns;
+        output.WriteLine($"potions per player turn: {perTurn:0.000} → {perTurnQ:0.000} with Qimican Major 2");
+        Assert.Equal(1, perTurn, 9);
+        Assert.InRange(perTurnQ, 0.90, 0.94);
+
+        // 20 potions: used up, logged, and the max hit bonus is gone.
+        var limited = Run(With(), new Dictionary<string, long> { [potion] = 20 }, 300);
+        Assert.Equal(20, limited.Tally.Used[potion]);
+        Assert.Contains(limited.Log, x => x.Kind == "supplies" && x.Id == potion);
+        Assert.Equal(0, limited.SuppliesLeft![potion]);
+    }
+}

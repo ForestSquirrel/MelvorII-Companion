@@ -20,7 +20,15 @@ public sealed record ModifierEntry(
     /// <summary>FromContext: the modifier only counts when the stat is computed from this context (e.g. XP from a recipe).</summary>
     IReadOnlySet<string>? FromContext,
     /// <summary>Has a Condition (e.g. "while on a slayer task") or Scaling we don't evaluate: never counted.</summary>
-    string? Unevaluated);
+    string? Unevaluated,
+    /// <summary>The unresolved Condition, which a caller that knows the situation can settle (<see cref="ModifierSet.ResolveConditions"/>).</summary>
+    ConditionalPart? Conditional = null);
+
+/// <summary>
+/// A Condition not yet evaluated, and what <see cref="ModifierEntry.Unevaluated"/> becomes when it's met
+/// (null: counted; else the Scaling we still can't evaluate).
+/// </summary>
+public sealed record ConditionalPart(JsonElement Condition, string? IfMet);
 
 /// <summary>
 /// A combat effect bonus (Bonuses.CombatEffect[]): when <see cref="Character"/>'s trigger fires, roll
@@ -28,7 +36,8 @@ public sealed record ModifierEntry(
 /// { Effect, Trigger, AppliesTo } (CombatEffectModifier); entries with the same one share a table
 /// whose chances add up (CombatEffectModifierTable).
 /// </summary>
-public sealed record CombatEffectEntry(ModifierSource Source, string? Character, JsonElement Modifier, double Chance, string? Unevaluated)
+public sealed record CombatEffectEntry(ModifierSource Source, string? Character, JsonElement Modifier, double Chance, string? Unevaluated,
+    ConditionalPart? Conditional = null)
 {
     /// <summary>Structural identity: character + effect + trigger + target.</summary>
     public string Key => $"{Character}|{Modifier.GetRawText()}";
@@ -92,16 +101,19 @@ public sealed class ModifierSet
     /// </summary>
     public Func<string, int>? LevelOf { get; set; }
 
-    private (double Value, string? Unevaluated) Evaluate(JsonElement m, double multiplier)
+    private (double Value, string? Unevaluated, ConditionalPart? Conditional) Evaluate(JsonElement m, double multiplier)
     {
         double v = Num(m, "Value") * multiplier;
+        string? scaling = ScalingUnevaluated(m);
         if (LevelOf is not null && m.TryGetProperty("Scaling", out var s) && s.ValueKind == JsonValueKind.Object
             && s.TryGetProperty("Type", out var t) && t.GetString() == "MelvorBase:Level"
             && s.TryGetProperty("Data", out var d) && d.TryGetProperty("Experience", out var ex) && ex.TryGetProperty("Entity", out var en)
-            && en.GetString() is { } entity
-            && !(m.TryGetProperty("Condition", out var c) && c.ValueKind == JsonValueKind.Object))
-            return (v * LevelOf(entity), null);
-        return (v, Unevaluated(m));
+            && en.GetString() is { } entity)
+        {
+            v *= LevelOf(entity);
+            scaling = null;
+        }
+        return ConditionOf(m) is { } c ? (v, ConditionText(c), new ConditionalPart(c, scaling)) : (v, scaling, null);
     }
 
     private void AddInner(ModifierSource source, JsonElement bonuses, double multiplier)
@@ -116,8 +128,8 @@ public sealed class ModifierSet
             foreach (var m in g.EnumerateArray())
             {
                 if (!m.TryGetProperty("StatGroup", out var sg) || sg.GetString() is not { } group) continue;
-                var (gv, gu) = Evaluate(m, multiplier);
-                _entries.Add(new ModifierEntry(source, null, group, EmptySet, gv, IsGlobal: true, null, gu));
+                var (gv, gu, gc) = Evaluate(m, multiplier);
+                _entries.Add(new ModifierEntry(source, null, group, EmptySet, gv, IsGlobal: true, null, gu, gc));
             }
         if (bonuses.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Array)
             foreach (var m in c.EnumerateArray()) AddComponent(source, m, multiplier);
@@ -128,16 +140,48 @@ public sealed class ModifierSet
                 string? who = e.TryGetProperty("Character", out var ch) && ch.ValueKind == JsonValueKind.Object
                     && ch.TryGetProperty("Entity", out var en) && ch.TryGetProperty("Component", out var co)
                     ? ComponentKey(en.GetString()!, co.GetString()!) : null;
-                _combatEffects.Add(new CombatEffectEntry(source, who, mod, Num(e, "Chance") * multiplier, Unevaluated(e)));
+                var cond = ConditionOf(e);
+                _combatEffects.Add(new CombatEffectEntry(source, who, mod, Num(e, "Chance") * multiplier, Unevaluated(e),
+                    cond is { } ec ? new ConditionalPart(ec, ScalingUnevaluated(e)) : null));
             }
     }
 
-    /// <summary>A copy with only the entries <paramref name="keep"/> accepts (combat effects and notes are kept).</summary>
-    public ModifierSet Filter(Func<ModifierEntry, bool> keep)
+    /// <summary>
+    /// A copy with only the entries <paramref name="keep"/> accepts (combat effects are kept, unless
+    /// <paramref name="keepEffect"/> says otherwise; notes are kept).
+    /// </summary>
+    public ModifierSet Filter(Func<ModifierEntry, bool> keep, Func<CombatEffectEntry, bool>? keepEffect = null)
     {
         var m = new ModifierSet { Guild = Guild, LevelOf = LevelOf };
         m._entries.AddRange(_entries.Where(keep));
-        m._combatEffects.AddRange(_combatEffects);
+        m._combatEffects.AddRange(keepEffect is null ? _combatEffects : _combatEffects.Where(keepEffect));
+        m.NotYetRead.AddRange(NotYetRead);
+        m.Notes.AddRange(Notes);
+        return m;
+    }
+
+    /// <summary>
+    /// A copy with the conditions <paramref name="isMet"/> can settle (true/false; null: still unknown) settled,
+    /// as ModifierCondition.IsMet would: a met condition's entries count (unless they also scale with something
+    /// we can't evaluate); an unmet one's stay listed, not counted.
+    /// </summary>
+    public ModifierSet ResolveConditions(Func<JsonElement, bool?> isMet)
+    {
+        var m = new ModifierSet { Guild = Guild, LevelOf = LevelOf };
+        foreach (var e in _entries)
+            m._entries.Add(e.Conditional is not { } c ? e : isMet(c.Condition) switch
+            {
+                true => e with { Unevaluated = c.IfMet, Conditional = null },
+                false => e with { Unevaluated = "condition not met: " + ConditionName(c.Condition), Conditional = null },
+                null => e,
+            });
+        foreach (var e in _combatEffects)
+            m._combatEffects.Add(e.Conditional is not { } c ? e : isMet(c.Condition) switch
+            {
+                true => e with { Unevaluated = c.IfMet, Conditional = null },
+                false => e with { Unevaluated = "condition not met: " + ConditionName(c.Condition), Conditional = null },
+                null => e,
+            });
         m.NotYetRead.AddRange(NotYetRead);
         m.Notes.AddRange(Notes);
         return m;
@@ -151,10 +195,10 @@ public sealed class ModifierSet
         if (!m.TryGetProperty("Stat", out var stat) || stat.ValueKind != JsonValueKind.Object) return;
         string statsType = stat.GetProperty("StatsType").GetString()!;
         string name = stat.GetProperty("Name").GetString()!;
-        var (v, u) = Evaluate(m, multiplier);
+        var (v, u, cond) = Evaluate(m, multiplier);
         _entries.Add(new ModifierEntry(source, statsType, name, ContextOf(m, "LocalContext", _placeholders), v, IsGlobal: false,
             m.TryGetProperty("FromContext", out var fc) && fc.ValueKind == JsonValueKind.Object ? ContextOf(m, "FromContext", _placeholders) : null,
-            u));
+            u, cond));
     }
 
     private static readonly IReadOnlySet<string> EmptySet = new HashSet<string>();
@@ -185,14 +229,19 @@ public sealed class ModifierSet
 
     public static string ComponentKey(string entity, string component) => $"Component={entity}/{component}";
 
-    private static string? Unevaluated(JsonElement m)
-    {
-        if (m.TryGetProperty("Condition", out var c) && c.ValueKind == JsonValueKind.Object)
-            return "condition: " + (c.TryGetProperty("Type", out var t) ? t.GetString() : "?");
-        if (m.TryGetProperty("Scaling", out var s) && s.ValueKind == JsonValueKind.Object)
-            return "scales with: " + (s.TryGetProperty("Type", out var t) ? t.GetString() : "?");
-        return null;
-    }
+    private static string? Unevaluated(JsonElement m) =>
+        ConditionOf(m) is { } c ? ConditionText(c) : ScalingUnevaluated(m);
+
+    private static JsonElement? ConditionOf(JsonElement m) =>
+        m.TryGetProperty("Condition", out var c) && c.ValueKind == JsonValueKind.Object ? c : null;
+
+    private static string ConditionName(JsonElement c) => c.TryGetProperty("Type", out var t) ? t.GetString() ?? "?" : "?";
+
+    private static string ConditionText(JsonElement c) => "condition: " + ConditionName(c);
+
+    private static string? ScalingUnevaluated(JsonElement m) =>
+        m.TryGetProperty("Scaling", out var s) && s.ValueKind == JsonValueKind.Object
+            ? "scales with: " + (s.TryGetProperty("Type", out var t) ? t.GetString() : "?") : null;
 
     private static double Num(JsonElement o, string k) =>
         o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;

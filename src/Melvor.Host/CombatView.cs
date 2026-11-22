@@ -64,7 +64,11 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 
     /// <summary>A combat request resolved against the save: levels, the loadout, modifiers with and without food.</summary>
     internal sealed record Resolved(Dictionary<string, int> Levels, CombatLoadout Loadout, IReadOnlyList<string> StanceIds,
-        ModifierSet Mods, ModifierSet WithoutFood, string? Food, string? SavedFood, string? Imbuement);
+        ModifierSet Mods, ModifierSet WithoutFood, string? Food, string? SavedFood, string? Imbuement)
+    {
+        /// <summary>The combat toolbelt (slot → item) the modifiers were built with: its potions are spent per turn.</summary>
+        public IReadOnlyDictionary<string, string> Toolbelt { get; init; } = new Dictionary<string, string>();
+    }
 
     internal Resolved Resolve(CombatRequest req, IReadOnlyDictionary<string, string?>? combatToolbelt = null)
     {
@@ -92,7 +96,9 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var tbOver = combatToolbelt is null ? null : new Dictionary<string, IReadOnlyDictionary<string, string?>> { [CombatFight.Entity] = combatToolbelt };
         var withoutFood = PlayerModifiers.Build(Data, current, tbOver, gear);
         var mods = SkillFood.With(withoutFood, food is null ? null : Data.Get("Item", food), CombatFight.Entity);
-        return new Resolved(levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement);
+        var toolbelt = PlayerModifiers.ApplyOverride(current?.ReadToolbelts() ?? [], tbOver).GetValueOrDefault(CombatFight.Entity)?
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Item, StringComparer.Ordinal) ?? new Dictionary<string, string>();
+        return new Resolved(levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement) { Toolbelt = toolbelt };
     }
 
     /// <summary>Just the fighting setup (stances, spells, prayers, food, imbuement choices) for a request.</summary>
@@ -105,7 +111,8 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     public CombatDto Compute(CombatRequest req)
     {
         var clock = Stopwatch.StartNew();
-        var (levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement) = Resolve(req);
+        var resolved = Resolve(req);
+        var (levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement) = resolved;
         string stance = loadout.StanceId!;
         var gear = loadout.Equipment;
         var combatFood = food is null ? null : new CombatFood(food, null, withoutFood);
@@ -137,7 +144,8 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             try
             {
                 var exact = CombatFight.Fight(Data, enemyList[i], levels, loadout, mods, areas[i], cl[i], imbuement);
-                results[i] = CombatFight.Simulate(exact, new CombatSetupInput(Data, levels, loadout, mods, enemyList[i], areas[i], combatFood, imbuement), SimKills, SimHours);
+                results[i] = CombatFight.Simulate(exact, new CombatSetupInput(Data, levels, loadout, mods, enemyList[i], areas[i], combatFood, imbuement,
+                    Toolbelt: resolved.Toolbelt), SimKills, SimHours);
             }
             catch (Exception) { }
         });

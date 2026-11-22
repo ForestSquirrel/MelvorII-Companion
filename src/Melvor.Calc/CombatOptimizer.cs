@@ -337,7 +337,8 @@ public static class CombatOptimizer
             var food = input.Food is null ? null : new CombatFood(input.Food, null, mods);
             try
             {
-                var run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(f.Gear)),
+                var run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(f.Gear),
+                        Toolbelt: tb),
                     dungeon ? 20 : 150, 5);
                 double ammo = worn.Values.Where(id => info[id].AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
                 if (run.CantAttack is null)

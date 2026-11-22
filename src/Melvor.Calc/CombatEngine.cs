@@ -14,12 +14,14 @@ public sealed record CombatCost(string ItemId, int Quantity);
 /// <summary>
 /// Everything one combat run needs. <see cref="PlayerMods"/>: the player's modifiers (food bonuses included).
 /// A Dungeon as <see cref="Area"/> fights its waves in order (Enemy is ignored). <see cref="Supplies"/>:
-/// runes and ammo on hand (null: unlimited).
+/// runes, ammo and equipped combat potions on hand (null: unlimited). <see cref="Toolbelt"/>: the combat
+/// toolbelt (slot → item) whose consumables (potions) are spent per turn; their bonuses must already be
+/// in <see cref="PlayerMods"/>.
 /// </summary>
 public sealed record CombatSetupInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, CombatLoadout Loadout, ModifierSet PlayerMods,
     GameObject Enemy, GameObject? Area, CombatFood? Food, string? ImbuementId = null,
-    IReadOnlyDictionary<string, long>? Supplies = null);
+    IReadOnlyDictionary<string, long>? Supplies = null, IReadOnlyDictionary<string, string>? Toolbelt = null);
 
 /// <summary>Totals of a combat run (counts, damage by cause, resources, XP, drops, effect uptime).</summary>
 public sealed class CombatTally
@@ -168,7 +170,11 @@ public sealed class CombatEngine
     private readonly (int Heal, double Limit, double Preservation, double Threshold)? _food;
     private readonly List<(string Prayer, int Cost, bool OnPlayerTurn)> _prayers = [];
     private readonly int _prayerBaseCost;
-    private readonly double _prayerPreservation;
+    private readonly double _prayerPreservation, _prayerXpFlat, _prayerXpPct;
+    /// <summary>Combat toolbelt items spent at the end of the player's turns (combat potions), with their preservation chance.</summary>
+    private readonly List<ToolUse> _turnTools = [];
+    /// <summary>Toolbelt items used up: their bonuses are gone (ActiveToolbeltSlot unequips at quantity 0).</summary>
+    private readonly HashSet<string> _toolsGone = new(StringComparer.Ordinal);
     private readonly List<CombatCost> _runes = [], _imbuementRunes = [];
     private readonly double _runePreservation;
     private readonly (string Item, double Preservation)? _ammo;
@@ -250,6 +256,17 @@ public sealed class CombatEngine
                 _prayerBaseCost += q;
             }
         _prayerPreservation = Math.Clamp(mods.Query("MelvorBase:Prayer", "CostPreservationChance", prayerCtx).Total, 0, 1);
+        // Prayer XP (PrayerExperienceStats → ExperienceStats): the Prayer skill's XP, from the combat prayer component.
+        var prayerXpCtx = new HashSet<string> { ModifierSet.ComponentKey("MelvorBase:Prayer", "Experience") };
+        var prayerXpFrom = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Prayer") };
+        _prayerXpFlat = mods.Query("MelvorBase:Experience", "FlatXPGained", prayerXpCtx, prayerXpFrom, "GlobalFlatXpGained").Total;
+        _prayerXpPct = mods.Query("MelvorBase:Experience", "PercentXPGained", prayerXpCtx, prayerXpFrom, "GlobalPercentXpGained").Total;
+
+        // Combat potions (ToolbeltCapability.ConsumesOn CharacterTurnEnded): one spent per player turn, unless preserved.
+        // Preservation comes from the toolbelt stats, which the combat modifier set leaves out: the player's own set has them.
+        if (input.Toolbelt is { Count: > 0 } tb)
+            foreach (var use in ToolbeltUse.For(_data, input.PlayerMods, CombatFight.Entity, tb.ToDictionary(kv => kv.Key, kv => (kv.Value, 0)), null))
+                if (use.Trigger == "CharacterTurnEnded") _turnTools.Add(use);
 
         // Spell runes (per attack turn), imbuement runes (per attack turn), ammo (per attack).
         string style = _data.Get("AttackStance", input.Loadout.StanceId ?? "")?.Json is { } sj ? ActionCtx.Str(sj, "CombatStyle") ?? "" : "";
@@ -387,6 +404,14 @@ public sealed class CombatEngine
     private ModifierSet BaseMods(ModifierSet playerMods, GameObject enemy)
     {
         var m = CombatFight.FightModifiers(_data, playerMods, _in.Loadout, enemy, _in.Area, _imbuementGone ? null : _in.ImbuementId);
+        if (_toolsGone.Count > 0)
+        {
+            // A used-up toolbelt item's bonuses (PlayerModifiers names them "Combat toolbelt: <item>").
+            string kind = $"{Skills.Name(CombatFight.Entity)} toolbelt";
+            var names = _toolsGone.Select(id => _data.Get("Item", id)?.DisplayName ?? id).ToHashSet(StringComparer.Ordinal);
+            bool Gone(ModifierSource s) => s.Kind == kind && names.Contains(s.Name);
+            m = m.Filter(e => !Gone(e.Source), e => !Gone(e.Source));
+        }
         return m.Filter(e => e.IsGlobal || e.StatsType is "MelvorBase:Character" or "MelvorBase:Target" or "MelvorBase:CombatEffect"
             or "MelvorBase:CombatAction" or "MelvorBase:CombatFood" or "MelvorBase:CombatLoot" or "MelvorBase:AmmoConsumption"
             or "MelvorBase:MagicSpell" or "MelvorBase:Prayer" or "MelvorBase:Experience");
@@ -1061,6 +1086,25 @@ public sealed class CombatEngine
     private void TurnEnded(Fighter f, Turn _)
     {
         foreach (var e in f.TurnEndedSubs.ToArray()) EffectTurnEnded(e);
+        if (f.IsPlayer && _turnTools.Count > 0) SpendTurnTools();
+    }
+
+    /// <summary>ActiveToolbeltSlot: each trigger spends one (chance, then the preservation roll); at 0 the item comes off.</summary>
+    private void SpendTurnTools()
+    {
+        bool gone = false;
+        foreach (var t in _turnTools)
+        {
+            if (_toolsGone.Contains(t.ItemId) || !Roll(t.Chance) || Roll(t.Preservation)) continue;
+            Use(t.ItemId, 1);
+            if (_supply is not null && _supply.GetValueOrDefault(t.ItemId) <= 0)
+            {
+                _toolsGone.Add(t.ItemId);
+                Log.Add(new SimLogEntry(Tally.Hours, "supplies", t.ItemId, $"Ran out of {_data.Get("Item", t.ItemId)?.DisplayName ?? t.ItemId}: its bonuses end"));
+                gone = true;
+            }
+        }
+        if (gone) RebuildContexts();
     }
 
     private void Attacked(Fighter f, bool hit, int attacks, int hits, int health)
@@ -1073,7 +1117,7 @@ public sealed class CombatEngine
             foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (1 + pct) * health);
             if (_prayers.Count > 0)
             {
-                double px = Math.Sqrt(3.0 + 0.2 * health * _prayerBaseCost);
+                double px = (Math.Sqrt(3.0 + 0.2 * health * _prayerBaseCost) + _prayerXpFlat) * (1 + _prayerXpPct);
                 Tally.PrayerXp += px;
                 AddXp("MelvorBase:Prayer", px, countInTotal: false);
             }

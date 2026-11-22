@@ -58,7 +58,8 @@ internal sealed partial class SimView
         try
         {
             var food = r.Food is null ? null : new CombatFood(r.Food, null, r.WithoutFood);
-            return CombatFight.Summarize(new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, t.Enemy, t.Area, food, r.Imbuement), t.IsDungeon ? 30 : 300, 10);
+            return CombatFight.Summarize(new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, t.Enemy, t.Area, food, r.Imbuement,
+                Toolbelt: r.Toolbelt), t.IsDungeon ? 30 : 300, 10);
         }
         catch (Exception) { return null; }
     }
@@ -87,7 +88,10 @@ internal sealed partial class SimView
         return list;
     }
 
-    /// <summary>Runes in the bank and the ammo in the quiver (the bank's if it's another ammo than the save's).</summary>
+    /// <summary>
+    /// Runes in the bank, the ammo in the quiver (the bank's if it's another ammo than the save's) and the
+    /// combat potions in the toolbelt (only the equipped stack is spent; the bank's if another potion is picked).
+    /// </summary>
     private Dictionary<string, long>? Supplies(CombatView.Resolved r)
     {
         if (Bank is not { } bank) return null;
@@ -96,6 +100,9 @@ internal sealed partial class SimView
         var worn = save?.Current?.ReadEquipment()?.Slots ?? [];
         foreach (var id in r.Loadout.Equipment.Values)
             if (worn.FirstOrDefault(w => w.ItemId == id && w.Quantity > 1) is { } slot) s[id] = slot.Quantity;
+        var savedTb = save?.Current?.ReadToolbelts().GetValueOrDefault(CombatFight.Entity);
+        foreach (var (slotId, id) in r.Toolbelt)
+            if (savedTb is not null && savedTb.TryGetValue(slotId, out var had) && had.Item == id) s[id] = had.Quantity;
         return s;
     }
 
@@ -114,7 +121,7 @@ internal sealed partial class SimView
         var supplies = req.Unlimited ? null : Supplies(r);
         var startXp = State?.Xp ?? new Dictionary<string, double>();
         var engine = new CombatEngine(new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, t.Enemy, t.Area,
-            r.Food is null ? null : new CombatFood(r.Food, foodCount, r.WithoutFood), r.Imbuement, supplies), req.Seed).WithProgress(startXp);
+            r.Food is null ? null : new CombatFood(r.Food, foodCount, r.WithoutFood), r.Imbuement, supplies, r.Toolbelt), req.Seed).WithProgress(startXp);
 
         // The skill whose level the result shows (and a level stop counts): the one asked for, else the stance's main skill.
         var gains = Data.Get("AttackStance", r.Loadout.StanceId ?? "") is { } so && so.Json.TryGetProperty("ExperienceGain", out var g)
