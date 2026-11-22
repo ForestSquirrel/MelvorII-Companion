@@ -956,6 +956,8 @@ export interface MasterySkill {
   tasksDone: number;
   tasksUnknown: number;
   tasksTotal: number;
+  /** Tasks that can be completed right now (an equip trigger for an item already in the bank). */
+  tasksReady: number;
 }
 
 export interface MasteryCategory {
@@ -970,7 +972,7 @@ export interface MasteryCategory {
 /** One requirement of a mastery task (goal, condition or trigger) with its saved progress. */
 export interface MasteryRequirement {
   kind: "goal" | "condition" | "trigger";
-  /** Readable text, e.g. "Craft ×150" or "Found". */
+  /** Readable text, e.g. "Craft Stone Gear Melee Weapons ×500". */
   label: string;
   /** The object the requirement names (item for find/equip, recipe/category for craft). */
   ref?: ObjectRef;
@@ -980,6 +982,24 @@ export interface MasteryRequirement {
   /** Whether the requirement is met/complete (undefined = can't be read yet). */
   met?: boolean;
   /** Item a non-item ref (recipe, category…) produces, for bank comparison / Ctrl+click. */
+  jump?: string;
+  /** The label split around the ref's name, for "Kill [Chicken] ×10". */
+  before?: string;
+  after?: string;
+  /** How many of the item (or the item it jumps to) the bank holds. */
+  owned?: number;
+  /** Inline after the main ref: "[Melee Weapons]", "at [Lowtown District]", "using [Melee] style", "in under 2:07.9". */
+  extras: MasteryPart[];
+  /** The goal's own conditions: "Enemy level 1–9", "Enemy uses [Ranged] style". */
+  conditions: MasteryPart[];
+}
+
+/** A piece of a mastery requirement: "before [ref] after". */
+export interface MasteryPart {
+  label: string;
+  before?: string;
+  ref?: ObjectRef;
+  after?: string;
   jump?: string;
 }
 
@@ -993,6 +1013,8 @@ export interface MasteryTask {
   state: "Complete" | "InProgress" | "NotStarted" | "Unknown";
   progress?: number;
   max?: number;
+  /** Can be completed right now: only an equip of an item already in the bank is left. */
+  ready: boolean;
 }
 
 export interface MasteryRank {

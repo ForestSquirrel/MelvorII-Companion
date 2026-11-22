@@ -9,13 +9,15 @@ import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import type { LiveOpenable, LivePet } from "../api/types";
 import { formatNumber, formatProbability } from "../lib/format";
+import { MasteriesSection } from "./MasteriesSection";
 
-type Collection = "pets" | "openables";
+type Collection = "pets" | "openables" | "masteries";
 const COLLECTION_KEY = "live.collection";
 
 function loadCollection(): Collection {
   try {
-    return localStorage.getItem(COLLECTION_KEY) === "openables" ? "openables" : "pets";
+    const v = localStorage.getItem(COLLECTION_KEY);
+    return v === "openables" || v === "masteries" ? v : "pets";
   } catch {
     return "pets";
   }
@@ -24,6 +26,9 @@ function loadCollection(): Collection {
 export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
   const live = useFetch(hostConnected ? api.live : null, `live@${version}`);
+  const mastery = useFetch(hostConnected ? api.masterySkills : null, `mastery@${version}`);
+  const masterySkills = mastery.value ?? [];
+  const masteryReady = masterySkills.reduce((n, m) => n + m.tasksReady, 0);
   const [collection, setCollectionState] = useState<Collection>(loadCollection);
   const setCollection = (c: Collection) => {
     setCollectionState(c);
@@ -151,9 +156,32 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
               {s.openables.filter((o) => o.opened > 0).length} / {s.openables.length}
             </span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collection === "masteries"}
+            className={[collection === "masteries" ? "tab tab--active" : "tab", masteryReady > 0 ? "tab--ready" : ""].filter(Boolean).join(" ")}
+            onClick={() => setCollection("masteries")}
+            title={masteryReady > 0 ? `${masteryReady} mastery tasks can be completed right now` : undefined}
+          >
+            Masteries
+            <span className="tab-count">
+              {formatNumber(masterySkills.reduce((n, m) => n + m.tasksDone, 0))} /{" "}
+              {formatNumber(masterySkills.reduce((n, m) => n + m.tasksTotal, 0))}
+            </span>
+            {masteryReady > 0 ? <span className="mastery-skill-bang">!</span> : null}
+          </button>
         </div>
 
-        {collection === "pets" ? <PetsSection pets={s.pets} /> : <OpenablesSection openables={s.openables} />}
+        {collection === "pets" ? (
+          <PetsSection pets={s.pets} />
+        ) : collection === "openables" ? (
+          <OpenablesSection openables={s.openables} />
+        ) : mastery.value ? (
+          <MasteriesSection skills={masterySkills} />
+        ) : (
+          <p className="empty-inline">{mastery.error ?? "Loading masteries…"}</p>
+        )}
       </div>
     </div>
   );

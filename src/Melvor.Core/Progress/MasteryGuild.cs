@@ -17,7 +17,7 @@ public sealed record SavedMasteryTask(double Progress, bool GoalComplete, bool T
 public sealed record MasteryTaskInfo(
     string TaskId, string CategoryId, int BasePoints,
     bool HasGoal, double? GoalProgress, double? GoalMax, bool GoalComplete,
-    bool HasCondition, bool? ConditionMet,
+    bool HasCondition, bool? ConditionMet, double? ConditionProgress, double? ConditionMax,
     bool HasTrigger, bool TriggerMet,
     /// <summary>Complete: true/false; null when a condition can't be checked yet.</summary>
     bool? Complete);
@@ -139,9 +139,11 @@ public sealed class MasteryGuild(GameData data)
 
             bool hasCondition = j.TryGetProperty("ConditionGoal", out var cond) && cond.ValueKind == JsonValueKind.Object;
             bool? conditionMet = true;
+            double? condProgress = null, condMax = null;
             if (hasCondition)
             {
                 conditionMet = _state.Check(cond);
+                if (_state.Progress(cond) is { } cp) (condProgress, condMax) = (cp.Current, cp.Target);
                 if (conditionMet is null) unknownKinds.Add(Skills.Name(cond.GetProperty("Type").GetString()!));
             }
 
@@ -155,7 +157,7 @@ public sealed class MasteryGuild(GameData data)
 
             taskInfos.Add(new MasteryTaskInfo(task.Id,
                 j.TryGetProperty("Category", out var cc) && cc.GetString() is { } cid ? cid : "",
-                points, hasGoal, goalProgress, goalMax, goalComplete, hasCondition, conditionMet, hasTrigger, triggerMet,
+                points, hasGoal, goalProgress, goalMax, goalComplete, hasCondition, conditionMet, condProgress, condMax, hasTrigger, triggerMet,
                 definitelyDone ? true : maybeDone ? null : false));
         }
         return new MasteryGuildInfo(entity.Id, total, min, max,

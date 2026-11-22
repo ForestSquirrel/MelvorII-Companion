@@ -158,6 +158,23 @@ public sealed class Skills
             "CurrencyStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Currency"), "Currency")} ≥ {V()}",
             "FarmingRecipe" => $"Harvested {N(Str("Recipe"), "FarmingRecipe")} ×{V()}",
             "CharacterUsingCombatStyle" => $"Using {Name(Str("Style") ?? "?")} combat style",
+            "AstrologyMinorNodeUnlockCount" => $"Unlock {Num("Count"):0} minor nodes in {N(Str("Constellation"), "AstrologyConstellation")}",
+            "AstrologyMajorNodeUnlockCount" => $"Unlock {Num("Count"):0} major nodes in {N(Str("Constellation"), "AstrologyConstellation")}",
+            "ValueStatistic" => Str("Statistic") switch
+            {
+                "MelvorBase:AstrologyTotalMajorNodesUnlocked" => $"Unlock {V()} major nodes in total",
+                "MelvorBase:AstrologyTotalMinorNodesUnlocked" => $"Unlock {V()} minor nodes in total",
+                _ => $"{Humanize(Str("Statistic"))} ≥ {V()}",
+            },
+            "PetUnlocked" => $"Unlock pet {N(Str("Pet"), "Pet")}",
+            "HuntingMaxLevelAnimals" => $"{Num("Count"):0} animals at journal level {Num("Level"):0}",
+            "HuntingUniqueRareSpeciesFound" => $"Find {Num("Count"):0} unique rare species",
+            "HuntingUniqueCollectablesFound" => $"Find {Num("Count"):0} unique collectables",
+            "AgilityNumTechniquesLevel" => $"{Num("NumTechniques"):0} techniques at level {Num("Level"):0}",
+            "AgilityShortcutsCreated" => $"Create {Num("Count"):0} shortcuts",
+            "RanchingAnimalStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Animal"), "RanchingAnimal")} ≥ {V()}",
+            "RanchingSameAnimalCount" => $"Have {Num("MinimumCount"):0} {N(Str("Animal"), "RanchingAnimal")}"
+                + (d.TryGetProperty("SameEnclosure", out var se) && se.ValueKind == JsonValueKind.True ? " in one enclosure" : ""),
             _ => Humanize(tag),
         };
     }

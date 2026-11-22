@@ -108,8 +108,11 @@ public sealed class PlayerState
         return and.Any(x => x == false) ? false : and.Any(x => x is null) ? null : true;
     }
 
-    /// <summary>One condition { Type, Data }. null = kind not read from the save yet.</summary>
-    public bool? Check(JsonElement cond)
+    /// <summary>
+    /// Numeric progress of a countable condition (level, node counts, statistics…): the player's current
+    /// value and the target. null for yes/no conditions and kinds not read from the save yet.
+    /// </summary>
+    public (double Current, double Target)? Progress(JsonElement cond)
     {
         string type = cond.TryGetProperty("Type", out var t) ? t.GetString() ?? "" : "";
         var d = cond.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
@@ -121,33 +124,74 @@ public sealed class PlayerState
         switch (type)
         {
             case "MelvorBase:Level":
-                return Entity() is { } skill && Level(skill) >= Value("Level");
+                return Entity() is { } skill ? (Level(skill), Value("Level")) : null;
             case "MelvorBase:ShopPurchase":
-                return Str("ShopPurchase") is { } p && ShopPurchases.GetValueOrDefault(p) >= Math.Max(1, Value("Amount"));
+                return Str("ShopPurchase") is { } p ? (ShopPurchases.GetValueOrDefault(p), Math.Max(1, Value("Amount"))) : null;
+            case "MelvorBase:AstrologyMinorNodeUnlockCount":
+            case "MelvorBase:AstrologyMajorNodeUnlockCount":
+                if (Str("Constellation") is not { } con) return null;
+                var nodes = Astrology.GetValueOrDefault(con);
+                return (nodes is null ? 0 : type.Contains("Minor") ? nodes.Minor.Count : nodes.Major.Count, Value("Count"));
+            case "MelvorBase:AgilityTechniqueLevel":
+                return Str("Technique") is { } tech ? (TechniqueLevels.GetValueOrDefault(tech, 1), Value("Level")) : null;
+            case "MelvorBase:AgilityNumTechniquesLevel":
+                return (TechniqueLevels.Values.Count(l => l >= Value("Level")), Value("NumTechniques"));
+            case "MelvorBase:HuntingMaxLevelAnimals":
+                return (JournalLevels.Count(l => l >= Value("Level")), Value("Count"));
+            case "MelvorBase:HuntingUniqueRareSpeciesFound":
+                return (JournalCounts.RareSpecies, Value("Count"));
+            case "MelvorBase:HuntingUniqueCollectablesFound":
+                return (JournalCounts.Collectables, Value("Count"));
+            case "MelvorBase:ValueStatistic":
+                return Str("Statistic") is { } simple ? (SimpleStatistic(simple), Value("Value")) : null;
+        }
+        // "Statistic X for object Y ≥ Value" (ItemStatistic, EnemyStatistic, SlayerMasterStatistic, …).
+        if (Str("Statistic") is { } statistic && d.ValueKind == JsonValueKind.Object)
+        {
+            string? key = d.EnumerateObject().Where(p => p.Name != "Statistic" && p.Value.ValueKind == JsonValueKind.String)
+                .Select(p => p.Value.GetString()).FirstOrDefault();
+            if (key is not null)
+                return (Stats.Keyed.ContainsKey(statistic) ? Stats.Get(statistic, key) : 0, Value("Value")); // never recorded: 0
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// A simple statistic's value. Aggregate statistics are computed by the game from live state and are
+    /// not in the save (AggregateStatistic.ComputeValue), so the ones we can rebuild are derived here.
+    /// </summary>
+    private double SimpleStatistic(string id) => id switch
+    {
+        // TotalMajor/MinorNodesUnlockedStatistic: Σ MajorNodeUnlockCount / MinorNodeUnlockCount over constellations.
+        "MelvorBase:AstrologyTotalMajorNodesUnlocked" => Astrology.Values.Sum(n => n.Major.Count),
+        "MelvorBase:AstrologyTotalMinorNodesUnlocked" => Astrology.Values.Sum(n => n.Minor.Count),
+        _ => Stats.Simple.GetValueOrDefault(id),
+    };
+
+    /// <summary>One condition { Type, Data }. null = kind not read from the save yet.</summary>
+    public bool? Check(JsonElement cond)
+    {
+        if (Progress(cond) is { } progress) return progress.Current >= progress.Target;
+        string type = cond.TryGetProperty("Type", out var t) ? t.GetString() ?? "" : "";
+        var d = cond.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
+        double Value(string k) => d.ValueKind == JsonValueKind.Object && d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
+        string? Str(string k) => d.ValueKind == JsonValueKind.Object && d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        switch (type)
+        {
+            // Countable kinds Progress couldn't resolve (missing skill/purchase/technique id): not met.
+            case "MelvorBase:Level":
+            case "MelvorBase:ShopPurchase":
+            case "MelvorBase:AgilityTechniqueLevel":
+                return false;
             case "MelvorBase:PetUnlocked":
                 return Str("Pet") is { } pet && Pets.Contains(pet);
             case "MelvorBase:ToolbeltItemEquipped":
                 return Str("Item") is { } tool && (ToolbeltItems.Contains(tool) || CanEquip?.Invoke(tool) == true);
             case "MelvorBase:EquipmentItemEquipped":
                 return Str("Item") is { } gear && (WornItems.Contains(gear) || CanEquip?.Invoke(gear) == true);
-            case "MelvorBase:AstrologyMinorNodeUnlockCount":
-            case "MelvorBase:AstrologyMajorNodeUnlockCount":
-                if (Str("Constellation") is not { } con) return null;
-                var nodes = Astrology.GetValueOrDefault(con);
-                int count = nodes is null ? 0 : type.Contains("Minor") ? nodes.Minor.Count : nodes.Major.Count;
-                return count >= Value("Count");
             case "MelvorBase:AstrologyMajorNodeUnlocked":
                 return Str("MajorNode") is { } major && Astrology.Values.Any(n => n.Major.Contains(major));
-            case "MelvorBase:AgilityTechniqueLevel":
-                return Str("Technique") is { } tech && TechniqueLevels.GetValueOrDefault(tech, 1) >= Value("Level");
-            case "MelvorBase:AgilityNumTechniquesLevel":
-                return TechniqueLevels.Values.Count(l => l >= Value("Level")) >= Value("NumTechniques");
-            case "MelvorBase:HuntingMaxLevelAnimals":
-                return JournalLevels.Count(l => l >= Value("Level")) >= Value("Count");
-            case "MelvorBase:HuntingUniqueRareSpeciesFound":
-                return JournalCounts.RareSpecies >= Value("Count");
-            case "MelvorBase:HuntingUniqueCollectablesFound":
-                return JournalCounts.Collectables >= Value("Count");
             // QuestsComponent conditions: complete = Claimed; step/goal active only while that step (task) is.
             case "MelvorBase:QuestComplete":
                 return Str("Quest") is { } quest && QuestClaimed(quest);
@@ -162,16 +206,6 @@ public sealed class PlayerState
             }
             case "MelvorBase:QuestTaskGoalActive":
                 return Str("Quest") is { } q3 && TaskState(q3, (int)Value("Step"), (int)Value("Task")) == QuestStepState.Active;
-            case "MelvorBase:ValueStatistic":
-                return Str("Statistic") is { } simple ? Stats.Simple.GetValueOrDefault(simple) >= Value("Value") : null;
-        }
-        // "Statistic X for object Y ≥ Value" (ItemStatistic, EnemyStatistic, SlayerMasterStatistic, …).
-        if (Str("Statistic") is { } statistic && d.ValueKind == JsonValueKind.Object)
-        {
-            string? key = d.EnumerateObject().Where(p => p.Name != "Statistic" && p.Value.ValueKind == JsonValueKind.String)
-                .Select(p => p.Value.GetString()).FirstOrDefault();
-            if (key is not null && Stats.Keyed.ContainsKey(statistic)) return Stats.Get(statistic, key) >= Value("Value");
-            if (key is not null) return Value("Value") <= 0; // statistic never recorded: 0
         }
         return null;
     }

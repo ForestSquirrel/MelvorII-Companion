@@ -51,4 +51,21 @@ public class MoneyChainTests
         }
         finally { watch.Dispose(); }
     }
+    // Raw money is Gold Pieces only. Blessed logs in Firemaking pay Prayer Points through the same
+    // CurrencyReward field Thieving uses for GP; they must not show up as raw GP/h.
+    [SaveFact]
+    public void Raw_money_counts_only_gold_pieces()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
+        watch.Poll();
+        try
+        {
+            var money = new MoneyView(lk) { Calc = new CalcView(lk, watch) }.Get();
+            var prayer = money.Rows.Where(r => r.Id.Contains("Blessed")).ToList();
+            Assert.All(prayer, r => Assert.Equal(0, r.RawGp));
+            Assert.Contains(money.Rows, r => r.Skill == "Thieving" && r.RawGp > 0);
+        }
+        finally { watch.Dispose(); }
+    }
 }

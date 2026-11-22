@@ -199,7 +199,9 @@ public sealed record MoneyDto(IReadOnlyList<MoneyRowDto> Rows);
 public sealed record MasterySkillDto(
     string Id, string Name, string? Icon,
     int Points, int PointsMax, int TotalPoints,
-    string? Rank, int TasksDone, int TasksUnknown, int TasksTotal);
+    string? Rank, int TasksDone, int TasksUnknown, int TasksTotal,
+    /// <summary>Tasks that can be completed right now (an equip trigger for an item already in the bank).</summary>
+    int TasksReady);
 
 /// <summary>A mastery guild category (Novice/Easy/…): its base points and task tallies.</summary>
 public sealed record MasteryCategoryDto(string Id, string Name, string? Icon, int BasePoints, int TaskCount, int Done);
@@ -207,18 +209,31 @@ public sealed record MasteryCategoryDto(string Id, string Name, string? Icon, in
 /// <summary>
 /// One requirement of a mastery task (its goal, condition or trigger) as "Label [Ref ×Quantity]",
 /// with the saved/evaluated progress. Kind: goal | condition | trigger. Jump: the item a non-item
-/// ref (a recipe, category…) produces, for bank comparison / Ctrl+click.
+/// ref (a recipe, category…) produces, for bank comparison / Ctrl+click. Before/After: the text
+/// around the ref, for "Kill [Chicken] ×10". Owned: how many of the item the bank holds. Progress/Max:
+/// the goal's saved progress, or a countable condition's current value / target.
 /// </summary>
 public sealed record MasteryRequirementDto(
     string Kind, string Label, ObjectRefDto? Ref,
-    double? Quantity, double? Progress, double? Max, bool? Met, string? Jump);
+    double? Quantity, double? Progress, double? Max, bool? Met, string? Jump,
+    string? Before, string? After, long? Owned,
+    IReadOnlyList<MasteryPartDto> Extras, IReadOnlyList<MasteryPartDto> Conditions);
+
+/// <summary>
+/// A piece of a mastery requirement: "Before [Ref] After". Extras sit inline after the main ref
+/// ("at [Lowtown District]", "using [Melee] style", "in under 2:07.9"); Conditions are the goal's own
+/// conditions ("Enemy level 1–9", "Enemy uses [Ranged] style").
+/// </summary>
+public sealed record MasteryPartDto(string Label, string? Before, ObjectRefDto? Ref, string? After, string? Jump);
 
 /// <summary>A mastery task: what it needs, how far along it is, and whether it is complete.</summary>
 public sealed record MasteryTaskDto(
     string Id, string Name, string? Icon, string Category, int Points,
     IReadOnlyList<MasteryRequirementDto> Requirements,
     /// <summary>Complete | InProgress | NotStarted | Unknown (a condition can't be read yet).</summary>
-    string State, double? Progress, double? Max);
+    string State, double? Progress, double? Max,
+    /// <summary>Can be completed right now: only an equip of an item already in the bank is left.</summary>
+    bool Ready);
 
 /// <summary>A mastery guild rank: how many points it needs, whether it is reached, and its rewards.</summary>
 public sealed record MasteryRankDto(

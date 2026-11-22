@@ -151,6 +151,19 @@ public class ModifierSourceTests
         Assert.All(guild, g => Assert.InRange(g.PointsMax, 0, g.TotalPoints));
     }
 
+    [SaveFact]
+    public void Astrology_total_node_statistics_are_derived_from_constellations()
+    {
+        // Aggregate statistics aren't saved (the game computes them), so they must come from the nodes.
+        var state = new Melvor.Core.Progress.PlayerState(SaveFile.Load(TestEnv.NewestSave!));
+        using var major = System.Text.Json.JsonDocument.Parse(
+            """{"Type":"MelvorBase:ValueStatistic","Data":{"Statistic":"MelvorBase:AstrologyTotalMajorNodesUnlocked","Value":1}}""");
+        using var minor = System.Text.Json.JsonDocument.Parse(
+            """{"Type":"MelvorBase:ValueStatistic","Data":{"Statistic":"MelvorBase:AstrologyTotalMinorNodesUnlocked","Value":1}}""");
+        Assert.Equal(state.Astrology.Values.Sum(n => n.Major.Count), state.Progress(major.RootElement)!.Value.Current);
+        Assert.Equal(state.Astrology.Values.Sum(n => n.Minor.Count), state.Progress(minor.RootElement)!.Value.Current);
+    }
+
     [GameDataFact]
     public void Guild_rank_thresholds_follow_point_percent()
     {

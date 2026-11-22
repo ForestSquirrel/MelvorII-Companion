@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ItemSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
@@ -45,6 +45,20 @@ function groupIcon(group: string): string | undefined {
   return SPECIAL_ICONS[group] ?? `Assets/Icons/${group}.png`;
 }
 
+/**
+ * View state kept across unmounts (switching workspace, Items → item page → back) for the
+ * lifetime of the app window. Module-level on purpose: the screen is unmounted when hidden.
+ */
+const persisted = {
+  selectedTags: new Set<string>() as ReadonlySet<string>,
+  matchAll: false,
+  grouped: true,
+  query: "",
+  foundFilter: "all" as FoundFilter,
+  columns: 4,
+  scrollTop: 0,
+};
+
 export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
   const { items, loading, error } = useGameData();
   // Chips are acquisition sources (where an item is obtained), never where it is used.
@@ -53,7 +67,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
     for (const i of items) for (const t of sourcesOf(i)) counts.set(t, (counts.get(t) ?? 0) + 1);
     return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [items]);
-  const [selectedTags, setSelectedTags] = useState<ReadonlySet<string>>(new Set());
+  const [selectedTags, setSelectedTags] = useState<ReadonlySet<string>>(persisted.selectedTags);
   const toggleTag = (t: string) =>
     setSelectedTags((prev) => {
       const next = new Set(prev);
@@ -61,12 +75,16 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
       else next.add(t);
       return next;
     });
-  const [matchAll, setMatchAll] = useState(false);
-  const [grouped, setGrouped] = useState(true);
-  const [query, setQuery] = useState("");
-  const [foundFilter, setFoundFilter] = useState<FoundFilter>("all");
-  const [columns, setColumns] = useState(4);
+  const [matchAll, setMatchAll] = useState(persisted.matchAll);
+  const [grouped, setGrouped] = useState(persisted.grouped);
+  const [query, setQuery] = useState(persisted.query);
+  const [foundFilter, setFoundFilter] = useState<FoundFilter>(persisted.foundFilter);
+  const [columns, setColumns] = useState(persisted.columns);
   const deferredQuery = useDeferredValue(query);
+
+  useEffect(() => {
+    Object.assign(persisted, { selectedTags, matchAll, grouped, query, foundFilter, columns });
+  }, [selectedTags, matchAll, grouped, query, foundFilter, columns]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -127,11 +145,27 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
     overscan: 8,
     paddingStart: 14,
     paddingEnd: 20,
+    initialOffset: persisted.scrollTop,
   });
 
+  // Jump back to the top when the filters change — but not on mount (that would discard the
+  // restored position). Compared by value so StrictMode's double effect run is harmless.
+  const filterKey = JSON.stringify([[...selectedTags].sort(), matchAll, grouped, foundFilter, deferredQuery]);
+  const lastFilterKey = useRef(filterKey);
   useEffect(() => {
+    if (lastFilterKey.current === filterKey) return;
+    lastFilterKey.current = filterKey;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [selectedTags, matchAll, grouped, foundFilter, deferredQuery]);
+  }, [filterKey]);
+
+  // Restore the scroll position once the list has content to scroll (items may still be loading).
+  const restored = useRef(false);
+  const hasRows = !loading && !error && listRows.length > 0;
+  useLayoutEffect(() => {
+    if (restored.current || !hasRows || !scrollRef.current) return;
+    restored.current = true;
+    scrollRef.current.scrollTop = persisted.scrollTop;
+  }, [hasRows]);
 
   const rows = virtualizer.getVirtualItems();
 
@@ -213,7 +247,13 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
         <span className="items-meta-hint">Dimmed rows are not in your completion log.</span>
       </div>
 
-      <div className="items-scroll" ref={scrollRef}>
+      <div
+        className="items-scroll"
+        ref={scrollRef}
+        onScroll={(event) => {
+          if (restored.current) persisted.scrollTop = event.currentTarget.scrollTop;
+        }}
+      >
         {loading ? (
           <div className="empty-state">
             <div className="empty-state-title">Loading items…</div>

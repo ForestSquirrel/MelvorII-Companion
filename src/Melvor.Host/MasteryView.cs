@@ -22,11 +22,13 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
             .Select(e =>
             {
                 infos.TryGetValue(e.Id, out var info);
+                int ready = info?.Tasks.Count(t => Data.Get("MasteryGuildTask", t.TaskId) is { } task && Ready(task, t)) ?? 0;
                 return new MasterySkillDto(
                     e.Id, Skills.Name(e.Id), Skills.Icon(e.Id),
                     info?.PointsMin ?? 0, info?.PointsMax ?? 0, TotalPoints(e),
                     info?.RankMin is { } r ? NameOf("MasteryGuildRank", r) : null,
-                    info?.TasksDone ?? 0, info?.TasksUnknown ?? 0, info?.Tasks.Count ?? Ids(e, "MasteryGuildTasks").Count);
+                    info?.TasksDone ?? 0, info?.TasksUnknown ?? 0, info?.Tasks.Count ?? Ids(e, "MasteryGuildTasks").Count,
+                    ready);
             })
             .ToList();
     }
@@ -72,12 +74,15 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
     {
         int total = 0;
         foreach (var task in Ids(entity, "MasteryGuildTasks").Select(id => Data.Get("MasteryGuildTask", id)).OfType<GameObject>())
-            if (task.Json.TryGetProperty("Category", out var c) && c.GetString() is { } cat
-                && Data.Get("MasteryGuildCategory", cat) is { } category
-                && category.Json.TryGetProperty("BasePoints", out var bp))
-                total += bp.GetInt32();
+            total += BasePoints(task);
         return total;
     }
+
+    /// <summary>The task's points: its category's BasePoints (from the data, so it works without a save).</summary>
+    private int BasePoints(GameObject task) =>
+        task.Json.TryGetProperty("Category", out var c) && c.GetString() is { } cat
+        && Data.Get("MasteryGuildCategory", cat) is { } category
+        && category.Json.TryGetProperty("BasePoints", out var bp) ? bp.GetInt32() : 0;
 
     private MasteryCategoryDto CategoryDto(GameObject entity, string id, MasteryGuildInfo? info)
     {
@@ -86,11 +91,15 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
         if (cat is not null && cat.Json.TryGetProperty("BasePoints", out var bp)) basePoints = bp.GetInt32();
         int taskCount = 0, done = 0;
         if (info is { } i)
+        {
             foreach (var t in i.Tasks)
                 if (t.CategoryId == id) { taskCount++; if (t.Complete == true) done++; }
+        }
         else
+        {
             taskCount = Ids(entity, "MasteryGuildTasks").Count(tid =>
                 Data.Get("MasteryGuildTask", tid) is { } t && t.Json.TryGetProperty("Category", out var c) && c.GetString() == id);
+        }
         return new MasteryCategoryDto(id, cat?.DisplayName ?? Skills.Name(id), cat?.Icon, basePoints, taskCount, done);
     }
 
@@ -104,8 +113,32 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
         string? icon = task.Icon is { Length: > 0 } i ? i : null;
         return new MasteryTaskDto(task.Id, name, icon,
             category.Length > 0 ? NameOf("MasteryGuildCategory", category) : "",
-            info?.BasePoints ?? 0, reqs, State(info), info?.GoalProgress, info?.GoalMax);
+            info?.BasePoints ?? BasePoints(task), reqs, State(info),
+            info?.GoalMax is > 1 ? info.GoalProgress : info?.ConditionProgress ?? info?.GoalProgress,
+            info?.GoalMax is > 1 ? info.GoalMax : info?.ConditionMax ?? info?.GoalMax,
+            Ready(task, info));
     }
+
+    /// <summary>
+    /// Can be completed right now: not complete, its goal (if any) is done and its condition (if any)
+    /// is met, and all that's left is an equip trigger for an item the bank already holds — the
+    /// trigger fires on the equip event, so the player only has to equip it. Gain/craft goals are
+    /// never "ready" from the bank alone (the game counts what you gain, not what you hold).
+    /// </summary>
+    private bool Ready(GameObject task, MasteryTaskInfo? info)
+    {
+        if (info is null || info.Complete == true || !info.HasTrigger || info.TriggerMet) return false;
+        if (!info.GoalComplete || info.ConditionMet != true) return false;
+        if (!task.Json.TryGetProperty("TriggerGoal", out var trig) || trig.ValueKind != JsonValueKind.Object) return false;
+        if (!IsEquipTrigger(Str(trig, "Type"))) return false;
+        var d = trig.TryGetProperty("Data", out var dd) ? dd : default;
+        return Str(d, "Item") is { } item && Owned(item) > 0;
+    }
+
+    private static bool IsEquipTrigger(string? type) =>
+        Skills.Name(type ?? "") is "EquipmentItemEquipped" or "ToolbeltItemEquipped";
+
+    private long Owned(string item) => save?.Bank.GetValueOrDefault(item) ?? 0;
 
     private IReadOnlyList<MasteryRequirementDto> Requirements(GameObject task, MasteryTaskInfo? info)
     {
@@ -126,29 +159,165 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
         var d = goal.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
         double? max = info?.GoalMax ?? (Num(d, "MaxProgress") > 1 ? Num(d, "MaxProgress") : null);
         double? qty = max is > 1 ? max : null;
-        var target = RefOf(d);
-        string label = GoalVerb(type) + (qty is { } q ? $" ×{q:0.##}" : "");
-        return new MasteryRequirementDto("goal", label, target, qty, info?.GoalProgress, max, info?.GoalComplete, Jump(target));
+        var (target, targetKey) = PrimaryRef(d);
+        string verb = GoalVerb(type);
+        // "Slay N Enemies" when the goal names no enemy (any enemy matching the conditions).
+        if (target is null)
+            verb += Skills.Name(type) switch
+            {
+                "CombatKillEnemy" or "CombatDamageEnemy" or "CombatEvadeAttacks" => " enemies",
+                "WoodcuttingDamageTree" or "WoodcuttingInstantCut" => " trees",
+                "RanchingPetAnimal" => " animals",
+                "PreserveCookingItem" => " food",
+                _ => "",
+            };
+        var extras = GoalExtras(d, targetKey);
+        var conditions = GoalConditions(d);
+        string? after = qty is { } q ? $"×{q:0.##}" : null;
+        return Build("goal", verb, target, after, extras, conditions, qty, info?.GoalProgress, max, info?.GoalComplete);
     }
 
     private MasteryRequirementDto ConditionPart(JsonElement cond, MasteryTaskInfo? info)
     {
         string type = Str(cond, "Type") ?? "";
         var d = cond.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
-        var target = RefOf(d);
-        double v = Num(d, "Value");
-        return new MasteryRequirementDto("condition", lk.Skills.DescribeRequirement(type, d), target,
-            v > 1 ? v : null, null, null, info?.ConditionMet, Jump(target));
+        var (target, _) = PrimaryRef(d);
+        var (before, after) = Split(lk.Skills.DescribeRequirement(type, d), target);
+        // "<Skill>ItemGained" item statistics: "Gain [Egg] ×500 (Ranching)".
+        if (Skills.Name(type) == "ItemStatistic" && target is not null
+            && Str(d, "Statistic") is { } stat && Skills.Name(stat) is var sn && sn.EndsWith("ItemGained", StringComparison.Ordinal))
+            (before, after) = ("Gain", $"×{Num(d, "Value"):0.##}" + (sn.Length > 10 ? $" ({sn[..^10]})" : ""));
+        double? max = info?.ConditionMax;
+        return Build("condition", before, target, after, [], [], max is > 1 ? max : null,
+            info?.ConditionProgress, max, info?.ConditionMet);
     }
 
     private MasteryRequirementDto TriggerPart(JsonElement trig, MasteryTaskInfo? info)
     {
         string type = Str(trig, "Type") ?? "";
         var d = trig.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
-        var target = RefOf(d);
-        return new MasteryRequirementDto("trigger", lk.Skills.DescribeRequirement(type, d), target,
-            null, null, null, info?.TriggerMet, Jump(target));
+        var (target, _) = PrimaryRef(d);
+        var (before, after) = Skills.Name(type) switch
+        {
+            "EquipmentItemEquipped" when target is not null => ("Equip", null),
+            "ToolbeltItemEquipped" when target is not null => ("Equip", "in toolbelt"),
+            _ => Split(lk.Skills.DescribeRequirement(type, d), target),
+        };
+        return Build("trigger", before, target, after, [], [], null, null, null, info?.TriggerMet);
     }
+
+    /// <summary>
+    /// Builds a requirement from its pieces ("Craft" [Stone Gear] +[Melee Weapons] "×500"), with the
+    /// readable label and how many of the item (or the item it jumps to) the bank holds.
+    /// </summary>
+    private MasteryRequirementDto Build(string kind, string? before, ObjectRefDto? target, string? after,
+        IReadOnlyList<MasteryPartDto> extras, IReadOnlyList<MasteryPartDto> conditions,
+        double? qty, double? progress, double? max, bool? met)
+    {
+        string label = Join(before, target?.Name, string.Join(" ", extras.Select(e => e.Label)), after);
+        string? jump = Jump(target);
+        string? bankItem = target?.Type == "Item" ? target.Id : jump;
+        long? owned = bankItem is not null && save?.Current is not null ? Owned(bankItem) : null;
+        return new MasteryRequirementDto(kind, label, target, qty, progress, max, met, jump,
+            NullIfEmpty(before), NullIfEmpty(after), owned, extras, conditions);
+    }
+
+    /// <summary>Splits a description around the ref's name, so the UI can put a chip there.</summary>
+    private static (string? Before, string? After) Split(string label, ObjectRefDto? target)
+    {
+        if (target is { } t && label.IndexOf(t.Name, StringComparison.Ordinal) is var at and >= 0)
+            return (NullIfEmpty(label[..at].TrimEnd()), NullIfEmpty(label[(at + t.Name.Length)..].Trim()));
+        return (label, null);
+    }
+
+    private MasteryPartDto PartOf(string? before, ObjectRefDto? target, string? after) =>
+        new(Join(before, target?.Name, after), NullIfEmpty(before), target, NullIfEmpty(after), Jump(target));
+
+    /// <summary>
+    /// Everything else the goal's data narrows it to, after the main ref: other refs (a recipe category
+    /// next to its subcategory, the location of a pickpocket target, the player's combat style…) and
+    /// numeric/flag qualifiers (time limit, minimum hit, without failing…).
+    /// </summary>
+    private IReadOnlyList<MasteryPartDto> GoalExtras(JsonElement d, string? primaryKey)
+    {
+        var extras = new List<MasteryPartDto>();
+        if (d.ValueKind != JsonValueKind.Object) return extras;
+        foreach (var (key, type) in TargetKeys.Concat(QualifierKeys))
+        {
+            if (key == primaryKey || Str(d, key) is not { } id) continue;
+            var r = Resolve(type, id);
+            extras.Add(key switch
+            {
+                "Location" => PartOf("at", r, null),
+                "Potency" => PartOf("at", r, null),
+                "PlayerCombatStyle" => PartOf("using", r, "style"),
+                "PlayerStance" => PartOf("using", r, "stance"),
+                _ => PartOf(null, r, null),
+            });
+        }
+        if (Num(d, "MinDamage") is > 0 and var dmg) extras.Add(PartOf($"≥ {dmg:0.##} damage", null, null));
+        if (Num(d, "TimeMS") is > 0 and var ms) extras.Add(PartOf($"in under {Duration(ms)}", null, null));
+        if (Bool(d, "WithoutFail")) extras.Add(PartOf("without failing", null, null));
+        if (Bool(d, "UsingBait")) extras.Add(PartOf("with bait", null, null));
+        return extras;
+    }
+
+    /// <summary>The goal's own conditions (enemy level, combat style, stance, slayer task…), as the game words them.</summary>
+    private IReadOnlyList<MasteryPartDto> GoalConditions(JsonElement d)
+    {
+        if (d.ValueKind != JsonValueKind.Object || !d.TryGetProperty("Conditions", out var conds) || conds.ValueKind != JsonValueKind.Array)
+            return [];
+        var parts = new List<MasteryPartDto>();
+        foreach (var c in conds.EnumerateArray())
+        {
+            string type = Str(c, "Type") ?? "";
+            var cd = c.TryGetProperty("Data", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
+            bool enemy = cd.ValueKind == JsonValueKind.Object && cd.TryGetProperty("Component", out var comp)
+                && Str(comp, "Component") == "Enemy";
+            string who = enemy ? "Enemy uses" : "You use";
+            parts.Add(Skills.Name(type) switch
+            {
+                "EnemyCombatLevelCondition" => PartOf("Enemy level " + Range(cd, "MinCombatLevel", "MaxCombatLevel"), null, null),
+                "CharacterUsingCombatStyle" when Str(cd, "Style") is { } st => PartOf(who, Resolve("CombatStyle", st), "style"),
+                "CharacterUsingStance" when Str(cd, "Stance") is { } sn => PartOf(who, Resolve("AttackStance", sn), "stance"),
+                "FightingSlayerTask" => PartOf("On a Slayer task", null, null),
+                "TotalPrayerCostActive" => PartOf($"Active prayers cost ≥ {Num(cd, "MinBaseTotalCost"):0.##}",
+                    Str(cd, "PrayerCurrency") is { } pc ? Resolve("Currency", pc) : null, null),
+                "CharacterHasArmour" => PartOf("Armour " + Range(cd, "MinArmour", "MaxArmour"), null, null),
+                "CharacterHasWard" => PartOf("Max ward " + Range(cd, "MinWard", "MaxWard"), null, null),
+                _ => PartOf(lk.Skills.DescribeRequirement(type, cd), null, null),
+            });
+        }
+        return parts;
+    }
+
+    /// <summary>"1–9", "25+" or "≤ 40" from optional min/max numbers.</summary>
+    private static string Range(JsonElement d, string minKey, string maxKey)
+    {
+        double? min = Num(d, minKey) is > 0 and var a ? a : null;
+        double? max = d.ValueKind == JsonValueKind.Object && d.TryGetProperty(maxKey, out var m) && m.ValueKind == JsonValueKind.Number ? m.GetDouble() : null;
+        return (min, max) switch
+        {
+            ({ } lo, { } hi) => $"{lo:0.##}–{hi:0.##}",
+            ({ } lo, null) => $"{lo:0.##}+",
+            (null, { } hi) => $"≤ {hi:0.##}",
+            _ => "any",
+        };
+    }
+
+    private static string Duration(double ms)
+    {
+        var t = TimeSpan.FromMilliseconds(ms);
+        return t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes}:{t.Seconds:00}.{t.Milliseconds / 100}" : $"{t.TotalSeconds:0.#}s";
+    }
+
+    private static string Join(params string?[] parts) =>
+        string.Join(" ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
+
+    private static string? NullIfEmpty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
+    private static bool Bool(JsonElement e, string k) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
 
     private IReadOnlyList<MasteryRankDto> RankDtos(GameObject entity, MasteryGuildInfo? info)
     {
@@ -207,25 +376,37 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
         Ids(entity, "MasteryGuildRanks").Select(id => Data.Get("MasteryGuildRank", id)).OfType<GameObject>()
             .OrderBy(r => r.Json.TryGetProperty("PointPercentRequired", out var p) ? p.GetDouble() : 0).ToList();
 
-    /// <summary>Data keys that name an object, with the type to look it up as (null = whatever has that id).</summary>
+    /// <summary>
+    /// Data keys that name an object, with the type to look it up as (null = whatever has that id), in
+    /// the order the main ref is picked: a recipe category before its subcategory ("Stone Gear" +
+    /// "Melee Weapons"), a pickpocket target type before its location ("NPCs" at "Lowtown District").
+    /// </summary>
     private static readonly (string Key, string? Type)[] TargetKeys =
     [
         ("Item", "Item"), ("Enemy", "Enemy"), ("Dungeon", "Dungeon"), ("Recipe", null),
-        ("Animal", "RanchingAnimal"), ("Pet", "Pet"), ("PotionGroup", "HerblorePotionGroup"),
-        ("Subcategory", "RecipeSubcategory"), ("Category", "RecipeCategory"), ("Currency", "Currency"),
+        ("Animal", null), ("Pet", "Pet"), ("PotionGroup", "HerblorePotionGroup"),
+        ("Category", null), ("Subcategory", "RecipeSubcategory"), ("GoalCategory", "RecipeGoalCategory"),
+        ("TargetType", "ThievingRecipeType"), ("Currency", "Currency"),
         ("Obstacle", "AgilityObstacle"), ("Constellation", "AstrologyConstellation"),
-        ("Location", "ThievingLocation"), ("Technique", "AgilityTechnique"), ("Master", "SlayerMaster"),
+        ("Location", null), ("Technique", "AgilityTechnique"), ("Master", "SlayerMaster"),
         ("RecipeType", "ThievingRecipeType"), ("Species", "HuntingAnimalSpecies"), ("Course", "AgilityCourse"),
         ("Event", "AstrologyTimedEvent"), ("MajorNode", "AstrologyNode"), ("ShopPurchase", "ShopPurchase"),
-        ("Quest", "Quest"),
+        ("Quest", "Quest"), ("Effect", null), ("CombatEffect", null),
     ];
 
-    private ObjectRefDto? RefOf(JsonElement d)
+    /// <summary>Keys that qualify a goal but are never its main ref (how, not what).</summary>
+    private static readonly (string Key, string? Type)[] QualifierKeys =
+    [
+        ("Potency", "HerblorePotionPotency"), ("PlayerCombatStyle", "CombatStyle"), ("PlayerStance", "AttackStance"),
+    ];
+
+    /// <summary>The main object the data names, and which key it came from.</summary>
+    private (ObjectRefDto? Ref, string? Key) PrimaryRef(JsonElement d)
     {
-        if (d.ValueKind != JsonValueKind.Object) return null;
+        if (d.ValueKind != JsonValueKind.Object) return (null, null);
         foreach (var (key, type) in TargetKeys)
-            if (Str(d, key) is { } id) return Resolve(type, id);
-        return null;
+            if (Str(d, key) is { } id) return (Resolve(type, id), key);
+        return (null, null);
     }
 
     private ObjectRefDto Resolve(string? type, string id) =>
@@ -265,6 +446,18 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
         "HerbloreBrewPotionGroup" => "Brew",
         "RanchingPetAnimal" => "Pet",
         "ThievingPickpocketTargetType" => "Pickpocket",
+        "ArtisanCreateRecipeGoalCategory" => "Craft",
+        "ArtisanSkipStep" => "Skip steps",
+        "HuntingTrapAnimalLocation" => "Trap animals",
+        "CombatEvadeAttacks" => "Evade attacks from",
+        "CombatSingleHitDamage" => "Hit for",
+        "CombatHealFromAutoEat" => "Heal from auto-eat",
+        "CombatStealHitpoints" => "Lifesteal",
+        "CombatDamageDealtByEffect" => "Deal damage with",
+        "CombatApplyEffect" => "Apply",
+        "CombatDamageNegatedByWard" => "Negate damage with ward",
+        "SpendPrayerCurrency" => "Spend",
+        "MiningEarlyBreak" => "Break rocks early",
         _ => Skills.Humanize(type),
     };
 
@@ -272,7 +465,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
     {
         true => "Complete",
         null => "Unknown",
-        false => (info.GoalProgress ?? 0) > 0 ? "InProgress" : "NotStarted",
+        false => (info.GoalProgress ?? 0) > 0 || (info.ConditionProgress ?? 0) > 0 ? "InProgress" : "NotStarted",
     };
 
     private string NameOf(string type, string id) => lk.NameOf(type, id);

@@ -33,7 +33,7 @@ internal sealed class MoneyView(Lookups lk)
                 if (table is null) continue;
                 foreach (var r in table.Rows.Where(r => r.Unlocked))
                 {
-                    double raw = r.Values.TryGetValue("gp", out var gp) ? gp ?? 0 : 0;
+                    double raw = RawGp(r);
                     double sell = r.Items.Sum(i => SellGp(i.Item.Id) * i.PerHour);
                     double chain = ChainGp(skill.Key, r, sell, unitHours);
                     if (raw <= 0 && sell <= 0 && chain <= 0) continue;
@@ -60,6 +60,20 @@ internal sealed class MoneyView(Lookups lk)
             catch { /* combat needs a save; skip when there isn't one */ }
 
         return new MoneyDto(rows);
+    }
+
+    /// <summary>
+    /// Raw GP/h of a calculator row. A row's "gp" column is "currency per hour" of whatever currency the
+    /// action pays — Blessed logs in Firemaking pay Prayer Points, not GP — so when the row lists its
+    /// currency rewards only Gold Pieces count. Rows without a currency entry (Fishing's junk → GP) keep
+    /// their "gp" value, which is GP by construction.
+    /// </summary>
+    private static double RawGp(CalcRowDto r)
+    {
+        var currencies = r.Items.Where(i => i.Item.Type == "Currency").ToList();
+        if (currencies.Count > 0)
+            return currencies.Where(i => i.Item.Id == GoldPieces).Sum(i => i.PerHour);
+        return r.Values.TryGetValue("gp", out var gp) ? gp ?? 0 : 0;
     }
 
     /// <summary>
