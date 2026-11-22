@@ -241,6 +241,90 @@ public class SkillCalcTests
         Assert.Equal(restarts, (double)restartCount / runs, 0.01);
     }
 
+    [Fact]
+    public void Agility_reward_collect_chance_matches_a_simulation()
+    {
+        // Mixed: a shortcut (P = 1), skips, repeats, and "keep reward on fail" on one obstacle only.
+        var obs = new List<(double P, double Skip, double Repeat)> { (0.8, 0, 0.3), (1, 0.25, 0), (0.6, 0.2, 0.5), (0.7, 0.4, 0.1), (0.9, 0.1, 0.2) };
+        var keep = new List<bool> { false, false, true, false, false };
+        var rng = new Random(11);
+        for (int target = 0; target < obs.Count; target++)
+        {
+            double expected = Agility.RewardCollectChance(obs, keep, target);
+            const int trials = 200_000;
+            int collected = 0;
+            for (int k = 0; k < trials; k++)
+            {
+                // ActiveAgilityCoursePath: AttemptObstacle → OnObstacleCompleted (collect, advance, maybe skip next)
+                // or OnObstacleFailed (lose unless kept, then repeat or restart).
+                int i = 0;
+                while (true)
+                {
+                    if (rng.NextDouble() < obs[i].P)
+                    {
+                        if (i == target) { collected++; break; }
+                        if (i == obs.Count - 1) break;
+                        i++;
+                        if (rng.NextDouble() < obs[i].Skip)
+                        {
+                            if (i == target) { collected++; break; }
+                            if (i == obs.Count - 1) break;
+                            i++;
+                        }
+                    }
+                    else
+                    {
+                        if (!keep[i]) break;
+                        if (!(rng.NextDouble() < obs[i].Repeat)) i = 0;
+                    }
+                }
+            }
+            Assert.Equal(expected, (double)collected / trials, 0.005);
+        }
+        // Keeping on every obstacle means the reward is always collected (the path must pass it to complete).
+        Assert.Equal(1, Agility.RewardCollectChance(obs, [.. obs.Select(_ => true)], obs.Count - 1), 9);
+    }
+
+    [GameDataFact]
+    public void Agility_obstacle_rewards_use_each_obstacles_technique_bonuses()
+    {
+        var course = TestEnv.Data.Get("AgilityCourse", "MelvorBase:Climb1")!;
+        var path = TestEnv.Data.Get("AgilityCoursePath", "MelvorBase:Climb1SimplePath")!;
+        static double MarksPerRun(AgilityResult r) =>
+            r.Items.Where(i => i.ItemId == "MelvorBase:AgilityMark").Sum(i => i.PerHour) / r.RunsPerHour;
+        var none = Agility.Calculate(TestEnv.Data, course, path, new ModifierSet(), 99, new Dictionary<string, double>());
+        // Jumping's DifficultyMet bonus: +1 base mark quantity on obstacles whose difficulty ≤ Jumping level. Both
+        // Climb1 obstacles are Climbing ones (difficulty 2 and 3), so success chances stay the same and marks double.
+        var jumping = Agility.Calculate(TestEnv.Data, course, path, new ModifierSet(), 99,
+            new Dictionary<string, double> { ["MelvorBase:Jumping"] = MoreProgressReader.TechniqueXpFor(40) });
+        Assert.True(MarksPerRun(none) > 0);
+        Assert.Equal(none.RunsPerHour, jumping.RunsPerHour, 9);
+        Assert.Equal(2 * MarksPerRun(none), MarksPerRun(jumping), 9);
+        Assert.All(jumping.Items.Where(i => i.ItemId == "MelvorBase:AgilityMark"), i => Assert.Equal(2, i.Quantity));
+    }
+
+    [GameDataFact]
+    public void Agility_shortcuts_always_pass_and_take_no_time()
+    {
+        var course = TestEnv.Data.Get("AgilityCourse", "MelvorBase:Climb1")!;
+        var path = TestEnv.Data.Get("AgilityCoursePath", "MelvorBase:Climb1SimplePath")!;
+        var none = new Dictionary<string, double>();
+        var plain = Agility.Calculate(TestEnv.Data, course, path, new ModifierSet(), 99, none);
+        var cut = Agility.Calculate(TestEnv.Data, course, path, new ModifierSet(), 99, none,
+            new HashSet<(string, string)> { (path.Id, "MelvorBase:Climb1SimpleObstacle2") });
+        var o2 = cut.Obstacles.Single(o => o.Id == "MelvorBase:Climb1SimpleObstacle2");
+        Assert.True(o2.Shortcut);
+        Assert.Equal(1, o2.SuccessChance);
+        Assert.Equal(0, o2.IntervalMs);
+        Assert.False(cut.Obstacles.Single(o => o.Id == "MelvorBase:Climb1SimpleObstacle1").Shortcut);
+        // Only obstacle 1 (2000 ms, fallible) remains: expected run = 2000 / P1.
+        double p1 = cut.Obstacles[0].SuccessChance;
+        Assert.True(p1 < 1);
+        Assert.Equal(2000 / p1 / 1000, cut.SecondsPerRun, 9);
+        Assert.True(cut.SecondsPerRun < plain.SecondsPerRun);
+        Assert.Equal(p1, cut.CleanRunChance, 9);
+    }
+
     [GameDataFact]
     public void Consumable_tools_follow_their_trigger_filters()
     {

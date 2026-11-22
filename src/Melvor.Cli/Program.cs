@@ -205,6 +205,8 @@ switch (cmd)
         }
         foreach (var (t, txp) in Melvor.Core.Saves.MoreProgressReader.ReadAgilityTechniques(save))
             Console.WriteLine($"technique {t}: xp={txp}");
+        var shortcuts = Melvor.Core.Saves.MoreProgressReader.ReadAgilityShortcuts(save);
+        Console.WriteLine($"agility shortcuts: {shortcuts.Count}" + string.Concat(shortcuts.Select(x => $"\n  {x.Path} / {x.Obstacle}")));
         var bank = Melvor.Core.Saves.BankReader.ReadBank(save);
         Console.WriteLine($"bank: {bank.Count} distinct items, {bank.Values.Sum()} total");
         foreach (var (item, q) in bank.OrderByDescending(kv => kv.Value).Take(10)) Console.WriteLine($"  {q,10}  {item}");

@@ -5,7 +5,7 @@ using Melvor.Core.Modifiers;
 namespace Melvor.Calc;
 
 public sealed record AgilityObstacleResult(string Id, string Name, string? Technique, int TechniqueLevel, double Difficulty,
-    double SuccessChance, double IntervalMs, double Damage);
+    double SuccessChance, double IntervalMs, double Damage, bool Shortcut = false);
 
 /// <summary>Technique XP from completing a path: per completed run (raw, no modifiers) and per hour, with progress to the next level.</summary>
 public sealed record TechniqueXpRate(string TechniqueId, bool Primary, double XpPerRun, double XpPerHour,
@@ -20,11 +20,14 @@ public sealed record AgilityResult(
 
 /// <summary>
 /// Agility, ported from AgilityActionComponent / ActiveAgilityCoursePath / ActiveAgilityObstacle (0.11.6).
-/// One course path = obstacles in order. Obstacle success: shortcut → 1, trap → clamp(0.8 + flat, 0, 0.95),
+/// One course path = obstacles in order. Obstacle success: shortcut → 1 (and no time), trap → clamp(0.8 + flat, 0, 0.95),
 /// no technique → 0.6, otherwise 0.95^(d/2) with d = max(0, difficulty − technique level + 1). A success may
 /// skip the next obstacle; a fail damages (unless avoided) and restarts the path (paying the entry cost
 /// again) unless "repeat failed obstacle" rolls. When the technique level ≥ difficulty its DifficultyMet
 /// bonuses apply to that obstacle. Expected time per completed run is solved exactly as a Markov chain.
+/// Obstacle reward (Agility Marks): rolled at completion from one random obstacle's own stats (so its
+/// DifficultyMet technique bonuses, e.g. Jumping's +1 quantity, count), collected next run when that
+/// obstacle is passed, skipped or short-cut; see <see cref="RewardCollectChance"/>.
 /// Technique XP (<see cref="TechniqueXp"/>): on each completed run of a course with GivesTechniqueXP, every
 /// technique used by one of the path's obstacles gains raw max(1, BaseTechniqueExperience × (primary ? 1 : 0.25)).
 /// </summary>
@@ -34,20 +37,25 @@ public static class Agility
     private const string StatsType = "MelvorBase:Agility";
 
     public static IReadOnlyList<AgilityResult> All(GameData data, Skills skills, ModifierSet mods, int level,
-        IReadOnlyDictionary<string, double> techniqueXp) =>
+        IReadOnlyDictionary<string, double> techniqueXp, IReadOnlySet<(string Path, string Obstacle)>? shortcuts = null) =>
         data.OfType("AgilityCourse")
             .SelectMany(c => (c.Json.TryGetProperty("Paths", out var ps) && ps.ValueKind == JsonValueKind.Array ? ps.EnumerateArray() : default)
                 .Select(p => p.GetString()).OfType<string>().Select(pid => data.Get("AgilityCoursePath", pid)).OfType<GameObject>()
-                .Select(p => Calculate(data, c, p, mods, level, techniqueXp)))
+                .Select(p => Calculate(data, c, p, mods, level, techniqueXp, shortcuts)))
             .OrderBy(r => r.LevelRequired).ThenBy(r => r.Name).ToList();
 
     public static AgilityResult Calculate(GameData data, GameObject course, GameObject path, ModifierSet mods, int level,
-        IReadOnlyDictionary<string, double> techniqueXp)
+        IReadOnlyDictionary<string, double> techniqueXp, IReadOnlySet<(string Path, string Obstacle)>? shortcuts = null)
     {
         string? location = ActionCtx.Str(course.Json, "Location");
         var pa = new ActionCtx(mods, Entity, StatsType, "Action", ("Course", course.Id), ("Location", location), ("Path", path.Id));
 
-        var obstacles = new List<(GameObject O, double P, double T, double Skip, double Repeat, double DamageExp, double Keep, AgilityObstacleResult R)>();
+        // Obstacle reward table of the path (AgilityActionStats.BaseObstacleRewards), resolved per obstacle below.
+        var baseRewards = path.Json.TryGetProperty("RandomObstacleProducts", out var rp) && rp.ValueKind == JsonValueKind.Array
+            ? rp.EnumerateArray().Select(x => (Item: x.GetProperty("Item").GetString()!, Chance: ActionCtx.Num(x, "Chance"), Qty: ActionCtx.Num(x, "Quantity"))).ToList()
+            : [];
+        var obstacles = new List<(GameObject O, double P, double T, double Skip, double Repeat, double DamageExp, double Keep,
+            (string Item, double Chance, int Qty)? Reward, AgilityObstacleResult R)>();
         foreach (var oid in path.Json.TryGetProperty("Obstacles", out var os) ? os.EnumerateArray().Select(x => x.GetString()) : [])
         {
             if (oid is null || data.Get("AgilityObstacle", oid) is not { } o) continue;
@@ -75,16 +83,18 @@ public static class Agility
             var a = new ActionCtx(omods, Entity, StatsType, "Action", ("Course", course.Id), ("Location", location), ("Path", path.Id),
                 ("Obstacle", o.Id), ("Technique", technique));
             bool trap = j.TryGetProperty("IsTrap", out var it) && it.ValueKind == JsonValueKind.True;
-            double p = trap ? Math.Clamp(0.8 + a.Q("FlatTrapSuccessChance").Total, 0, 0.95)
+            // A shortcut completes the obstacle on arrival: certain success, no interval (StartNextObstacle, GetTotalInterval).
+            bool shortcut = shortcuts?.Contains((path.Id, o.Id)) == true;
+            double p = shortcut ? 1 : trap ? Math.Clamp(0.8 + a.Q("FlatTrapSuccessChance").Total, 0, 0.95)
                 : technique is null ? 0.6
                 : Math.Max(0, difficulty - tl + 1) is var d && d > 0 ? Math.Clamp(Math.Pow(0.95, d / 2), 0, 1) : 1;
-            double t = Math.Floor((ActionCtx.Num(j, "BaseInterval") + a.Q("FlatInterval", "GlobalFlatActionInterval").Total)
+            double t = shortcut ? 0 : Math.Floor((ActionCtx.Num(j, "BaseInterval") + a.Q("FlatInterval", "GlobalFlatActionInterval").Total)
                 * (1 + a.Q("PercentInterval", "GlobalPercentActionInterval").Total));
             double dmg = ActionCtx.Num(j, "Damage") <= 0 ? 0 : Math.Max(1, Math.Floor(ActionCtx.Num(j, "Damage") * (1 + a.Q("PercentDamageTaken").Total)));
             double avoid = Math.Clamp(a.Q("AvoidDamageChance").Total, 0, 1);
             obstacles.Add((o, p, t, Math.Clamp(a.Q("SkipObstacleChance").Total, 0, 1), Math.Clamp(a.Q("RepeatFailedObstacleChance").Total, 0, 1),
-                dmg * (1 - avoid), a.Q("KeepObstacleRewardOnFail").Total,
-                new AgilityObstacleResult(o.Id, o.DisplayName ?? o.Id, tech?.DisplayName, tl, difficulty, p, t, dmg)));
+                dmg * (1 - avoid), a.Q("KeepObstacleRewardOnFail").Total, ObstacleReward(a, baseRewards),
+                new AgilityObstacleResult(o.Id, o.DisplayName ?? o.Id, tech?.DisplayName, tl, difficulty, p, t, dmg, shortcut)));
         }
 
         int n = obstacles.Count;
@@ -128,30 +138,29 @@ public static class Agility
                         (int)ActionCtx.Num(x, "Quantity"), $"run under {ActionCtx.Num(tier, "TimeInMS") / 1000:0.#}s"));
                 }
         }
-        // Obstacle reward: rolled at completion on a random obstacle, collected next run when that obstacle is passed;
-        // a fail on the way loses it (unless kept on fail). Skips are ignored here.
-        if (n > 0 && path.Json.TryGetProperty("RandomObstacleProducts", out var rp) && rp.ValueKind == JsonValueKind.Array)
+        // Obstacle reward (ActiveAgilityCoursePath.RollNewObstacleReward / CollectCurrentObstacleReward): each
+        // completion picks a uniformly random obstacle and rolls that obstacle's ObstacleRewards; the reward is
+        // collected during the next run when that obstacle is completed (passed, skipped or short-cut), doubled
+        // on the path's DoublingChance, and lost on a fail before it unless the failing obstacle keeps it.
+        var collect = new double[n];
+        if (n > 0)
         {
-            double reach = 0, prefix = 1;
-            for (int i = 0; i < n; i++)
+            var keep = obstacles.Select(o => o.Keep > 0).ToList();
+            var byItem = new Dictionary<string, (double PerRun, double Chance, int MinQ, int MaxQ)>(StringComparer.Ordinal);
+            for (int j = 0; j < n; j++)
             {
-                prefix *= obstacles[i].Keep > 0 ? 1 : obstacles[i].P;
-                reach += prefix / n;
+                collect[j] = RewardCollectChance(chain, keep, j);
+                if (obstacles[j].Reward is not { } rw) continue;
+                double ch = rw.Chance * collect[j] / n;
+                var cur = byItem.TryGetValue(rw.Item, out var c0) ? c0 : (PerRun: 0.0, Chance: 0.0, MinQ: int.MaxValue, MaxQ: 0);
+                byItem[rw.Item] = (cur.PerRun + ch * rw.Qty * (1 + dbl), cur.Chance + ch, Math.Min(cur.MinQ, rw.Qty), Math.Max(cur.MaxQ, rw.Qty));
             }
-            var flatQ = pa.Q("FlatObstacleRewardQuantity");
-            var pctQ = pa.Q("PercentObstacleRewardQuantity");
-            var flatC = pa.Q("FlatObstacleRewardChance");
-            var incC = pa.Q("IncreasedObstacleRewardChance");
-            // RollNewObstacleReward walks the rewards by ascending chance without a break, so any hit
-            // (total chance) ends on the last, highest-chance entry.
-            var list = rp.EnumerateArray().Select(x => (Item: x.GetProperty("Item").GetString()!,
-                Chance: Math.Clamp((ActionCtx.Num(x, "Chance") + flatC.Total) * (1 + incC.Total), 0, 1),
-                Qty: Math.Max(1, (int)((ActionCtx.Num(x, "Quantity") + flatQ.Total) * (1 + pctQ.Total))))).OrderBy(x => x.Chance).ToList();
-            if (list.Count > 0)
+            foreach (var (item, v) in byItem)
             {
-                double ch = Math.Min(1, list.Sum(x => x.Chance));
-                var last = list[^1];
-                items.Add(new ItemRate(last.Item, runs * ch * reach * last.Qty * (1 + dbl), ch * reach, last.Qty, "obstacle reward"));
+                items.Add(new ItemRate(item, runs * v.PerRun, v.Chance, v.MaxQ,
+                    v.MinQ == v.MaxQ ? "obstacle reward" : $"obstacle reward ({v.MinQ}–{v.MaxQ} by obstacle)"));
+                pa.Add($"Obstacle reward: {data.Get("Item", item)?.DisplayName ?? item}", v.PerRun,
+                    $"per run: Σ over {n} obstacles of 1/{n} × chance × collected × quantity × (1 + doubling {dbl:P0})");
             }
         }
 
@@ -166,8 +175,13 @@ public static class Agility
             }
         }
 
-        foreach (var o in obstacles)
-            pa.Add($"Obstacle: {o.R.Name}", o.P, $"{(o.R.Technique is null ? "no technique" : $"{o.R.Technique} {o.R.TechniqueLevel} vs difficulty {o.R.Difficulty}")}, {o.T} ms, damage {o.R.Damage}");
+        for (int i = 0; i < n; i++)
+        {
+            var o = obstacles[i];
+            string reward = o.Reward is { } rw ? $", reward {rw.Qty}× at {rw.Chance:P1}, collected {collect[i]:P1}" : "";
+            pa.Add($"Obstacle: {o.R.Name}", o.P, o.R.Shortcut ? $"shortcut: always passes, no time{reward}"
+                : $"{(o.R.Technique is null ? "no technique" : $"{o.R.Technique} {o.R.TechniqueLevel} vs difficulty {o.R.Difficulty}")}, {o.T} ms, damage {o.R.Damage}{reward}");
+        }
 
         var techniques = TechniqueXp(data, course, path, runs, techniqueXp);
         foreach (var t in techniques)
@@ -213,6 +227,54 @@ public static class Agility
                 toNext is { } n && perHour > 0 ? n / perHour : null));
         }
         return result.OrderByDescending(t => t.Primary).ThenByDescending(t => t.XpPerHour).ToList();
+    }
+
+    /// <summary>
+    /// One obstacle's resolved reward (AgilityActionStats.GetObstacleRewards, queried in the obstacle's own
+    /// context): chance clamp((base + flat) × (1 + increased), 0, 1), quantity max(1, (int)((base + flat) × (1 + percent))).
+    /// RollNewObstacleReward walks the rewards by ascending chance without a break, so any hit (total chance)
+    /// ends on the last, highest-chance entry.
+    /// </summary>
+    private static (string Item, double Chance, int Qty)? ObstacleReward(ActionCtx a, IReadOnlyList<(string Item, double Chance, double Qty)> baseRewards)
+    {
+        if (baseRewards.Count == 0) return null;
+        double flatC = a.Q("FlatObstacleRewardChance").Total, incC = a.Q("IncreasedObstacleRewardChance").Total;
+        double flatQ = a.Q("FlatObstacleRewardQuantity").Total, pctQ = a.Q("PercentObstacleRewardQuantity").Total;
+        var list = baseRewards.Select(x => (x.Item, Chance: Math.Clamp((x.Chance + flatC) * (1 + incC), 0, 1),
+            Qty: Math.Max(1, (int)((x.Qty + flatQ) * (1 + pctQ))))).OrderBy(x => x.Chance).ToList();
+        var last = list[^1];
+        return (last.Item, Math.Min(1, list.Sum(x => x.Chance)), last.Qty);
+    }
+
+    /// <summary>
+    /// Chance that a reward pending on obstacle <paramref name="target"/> is collected during the next run.
+    /// From obstacle i: success (P) collects at the target, else moves on, where the next obstacle may be
+    /// skipped (a skipped target is collected too); a fail loses the reward unless that obstacle keeps it
+    /// (<paramref name="keep"/>), and then repeats (Repeat) or restarts from 0.
+    /// V_i = P·next_i + (1−P)·keep_i·(r·V_i + (1−r)·V_0), solved backwards as V_i = A_i + B_i·V_0.
+    /// </summary>
+    public static double RewardCollectChance(IReadOnlyList<(double P, double Skip, double Repeat)> obstacles, IReadOnlyList<bool> keep, int target)
+    {
+        var A = new double[target + 2];
+        var B = new double[target + 2];
+        for (int i = target; i >= 0; i--)
+        {
+            var (p, _, r) = obstacles[i];
+            double nA = 1, nB = 0;
+            if (i < target)
+            {
+                double s = obstacles[i + 1].Skip;
+                double sA = i + 1 == target ? 1 : A[i + 2], sB = i + 1 == target ? 0 : B[i + 2];
+                nA = s * sA + (1 - s) * A[i + 1];
+                nB = s * sB + (1 - s) * B[i + 1];
+            }
+            double k = keep[i] ? 1 : 0;
+            double denom = 1 - (1 - p) * k * r;
+            if (denom <= 1e-12) return 0;
+            A[i] = p * nA / denom;
+            B[i] = (p * nB + (1 - p) * k * (1 - r)) / denom;
+        }
+        return B[0] >= 1 - 1e-12 ? 0 : Math.Clamp(A[0] / (1 - B[0]), 0, 1);
     }
 
     /// <summary>

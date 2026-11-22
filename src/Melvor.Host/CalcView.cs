@@ -394,15 +394,16 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 var sv2 = survival;
                 var (foodCol, foodPerHour) = FoodRate(mods, skill.Entity, foodId);
                 var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
+                var shortcuts = save?.Current?.ReadAgilityShortcuts();
                 bool hasSave = save?.Current is not null;
                 cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),
                     Col("runs", "Runs / h", "number", true), Col("xp", "XP / h", "number", true, true),
                     Col("tech", "Technique XP / h", "number", true), Col("maxhit", "Max hit", "int", true),
                     Col("damage", "Damage / h", "number"), foodCol, Col("lasts", "Bank lasts", "hours", true)];
-                rows = Agility.All(lk.Data, lk.Skills, mods, level, tech).Select(r =>
+                rows = Agility.All(lk.Data, lk.Skills, mods, level, tech, shortcuts).Select(r =>
                 {
-                    // Only obstacles that can fail can hit; the max hit shown is the worst of all of them.
-                    double maxHit = r.Obstacles.Select(o => o.Damage).DefaultIfEmpty(0).Max();
+                    // Only obstacles that can fail can hit; the max hit shown is the worst of all of them (shortcuts excluded, GetMaxDamageOnFail).
+                    double maxHit = r.Obstacles.Where(o => !o.Shortcut).Select(o => o.Damage).DefaultIfEmpty(0).Max();
                     double maxFailHit = r.Obstacles.Where(o => o.SuccessChance < 1).Select(o => o.Damage).DefaultIfEmpty(0).Max();
                     var risk = sv2.Risk(maxFailHit, maxFailHit > 0);
                     return Row($"{r.CourseId}/{r.PathId}", r.Name, r.Icon, r.Location,

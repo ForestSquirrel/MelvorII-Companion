@@ -110,7 +110,8 @@ public class FormatTests
     /// without a real save caught mid-run. <paramref name="course"/>/<paramref name="path"/> are the
     /// current course/path ids; when course is null the save is idle (no current course).
     /// </summary>
-    private static byte[] SyntheticAgilitySave(string? course, string? path)
+    private static byte[] SyntheticAgilitySave(string? course, string? path,
+        IReadOnlyList<(string Course, string Path, string Obstacle, bool Shortcut)>? obstacles = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -129,7 +130,34 @@ public class FormatTests
                 w.Write(path is not null);       // has current path
                 if (path is not null) w.Write(path);
             }
-            w.Write(0);                          // per-course state count (not read here)
+            // Per-course state: course → region { paths × { path → region { IsActive, hasCurrent, obstacles × { id → region { shortcut } }, tick } }, hasSelected }.
+            var byCourse = (obstacles ?? []).GroupBy(x => x.Course).ToList();
+            w.Write(byCourse.Count);
+            foreach (var c in byCourse)
+            {
+                w.Write(c.Key);
+                byte[] courseRegion = Region(cw =>
+                {
+                    var byPath = c.GroupBy(x => x.Path).ToList();
+                    cw.Write(byPath.Count);
+                    foreach (var p in byPath)
+                    {
+                        cw.Write(p.Key);
+                        byte[] pathRegion = Region(pw =>
+                        {
+                            pw.Write(false);             // IsActive
+                            pw.Write(true); pw.Write(p.First().Obstacle); // current obstacle
+                            pw.Write(p.Count());
+                            foreach (var o in p) { pw.Write(o.Obstacle); pw.Write(1); pw.Write(o.Shortcut); }
+                            pw.Write(0UL);               // CurrentTick
+                        });
+                        cw.Write(pathRegion.Length); cw.Write(pathRegion);
+                    }
+                    cw.Write(false);                     // has selected path
+                });
+                w.Write(courseRegion.Length); w.Write(courseRegion);
+            }
+            w.Write(new byte[24]);               // action timer (not read here)
         });
         byte[] agilityEntity = Region(w =>
         {
@@ -160,6 +188,30 @@ public class FormatTests
 
         var idle = SaveFile.Parse(SaveFile.Decompress(SyntheticAgilitySave(null, null)));
         Assert.Equal(((string?)null, (string?)null), idle.ReadAgilityCurrentPath());
+    }
+
+    [Fact]
+    public void ReadAgilityShortcuts_reads_shortcut_obstacles_per_path()
+    {
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticAgilitySave(null, null,
+        [
+            ("MelvorBase:Climb3", "MelvorBase:Climb3SimplePath", "MelvorBase:Climb3SimpleObstacle1", false),
+            ("MelvorBase:Climb3", "MelvorBase:Climb3SimplePath", "MelvorBase:Climb3SimpleObstacle2", true),
+            ("MelvorBase:Climb3", "MelvorBase:Climb3AdvancedPath", "MelvorBase:Climb3AdvancedObstacle1", true),
+            ("MelvorBase:Jump1", "MelvorBase:Jump1SimplePath", "MelvorBase:Jump1SimpleObstacle1", false),
+        ])));
+        Assert.Equal(
+            new HashSet<(string, string)>
+            {
+                ("MelvorBase:Climb3SimplePath", "MelvorBase:Climb3SimpleObstacle2"),
+                ("MelvorBase:Climb3AdvancedPath", "MelvorBase:Climb3AdvancedObstacle1"),
+            },
+            save.ReadAgilityShortcuts());
+        // A save while running a course has the current course/path before the per-course state.
+        var running = SaveFile.Parse(SaveFile.Decompress(SyntheticAgilitySave("MelvorBase:Jump1", "MelvorBase:Jump1SimplePath",
+            [("MelvorBase:Jump1", "MelvorBase:Jump1SimplePath", "MelvorBase:Jump1SimpleObstacle2", true)])));
+        Assert.Equal([("MelvorBase:Jump1SimplePath", "MelvorBase:Jump1SimpleObstacle2")], running.ReadAgilityShortcuts());
+        Assert.Empty(SaveFile.Parse(SaveFile.Decompress(SyntheticAgilitySave(null, null))).ReadAgilityShortcuts());
     }
 
     [Fact]

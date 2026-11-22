@@ -259,6 +259,54 @@ public static class MoreProgressReader
         return (course, path);
     }
 
+    /// <summary>
+    /// Obstacles with a shortcut created, as (path, obstacle) ids. Shortcuts are per obstacle of a path
+    /// (ActiveAgilityObstacle._shortcutCreated). AgilityActionComponent.WriteTo, after the current
+    /// location/course/path (see <see cref="ReadAgilityCurrentPath"/>): int courses × { course, region:
+    /// ActiveAgilityCourse { int paths × { path, region: ActiveAgilityCoursePath { bool IsActive,
+    /// bool hasCurrent [obstacle], int obstacles × { obstacle, region: { bool shortcutCreated } }, ulong tick } },
+    /// bool hasSelected [path] } }, then the action timer. A truncated or unexpected layout yields what was read so far.
+    /// </summary>
+    public static HashSet<(string Path, string Obstacle)> ReadAgilityShortcuts(this SaveFile save)
+    {
+        var result = new HashSet<(string Path, string Obstacle)>();
+        if (!save.HasComponent("MelvorBase:Agility", "Action")) return result;
+        try
+        {
+            using var r = save.OpenComponent("MelvorBase:Agility", "Action");
+            r.ReadBoolean();                                   // ActionComponent.IsStarted
+            if (r.ReadBoolean()) r.ReadString();               // selected location
+            if (r.ReadBoolean())                               // current course
+            {
+                r.ReadString();
+                if (r.ReadBoolean()) r.ReadString();           // current path
+            }
+            int courses = r.ReadInt32();
+            for (int c = 0; c < courses; c++)
+            {
+                r.ReadString();                                // course id
+                using var cr = new BinaryReader(new MemoryStream(r.ReadBytes(r.ReadInt32())));
+                int paths = cr.ReadInt32();
+                for (int p = 0; p < paths; p++)
+                {
+                    string path = cr.ReadString();
+                    using var pr = new BinaryReader(new MemoryStream(cr.ReadBytes(cr.ReadInt32())));
+                    pr.ReadBoolean();                          // IsActive
+                    if (pr.ReadBoolean()) pr.ReadString();     // current obstacle
+                    int obstacles = pr.ReadInt32();
+                    for (int o = 0; o < obstacles; o++)
+                    {
+                        string obstacle = pr.ReadString();
+                        byte[] region = pr.ReadBytes(pr.ReadInt32());
+                        if (region.Length >= 1 && region[0] != 0) result.Add((path, obstacle));
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or FormatException or ArgumentOutOfRangeException) { }
+        return result;
+    }
+
     /// <summary>Agility technique level curve (AgilityTechniqueExperienceTable), capped by the technique's LevelCap.</summary>
     public static int TechniqueLevel(double xp, int cap)
     {
