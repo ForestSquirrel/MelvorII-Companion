@@ -167,7 +167,12 @@ public sealed record LiveDto(
     string? ActionId, string? ActionName, string? ActionIcon, string Kind,
     string? Skill, int Level, double Xp, double? XpPerHour, double? HoursToNextLevel,
     string? ActivityNote, IReadOnlyList<ObjectRefDto> Loadout, IReadOnlyList<LivePetDto> Pets,
-    CalcRowDto? Activity, IReadOnlyList<LiveOpenableDto> Openables);
+    CalcRowDto? Activity, IReadOnlyList<LiveOpenableDto> Openables,
+    /// <summary>Combat: XP per hour for each skill the fight trains (Attack, Hitpoints, Prayer…), with levels and time to next.</summary>
+    IReadOnlyList<LiveSkillXpDto>? SkillXp = null);
+
+/// <summary>One skill a combat fight trains: current level/XP, XP per hour and hours to the next level.</summary>
+public sealed record LiveSkillXpDto(string Entity, string Name, string? Icon, int Level, double Xp, double XpPerHour, double? HoursToNextLevel);
 
 /// <summary>An openable item with how many the player has opened (BankItemOpened statistic).</summary>
 public sealed record LiveOpenableDto(

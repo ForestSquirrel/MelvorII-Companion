@@ -1,3 +1,4 @@
+using Melvor.Calc;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
 using Melvor.Core.Progress;
@@ -13,6 +14,7 @@ namespace Melvor.Host;
 internal sealed class LiveView(Lookups lk, SaveWatcher? save)
 {
     public CalcView? Calc { get; set; }
+    public CombatView? Combat { get; set; }
 
     private GameData Data => lk.Data;
 
@@ -25,7 +27,7 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         // Idle character: no activity, but the pet and openable collections still apply.
         if (string.IsNullOrEmpty(header.ActiveEntityName))
             return new LiveDto(null, "Idle", null, null, null, null, "idle", null, 0, 0, null, null, null,
-                [], Pets(state, null, null), null, Openables(current));
+                [], Pets(state, new Dictionary<string, double>()), null, Openables(current));
 
         var entityId = ResolveEntity(header.ActiveEntityName, header.ActiveEntityIcon);
         string entityName = entityId is null ? header.ActiveEntityName : Skills.Name(entityId);
@@ -37,7 +39,46 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         string? activityNote = null;
         string? actionId = null;
 
-        if (entityId is not null && Calc is not null && Calc.SkillKey(entityId) is { } key)
+        // XP per hour by skill entity: the active skill, or every skill a combat fight trains.
+        var xpRates = new Dictionary<string, double>(StringComparer.Ordinal);
+        List<LiveSkillXpDto>? skillXp = null;
+
+        if (entityId == CombatFight.Entity && Combat is not null)
+        {
+            // The save's "active action" in combat is the enemy being fought.
+            var fight = Combat.Live(header.ActiveActionName, StripRes(header.ActiveActionIcon));
+            if (fight is null)
+                activityNote = $"No rates: \"{header.ActiveActionName}\" isn't an enemy the combat calculator knows.";
+            else
+            {
+                var row = fight.Row;
+                actionId = row.Id;
+                xpPerHour = row.Values.GetValueOrDefault("xp");
+                var costs = new List<ItemRateDto>();
+                if (fight.Food is { } food && fight.FoodPerHour > 0)
+                    costs.Add(new ItemRateDto(lk.Ref("Item", food), fight.FoodPerHour, 1, 1, "eaten"));
+                costs.AddRange(row.Used);
+                if (row.Values.GetValueOrDefault("prayer") is { } pp and > 0)
+                    costs.Add(new ItemRateDto(lk.Ref("Currency", "MelvorBase:PrayerPoints"), pp, 1, 1, "prayers"));
+                // GP is a currency, so the Combat tab's drop list (items only) leaves it out.
+                var gives = new List<ItemRateDto>();
+                if (row.Values.GetValueOrDefault("gp") is { } gp and > 0)
+                    gives.Add(new ItemRateDto(lk.Ref("Currency", "MelvorBase:GoldPieces"), gp, 1, 1, "drop"));
+                gives.AddRange(row.Drops);
+                activity = new CalcRowDto(row.Id, row.Name, row.Icon, row.Area, 0, null, true, row.Values, gives, costs,
+                    row.Breakdown, Risk: row.Risk);
+                foreach (var (skill, rate) in fight.XpBySkill) if (rate > 0) xpRates[skill] = rate;
+                skillXp = xpRates.OrderByDescending(kv => kv.Value).Select(kv =>
+                {
+                    int lv = state.Level(kv.Key);
+                    double have = state.Xp.GetValueOrDefault(kv.Key);
+                    double toNext = Math.Max(0, ExperienceTable.XpForLevel(lv + 1) - have);
+                    return new LiveSkillXpDto(kv.Key, Skills.Name(kv.Key), Skills.Icon(kv.Key), lv, have, kv.Value, toNext / kv.Value);
+                }).ToList();
+                if (row.Risk is "deadly") activityNote = "This fight can kill you at your current gear and food.";
+            }
+        }
+        else if (entityId is not null && Calc is not null && Calc.SkillKey(entityId) is { } key)
         {
             skillKey = key;
             var table = Calc.Table(key, new Dictionary<string, string?>());
@@ -51,11 +92,13 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
             }
         }
 
-        // Time to the next level from this activity's XP rate.
+        if (entityId is not null && entityId != CombatFight.Entity && xpPerHour is { } skillRate and > 0) xpRates[entityId] = skillRate;
+
+        // Time to the next level from this activity's XP rate (combat: per skill, in SkillXp).
         int level = entityId is null ? 0 : state.Level(entityId);
         double xp = entityId is null ? 0 : state.Xp.GetValueOrDefault(entityId);
         double? hoursToNext = null;
-        if (entityId is not null && xpPerHour is { } xph and > 0)
+        if (entityId is not null && entityId != CombatFight.Entity && xpPerHour is { } xph and > 0)
         {
             double toNext = ExperienceTable.XpForLevel(level + 1) - xp;
             hoursToNext = Math.Max(0, toNext) / xph;
@@ -65,7 +108,7 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
             entityId, entityName, StripRes(header.ActiveEntityIcon),
             actionId, header.ActiveActionName, StripRes(header.ActiveActionIcon), kind,
             skillKey, level, xp, xpPerHour, hoursToNext, activityNote,
-            Loadout(current, entityId), Pets(state, entityId, xpPerHour), activity, Openables(current));
+            Loadout(current, entityId), Pets(state, xpRates), activity, Openables(current), skillXp);
     }
 
     /// <summary>
@@ -120,7 +163,8 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         return list;
     }
 
-    private IReadOnlyList<LivePetDto> Pets(PlayerState state, string? entityId, double? xpPerHour)
+    /// <param name="xpRates">XP per hour by skill entity for what the player is doing now.</param>
+    private IReadOnlyList<LivePetDto> Pets(PlayerState state, IReadOnlyDictionary<string, double> xpRates)
     {
         var result = new List<LivePetDto>();
         foreach (var pet in Data.OfType("Pet"))
@@ -128,10 +172,10 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
             bool obtained = state.Pets.Contains(pet.Id);
             var (triggerEntity, scaleFactor) = TriggerOf(pet.Json);
 
-            // Drop odds per hour for the current activity (only the pet of the skill being trained).
+            // Drop odds per hour for the current activity (the pets of the skills being trained).
             double? perHour = null;
-            if (!obtained && entityId is not null && xpPerHour is { } xph and > 0
-                && triggerEntity == entityId && scaleFactor > 0)
+            if (!obtained && triggerEntity is not null && scaleFactor > 0
+                && xpRates.TryGetValue(triggerEntity, out var xph) && xph > 0)
                 perHour = xph / scaleFactor;
 
             // Cumulative odds at the player's current total XP in that skill: P(have) = 1 − e^(−X/SF).

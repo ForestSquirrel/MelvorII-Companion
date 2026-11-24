@@ -601,6 +601,19 @@ export interface LiveState {
   activity?: CalcRow;
   /** Every openable item, most opened first. */
   openables: LiveOpenable[];
+  /** Combat: XP per hour for each skill the fight trains, fastest first. */
+  skillXp?: LiveSkillXp[];
+}
+
+/** One skill a combat fight trains (Attack, Hitpoints, Prayer…). */
+export interface LiveSkillXp {
+  entity: string;
+  name: string;
+  icon?: IconPath;
+  level: number;
+  xp: number;
+  xpPerHour: number;
+  hoursToNextLevel?: number;
 }
 
 /** An openable item (chest, geode, bird nest…) with how many you have opened. */

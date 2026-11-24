@@ -117,18 +117,10 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var gear = loadout.Equipment;
         var combatFood = food is null ? null : new CombatFood(food, null, withoutFood);
 
-        // Player stats without an enemy (no triangle, no darkness), with prayers.
-        var plain = CombatFight.FightModifiers(Data, mods, loadout, null, null, imbuement);
-        var player = CombatModel.Compute(Data, CombatFight.PlayerSetup(Data, levels, loadout, plain, 0));
-        // Auto-eat in combat: the combat food component's threshold on the combat max HP (which has modifiers).
-        double threshold = SurvivalInfo.For(plain, CombatFight.Entity, 1, food).Threshold;
-        var survival = new SurvivalInfo(player.MaxHitpoints, threshold,
-            (int)Math.Round(threshold * player.MaxHitpoints, MidpointRounding.ToEven) + 1, food);
+        var (plain, player, survival) = PlayerStats(resolved);
 
         // Save re-reads (every few seconds while playing) rarely change anything combat uses: reuse the last result then.
-        string signature = string.Join("|", JsonSerializer.Serialize(req), JsonSerializer.Serialize(levels), food, imbuement, stance,
-            string.Join(";", mods.Entries.Select(e => $"{e.Source.Kind}:{e.Source.Name}:{e.Name}:{e.Value}")),
-            string.Join(";", mods.CombatEffects.Select(e => $"{e.Source.Name}:{e.Key}:{e.Chance}")));
+        string signature = Signature(req, resolved);
         lock (_cacheLock)
             if (_lastSignature == signature && _last is not null) return _last with { ComputeMs = clock.Elapsed.TotalMilliseconds };
 
@@ -150,37 +142,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             catch (Exception) { }
         });
         for (int i = 0; i < enemyList.Count; i++)
-        {
-            if (results[i] is not { } r) continue;
-            var enemy = enemyList[i];
-            var area = areas[i];
-            var risk = survival.Risk(r.EnemyMaxHit, r.EnemyHitChance > 0);
-            var enemyEffects = new List<string>();
-            foreach (var pid in enemy.Json.TryGetProperty("Passives", out var ps) && ps.ValueKind == JsonValueKind.Array ? ps.EnumerateArray().Select(x => x.GetString()).OfType<string>() : [])
-                if (Data.Get("CombatPassive", pid) is { } passive && passive.Json.TryGetProperty("Modifiers", out var pm))
-                {
-                    var lines = lk.Lines(pm).Select(l => l.Text).ToList();
-                    enemyEffects.Add($"{passive.DisplayName}: {string.Join("; ", lines)}");
-                }
-            rows[i] = new CombatEnemyRowDto(enemy.Id, r.Name, r.Icon, area?.DisplayName, r.CombatLevel, r.EnemyHp,
-                Finite(new Dictionary<string, double?>
-                {
-                    ["hit"] = r.HitChance, ["dmg"] = r.DamagePerHit, ["kill"] = double.IsFinite(r.KillSeconds) ? r.KillSeconds * 1000 : null,
-                    ["kills"] = r.KillsPerHour, ["xp"] = r.XpPerHour, ["enemyHit"] = r.EnemyHitChance, ["maxhit"] = r.EnemyMaxHit,
-                    ["taken"] = r.DamageTakenPerHour, ["food"] = food is null ? null : r.FoodPerHour, ["prayer"] = r.PrayerPointsPerHour,
-                    ["deaths"] = r.DeathsPerHour,
-                    ["gp"] = r.Drops.Where(d => d.ItemId == "MelvorBase:GoldPieces").Sum(d => d.PerHour),
-                }),
-                risk switch { HitRisk.Safe => "safe", HitRisk.Careful => "careful", HitRisk.Deadly => "deadly", _ => null },
-                r.Drops.Where(d => Data.Get("Item", d.ItemId) is not null && double.IsFinite(d.PerHour)).Take(12)
-                    .Select(d => new ItemRateDto(lk.Ref("Item", d.ItemId), d.PerHour, d.Chance, d.Quantity, d.When)).ToList(),
-                [.. r.Breakdown.Select(StatDto), .. r.Player.Breakdown.Select(StatDto)],
-                EnemyAttackLines(defs, enemy, r),
-                r.Simulated, r.EffectNotes ?? [],
-                (r.UsedPerHour ?? new Dictionary<string, double>()).Where(kv => Data.Get("Item", kv.Key) is not null)
-                    .Select(kv => new ItemRateDto(lk.Ref("Item", kv.Key), kv.Value, 1, 1, "used")).ToList(),
-                enemyEffects);
-        }
+            if (results[i] is { } r) rows[i] = Row(defs, enemyList[i], areas[i], r, survival, food);
 
         // The player's combat effects from every source (gear, prayers, imbuement, astrology, set bonuses…).
         var playerEffects = defs.Appliers(plain).Where(a => a.OnPlayer).Select(a => new CombatEffectDto(
@@ -203,6 +165,101 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         lock (_cacheLock) { _lastSignature = signature; _last = dto; }
         return dto;
     }
+
+    /// <summary>
+    /// Player stats without an enemy (no triangle, no darkness), with prayers, and the auto-eat
+    /// survival info: the combat food component's threshold on the combat max HP (which has modifiers).
+    /// </summary>
+    private (ModifierSet Plain, CombatantStats Player, SurvivalInfo Survival) PlayerStats(Resolved r)
+    {
+        var plain = CombatFight.FightModifiers(Data, r.Mods, r.Loadout, null, null, r.Imbuement);
+        var player = CombatModel.Compute(Data, CombatFight.PlayerSetup(Data, r.Levels, r.Loadout, plain, 0));
+        double threshold = SurvivalInfo.For(plain, CombatFight.Entity, 1, r.Food).Threshold;
+        var survival = new SurvivalInfo(player.MaxHitpoints, threshold,
+            (int)Math.Round(threshold * player.MaxHitpoints, MidpointRounding.ToEven) + 1, r.Food);
+        return (plain, player, survival);
+    }
+
+    /// <summary>Everything a fight depends on, for reusing the last result across save re-reads.</summary>
+    private static string Signature(CombatRequest req, Resolved r) =>
+        string.Join("|", JsonSerializer.Serialize(req), JsonSerializer.Serialize(r.Levels), r.Food, r.Imbuement, r.Loadout.StanceId,
+            string.Join(";", r.Mods.Entries.Select(e => $"{e.Source.Kind}:{e.Source.Name}:{e.Name}:{e.Value}")),
+            string.Join(";", r.Mods.CombatEffects.Select(e => $"{e.Source.Name}:{e.Key}:{e.Chance}")),
+            string.Join(";", r.Toolbelt.Select(kv => $"{kv.Key}={kv.Value}")));
+
+    /// <summary>The Combat tab row for one fought enemy (rates, drops, used items, breakdowns).</summary>
+    private CombatEnemyRowDto Row(CombatDefs defs, GameObject enemy, GameObject? area, FightResult r, SurvivalInfo survival, string? food)
+    {
+        var risk = survival.Risk(r.EnemyMaxHit, r.EnemyHitChance > 0);
+        var enemyEffects = new List<string>();
+        foreach (var pid in enemy.Json.TryGetProperty("Passives", out var ps) && ps.ValueKind == JsonValueKind.Array ? ps.EnumerateArray().Select(x => x.GetString()).OfType<string>() : [])
+            if (Data.Get("CombatPassive", pid) is { } passive && passive.Json.TryGetProperty("Modifiers", out var pm))
+            {
+                var lines = lk.Lines(pm).Select(l => l.Text).ToList();
+                enemyEffects.Add($"{passive.DisplayName}: {string.Join("; ", lines)}");
+            }
+        return new CombatEnemyRowDto(enemy.Id, r.Name, r.Icon, area?.DisplayName, r.CombatLevel, r.EnemyHp,
+            Finite(new Dictionary<string, double?>
+            {
+                ["hit"] = r.HitChance, ["dmg"] = r.DamagePerHit, ["kill"] = double.IsFinite(r.KillSeconds) ? r.KillSeconds * 1000 : null,
+                ["kills"] = r.KillsPerHour, ["xp"] = r.XpPerHour, ["enemyHit"] = r.EnemyHitChance, ["maxhit"] = r.EnemyMaxHit,
+                ["taken"] = r.DamageTakenPerHour, ["food"] = food is null ? null : r.FoodPerHour, ["prayer"] = r.PrayerPointsPerHour,
+                ["deaths"] = r.DeathsPerHour,
+                ["gp"] = r.Drops.Where(d => d.ItemId == "MelvorBase:GoldPieces").Sum(d => d.PerHour),
+            }),
+            risk switch { HitRisk.Safe => "safe", HitRisk.Careful => "careful", HitRisk.Deadly => "deadly", _ => null },
+            r.Drops.Where(d => Data.Get("Item", d.ItemId) is not null && double.IsFinite(d.PerHour)).Take(12)
+                .Select(d => new ItemRateDto(lk.Ref("Item", d.ItemId), d.PerHour, d.Chance, d.Quantity, d.When)).ToList(),
+            [.. r.Breakdown.Select(StatDto), .. r.Player.Breakdown.Select(StatDto)],
+            EnemyAttackLines(defs, enemy, r),
+            r.Simulated, r.EffectNotes ?? [],
+            (r.UsedPerHour ?? new Dictionary<string, double>()).Where(kv => Data.Get("Item", kv.Key) is not null)
+                .Select(kv => new ItemRateDto(lk.Ref("Item", kv.Key), kv.Value, 1, 1, "used")).ToList(),
+            enemyEffects);
+    }
+
+    /// <summary>The fight the save is in right now: its row, XP per hour per skill (prayer included) and the food eaten.</summary>
+    internal sealed record LiveFight(CombatEnemyRowDto Row, IReadOnlyDictionary<string, double> XpBySkill, string? Food, double FoodPerHour);
+
+    /// <summary>
+    /// The save's own loadout against one enemy (matched by display name, else icon): the same seeded
+    /// simulation as the Combat tab, but only that enemy, so the Live tab stays fast. Cached on the
+    /// same signature as <see cref="Compute"/> plus the enemy.
+    /// </summary>
+    public LiveFight? Live(string? enemyName, string? enemyIcon)
+    {
+        var enemy = Data.OfType("Enemy").FirstOrDefault(e => enemyName is not null && string.Equals(e.DisplayName?.Trim(), enemyName.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? Data.OfType("Enemy").FirstOrDefault(e => enemyIcon is not null && e.Icon == enemyIcon);
+        if (enemy is null) return null;
+
+        var req = new CombatRequest(null, null, null, null, null);
+        var resolved = Resolve(req);
+        string signature = enemy.Id + "|" + Signature(req, resolved);
+        lock (_cacheLock)
+            if (_liveSignature == signature) return _live;
+
+        var (_, _, survival) = PlayerStats(resolved);
+        var area = lk.Locations.AreasOf(enemy.Id).FirstOrDefault();
+        var combatFood = resolved.Food is null ? null : new CombatFood(resolved.Food, null, resolved.WithoutFood);
+        LiveFight? live = null;
+        try
+        {
+            var exact = CombatFight.Fight(Data, enemy, resolved.Levels, resolved.Loadout, resolved.Mods, area, enemies.CombatLevel(enemy), resolved.Imbuement);
+            var r = CombatFight.Simulate(exact, new CombatSetupInput(Data, resolved.Levels, resolved.Loadout, resolved.Mods, enemy, area, combatFood,
+                resolved.Imbuement, Toolbelt: resolved.Toolbelt), SimKills, SimHours);
+            var xp = new Dictionary<string, double>(r.XpBySkill, StringComparer.Ordinal);
+            // Prayer XP is tallied apart from the combat XP total (it does not count towards "XP / h").
+            if (r.PrayerXpPerHour > 0) xp["MelvorBase:Prayer"] = xp.GetValueOrDefault("MelvorBase:Prayer") + r.PrayerXpPerHour;
+            live = new LiveFight(Row(CombatDefs.Of(Data), enemy, area, r, survival, resolved.Food), xp, resolved.Food,
+                double.IsFinite(r.FoodPerHour) ? r.FoodPerHour : 0);
+        }
+        catch (Exception) { }
+        lock (_cacheLock) { _liveSignature = signature; _live = live; }
+        return live;
+    }
+
+    private string? _liveSignature;
+    private LiveFight? _live;
 
     private readonly Lock _cacheLock = new();
     private string? _lastSignature;

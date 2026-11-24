@@ -26,7 +26,7 @@ public sealed record FightResult(
     double FoodPerHour, double PrayerPointsPerHour, bool Immune, IReadOnlyList<EnemyAttackInfo> EnemyAttacks,
     IReadOnlyList<ItemRate> Drops, CombatantStats Player, CombatantStats Enemy, IReadOnlyList<StatBreakdown> Breakdown,
     double DeathsPerHour = 0, bool Simulated = false, IReadOnlyList<string>? EffectNotes = null, double SimulatedHours = 0,
-    IReadOnlyDictionary<string, double>? UsedPerHour = null);
+    IReadOnlyDictionary<string, double>? UsedPerHour = null, double PrayerXpPerHour = 0);
 
 /// <summary>
 /// Combat calculator (expected values): player and enemy stats from <see cref="CombatModel"/>, attacks
@@ -463,6 +463,7 @@ public static class CombatFight
             EffectNotes = notes,
             SimulatedHours = t.Hours,
             UsedPerHour = t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h),
+            PrayerXpPerHour = t.PrayerXp / h,
         };
     }
 

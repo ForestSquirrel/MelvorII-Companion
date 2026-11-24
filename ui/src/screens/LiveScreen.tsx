@@ -7,7 +7,7 @@ import { PetTooltipCard } from "../components/PetTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import type { LiveOpenable, LivePet } from "../api/types";
+import type { ItemRateInfo, LiveOpenable, LivePet } from "../api/types";
 import { formatNumber, formatProbability } from "../lib/format";
 import { MasteriesSection } from "./MasteriesSection";
 
@@ -73,7 +73,13 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                   {s.actionName ?? s.entityName}
                   <span className="live-sub"> · {s.entityName}</span>
                 </div>
-                <div className="live-sub">Level {s.level}</div>
+                <div className="live-sub">
+                  {s.kind === "combat"
+                    ? [s.activity?.group, s.activity?.values.kills != null ? `${formatNumber(Math.round(s.activity.values.kills))} kills / h` : null]
+                        .filter(Boolean)
+                        .join(" · ") || "Combat"
+                    : `Level ${s.level}`}
+                </div>
               </div>
             </div>
 
@@ -85,10 +91,25 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                     <span className="k">XP / h</span>
                     <span className="v">{s.xpPerHour != null ? formatNumber(Math.round(s.xpPerHour)) : "—"}</span>
                   </div>
-                  <div className="live-row">
-                    <span className="k">Next level</span>
-                    <span className="v">{s.hoursToNextLevel != null ? Hours(s.hoursToNextLevel) : "—"}</span>
-                  </div>
+                  {s.skillXp && s.skillXp.length > 0 ? (
+                    s.skillXp.map((k) => (
+                      <div className="live-row" key={k.entity} title={`Level ${k.level} · ${formatNumber(Math.round(k.xp))} XP`}>
+                        <span className="k live-skill-xp">
+                          <ItemIcon icon={k.icon} name={k.name} size={18} />
+                          {k.name} <span className="live-sub">{k.level}</span>
+                        </span>
+                        <span className="v">
+                          {formatNumber(Math.round(k.xpPerHour))} / h
+                          <span className="live-sub"> · next {k.hoursToNextLevel != null ? Hours(k.hoursToNextLevel) : "—"}</span>
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="live-row">
+                      <span className="k">Next level</span>
+                      <span className="v">{s.hoursToNextLevel != null ? Hours(s.hoursToNextLevel) : "—"}</span>
+                    </div>
+                  )}
                   {s.activityNote ? (
                     <div className="live-row">
                       <span className="k">Next unlock</span>
@@ -113,20 +134,8 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                 )}
               </div>
 
-              {s.activity ? (
-                <div className="live-card">
-                  <h3>This activity gives / h</h3>
-                  <div className="live-rows">
-                    {s.activity.items.map((x, i) => (
-                      <div className="live-row" key={`${x.item.id}-${i}`}>
-                        <ObjectRefChip objectRef={x.item} />
-                        <span className="v">{x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2)}</span>
-                      </div>
-                    ))}
-                    {s.activity.items.length === 0 ? <p className="empty-inline">No item drops.</p> : null}
-                  </div>
-                </div>
-              ) : null}
+              {s.activity ? <RatesCard title="This activity gives / h" rates={s.activity.items} empty="No item drops." /> : null}
+              {s.activity && s.activity.costs.length > 0 ? <RatesCard title="This activity spends / h" rates={s.activity.costs} /> : null}
             </div>
           </>
         )}
@@ -182,6 +191,23 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
         ) : (
           <p className="empty-inline">{mastery.error ?? "Loading masteries…"}</p>
         )}
+      </div>
+    </div>
+  );
+}
+
+function RatesCard({ title, rates, empty }: { title: string; rates: ItemRateInfo[]; empty?: string }) {
+  return (
+    <div className="live-card">
+      <h3>{title}</h3>
+      <div className="live-rows">
+        {rates.map((x, i) => (
+          <div className="live-row" key={`${x.item.id}-${i}`}>
+            <ObjectRefChip objectRef={x.item} />
+            <span className="v">{x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2)}</span>
+          </div>
+        ))}
+        {rates.length === 0 && empty ? <p className="empty-inline">{empty}</p> : null}
       </div>
     </div>
   );

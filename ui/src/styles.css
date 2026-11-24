@@ -3940,6 +3940,12 @@ button.sync-badge:focus-visible,
   text-align: right;
 }
 
+.live-skill-xp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .live-pets {
   margin-top: 22px;
 }
