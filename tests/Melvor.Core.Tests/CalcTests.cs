@@ -189,6 +189,55 @@ public class SkillCalcTests
         Assert.True(terra.HoursToNextMajorNode > 0);
     }
 
+    [GameDataFact]
+    public void Astrology_nodes_without_a_save_have_no_points()
+    {
+        var results = Melvor.Calc.Astrology.All(TestEnv.Data, new ModifierSet(), 99, null);
+        var all = AstrologyNodes.All(TestEnv.Data, results, null);
+        Assert.Equal(results.Count, all.Count);
+        var terra = all.First(c => c.Constellation.ConstellationId == "MelvorBase:Terra");
+        Assert.Equal(16, terra.MinorTotal);
+        Assert.Equal(4, terra.MajorTotal);
+        Assert.Equal(20, terra.Nodes.Count);
+        Assert.Equal(0, terra.MinorPoints);
+        Assert.False(terra.Ready || terra.Blocked);
+        Assert.Equal(["A", "B", "C", "D", "Major"], terra.Nodes.Select(n => n.Group).Distinct());
+        Assert.All(terra.Nodes, n => Assert.False(n.Taken));
+        // The first major needs 4 minor nodes taken.
+        Assert.All(terra.Nodes.Where(n => n.Kind == "Major"), n => Assert.Equal(4, n.MinorNodesNeeded));
+        // No knowledge yet: all 16 thresholds are upcoming, in order, and every 4th opens a major point.
+        Assert.Equal(Enumerable.Range(1, 16), terra.Upcoming.Select(u => u.Point));
+        Assert.Equal([1, 2, 3, 4], terra.Upcoming.Where(u => u.MajorPoint is not null).Select(u => u.MajorPoint!.Value));
+        Assert.Equal(terra.Upcoming[0].Remaining / terra.Constellation.KnowledgePerHour, terra.Upcoming[0].Hours!.Value, 9);
+        Assert.True(terra.Upcoming.Zip(terra.Upcoming.Skip(1)).All(p => p.Second.Hours > p.First.Hours));
+    }
+
+    [SaveFact]
+    public void Astrology_vale_has_three_points_blocked_by_level_80_requirements()
+    {
+        // Live save (Nov 2026): Vale has 3 free minor points; the 4 untaken minor nodes need Hitpoints 80
+        // (×2) and Cooking 80 (×2), which the player hasn't reached, so the points are blocked.
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        var state = new Melvor.Core.Progress.PlayerState(save);
+        var mods = PlayerModifiers.Build(TestEnv.Data, save);
+        var results = Melvor.Calc.Astrology.All(TestEnv.Data, mods, state.Level("MelvorBase:Astrology"), state);
+        var vale = AstrologyNodes.All(TestEnv.Data, results, state).First(c => c.Constellation.ConstellationId == "MelvorBase:Vale");
+        Assert.Equal(3, vale.MinorPoints);
+        var open = vale.Nodes.Where(n => n.Kind == "Minor" && !n.Taken).ToList();
+        Assert.Equal(4, open.Count);
+        Assert.All(open, n => Assert.False(n.RequirementsMet));
+        Assert.All(open, n => Assert.Equal(0, n.HoursToPoint));
+        var needs = open.Select(n => (Skill: n.Requirements.Single().Raw.GetProperty("Data").GetProperty("Component").GetProperty("Entity").GetString(),
+            Level: n.Requirements.Single().Target)).OrderBy(x => x.Skill).ToList();
+        Assert.Equal([("MelvorBase:Cooking", 80.0), ("MelvorBase:Cooking", 80.0), ("MelvorBase:Hitpoints", 80.0), ("MelvorBase:Hitpoints", 80.0)],
+            needs.Select(x => (x.Skill, x.Level ?? 0)).ToList());
+        Assert.False(vale.Ready);
+        Assert.True(vale.Blocked);
+        // 15 of 16 thresholds reached: only the 16th is still to come, and it opens major point 4.
+        var last = Assert.Single(vale.Upcoming);
+        Assert.Equal((16, 4), (last.Point, last.MajorPoint));
+    }
+
     [Fact]
     public void Artisan_steps_and_thieving_stages()
     {

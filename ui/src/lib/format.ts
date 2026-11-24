@@ -54,3 +54,8 @@ export function formatRelativeTime(iso: string, now: Date = new Date()): string 
   if (days <= 30) return `${days} day${days === 1 ? "" : "s"} ago`;
   return then.toLocaleDateString();
 }
+
+/** Hours as "25 min", "3.2 h" or "4.5 d". */
+export function formatHours(h: number): string {
+  return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${h.toFixed(1)} h` : `${(h / 24).toFixed(1)} d`;
+}

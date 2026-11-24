@@ -187,6 +187,33 @@ public sealed record LiveOpenableDropDto(
     ObjectRefDto Ref, double? Min, double? Max, double? Chance, bool Fixed, bool? Found,
     double Expected, double ChanceHave, double ChanceMissing);
 
+// ---------- Astrology nodes ----------
+
+/// <summary>A node unlock requirement: readable label, met, and current/target for levels.</summary>
+public sealed record AstroRequirementDto(string Label, bool? Met, double? Current, double? Target, bool Or);
+
+/// <summary>
+/// One astrology node. Group: minor path letter ("A".."D") or "Major". HoursToPoint: 0 when a free
+/// point of this kind exists, else hours of studying until the next; null when none can come or the
+/// rate is unknown. MinorNodesNeeded: major nodes only, minor nodes still to take first.
+/// </summary>
+public sealed record AstroNodeDto(
+    string Id, string Name, string Kind, string Group, bool Taken, bool? RequirementsMet,
+    IReadOnlyList<AstroRequirementDto> Requirements, IReadOnlyList<EffectLineDto> Effects, string? Description,
+    double? HoursToPoint, int MinorNodesNeeded);
+
+/// <summary>A constellation with its free node points (Ready: a point can be spent now; Blocked: points wait on requirements).</summary>
+public sealed record AstroConstellationDto(
+    string Id, string Name, string? Icon, int LevelRequired, bool Unlocked,
+    double Knowledge, double KnowledgePerHour, double? KnowledgeToNextNode, double? HoursToNextNode,
+    int MinorTaken, int MinorTotal, int MajorTaken, int MajorTotal, int MinorPoints, int MajorPoints,
+    bool Ready, bool Blocked, IReadOnlyList<AstroNodeDto> Nodes,
+    /// <summary>Minor node points not received yet: threshold, knowledge left, hours at the current rate.</summary>
+    IReadOnlyList<AstroPointEtaDto> Upcoming);
+
+/// <summary>A node point still to come: the Point-th knowledge threshold; MajorPoint when it also opens a major point.</summary>
+public sealed record AstroPointEtaDto(int Point, double Start, double Knowledge, double Remaining, double? Hours, int? MajorPoint);
+
 // ---------- Money making ----------
 
 /// <param name="Target">What the row is: the enemy for combat, else the main item it sells (for the jump chip).</param>

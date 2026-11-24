@@ -645,6 +645,78 @@ export interface LiveOpenableDrop {
   chanceMissing: number;
 }
 
+// ---------- Astrology nodes ----------
+
+/** A node unlock requirement ("Hitpoints 80"), checked against the save. */
+export interface AstroRequirement {
+  label: string;
+  met?: boolean;
+  /** Countable requirements (levels): your value and the target. */
+  current?: number;
+  target?: number;
+  /** Joined to the previous requirement with "or". */
+  or: boolean;
+}
+
+export interface AstroNode {
+  id: string;
+  name: string;
+  kind: "Minor" | "Major";
+  /** Minor path letter ("A".."D") or "Major". */
+  group: string;
+  taken: boolean;
+  requirementsMet?: boolean;
+  requirements: AstroRequirement[];
+  effects: EffectLine[];
+  description?: string;
+  /** 0: a free point of this kind exists now; else hours of studying to the next one. Undefined: none can come / rate unknown. */
+  hoursToPoint?: number;
+  /** Major nodes: minor nodes still to take before the next major point. */
+  minorNodesNeeded: number;
+}
+
+export interface AstroConstellation {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  levelRequired: number;
+  unlocked: boolean;
+  knowledge: number;
+  knowledgePerHour: number;
+  knowledgeToNextNode?: number;
+  hoursToNextNode?: number;
+  minorTaken: number;
+  minorTotal: number;
+  majorTaken: number;
+  majorTotal: number;
+  /** Free node points (reached − taken). */
+  minorPoints: number;
+  majorPoints: number;
+  /** A free point can be spent on a node whose requirements are met. */
+  ready: boolean;
+  /** Points are free but every node they could buy waits on requirements. */
+  blocked: boolean;
+  nodes: AstroNode[];
+  /** Minor node points not received yet, in order. */
+  upcoming: AstroPointEta[];
+}
+
+/** A node point still to come: the point-th knowledge threshold. */
+export interface AstroPointEta {
+  /** 1-based threshold number (of minorTotal). */
+  point: number;
+  /** Previous threshold: where this point's stretch starts. */
+  start: number;
+  /** Total knowledge the point needs. */
+  knowledge: number;
+  /** Knowledge still to gain. */
+  remaining: number;
+  /** Hours from now at the current knowledge rate; undefined when locked. */
+  hours?: number;
+  /** The major point (1-based) this threshold makes possible, if any. */
+  majorPoint?: number;
+}
+
 // ---------- Money making ----------
 
 export interface MoneyRow {

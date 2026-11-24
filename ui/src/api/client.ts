@@ -1,4 +1,5 @@
 import type {
+  AstroConstellation,
   AcquisitionNode,
   AreaInfo,
   TagInfo,
@@ -77,6 +78,7 @@ export const api = {
   live: () => request<LiveState>("/api/live"),
   money: () => request<Money>("/api/money"),
   masterySkills: () => request<MasterySkill[]>("/api/mastery"),
+  astrology: () => request<AstroConstellation[]>("/api/astrology"),
   mastery: (skill: string) => request<Mastery>(`/api/mastery/${encodeURIComponent(skill)}`),
   combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
   combatOptimize: (body: OptimizeRequest) =>

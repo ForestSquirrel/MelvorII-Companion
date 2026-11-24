@@ -73,6 +73,7 @@ a domain question into a response DTO.
 | `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |
 | `GET /api/live`, `GET /api/money` | Live activity, money-making |
 | `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery guild: per-skill tasks/progress/ranks |
+| `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
 | `POST /api/combat`, `POST /api/combat/setup`, `POST /api/combat/optimize` | Combat calculator + optimizer |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |

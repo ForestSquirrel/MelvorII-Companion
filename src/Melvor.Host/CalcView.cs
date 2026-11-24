@@ -201,6 +201,14 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
     private static Dictionary<string, double?> V(params (string Key, double? Value)[] values) => values.ToDictionary(v => v.Key, v => v.Value);
 
+    /// <summary>Astrology node points and nodes per constellation, at the save's knowledge and rates.</summary>
+    public (IReadOnlyList<Melvor.Calc.ConstellationNodeStatus> Constellations, PlayerState? State) AstrologyNodes()
+    {
+        var (mods, state) = Load();
+        var results = Melvor.Calc.Astrology.All(lk.Data, mods, Level(state, "MelvorBase:Astrology"), state);
+        return (Melvor.Calc.AstrologyNodes.All(lk.Data, results, state), state);
+    }
+
     public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options)
     {
         var skill = Skills.FirstOrDefault(s => s.Key == key);

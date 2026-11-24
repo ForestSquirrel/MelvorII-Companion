@@ -8,16 +8,17 @@ import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import type { ItemRateInfo, LiveOpenable, LivePet } from "../api/types";
-import { formatNumber, formatProbability } from "../lib/format";
+import { formatHours, formatNumber, formatProbability } from "../lib/format";
+import { AstrologySection } from "./AstrologySection";
 import { MasteriesSection } from "./MasteriesSection";
 
-type Collection = "pets" | "openables" | "masteries";
+type Collection = "pets" | "openables" | "masteries" | "astrology";
 const COLLECTION_KEY = "live.collection";
 
 function loadCollection(): Collection {
   try {
     const v = localStorage.getItem(COLLECTION_KEY);
-    return v === "openables" || v === "masteries" ? v : "pets";
+    return v === "openables" || v === "masteries" || v === "astrology" ? v : "pets";
   } catch {
     return "pets";
   }
@@ -29,6 +30,11 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
   const mastery = useFetch(hostConnected ? api.masterySkills : null, `mastery@${version}`);
   const masterySkills = mastery.value ?? [];
   const masteryReady = masterySkills.reduce((n, m) => n + m.tasksReady, 0);
+  const astro = useFetch(hostConnected ? api.astrology : null, `astrology@${version}`);
+  const constellations = astro.value ?? [];
+  const astroReady = constellations.filter((c) => c.ready).length;
+  const astroBlocked = constellations.filter((c) => c.blocked).length;
+  const astroPoints = constellations.reduce((n, c) => n + c.minorPoints + c.majorPoints, 0);
   const [collection, setCollectionState] = useState<Collection>(loadCollection);
   const setCollection = (c: Collection) => {
     setCollectionState(c);
@@ -100,14 +106,14 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                         </span>
                         <span className="v">
                           {formatNumber(Math.round(k.xpPerHour))} / h
-                          <span className="live-sub"> · next {k.hoursToNextLevel != null ? Hours(k.hoursToNextLevel) : "—"}</span>
+                          <span className="live-sub"> · next {k.hoursToNextLevel != null ? formatHours(k.hoursToNextLevel) : "—"}</span>
                         </span>
                       </div>
                     ))
                   ) : (
                     <div className="live-row">
                       <span className="k">Next level</span>
-                      <span className="v">{s.hoursToNextLevel != null ? Hours(s.hoursToNextLevel) : "—"}</span>
+                      <span className="v">{s.hoursToNextLevel != null ? formatHours(s.hoursToNextLevel) : "—"}</span>
                     </div>
                   )}
                   {s.activityNote ? (
@@ -180,12 +186,43 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
             </span>
             {masteryReady > 0 ? <span className="mastery-skill-bang">!</span> : null}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collection === "astrology"}
+            className={[collection === "astrology" ? "tab tab--active" : "tab", astroReady > 0 ? "tab--ready" : ""].filter(Boolean).join(" ")}
+            onClick={() => setCollection("astrology")}
+            title={
+              astroReady > 0
+                ? `A node can be taken now in ${astroReady} constellation${astroReady === 1 ? "" : "s"}`
+                : astroBlocked > 0
+                  ? `${astroPoints} node point${astroPoints === 1 ? "" : "s"} free, but the nodes they could buy need higher levels`
+                  : undefined
+            }
+          >
+            Astrology Nodes
+            <span className="tab-count">
+              {constellations.reduce((n, c) => n + c.minorTaken + c.majorTaken, 0)} /{" "}
+              {constellations.reduce((n, c) => n + c.minorTotal + c.majorTotal, 0)}
+            </span>
+            {astroReady > 0 ? (
+              <span className="mastery-skill-bang">!</span>
+            ) : astroBlocked > 0 ? (
+              <span className="mastery-skill-bang mastery-skill-bang--dim">!</span>
+            ) : null}
+          </button>
         </div>
 
         {collection === "pets" ? (
           <PetsSection pets={s.pets} />
         ) : collection === "openables" ? (
           <OpenablesSection openables={s.openables} />
+        ) : collection === "astrology" ? (
+          astro.value ? (
+            <AstrologySection constellations={constellations} />
+          ) : (
+            <p className="empty-inline">{astro.error ?? "Loading astrology nodes…"}</p>
+          )
         ) : mastery.value ? (
           <MasteriesSection skills={masterySkills} />
         ) : (
@@ -236,10 +273,6 @@ function IdleCard() {
       </div>
     </div>
   );
-}
-
-function Hours(h: number): string {
-  return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${h.toFixed(1)} h` : `${(h / 24).toFixed(1)} d`;
 }
 
 function PetsSection({ pets }: { pets: LivePet[] }) {
