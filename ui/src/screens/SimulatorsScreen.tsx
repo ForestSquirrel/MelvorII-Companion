@@ -28,7 +28,7 @@ function num(v: number): string {
 }
 
 /** Expected waiting time for something that happens `perHour` times an hour. */
-function every(perHour?: number): string {
+export function every(perHour?: number): string {
   if (!perHour || perHour <= 0) return "—";
   return `every ~${formatDuration(1 / perHour)}`;
 }
@@ -186,7 +186,7 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
             ) : null}
           </h4>
           <ToolbeltGrid slots={setup.toolbelt} overrides={toolbelt} onChange={setToolbelt} />
-          <p className="sim-hint">Shop upgrades, pets, astrology, guild ranks and other skill bonuses come from your save.</p>
+          <p className="sim-hint">Shop upgrades, pets, astrology nodes, guild ranks and other skill bonuses come from your save.</p>
         </section>
 
         {setup.takesDamage ? (
@@ -226,11 +226,9 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
             level <input className="input sim-number" type="number" min={2} max={120} placeholder={levelDefault} value={stopValue.level}
               onChange={(e) => setStopValue((v) => ({ ...v, level: e.target.value }))} />
           </StopRow>
-          {skill !== "astrology" ? (
-            <StopRow kind="supplies" current={stopKind} onPick={setStopKind}>
-              {skill === "thieving" ? "the food runs out" : "traps or bait run out"}
-            </StopRow>
-          ) : null}
+          <StopRow kind="supplies" current={stopKind} onPick={setStopKind}>
+            {skill === "thieving" ? "the food runs out" : "traps or bait run out"}
+          </StopRow>
           <StopRow kind="event" current={stopKind} onPick={setStopKind}>
             <input className="input sim-number sim-number--small" type="number" min={1} value={stopValue.event}
               onChange={(e) => setStopValue((v) => ({ ...v, event: e.target.value }))} /> ×
@@ -307,7 +305,7 @@ export function ToolbeltGrid({
             {pins ? <PinButton pins={pins} pinKey={`tb:${slot.id}`} label={slot.name} /> : null}
             <IconPicker
               variant="tile"
-              label={slot.name.replace(/^(Thieving|Hunting|Astrology) /, "")}
+              label={slot.name.replace(/^(Thieving|Hunting) /, "")}
               value={value}
               options={options.map((o) => (o.id === slot.current?.id ? { ...o, name: `${o.name} · equipped` } : o))}
               noneLabel="Empty"

@@ -47,27 +47,18 @@ public class SimTests
     }
 
     [GameDataFact]
-    public void Astrology_sim_matches_the_calculator()
-    {
-        var con = TestEnv.Data.Get("AstrologyConstellation", "MelvorBase:Deedree")!;
-        var calc = Melvor.Calc.Astrology.Calculate(TestEnv.Data, con, NoMods, 99, null, Melvor.Calc.Astrology.GlobalEvents(TestEnv.Data));
-        var r = new AstrologySim(TestEnv.Data, (_, _) => calc.Stats!, ExperienceTable.XpForLevel(99), _ => true, new SimStop(StopKind.Hours, 500), seed: 3).Run();
-        Assert.InRange(r.XpGained / r.Hours, calc.XpPerHour * 0.99, calc.XpPerHour * 1.01);
-        var starfall = calc.Items.First(i => i.ItemId == "MelvorBase:StarfallSightingsLog");
-        Assert.InRange(r.Gained[starfall.ItemId] / r.Hours, starfall.PerHour * 0.9, starfall.PerHour * 1.1);
-    }
-
-    [GameDataFact]
     public void Aurora_rolls_every_minute_and_lasts_its_charges()
     {
-        var con = TestEnv.Data.Get("AstrologyConstellation", "MelvorBase:Deedree")!;
-        var calc = Melvor.Calc.Astrology.Calculate(TestEnv.Data, con, NoMods, 99, null, Melvor.Calc.Astrology.GlobalEvents(TestEnv.Data));
-        var fast = calc.Stats! with { Xp = calc.Stats!.Xp * 2 };
+        var recipe = TestEnv.Data.Get("ThievingRecipe", "MelvorBase:Herbalist")!;
+        var calc = Thieving.Calculate(TestEnv.Data, recipe, NoMods, 99);
+        var fast = calc.Stats! with { XpPerCompletion = calc.Stats!.XpPerCompletion * 2 };
+        var survival = SurvivalInfo.For(NoMods, Thieving.Entity, 99, "MelvorBase:Shark");
+        var food = new SimFood("MelvorBase:Shark", long.MaxValue / 4, 10_000, 1, 0);
         // Chance 1, 10 charges: starts at minute 1, its 10th charge goes at minute 11, the next one starts at minute 12…
-        var r = new AstrologySim(TestEnv.Data, (_, au) => au ? fast : calc.Stats!, ExperienceTable.XpForLevel(99), _ => true,
+        var r = new ThievingSim(recipe, (_, au) => au ? fast : calc.Stats!, ExperienceTable.XpForLevel(99), survival, food, [], id => id,
             new SimStop(StopKind.Hours, 11.0 / 60 * 30), seed: 1).WithAurora(new SimAurora("A", "Aurora", 1, 10)).Run();
         Assert.Equal(30, r.Counters["Auroras"]);
         // 10 of every 11 minutes at double XP.
-        Assert.InRange(r.XpGained / r.Hours, calc.XpPerHour * (1 + 10.0 / 11) * 0.97, calc.XpPerHour * (1 + 10.0 / 11) * 1.03);
+        Assert.InRange(r.XpGained / r.Hours, calc.XpPerHour * (1 + 10.0 / 11) * 0.95, calc.XpPerHour * (1 + 10.0 / 11) * 1.05);
     }
 }

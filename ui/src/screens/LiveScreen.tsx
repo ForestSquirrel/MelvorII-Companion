@@ -200,7 +200,7 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                   : undefined
             }
           >
-            Astrology Nodes
+            Astrology
             <span className="tab-count">
               {constellations.reduce((n, c) => n + c.minorTaken + c.majorTaken, 0)} /{" "}
               {constellations.reduce((n, c) => n + c.minorTotal + c.majorTotal, 0)}
@@ -221,7 +221,7 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
           astro.value ? (
             <AstrologySection constellations={constellations} />
           ) : (
-            <p className="empty-inline">{astro.error ?? "Loading astrology nodes…"}</p>
+            <p className="empty-inline">{astro.error ?? "Loading astrology…"}</p>
           )
         ) : mastery.value ? (
           <MasteriesSection skills={masterySkills} />

@@ -4828,6 +4828,11 @@ button.sync-badge:focus-visible,
   opacity: 0.55;
 }
 
+.astro-rare-btn {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .astro-points {
   display: flex;
   gap: 6px;

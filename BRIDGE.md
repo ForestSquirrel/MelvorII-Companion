@@ -74,8 +74,9 @@ a domain question into a response DTO.
 | `GET /api/live`, `GET /api/money` | Live activity, money-making |
 | `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery guild: per-skill tasks/progress/ranks |
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
+| `GET /api/astrology/rare?constellation=` | A constellation's rare things (`SimTarget[]`): expected rate, times seen in the save |
 | `POST /api/combat`, `POST /api/combat/setup`, `POST /api/combat/optimize` | Combat calculator + optimizer |
-| `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators |
+| `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.

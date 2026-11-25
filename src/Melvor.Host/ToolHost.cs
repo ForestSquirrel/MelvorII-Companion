@@ -109,6 +109,8 @@ public static class ToolHost
         api.MapGet("/money", () => money.Get());
         api.MapGet("/mastery", () => mastery.List());
         api.MapGet("/astrology", () => astrology.List());
+        // A constellation's rare things (sightings, observations, rare events, aurora): expected rate and the save's history.
+        api.MapGet("/astrology/rare", (string constellation) => sim.Targets("astrology", GameData.Qualify("MelvorBase", constellation)));
         api.MapGet("/mastery/{skill}", (string skill) =>
             mastery.Detail(GameData.Qualify("MelvorBase", skill)) is { } d ? Results.Ok(d) : Results.NotFound());
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>

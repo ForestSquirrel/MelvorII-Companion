@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { AstroConstellation, AstroNode, AstroPointEta, AstroRequirement } from "../api/types";
+import { AstrologyRarePopup } from "../components/AstrologyRarePopup";
 import { EffectText } from "../components/EffectText";
 import { ItemIcon } from "../components/ItemIcon";
 import { formatHours, formatNumber } from "../lib/format";
@@ -23,7 +24,7 @@ function save(key: string, value: string) {
   }
 }
 
-/** Astrology nodes for one constellation at a time, grouped by path (A–D) and major nodes. */
+/** Astrology: nodes for one constellation at a time, grouped by path (A–D) and major nodes, plus its rare things. */
 export function AstrologySection({ constellations }: { constellations: AstroConstellation[] }) {
   const [stored, setStored] = useState(() => load(CONSTELLATION_KEY));
   const fallback = constellations.find((c) => c.ready) ?? constellations.find((c) => c.blocked) ?? constellations[0];
@@ -45,7 +46,7 @@ export function AstrologySection({ constellations }: { constellations: AstroCons
   return (
     <section className="live-pets">
       <div className="pets-head">
-        <h2 className="section-heading">Astrology Nodes</h2>
+        <h2 className="section-heading">Astrology</h2>
         <div className="pets-progress" title={`${taken} of ${total} nodes taken across all constellations`}>
           <div className="pets-progress-bar">
             <div className="pets-progress-fill" style={{ width: `${pct}%` }} />
@@ -117,6 +118,7 @@ function ConstellationView({ c, hideCompleted }: { c: AstroConstellation; hideCo
     return [...byGroup.entries()].sort(([a], [b]) => Number(a === "Major") - Number(b === "Major") || a.localeCompare(b));
   }, [c]);
   const allDone = c.nodes.every((n) => n.taken);
+  const [rareOpen, setRareOpen] = useState(false);
 
   return (
     <>
@@ -134,11 +136,21 @@ function ConstellationView({ c, hideCompleted }: { c: AstroConstellation; hideCo
             {c.minorTaken} / {c.minorTotal} minor · {c.majorTaken} / {c.majorTotal} major
           </div>
         </div>
+        <button
+          type="button"
+          className="btn btn--ghost astro-rare-btn"
+          onClick={() => setRareOpen(true)}
+          title={`Sightings, observations and rare events in ${c.name}: how often they come and how many your save has seen`}
+        >
+          ✦ Rare things
+        </button>
         <div className="astro-points">
           <PointBadge label="Minor" points={c.minorPoints} ready={c.ready} />
           <PointBadge label="Major" points={c.majorPoints} ready={c.ready} />
         </div>
       </div>
+
+      {rareOpen ? <AstrologyRarePopup c={c} onClose={() => setRareOpen(false)} /> : null}
 
       <UpcomingPoints c={c} />
 

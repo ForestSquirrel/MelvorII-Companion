@@ -45,7 +45,10 @@ public sealed record SimResultDto(
     IReadOnlyList<SimAmountDto> Gained, IReadOnlyList<SimAmountDto> Spent, IReadOnlyList<SimCounterDto> Counters,
     IReadOnlyList<SimLogDto> Log, IReadOnlyList<SimTargetDto> Targets, SurvivalDto? Survival, ObjectRefDto? Food, long? FoodAtStart);
 
-/// <summary>Per-tick simulators (Thieving, Hunting, Astrology) fed by the save and a loadout chosen in the UI.</summary>
+/// <summary>
+/// Per-tick simulators (Thieving, Hunting, Combat) fed by the save and a loadout chosen in the UI. Astrology has no
+/// simulator (removed; see git tag archive/astrology-sim) but keeps its rare-things list for Live &amp; Stats → Astrology.
+/// </summary>
 internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView combat, EnemyView enemies)
 {
     private static readonly (string Key, string Entity)[] SimSkills =
@@ -61,8 +64,8 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     public IReadOnlyList<SimSkillDto> List()
     {
         var state = State;
-        // Combat has its own screen (Combat simulator).
-        return SimSkills.Where(s => s.Key != "combat")
+        // Combat has its own screen (Combat simulator); astrology only serves its rare-things list.
+        return SimSkills.Where(s => s.Key is not ("combat" or "astrology"))
             .Select(s => new SimSkillDto(s.Key, Skills.Name(s.Entity), Skills.Icon(s.Entity), state?.Level(s.Entity) ?? 99)).ToList();
     }
 
@@ -73,7 +76,7 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     public SimSetupDto? Setup(string key)
     {
         if (key == "combat") return CombatSetup();
-        if (EntityOf(key) is not { } entity) return null;
+        if (key == "astrology" || EntityOf(key) is not { } entity) return null;
         var state = State;
         var bank = Bank;
         int level = state?.Level(entity) ?? 99;
@@ -102,13 +105,6 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
                         ActionCtx.Str(j, "PreferredBait") is { } b ? Item(b) : null,
                         j.TryGetProperty("EnableTrapless", out var et) && et.ValueKind == JsonValueKind.True,
                         Hunting.BestOwned(traps, bank)?.Id));
-                }
-                break;
-            case "astrology":
-                foreach (var c in Data.OfType("AstrologyConstellation"))
-                {
-                    int lvl = ActionCtx.LevelRequired(c, entity);
-                    actions.Add(new SimActionDto(c.Id, c.DisplayName ?? c.Id, c.Icon, null, lvl, level >= lvl && Met(state, c)));
                 }
                 break;
         }
@@ -346,7 +342,7 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     public SimResultDto? Run(string key, SimRequest req)
     {
         if (key == "combat") return RunCombat(req);
-        if (EntityOf(key) is not { } entity) return null;
+        if (key == "astrology" || EntityOf(key) is not { } entity) return null;
         if (req.StopKind == "event" && (req.StopTarget is null || Targets(key, req.Action).FirstOrDefault(t => t.Id == req.StopTarget) is not { PerHour: > 0 } && req.StopTarget != "death"))
             throw new InvalidOperationException("That can't happen with this action (no chance of it here), so the simulation would never stop.");
         var clock = Stopwatch.StartNew();
@@ -447,27 +443,7 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
                 break;
             }
             default:
-            {
-                if (Data.Get("AstrologyConstellation", req.Action) is not { } con) return null;
-                var global = Melvor.Calc.Astrology.GlobalEvents(Data);
-                var (aurora, auroraMods) = AuroraFor(entity, mods, state);
-                var cache = new Dictionary<(int, bool), AstrologyStats>();
-                AstrologyStats At(int l, bool au) => cache.TryGetValue((l, au), out var s) ? s : cache[(l, au)] = Melvor.Calc.Astrology.Calculate(Data, con, au ? auroraMods : mods, l, state, global).Stats!;
-                (expected, expectedXp) = Expected(key, req.Action, mods, state, level, HuntingSetup.Default);
-                bool ReqMet(string id)
-                {
-                    var e = Data.Get("AstrologyItemEvent", id) ?? Data.Get("AstrologyTableEvent", id) ?? Data.Get("AstrologyObservationEvent", id) ?? Data.Get("AstrologyBonusesEvent", id);
-                    return e is null || state is null || !e.Json.TryGetProperty("Requirements", out var r) || state.AllMet(r) == true;
-                }
-                result = new AstrologySim(Data, At, xp, ReqMet, stop, req.Seed).WithAurora(aurora).WithTools(Tools(entity, req, mods, con), slot =>
-                {
-                    req = req with { Toolbelt = new Dictionary<string, string?>(req.Toolbelt ?? []) { [slot] = null } };
-                    mods = Loadout(entity, req, foodId).Mods;
-                    auroraMods = AuroraFor(entity, mods, state).WithBonuses;
-                    cache.Clear();
-                }, Name).Run();
-                break;
-            }
+                return null;
         }
 
         double h = Math.Max(result.Hours, 1e-9);
