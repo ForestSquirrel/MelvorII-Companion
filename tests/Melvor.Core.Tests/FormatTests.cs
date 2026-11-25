@@ -50,8 +50,12 @@ public class FormatTests
         Assert.Null(CtexImage.Extract(Ctex(3))); // basis universal / VRAM: unsupported
     }
 
-    /// <summary>Builds a minimal version-31 save with one Bank entity, compressed like the game does.</summary>
-    internal static byte[] SyntheticSave(string name = "Tester")
+    /// <summary>
+    /// Builds a minimal save with one Bank entity, compressed like the game does. From version 32
+    /// (Alpha0_11_7) bank tabs end with an optional icon item, so a second tab is added to check that
+    /// both the "has icon" and "no icon" cases keep the reader aligned.
+    /// </summary>
+    internal static byte[] SyntheticSave(string name = "Tester", int version = 31)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -61,7 +65,7 @@ public class FormatTests
         }
         byte[] inventory = Region(w =>
         {
-            w.Write(0); w.Write(1);                       // DefaultNewItemTab, tab count
+            w.Write(0); w.Write(version >= 32 ? 2 : 1);   // DefaultNewItemTab, tab count
             w.Write(100); w.Write(1); w.Write(int.MaxValue); w.Write(true); w.Write(false);
             w.Write(4);                                   // stacks
             w.Write(5); w.Write(false); w.Write(false); w.Write("T:Ore");
@@ -69,6 +73,12 @@ public class FormatTests
             w.Write(9); w.Write(true); w.Write(false); w.Write("T:Bar");  // placeholder flag, real quantity
             w.Write(0); w.Write(true); w.Write(false); w.Write("T:Gem");  // emptied placeholder slot
             w.Write("Main"); w.Write(0);                  // label, tags
+            if (version < 32) return;
+            w.Write(true); w.Write("T:Bar");              // tab icon item
+            w.Write(100); w.Write(1); w.Write(int.MaxValue); w.Write(true); w.Write(false);
+            w.Write(1); w.Write(3); w.Write(false); w.Write(false); w.Write("T:Ore");
+            w.Write("Second"); w.Write(1); w.Write(true); w.Write(false); w.Write("T:Tag");
+            w.Write(false);                               // no tab icon
         });
         byte[] bankEntity = Region(w =>
         {
@@ -76,7 +86,7 @@ public class FormatTests
         });
         byte[] raw = Region(w =>
         {
-            w.Write(31);
+            w.Write(version);
             w.Write(Guid.NewGuid().ToByteArray()); w.Write(name); w.Write("Standard");
             w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
             w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
@@ -103,6 +113,16 @@ public class FormatTests
         Assert.Equal(12, bank["T:Ore"]);
         Assert.Equal(9, bank["T:Bar"]);   // placeholder stacks still hold items
         Assert.Equal(0, bank["T:Gem"]);
+    }
+
+    [Fact]
+    public void Version_32_bank_tabs_with_optional_icon_item_parse()
+    {
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticSave(version: 32)));
+        Assert.Equal(32, save.Version);
+        var bank = save.ReadBank();
+        Assert.Equal(15, bank["T:Ore"]);  // 12 in the first tab + 3 in the second
+        Assert.Equal(9, bank["T:Bar"]);   // the icon item is not counted as bank contents
     }
 
     /// <summary>

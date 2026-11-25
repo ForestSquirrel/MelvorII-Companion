@@ -23,8 +23,10 @@ public sealed class SaveFile
     /// <summary>SaveVersion.Localization: header gains entity/action name+icon strings.</summary>
     public const int VersionLocalization = 9;
     public const int VersionAlpha0_4_4 = 1;
-    /// <summary>Newest version this reader was checked against (SaveVersion.Alpha0_11_5_5).</summary>
-    public const int NewestKnownVersion = 31;
+    /// <summary>SaveVersion.Alpha0_11_7: bank tabs gain an optional icon item.</summary>
+    public const int VersionAlpha0_11_7 = 32;
+    /// <summary>Newest version this reader was checked against (SaveVersion.Alpha0_11_7).</summary>
+    public const int NewestKnownVersion = 32;
 
     public int Version { get; }
     public SaveHeader Header { get; }

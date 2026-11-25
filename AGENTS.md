@@ -119,7 +119,8 @@ combat loop); query the source project for our own code.
 
 ## Decompiled reference (`ref/`)
 
-- `ref/decompiled/` is ILSpy C# of `GamesByMalcs.Melvor2.dll` (game build 0.11.6-alpha.1),
+- `ref/decompiled/` is ILSpy C# of `GamesByMalcs.Melvor2.dll` (game build 0.11.7, save version 32;
+  regenerated 2026-11-25),
   produced with `ilspycmd`. It is a **separate git repo** and is **git-ignored** from this repo.
 - **The decompiled sources are frozen.** Do not edit or regenerate them unless the user
   explicitly asks to re-run the decompiler. Even when explicitly asked, **prompt the user to

@@ -213,16 +213,16 @@ public class SkillCalcTests
     }
 
     [SaveFact]
-    public void Astrology_vale_has_three_points_blocked_by_level_80_requirements()
+    public void Astrology_vale_has_four_points_blocked_by_level_80_requirements()
     {
-        // Live save (Nov 2026): Vale has 3 free minor points; the 4 untaken minor nodes need Hitpoints 80
+        // Live save (25 Nov 2026): Vale has 4 free minor points (all 16 knowledge thresholds reached); the 4 untaken minor nodes need Hitpoints 80
         // (×2) and Cooking 80 (×2), which the player hasn't reached, so the points are blocked.
         var save = SaveFile.Load(TestEnv.NewestSave!);
         var state = new Melvor.Core.Progress.PlayerState(save);
         var mods = PlayerModifiers.Build(TestEnv.Data, save);
         var results = Melvor.Calc.Astrology.All(TestEnv.Data, mods, state.Level("MelvorBase:Astrology"), state);
         var vale = AstrologyNodes.All(TestEnv.Data, results, state).First(c => c.Constellation.ConstellationId == "MelvorBase:Vale");
-        Assert.Equal(3, vale.MinorPoints);
+        Assert.Equal(4, vale.MinorPoints);
         var open = vale.Nodes.Where(n => n.Kind == "Minor" && !n.Taken).ToList();
         Assert.Equal(4, open.Count);
         Assert.All(open, n => Assert.False(n.RequirementsMet));
@@ -233,9 +233,8 @@ public class SkillCalcTests
             needs.Select(x => (x.Skill, x.Level ?? 0)).ToList());
         Assert.False(vale.Ready);
         Assert.True(vale.Blocked);
-        // 15 of 16 thresholds reached: only the 16th is still to come, and it opens major point 4.
-        var last = Assert.Single(vale.Upcoming);
-        Assert.Equal((16, 4), (last.Point, last.MajorPoint));
+        // All 16 thresholds reached (the 16th opened major point 4): nothing is still to come.
+        Assert.Empty(vale.Upcoming);
     }
 
     [Fact]

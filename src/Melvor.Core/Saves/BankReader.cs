@@ -31,10 +31,12 @@ public static class BankReader
                 string item = r.ReadString();
                 totals[item] = totals.GetValueOrDefault(item) + quantity;
             }
-            // BankTabInventory.ReadFrom: label, then associated tags (Alpha0_8_0+)
+            // BankTabInventory.ReadFrom: label, associated tags (Alpha0_8_0+), then an optional
+            // tab icon item (Alpha0_11_7+: bool hasIcon, item id)
             r.ReadString();
             int tags = r.ReadInt32();
             for (int i = 0; i < tags; i++) { r.ReadBoolean(); r.ReadBoolean(); r.ReadString(); }
+            if (save.Version >= SaveFile.VersionAlpha0_11_7 && r.ReadBoolean()) r.ReadString(); // IconItem
         }
         return totals;
     }
