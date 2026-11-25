@@ -14,12 +14,13 @@ namespace Melvor.Host;
 /// get) whose ingredients you have or can get too, very rare drops (under 1 in 1,000) only with
 /// <see cref="OptimizeRequest.IncludeRare"/>. Equip requirements always apply. Prayers and the imbuement:
 /// "search" (best of the ones you unlocked), "keep" (the fighting setup's) or "none". Pinned keys:
-/// equipment slots, "tb:" + combat toolbelt slot.
+/// equipment slots, "tb:" + combat toolbelt slot, "pr:" + prayer slot index, "imb" (a pinned prayer or imbuement is
+/// kept while "search" finds the rest). <see cref="OptimizeRequest.Spell"/>: the only spell to use ("" = none).
 /// </summary>
 public sealed record OptimizeRequest(
     string Target, CombatRequest? Combat, string Scope, bool IncludeRare, Dictionary<string, string?>? Pinned,
     string? Stance, string? Style, Dictionary<string, string?>? Toolbelt, string Prayers = "search", string Imbuement = "search",
-    bool NonConsumableToolbelt = false);
+    bool NonConsumableToolbelt = false, string? Spell = null);
 
 public sealed record OptimizeCandidateDto(
     IReadOnlyDictionary<string, string> Equipment, IReadOnlyList<ObjectRefDto> Items, ObjectRefDto Stance, ObjectRefDto? Spell,
@@ -123,6 +124,7 @@ internal sealed partial class SimView
         // Spells you can cast (unlock requirements met).
         var spells = Data.OfType("MagicSpell").Where(s => state is null || !s.Json.TryGetProperty("UnlockRequirements", out var u)
             || u.ValueKind != JsonValueKind.Array || state.AllMet(u) != false).Select(s => s.Id).ToList();
+        if (req.Spell is not null) spells = req.Spell.Length == 0 ? [] : [req.Spell];
 
         // Without gear and without the combat toolbelt: the search adds both.
         var emptyTb = ToolbeltSlots(CombatFight.Entity).ToDictionary(x => x.Id, _ => (string?)null);

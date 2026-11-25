@@ -4,6 +4,8 @@ import { IconPicker } from "../IconPicker";
 import type { IconOption } from "../IconPicker";
 import { formatNumber, formatOwned } from "../../lib/format";
 import { setCombatLoadout, useCombatLoadout } from "../../data/combatLoadout";
+import { PinButton, pinnableClass } from "./PinButton";
+import type { PinProps } from "./PinButton";
 
 /** slot id → what is in it. `blockedBy` marks a slot taken by a two-handed item elsewhere. */
 type Gear = Record<string, { item: Equippable; quantity: number } | { blockedBy: string }>;
@@ -92,7 +94,7 @@ function wornOf(gear: Gear): Record<string, string> {
  * The combat gear in the game's slot layout: click a slot to pick its item (owned first). Edits live
  * in the shared combat loadout, so the Combat tab and the Combat simulator show the same gear.
  */
-export function GearEditor({ state }: { state: EquipmentState }) {
+export function GearEditor({ state, pins }: { state: EquipmentState; pins?: PinProps }) {
   const lo = useCombatLoadout();
   const byId = useMemo(() => new Map(state.equippable.map((e) => [e.item.id, e])), [state.equippable]);
   const sources = useMemo(() => [CURRENT, ...Object.keys(state.loadouts)], [state.loadouts]);
@@ -157,7 +159,8 @@ export function GearEditor({ state }: { state: EquipmentState }) {
               dim: e.item.owned === 0,
             }));
             return (
-              <div key={slot.id} style={{ gridColumn: slot.x + 1, gridRow: rows.indexOf(slot.y) + 1 }}>
+              <div key={slot.id} className={pinnableClass(pins, slot.id)} style={{ gridColumn: slot.x + 1, gridRow: rows.indexOf(slot.y) + 1 }}>
+                {pins ? <PinButton pins={pins} pinKey={slot.id} label={slot.name} /> : null}
                 <IconPicker
                   variant="tile"
                   label={blocked ? `${slot.name} · two-handed` : slot.name}

@@ -3,11 +3,19 @@ import { IconPicker } from "../IconPicker";
 import type { IconOption } from "../IconPicker";
 import { getCombatLoadout, setCombatLoadout } from "../../data/combatLoadout";
 import type { CombatLoadoutState } from "../../data/combatLoadout";
+import { PinButton, pinnableClass } from "./PinButton";
+import type { PinProps } from "./PinButton";
 
 const choice = (c: CombatChoice): IconOption => ({ id: c.item.id, name: c.item.name, icon: c.item.icon, sub: c.sub });
 
 /** Stance, spell, imbuement, prayers and food, kept in the shared combat loadout. */
-export function FightSetup({ setup: s, hideFood = false }: { setup: CombatSetup; hideFood?: boolean }) {
+export function FightSetup({ setup: s, hideFood = false, pins }: { setup: CombatSetup; hideFood?: boolean; pins?: PinProps }) {
+  const label = (text: string, key: string) => (
+    <span className="field-label">
+      {text}
+      {pins ? <PinButton pins={pins} pinKey={key} label={text} /> : null}
+    </span>
+  );
   const set = (patch: Partial<CombatLoadoutState["setup"]>) => setCombatLoadout({ setup: { ...getCombatLoadout().setup, ...patch } });
   const prayers = [...s.prayers];
   const setPrayer = (i: number, id?: string) => {
@@ -30,17 +38,17 @@ export function FightSetup({ setup: s, hideFood = false }: { setup: CombatSetup;
             ))}
           </select>
         </label>
-        <div className="field">
-          <span className="field-label">Spell (magic weapons)</span>
+        <div className={["field", pinnableClass(pins, "spell")].filter(Boolean).join(" ")}>
+          {label("Spell (magic weapons)", "spell")}
           <IconPicker value={s.spell} options={s.spells.map(choice)} noneLabel="No spell" onChange={(id) => set({ spell: id })} />
         </div>
-        <div className="field">
-          <span className="field-label">Imbuement (magic stances)</span>
+        <div className={["field", pinnableClass(pins, "imb")].filter(Boolean).join(" ")}>
+          {label("Imbuement (magic stances)", "imb")}
           <IconPicker value={s.imbuement} options={s.imbuements.map(choice)} noneLabel="No imbuement" onChange={(id) => set({ imbuement: id ?? "none" })} />
         </div>
         {Array.from({ length: s.prayerSlots }, (_, i) => (
-          <div className="field" key={i}>
-            <span className="field-label">Prayer {i + 1}</span>
+          <div className={["field", pinnableClass(pins, `pr:${i}`)].filter(Boolean).join(" ")} key={i}>
+            {label(`Prayer ${i + 1}`, `pr:${i}`)}
             <IconPicker value={prayers[i]} options={s.prayerChoices.map(choice)} noneLabel="No prayer" onChange={(id) => setPrayer(i, id)} />
           </div>
         ))}

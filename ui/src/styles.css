@@ -3555,58 +3555,185 @@ button.sync-badge:focus-visible,
 /* Combat simulator */
 .csim-controls {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
-  align-items: start;
-  margin-bottom: 12px;
+  align-items: stretch;
+}
+
+/* Enemy + food stacked so the pair matches the "Run until" card's height. */
+.csim-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.csim-stack > .sim-section:last-child {
+  flex: 1;
+  align-content: start;
+}
+
+.csim-run {
+  display: flex;
+  flex-direction: column;
+}
+
+.csim-run .sim-run {
+  margin-top: auto;
+}
+
+.csim-food-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 14px;
+  align-items: end;
+}
+
+.csim-food-row .input {
+  width: 100%;
+}
+
+@media (max-width: 1500px) {
+  .csim-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .csim-best {
-  margin-bottom: 12px;
+  gap: 12px;
 }
 
 .csim-best-head {
   display: flex;
-  align-items: center;
-  gap: 10px;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
 }
 
 .csim-best-head .section-heading {
   margin: 0;
-  margin-right: auto;
 }
 
-.csim-best-scope,
-.csim-best-row {
+.csim-best-scope {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
   align-items: center;
-  margin: 8px 0;
+  gap: 4px 14px;
 }
 
-.csim-pins {
+.csim-best-scope .toggle,
+.csim-best-toggle {
+  padding-bottom: 0;
+}
+
+.csim-best-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px 14px;
+  align-items: end;
+}
+
+.csim-best-toggle {
+  min-height: 32px;
+}
+
+.csim-best-foot {
   display: flex;
-  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.csim-find {
+  flex: none;
+  padding: 8px 16px;
+}
+
+.csim-tabs {
+  padding: 0;
+  margin-bottom: -6px;
+}
+
+.csim-best-results {
+  display: grid;
   gap: 6px;
-  align-items: center;
 }
 
-.csim-pin {
+/* Pins on the loadout cells: what the best-loadout finder keeps. */
+.pinnable {
+  position: relative;
+}
+
+.pin-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  border: 1px solid rgba(53, 66, 89, 0.7);
-  border-radius: 6px;
-  font-size: 12px;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0.35;
   cursor: pointer;
+  transition: opacity 0.12s, color 0.12s;
 }
 
-.csim-pin--on {
-  border-color: var(--accent, #4f8cff);
-  background: rgba(79, 140, 255, 0.12);
+/* Grid tiles stay unpositioned so their menus open under the whole grid; the pin shares the tile's
+   grid cell instead of being positioned against it. */
+.gear-grid .pinnable,
+.toolbelt-grid .pinnable {
+  position: static;
+  display: grid;
+}
+
+.gear-grid .pinnable > *,
+.toolbelt-grid .pinnable > * {
+  grid-area: 1 / 1;
+}
+
+.gear-grid .pin-btn,
+.toolbelt-grid .pin-btn {
+  position: relative;
+  z-index: 2;
+  justify-self: end;
+  align-self: start;
+  margin: 2px;
+}
+
+.field-label .pin-btn {
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.pinnable:hover .pin-btn,
+.pin-btn:focus-visible {
+  opacity: 1;
+}
+
+.pin-btn:hover {
+  color: var(--text);
+}
+
+.pin-btn--on {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.pin-btn:disabled {
+  opacity: 0.2;
+  cursor: not-allowed;
+}
+
+.gear-grid .pinnable--on .icon-picker-button,
+.toolbelt-grid .pinnable--on .icon-picker-button {
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft);
+}
+
+.combat-setup-grid .pinnable--on .select,
+.combat-setup-grid .pinnable--on .icon-picker-button {
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .csim-candidates {

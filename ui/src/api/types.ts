@@ -991,11 +991,13 @@ export interface OptimizeRequest {
   stance?: string;
   style?: string;
   toolbelt?: Record<string, string | null>;
-  /** Best of the unlocked ones, the fighting setup's, or none. */
+  /** Best of the unlocked ones (pinned "pr:<i>" / "imb" keys are kept), the fighting setup's, or none. */
   prayers: "search" | "keep" | "none";
   imbuement: "search" | "keep" | "none";
   /** Only toolbelt items that are never used up. */
   nonConsumableToolbelt: boolean;
+  /** Pinned spell: the only one tried ("" = no spell); omitted = any unlocked one. */
+  spell?: string;
 }
 
 export interface OptimizeCandidate {

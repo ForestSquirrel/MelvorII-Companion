@@ -8,6 +8,8 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
+import { PinButton, pinnableClass } from "../components/combat/PinButton";
+import type { PinProps } from "../components/combat/PinButton";
 
 /** "12 min", "5.2 h", "3 d 4 h". */
 export function formatDuration(h: number): string {
@@ -284,10 +286,12 @@ export function ToolbeltGrid({
   slots,
   overrides,
   onChange,
+  pins,
 }: {
   slots: SimSlot[];
   overrides: Record<string, string | null>;
   onChange: (next: Record<string, string | null>) => void;
+  pins?: PinProps;
 }) {
   const rows = [...new Set(slots.map((s) => s.y))].sort((a, b) => a - b);
   return (
@@ -299,7 +303,8 @@ export function ToolbeltGrid({
         if (slot.current && !options.some((o) => o.id === slot.current!.id))
           options.unshift({ id: slot.current.id, name: slot.current.name, icon: slot.current.icon });
         return (
-          <div key={slot.id} style={{ gridColumn: slot.x + 1, gridRow: rows.indexOf(slot.y) + 1 }}>
+          <div key={slot.id} className={pinnableClass(pins, `tb:${slot.id}`)} style={{ gridColumn: slot.x + 1, gridRow: rows.indexOf(slot.y) + 1 }}>
+            {pins ? <PinButton pins={pins} pinKey={`tb:${slot.id}`} label={slot.name} /> : null}
             <IconPicker
               variant="tile"
               label={slot.name.replace(/^(Thieving|Hunting|Astrology) /, "")}

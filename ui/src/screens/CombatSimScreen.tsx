@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { CombatChoice, EquipmentState, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
+import type { CombatSetup, EquipmentState, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
 import { FightSetup } from "../components/combat/FightSetup";
 import { GearEditor } from "../components/combat/GearEditor";
+import type { PinProps } from "../components/combat/PinButton";
 import { IconPicker } from "../components/IconPicker";
 import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
@@ -10,7 +11,7 @@ import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout }
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
-import { foodOption, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
+import { foodOption, formatDuration, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
 
 const COMBAT_SKILLS: [string, string][] = [
   ["", "stance's main skill"],
@@ -82,6 +83,9 @@ export function CombatSimScreen({ hostConnected }: { hostConnected: boolean }) {
   );
 }
 
+
+type SearchMode = "search" | "none";
+
 function CombatSimBody({ equipment, version }: { equipment: EquipmentState; version: string }) {
   const setupFetch = useFetch(() => api.simSetup("combat"), `combat@${version}`);
   const setup = setupFetch.value;
@@ -101,6 +105,14 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const [result, setResult] = useState<SimResult>();
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string>();
+  // Best-loadout finder: what it keeps (pins on the loadout cells), its prayer/imbuement modes and its result.
+  const [pinned, setPinned] = useState<Record<string, boolean>>({});
+  const [prayerMode, setPrayerMode] = useState<SearchMode>("search");
+  const [imbMode, setImbMode] = useState<SearchMode>("search");
+  const [best, setBest] = useState<OptimizeResult>();
+  const [bestBusy, setBestBusy] = useState(false);
+  const [bestError, setBestError] = useState<string>();
+  const [tab, setTab] = useState<"sim" | "best">("sim");
   const targets = useFetch(actionId ? () => api.simTargets("combat", actionId) : null, `combat|${actionId}|${version}`);
   useEffect(() => {
     if (setup && !actionId) setActionId(setup.actions.find((a) => !a.group?.startsWith("Dungeons"))?.id ?? setup.actions[0]?.id);
@@ -108,17 +120,32 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   useEffect(() => {
     setStopTarget(undefined);
     setResult(undefined);
+    setBest(undefined);
   }, [actionId]);
 
   const fs = fighting.value;
   const loadoutFood = loadout.setup.food === "none" ? undefined : (loadout.setup.food ?? fs?.food);
   const effectiveFood = food === "none" ? undefined : food || loadoutFood;
   const chosenFood = setup?.foods.find((f) => f.item.id === effectiveFood);
+  const action = setup?.actions.find((a) => a.id === actionId);
+  const dungeon = !!action?.group?.startsWith("Dungeons");
+
+  const pins: PinProps = {
+    pinned: (key) => !!pinned[key],
+    toggle: (key) => setPinned((p) => ({ ...p, [key]: !p[key] })),
+    disabled: (key) =>
+      key.startsWith("pr:") && prayerMode === "none"
+        ? "Prayers are set to none in the best-loadout finder"
+        : key === "imb" && imbMode === "none"
+          ? "Imbuement is set to none in the best-loadout finder"
+          : undefined,
+  };
 
   const run = async () => {
     if (!actionId) return;
     setRunning(true);
     setError(undefined);
+    setTab("sim");
     const req: SimRequest = {
       action: actionId,
       toolbelt: Object.keys(toolbelt).length ? toolbelt : undefined,
@@ -141,11 +168,44 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
     }
   };
 
+  const find = async (req: OptimizeRequest) => {
+    setBestBusy(true);
+    setBestError(undefined);
+    setTab("best");
+    try {
+      setBest(await api.combatOptimize(req));
+    } catch (e) {
+      setBestError(e instanceof Error ? e.message : "Search failed");
+    } finally {
+      setBestBusy(false);
+    }
+  };
+
+  const use = (c: OptimizeCandidate) => {
+    setCombatLoadout({
+      dirty: true,
+      equipment: c.equipment,
+      setup: {
+        ...getCombatLoadout().setup,
+        stance: c.stance.id,
+        spell: c.spell?.id,
+        prayers: prayerMode === "search" ? c.prayers.map((p) => p.id) : [],
+        imbuement: imbMode === "search" ? (c.imbuement?.id ?? "none") : "none",
+      },
+    });
+    const tb: Record<string, string | null> = {};
+    for (const s of setup?.toolbelt ?? []) {
+      const id = c.toolbelt[s.id] ?? null;
+      if (id !== (s.current?.id ?? null)) tb[s.id] = id;
+    }
+    setToolbelt(tb);
+  };
+
   return (
     <div className="combat-layout">
       <aside className="combat-left">
-        <GearEditor state={equipment} />
-        {fs ? <FightSetup setup={fs} /> : <p className="empty-inline">{fighting.error ?? "Loading…"}</p>}
+        <GearEditor state={equipment} pins={pins} />
+        {fs ? <FightSetup setup={fs} pins={pins} /> : <p className="empty-inline">{fighting.error ?? "Loading…"}</p>}
         {setup ? (
           <section className="loadout-section">
             <h2 className="section-heading">
@@ -156,7 +216,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 </button>
               ) : null}
             </h2>
-            <ToolbeltGrid slots={setup.toolbelt} overrides={toolbelt} onChange={setToolbelt} />
+            <ToolbeltGrid slots={setup.toolbelt} overrides={toolbelt} onChange={setToolbelt} pins={pins} />
           </section>
         ) : null}
       </aside>
@@ -167,49 +227,53 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
         ) : (
           <>
             <div className="csim-controls">
-              <section className="sim-section">
-                <h4 className="skill-title">Enemy or dungeon</h4>
-                <IconPicker
-                  value={actionId}
-                  options={pickerOptions(setup.actions)}
-                  onChange={(id) => id && setActionId(id)}
-                  title="Pick an enemy (by area) or a dungeon (shown with its boss)"
-                />
-                {setup.actions.find((a) => a.id === actionId && !a.unlocked) ? (
-                  <p className="sim-hint sim-hint--warn">You haven't unlocked this yet; the simulation shows what it would be like.</p>
-                ) : null}
-              </section>
+              <div className="csim-stack">
+                <section className="sim-section">
+                  <h4 className="skill-title">Enemy or dungeon</h4>
+                  <IconPicker
+                    value={actionId}
+                    options={pickerOptions(setup.actions)}
+                    onChange={(id) => id && setActionId(id)}
+                    title="Pick an enemy (by area) or a dungeon (shown with its boss)"
+                  />
+                  {action && !action.unlocked ? (
+                    <p className="sim-hint sim-hint--warn">You haven't unlocked this yet; the simulation shows what it would be like.</p>
+                  ) : null}
+                </section>
 
-              <section className="sim-section">
-                <h4 className="skill-title">Food</h4>
-                <IconPicker
-                  value={effectiveFood}
-                  options={setup.foods.map((f) => foodOption(f, setup.savedFood?.id))}
-                  noneLabel="No food"
-                  onChange={(id) => setFood(id === undefined ? "none" : id)}
-                  changed={food !== ""}
-                  title="Auto-eat food"
-                />
-                {effectiveFood ? (
-                  <label className="field field--inline">
-                    <span className="field-label">How many</span>
-                    <input
-                      className="input sim-number"
-                      type="number"
-                      min={0}
-                      placeholder={chosenFood ? `${formatNumber(chosenFood.owned || 1000)} ${chosenFood.owned ? "(bank)" : "(assumed)"}` : "bank"}
-                      value={foodCount}
-                      onChange={(e) => setFoodCount(e.target.value)}
-                    />
-                  </label>
-                ) : null}
-                <label className="toggle" title="Ignore how much food, runes and ammo you have">
-                  <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
-                  Unlimited food, runes and ammo
-                </label>
-              </section>
+                <section className="sim-section">
+                  <h4 className="skill-title">Food</h4>
+                  <IconPicker
+                    value={effectiveFood}
+                    options={setup.foods.map((f) => foodOption(f, setup.savedFood?.id))}
+                    noneLabel="No food"
+                    onChange={(id) => setFood(id === undefined ? "none" : id)}
+                    changed={food !== ""}
+                    title="Auto-eat food"
+                  />
+                  <div className="csim-food-row">
+                    {effectiveFood ? (
+                      <label className="field">
+                        <span className="field-label">How many</span>
+                        <input
+                          className="input"
+                          type="number"
+                          min={0}
+                          placeholder={chosenFood ? `${formatNumber(chosenFood.owned || 1000)} ${chosenFood.owned ? "(bank)" : "(assumed)"}` : "bank"}
+                          value={foodCount}
+                          onChange={(e) => setFoodCount(e.target.value)}
+                        />
+                      </label>
+                    ) : null}
+                    <label className="toggle" title="Ignore how much food, runes and ammo you have">
+                      <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
+                      Unlimited food, runes and ammo
+                    </label>
+                  </div>
+                </section>
+              </div>
 
-              <section className="sim-section">
+              <section className="sim-section csim-run">
                 <h4 className="skill-title">Run until</h4>
                 <StopRow kind="hours" current={stopKind} onPick={setStopKind}>
                   <input className="input sim-number" type="number" min={0.1} step="any" value={stopValue.hours}
@@ -247,21 +311,45 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
               </section>
             </div>
 
-            {actionId ? <BestLoadout
+            {actionId ? (
+              <BestLoadout
                 target={actionId}
-                targetName={setup.actions.find((a) => a.id === actionId)?.name ?? ""}
-                dungeon={!!setup.actions.find((a) => a.id === actionId)?.group?.startsWith("Dungeons")}
+                targetName={action?.name ?? ""}
+                dungeon={dungeon}
                 equipment={equipment}
-                stances={fs?.allStances ?? []}
+                fight={fs}
                 toolbeltSlots={setup.toolbelt}
                 toolbelt={toolbelt}
-                onToolbelt={setToolbelt}
-              /> : null}
+                pinned={pinned}
+                prayerMode={prayerMode}
+                onPrayerMode={setPrayerMode}
+                imbMode={imbMode}
+                onImbMode={setImbMode}
+                busy={bestBusy}
+                error={bestError}
+                onFind={find}
+              />
+            ) : null}
 
-            <div className="sim-results">
-              {result ? <Results result={result} /> : <p className="empty-inline">Pick an enemy or a dungeon and press Simulate.</p>}
-              <Targets targets={result?.targets ?? targets.value ?? []} ran={!!result} />
+            <div className="tabs csim-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={tab === "sim"} className={tab === "sim" ? "tab tab--active" : "tab"} onClick={() => setTab("sim")}>
+                Simulation
+                {running ? <span className="tab-count">running…</span> : result ? <span className="tab-count">{formatDuration(result.hours)}</span> : null}
+              </button>
+              <button type="button" role="tab" aria-selected={tab === "best"} className={tab === "best" ? "tab tab--active" : "tab"} onClick={() => setTab("best")}>
+                Best loadouts
+                {bestBusy ? <span className="tab-count">searching…</span> : best ? <span className="tab-count">{best.best.length}</span> : null}
+              </button>
             </div>
+
+            {tab === "sim" ? (
+              <div className="sim-results">
+                {result ? <Results result={result} /> : <p className="empty-inline">{running ? "Simulating…" : "Pick an enemy or a dungeon and press Simulate."}</p>}
+                <Targets targets={result?.targets ?? targets.value ?? []} ran={!!result} />
+              </div>
+            ) : (
+              <BestLoadoutResults result={best} busy={bestBusy} onUse={use} />
+            )}
           </>
         )}
       </div>
@@ -269,237 +357,219 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   );
 }
 
-/** "Find the best loadout" for the chosen fight, with what can't change (pins) and what to count. */
-function BestLoadout({ target, targetName, dungeon, equipment, stances, toolbeltSlots, toolbelt, onToolbelt }: {
+/** "Find the best loadout" for the chosen fight: what to search; what it keeps is pinned on the loadout cells. */
+function BestLoadout({
+  target,
+  targetName,
+  dungeon,
+  equipment,
+  fight,
+  toolbeltSlots,
+  toolbelt,
+  pinned,
+  prayerMode,
+  onPrayerMode,
+  imbMode,
+  onImbMode,
+  busy,
+  error,
+  onFind,
+}: {
   target: string;
   targetName: string;
   dungeon: boolean;
   equipment: EquipmentState;
-  stances: CombatChoice[];
+  fight?: CombatSetup;
   toolbeltSlots: SimSlot[];
   toolbelt: Record<string, string | null>;
-  onToolbelt: (next: Record<string, string | null>) => void;
+  pinned: Record<string, boolean>;
+  prayerMode: SearchMode;
+  onPrayerMode: (m: SearchMode) => void;
+  imbMode: SearchMode;
+  onImbMode: (m: SearchMode) => void;
+  busy: boolean;
+  error?: string;
+  onFind: (req: OptimizeRequest) => void;
 }) {
   const loadout = useCombatLoadout();
   const [scope, setScope] = useState<"owned" | "reachable">("owned");
   const [includeRare, setIncludeRare] = useState(false);
-  const [pins, setPins] = useState<Record<string, boolean>>({});
   const [style, setStyle] = useState("");
   const [stance, setStance] = useState("");
+  const stances = fight?.allStances ?? [];
   const [nonConsumable, setNonConsumable] = useState(false);
-  const [prayerMode, setPrayerMode] = useState<"search" | "keep" | "none">("search");
-  const [imbMode, setImbMode] = useState<"search" | "keep" | "none">("search");
-  const [result, setResult] = useState<OptimizeResult>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+
+  const prayerSlots = fight?.prayerSlots ?? 0;
+  const allPrayersPinned = prayerSlots > 0 && Array.from({ length: prayerSlots }, (_, i) => pinned[`pr:${i}`]).every(Boolean);
+  const imbPinned = !!pinned.imb;
+  const pinCount = Object.values(pinned).filter(Boolean).length;
 
   // The gear the finder starts from (and the pinned items).
   const worn: Record<string, string> =
     loadout.equipment ?? Object.fromEntries(equipment.equipped.filter((e) => !e.occupied).map((e) => [e.slot, e.item.id]));
-  const byId = new Map(equipment.equippable.map((e) => [e.item.id, e.item]));
 
-  const find = async () => {
-    setBusy(true);
-    setError(undefined);
-    const pinned: Record<string, string | null> = {};
-    for (const s of equipment.slots) if (pins[s.id]) pinned[s.id] = worn[s.id] ?? null;
-    for (const s of toolbeltSlots) if (pins[`tb:${s.id}`]) pinned[`tb:${s.id}`] = (s.id in toolbelt ? toolbelt[s.id] : s.current?.id) ?? null;
-    const req: OptimizeRequest = {
+  const find = () => {
+    const keep: Record<string, string | null> = {};
+    for (const s of equipment.slots) if (pinned[s.id]) keep[s.id] = worn[s.id] ?? null;
+    for (const s of toolbeltSlots) if (pinned[`tb:${s.id}`]) keep[`tb:${s.id}`] = (s.id in toolbelt ? toolbelt[s.id] : s.current?.id) ?? null;
+    if (prayerMode === "search") for (let i = 0; i < prayerSlots; i++) if (pinned[`pr:${i}`]) keep[`pr:${i}`] = fight?.prayers[i] ?? null;
+    if (imbMode === "search" && imbPinned) keep.imb = fight?.imbuement ?? null;
+    onFind({
       target,
       combat: combatRequestOf(loadout),
       scope,
       includeRare,
-      pinned,
+      pinned: keep,
       style: style || undefined,
       stance: stance || undefined,
+      spell: pinned.spell ? (fight?.spell ?? "") : undefined,
       nonConsumableToolbelt: nonConsumable,
       prayers: prayerMode,
       imbuement: imbMode,
       toolbelt: Object.keys(toolbelt).length ? toolbelt : undefined,
-    };
-    try {
-      setResult(await api.combatOptimize(req));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Search failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const use = (c: OptimizeCandidate) => {
-    setCombatLoadout({
-      dirty: true,
-      equipment: c.equipment,
-      setup: {
-        ...getCombatLoadout().setup,
-        stance: c.stance.id,
-        spell: c.spell?.id,
-        prayers: prayerMode === "search" ? c.prayers.map((p) => p.id) : getCombatLoadout().setup.prayers,
-        imbuement: imbMode === "search" ? (c.imbuement?.id ?? "none") : getCombatLoadout().setup.imbuement,
-      },
     });
-    const tb: Record<string, string | null> = {};
-    for (const s of toolbeltSlots) {
-      const id = c.toolbelt[s.id] ?? null;
-      if (id !== (s.current?.id ?? null)) tb[s.id] = id;
-    }
-    onToolbelt(tb);
   };
 
   return (
-    <section className="loadout-section csim-best">
+    <section className="sim-section csim-best">
       <div className="csim-best-head">
         <h2 className="section-heading">Best loadout for {targetName}</h2>
-        <button type="button" className="btn btn--primary" disabled={busy} onClick={find}>
+        <div className="csim-best-scope">
+          <label className="toggle">
+            <input type="radio" checked={scope === "owned"} onChange={() => setScope("owned")} /> Items I have
+          </label>
+          <label className="toggle" title="Also items your levels let you get: a recipe you can make, a drop in an area or dungeon you can enter, the shop, a chest">
+            <input type="radio" checked={scope === "reachable"} onChange={() => setScope("reachable")} /> If I farm a bit
+          </label>
+          {scope === "reachable" ? (
+            <label className="toggle" title="Off: drops rarer than 1 in 1,000 only count when you own them">
+              <input type="checkbox" checked={includeRare} onChange={(e) => setIncludeRare(e.target.checked)} /> include very rare items
+            </label>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="csim-best-options">
+        <label className="field">
+          <span className="field-label">Style</span>
+          <select
+            className="select"
+            value={style}
+            onChange={(e) => {
+              setStyle(e.target.value);
+              // A stance of another style can't be kept.
+              if (e.target.value && stances.find((x) => x.item.id === stance)?.sub !== e.target.value) setStance("");
+            }}
+          >
+            {STYLES.map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">Stance</span>
+          <select className="select" value={stance} onChange={(e) => setStance(e.target.value)} title="Only this stance (weapons that have it)">
+            <option value="">Any stance</option>
+            {stances
+              .filter((x) => !style || x.sub === style)
+              .map((x) => (
+                <option key={x.item.id} value={x.item.id}>
+                  {x.item.name}
+                </option>
+              ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">Prayers</span>
+          <select className="select" value={allPrayersPinned ? "search" : prayerMode} disabled={allPrayersPinned}
+            onChange={(e) => onPrayerMode(e.target.value as SearchMode)}>
+            <option value="search">{allPrayersPinned ? "both pinned" : "find the best"}</option>
+            <option value="none">none</option>
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">Imbuement</span>
+          <select className="select" value={imbPinned ? "search" : imbMode} disabled={imbPinned} onChange={(e) => onImbMode(e.target.value as SearchMode)}>
+            <option value="search">{imbPinned ? "pinned" : "find the best"}</option>
+            <option value="none">none</option>
+          </select>
+        </label>
+        <label className="toggle csim-best-toggle" title="Only toolbelt items with no use-up trigger (e.g. Bruiser Belt, Tainted Treant Cutting): no potions or charges">
+          <input type="checkbox" checked={nonConsumable} onChange={(e) => setNonConsumable(e.target.checked)} /> non-consumable toolbelt items only
+        </label>
+      </div>
+
+      <div className="csim-best-foot">
+        <p className="sim-hint">
+          {pinCount ? `${pinCount} pinned · ` : "Pin a loadout cell (its pin icon, on the left) to keep it as it is. "}
+          {allPrayersPinned ? "Both prayers are pinned. " : ""}
+          Ranked by {dungeon ? "dungeon runs" : "kills"} per hour, then HP lost per hour, then ammo used per hour; loadouts that die come last.
+          Food, runes, ammo, potions and prayer points are assumed not to run out. Prayers and imbuements come from the ones you
+          unlocked; "If I farm a bit" also counts items you can get whose ingredients you have or can get.
+        </p>
+        <button type="button" className="btn btn--primary csim-find" disabled={busy} onClick={find}>
           {busy ? "Searching…" : "Find the best loadout"}
         </button>
       </div>
-      <div className="csim-best-scope">
-        <label className="toggle">
-          <input type="radio" checked={scope === "owned"} onChange={() => setScope("owned")} /> Items I have
-        </label>
-        <label className="toggle" title="Also items your levels let you get: a recipe you can make, a drop in an area or dungeon you can enter, the shop, a chest">
-          <input type="radio" checked={scope === "reachable"} onChange={() => setScope("reachable")} /> If I farm a bit
-        </label>
-        {scope === "reachable" ? (
-          <label className="toggle" title="Off: drops rarer than 1 in 1,000 only count when you own them">
-            <input type="checkbox" checked={includeRare} onChange={(e) => setIncludeRare(e.target.checked)} /> include very rare items
-          </label>
-        ) : null}
-      </div>
-      {(
-        <div className="csim-best-options">
-          <div className="csim-pins">
-            <span className="field-label">Keep (pin) these slots as they are:</span>
-            {equipment.slots.map((s) => {
-              const it = worn[s.id] ? byId.get(worn[s.id]) : undefined;
-              return (
-                <label key={s.id} className={pins[s.id] ? "csim-pin csim-pin--on" : "csim-pin"} title={it?.name ?? "empty"}>
-                  <input type="checkbox" checked={!!pins[s.id]} onChange={(e) => setPins((p) => ({ ...p, [s.id]: e.target.checked }))} />
-                  {it ? <ItemIcon icon={it.icon} name={it.name} size={20} /> : null}
-                  <span>{s.name}</span>
-                </label>
-              );
-            })}
-            {toolbeltSlots.map((s) => {
-              const key = `tb:${s.id}`;
-              const id = s.id in toolbelt ? toolbelt[s.id] : s.current?.id;
-              const it = id ? (s.choices.find((c) => c.item.id === id)?.item ?? (s.current?.id === id ? s.current : undefined)) : undefined;
-              return (
-                <label key={key} className={pins[key] ? "csim-pin csim-pin--on" : "csim-pin"} title={it?.name ?? "empty"}>
-                  <input type="checkbox" checked={!!pins[key]} onChange={(e) => setPins((p) => ({ ...p, [key]: e.target.checked }))} />
-                  {it ? <ItemIcon icon={it.icon} name={it.name} size={20} /> : null}
-                  <span>{s.name}</span>
-                </label>
-              );
-            })}
-          </div>
-          <div className="csim-best-row">
-            <select
-              className="select"
-              value={style}
-              onChange={(e) => {
-                setStyle(e.target.value);
-                // A stance of another style can't be kept.
-                if (e.target.value && stances.find((x) => x.item.id === stance)?.sub !== e.target.value) setStance("");
-              }}
-            >
-              {STYLES.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
-            <select className="select" value={stance} onChange={(e) => setStance(e.target.value)} title="Only this stance (weapons that have it)">
-              <option value="">Any stance</option>
-              {stances
-                .filter((x) => !style || x.sub === style)
-                .map((x) => (
-                  <option key={x.item.id} value={x.item.id}>
-                    {x.item.name}
-                  </option>
-                ))}
-            </select>
-            <label className="toggle" title="Only toolbelt items with no use-up trigger (e.g. Bruiser Belt, Tainted Treant Cutting): no potions or charges">
-              <input type="checkbox" checked={nonConsumable} onChange={(e) => setNonConsumable(e.target.checked)} /> non-consumable toolbelt items only
-            </label>
-            <label className="field field--inline">
-              <span className="field-label">Prayers</span>
-              <select className="select" value={prayerMode} onChange={(e) => setPrayerMode(e.target.value as typeof prayerMode)}>
-                <option value="search">find the best</option>
-                <option value="keep">keep mine</option>
-                <option value="none">none</option>
-              </select>
-            </label>
-            <label className="field field--inline">
-              <span className="field-label">Imbuement</span>
-              <select className="select" value={imbMode} onChange={(e) => setImbMode(e.target.value as typeof imbMode)}>
-                <option value="search">find the best</option>
-                <option value="keep">keep mine</option>
-                <option value="none">none</option>
-              </select>
-            </label>
-          </div>
-          <p className="sim-hint">
-            Ranked by {dungeon ? "dungeon runs" : "kills"} per hour, then HP lost per hour, then ammo used per hour; loadouts that die come last.
-            Food, runes, ammo, potions and prayer points are assumed not to run out. Prayers and imbuements come from the ones you
-            unlocked; "If I farm a bit" also counts items you can get whose ingredients you have or can get.
-          </p>
-        </div>
-      )}
       {error ? <p className="sim-error">{error}</p> : null}
-      {result ? (
-        <>
-          <p className="sim-hint">
-            {formatNumber(result.screened)} loadouts screened, {result.simulated} simulated in {(result.ms / 1000).toFixed(1)} s.{" "}
-            {result.notes.join(" ")}
-          </p>
-          {result.best.length === 0 ? <p className="empty-inline">Nothing found for these choices.</p> : null}
-          <ol className="csim-candidates">
-            {result.best.map((c, i) => (
-              <li key={i} className={c.deathsPerHour > 0 ? "csim-candidate csim-candidate--dies" : "csim-candidate"}>
-                <div className="csim-candidate-head">
-                  <strong>
-                    {c.dungeonsPerHour > 0 ? `${n(c.dungeonsPerHour)} runs/h · ` : ""}
-                    {n(c.killsPerHour)} kills/h
-                  </strong>
-                  <span>{formatNumber(Math.round(c.xpPerHour))} XP/h</span>
-                  <span>{formatNumber(Math.round(c.damageTakenPerHour))} HP lost/h</span>
-                  {c.ammoPerHour > 0 ? <span>{n(c.ammoPerHour)} ammo/h</span> : null}
-                  {c.deathsPerHour > 0 ? <span className="risk-text--deadly">dies {n(c.deathsPerHour)}/h</span> : null}
-                  <span className="csim-stance">
-                    {c.stance.name}
-                    {c.spell ? ` · ${c.spell.name}` : ""}
-                  </span>
-                  <button type="button" className="btn btn--small" onClick={() => use(c)}>
-                    Use this
-                  </button>
-                </div>
-                <div className="sim-gear">
-                  {[...c.items, ...c.toolbeltItems].map((it, k) => {
-                    const missing = c.notOwned.some((m) => m.id === it.id);
-                    return (
-                      <span key={k} title={missing ? `${it.name} (to get)` : it.name} className={missing ? "csim-missing" : undefined}>
-                        <ItemIcon icon={it.icon} name={it.name} size={28} />
-                      </span>
-                    );
-                  })}
-                  {c.prayers.map((p) => (
-                    <span key={p.id} title={`Prayer: ${p.name}`} className="csim-prayer">
-                      <ItemIcon icon={p.icon} name={p.name} size={24} />
-                    </span>
-                  ))}
-                  {c.imbuement ? (
-                    <span title={`Imbuement: ${c.imbuement.name}`} className="csim-prayer">
-                      <ItemIcon icon={c.imbuement.icon} name={c.imbuement.name} size={24} />
-                    </span>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ol>
-        </>
-      ) : null}
     </section>
+  );
+}
+
+/** The finder's ranked loadouts. */
+function BestLoadoutResults({ result, busy, onUse }: { result?: OptimizeResult; busy: boolean; onUse: (c: OptimizeCandidate) => void }) {
+  if (!result) return <p className="empty-inline">{busy ? "Searching…" : "Press “Find the best loadout” to rank loadouts for this fight."}</p>;
+  return (
+    <div className="csim-best-results">
+      <p className="sim-hint">
+        {formatNumber(result.screened)} loadouts screened, {result.simulated} simulated in {(result.ms / 1000).toFixed(1)} s. {result.notes.join(" ")}
+      </p>
+      {result.best.length === 0 ? <p className="empty-inline">Nothing found for these choices.</p> : null}
+      <ol className="csim-candidates">
+        {result.best.map((c, i) => (
+          <li key={i} className={c.deathsPerHour > 0 ? "csim-candidate csim-candidate--dies" : "csim-candidate"}>
+            <div className="csim-candidate-head">
+              <strong>
+                {c.dungeonsPerHour > 0 ? `${n(c.dungeonsPerHour)} runs/h · ` : ""}
+                {n(c.killsPerHour)} kills/h
+              </strong>
+              <span>{formatNumber(Math.round(c.xpPerHour))} XP/h</span>
+              <span>{formatNumber(Math.round(c.damageTakenPerHour))} HP lost/h</span>
+              {c.ammoPerHour > 0 ? <span>{n(c.ammoPerHour)} ammo/h</span> : null}
+              {c.deathsPerHour > 0 ? <span className="risk-text--deadly">dies {n(c.deathsPerHour)}/h</span> : null}
+              <span className="csim-stance">
+                {c.stance.name}
+                {c.spell ? ` · ${c.spell.name}` : ""}
+              </span>
+              <button type="button" className="btn btn--small" onClick={() => onUse(c)}>
+                Use this
+              </button>
+            </div>
+            <div className="sim-gear">
+              {[...c.items, ...c.toolbeltItems].map((it, k) => {
+                const missing = c.notOwned.some((m) => m.id === it.id);
+                return (
+                  <span key={k} title={missing ? `${it.name} (to get)` : it.name} className={missing ? "csim-missing" : undefined}>
+                    <ItemIcon icon={it.icon} name={it.name} size={28} />
+                  </span>
+                );
+              })}
+              {c.prayers.map((p) => (
+                <span key={p.id} title={`Prayer: ${p.name}`} className="csim-prayer">
+                  <ItemIcon icon={p.icon} name={p.name} size={24} />
+                </span>
+              ))}
+              {c.imbuement ? (
+                <span title={`Imbuement: ${c.imbuement.name}`} className="csim-prayer">
+                  <ItemIcon icon={c.imbuement.icon} name={c.imbuement.name} size={24} />
+                </span>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
