@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { MasteryPart, MasteryRequirement, MasterySkill, MasteryTask } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
+import { MasteryEnemiesPopup } from "../components/MasteryEnemiesPopup";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
@@ -191,6 +192,9 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
   const showProgress = !done && t.max != null && t.max > 1;
   const owned = t.requirements.find((r) => r.kind === "trigger" && r.owned)?.owned;
   const conditions = t.requirements.flatMap((r) => r.conditions);
+  const [enemiesOpen, setEnemiesOpen] = useState(false);
+  // Green "!" when an eligible enemy drops something never found (only while the task is still to do).
+  const unfound = !done && t.enemiesWithUnfound > 0;
   return (
     <div className={cls}>
       <span className="mastery-task-check" aria-label={STATE_LABEL[t.state]} title={STATE_LABEL[t.state]}>
@@ -206,15 +210,35 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
             </span>
           ))}
         </div>
-        {conditions.length > 0 ? (
+        {conditions.length > 0 || t.hasEnemies ? (
           <div className="mastery-conds">
             {conditions.map((c, i) => (
               <span key={i} className="mastery-cond">
                 <Piece p={c} />
               </span>
             ))}
+            {t.hasEnemies ? (
+              <button
+                type="button"
+                className="btn btn--ghost mastery-enemies-btn"
+                onClick={() => setEnemiesOpen(true)}
+                title={
+                  unfound
+                    ? `${t.enemiesWithUnfound} eligible enem${t.enemiesWithUnfound === 1 ? "y drops" : "ies drop"} loot you have never found`
+                    : "Enemies this task can be done on"
+                }
+              >
+                ☠ Eligible enemies
+                {unfound ? (
+                  <span className="mastery-skill-bang" aria-label={`${t.enemiesWithUnfound} with unfound loot`}>
+                    !
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
           </div>
         ) : null}
+        {enemiesOpen ? <MasteryEnemiesPopup task={t} onClose={() => setEnemiesOpen(false)} /> : null}
         {t.ready ? (
           <span className="mastery-task-hint">
             In your bank{owned ? ` (×${formatNumber(owned)})` : ""} — equip it to complete

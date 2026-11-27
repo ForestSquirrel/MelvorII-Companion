@@ -51,6 +51,94 @@ internal sealed class EnemyView(Lookups lk, ItemView items)
     private IEnumerable<IndexEdge> Drops(string id) =>
         lk.Index.Outgoing(id).Where(e => e.SourceType == EnemyType && e.Role.IsSource() && e.TargetType is "Item" or "Currency");
 
+    /// <summary>
+    /// Item drops of the enemy the save has never found (BankItemFound), with the chance per kill
+    /// (null: every kill). Empty for enemies only fought in dungeons (they drop no loot there). The
+    /// same item in several tables is one entry: P(at least one) = 1 − Π(1 − p).
+    /// </summary>
+    public IReadOnlyList<UnfoundDropDto> UnfoundLoot(string id, IReadOnlySet<string> found)
+    {
+        if (lk.Locations.IsDungeonOnly(id)) return [];
+        return Drops(id).Where(e => e.TargetType == "Item" && !found.Contains(e.TargetId))
+            .GroupBy(e => e.TargetId)
+            .Select(g =>
+            {
+                bool fixedDrop = g.Any(e => e.Path.Contains("Fixed", StringComparison.Ordinal) || e.Chance is null or >= 1);
+                double missing = g.Aggregate(1.0, (m, e) => m * (1 - Math.Clamp(e.Chance ?? 1, 0, 1)));
+                return new UnfoundDropDto(lk.Ref("Item", g.Key), fixedDrop ? null : 1 - missing);
+            })
+            .OrderByDescending(d => d.Chance ?? 1).ThenBy(d => d.Item.Name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>A row of an eligible-enemies table (mastery task popup): level, HP, areas and unfound loot.</summary>
+    public EligibleEnemyDto Eligible(GameObject e, IReadOnlySet<string>? found) =>
+        // Max HP = Hitpoints level × 10 (CombatModel: no enemy modifiers outside a fight).
+        new(e.Id, e.DisplayName ?? Skills.Name(e.Id), e.Icon, CombatLevel(e), Levels(e).GetValueOrDefault("MelvorBase:Hitpoints", 1) * 10,
+            AreaNames(e.Id), Styles(e), lk.Locations.IsDungeonOnly(e.Id), found is null ? null : UnfoundLoot(e.Id, found));
+
+    /// <summary>
+    /// Whether the enemy satisfies a goal's enemy-side conditions (game: ConditionGroup — consecutive
+    /// IsOr conditions form one "any of" group, the rest must all hold). Player-side conditions (your
+    /// style, stance, prayers, slayer task) don't narrow the enemy and count as met.
+    /// </summary>
+    public bool MatchesEnemyConditions(GameObject enemy, JsonElement conditions)
+    {
+        if (conditions.ValueKind != JsonValueKind.Array) return true;
+        var list = conditions.EnumerateArray().ToList();
+        bool all = true;
+        for (int i = 0; i < list.Count;)
+        {
+            // Collect the run [i, j) where every condition after the first has IsOr.
+            int j = i + 1;
+            while (j < list.Count && IsOr(list[j])) j++;
+            bool any = false;
+            for (int k = i; k < j && !any; k++) any = EnemyConditionMet(enemy, list[k]);
+            all &= any;
+            i = j;
+        }
+        return all;
+    }
+
+    private static bool IsOr(JsonElement c) =>
+        c.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object && d.TryGetProperty("IsOr", out var o) && o.ValueKind == JsonValueKind.True;
+
+    /// <summary>True when the condition is about the enemy and needs this enemy; player-side conditions are true.</summary>
+    public static bool IsEnemyCondition(JsonElement c) =>
+        c.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object && d.TryGetProperty("Component", out var comp)
+        && comp.ValueKind == JsonValueKind.Object && comp.TryGetProperty("Component", out var cc) && cc.GetString() == "Enemy";
+
+    private bool EnemyConditionMet(GameObject enemy, JsonElement c)
+    {
+        if (!IsEnemyCondition(c)) return true;
+        var d = c.GetProperty("Data");
+        string type = c.TryGetProperty("Type", out var t) ? Skills.Name(t.GetString() ?? "") : "";
+        double? Opt(string k) => d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+        string? Text(string k) => d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        // Game: EnemyCombatLevelCondition / HasArmourCondition / HasWardCondition — inclusive bounds on the base values.
+        static bool InRange(double value, double? min, double? max, bool anyWhenUnbounded) =>
+            min is null && max is null ? (!anyWhenUnbounded || value > 0) : (min is null || value >= min) && (max is null || value <= max);
+        return type switch
+        {
+            "EnemyCombatLevelCondition" => InRange(CombatLevel(enemy), Opt("MinCombatLevel"), Opt("MaxCombatLevel"), false),
+            "CharacterHasArmour" => InRange(BaseStat(enemy, "MelvorBase:Armour"), Opt("MinArmour"), Opt("MaxArmour"), true),
+            "CharacterHasWard" => InRange(BaseStat(enemy, "MelvorBase:MaximumWard"), Opt("MinWard"), Opt("MaxWard"), true),
+            // Enemies with several stances switch between them, so any of its stances can satisfy these.
+            "CharacterUsingCombatStyle" => Text("Style") is not { } st || StyleIds(enemy).Contains(st),
+            "CharacterUsingStance" => Text("Stance") is not { } sn || StanceIds(enemy).Contains(sn),
+            _ => true,
+        };
+    }
+
+    private static double BaseStat(GameObject enemy, string stat)
+    {
+        if (!enemy.Json.TryGetProperty("Stats", out var sb) || !sb.TryGetProperty("Stats", out var arr) || arr.ValueKind != JsonValueKind.Array) return 0;
+        foreach (var s in arr.EnumerateArray())
+            if (s.TryGetProperty("Stat", out var n) && n.GetString() == stat && s.TryGetProperty("Value", out var v) && v.ValueKind == JsonValueKind.Number)
+                return v.GetDouble();
+        return 0;
+    }
+
     private AreaEnemyDto Brief(string id) => lk.Data.Get(EnemyType, id) is { } e
         ? new AreaEnemyDto(id, e.DisplayName ?? Skills.Name(id), e.Icon, CombatLevel(e), Levels(e).GetValueOrDefault("MelvorBase:Hitpoints", 1))
         : new AreaEnemyDto(id, Skills.Name(id), null, 0, 0);

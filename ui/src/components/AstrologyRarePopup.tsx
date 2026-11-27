@@ -18,7 +18,8 @@ export function AstrologyRarePopup({ c, onClose }: { c: AstroConstellation; onCl
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const rows = rare.loading ? undefined : rare.value;
+  // Keep the rows while a save re-read refetches (the key has the save's read time), so nothing blinks.
+  const rows = rare.value;
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={`Rare things in ${c.name}`} onMouseDown={(e) => e.stopPropagation()}>

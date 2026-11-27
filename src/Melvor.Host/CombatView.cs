@@ -29,7 +29,8 @@ public sealed record CombatEffectDto(string Text, string When, double Chance, bo
 public sealed record CombatEnemyRowDto(
     string Id, string Name, string? Icon, string? Area, int CombatLevel, int Hp, IReadOnlyDictionary<string, double?> Values, string? Risk,
     IReadOnlyList<ItemRateDto> Drops, IReadOnlyList<StatDto2> Breakdown, IReadOnlyList<string> EnemyAttacks,
-    bool Simulated, IReadOnlyList<string> Notes, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<string> EnemyEffects);
+    bool Simulated, IReadOnlyList<string> Notes, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<string> EnemyEffects,
+    IReadOnlyList<UnfoundDropDto>? Unfound = null);
 
 public sealed record CombatDto(
     CombatSetupDto Setup, IReadOnlyList<CombatStatLineDto> Offence, IReadOnlyList<CombatStatLineDto> Defence, IReadOnlyList<GearEffectsDto> Effects,
@@ -120,7 +121,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var (plain, player, survival) = PlayerStats(resolved);
 
         // Save re-reads (every few seconds while playing) rarely change anything combat uses: reuse the last result then.
-        string signature = Signature(req, resolved);
+        string signature = Signature(req, resolved, save?.Current is null ? null : save.Found.Count);
         lock (_cacheLock)
             if (_lastSignature == signature && _last is not null) return _last with { ComputeMs = clock.Elapsed.TotalMilliseconds };
 
@@ -181,11 +182,13 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     }
 
     /// <summary>Everything a fight depends on, for reusing the last result across save re-reads.</summary>
-    private static string Signature(CombatRequest req, Resolved r) =>
+    private static string Signature(CombatRequest req, Resolved r, int? foundCount) =>
         string.Join("|", JsonSerializer.Serialize(req), JsonSerializer.Serialize(r.Levels), r.Food, r.Imbuement, r.Loadout.StanceId,
             string.Join(";", r.Mods.Entries.Select(e => $"{e.Source.Kind}:{e.Source.Name}:{e.Name}:{e.Value}")),
             string.Join(";", r.Mods.CombatEffects.Select(e => $"{e.Source.Name}:{e.Key}:{e.Chance}")),
-            string.Join(";", r.Toolbelt.Select(kv => $"{kv.Key}={kv.Value}")));
+            string.Join(";", r.Toolbelt.Select(kv => $"{kv.Key}={kv.Value}")),
+            // Found items only grow: their count changes when a new one is found (the rows' unfound loot).
+            foundCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-");
 
     /// <summary>The Combat tab row for one fought enemy (rates, drops, used items, breakdowns).</summary>
     private CombatEnemyRowDto Row(CombatDefs defs, GameObject enemy, GameObject? area, FightResult r, SurvivalInfo survival, string? food)
@@ -215,7 +218,8 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             r.Simulated, r.EffectNotes ?? [],
             (r.UsedPerHour ?? new Dictionary<string, double>()).Where(kv => Data.Get("Item", kv.Key) is not null)
                 .Select(kv => new ItemRateDto(lk.Ref("Item", kv.Key), kv.Value, 1, 1, "used")).ToList(),
-            enemyEffects);
+            enemyEffects,
+            save?.Current is null ? null : enemies.UnfoundLoot(enemy.Id, save.Found));
     }
 
     /// <summary>The fight the save is in right now: its row, XP per hour per skill (prayer included) and the food eaten.</summary>
@@ -234,7 +238,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 
         var req = new CombatRequest(null, null, null, null, null);
         var resolved = Resolve(req);
-        string signature = enemy.Id + "|" + Signature(req, resolved);
+        string signature = enemy.Id + "|" + Signature(req, resolved, save?.Current is null ? null : save.Found.Count);
         lock (_cacheLock)
             if (_liveSignature == signature) return _live;
 

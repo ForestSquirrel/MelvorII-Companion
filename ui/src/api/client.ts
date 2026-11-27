@@ -27,6 +27,7 @@ import type {
   LiveState,
   Money,
   MasterySkill,
+  EligibleEnemy,
   Mastery,
 } from "./types";
 
@@ -82,6 +83,7 @@ export const api = {
   astrologyRare: (constellation: string) =>
     request<SimTarget[]>(`/api/astrology/rare?constellation=${encodeURIComponent(constellation)}`),
   mastery: (skill: string) => request<Mastery>(`/api/mastery/${encodeURIComponent(skill)}`),
+  masteryTaskEnemies: (task: string) => request<EligibleEnemy[]>(`/api/mastery-task/enemies?task=${encodeURIComponent(task)}`),
   combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
   combatOptimize: (body: OptimizeRequest) =>
     request<OptimizeResult>("/api/combat/optimize", { method: "POST", body: JSON.stringify(body) }),

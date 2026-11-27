@@ -10,6 +10,7 @@ import { formatNumber } from "../lib/format";
 import { combatRequestOf, useCombatLoadout } from "../data/combatLoadout";
 import { useGameData } from "../data/GameDataContext";
 import { FightSetup } from "../components/combat/FightSetup";
+import { UnfoundBang } from "../components/UnfoundLoot";
 
 const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
 
@@ -189,6 +190,8 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<string>();
   const [grouped, setGrouped] = useState(true);
+  const [unfoundOnly, setUnfoundOnly] = useState(false);
+  const anyUnfound = rows.some((r) => (r.unfound?.length ?? 0) > 0);
   const { items } = useGameData();
   const [itemFilter, setItemFilter] = useState<string | undefined>();
   const itemOptions = useMemo(() => items.map((i) => ({ id: i.id, name: i.name, icon: i.icon })), [items]);
@@ -198,12 +201,14 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
 
   const sorted = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = rows.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.area ?? "").toLowerCase().includes(q));
+    const list = rows.filter(
+      (r) => (!q || r.name.toLowerCase().includes(q) || (r.area ?? "").toLowerCase().includes(q)) && (!unfoundOnly || (r.unfound?.length ?? 0) > 0),
+    );
     if (itemFilter) return [...list].sort((a, b) => dropsOf(b) - dropsOf(a) || a.name.localeCompare(b.name));
     const asc = ASCENDING.has(sortKey);
     const val = (r: CombatEnemyRow) => (sortKey === "level" ? r.combatLevel : (r.values[sortKey] ?? (asc ? Infinity : -Infinity)));
     return [...list].sort((a, b) => (sortKey === "level" || asc ? 1 : -1) * (val(a) - val(b)) || a.name.localeCompare(b.name));
-  }, [rows, query, sortKey, itemFilter]);
+  }, [rows, query, sortKey, itemFilter, unfoundOnly]);
 
   const sections = useMemo(() => {
     if (!grouped) return [{ name: "", rows: sorted }];
@@ -233,6 +238,12 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
           <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
           Group by area
         </label>
+        {anyUnfound || unfoundOnly ? (
+          <label className="toggle" title="Only enemies that drop an item you have never found">
+            <input type="checkbox" checked={unfoundOnly} onChange={(e) => setUnfoundOnly(e.target.checked)} />
+            Unfound loot only
+          </label>
+        ) : null}
       </div>
       <table className="calc-table">
         <thead>
@@ -273,6 +284,7 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
                         <span className="calc-caret">{open === r.id ? "▾" : "▸"}</span>
                         <ItemIcon icon={r.icon} name={r.name} size={24} />
                         {r.name}
+                        <UnfoundBang name={r.name} icon={r.icon} drops={r.unfound} />
                       </span>
                     </td>
                     <td>{r.combatLevel}</td>
@@ -336,6 +348,19 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
                                 <div className="rate-row" key={`${d.item.id}-${i}`}>
                                   <ObjectRefChip objectRef={d.item} />
                                   <span className="rate-value">{d.perHour >= 10 ? formatNumber(Math.round(d.perHour)) : d.perHour.toFixed(2)} / h</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                          {r.unfound && r.unfound.length > 0 ? (
+                            <div className="rate-list">
+                              <h4 className="skill-title">Never found</h4>
+                              {r.unfound.map((d) => (
+                                <div className="rate-row" key={d.item.id}>
+                                  <ObjectRefChip objectRef={d.item} />
+                                  <span className="rate-when">
+                                    {d.chance == null ? "every kill" : `${(d.chance * 100).toFixed(d.chance < 0.01 ? 3 : 1)}% per kill`}
+                                  </span>
                                 </div>
                               ))}
                             </div>

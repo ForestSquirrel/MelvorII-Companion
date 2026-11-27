@@ -4993,3 +4993,27 @@ button.sync-badge:focus-visible,
     display: none;
   }
 }
+
+/* Enemy drops never found: green "!" next to the name (Combat tab, mastery popup). */
+.unfound-bang-trigger {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: middle;
+  cursor: help;
+}
+
+.unfound-icons {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.mastery-enemies-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: inherit;
+}

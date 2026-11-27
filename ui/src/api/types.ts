@@ -964,6 +964,31 @@ export interface CombatEnemyRow {
   notes: string[];
   used: ItemRateInfo[];
   enemyEffects: string[];
+  /** Item drops the save has never found (undefined without a save; empty for dungeon-only enemies). */
+  unfound?: UnfoundDrop[];
+}
+
+/** An enemy drop the save has never found. */
+export interface UnfoundDrop {
+  item: ObjectRef;
+  /** Chance per kill; undefined: every kill. */
+  chance?: number;
+}
+
+/** An enemy a combat mastery task can be done on. */
+export interface EligibleEnemy {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  combatLevel: number;
+  hp: number;
+  areas: string[];
+  /** Attack stances it uses. */
+  styles: string[];
+  /** Only fought in dungeons: drops no loot. */
+  dungeonOnly: boolean;
+  /** Undefined without a save. */
+  unfound?: UnfoundDrop[];
 }
 
 export interface CombatResult {
@@ -1102,6 +1127,10 @@ export interface MasteryTask {
   max?: number;
   /** Can be completed right now: only an equip of an item already in the bank is left. */
   ready: boolean;
+  /** A combat goal on enemies (kill, damage, evade…): its eligible enemies can be listed. */
+  hasEnemies: boolean;
+  /** Eligible enemies that drop an item the save has never found. */
+  enemiesWithUnfound: number;
 }
 
 export interface MasteryRank {

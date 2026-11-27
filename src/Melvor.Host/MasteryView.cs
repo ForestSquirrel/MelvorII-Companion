@@ -9,7 +9,7 @@ namespace Melvor.Host;
 /// The Mastery workspace: per skill, the mastery guild task list with saved progress and completion,
 /// the categories and their base points, and the ranks with their rewards and progress.
 /// </summary>
-internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
+internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemies)
 {
     private GameData Data => lk.Data;
     private ReverseIndex Index => lk.Index;
@@ -42,9 +42,17 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
         infos.TryGetValue(skill, out var info);
         var byTask = info?.Tasks.ToDictionary(t => t.TaskId, StringComparer.Ordinal) ?? new Dictionary<string, MasteryTaskInfo>(StringComparer.Ordinal);
 
+        // Per enemy, whether it drops an item never found (shared by every task of this skill).
+        var memo = new Dictionary<string, bool>(StringComparer.Ordinal);
+        bool hasUnfound(string enemy)
+        {
+            if (!memo.TryGetValue(enemy, out var v))
+                memo[enemy] = v = save?.Current is not null && enemies.UnfoundLoot(enemy, save.Found).Count > 0;
+            return v;
+        }
         var categories = Ids(entity, "MasteryGuildCategories").Select(id => CategoryDto(entity, id, info)).ToList();
         var taskDtos = Ids(entity, "MasteryGuildTasks").Select(id => Data.Get("MasteryGuildTask", id))
-            .OfType<GameObject>().Select(t => TaskDto(t, byTask.GetValueOrDefault(t.Id))).ToList();
+            .OfType<GameObject>().Select(t => TaskDto(t, byTask.GetValueOrDefault(t.Id), hasUnfound)).ToList();
         var ranks = RankDtos(entity, info);
         var (current, currentMax, next, progress) = RankProgress(entity, info);
 
@@ -103,7 +111,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
         return new MasteryCategoryDto(id, cat?.DisplayName ?? Skills.Name(id), cat?.Icon, basePoints, taskCount, done);
     }
 
-    private MasteryTaskDto TaskDto(GameObject task, MasteryTaskInfo? info)
+    private MasteryTaskDto TaskDto(GameObject task, MasteryTaskInfo? info, Func<string, bool> hasUnfound)
     {
         string? custom = task.Json.TryGetProperty("CustomDescription", out var cd) && cd.ValueKind == JsonValueKind.String ? cd.GetString() : null;
         var reqs = Requirements(task, info);
@@ -116,7 +124,42 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save)
             info?.BasePoints ?? BasePoints(task), reqs, State(info),
             info?.GoalMax is > 1 ? info.GoalProgress : info?.ConditionProgress ?? info?.GoalProgress,
             info?.GoalMax is > 1 ? info.GoalMax : info?.ConditionMax ?? info?.GoalMax,
-            Ready(task, info));
+            Ready(task, info),
+            EnemyGoal(task) is not null,
+            EnemyGoal(task) is null || save?.Current is null ? 0 : EligibleEnemies(task).Count(e => hasUnfound(e.Id)));
+    }
+
+    /// <summary>
+    /// The goal's data when it is a combat goal on enemies: it names an enemy (kill, damage, evade…)
+    /// or narrows them with enemy-side conditions (level, style, armour…). Null otherwise.
+    /// </summary>
+    private static JsonElement? EnemyGoal(GameObject task)
+    {
+        if (!task.Json.TryGetProperty("Goal", out var goal) || goal.ValueKind != JsonValueKind.Object
+            || !goal.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object) return null;
+        if (!d.TryGetProperty("Component", out var comp) || Str(comp, "Entity") != "MelvorBase:Combat") return null;
+        bool namesEnemy = Str(d, "Enemy") is not null;
+        bool enemyConditions = d.TryGetProperty("Conditions", out var conds) && conds.ValueKind == JsonValueKind.Array
+            && conds.EnumerateArray().Any(EnemyView.IsEnemyCondition);
+        return namesEnemy || enemyConditions ? d : null;
+    }
+
+    /// <summary>Enemies a combat task can be done on: the one it names, else every fightable enemy matching its enemy conditions.</summary>
+    private IEnumerable<GameObject> EligibleEnemies(GameObject task)
+    {
+        if (EnemyGoal(task) is not { } d) return [];
+        if (Str(d, "Enemy") is { } id) return Data.Get("Enemy", id) is { } one ? [one] : [];
+        var conds = d.TryGetProperty("Conditions", out var c) ? c : default;
+        return Data.OfType("Enemy").Where(e => lk.Locations.AreasOf(e.Id).Count > 0 && enemies.MatchesEnemyConditions(e, conds));
+    }
+
+    /// <summary>The eligible-enemies table for a combat mastery task (null: no such task or not an enemy goal).</summary>
+    public IReadOnlyList<EligibleEnemyDto>? TaskEnemies(string taskId)
+    {
+        if (Data.Get("MasteryGuildTask", taskId) is not { } task || EnemyGoal(task) is null) return null;
+        var found = save?.Current is null ? null : save.Found;
+        return EligibleEnemies(task).Select(e => enemies.Eligible(e, found))
+            .OrderBy(e => e.CombatLevel).ThenBy(e => e.Name, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>

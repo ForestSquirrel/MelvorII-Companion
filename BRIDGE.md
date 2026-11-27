@@ -61,6 +61,29 @@ a domain question into a response DTO.
 - If the host is unreachable on the first poll, the UI falls back to **mock mode** (`ui/src/mock/`)
   so `npm run dev` alone still renders.
 
+### Refetch on save re-read — don't blink
+
+`useGameData().version` is `"<saveId>@<saveReadAt>"`, so it changes on **every save re-read**
+(roughly every 10 s while the game is running). Fetches keyed on it
+(`useFetch(fetcher, \`thing|${id}|${version}\`)`) refetch each time, and `useFetch` reports
+`loading: true` until the new response arrives. **`useFetch` keeps the previous `value` while it
+refetches.** If a component hides its content whenever `loading` is true
+(`const rows = x.loading ? undefined : x.value`), it flashes "Loading…" for a moment on every save
+re-read. This bit the mastery eligible-enemies popup and the Astrology rare-things popup.
+
+How to handle it:
+
+- Render from `value` and ignore `loading` on refetches: `const rows = x.value;`. Show "Loading…" only
+  when there is no value yet (`!x.value && !x.error`).
+- Only discard the old value when it belongs to a *different* question (another skill, enemy,
+  constellation…), not to an older save read. Either make the component per-question (mounted per
+  id, like the popups) or check the id, as `MasteriesSection` does with `detail.value?.id === skill`.
+- To dim stale content instead, add a class on the existing content (e.g. `CombatPanel` dims only
+  when the *request* changed, not when the save was re-read). Don't unmount it.
+- Host side: a save re-read that changes nothing combat uses returns the cached result
+  (`CombatView` signature). If a response depends on new save state, add it to that signature
+  (e.g. the found-items count), or the data will stay stale.
+
 ## Endpoints (source of truth: `ToolHost.cs`)
 
 | Method + path | Purpose |
@@ -73,6 +96,7 @@ a domain question into a response DTO.
 | `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |
 | `GET /api/live`, `GET /api/money` | Live activity, money-making |
 | `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery guild: per-skill tasks/progress/ranks |
+| `GET /api/mastery-task/enemies?task=` | Enemies a combat mastery task can be done on (`EligibleEnemy[]`), with their never-found loot |
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
 | `GET /api/astrology/rare?constellation=` | A constellation's rare things (`SimTarget[]`): expected rate, times seen in the save |
 | `POST /api/combat`, `POST /api/combat/setup`, `POST /api/combat/optimize` | Combat calculator + optimizer |

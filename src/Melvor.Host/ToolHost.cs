@@ -57,7 +57,7 @@ public static class ToolHost
         var live = new LiveView(lookups, watcher) { Calc = calc, Combat = combat };
         var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
         var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
-        var mastery = new MasteryView(lookups, watcher);
+        var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -111,6 +111,9 @@ public static class ToolHost
         api.MapGet("/astrology", () => astrology.List());
         // A constellation's rare things (sightings, observations, rare events, aurora): expected rate and the save's history.
         api.MapGet("/astrology/rare", (string constellation) => sim.Targets("astrology", GameData.Qualify("MelvorBase", constellation)));
+        // Enemies a combat mastery task can be done on, with their never-found loot.
+        api.MapGet("/mastery-task/enemies", (string task) =>
+            mastery.TaskEnemies(GameData.Qualify("MelvorBase", task)) is { } list ? Results.Ok(list) : Results.NotFound());
         api.MapGet("/mastery/{skill}", (string skill) =>
             mastery.Detail(GameData.Qualify("MelvorBase", skill)) is { } d ? Results.Ok(d) : Results.NotFound());
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>

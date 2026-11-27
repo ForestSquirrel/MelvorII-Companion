@@ -51,6 +51,14 @@ public sealed record LevelDto(string Skill, int Level);
 
 public sealed record DropDto(ObjectRefDto Ref, double? Min, double? Max, double? Chance, bool Fixed);
 
+/// <summary>An enemy drop the save has never found; Chance per kill (null: every kill).</summary>
+public sealed record UnfoundDropDto(ObjectRefDto Item, double? Chance);
+
+/// <summary>An enemy a mastery task can be done on, with the loot it drops that the save never found (null: no save).</summary>
+public sealed record EligibleEnemyDto(
+    string Id, string Name, string? Icon, int CombatLevel, int Hp, IReadOnlyList<string> Areas, IReadOnlyList<string> Styles, bool DungeonOnly,
+    IReadOnlyList<UnfoundDropDto>? Unfound);
+
 public sealed record PassiveDto(string Name, IReadOnlyList<EffectLineDto> Lines);
 
 /// <summary>A combat area or dungeon. Dungeons: waves in order (last = boss), rewards on completion.</summary>
@@ -265,7 +273,11 @@ public sealed record MasteryTaskDto(
     /// <summary>Complete | InProgress | NotStarted | Unknown (a condition can't be read yet).</summary>
     string State, double? Progress, double? Max,
     /// <summary>Can be completed right now: only an equip of an item already in the bank is left.</summary>
-    bool Ready);
+    bool Ready,
+    /// <summary>A combat goal on enemies (kill, damage, evade…): the eligible enemies can be listed.</summary>
+    bool HasEnemies = false,
+    /// <summary>Eligible enemies that drop an item the save has never found.</summary>
+    int EnemiesWithUnfound = 0);
 
 /// <summary>A mastery guild rank: how many points it needs, whether it is reached, and its rewards.</summary>
 public sealed record MasteryRankDto(
