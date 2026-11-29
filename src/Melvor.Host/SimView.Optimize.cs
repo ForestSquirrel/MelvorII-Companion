@@ -135,7 +135,7 @@ internal sealed partial class SimView
         var result = CombatOptimizer.Find(new OptimizerInput(Data, r.Levels, baseMods, t.Enemy, t.Area, slots,
             pinned, start, req.Stance, req.Style, r.Food, spells,
             // "Items I have": as many copies as you own; items you'd still get: no limit.
-            req.Scope == "owned" && !noSave ? copies : null));
+            req.Scope == "owned" && !noSave ? copies : null, r.Loadout.SlayerTask, r.Loadout.SlayerTargets));
         notes.AddRange(result.Notes);
         var best = result.Best.Select(c => new OptimizeCandidateDto(
             c.Equipment, c.Equipment.Values.Select(Item).ToList(),

@@ -16,14 +16,20 @@ internal sealed partial class SimView
     {
         var state = State;
         var actions = new List<SimActionDto>();
+        var tasks = save?.Current?.ReadSlayerTasks().SlayerTaskEnemies() ?? new Dictionary<string, List<SlayerTask>>();
         foreach (var d in Data.OfType("Dungeon"))
-            // Shown with its boss (the last wave's enemy).
-            actions.Add(new SimActionDto(d.Id, d.DisplayName ?? d.Id, DungeonEnemies(d).LastOrDefault()?.Icon ?? d.Icon, "Dungeons (full runs)", DungeonLevel(d), Unlocked(state, d)));
+        {
+            // Shown with its boss (the last wave's enemy); marked when a wave's enemy is a slayer task.
+            var onTask = DungeonEnemies(d).SelectMany(e => combat.SlayerTaskDtos(tasks, e.Id) ?? []).ToList();
+            actions.Add(new SimActionDto(d.Id, d.DisplayName ?? d.Id, DungeonEnemies(d).LastOrDefault()?.Icon ?? d.Icon, "Dungeons (full runs)", DungeonLevel(d), Unlocked(state, d),
+                SlayerTasks: onTask.Count > 0 ? onTask : null));
+        }
         foreach (var e in Data.OfType("Enemy"))
         {
             var area = lk.Locations.AreasOf(e.Id).FirstOrDefault(a => a.Type != "Dungeon");
             if (area is null) continue;
-            actions.Add(new SimActionDto(e.Id, e.DisplayName ?? e.Id, e.Icon, area.DisplayName ?? area.Id, enemies.CombatLevel(e), Unlocked(state, area)));
+            actions.Add(new SimActionDto(e.Id, e.DisplayName ?? e.Id, e.Icon, area.DisplayName ?? area.Id, enemies.CombatLevel(e), Unlocked(state, area),
+                SlayerTasks: combat.SlayerTaskDtos(tasks, e.Id)));
         }
         string? savedFood = save?.Current?.ReadSelectedFood(CombatFight.Entity);
         return new SimSetupDto("combat", "Combat", Skills.Icon("MelvorBase:Attack"), state?.Level("MelvorBase:Hitpoints") ?? 99,
@@ -120,8 +126,11 @@ internal sealed partial class SimView
         long? foodCount = r.Food is null || req.Unlimited ? null : req.FoodCount ?? Bank?.GetValueOrDefault(r.Food) ?? 1000;
         var supplies = req.Unlimited ? null : Supplies(r);
         var startXp = State?.Xp ?? new Dictionary<string, double>();
+        // The save's tasks end after their remaining kills; with the "Slayer task" toggle every kill counts, without end.
+        var slayerLeft = r.Loadout.SlayerTask ? null
+            : r.SlayerTasks.Values.SelectMany(ts => ts).ToDictionary(x => x.MasterId, x => Math.Max(0, x.Length - x.Progress), StringComparer.Ordinal);
         var engine = new CombatEngine(new CombatSetupInput(Data, r.Levels, r.Loadout, r.Mods, t.Enemy, t.Area,
-            r.Food is null ? null : new CombatFood(r.Food, foodCount, r.WithoutFood), r.Imbuement, supplies, r.Toolbelt), req.Seed).WithProgress(startXp);
+            r.Food is null ? null : new CombatFood(r.Food, foodCount, r.WithoutFood), r.Imbuement, supplies, r.Toolbelt, slayerLeft), req.Seed).WithProgress(startXp);
 
         // The skill whose level the result shows (and a level stop counts): the one asked for, else the stance's main skill.
         var gains = Data.Get("AttackStance", r.Loadout.StanceId ?? "") is { } so && so.Json.TryGetProperty("ExperienceGain", out var g)
@@ -183,6 +192,7 @@ internal sealed partial class SimView
         void C(string name, double total) { if (total != 0 || name is "Kills" or "Deaths") counters.Add(new SimCounterDto(name, total, total / h)); }
         if (t.IsDungeon) C("Dungeon runs", tally.Dungeons);
         C("Kills", tally.Kills);
+        C("Slayer task kills", tally.SlayerTaskKills);
         C("Deaths", tally.Deaths);
         C("Food eaten", tally.FoodEaten);
         C("Damage taken", tally.DamageTaken.Values.Sum());

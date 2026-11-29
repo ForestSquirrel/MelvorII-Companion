@@ -21,7 +21,8 @@ public sealed record CombatCost(string ItemId, int Quantity);
 public sealed record CombatSetupInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, CombatLoadout Loadout, ModifierSet PlayerMods,
     GameObject Enemy, GameObject? Area, CombatFood? Food, string? ImbuementId = null,
-    IReadOnlyDictionary<string, long>? Supplies = null, IReadOnlyDictionary<string, string>? Toolbelt = null);
+    IReadOnlyDictionary<string, long>? Supplies = null, IReadOnlyDictionary<string, string>? Toolbelt = null,
+    IReadOnlyDictionary<string, int>? SlayerKillsLeft = null);
 
 /// <summary>Totals of a combat run (counts, damage by cause, resources, XP, drops, effect uptime).</summary>
 public sealed class CombatTally
@@ -29,6 +30,8 @@ public sealed class CombatTally
     public long Ticks, FightTicks, Kills, Deaths, Events, Dungeons;
     public long PlayerTurns, PlayerAttacks, PlayerHits, EnemyTurns, EnemyAttacks, EnemyHits, PlayerStunnedTurns, EnemyStunnedTurns;
     public double FoodEaten, FoodHealed, PrayerPoints, PrayerXp;
+    /// <summary>Slayer task progress made (kills on a task, 2 on a doubling roll).</summary>
+    public long SlayerTaskKills;
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> DamageTaken = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Healed = new(StringComparer.Ordinal);
@@ -181,6 +184,11 @@ public sealed class CombatEngine
     private readonly bool _usesSpells;
     private readonly List<(string Skill, double PerDamage, double Pct)> _xp = [];
     private readonly double _itemDoubling, _buriableDoubling, _currencyDoubling;
+    /// <summary>Slayer task kills: TaskDoublingChance and, per master (null: none in particular), XP flat/percent and coin percent/flat.</summary>
+    private readonly double _taskDoubling;
+    private readonly Dictionary<string, (double XpFlat, double XpPct, double CoinPct, double CoinFlat)> _slayerStats = new(StringComparer.Ordinal);
+    /// <summary>Kills left on each master's task (the save's tasks end; absent: no end).</summary>
+    private readonly Dictionary<string, int> _slayerLeft;
     private readonly bool _dropsLoot;
     private readonly int _respawnMs;
     public CombatTally Tally { get; } = new();
@@ -306,6 +314,11 @@ public sealed class CombatEngine
                 var from = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "ExperienceGain"), $"CombatStyle={style}", $"AttackStance={so.Id}" };
                 _xp.Add((skill, ActionCtx.Num(g, "ExperiencePerDamage"), mods.Query("MelvorBase:Experience", "PercentXPGained", ctx, from, "GlobalPercentXpGained").Total));
             }
+
+        // Slayer tasks (SlayerTasksStats): the full player set, as the combat set leaves out SlayerTasks stats.
+        _slayerLeft = new Dictionary<string, int>(input.SlayerKillsLeft ?? new Dictionary<string, int>(), StringComparer.Ordinal);
+        _taskDoubling = input.PlayerMods.Query("MelvorBase:SlayerTasks", "TaskDoublingChance",
+            new HashSet<string> { ModifierSet.ComponentKey(SlayerEntity, "Tasks") }).Total;
 
         var lootCtx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Loot") };
         _itemDoubling = mods.Query("MelvorBase:CombatLoot", "ItemDoublingChance", lootCtx).Total;
@@ -691,7 +704,56 @@ public sealed class CombatEngine
         Tally.Kills++;
         var e = S(_e);
         foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));
+        SlayerTaskKill(e.BaseMaxHitpoints);
         if (_dropsLoot) RollLoot();
+    }
+
+    public const string SlayerEntity = "MelvorBase:Slayer";
+    public const string SlayerCoins = "MelvorBase:SlayerCoins";
+
+    /// <summary>
+    /// ActiveSlayerMaster.ProgressTask, for each task on the killed enemy: progress 1 (2 on a TaskDoublingChance roll,
+    /// which doubles the XP and coins too); XP = ExperienceStats of (base max HP ÷ 8 + 4); coins (SlayerTasksStats.RewardCurrency)
+    /// = max(1, ⌊0.1 × base max HP^1.15 × (1 + %) + flat⌋).
+    /// </summary>
+    private void SlayerTaskKill(int baseMaxHp)
+    {
+        foreach (var master in _in.Loadout.SlayerMastersFor(_ctx.Enemy.Id))
+        {
+            int left = master is not null && _slayerLeft.TryGetValue(master, out int l) ? l : int.MaxValue;
+            if (left <= 0) continue;
+            var st = SlayerStats(master);
+            bool doubled = Roll(_taskDoubling);
+            int times = doubled ? 2 : 1;
+            AddXp(SlayerEntity, times * (baseMaxHp / 8.0 + 4.0 + st.XpFlat) * (1 + st.XpPct));
+            long coins = Math.Max(1L, (long)(0.1 * Math.Pow(baseMaxHp, 1.15) * (1 + st.CoinPct) + st.CoinFlat)) * times;
+            CombatTally.Add(Tally.Drops, SlayerCoins, coins);
+            Tally.SlayerTaskKills += times;
+            if (master is not null && left != int.MaxValue)
+            {
+                _slayerLeft[master] = left - times;
+                if (left - times <= 0)
+                    Log.Add(new SimLogEntry(Tally.Hours, "level", SlayerEntity,
+                        $"Slayer task done ({_data.Get("SlayerMaster", master)?.DisplayName ?? master}): no more Slayer XP from this enemy"));
+            }
+        }
+    }
+
+    private (double XpFlat, double XpPct, double CoinPct, double CoinFlat) SlayerStats(string? master)
+    {
+        string key = master ?? "";
+        if (_slayerStats.TryGetValue(key, out var st)) return st;
+        var mods = _in.PlayerMods;
+        var local = new HashSet<string> { ModifierSet.ComponentKey(SlayerEntity, "Tasks") };
+        if (master is not null) local.Add($"Master={master}");
+        var xpCtx = new HashSet<string> { ModifierSet.ComponentKey(SlayerEntity, "Experience") };
+        var coinCtx = new HashSet<string>(local) { $"Currency={SlayerCoins}" };
+        st = (mods.Query("MelvorBase:Experience", "FlatXPGained", xpCtx, local, "GlobalFlatXpGained").Total,
+            mods.Query("MelvorBase:Experience", "PercentXPGained", xpCtx, local, "GlobalPercentXpGained").Total,
+            mods.Query("MelvorBase:SlayerTasks", "PercentRewardCurrency", coinCtx).Total,
+            mods.Query("MelvorBase:SlayerTasks", "FlatRewardCurrency", coinCtx).Total);
+        _slayerStats[key] = st;
+        return st;
     }
 
     /// <summary>

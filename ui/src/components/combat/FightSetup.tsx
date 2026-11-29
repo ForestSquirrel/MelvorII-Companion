@@ -1,7 +1,7 @@
 import type { CombatChoice, CombatSetup } from "../../api/types";
 import { IconPicker } from "../IconPicker";
 import type { IconOption } from "../IconPicker";
-import { getCombatLoadout, setCombatLoadout } from "../../data/combatLoadout";
+import { getCombatLoadout, setCombatLoadout, useCombatLoadout } from "../../data/combatLoadout";
 import type { CombatLoadoutState } from "../../data/combatLoadout";
 import { PinButton, pinnableClass } from "./PinButton";
 import type { PinProps } from "./PinButton";
@@ -16,6 +16,7 @@ export function FightSetup({ setup: s, hideFood = false, pins }: { setup: Combat
       {pins ? <PinButton pins={pins} pinKey={key} label={text} /> : null}
     </span>
   );
+  const slayerTask = useCombatLoadout().setup.slayerTask === true;
   const set = (patch: Partial<CombatLoadoutState["setup"]>) => setCombatLoadout({ setup: { ...getCombatLoadout().setup, ...patch } });
   const prayers = [...s.prayers];
   const setPrayer = (i: number, id?: string) => {
@@ -58,6 +59,13 @@ export function FightSetup({ setup: s, hideFood = false, pins }: { setup: Combat
             <IconPicker value={s.food} options={s.foods.map(choice)} noneLabel="No food" onChange={(id) => set({ food: id ?? "none" })} />
           </div>
         )}
+        <label
+          className="toggle combat-slayer-toggle"
+          title={'Count every enemy as a Slayer task, so "on a Slayer task" bonuses always apply. Off: they apply only to your current tasks in the save.'}
+        >
+          <input type="checkbox" checked={slayerTask} onChange={(e) => set({ slayerTask: e.target.checked || undefined })} />
+          Slayer task
+        </label>
       </div>
     </section>
   );

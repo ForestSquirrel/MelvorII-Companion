@@ -808,6 +808,8 @@ export interface SimAction {
   bait?: ObjectRef;
   trapless?: boolean;
   defaultTrap?: string;
+  /** Combat: the save's slayer masters whose current task is this enemy (a dungeon: one of its waves'). */
+  slayerTasks?: SlayerTaskInfo[];
 }
 
 export interface SimSlot {
@@ -907,6 +909,15 @@ export interface CombatRequest {
   prayers?: string[];
   food?: string;
   imbuement?: string;
+  /** Count every enemy as a slayer task ("on a Slayer task" bonuses apply); off: only the save's current tasks. */
+  slayerTask?: boolean;
+}
+
+/** A slayer master's current task on an enemy (from the save). */
+export interface SlayerTaskInfo {
+  master: ObjectRef;
+  progress: number;
+  length: number;
 }
 
 export interface CombatChoice {
@@ -966,6 +977,8 @@ export interface CombatEnemyRow {
   enemyEffects: string[];
   /** Item drops the save has never found (undefined without a save; empty for dungeon-only enemies). */
   unfound?: UnfoundDrop[];
+  /** The save's slayer masters whose current task is this enemy (undefined: none). */
+  slayerTasks?: SlayerTaskInfo[];
 }
 
 /** An enemy drop the save has never found. */

@@ -4,9 +4,30 @@ using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc;
 
-/// <summary>The player's combat setup: gear (slot → item), stance, spell, prayers and food.</summary>
+/// <summary>
+/// The player's combat setup: gear (slot → item), stance, spell, prayers and food. Slayer: <see cref="SlayerTask"/> treats
+/// every enemy as a slayer task; otherwise only <see cref="SlayerTargets"/> (the save's current tasks: enemy → the
+/// masters whose task it is) are.
+/// </summary>
 public sealed record CombatLoadout(
-    IReadOnlyDictionary<string, string> Equipment, string? StanceId, string? SpellId, IReadOnlyList<string> Prayers, string? FoodId);
+    IReadOnlyDictionary<string, string> Equipment, string? StanceId, string? SpellId, IReadOnlyList<string> Prayers, string? FoodId,
+    bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null)
+{
+    /// <summary>
+    /// The tasks a kill of this enemy progresses (ActiveSlayerMaster.EnemyKilledHandler, one per master on it): the
+    /// save's masters; with the toggle and no real task, one task of no particular master (null).
+    /// </summary>
+    public IReadOnlyList<string?> SlayerMastersFor(string enemyId) =>
+        SlayerTargets is not null && SlayerTargets.TryGetValue(enemyId, out var ms) && ms.Count > 0 ? ms.ToList<string?>()
+        : SlayerTask ? [null] : [];
+
+    /// <summary>
+    /// FightingSlayerTaskCondition: the fought enemy is any master's current task (always, with the toggle on).
+    /// Null without an enemy and the toggle off: unknown.
+    /// </summary>
+    public bool? OnSlayerTask(string? enemyId) =>
+        SlayerTask ? true : enemyId is null ? null : SlayerTargets?.ContainsKey(enemyId) == true;
+}
 
 /// <summary>Rates per hour from an engine run (see <see cref="CombatFight.Summarize"/>).</summary>
 public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, double XpPerHour, IReadOnlyDictionary<string, double> XpBySkill,
@@ -33,7 +54,7 @@ public sealed record FightResult(
 /// per kill solved exactly over the enemy's HP when small enough (else HP ÷ mean damage + ½), enemy
 /// damage from its attack table (normal attack fills the remaining chance). Not modelled yet: combat
 /// effects (burn, poison, bleed…), weapon special attacks, ward, armour breaking, passives' effects,
-/// slayer and dungeon bonuses, loot modifiers.
+/// dungeon bonuses, loot modifiers.
 /// </summary>
 public static class CombatFight
 {
@@ -64,15 +85,16 @@ public static class CombatFight
         data.Get("AttackStance", stance) is { } so ? ActionCtx.Str(so.Json, "CombatStyle") ?? "" : "";
 
     /// <summary>
-    /// Whether a modifier Condition holds for the player with this loadout (null: not one we can tell from
-    /// the loadout, e.g. "on a slayer task", or about the enemy, whose stance changes during a fight):
+    /// Whether a modifier Condition holds for the player with this loadout against this enemy (null: not one we
+    /// can tell, e.g. about the enemy, whose stance changes during a fight):
     /// <list type="bullet">
     /// <item>CharacterUsingStance (UsingAttackStanceCondition): the player's attack stance is that stance.</item>
     /// <item>CharacterUsingCombatStyle (UsingCombatStyleCondition): the stance's combat style is that style.</item>
     /// <item>EquipmentSlotEquipped (SlotEquippedCondition): an item is in that slot (not just blocked by a two-handed weapon).</item>
+    /// <item>FightingSlayerTask (FightingSlayerTaskCondition): the enemy is a slayer task (<see cref="CombatLoadout.OnSlayerTask"/>).</item>
     /// </list>
     /// </summary>
-    public static bool? PlayerCondition(GameData data, CombatLoadout l, JsonElement condition)
+    public static bool? PlayerCondition(GameData data, CombatLoadout l, JsonElement condition, string? enemyId = null)
     {
         string type = (ActionCtx.Str(condition, "Type") ?? "").Replace("MelvorBase:", "");
         if (!condition.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object) return null;
@@ -86,6 +108,8 @@ public static class CombatFight
                 return StyleOf(data, Stance(data, l)) == want;
             case "EquipmentSlotEquipped" when component == "Equipment" && ActionCtx.Str(d, "Slot") is { } slot:
                 return l.Equipment.TryGetValue(slot, out var item) && !string.IsNullOrEmpty(item) && !OccupiedByOther(data, l, slot);
+            case "FightingSlayerTask":
+                return l.OnSlayerTask(enemyId);
             default:
                 return null;
         }
@@ -189,8 +213,8 @@ public static class CombatFight
                 : Math.Max(0, (int)(m.Query("MelvorBase:CombatAreas", "FlatAreaEffectMagnitude", actx).Total * 100) + (int)ActionCtx.Num(ae, "Magnitude"));
             if (mag > 0) m.Add(new ModifierSource("Area effect", area.DisplayName ?? area.Id), am, mag);
         }
-        // Conditions on the player's stance, style or equipment are known from the loadout.
-        return m.ResolveConditions(c => PlayerCondition(data, l, c));
+        // Conditions on the player's stance, style, equipment or slayer task are known from the loadout.
+        return m.ResolveConditions(c => PlayerCondition(data, l, c, enemy?.Id));
     }
 
     /// <summary>

@@ -15,7 +15,8 @@ public sealed record SimChoiceDto(ObjectRefDto Item, long? Owned);
 
 /// <summary>An action to simulate. Hunting: the traps that fit, the preferred bait, whether trapless is possible.</summary>
 public sealed record SimActionDto(string Id, string Name, string? Icon, string? Group, int LevelRequired, bool Unlocked,
-    IReadOnlyList<SimChoiceDto>? Traps = null, ObjectRefDto? Bait = null, bool Trapless = false, string? DefaultTrap = null);
+    IReadOnlyList<SimChoiceDto>? Traps = null, ObjectRefDto? Bait = null, bool Trapless = false, string? DefaultTrap = null,
+    IReadOnlyList<SlayerTaskDto>? SlayerTasks = null);
 
 /// <summary>A toolbelt slot of the skill (game grid position): the save's item and every item that fits.</summary>
 public sealed record SimSlotDto(string Id, string Name, int X, int Y, ObjectRefDto? Current, IReadOnlyList<SimChoiceDto> Choices);

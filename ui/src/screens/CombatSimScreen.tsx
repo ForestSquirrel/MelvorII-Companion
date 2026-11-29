@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { CombatSetup, EquipmentState, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
 import { FightSetup } from "../components/combat/FightSetup";
+import { SlayerTaskMark, slayerTaskText } from "../components/combat/SlayerTaskMark";
 import { GearEditor } from "../components/combat/GearEditor";
 import type { PinProps } from "../components/combat/PinButton";
 import { IconPicker } from "../components/IconPicker";
@@ -22,6 +23,7 @@ const COMBAT_SKILLS: [string, string][] = [
   ["MelvorBase:Ranged", "Ranged"],
   ["MelvorBase:Magic", "Magic"],
   ["MelvorBase:Prayer", "Prayer"],
+  ["MelvorBase:Slayer", "Slayer"],
 ];
 
 const STYLES: [string, string][] = [
@@ -41,7 +43,7 @@ function pickerOptions(actions: SimAction[]): IconOption[] {
   return ordered.flatMap(([g, list]) =>
     [...list]
       .sort((a, b) => a.levelRequired - b.levelRequired)
-      .map((a) => ({ id: a.id, name: a.name, icon: a.icon, group: g, sub: `combat lvl ${a.levelRequired}${a.unlocked ? "" : " · locked"}`, dim: !a.unlocked })),
+      .map((a) => ({ id: a.id, name: a.name, icon: a.icon, group: g, sub: `combat lvl ${a.levelRequired}${a.unlocked ? "" : " · locked"}${a.slayerTasks?.length ? ` · Slayer task (${slayerTaskText(a.slayerTasks)})` : ""}`, dim: !a.unlocked })),
   );
 }
 
@@ -238,6 +240,12 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                   />
                   {action && !action.unlocked ? (
                     <p className="sim-hint sim-hint--warn">You haven't unlocked this yet; the simulation shows what it would be like.</p>
+                  ) : null}
+                  {action?.slayerTasks?.length ? (
+                    <p className="sim-hint">
+                      <SlayerTaskMark tasks={action.slayerTasks} /> Current Slayer task ({slayerTaskText(action.slayerTasks)}): "on a Slayer task" bonuses apply, and kills give Slayer XP
+                      and coins until the task is done (with "Slayer task" ticked: every kill, without end).
+                    </p>
                   ) : null}
                 </section>
 

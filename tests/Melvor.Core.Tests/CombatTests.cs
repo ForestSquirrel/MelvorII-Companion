@@ -320,3 +320,185 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(0, limited.SuppliesLeft![potion]);
     }
 }
+
+public class SlayerTaskTests
+{
+    private static byte[] Region(Action<BinaryWriter> body)
+    {
+        var ms = new MemoryStream();
+        body(new BinaryWriter(ms, System.Text.Encoding.UTF8));
+        return ms.ToArray();
+    }
+
+    /// <summary>A save with only the Slayer entity's Tasks component (SlayerTasksComponent.WriteTo layout).</summary>
+    private static byte[] SyntheticSlayerSave()
+    {
+        byte[] Master(string? task, int length, int progress, string? blocked) => Region(w =>
+        {
+            w.Write(task is not null); if (task is not null) w.Write(task);
+            w.Write(length); w.Write(progress); w.Write(false); w.Write(true);
+            w.Write(2);
+            foreach (var (slot, enemy) in new[] { ("S1", blocked), ("S2", (string?)null) })
+            {
+                w.Write(slot);
+                byte[] b = Region(bw => { bw.Write(enemy is not null); bw.Write(enemy is not null); if (enemy is not null) bw.Write(enemy); });
+                w.Write(b.Length); w.Write(b);
+            }
+        });
+        byte[] tasks = Region(w =>
+        {
+            w.Write(2);
+            foreach (var (id, m) in new[] { ("MelvorBase:Kuren", Master("MelvorBase:JackOLantern", 138, 120, "MelvorBase:Golbin")), ("MelvorBase:Zaos", Master(null, 0, 0, null)) })
+            {
+                w.Write(id); w.Write(m.Length); w.Write(m);
+            }
+            w.Write(true); w.Write("MelvorBase:Kuren");
+        });
+        byte[] entity = Region(w => { w.Write(1); w.Write("Tasks"); w.Write(tasks.Length); w.Write(tasks); });
+        byte[] raw = Region(w =>
+        {
+            w.Write(32);
+            w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
+            w.Write(new DateTime(2026, 11, 29, 0, 0, 0, DateTimeKind.Utc).ToBinary());
+            w.Write("Combat"); w.Write(""); w.Write(""); w.Write("");
+            w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
+            w.Write(1); w.Write("MelvorBase:Slayer"); w.Write(entity.Length); w.Write(entity);
+            w.Write(new byte[16]);
+        });
+        var outMs = new MemoryStream();
+        var brotli = new System.IO.Compression.BrotliStream(outMs, System.IO.Compression.CompressionLevel.Optimal);
+        brotli.Write(raw);
+        brotli.Flush();
+        return outMs.ToArray();
+    }
+
+    [Fact]
+    public void Reads_slayer_tasks_per_master()
+    {
+        var save = Melvor.Core.Saves.SaveFile.Parse(Melvor.Core.Saves.SaveFile.Decompress(SyntheticSlayerSave()));
+        var tasks = Melvor.Core.Saves.SlayerReader.ReadSlayerTasks(save);
+        Assert.Equal(2, tasks.Count);
+        var kuren = tasks[0];
+        Assert.Equal(("MelvorBase:Kuren", "MelvorBase:JackOLantern", 138, 120, true), (kuren.MasterId, kuren.EnemyId, kuren.Length, kuren.Progress, kuren.AutoSlayer));
+        Assert.Equal(["MelvorBase:Golbin"], kuren.BlockedEnemies);
+        Assert.Null(tasks[1].EnemyId);
+        var byEnemy = Melvor.Core.Saves.SlayerReader.SlayerTaskEnemies(tasks);
+        Assert.Equal(["MelvorBase:JackOLantern"], byEnemy.Keys);
+    }
+
+    [Fact]
+    public void On_slayer_task_follows_the_toggle_then_the_save()
+    {
+        var targets = new Dictionary<string, IReadOnlyList<string>> { ["E:Task"] = ["M:One", "M:Two"] };
+        var off = new CombatLoadout(new Dictionary<string, string>(), null, null, [], null, false, targets);
+        Assert.True(off.OnSlayerTask("E:Task"));
+        Assert.False(off.OnSlayerTask("E:Other"));
+        Assert.Null(off.OnSlayerTask(null));
+        var on = off with { SlayerTask = true };
+        Assert.True(on.OnSlayerTask("E:Other"));
+        Assert.True(on.OnSlayerTask(null));
+        Assert.Equal(["M:One", "M:Two"], off.SlayerMastersFor("E:Task"));
+        Assert.Empty(off.SlayerMastersFor("E:Other"));
+        Assert.Equal([(string?)null], on.SlayerMastersFor("E:Other"));
+    }
+
+    [GameDataFact]
+    public void Harpy_bow_max_hit_counts_only_on_a_slayer_task()
+    {
+        var data = TestEnv.Data;
+        var enemy = data.OfType("Enemy").First();
+        var mods = new ModifierSet();
+        PlayerModifiers.AddEquipment(data, mods, new HashSet<string> { "MelvorBase:HarpyBow" });
+        double MaxHit(CombatLoadout l) => CombatFight.FightModifiers(data, mods, l, enemy, null)
+            .Query("MelvorBase:Character", "PercentMaxHit", new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Player") })
+            .Counted.Where(e => e.Source.Name.Contains("Harpy")).Sum(e => e.Value);
+        var l = new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:HarpyBow" }, null, null, [], null);
+        Assert.Equal(0, MaxHit(l));
+        Assert.Equal(0.02, MaxHit(l with { SlayerTargets = new Dictionary<string, IReadOnlyList<string>> { [enemy.Id] = ["MelvorBase:Kuren"] } }), 9);
+        Assert.Equal(0, MaxHit(l with { SlayerTargets = new Dictionary<string, IReadOnlyList<string>> { ["MelvorBase:Nope"] = ["MelvorBase:Kuren"] } }));
+        Assert.Equal(0.02, MaxHit(l with { SlayerTask = true }), 9);
+    }
+
+    /// <summary>The weakest enemy fought with a strong weapon: kills come fast.</summary>
+    private static (CombatTally Tally, int BaseHp) Run(bool toggle, IReadOnlyDictionary<string, IReadOnlyList<string>>? targets,
+        IReadOnlyDictionary<string, int>? left, long kills)
+    {
+        var data = TestEnv.Data;
+        var enemy = data.OfType("Enemy").Where(e => !(e.Json.TryGetProperty("Passives", out var p) && p.GetArrayLength() > 0))
+            .MinBy(e => CombatModel.Compute(data, CombatFight.EnemySetup(e, CombatFight.EnemyStances(e)[0].Stance, new ModifierSet())).MaxHitpoints)!;
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+        var l = new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:IronSword" }, "MelvorBase:Slash", null, [], null, toggle, targets);
+        var engine = new CombatEngine(new CombatSetupInput(data, levels, l, new ModifierSet(), enemy, null, null, SlayerKillsLeft: left), 7);
+        engine.Run(e => e.Tally.Kills >= kills, (long)(50 * CombatEngine.TicksPerHour));
+        int hp = CombatModel.Compute(data, CombatFight.EnemySetup(enemy, CombatFight.EnemyStances(enemy)[0].Stance, new ModifierSet())).MaxHitpoints;
+        return (engine.Tally, hp);
+    }
+
+    [GameDataFact]
+    public void Slayer_task_kills_give_slayer_xp_and_coins()
+    {
+        var (none, _) = Run(false, null, null, 20);
+        Assert.Equal(0, none.Xp.GetValueOrDefault(CombatEngine.SlayerEntity));
+        Assert.Equal(0, none.SlayerTaskKills);
+
+        var (on, hp) = Run(true, null, null, 20);
+        Assert.Equal(on.Kills, on.SlayerTaskKills);
+        Assert.Equal(on.Kills * (hp / 8.0 + 4.0), on.Xp[CombatEngine.SlayerEntity], 6);
+        Assert.Equal(on.Kills * Math.Max(1L, (long)(0.1 * Math.Pow(hp, 1.15))), on.Drops[CombatEngine.SlayerCoins], 6);
+    }
+
+    [GameDataFact]
+    public void A_save_task_stops_paying_after_its_remaining_kills()
+    {
+        var data = TestEnv.Data;
+        var (probe, _) = Run(true, null, null, 1);
+        // The same enemy as Run picks, on Kuren's task with 5 kills left; Allevia has it too, without end.
+        string enemyId = data.OfType("Enemy").Where(e => !(e.Json.TryGetProperty("Passives", out var p) && p.GetArrayLength() > 0))
+            .MinBy(e => CombatModel.Compute(data, CombatFight.EnemySetup(e, CombatFight.EnemyStances(e)[0].Stance, new ModifierSet())).MaxHitpoints)!.Id;
+        var targets = new Dictionary<string, IReadOnlyList<string>> { [enemyId] = ["MelvorBase:Kuren", "MelvorBase:Allevia"] };
+        var (t, _) = Run(false, targets, new Dictionary<string, int> { ["MelvorBase:Kuren"] = 5 }, 20);
+        Assert.True(probe.Kills >= 1);
+        Assert.Equal(5 + t.Kills, t.SlayerTaskKills);
+    }
+
+    [SaveFact]
+    public void Live_save_slayer_tasks_are_consistent()
+    {
+        var save = Melvor.Core.Saves.SaveFile.Load(TestEnv.NewestSave!);
+        var tasks = Melvor.Core.Saves.SlayerReader.ReadSlayerTasks(save);
+        var masters = TestEnv.Data.OfType("SlayerMaster").Select(m => m.Id).ToHashSet();
+        Assert.NotEmpty(tasks);
+        foreach (var t in tasks)
+        {
+            Assert.Contains(t.MasterId, masters);
+            if (t.EnemyId is not null) Assert.NotNull(TestEnv.Data.Get("Enemy", t.EnemyId));
+            Assert.InRange(t.Progress, 0, Math.Max(t.Length, t.Progress));
+        }
+    }
+}
+
+public class OptimizerEffectItemTests
+{
+    [GameDataFact]
+    public void Desert_hat_counts_where_the_desert_passive_applies_desert_heat()
+    {
+        var data = TestEnv.Data;
+        var area = data.Get("CombatArea", "MelvorBase:DesertPlains")!;
+        var enemy = data.Get("Enemy", "MelvorBase:SandScorpion")!;
+        var refs = CombatOptimizer.FightReferences(data, [enemy], area, []);
+        Assert.Contains("MelvorBase:DesertHeat", refs);
+        Assert.DoesNotContain("MelvorBase:DesertHeat", CombatOptimizer.FightReferences(data, [enemy], null, []));
+
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+        var input = new OptimizerInput(data, levels, new ModifierSet(), enemy, area,
+            [new OptimizerSlot(CombatOptimizer.ToolbeltPrefix + "MelvorBase:CombatUtility1", "MelvorBase:CombatUtility", ["MelvorBase:DesertHat"])],
+            new Dictionary<string, string?> { ["MelvorBase:Weapon"] = "MelvorBase:IronSword" }, new Dictionary<string, string>(),
+            "MelvorBase:Slash", null, null, []);
+        var best = CombatOptimizer.Find(input).Best;
+        Assert.NotEmpty(best);
+        // The screening formulas can't see the effect, so only the simulated variant finds it: it must be the best.
+        Assert.Equal("MelvorBase:DesertHat", best[0].Toolbelt.GetValueOrDefault("MelvorBase:CombatUtility1"));
+        var without = best.FirstOrDefault(c => !c.Toolbelt.ContainsKey("MelvorBase:CombatUtility1"));
+        if (without is not null) Assert.True(best[0].Run.KillsPerHour > without.Run.KillsPerHour);
+    }
+}

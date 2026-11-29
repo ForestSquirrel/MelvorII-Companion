@@ -20,7 +20,8 @@ public sealed record CombatantStats(
     int AccuracyRating, IReadOnlyDictionary<string, int> EvasionRatings, int MaxHit, int MinHit, double AttackInterval,
     int MaxHitpoints, int MaxWard, int Armour, int BaseArmour, int BaseMaxWard, double Lifesteal, double CritChance, double CritMultiplier,
     int DarknessPenalty, double PercentDamageDealt, double PercentDamageTaken, double DamageNegationChance,
-    IReadOnlyDictionary<string, int> Power, IReadOnlyDictionary<string, int> Protection, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyDictionary<string, int> Power, IReadOnlyDictionary<string, int> Protection, IReadOnlyList<StatBreakdown> Breakdown,
+    int BaseMaxHitpoints = 0);
 
 /// <summary>
 /// The game's combat stat formulas (CharacterStats, TargetCharacterStats, CharacterComponent; 0.11.6).
@@ -144,7 +145,8 @@ public static class CombatModel
         }
 
         return new CombatantStats(s, style, levels, stats, accuracy, evasion, maxHit, minHit, interval, maxHp, Math.Max(maxWard, 0), armour,
-            baseArmour, baseWard, lifesteal, crit, critMult, darkness, dealt.Total, taken.Total, Math.Clamp(negation.Total, 0, 1), power, protection, breakdown);
+            baseArmour, baseWard, lifesteal, crit, critMult, darkness, dealt.Total, taken.Total, Math.Clamp(negation.Total, 0, 1), power, protection, breakdown,
+            levels.GetValueOrDefault(hpLevel, 10) * 10);
     }
 
     private static string Pct(double v) => $"{(v >= 0 ? "+" : "")}{v * 100:0.#} %";

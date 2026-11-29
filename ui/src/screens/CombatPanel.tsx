@@ -11,6 +11,7 @@ import { combatRequestOf, useCombatLoadout } from "../data/combatLoadout";
 import { useGameData } from "../data/GameDataContext";
 import { FightSetup } from "../components/combat/FightSetup";
 import { UnfoundBang } from "../components/UnfoundLoot";
+import { SlayerTaskMark } from "../components/combat/SlayerTaskMark";
 
 const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
 
@@ -285,6 +286,7 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
                         <ItemIcon icon={r.icon} name={r.name} size={24} />
                         {r.name}
                         <UnfoundBang name={r.name} icon={r.icon} drops={r.unfound} />
+                        <SlayerTaskMark tasks={r.slayerTasks} />
                       </span>
                     </td>
                     <td>{r.combatLevel}</td>

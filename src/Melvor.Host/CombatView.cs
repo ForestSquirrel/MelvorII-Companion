@@ -7,9 +7,15 @@ using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
-/// <summary>Combat setup to compute: gear (slot → item; null = the save's), stance, spell, prayers, food (null = the save's; "none").</summary>
+/// <summary>
+/// Combat setup to compute: gear (slot → item; null = the save's), stance, spell, prayers, food (null = the save's; "none").
+/// SlayerTask: count every enemy as a slayer task (else only the save's current tasks are).
+/// </summary>
 public sealed record CombatRequest(Dictionary<string, string>? Equipment, string? Stance, string? Spell, List<string>? Prayers, string? Food,
-    string? Imbuement = null);
+    string? Imbuement = null, bool? SlayerTask = null);
+
+/// <summary>A slayer master's current task on this enemy (from the save).</summary>
+public sealed record SlayerTaskDto(ObjectRefDto Master, int Progress, int Length);
 
 public sealed record CombatStatLineDto(string Name, string Value, string? Hint = null);
 
@@ -30,7 +36,7 @@ public sealed record CombatEnemyRowDto(
     string Id, string Name, string? Icon, string? Area, int CombatLevel, int Hp, IReadOnlyDictionary<string, double?> Values, string? Risk,
     IReadOnlyList<ItemRateDto> Drops, IReadOnlyList<StatDto2> Breakdown, IReadOnlyList<string> EnemyAttacks,
     bool Simulated, IReadOnlyList<string> Notes, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<string> EnemyEffects,
-    IReadOnlyList<UnfoundDropDto>? Unfound = null);
+    IReadOnlyList<UnfoundDropDto>? Unfound = null, IReadOnlyList<SlayerTaskDto>? SlayerTasks = null);
 
 public sealed record CombatDto(
     CombatSetupDto Setup, IReadOnlyList<CombatStatLineDto> Offence, IReadOnlyList<CombatStatLineDto> Defence, IReadOnlyList<GearEffectsDto> Effects,
@@ -44,7 +50,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 
     private static readonly string[] NotModelled =
     [
-        "bonuses with conditions (slayer task, HP thresholds…)",
+        "bonuses with conditions on the fight's state (HP thresholds…)",
         "dungeon waves and dungeon-only effects (each enemy is fought on its own, in its first area)",
         "the death penalty (the run just restarts)",
     ];
@@ -69,6 +75,9 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     {
         /// <summary>The combat toolbelt (slot → item) the modifiers were built with: its potions are spent per turn.</summary>
         public IReadOnlyDictionary<string, string> Toolbelt { get; init; } = new Dictionary<string, string>();
+
+        /// <summary>The save's current slayer tasks by enemy (the loadout's <see cref="CombatLoadout.SlayerTargets"/>).</summary>
+        public IReadOnlyDictionary<string, List<SlayerTask>> SlayerTasks { get; init; } = new Dictionary<string, List<SlayerTask>>();
     }
 
     internal Resolved Resolve(CombatRequest req, IReadOnlyDictionary<string, string?>? combatToolbelt = null)
@@ -90,7 +99,12 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         string? wt = CombatFight.WeaponType(Data, probe)?.Id;
         string stance = req.Stance is { } s && stanceIds.Contains(s) ? s
             : wt is not null && savedStances.TryGetValue(wt, out var saved) && stanceIds.Contains(saved) ? saved : stanceIds[0];
-        var loadout = probe with { StanceId = stance };
+        var slayerTasks = current?.ReadSlayerTasks().SlayerTaskEnemies() ?? new Dictionary<string, List<SlayerTask>>();
+        var loadout = probe with
+        {
+            StanceId = stance, SlayerTask = req.SlayerTask == true,
+            SlayerTargets = slayerTasks.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value.Select(t => t.MasterId).ToList(), StringComparer.Ordinal),
+        };
         string? savedImbuement = current?.ReadSelectedSpell().Imbuement;
         string? imbuement = req.Imbuement switch { null or "" => savedImbuement, "none" => null, var i => i };
 
@@ -99,7 +113,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var mods = SkillFood.With(withoutFood, food is null ? null : Data.Get("Item", food), CombatFight.Entity);
         var toolbelt = PlayerModifiers.ApplyOverride(current?.ReadToolbelts() ?? [], tbOver).GetValueOrDefault(CombatFight.Entity)?
             .ToDictionary(kv => kv.Key, kv => kv.Value.Item, StringComparer.Ordinal) ?? new Dictionary<string, string>();
-        return new Resolved(levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement) { Toolbelt = toolbelt };
+        return new Resolved(levels, loadout, stanceIds, mods, withoutFood, food, savedFood, imbuement) { Toolbelt = toolbelt, SlayerTasks = slayerTasks };
     }
 
     /// <summary>Just the fighting setup (stances, spells, prayers, food, imbuement choices) for a request.</summary>
@@ -143,7 +157,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             catch (Exception) { }
         });
         for (int i = 0; i < enemyList.Count; i++)
-            if (results[i] is { } r) rows[i] = Row(defs, enemyList[i], areas[i], r, survival, food);
+            if (results[i] is { } r) rows[i] = Row(defs, enemyList[i], areas[i], r, survival, food, resolved.SlayerTasks);
 
         // The player's combat effects from every source (gear, prayers, imbuement, astrology, set bonuses…).
         var playerEffects = defs.Appliers(plain).Where(a => a.OnPlayer).Select(a => new CombatEffectDto(
@@ -187,11 +201,13 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             string.Join(";", r.Mods.Entries.Select(e => $"{e.Source.Kind}:{e.Source.Name}:{e.Name}:{e.Value}")),
             string.Join(";", r.Mods.CombatEffects.Select(e => $"{e.Source.Name}:{e.Key}:{e.Chance}")),
             string.Join(";", r.Toolbelt.Select(kv => $"{kv.Key}={kv.Value}")),
+            string.Join(";", r.SlayerTasks.SelectMany(kv => kv.Value).Select(t => $"{t.MasterId}={t.EnemyId}:{t.Progress}/{t.Length}")),
             // Found items only grow: their count changes when a new one is found (the rows' unfound loot).
             foundCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-");
 
     /// <summary>The Combat tab row for one fought enemy (rates, drops, used items, breakdowns).</summary>
-    private CombatEnemyRowDto Row(CombatDefs defs, GameObject enemy, GameObject? area, FightResult r, SurvivalInfo survival, string? food)
+    private CombatEnemyRowDto Row(CombatDefs defs, GameObject enemy, GameObject? area, FightResult r, SurvivalInfo survival, string? food,
+        IReadOnlyDictionary<string, List<SlayerTask>> slayerTasks)
     {
         var risk = survival.Risk(r.EnemyMaxHit, r.EnemyHitChance > 0);
         var enemyEffects = new List<string>();
@@ -219,8 +235,15 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             (r.UsedPerHour ?? new Dictionary<string, double>()).Where(kv => Data.Get("Item", kv.Key) is not null)
                 .Select(kv => new ItemRateDto(lk.Ref("Item", kv.Key), kv.Value, 1, 1, "used")).ToList(),
             enemyEffects,
-            save?.Current is null ? null : enemies.UnfoundLoot(enemy.Id, save.Found));
+            save?.Current is null ? null : enemies.UnfoundLoot(enemy.Id, save.Found),
+            SlayerTaskDtos(slayerTasks, enemy.Id));
     }
+
+    /// <summary>The masters whose current task is this enemy (null: none).</summary>
+    internal IReadOnlyList<SlayerTaskDto>? SlayerTaskDtos(IReadOnlyDictionary<string, List<SlayerTask>> slayerTasks, string enemyId) =>
+        slayerTasks.TryGetValue(enemyId, out var ts)
+            ? ts.Select(t => new SlayerTaskDto(lk.Ref("SlayerMaster", t.MasterId), t.Progress, t.Length)).ToList()
+            : null;
 
     /// <summary>The fight the save is in right now: its row, XP per hour per skill (prayer included) and the food eaten.</summary>
     internal sealed record LiveFight(CombatEnemyRowDto Row, IReadOnlyDictionary<string, double> XpBySkill, string? Food, double FoodPerHour);
@@ -254,7 +277,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             var xp = new Dictionary<string, double>(r.XpBySkill, StringComparer.Ordinal);
             // Prayer XP is tallied apart from the combat XP total (it does not count towards "XP / h").
             if (r.PrayerXpPerHour > 0) xp["MelvorBase:Prayer"] = xp.GetValueOrDefault("MelvorBase:Prayer") + r.PrayerXpPerHour;
-            live = new LiveFight(Row(CombatDefs.Of(Data), enemy, area, r, survival, resolved.Food), xp, resolved.Food,
+            live = new LiveFight(Row(CombatDefs.Of(Data), enemy, area, r, survival, resolved.Food, resolved.SlayerTasks), xp, resolved.Food,
                 double.IsFinite(r.FoodPerHour) ? r.FoodPerHour : 0);
         }
         catch (Exception) { }

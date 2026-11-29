@@ -15,12 +15,13 @@ public sealed record OptimizerSlot(string SlotId, string FitsType, IReadOnlyList
 /// What the loadout finder searches. <see cref="BaseMods"/>: the player's modifiers without any worn
 /// gear and no combat toolbelt (food bonuses included). <see cref="Pinned"/>: slots fixed by the user
 /// (null = keep empty), same keys as the slots. <see cref="Start"/>: the current choices, the starting point.
+/// <see cref="SlayerTask"/>/<see cref="SlayerTargets"/>: as on <see cref="CombatLoadout"/> (slayer-task bonuses).
 /// </summary>
 public sealed record OptimizerInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, ModifierSet BaseMods, GameObject Enemy, GameObject? Area,
     IReadOnlyList<OptimizerSlot> Slots, IReadOnlyDictionary<string, string?> Pinned, IReadOnlyDictionary<string, string> Start,
     string? Stance, string? Style, string? Food, IReadOnlyList<string> Spells,
-    IReadOnlyDictionary<string, long>? Copies = null);
+    IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null);
 
 public sealed record OptimizerCandidate(IReadOnlyDictionary<string, string> Equipment, IReadOnlyDictionary<string, string> Toolbelt,
     IReadOnlyList<string> Prayers, string? Imbuement, string Stance, string? Spell, RunSummary Run, double ScreenKillsPerHour, double AmmoPerHour);
@@ -46,6 +47,32 @@ public static class CombatOptimizer
     private static string? ImbOf(Dictionary<string, string> st) => st.GetValueOrDefault(ImbuementKey);
     private static Dictionary<string, string> ToolbeltOf(Dictionary<string, string> st) =>
         st.Where(kv => kv.Key.StartsWith(ToolbeltPrefix)).ToDictionary(kv => kv.Key[ToolbeltPrefix.Length..], kv => kv.Value);
+
+    private static readonly System.Text.RegularExpressions.Regex IdPattern = new(@"""([A-Za-z0-9_]+:[A-Za-z0-9_]+)""", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// Ids the fight refers to (so the combat effects it can apply): the enemies, the area (and dungeon), their attacks
+    /// and passives, and the given items (the player's gear, which applies effects of its own).
+    /// </summary>
+    public static HashSet<string> FightReferences(GameData data, IEnumerable<GameObject> enemies, GameObject? area, IEnumerable<string> items)
+    {
+        var refs = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<GameObject>();
+        void Scan(GameObject? o, int depth)
+        {
+            if (o is null || !seen.Add(o)) return;
+            foreach (System.Text.RegularExpressions.Match mt in IdPattern.Matches(o.Json.GetRawText()))
+            {
+                string id = mt.Groups[1].Value;
+                refs.Add(id);
+                if (depth > 0) { Scan(data.Get("Attack", id), depth - 1); Scan(data.Get("CombatPassive", id), depth - 1); }
+            }
+        }
+        foreach (var e in enemies) Scan(e, 2);
+        Scan(area, 2);
+        foreach (var id in items) Scan(data.Get("Item", id), 1);
+        return refs;
+    }
 
     /// <summary>The combat toolbelt items' bonuses (as the save's toolbelt would add them).</summary>
     public static void AddToolbelt(GameData data, ModifierSet m, IEnumerable<string> items)
@@ -141,6 +168,32 @@ public static class CombatOptimizer
         }
         else fights.Add((input.Enemy, 1));
         int darkness = input.Area is not null ? (int)ActionCtx.Num(input.Area.Json, "Darkness") : 0;
+
+        // Bonuses against or on combat effects (avoidance, duration…) and on the area effect: the screening formulas
+        // can't value them, so items, toolbelt items and prayers with ones that matter in this fight (e.g. Desert Hat:
+        // avoid Desert Heat, which the Desert passive of Desert Plains applies) are simulated as variants.
+        var fightRefs = FightReferences(data, fights.Select(f => f.Enemy), input.Area,
+            input.Start.Values.Concat(input.Pinned.Values.OfType<string>()));
+        bool areaEffect = input.Area is not null && input.Area.Json.TryGetProperty("Effect", out var aeff) && aeff.ValueKind == JsonValueKind.Object;
+        bool Matters(ModifierSet m) => m.Entries.Any(e => e.StatsType switch
+        {
+            "MelvorBase:CombatEffect" => e.Context.FirstOrDefault(c => c.StartsWith("Effect=", StringComparison.Ordinal)) is not { } ef
+                || fightRefs.Contains(ef["Effect=".Length..]),
+            "MelvorBase:CombatAreas" => areaEffect,
+            _ => false,
+        });
+        var relevant = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (id, x) in info) if (Matters(x.Mods)) relevant.Add(id);
+        foreach (var (id, m) in tbMods) if (Matters(m)) relevant.Add(id);
+        foreach (var s in input.Slots.Where(s => s.SlotId.StartsWith(PrayerPrefix)))
+            foreach (var id in s.Pool)
+                if (data.Get("Prayer", id) is { } pr && pr.Json.TryGetProperty("Bonuses", out var pb))
+                {
+                    var pm = new ModifierSet();
+                    pm.Add(new ModifierSource("Prayer", pr.DisplayName ?? id), pb);
+                    if (Matters(pm)) relevant.Add(id);
+                }
+        special.UnionWith(relevant);
         var spawnCtx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Action") };
 
         // Weapons × stances to try.
@@ -258,7 +311,7 @@ public static class CombatOptimizer
         {
             Interlocked.Increment(ref screened);
             var worn = GearOf(gear);
-            var l = new CombatLoadout(worn, stance, spell, PrayersOf(gear), input.Food);
+            var l = new CombatLoadout(worn, stance, spell, PrayersOf(gear), input.Food, input.SlayerTask, input.SlayerTargets);
             string? imbId = ImbOf(gear);
             double cycle = 0, taken = 0, weightSum = 0;
             foreach (var (enemy, count) in fights)
@@ -271,6 +324,8 @@ public static class CombatOptimizer
                 foreach (var id in worn.Values) m.AddEntries(info[id].Mods);
                 foreach (var id in ToolbeltOf(gear).Values) if (tbMods.TryGetValue(id, out var tm)) m.AddEntries(tm);
                 AddSets(data, m, worn.Values.ToHashSet());
+                // The gear's own conditions (stance, slot, slayer task) settle against this loadout and enemy.
+                m = m.ResolveConditions(c => CombatFight.PlayerCondition(data, l, c, enemy.Id));
                 var probe = CombatFight.PlayerSetup(data, input.Levels, l, m, darkness);
                 string pStyle = data.Get("AttackStance", probe.StanceId) is { } ps ? ActionCtx.Str(ps.Json, "CombatStyle") ?? "" : "";
                 var est = CombatFight.EnemyStances(enemy).MaxBy(x => x.Weight).Stance;
@@ -307,13 +362,16 @@ public static class CombatOptimizer
             if (seen.Add(key)) finals.Add((g, st, sp, kph));
         }
         foreach (var r in ranked.Take(12)) AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
+        // Fight-relevant ones first (e.g. avoiding the area's effect), so the cap never crowds them out.
+        foreach (var firstPass in new[] { true, false })
         foreach (var r in ranked.Take(3))
         {
             var wi = r.Gear.TryGetValue(Weapon, out var w) ? info[w] : null;
             foreach (var (slot, pool) in pools)
             {
                 if (input.Pinned.ContainsKey(slot) || (wi?.Occupies.Contains(slot) ?? false)) continue;
-                foreach (var id in pool.OfType<string>().Where(id => special.Contains(id) && (!IsGear(slot) || info[id].AmmoType is null)))
+                foreach (var id in pool.OfType<string>().Where(id => (firstPass ? relevant.Contains(id) : special.Contains(id) && !relevant.Contains(id))
+                    && (!IsGear(slot) || info[id].AmmoType is null)))
                 {
                     if (finals.Count >= 45) break;
                     if (Group(slot) is { } grp && r.Gear.Any(kv => kv.Key != slot && kv.Key.StartsWith(grp) && kv.Value == id)) continue;
@@ -329,7 +387,7 @@ public static class CombatOptimizer
         {
             var worn = GearOf(f.Gear);
             var tb = ToolbeltOf(f.Gear);
-            var l = new CombatLoadout(worn, f.Stance, f.Spell, PrayersOf(f.Gear), input.Food);
+            var l = new CombatLoadout(worn, f.Stance, f.Spell, PrayersOf(f.Gear), input.Food, input.SlayerTask, input.SlayerTargets);
             var mods = new ModifierSet();
             mods.AddEntries(input.BaseMods);
             PlayerModifiers.AddEquipment(data, mods, worn.Values.ToHashSet());
