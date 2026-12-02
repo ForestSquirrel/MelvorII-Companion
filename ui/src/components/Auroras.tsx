@@ -106,68 +106,75 @@ export function AuroraBadge({ aurora: a, savedAt }: { aurora: LiveAurora; savedA
   );
 }
 
-/** Live & Stats card: active / held auroras with timers, then the others (can roll / locked). */
+/** Live & Stats: active / held auroras as a table with timers, then the others (can roll / locked) as icons. */
 export function AurorasCard({ auroras, savedAt }: { auroras: LiveAurora[]; savedAt?: string }) {
   const since = useSinceSave(savedAt);
   const held = auroras.filter((a) => a.status !== "none");
   const waiting = auroras.filter((a) => a.status === "none" && a.unlocked);
   const locked = auroras.filter((a) => a.status === "none" && !a.unlocked);
-  return (
-    <div className="live-card aurora-card">
-      <h3>Auroras</h3>
-      <div className="live-rows">
-        {held.map((a) => {
-          const left = auroraLeft(a, since);
-          return (
+  const icons = (title: string, list: LiveAurora[], cls: (a: LiveAurora) => string) =>
+    list.length > 0 ? (
+      <div className="aurora-group">
+        <span className="live-sub">
+          {title} ({list.length})
+        </span>
+        <div className="aurora-icons">
+          {list.map((a) => (
             <RichTooltip key={a.id} content={<AuroraTooltip aurora={a} since={since} />} hoverDelay={80}>
-              <div className="live-row aurora-row">
-                <span className="k live-skill-xp">
-                  <ItemIcon icon={a.icon} name={a.name} size={18} />
-                  {a.skillName}
-                  <span className={`aurora-status aurora-status--${a.status}`}>{a.status === "active" ? "active" : "ready"}</span>
-                </span>
-                <span className="v">
-                  {formatDuration(left ?? 0)}
-                  <span className="live-sub">
-                    {" "}
-                    · {a.chargesLeft}/{a.charges}
-                    {a.status === "active" && !a.training ? " · paused" : ""}
-                  </span>
-                </span>
-              </div>
+              <span className={cls(a)}>
+                <ItemIcon icon={a.skillIcon} name={a.skillName} size={22} />
+              </span>
             </RichTooltip>
-          );
-        })}
-        {held.length === 0 ? <p className="empty-inline">No aurora rolled right now.</p> : null}
+          ))}
+        </div>
       </div>
-      {waiting.length > 0 ? (
-        <div className="aurora-group">
-          <span className="live-sub">Can roll ({waiting.length})</span>
-          <div className="aurora-icons">
-            {waiting.map((a) => (
-              <RichTooltip key={a.id} content={<AuroraTooltip aurora={a} since={since} />} hoverDelay={80}>
-                <span className={a.training ? "aurora-icon aurora-icon--training" : "aurora-icon"}>
-                  <ItemIcon icon={a.skillIcon} name={a.skillName} size={22} />
-                </span>
-              </RichTooltip>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {locked.length > 0 ? (
-        <div className="aurora-group">
-          <span className="live-sub">Locked ({locked.length})</span>
-          <div className="aurora-icons">
-            {locked.map((a) => (
-              <RichTooltip key={a.id} content={<AuroraTooltip aurora={a} since={since} />} hoverDelay={80}>
-                <span className="aurora-icon aurora-icon--locked">
-                  <ItemIcon icon={a.skillIcon} name={a.skillName} size={22} />
-                </span>
-              </RichTooltip>
-            ))}
-          </div>
-        </div>
-      ) : null}
+    ) : null;
+  return (
+    <div className="live-section">
+      <h3 className="live-section-title">Auroras</h3>
+      {held.length === 0 ? (
+        <p className="empty-inline">No aurora rolled right now.</p>
+      ) : (
+        <table className="live-table aurora-table">
+          <thead>
+            <tr>
+              <th>Aurora</th>
+              <th>Status</th>
+              <th className="num">Time left</th>
+              <th className="num">Charges</th>
+            </tr>
+          </thead>
+          <tbody>
+            {held.map((a) => {
+              const paused = a.status === "active" && !a.training;
+              return (
+                <tr key={a.id}>
+                  <td>
+                    <RichTooltip content={<AuroraTooltip aurora={a} since={since} />} hoverDelay={80}>
+                      <span className="live-skill-xp">
+                        <ItemIcon icon={a.icon} name={a.name} size={18} />
+                        {a.skillName}
+                      </span>
+                    </RichTooltip>
+                  </td>
+                  <td>
+                    <span className={`aurora-status aurora-status--${a.status}`}>{a.status === "active" ? "active" : "ready"}</span>
+                    {paused ? <span className="live-sub"> paused</span> : null}
+                  </td>
+                  <td className="num">{formatDuration(auroraLeft(a, since) ?? 0)}</td>
+                  <td className="num">
+                    {a.chargesLeft}/{a.charges}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <div className="aurora-groups">
+        {icons("Can roll", waiting, (a) => (a.training ? "aurora-icon aurora-icon--training" : "aurora-icon"))}
+        {icons("Locked", locked, () => "aurora-icon aurora-icon--locked")}
+      </div>
     </div>
   );
 }

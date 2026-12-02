@@ -516,7 +516,7 @@ function Rates({ rates }: { rates: ItemRateInfo[] }) {
   );
 }
 
-function RateList({ title, rates }: { title: string; rates: ItemRateInfo[] }) {
+export function RateList({ title, rates }: { title: string; rates: ItemRateInfo[] }) {
   const plain = rates.filter((x) => !x.pool);
   const pools = new Map<string, ItemRateInfo[]>();
   for (const x of rates) if (x.pool) pools.set(x.pool, [...(pools.get(x.pool) ?? []), x]);

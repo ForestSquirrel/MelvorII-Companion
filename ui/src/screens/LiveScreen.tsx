@@ -3,23 +3,24 @@ import { api } from "../api/client";
 import { AuroraBadge, AurorasCard } from "../components/Auroras";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
+import { RateList } from "./CalculatorsScreen";
 import { OpenableTooltipCard } from "../components/OpenableTooltipCard";
 import { PetTooltipCard } from "../components/PetTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import type { ItemRateInfo, LiveOpenable, LivePet } from "../api/types";
+import type { LiveOpenable, LivePet } from "../api/types";
 import { formatHours, formatNumber, formatProbability } from "../lib/format";
 import { AstrologySection } from "./AstrologySection";
 import { MasteriesSection } from "./MasteriesSection";
 
-type Collection = "pets" | "openables" | "masteries" | "astrology";
+type Collection = "pets" | "openables" | "masteries" | "astrology" | "auroras";
 const COLLECTION_KEY = "live.collection";
 
 function loadCollection(): Collection {
   try {
     const v = localStorage.getItem(COLLECTION_KEY);
-    return v === "openables" || v === "masteries" || v === "astrology" ? v : "pets";
+    return v === "openables" || v === "masteries" || v === "astrology" || v === "auroras" ? v : "pets";
   } catch {
     return "pets";
   }
@@ -92,68 +93,43 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
               {liveAurora ? <AuroraBadge aurora={liveAurora} savedAt={s.savedAt} /> : null}
             </div>
 
-            <div className="live-grid" style={{ marginTop: 16 }}>
-              <div className="live-card">
-                <h3>Progress</h3>
-                <div className="live-rows">
-                  <div className="live-row">
-                    <span className="k">XP / h</span>
-                    <span className="v">{s.xpPerHour != null ? formatNumber(Math.round(s.xpPerHour)) : "—"}</span>
-                  </div>
-                  {s.skillXp && s.skillXp.length > 0 ? (
-                    s.skillXp.map((k) => (
-                      <div className="live-row" key={k.entity} title={`Level ${k.level} · ${formatNumber(Math.round(k.xp))} XP`}>
-                        <span className="k live-skill-xp">
-                          <ItemIcon icon={k.icon} name={k.name} size={18} />
-                          {k.name} <span className="live-sub">{k.level}</span>
-                        </span>
-                        <span className="v">
-                          {formatNumber(Math.round(k.xpPerHour))} / h
-                          <span className="live-sub"> · next {k.hoursToNextLevel != null ? formatHours(k.hoursToNextLevel) : "—"}</span>
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="live-row">
-                      <span className="k">Next level</span>
-                      <span className="v">{s.hoursToNextLevel != null ? formatHours(s.hoursToNextLevel) : "—"}</span>
-                    </div>
-                  )}
-                  {s.activityNote ? (
-                    <div className="live-row">
-                      <span className="k">Next unlock</span>
-                      <span className="v">{s.activityNote}</span>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="live-card">
-                <h3>Current loadout</h3>
-                {s.loadout.length === 0 ? (
-                  <p className="empty-inline">Nothing equipped.</p>
+            <div className="live-panel">
+              <div className="live-line">
+                <span className="live-kv">
+                  XP / h <strong>{s.xpPerHour != null ? formatNumber(Math.round(s.xpPerHour)) : "—"}</strong>
+                </span>
+                {s.skillXp && s.skillXp.length > 0 ? (
+                  s.skillXp.map((k) => (
+                    <span className="live-kv" key={k.entity} title={`Level ${k.level} · ${formatNumber(Math.round(k.xp))} XP`}>
+                      <ItemIcon icon={k.icon} name={k.name} size={16} />
+                      {k.name} {k.level} <strong>{formatNumber(Math.round(k.xpPerHour))} / h</strong>
+                      <span className="live-sub">next {k.hoursToNextLevel != null ? formatHours(k.hoursToNextLevel) : "—"}</span>
+                    </span>
+                  ))
                 ) : (
-                  <div className="live-rows">
-                    {s.loadout.map((o) => (
-                      <div className="live-row" key={o.id}>
-                        <ObjectRefChip objectRef={o} />
-                      </div>
-                    ))}
-                  </div>
+                  <span className="live-kv">
+                    Next level <strong>{s.hoursToNextLevel != null ? formatHours(s.hoursToNextLevel) : "—"}</strong>
+                  </span>
                 )}
+                {s.activityNote ? (
+                  <span className="live-kv">
+                    Next unlock <strong>{s.activityNote}</strong>
+                  </span>
+                ) : null}
               </div>
-
-              {s.activity ? <RatesCard title="This activity gives / h" rates={s.activity.items} empty="No item drops." /> : null}
-              {s.activity && s.activity.costs.length > 0 ? <RatesCard title="This activity spends / h" rates={s.activity.costs} /> : null}
-              {s.auroras && s.auroras.length > 0 ? <AurorasCard auroras={s.auroras} savedAt={s.savedAt} /> : null}
+              <div className="live-line">
+                <span className="live-kv">Loadout</span>
+                {s.loadout.length === 0 ? <span className="live-sub">nothing equipped</span> : s.loadout.map((o) => <ObjectRefChip key={o.id} objectRef={o} />)}
+              </div>
+              {s.activity ? (
+                <div className="live-rates">
+                  <RateList title="Gives per hour" rates={s.activity.items} />
+                  {s.activity.costs.length > 0 ? <RateList title="Spends per hour" rates={s.activity.costs} /> : null}
+                </div>
+              ) : null}
             </div>
           </>
         )}
-        {s.kind === "idle" && s.auroras && s.auroras.length > 0 ? (
-          <div className="live-grid" style={{ marginTop: 16 }}>
-            <AurorasCard auroras={s.auroras} savedAt={s.savedAt} />
-          </div>
-        ) : null}
 
         <div className="tabs tabs--inline live-collection-tabs" role="tablist" aria-label="Collection">
           <button
@@ -220,9 +196,26 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
               <span className="mastery-skill-bang mastery-skill-bang--dim">!</span>
             ) : null}
           </button>
+          {s.auroras && s.auroras.length > 0 ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={collection === "auroras"}
+              className={collection === "auroras" ? "tab tab--active" : "tab"}
+              onClick={() => setCollection("auroras")}
+              title="Auroras rolled (active or ready to activate)"
+            >
+              Auroras
+              <span className="tab-count">
+                {s.auroras.filter((a) => a.status !== "none").length} / {s.auroras.length}
+              </span>
+            </button>
+          ) : null}
         </div>
 
-        {collection === "pets" ? (
+        {collection === "auroras" && s.auroras && s.auroras.length > 0 ? (
+          <AurorasCard auroras={s.auroras} savedAt={s.savedAt} />
+        ) : collection === "pets" || collection === "auroras" ? (
           <PetsSection pets={s.pets} />
         ) : collection === "openables" ? (
           <OpenablesSection openables={s.openables} />
@@ -237,23 +230,6 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
         ) : (
           <p className="empty-inline">{mastery.error ?? "Loading masteries…"}</p>
         )}
-      </div>
-    </div>
-  );
-}
-
-function RatesCard({ title, rates, empty }: { title: string; rates: ItemRateInfo[]; empty?: string }) {
-  return (
-    <div className="live-card">
-      <h3>{title}</h3>
-      <div className="live-rows">
-        {rates.map((x, i) => (
-          <div className="live-row" key={`${x.item.id}-${i}`}>
-            <ObjectRefChip objectRef={x.item} />
-            <span className="v">{x.perHour >= 10 ? formatNumber(Math.round(x.perHour)) : x.perHour.toFixed(2)}</span>
-          </div>
-        ))}
-        {rates.length === 0 && empty ? <p className="empty-inline">{empty}</p> : null}
       </div>
     </div>
   );
