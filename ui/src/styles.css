@@ -3480,6 +3480,11 @@ button.sync-badge:focus-visible,
   box-shadow: var(--shadow);
 }
 
+.icon-picker-menu--up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 .icon-picker-menu-title {
   color: var(--text-faint);
   font-size: 10.5px;
@@ -5335,7 +5340,7 @@ button.sync-badge:focus-visible,
 .calc-toolbelt {
   display: grid;
   gap: 8px;
-  margin-bottom: 12px;
+  margin: 14px 0 12px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);

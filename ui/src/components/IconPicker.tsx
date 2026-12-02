@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { IconPath } from "../api/types";
 import { ItemIcon } from "./ItemIcon";
 
@@ -32,25 +32,61 @@ interface IconPickerProps {
   title?: string;
 }
 
+/** Fired when a picker opens, so any other open picker closes (only one list at a time). */
+const OPEN_EVENT = "icon-picker-open";
+const MARGIN = 8; // px kept free between the list and the window edge
+const MIN_LIST = 120; // below this much room under the button, the list opens upwards if there is more room above
+
+/** Where the open list goes: below (default) or above the button, and how tall its scrolling part may be. */
+interface Placement {
+  up: boolean;
+  listMax: number;
+}
+
 /** A sprite button that opens a list of choices with sprites (selects can't show images). */
 export function IconPicker({ value, options, onChange, noneLabel, placeholder, variant = "row", label, changed, disabled, title }: IconPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [place, setPlace] = useState<Placement>({ up: false, listMax: 320 });
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const current = options.find((o) => o.id === value);
 
   useEffect(() => {
     if (!open) return;
+    // Capture phase: dialogs stop mousedown from bubbling (click-outside-to-close), which would keep this list open.
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
     const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", close);
+    const other = (e: Event) => (e as CustomEvent<HTMLDivElement | null>).detail !== ref.current && setOpen(false);
+    document.addEventListener("mousedown", close, true);
     document.addEventListener("keydown", esc);
+    window.addEventListener(OPEN_EVENT, other);
     return () => {
-      document.removeEventListener("mousedown", close);
+      document.removeEventListener("mousedown", close, true);
       document.removeEventListener("keydown", esc);
+      window.removeEventListener(OPEN_EVENT, other);
     };
+  }, [open]);
+
+  // Fit the list in the window: measured once open, before paint (and again when the window is resized).
+  useLayoutEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const menu = menuRef.current, list = listRef.current;
+      const anchor = menu?.offsetParent?.getBoundingClientRect();
+      if (!menu || !list || !anchor) return;
+      const chrome = menu.offsetHeight - list.offsetHeight; // title, search box, padding
+      const below = window.innerHeight - anchor.bottom - 4 - MARGIN - chrome;
+      const above = anchor.top - 4 - MARGIN - chrome;
+      const up = below < Math.min(MIN_LIST, list.scrollHeight) && above > below;
+      setPlace({ up, listMax: Math.max(60, Math.min(320, up ? above : below)) });
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
   }, [open]);
 
   const shown = useMemo(() => {
@@ -74,7 +110,10 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
         className="icon-picker-button"
         disabled={disabled}
         title={title ?? (current ? `${label ? `${label}: ` : ""}${current.name}` : label)}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          if (!open) window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: ref.current }));
+          setOpen(!open);
+        }}
       >
         {variant === "tile" ? (
           <>
@@ -93,12 +132,12 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
         )}
       </button>
       {open ? (
-        <div className="icon-picker-menu" role="listbox">
+        <div ref={menuRef} className={place.up ? "icon-picker-menu icon-picker-menu--up" : "icon-picker-menu"} role="listbox">
           {label && variant === "tile" ? <div className="icon-picker-menu-title">{label}</div> : null}
           {options.length > 10 ? (
             <input className="input icon-picker-search" autoFocus placeholder="Search…" value={query} onChange={(e) => setQuery(e.target.value)} />
           ) : null}
-          <div className="icon-picker-list">
+          <div ref={listRef} className="icon-picker-list" style={{ maxHeight: place.listMax }}>
             {noneLabel !== undefined ? (
               <button type="button" className={value ? "icon-picker-option" : "icon-picker-option icon-picker-option--on"} onClick={() => pick(undefined)}>
                 <span className="icon-picker-empty icon-picker-empty--small" />
