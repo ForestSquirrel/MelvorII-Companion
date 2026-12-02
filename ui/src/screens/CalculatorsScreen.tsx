@@ -5,6 +5,7 @@ import { IconPicker } from "../components/IconPicker";
 import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
+import { ToolbeltPopup } from "../components/ToolbeltPopup";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
@@ -62,27 +63,79 @@ export function CalculatorsScreen({ hostConnected, target }: { hostConnected: bo
   );
 }
 
-function Coverage({ calc }: { calc: CalcTable }) {
+/** The skill's toolbelt as chips (the save's items, or the ones picked here), an editor, and the calculator's caveats. */
+function ToolbeltBar({
+  calc,
+  overrides,
+  onOpen,
+  onReset,
+}: {
+  calc: CalcTable;
+  overrides: Record<string, string | null>;
+  onOpen: () => void;
+  onReset: () => void;
+}) {
+  const slots = calc.toolbelt ?? [];
+  const equipped = slots.flatMap((slot) => {
+    const changed = slot.id in overrides;
+    const id = changed ? overrides[slot.id] : slot.current?.id;
+    if (!id) return [];
+    const ref = changed ? slot.choices.find((c) => c.item.id === id)?.item : slot.current;
+    return ref ? [{ slot, ref, changed, quantity: changed ? undefined : slot.quantity }] : [];
+  });
+  const removed = slots.filter((s) => s.id in overrides && !overrides[s.id] && s.current).length;
+  const changes = Object.keys(overrides).length;
   return (
-    <div className="banner banner--info">
-      <strong>
-        {calc.name} level {calc.level}
-      </strong>{" "}
-      · {formatNumber(calc.modifierCount)} modifiers counted from {calc.read.join(", ")}.
-      {calc.notYetRead.length > 0 ? ` Not read from the save yet: ${calc.notYetRead.join(", ")}.` : ""}
-      {calc.notModelled.length > 0 ? ` Not modelled: ${calc.notModelled.join(", ")}.` : ""} Expand a row to see exactly what was counted.
-      {calc.notes.length > 0 ? (
-        <details className="banner-notes">
-          <summary>
-            {calc.notes.length} caveat{calc.notes.length === 1 ? "" : "s"}
-          </summary>
-          <ul>
-            {calc.notes.map((n, i) => (
-              <li key={i}>{n}</li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
+    <div className="calc-toolbelt">
+      <div className="calc-toolbelt-head">
+        <span className="calc-toolbelt-title">Toolbelt</span>
+        {changes > 0 ? (
+          <span className="chip chip--warn">
+            {changes} change{changes === 1 ? "" : "s"} (not in save){removed > 0 ? ` · ${removed} removed` : ""}
+          </span>
+        ) : (
+          <span className="calc-toolbelt-sub">from your save</span>
+        )}
+        {slots.length > 0 ? (
+          <button type="button" className="btn btn--small" onClick={onOpen}>
+            Open Toolbelt
+          </button>
+        ) : null}
+        {changes > 0 ? (
+          <button type="button" className="btn btn--ghost btn--small" onClick={onReset}>
+            Reset to save
+          </button>
+        ) : null}
+      </div>
+      {equipped.length === 0 ? (
+        <p className="empty-inline">{slots.length === 0 ? "This skill has no toolbelt." : "Nothing equipped."}</p>
+      ) : (
+        <div className="calc-toolbelt-chips">
+          {equipped.map((e) => (
+            <span key={e.slot.id} className={e.changed ? "calc-toolbelt-chip calc-toolbelt-chip--changed" : "calc-toolbelt-chip"} title={e.slot.name}>
+              <ObjectRefChip objectRef={e.ref} quantity={e.quantity && e.quantity > 1 ? e.quantity : undefined} />
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="calc-toolbelt-foot">
+        Shop upgrades, pets, astrology, guild ranks, worn equipment and other bonuses come from your save; expand a row to see
+        exactly what was counted.
+        {calc.notYetRead.length > 0 ? ` Not read from the save yet: ${calc.notYetRead.join(", ")}.` : ""}
+        {calc.notModelled.length > 0 ? ` Not modelled: ${calc.notModelled.join(", ")}.` : ""}
+        {calc.notes.length > 0 ? (
+          <details className="banner-notes">
+            <summary>
+              {calc.notes.length} caveat{calc.notes.length === 1 ? "" : "s"}
+            </summary>
+            <ul>
+              {calc.notes.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -143,7 +196,14 @@ function formatValue(v: number | null | undefined, col: CalcColumn): string {
 
 function SkillCalc({ skill, version, focusRow }: { skill: string; version: string; focusRow?: CalcTarget }) {
   const [options, setOptions] = useState<Record<string, string | undefined>>({});
-  const calc = useFetch(() => api.calc(skill, options), `${skill}@${version}@${JSON.stringify(options)}`);
+  // Toolbelt slots changed in the popup (slot → item, null: emptied), sent as "tb:<slot>" options.
+  const [toolbelt, setToolbelt] = useState<Record<string, string | null>>({});
+  const [toolbeltOpen, setToolbeltOpen] = useState(false);
+  const query = useMemo(
+    () => ({ ...options, ...Object.fromEntries(Object.entries(toolbelt).map(([slot, item]) => [`tb:${slot}`, item ?? "none"])) }),
+    [options, toolbelt],
+  );
+  const calc = useFetch(() => api.calc(skill, query), `${skill}@${version}@${JSON.stringify(query)}`);
   const [sortKey, setSortKey] = useState<string>("level");
   const [open, setOpen] = useState<string | undefined>();
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
@@ -197,7 +257,17 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
 
   return (
     <div className="calc-body" ref={bodyRef}>
-      <Coverage calc={table} />
+      <ToolbeltBar calc={table} overrides={toolbelt} onOpen={() => setToolbeltOpen(true)} onReset={() => setToolbelt({})} />
+      {toolbeltOpen ? (
+        <ToolbeltPopup
+          skillName={table.name}
+          skillIcon={table.icon}
+          slots={table.toolbelt ?? []}
+          overrides={toolbelt}
+          onChange={setToolbelt}
+          onClose={() => setToolbeltOpen(false)}
+        />
+      ) : null}
       {table.survival ? <SurvivalBanner s={table.survival} /> : null}
       <div className="calc-controls">
         {table.options.map((o) =>

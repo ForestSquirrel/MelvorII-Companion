@@ -56,6 +56,7 @@ public static class ToolHost
         var combat = new CombatView(lookups, enemies, watcher);
         var live = new LiveView(lookups, watcher) { Calc = calc, Combat = combat };
         var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
+        calc.ToolbeltSlotsOf = sim.ToolbeltSlotDtos;
         var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };

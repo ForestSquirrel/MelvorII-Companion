@@ -45,7 +45,7 @@ public sealed record CalcTableDto(
     string Skill, string Name, string Icon, int Level, int ModifierCount,
     IReadOnlyList<string> Read, IReadOnlyList<string> NotYetRead, IReadOnlyList<string> Notes, IReadOnlyList<string> NotModelled,
     IReadOnlyList<CalcColumnDto> Columns, IReadOnlyList<CalcOptionDto> Options, IReadOnlyList<CalcRowDto> Rows,
-    bool GroupRows = false, SurvivalDto? Survival = null);
+    bool GroupRows = false, SurvivalDto? Survival = null, IReadOnlyList<SimSlotDto>? Toolbelt = null);
 
 public sealed record CalcSkillDto(string Key, string Name, string Icon, int Level);
 
@@ -68,6 +68,19 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     ];
 
     private static ObjectRefDto Choice(string id, string name) => new(id, "Option", name, null);
+
+    /// <summary>The skill's toolbelt slots with their choices (set by the host; the simulators build them).</summary>
+    public Func<string, List<SimSlotDto>>? ToolbeltSlotsOf { get; set; }
+
+    /// <summary>Toolbelt slots changed in the UI: options "tb:&lt;slot&gt;" = item id, or "none" for an empty slot.</summary>
+    private static Dictionary<string, string?>? ToolbeltOverride(IReadOnlyDictionary<string, string?> options)
+    {
+        Dictionary<string, string?>? over = null;
+        foreach (var (k, v) in options)
+            if (k.StartsWith("tb:", StringComparison.Ordinal) && !string.IsNullOrEmpty(v))
+                (over ??= new(StringComparer.Ordinal))[k[3..]] = v == "none" ? null : v;
+        return over;
+    }
 
     /// <summary>Modifiers and player state are rebuilt only when a new save read arrives.</summary>
     private (ModifierSet Mods, PlayerState? State) Load()
@@ -214,6 +227,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         var skill = Skills.FirstOrDefault(s => s.Key == key);
         if (skill.Entity is null) return null;
         var (mods, state) = Load();
+        var tbOver = ToolbeltOverride(options);
+        if (tbOver is not null)
+            mods = PlayerModifiers.Build(lk.Data, save?.Current, new Dictionary<string, IReadOnlyDictionary<string, string?>> { [skill.Entity] = tbOver });
         int level = Level(state, skill.Entity);
         var notModelled = new List<string>();
         var notes = new List<string>();
@@ -531,12 +547,30 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 return null;
         }
 
-        var toolbelt = Toolbelt(skill.Entity);
-        if (toolbelt is { Count: > 0 }) rows = rows.Select(r => WithTools(key, skill.Entity, mods, toolbelt, r)).ToList();
+        var toolbelt = WithOverride(Toolbelt(skill.Entity), tbOver);
+        var picked = tbOver?.Keys.ToHashSet(StringComparer.Ordinal);
+        if (toolbelt is { Count: > 0 }) rows = rows.Select(r => WithTools(key, skill.Entity, mods, toolbelt, r, picked)).ToList();
 
         return new CalcTableDto(key, Melvor.Core.Data.Skills.Name(skill.Entity), Melvor.Core.Data.Skills.Icon(skill.Entity), level,
             mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead, [.. mods.Notes, .. notes], notModelled, cols, opts, rows, groupRows,
-            survival is null ? null : new SurvivalDto(survival.MaxHp, survival.Threshold, survival.AutoEatHp, survival.FoodId is null ? null : lk.Ref("Item", survival.FoodId)));
+            survival is null ? null : new SurvivalDto(survival.MaxHp, survival.Threshold, survival.AutoEatHp, survival.FoodId is null ? null : lk.Ref("Item", survival.FoodId)),
+            ToolbeltSlotsOf?.Invoke(skill.Entity));
+    }
+
+    /// <summary>
+    /// The save's toolbelt with the UI's changes: an unchanged item keeps its equipped quantity, a newly
+    /// picked one counts what the bank holds (0: not owned, a what-if).
+    /// </summary>
+    private Dictionary<string, (string Item, int Quantity)>? WithOverride(Dictionary<string, (string Item, int Quantity)>? saved, Dictionary<string, string?>? over)
+    {
+        if (over is null) return saved;
+        var belt = saved is null ? new Dictionary<string, (string Item, int Quantity)>(StringComparer.Ordinal) : new(saved, StringComparer.Ordinal);
+        var bank = save?.Current is null ? null : save.Bank;
+        foreach (var (slot, item) in over)
+            if (item is null) belt.Remove(slot);
+            else belt[slot] = (item, saved is not null && saved.TryGetValue(slot, out var had) && had.Item == item ? had.Quantity
+                : (int)Math.Min(int.MaxValue, bank?.GetValueOrDefault(item) ?? 0));
+        return belt;
     }
 
     private (SaveFile? Save, Dictionary<string, Dictionary<string, (string Item, int Quantity)>> Belts)? _belts;
@@ -563,7 +597,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     /// Adds the consumable toolbelt items a row spends (ConsumesOn triggers) to its costs. Trigger events
     /// per hour come from the row: XP gains (XP per hour ÷ XP per action), hits, casts, attempts, crafts…
     /// </summary>
-    private CalcRowDto WithTools(string key, string entity, ModifierSet mods, Dictionary<string, (string Item, int Quantity)> belt, CalcRowDto r)
+    /// <param name="picked">Slots changed in the UI: their quantity is the bank's, not what is equipped.</param>
+    private CalcRowDto WithTools(string key, string entity, ModifierSet mods, Dictionary<string, (string Item, int Quantity)> belt, CalcRowDto r,
+        IReadOnlySet<string>? picked = null)
     {
         double V(string k) => r.Values.TryGetValue(k, out var v) && v is { } d && double.IsFinite(d) ? d : 0;
         double PerHour(double ms) => ms > 0 ? 3_600_000 / ms : 0;
@@ -603,7 +639,29 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
             case "firemaking":
                 e["FiremakingBurnRecipe"] = V("crafts");
                 e["GainExperience"] = V("crafts");
+                // Each burn of a log with a currency reward (Blessed logs: prayer points) adds that currency.
+                foreach (var c in r.Items.Where(i => i.Item.Type == "Currency" && i.PerHour > 0))
+                    e["ActionGainCurrency=" + c.Item.Id] = V("crafts");
                 break;
+            case "farming":
+            {
+                // Per plot: a planting per cycle; each harvest (1 + regrows) is preceded by the crop becoming grown.
+                // Flowers have no harvest, so never "grown" (they go straight to giving their bonus).
+                double cycles = V("cycle") > 0 ? 1 / V("cycle") : 0;
+                e["FarmingRecipePlanted"] = cycles;
+                e["FarmingRecipeGrown"] = cycles * V("harvests");
+                e["FarmingRecipeHarvested"] = cycles * V("harvests");
+                break;
+            }
+            case "ranching":
+            {
+                // Per animal: XP and each product every hour (product timer), a feeding every food interval.
+                double foodHours = r.Breakdown.FirstOrDefault(b => b.Name == "Food")?.Value ?? 0;
+                e["GainExperience"] = 1;
+                e["ActionGainItem"] = r.Items.Count(i => i.PerHour > 0);
+                e["RanchingAnimalFed"] = foodHours > 0 && r.Costs.Count > 0 ? 1 / foodHours : 0;
+                break;
+            }
             case "cooking":
                 e["CookRecipe"] = V("crafts");
                 e["ActionGainItem"] = V("crafts") * (r.Values.ContainsKey("success") ? V("success") : 1);
@@ -635,8 +693,23 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         var action = ActionType.TryGetValue(key, out var type) ? lk.Data.Get(type, actionId) : null;
         var tools = ToolbeltUse.Rates(ToolbeltUse.For(lk.Data, mods, entity, belt, action), e).ToList();
         if (tools.Count == 0) return r;
-        var extra = tools.Select(x => new ItemRateDto(lk.Ref("Item", x.Tool.ItemId), x.PerHour, x.Tool.PerEvent, 1,
-            $"toolbelt: {x.Tool.Quantity:N0} equipped, lasts {HoursText(x.Tool.Quantity / x.PerHour)}")).ToList();
+        int plots = key == "farming" ? Math.Max(1, (int)V("plots")) : 1;
+        string Lasts(ToolUse t, double perHour)
+        {
+            string have = picked?.Contains(t.SlotId) == true ? "in bank" : "equipped";
+            return t.Quantity <= 0 ? "toolbelt: none owned (what-if)"
+                : key == "farming" ? $"toolbelt: {t.Quantity:N0} {have}, per plot; lasts {HoursText(t.Quantity / perHour)} on one plot"
+                    + (plots > 1 ? $", {HoursText(t.Quantity / perHour / plots)} on all {plots}" : "")
+                : key == "ranching" ? $"toolbelt: {t.Quantity:N0} {have}, per animal; lasts {HoursText(t.Quantity / perHour)} for one animal"
+                : $"toolbelt: {t.Quantity:N0} {have}, lasts {HoursText(t.Quantity / perHour)}";
+        }
+        // An item spent by several triggers (a Super Farming Potion: planted and grown) is one cost.
+        var extra = tools.GroupBy(x => (x.Tool.SlotId, x.Tool.ItemId)).Select(g =>
+        {
+            var t = g.First().Tool;
+            double perHour = g.Sum(x => x.PerHour);
+            return new ItemRateDto(lk.Ref("Item", t.ItemId), perHour, g.Count() == 1 ? t.PerEvent : 1, 1, Lasts(t, perHour));
+        }).ToList();
         return r with { Costs = [.. r.Costs, .. extra] };
     }
 

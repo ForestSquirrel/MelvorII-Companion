@@ -19,7 +19,7 @@ public sealed record SimActionDto(string Id, string Name, string? Icon, string? 
     IReadOnlyList<SlayerTaskDto>? SlayerTasks = null);
 
 /// <summary>A toolbelt slot of the skill (game grid position): the save's item and every item that fits.</summary>
-public sealed record SimSlotDto(string Id, string Name, int X, int Y, ObjectRefDto? Current, IReadOnlyList<SimChoiceDto> Choices);
+public sealed record SimSlotDto(string Id, string Name, int X, int Y, ObjectRefDto? Current, IReadOnlyList<SimChoiceDto> Choices, int? Quantity = null);
 
 /// <summary>A food: healing, how many you own, and its bonus in this skill (null: none).</summary>
 public sealed record SimFoodDto(ObjectRefDto Item, int Healing, long Owned, string? Bonus);
@@ -119,7 +119,7 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     }
 
     /// <summary>The skill's toolbelt slots (EntityConfig.ToolbeltSlots) and every item whose FitsInSlot is the slot's type.</summary>
-    private List<SimSlotDto> ToolbeltSlotDtos(string entity)
+    internal List<SimSlotDto> ToolbeltSlotDtos(string entity)
     {
         var bank = Bank;
         var saved = save?.Current?.ReadToolbelts().GetValueOrDefault(entity);
@@ -129,10 +129,11 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
             string? fits = ActionCtx.Str(slot.Json, "FitsType");
             var choices = Data.OfType("Item").Where(i => ToolbeltCap(i) is { } tb && ActionCtx.Str(tb, "FitsInSlot") == fits)
                 .Select(i => new SimChoiceDto(Item(i.Id), bank?.GetValueOrDefault(i.Id))).ToList();
-            var current = saved is not null && saved.TryGetValue(slotId, out var cur) ? Item(cur.Item) : null;
+            var equipped = saved is not null && saved.TryGetValue(slotId, out var cur) ? cur : default;
+            var current = equipped.Item is null ? null : Item(equipped.Item);
             var grid = slot.Json.TryGetProperty("GridPosition", out var gp) && gp.ValueKind == JsonValueKind.Object ? gp : default;
             int x = grid.ValueKind == JsonValueKind.Object ? (int)ActionCtx.Num(grid, "X") : 0, y = grid.ValueKind == JsonValueKind.Object ? (int)ActionCtx.Num(grid, "Y") : slots.Count;
-            slots.Add(new SimSlotDto(slotId, slot.DisplayName ?? slotId, x, y, current, choices));
+            slots.Add(new SimSlotDto(slotId, slot.DisplayName ?? slotId, x, y, current, choices, equipped.Item is null ? null : equipped.Quantity));
         }
         return slots;
     }

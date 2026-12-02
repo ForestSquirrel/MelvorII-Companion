@@ -5330,3 +5330,61 @@ button.sync-badge:focus-visible,
   align-self: end;
   min-height: 32px;
 }
+
+/* Calculators: the skill's toolbelt (chips) in place of the coverage banner */
+.calc-toolbelt {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+}
+
+.calc-toolbelt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.calc-toolbelt-title {
+  font-weight: 600;
+}
+
+.calc-toolbelt-sub {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.calc-toolbelt-head .btn:first-of-type {
+  margin-left: auto;
+}
+
+.calc-toolbelt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.calc-toolbelt-chip--changed {
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--warn);
+}
+
+.calc-toolbelt-foot {
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.toolbelt-modal {
+  width: min(460px, calc(100vw - 48px));
+}
+
+/* The slot pickers open below the grid; let them overflow the dialog instead of scrolling inside it. */
+.toolbelt-modal .modal-body {
+  overflow: visible;
+  padding-top: 14px;
+}

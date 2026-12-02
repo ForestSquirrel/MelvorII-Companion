@@ -542,6 +542,8 @@ export interface CalcTable {
   groupRows?: boolean;
   /** Health and auto-eat for skills that can hit the player. */
   survival?: CalcSurvival;
+  /** The skill's toolbelt slots (the save's items and every item that fits). */
+  toolbelt?: SimSlot[];
 }
 
 export interface CalcSurvival {
@@ -868,6 +870,8 @@ export interface SimSlot {
   y: number;
   current?: ObjectRef;
   choices: SimChoice[];
+  /** How many of the saved item are equipped (stackable consumables). */
+  quantity?: number;
 }
 
 export interface SimFood {

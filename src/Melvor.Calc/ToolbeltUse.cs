@@ -8,7 +8,7 @@ namespace Melvor.Calc;
 /// A stackable toolbelt item spent by a trigger (ToolbeltCapability.ConsumesOn → ActiveToolbeltSlot:
 /// on each activation, unless the toolbelt preservation chance saves it, quantity − 1; at 0 the item is
 /// unequipped and its bonuses end). Trigger is the trigger type without namespace (GainExperience,
-/// CookRecipe, ThievingActionPerformed…); Success: only on successful (true) / failed (false) actions.
+/// CookRecipe, ThievingActionPerformed…; ActionGainCurrency=&lt;currency&gt; when filtered on one); Success: only on successful (true) / failed (false) actions.
 /// </summary>
 public sealed record ToolUse(string SlotId, string ItemId, string Trigger, double Chance, double Preservation, long Quantity, bool? Success)
 {
@@ -50,6 +50,8 @@ public static class ToolbeltUse
                     : Bool(d, "FailedActionOnly") == true ? false : null;
                 double chance = d.TryGetProperty("Chance", out var ch) && ch.ValueKind == JsonValueKind.Number ? ch.GetDouble() : 1;
                 string type = (ActionCtx.Str(t, "Type") ?? "").Replace("MelvorBase:", "");
+                // ActionGainCurrency filtered on a currency: events are counted per currency ("ActionGainCurrency=<id>").
+                if (ActionCtx.Str(d, "Currency") is { } currency) type += "=" + currency;
                 list.Add(new ToolUse(slotId, itemId, type, Math.Clamp(chance, 0, 1), pres, Math.Max(0, qty), success));
             }
         }
