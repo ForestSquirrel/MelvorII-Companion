@@ -12,6 +12,8 @@ import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout }
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
+import { useCombatResult } from "../data/useCombatResult";
+import { CombatEnemies, CombatStats } from "./CombatEnemies";
 import { foodOption, formatDuration, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
 
 const COMBAT_SKILLS: [string, string][] = [
@@ -52,9 +54,9 @@ function n(v: number): string {
 }
 
 /**
- * Combat simulator: the editable combat loadout on the left (shared with the Combat tab), an enemy or a
- * full dungeon run on the right, simulated tick by tick until a stop condition or the first death, and a
- * loadout finder for the chosen fight.
+ * Combat simulator: the editable combat loadout on the left with the stats it gives, an enemy or a full
+ * dungeon run on the right, simulated tick by tick until a stop condition or the first death, a loadout
+ * finder for the chosen fight, and the loadout's fight against every enemy.
  */
 export function CombatSimScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
@@ -76,7 +78,8 @@ export function CombatSimScreen({ hostConnected }: { hostConnected: boolean }) {
           <h1 className="screen-title">Combat simulator</h1>
           <p className="screen-subtitle">
             Fights one enemy again and again, or a dungeon wave after wave (its chest on completion), tick by tick with every effect.
-            The run ends at the first death, as combat does in game. The loadout is the same as on the Combat tab.
+            The run ends at the first death, as combat does in game. Click a slot to pick its item (owned gear first); the stats and
+            the All enemies table update as you change gear. Changes stay in the tool.
           </p>
         </div>
       </header>
@@ -114,7 +117,12 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const [best, setBest] = useState<OptimizeResult>();
   const [bestBusy, setBestBusy] = useState(false);
   const [bestError, setBestError] = useState<string>();
-  const [tab, setTab] = useState<"sim" | "best">("sim");
+  const [tab, setTab] = useState<"sim" | "best" | "enemies">("sim");
+  const combat = useCombatResult(version);
+  // What the save is fighting right now (its enemy id), for the "Current enemy" shortcut.
+  const live = useFetch(api.live, `live@${version}`);
+  const liveEnemy = live.value?.kind === "combat" ? live.value.actionId : undefined;
+  const currentAction = liveEnemy ? setup?.actions.find((a) => a.id === liveEnemy) : undefined;
   const targets = useFetch(actionId ? () => api.simTargets("combat", actionId) : null, `combat|${actionId}|${version}`);
   useEffect(() => {
     if (setup && !actionId) setActionId(setup.actions.find((a) => !a.group?.startsWith("Dungeons"))?.id ?? setup.actions[0]?.id);
@@ -221,6 +229,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
             <ToolbeltGrid slots={setup.toolbelt} overrides={toolbelt} onChange={setToolbelt} pins={pins} />
           </section>
         ) : null}
+        {combat.result ? <CombatStats result={combat.result} /> : null}
       </aside>
 
       <div className="combat-right">
@@ -231,7 +240,20 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
             <div className="csim-controls">
               <div className="csim-stack">
                 <section className="sim-section">
-                  <h4 className="skill-title">Enemy or dungeon</h4>
+                  <h4 className="skill-title csim-enemy-head">
+                    Enemy or dungeon
+                    {currentAction ? (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small csim-current"
+                        disabled={currentAction.id === actionId}
+                        onClick={() => setActionId(currentAction.id)}
+                        title={`The enemy you're fighting in game: ${currentAction.name}`}
+                      >
+                        <ItemIcon icon={currentAction.icon} name={currentAction.name} size={16} /> Current enemy
+                      </button>
+                    ) : null}
+                  </h4>
                   <IconPicker
                     value={actionId}
                     options={pickerOptions(setup.actions)}
@@ -348,6 +370,10 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 Best loadouts
                 {bestBusy ? <span className="tab-count">searching…</span> : best ? <span className="tab-count">{best.best.length}</span> : null}
               </button>
+              <button type="button" role="tab" aria-selected={tab === "enemies"} className={tab === "enemies" ? "tab tab--active" : "tab"} onClick={() => setTab("enemies")}>
+                All enemies
+                {combat.loading ? <span className="tab-count">updating…</span> : combat.result ? <span className="tab-count">{combat.result.enemies.length}</span> : null}
+              </button>
             </div>
 
             {tab === "sim" ? (
@@ -355,8 +381,10 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 {result ? <Results result={result} /> : <p className="empty-inline">{running ? "Simulating…" : "Pick an enemy or a dungeon and press Simulate."}</p>}
                 <Targets targets={result?.targets ?? targets.value ?? []} ran={!!result} />
               </div>
-            ) : (
+            ) : tab === "best" ? (
               <BestLoadoutResults result={best} busy={bestBusy} onUse={use} />
+            ) : (
+              <CombatEnemies state={combat} />
             )}
           </>
         )}

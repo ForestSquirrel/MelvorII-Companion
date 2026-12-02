@@ -25,8 +25,8 @@ public sealed class SaveFile
     public const int VersionAlpha0_4_4 = 1;
     /// <summary>SaveVersion.Alpha0_11_7: bank tabs gain an optional icon item.</summary>
     public const int VersionAlpha0_11_7 = 32;
-    /// <summary>Newest version this reader was checked against (SaveVersion.Alpha0_11_7).</summary>
-    public const int NewestKnownVersion = 32;
+    /// <summary>Newest version this reader was checked against (game 0.11.8-alpha.1).</summary>
+    public const int NewestKnownVersion = 33;
 
     public int Version { get; }
     public SaveHeader Header { get; }

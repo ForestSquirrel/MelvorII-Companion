@@ -60,7 +60,7 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
                 costs.AddRange(row.Used);
                 if (row.Values.GetValueOrDefault("prayer") is { } pp and > 0)
                     costs.Add(new ItemRateDto(lk.Ref("Currency", "MelvorBase:PrayerPoints"), pp, 1, 1, "prayers"));
-                // GP is a currency, so the Combat tab's drop list (items only) leaves it out.
+                // GP is a currency, so the All enemies drop list (items only) leaves it out.
                 var gives = new List<ItemRateDto>();
                 if (row.Values.GetValueOrDefault("gp") is { } gp and > 0)
                     gives.Add(new ItemRateDto(lk.Ref("Currency", "MelvorBase:GoldPieces"), gp, 1, 1, "drop"));

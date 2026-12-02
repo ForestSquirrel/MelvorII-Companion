@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 
-export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "loadout" | "combatsim" | "quests" | "live" | "money";
+export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money";
 
 interface NavItem {
   id: ScreenId;
@@ -18,8 +18,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "enemies", label: "Enemies", icon: "☠", hint: "Drops & stats" },
   { id: "calc", label: "Calculators", icon: "∑", hint: "Rates per hour" },
   { id: "sim", label: "Simulators", icon: "⟳", hint: "Tick by tick, rare events" },
-  { id: "loadout", label: "Combat", icon: "⚔", hint: "Gear, stats, fights" },
-  { id: "combatsim", label: "Combat sim", icon: "🗡", hint: "Fight and dungeon runs, best loadout" },
+  { id: "combatsim", label: "Combat sim", icon: "⚔", hint: "Gear, stats, fights, best loadout" },
   { id: "quests", label: "Quests", icon: "❖", hint: "Steps and requirements" },
   { id: "live", label: "Live & Stats", icon: "◉", hint: "What you're doing now" },
   { id: "money", label: "Money making", icon: "◈", hint: "Best GP per hour" },

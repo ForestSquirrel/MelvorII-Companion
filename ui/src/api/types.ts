@@ -868,7 +868,7 @@ export interface SimRequest {
   stopValue: number;
   stopTarget?: string;
   seed?: number;
-  /** Combat simulator: the Combat tab's gear and fighting setup. */
+  /** Combat simulator: the shared loadout's gear and fighting setup. */
   combat?: CombatRequest;
 }
 

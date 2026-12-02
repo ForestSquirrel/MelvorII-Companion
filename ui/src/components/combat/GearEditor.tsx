@@ -92,7 +92,7 @@ function wornOf(gear: Gear): Record<string, string> {
 
 /**
  * The combat gear in the game's slot layout: click a slot to pick its item (owned first). Edits live
- * in the shared combat loadout, so the Combat tab and the Combat simulator show the same gear.
+ * in the shared combat loadout, so the Combat simulator's runs and All enemies table use the same gear.
  */
 export function GearEditor({ state, pins }: { state: EquipmentState; pins?: PinProps }) {
   const lo = useCombatLoadout();

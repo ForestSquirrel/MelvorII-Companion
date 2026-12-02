@@ -1,12 +1,11 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/client";
+import { Fragment, useMemo, useState } from "react";
 import type { CalcColumn, CombatEnemyRow, CombatResult } from "../api/types";
 import { EffectText } from "../components/EffectText";
 import { IconPicker } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { formatNumber } from "../lib/format";
-import { combatRequestOf, useCombatLoadout } from "../data/combatLoadout";
+import type { CombatResultState } from "../data/useCombatResult";
 import { useGameData } from "../data/GameDataContext";
 import { UnfoundBang } from "../components/UnfoundLoot";
 import { SlayerTaskMark } from "../components/combat/SlayerTaskMark";
@@ -30,64 +29,6 @@ function fmt(v: number | null | undefined, col: CalcColumn): string {
 
 /** Smaller is better for these columns (sort ascending). */
 const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "prayer", "deaths"]);
-
-export interface CombatResultState {
-  result?: CombatResult;
-  error?: string;
-  /** True while a fight against every enemy is recomputed after a loadout change. */
-  loading: boolean;
-}
-
-/**
- * The fight against every enemy for the shared combat loadout: stats the gear gives (with effects like
- * "chance to inflict Bleed on hit") and one tick-by-tick fight per enemy. Recomputed when the loadout changes.
- */
-export function useCombatResult(version: string): CombatResultState {
-  const lo = useCombatLoadout();
-  const [result, setResult] = useState<CombatResult>();
-  const [error, setError] = useState<string>();
-  const [loading, setLoading] = useState(false);
-  const request = useMemo(() => combatRequestOf(lo), [lo]);
-  const requestKey = JSON.stringify(request);
-  const key = requestKey + version;
-  const lastJson = useRef<string | undefined>(undefined);
-  const lastRequest = useRef<string | undefined>(undefined);
-
-  useEffect(() => {
-    let cancelled = false;
-    // Dim only when the question changed (gear, stance…); a new save read refreshes quietly.
-    const userChange = lastRequest.current !== requestKey;
-    lastRequest.current = requestKey;
-    if (userChange) setLoading(true);
-    // Debounced: dragging gear around fires many changes.
-    const t = setTimeout(
-      () => {
-        api
-          .combat(request)
-          .then((r) => {
-            if (cancelled) return;
-            // Skip the re-render when nothing changed (the save was re-read but the numbers are the same).
-            const json = JSON.stringify({ ...r, computeMs: 0 });
-            if (json !== lastJson.current) {
-              lastJson.current = json;
-              setResult(r);
-            }
-            setError(undefined);
-          })
-          .catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : "Failed"))
-          .finally(() => !cancelled && setLoading(false));
-      },
-      userChange ? 250 : 0,
-    );
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-
-  return { result, error, loading };
-}
 
 /** Offence and defence stats, the player's combat effects and the gear's special effects. */
 export function CombatStats({ result }: { result: CombatResult }) {

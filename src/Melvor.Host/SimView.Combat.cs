@@ -26,7 +26,7 @@ internal sealed partial class SimView
         }
         foreach (var e in Data.OfType("Enemy"))
         {
-            var area = lk.Locations.AreasOf(e.Id).FirstOrDefault(a => a.Type != "Dungeon");
+            var area = FightArea(state, e.Id);
             if (area is null) continue;
             actions.Add(new SimActionDto(e.Id, e.DisplayName ?? e.Id, e.Icon, area.DisplayName ?? area.Id, enemies.CombatLevel(e), Unlocked(state, area),
                 SlayerTasks: combat.SlayerTaskDtos(tasks, e.Id)));
@@ -50,11 +50,21 @@ internal sealed partial class SimView
                 .Select(x => Data.Get("Enemy", ActionCtx.Str(x, "Enemy") ?? "")).OfType<GameObject>().Distinct()
             : [];
 
-    /// <summary>The fight to simulate: an enemy in its first (non-dungeon) area, or a dungeon (Area = the dungeon).</summary>
+    /// <summary>
+    /// The combat area an enemy is fought in: the first non-dungeon area the player has unlocked, else the first
+    /// one. An enemy can sit in several (Siltspinner: a quest's Act 2 area and Silted Oasis).
+    /// </summary>
+    private GameObject? FightArea(Melvor.Core.Progress.PlayerState? state, string enemyId)
+    {
+        var areas = lk.Locations.LootAreasOf(enemyId);
+        return areas.FirstOrDefault(a => Unlocked(state, a)) ?? areas.FirstOrDefault();
+    }
+
+    /// <summary>The fight to simulate: an enemy in its first unlocked (non-dungeon) area, or a dungeon (Area = the dungeon).</summary>
     internal (GameObject Enemy, GameObject? Area, bool IsDungeon)? Target(string id)
     {
         if (Data.Get("Dungeon", id) is { } d && DungeonEnemies(d).FirstOrDefault() is { } first) return (first, d, true);
-        if (Data.Get("Enemy", id) is { } e) return (e, lk.Locations.AreasOf(e.Id).FirstOrDefault(a => a.Type != "Dungeon"), false);
+        if (Data.Get("Enemy", id) is { } e) return (e, FightArea(State, e.Id), false);
         return null;
     }
 
@@ -224,7 +234,7 @@ internal sealed partial class SimView
             InRun = (int)Math.Min(int.MaxValue, x.Id switch { "kills" => tally.Kills, "death" => tally.Deaths, "dungeons" => tally.Dungeons, _ => tally.DropEvents.GetValueOrDefault(x.Id) }),
         }).ToList();
 
-        // Auto-eat, as on the Combat tab.
+        // Auto-eat, as in the All enemies table.
         var plain = CombatFight.FightModifiers(Data, r.Mods, r.Loadout, null, null, r.Imbuement);
         var player = CombatModel.Compute(Data, CombatFight.PlayerSetup(Data, r.Levels, r.Loadout, plain, 0));
         double threshold = SurvivalInfo.For(plain, CombatFight.Entity, 1, r.Food).Threshold;

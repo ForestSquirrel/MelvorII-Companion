@@ -2,8 +2,8 @@ import { useSyncExternalStore } from "react";
 import type { CombatRequest } from "../api/types";
 
 /**
- * The Combat tab's loadout, kept outside the screen so it survives switching tabs and the combat
- * simulator fights with exactly what the Combat tab shows.
+ * The combat loadout, kept outside the screen so it survives switching screens; the combat
+ * simulator's runs, finder and All enemies table all use the same gear.
  */
 export interface CombatLoadoutState {
   /** "Current gear" or a saved loadout's name. */
@@ -12,7 +12,7 @@ export interface CombatLoadoutState {
   dirty: boolean;
   /** Worn items (slot → item) when they differ from the save's current gear; undefined = the save's. */
   equipment?: Record<string, string>;
-  /** Stance, spell, prayers, imbuement, food chosen on the Combat tab (unset = as in the save). */
+  /** Stance, spell, prayers, imbuement, food chosen in the Combat sim (unset = as in the save). */
   setup: Omit<CombatRequest, "equipment">;
 }
 
@@ -40,7 +40,7 @@ export function useCombatLoadout(): CombatLoadoutState {
   );
 }
 
-/** The request the Combat tab would send (gear + fighting setup). */
+/** The All enemies request (gear + fighting setup). */
 export function combatRequestOf(s: CombatLoadoutState): CombatRequest {
   return { ...s.setup, equipment: s.equipment };
 }

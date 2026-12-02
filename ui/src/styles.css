@@ -3447,6 +3447,25 @@ button.sync-badge:focus-visible,
   width: auto;
 }
 
+.combat-enemies-tab {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.csim-enemy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.csim-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .combat-panel--loading {
   opacity: 0.7;
   transition: opacity 0.15s;

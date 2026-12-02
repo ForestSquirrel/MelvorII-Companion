@@ -43,7 +43,7 @@ public sealed record CombatDto(
     IReadOnlyList<CombatEffectDto> PlayerEffects, IReadOnlyList<string> PlayerAttacks,
     SurvivalDto? Survival, IReadOnlyList<CalcColumnDto> Columns, IReadOnlyList<CombatEnemyRowDto> Enemies, IReadOnlyList<string> NotModelled, double ComputeMs);
 
-/// <summary>Combat calculator for the Combat tab: the player's stats for a loadout and a fight against every enemy.</summary>
+/// <summary>Combat calculator for the Combat sim's All enemies table: the player's stats for a loadout and a fight against every enemy.</summary>
 internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? save)
 {
     private GameData Data => lk.Data;
@@ -205,7 +205,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             // Found items only grow: their count changes when a new one is found (the rows' unfound loot).
             foundCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-");
 
-    /// <summary>The Combat tab row for one fought enemy (rates, drops, used items, breakdowns).</summary>
+    /// <summary>The All enemies row for one fought enemy (rates, drops, used items, breakdowns).</summary>
     private CombatEnemyRowDto Row(CombatDefs defs, GameObject enemy, GameObject? area, FightResult r, SurvivalInfo survival, string? food,
         IReadOnlyDictionary<string, List<SlayerTask>> slayerTasks)
     {
@@ -250,7 +250,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 
     /// <summary>
     /// The save's own loadout against one enemy (matched by display name, else icon): the same seeded
-    /// simulation as the Combat tab, but only that enemy, so the Live tab stays fast. Cached on the
+    /// simulation as the All enemies table, but only that enemy, so the Live tab stays fast. Cached on the
     /// same signature as <see cref="Compute"/> plus the enemy.
     /// </summary>
     public LiveFight? Live(string? enemyName, string? enemyIcon)

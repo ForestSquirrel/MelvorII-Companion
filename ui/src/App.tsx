@@ -5,7 +5,6 @@ import { ItemDetailScreen } from "./screens/ItemDetailScreen";
 import { ItemsScreen } from "./screens/ItemsScreen";
 import { CalculatorsScreen } from "./screens/CalculatorsScreen";
 import { EnemiesScreen } from "./screens/EnemiesScreen";
-import { LoadoutScreen } from "./screens/LoadoutScreen";
 import { SimulatorsScreen } from "./screens/SimulatorsScreen";
 import { CombatSimScreen } from "./screens/CombatSimScreen";
 import { QuestsScreen } from "./screens/QuestsScreen";
@@ -119,7 +118,6 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       ) : null}
       {!pickingSave && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} target={calcTarget} /> : null}
       {!pickingSave && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && screen === "loadout" ? <LoadoutScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "combatsim" ? <CombatSimScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "quests" ? <QuestsScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
