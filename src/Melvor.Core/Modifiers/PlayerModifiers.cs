@@ -103,7 +103,7 @@ public static class PlayerModifiers
         }
 
         // Mastery Guild: bonuses of every rank reached (and thieving's requirement-gated bonuses). (lower bound when some tasks can't be checked).
-        var state = new Melvor.Core.Progress.PlayerState(save);
+        var state = new Melvor.Core.Progress.PlayerState(save, data);
         var guild = new Melvor.Core.Progress.MasteryGuild(data).Read(save, state);
         set.Guild = guild;
         foreach (var standing in guild)

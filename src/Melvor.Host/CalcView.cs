@@ -75,7 +75,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         var current = save?.Current;
         if (_cache is { } c && ReferenceEquals(c.Save, current)) return (c.Mods, c.State);
         var mods = PlayerModifiers.Build(lk.Data, current);
-        var state = current is null ? null : new PlayerState(current);
+        var state = current is null ? null : new PlayerState(current, lk.Data);
         _cache = (current, mods, state);
         return (mods, state);
     }

@@ -324,8 +324,8 @@ public static class CombatOptimizer
                 foreach (var id in worn.Values) m.AddEntries(info[id].Mods);
                 foreach (var id in ToolbeltOf(gear).Values) if (tbMods.TryGetValue(id, out var tm)) m.AddEntries(tm);
                 AddSets(data, m, worn.Values.ToHashSet());
-                // The gear's own conditions (stance, slot, slayer task) settle against this loadout and enemy.
-                m = m.ResolveConditions(c => CombatFight.PlayerCondition(data, l, c, enemy.Id));
+                // The gear's own conditions (stance, slot, slayer task, prayer, spell, area) settle against this loadout and enemy.
+                m = m.ResolveConditions(c => CombatFight.PlayerCondition(data, l, c, enemy.Id, input.Area));
                 var probe = CombatFight.PlayerSetup(data, input.Levels, l, m, darkness);
                 string pStyle = data.Get("AttackStance", probe.StanceId) is { } ps ? ActionCtx.Str(ps.Json, "CombatStyle") ?? "" : "";
                 var est = CombatFight.EnemyStances(enemy).MaxBy(x => x.Weight).Stance;

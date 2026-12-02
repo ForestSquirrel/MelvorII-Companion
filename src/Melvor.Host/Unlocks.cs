@@ -31,7 +31,7 @@ internal sealed class Unlocks(Lookups lk, SaveWatcher? save)
             lock (_lock)
             {
                 if (_snap is { } s && ReferenceEquals(s.Save, current)) return s;
-                var state = new PlayerState(current);
+                var state = new PlayerState(current, lk.Data);
                 var (completable, blocked) = Planner.Plan(state);
                 return _snap = new Snapshot(current, state, state.With(completable), completable, blocked);
             }

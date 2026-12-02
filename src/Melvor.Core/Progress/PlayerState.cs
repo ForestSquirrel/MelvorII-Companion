@@ -25,6 +25,28 @@ public sealed class PlayerState
     public (int RareSpecies, int Collectables) JournalCounts { get; }
     /// <summary>Quest id → progress (absent: unstarted).</summary>
     public IReadOnlyDictionary<string, QuestProgress> Quests { get; }
+    /// <summary>Agility shortcuts created over all courses (AgilityActionComponent.TotalShotcutsBuilt).</summary>
+    public int AgilityShortcuts { get; }
+
+    private readonly GameData? _data;
+    private readonly Lazy<IReadOnlyDictionary<string, GuildStanding>>? _guild;
+    private bool _readingGuild;
+
+    /// <summary>
+    /// Mastery Guild standings (skill → points range), rebuilt from the save on first use; null without game data.
+    /// No guild task's condition depends on a rank, so evaluating them from here can't recurse into itself.
+    /// </summary>
+    public IReadOnlyDictionary<string, GuildStanding>? Guild
+    {
+        get
+        {
+            if (_guild is null || _readingGuild) return null;
+            if (_guild.IsValueCreated) return _guild.Value;
+            _readingGuild = true;
+            try { return _guild.Value; }
+            finally { _readingGuild = false; }
+        }
+    }
 
     /// <summary>What-if: quests counted as claimed although the save hasn't claimed them yet.</summary>
     public IReadOnlySet<string> AssumedClaimed { get; private init; } = new HashSet<string>();
@@ -38,6 +60,7 @@ public sealed class PlayerState
         Xp = o.Xp; Stats = o.Stats; ShopPurchases = o.ShopPurchases; Pets = o.Pets; Astrology = o.Astrology;
         ToolbeltItems = o.ToolbeltItems; WornItems = o.WornItems; TechniqueLevels = o.TechniqueLevels;
         JournalLevels = o.JournalLevels; JournalCounts = o.JournalCounts; Quests = o.Quests;
+        AgilityShortcuts = o.AgilityShortcuts; _data = o._data; _guild = o._guild;
     }
 
     /// <summary>The same player with quests assumed claimed and/or a quest step assumed active.</summary>
@@ -68,8 +91,14 @@ public sealed class PlayerState
         return tasks?.GetValueOrDefault(task.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? QuestStepState.Active;
     }
 
-    public PlayerState(SaveFile save)
+    /// <param name="data">Game data, to rebuild Mastery Guild ranks for MasteryGuildRank requirements (unknown without it).</param>
+    public PlayerState(SaveFile save, GameData? data = null)
     {
+        AgilityShortcuts = save.ReadAgilityShortcuts().Count;
+        _data = data;
+        if (data is not null)
+            _guild = new Lazy<IReadOnlyDictionary<string, GuildStanding>>(() =>
+                new MasteryGuild(data).Read(save, this).ToDictionary(g => g.Skill, StringComparer.Ordinal));
         Xp = save.ReadExperience();
         Stats = save.ReadAllStatistics();
         ShopPurchases = save.ReadShopPurchases();
@@ -144,6 +173,11 @@ public sealed class PlayerState
                 return (JournalCounts.Collectables, Value("Count"));
             case "MelvorBase:ValueStatistic":
                 return Str("Statistic") is { } simple ? (SimpleStatistic(simple), Value("Value")) : null;
+            case "MelvorBase:AgilityShortcutsCreated":
+                return (AgilityShortcuts, Value("Count"));
+            case "MelvorBase:MasteryGuildRank":
+                // Points ≥ GetPointsForRank(rank); only a number when the points are known exactly.
+                return GuildRankPoints(Entity(), Str("Rank")) is { } g && g.Min == g.Max ? (g.Min, g.Need) : null;
         }
         // "Statistic X for object Y ≥ Value" (ItemStatistic, EnemyStatistic, SlayerMasterStatistic, …).
         if (Str("Statistic") is { } statistic && d.ValueKind == JsonValueKind.Object)
@@ -168,6 +202,15 @@ public sealed class PlayerState
         _ => Stats.Simple.GetValueOrDefault(id),
     };
 
+    /// <summary>A skill's guild points range and the points a rank needs; null without game data or ids.</summary>
+    private (int Min, int Max, int Need)? GuildRankPoints(string? skill, string? rank)
+    {
+        if (skill is null || rank is null || _data is null || Guild is not { } guild) return null;
+        var g = guild.GetValueOrDefault(skill);
+        int min = g?.PointsMin ?? 0, max = g?.PointsMax ?? 0;
+        return (min, max, MasteryGuild.PointsForRank(_data, rank, g?.TotalPoints ?? 0));
+    }
+
     /// <summary>One condition { Type, Data }. null = kind not read from the save yet.</summary>
     public bool? Check(JsonElement cond)
     {
@@ -179,6 +222,13 @@ public sealed class PlayerState
 
         switch (type)
         {
+            case "MelvorBase:MasteryGuildRank":
+            {
+                string? skill = d.ValueKind == JsonValueKind.Object && d.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object
+                    && c.TryGetProperty("Entity", out var e) ? e.GetString() : null;
+                if (GuildRankPoints(skill, Str("Rank")) is not { } g) return null;
+                return g.Min >= g.Need ? true : g.Max < g.Need ? false : null;
+            }
             // Countable kinds Progress couldn't resolve (missing skill/purchase/technique id): not met.
             case "MelvorBase:Level":
             case "MelvorBase:ShopPurchase":

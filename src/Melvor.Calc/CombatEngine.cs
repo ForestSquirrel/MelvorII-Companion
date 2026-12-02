@@ -15,8 +15,8 @@ public sealed record CombatCost(string ItemId, int Quantity);
 /// Everything one combat run needs. <see cref="PlayerMods"/>: the player's modifiers (food bonuses included).
 /// A Dungeon as <see cref="Area"/> fights its waves in order (Enemy is ignored). <see cref="Supplies"/>:
 /// runes, ammo and equipped combat potions on hand (null: unlimited). <see cref="Toolbelt"/>: the combat
-/// toolbelt (slot → item) whose consumables (potions) are spent per turn; their bonuses must already be
-/// in <see cref="PlayerMods"/>.
+/// toolbelt (slot → item) whose consumables are spent by their ConsumesOn triggers (as are worn stackable
+/// items such as lit lanterns); their bonuses must already be in <see cref="PlayerMods"/>.
 /// </summary>
 public sealed record CombatSetupInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, CombatLoadout Loadout, ModifierSet PlayerMods,
@@ -174,8 +174,14 @@ public sealed class CombatEngine
     private readonly List<(string Prayer, int Cost, bool OnPlayerTurn)> _prayers = [];
     private readonly int _prayerBaseCost;
     private readonly double _prayerPreservation, _prayerXpFlat, _prayerXpPct;
-    /// <summary>Combat toolbelt items spent at the end of the player's turns (combat potions), with their preservation chance.</summary>
-    private readonly List<ToolUse> _turnTools = [];
+    /// <summary>
+    /// A combat consumable: a toolbelt item (ActiveToolbeltSlot) or a worn stackable item (ActiveEquipmentSlot) spent
+    /// by one of its ConsumesOn triggers: each activation, if its Conditions hold, rolls Chance then the slot's
+    /// preservation, and spends one; at 0 it comes off and its bonuses end.
+    /// </summary>
+    private sealed record Consumable(string ItemId, bool Worn, string Trigger, double Chance, double Preservation, JsonElement Data);
+    private readonly List<Consumable> _consumables = [];
+    private GameObject? _enemyObj;
     /// <summary>Toolbelt items used up: their bonuses are gone (ActiveToolbeltSlot unequips at quantity 0).</summary>
     private readonly HashSet<string> _toolsGone = new(StringComparer.Ordinal);
     private readonly List<CombatCost> _runes = [], _imbuementRunes = [];
@@ -270,11 +276,28 @@ public sealed class CombatEngine
         _prayerXpFlat = mods.Query("MelvorBase:Experience", "FlatXPGained", prayerXpCtx, prayerXpFrom, "GlobalFlatXpGained").Total;
         _prayerXpPct = mods.Query("MelvorBase:Experience", "PercentXPGained", prayerXpCtx, prayerXpFrom, "GlobalPercentXpGained").Total;
 
-        // Combat potions (ToolbeltCapability.ConsumesOn CharacterTurnEnded): one spent per player turn, unless preserved.
-        // Preservation comes from the toolbelt stats, which the combat modifier set leaves out: the player's own set has them.
-        if (input.Toolbelt is { Count: > 0 } tb)
-            foreach (var use in ToolbeltUse.For(_data, input.PlayerMods, CombatFight.Entity, tb.ToDictionary(kv => kv.Key, kv => (kv.Value, 0)), null))
-                if (use.Trigger == "CharacterTurnEnded") _turnTools.Add(use);
+        // Combat consumables (Toolbelt / Equipment capability ConsumesOn). Preservation comes from the toolbelt or
+        // equipment stats, which the combat modifier set leaves out: the player's own set has them.
+        var holders = (input.Toolbelt ?? new Dictionary<string, string>()).Select(kv => (Slot: kv.Key, Item: kv.Value, Worn: false))
+            .Concat(input.Loadout.Equipment.Select(kv => (Slot: kv.Key, Item: kv.Value, Worn: true)));
+        foreach (var (slotId, itemId, worn) in holders)
+        {
+            if (_data.Get("Item", itemId)?.Json is not { } ij || !ij.TryGetProperty("Capabilities", out var caps) || caps.ValueKind != JsonValueKind.Object
+                || !caps.TryGetProperty(worn ? "MelvorBase:Equipment" : "MelvorBase:Toolbelt", out var cap) || cap.ValueKind != JsonValueKind.Object) continue;
+            if (!(cap.TryGetProperty("CanEquipQuantity", out var cq) && cq.ValueKind == JsonValueKind.True)) continue;
+            if (!cap.TryGetProperty("ConsumesOn", out var triggers) || triggers.ValueKind != JsonValueKind.Array) continue;
+            double pres = worn
+                ? Math.Clamp(input.PlayerMods.Query("MelvorBase:Equipment", "PreservationChance",
+                    new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Equipment"), $"Slot={slotId}", $"Item={itemId}" }).Total, 0, 1)
+                : ToolbeltUse.Preservation(_data, input.PlayerMods, CombatFight.Entity, slotId, itemId);
+            foreach (var t in triggers.EnumerateArray())
+            {
+                if (!t.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object) continue;
+                if (!(d.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object && ActionCtx.Str(c, "Entity") == CombatFight.Entity)) continue;
+                double chance = d.TryGetProperty("Chance", out var ch) && ch.ValueKind == JsonValueKind.Number ? ch.GetDouble() : 1;
+                _consumables.Add(new Consumable(itemId, worn, (ActionCtx.Str(t, "Type") ?? "").Replace("MelvorBase:", ""), Math.Clamp(chance, 0, 1), pres, d.Clone()));
+            }
+        }
 
         // Spell runes (per attack turn), imbuement runes (per attack turn), ammo (per attack).
         string style = _data.Get("AttackStance", input.Loadout.StanceId ?? "")?.Json is { } sj ? ActionCtx.Str(sj, "CombatStyle") ?? "" : "";
@@ -396,6 +419,7 @@ public sealed class CombatEngine
 
     private void SwitchEnemy(GameObject enemy)
     {
+        _enemyObj = enemy;
         _ctx = Ctx(enemy);
         _e.Attacks = _ctx.Attacks;
         _e.DamageType = _ctx.DamageType;
@@ -419,10 +443,10 @@ public sealed class CombatEngine
         var m = CombatFight.FightModifiers(_data, playerMods, _in.Loadout, enemy, _in.Area, _imbuementGone ? null : _in.ImbuementId);
         if (_toolsGone.Count > 0)
         {
-            // A used-up toolbelt item's bonuses (PlayerModifiers names them "Combat toolbelt: <item>").
+            // A used-up toolbelt or worn item's bonuses (PlayerModifiers names them "Combat toolbelt: <item>" / "Equipment: <item>").
             string kind = $"{Skills.Name(CombatFight.Entity)} toolbelt";
             var names = _toolsGone.Select(id => _data.Get("Item", id)?.DisplayName ?? id).ToHashSet(StringComparer.Ordinal);
-            bool Gone(ModifierSource s) => s.Kind == kind && names.Contains(s.Name);
+            bool Gone(ModifierSource s) => (s.Kind == kind || s.Kind == "Equipment") && names.Contains(s.Name);
             m = m.Filter(e => !Gone(e.Source), e => !Gone(e.Source));
         }
         return m.Filter(e => e.IsGlobal || e.StatsType is "MelvorBase:Character" or "MelvorBase:Target" or "MelvorBase:CombatEffect"
@@ -653,6 +677,7 @@ public sealed class CombatEngine
         _p.Ward = S(_p).MaxWard;
         _p.ArmourBroken = false;
         FireTriggers(_p, TriggerKind.AtStartOfFight);
+        Consume("CharacterFightStarted");
         _e.HasTarget = true;
         StartAttackTurn(_e);
         FireTriggers(_e, TriggerKind.AtStartOfFight);
@@ -702,6 +727,7 @@ public sealed class CombatEngine
     private void Killed()
     {
         Tally.Kills++;
+        Consume("EnemyKilled");
         var e = S(_e);
         foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));
         SlayerTaskKill(e.BaseMaxHitpoints);
@@ -1008,6 +1034,8 @@ public sealed class CombatEngine
         totalAttacks++;
         Attacked(f, hit, totalAttacks, totalHits, health);
         Defended(d, hit, totalAttacks, totalHits);
+        if (f.IsPlayer) Consume("CharacterAttacked", hit, totalAttacks, totalHits);
+        else if (d.IsPlayer) Consume("CharacterDefended", hit, totalAttacks, totalHits);
         if (f.IsPlayer && _ammo is { } ammo && !Roll(ammo.Preservation))
         {
             Use(ammo.Item, 1);
@@ -1127,6 +1155,7 @@ public sealed class CombatEngine
         int n = (int)Math.Max(1, Math.Floor((fd.Limit * max - _p.Hp) / fd.Heal));
         n = (int)Math.Min(n, _foodLeft);
         Tally.FoodHealed += Heal(_p, n * fd.Heal, "Food");
+        Consume("FoodEaten");
         if (!Roll(fd.Preservation))
         {
             _foodLeft -= n;
@@ -1148,25 +1177,76 @@ public sealed class CombatEngine
     private void TurnEnded(Fighter f, Turn _)
     {
         foreach (var e in f.TurnEndedSubs.ToArray()) EffectTurnEnded(e);
-        if (f.IsPlayer && _turnTools.Count > 0) SpendTurnTools();
+        if (f.IsPlayer) Consume("CharacterTurnEnded");
     }
 
-    /// <summary>ActiveToolbeltSlot: each trigger spends one (chance, then the preservation roll); at 0 the item comes off.</summary>
-    private void SpendTurnTools()
+    /// <summary>
+    /// The player's consumables whose trigger fired (AttackedTrigger / DefendedTrigger filters: WasHit, TotalAttackCount,
+    /// TotalHitCount, TotalMissCount; EnemyKilledTrigger: Enemy), when their Conditions hold: chance, then preservation,
+    /// spends one; at 0 the item comes off and its bonuses end (ActiveToolbeltSlot / ActiveEquipmentSlot).
+    /// </summary>
+    private void Consume(string trigger, bool hit = false, int attacks = 0, int hits = 0)
     {
+        if (_consumables.Count == 0) return;
         bool gone = false;
-        foreach (var t in _turnTools)
+        foreach (var c in _consumables)
         {
-            if (_toolsGone.Contains(t.ItemId) || !Roll(t.Chance) || Roll(t.Preservation)) continue;
-            Use(t.ItemId, 1);
-            if (_supply is not null && _supply.GetValueOrDefault(t.ItemId) <= 0)
+            if (c.Trigger != trigger || _toolsGone.Contains(c.ItemId)) continue;
+            var d = c.Data;
+            int? Int(string k) => d.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : null;
+            if (trigger is "CharacterAttacked" or "CharacterDefended")
             {
-                _toolsGone.Add(t.ItemId);
-                Log.Add(new SimLogEntry(Tally.Hours, "supplies", t.ItemId, $"Ran out of {_data.Get("Item", t.ItemId)?.DisplayName ?? t.ItemId}: its bonuses end"));
+                bool? wasHit = d.TryGetProperty("WasHit", out var wh) && wh.ValueKind is JsonValueKind.True or JsonValueKind.False ? wh.GetBoolean() : null;
+                if ((wasHit is { } w && w != hit) || (Int("TotalAttackCount") is { } ta && ta != attacks)
+                    || (Int("TotalHitCount") is { } th && th != hits) || (Int("TotalMissCount") is { } tm && tm != attacks - hits)) continue;
+            }
+            if (trigger == "EnemyKilled" && ActionCtx.Str(d, "Enemy") is { } want && want != _enemyObj?.Id) continue;
+            if (!ConsumeConditionsMet(d)) continue;
+            if (!Roll(c.Chance) || Roll(c.Preservation)) continue;
+            Use(c.ItemId, 1);
+            if (_supply is not null && _supply.GetValueOrDefault(c.ItemId) <= 0)
+            {
+                _toolsGone.Add(c.ItemId);
+                Log.Add(new SimLogEntry(Tally.Hours, "supplies", c.ItemId, $"Ran out of {_data.Get("Item", c.ItemId)?.DisplayName ?? c.ItemId}: its bonuses end"));
                 gone = true;
             }
         }
         if (gone) RebuildContexts();
+    }
+
+    /// <summary>
+    /// A trigger's Conditions (ConditionGroup: IsOr entries join the previous one in an any-of group). Player-side
+    /// conditions settle from the loadout and fight (<see cref="CombatFight.PlayerCondition"/>). CharacterHasWard
+    /// (HasWardCondition) is ported as the game has it: with neither MinWard nor MaxWard it is always met (its
+    /// "max ward &gt; 0" branch is unreachable), else the character's BaseMaxWard must be within them. Unknown: not met.
+    /// </summary>
+    private bool ConsumeConditionsMet(JsonElement d)
+    {
+        if (!d.TryGetProperty("Conditions", out var conds) || conds.ValueKind != JsonValueKind.Array || conds.GetArrayLength() == 0) return true;
+        var groups = new List<bool>();
+        foreach (var cond in conds.EnumerateArray())
+        {
+            var cd = cond.TryGetProperty("Data", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
+            bool isOr = cd.ValueKind == JsonValueKind.Object && cd.TryGetProperty("IsOr", out var io) && io.ValueKind == JsonValueKind.True;
+            bool met = ConsumeCondition(cond, cd);
+            if (isOr && groups.Count > 0) groups[^1] |= met;
+            else groups.Add(met);
+        }
+        return groups.All(g => g);
+    }
+
+    private bool ConsumeCondition(JsonElement cond, JsonElement cd)
+    {
+        if ((ActionCtx.Str(cond, "Type") ?? "") == "MelvorBase:CharacterHasWard")
+        {
+            double? Num(string k) => cd.ValueKind == JsonValueKind.Object && cd.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+            double? min = Num("MinWard"), max = Num("MaxWard");
+            if (min is null && max is null) return true;
+            bool enemy = cd.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object && ActionCtx.Str(c, "Component") == "Enemy";
+            double ward = S(enemy ? _e : _p).BaseMaxWard;
+            return (min is null || ward >= min) && (max is null || ward <= max);
+        }
+        return CombatFight.PlayerCondition(_data, _in.Loadout, cond, _enemyObj?.Id, _in.Area) == true;
     }
 
     private void Attacked(Fighter f, bool hit, int attacks, int hits, int health)

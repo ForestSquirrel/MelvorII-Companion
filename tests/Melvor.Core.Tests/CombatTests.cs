@@ -319,6 +319,66 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Contains(limited.Log, x => x.Kind == "supplies" && x.Id == potion);
         Assert.Equal(0, limited.SuppliesLeft![potion]);
     }
+
+    /// <summary>A run with one toolbelt item (slot → item) and/or worn gear, unlimited supplies, 200 kills.</summary>
+    private static CombatTally Spend(CombatLoadout l, Dictionary<string, string> tb, GameObject? area = null)
+    {
+        var data = TestEnv.Data;
+        var mods = new ModifierSet();
+        var e = new CombatEngine(new CombatSetupInput(data, Levels99(), l, mods, PlainEnemy(), area, new CombatFood("MelvorBase:Shark", null, mods), null, null, tb), 5);
+        e.Run(x => x.Tally.Kills >= 200, (long)(50 * CombatEngine.TicksPerHour));
+        return e.Tally;
+    }
+
+    [GameDataFact]
+    public void Conditional_potions_are_spent_only_while_their_condition_holds()
+    {
+        var l = Gear("Slash", ("Weapon", "IronSword"));
+        var slayer = new Dictionary<string, string> { ["MelvorBase:CombatPotion"] = "MelvorBase:SlayerPotionP1A" };
+        Assert.False(Spend(l, slayer).Used.ContainsKey("MelvorBase:SlayerPotionP1A"));
+        var onTask = Spend(l with { SlayerTask = true }, slayer);
+        Assert.Equal(onTask.PlayerTurns, onTask.Used["MelvorBase:SlayerPotionP1A"], 0);
+
+        var prayer = new Dictionary<string, string> { ["MelvorBase:CombatPotion"] = "MelvorBase:PrayerPotionP1A" };
+        Assert.False(Spend(l, prayer).Used.ContainsKey("MelvorBase:PrayerPotionP1A"));
+        var praying = Spend(l with { Prayers = ["MelvorBase:Guard"] }, prayer);
+        Assert.Equal(praying.PlayerTurns, praying.Used["MelvorBase:PrayerPotionP1A"], 0);
+
+        // HasWardCondition without bounds is always met in the game: spent every turn, ward or not.
+        var ward = Spend(l, new Dictionary<string, string> { ["MelvorBase:CombatPotion"] = "MelvorBase:WardBreakerPotionP1A" });
+        Assert.Equal(ward.PlayerTurns, ward.Used["MelvorBase:WardBreakerPotionP1A"], 0);
+    }
+
+    [GameDataFact]
+    public void Attack_fight_start_food_and_kill_consumables_follow_their_triggers()
+    {
+        var l = Gear("Slash", ("Weapon", "IronSword"));
+        var bone = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:BoneCasing" });
+        Assert.Equal(bone.PlayerAttacks, bone.Used["MelvorBase:BoneCasing"], 0);
+        // Evasion charm: on attack, melee style only.
+        var charm = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:MeleeEvasionCharm" });
+        Assert.Equal(charm.PlayerAttacks, charm.Used["MelvorBase:MeleeEvasionCharm"], 0);
+        Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:RangedEvasionCharm" }).Used.ContainsKey("MelvorBase:RangedEvasionCharm"));
+        // Butterfly jar: once per fight started.
+        var jar = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:GreenButterflyinaJar" });
+        Assert.InRange(jar.Used["MelvorBase:GreenButterflyinaJar"], jar.Kills, jar.Kills + 1);
+        // Warped Cacti Water: only Dancing Cactus kills.
+        Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:WarpedCactiWater" }).Used.ContainsKey("MelvorBase:WarpedCactiWater"));
+        // Food pouch: once per eat, at most one per food eaten.
+        var pouch = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:IronsteelFoodPouch" });
+        if (pouch.FoodEaten > 0) Assert.InRange(pouch.Used.GetValueOrDefault("MelvorBase:IronsteelFoodPouch"), 1, pouch.FoodEaten);
+    }
+
+    [GameDataFact]
+    public void Lit_lanterns_burn_when_hit_in_dark_areas_only()
+    {
+        var data = TestEnv.Data;
+        var l = Gear("Slash", ("Weapon", "IronSword"), ("Offhand", "SteelLanternLit"));
+        var plain = Spend(l, [], data.Get("CombatArea", "MelvorBase:GolbinForest"));
+        Assert.False(plain.Used.ContainsKey("MelvorBase:SteelLanternLit"));
+        var dark = Spend(l, [], data.Get("CombatArea", "MelvorBase:DrearyBarrens"));
+        Assert.Equal(dark.EnemyHits, dark.Used["MelvorBase:SteelLanternLit"], 0);
+    }
 }
 
 public class SlayerTaskTests

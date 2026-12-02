@@ -20,7 +20,7 @@ internal sealed class QuestView(Lookups lk, SaveWatcher? save)
 
     public IReadOnlyList<QuestDto> List()
     {
-        var state = Unlocks?.Current?.State ?? (save?.Current is { } s ? new PlayerState(s) : null);
+        var state = Unlocks?.Current?.State ?? (save?.Current is { } s ? new PlayerState(s, lk.Data) : null);
         var (completable, blocked) = state is null
             ? (new HashSet<string>(), new Dictionary<string, string>(StringComparer.Ordinal))
             : Planner.Plan(state);

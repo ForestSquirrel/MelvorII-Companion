@@ -69,7 +69,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
     private IReadOnlyDictionary<string, MasteryGuildInfo> Infos()
     {
         if (save?.Current is not { } current) return new Dictionary<string, MasteryGuildInfo>(StringComparer.Ordinal);
-        return new MasteryGuild(Data).Analyze(save.Mastery, new PlayerState(current))
+        return new MasteryGuild(Data).Analyze(save.Mastery, new PlayerState(current, lk.Data))
             .ToDictionary(g => g.Skill, StringComparer.Ordinal);
     }
 

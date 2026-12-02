@@ -164,6 +164,11 @@ public sealed class MasteryGuild(GameData data)
             RankFor(entity, total, min), RankFor(entity, total, max), done, unknown, [.. unknownKinds], taskInfos);
     }
 
+    /// <summary>Points a rank needs: ceil(total × PointPercentRequired) (MasteryGuildComponent.GetPointsForRank).</summary>
+    public static int PointsForRank(GameData data, string rank, int total) =>
+        data.Get("MasteryGuildRank", rank) is { } r && r.Json.TryGetProperty("PointPercentRequired", out var p)
+            ? (int)Math.Ceiling(total * p.GetDouble()) : int.MaxValue;
+
     /// <summary>Highest rank with points ≥ ceil(total × PointPercentRequired) (MasteryGuildComponent.GetRankForPoints).</summary>
     private string? RankFor(GameObject entity, int total, int points)
     {

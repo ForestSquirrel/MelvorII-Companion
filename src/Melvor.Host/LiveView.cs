@@ -23,7 +23,7 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         var current = save?.Current;
         if (current is null) return null;
         var header = current.Header;
-        var state = new PlayerState(current);
+        var state = new PlayerState(current, lk.Data);
         // Idle character: no activity, but the pet and openable collections still apply.
         if (string.IsNullOrEmpty(header.ActiveEntityName))
             return new LiveDto(null, "Idle", null, null, null, null, "idle", null, 0, 0, null, null, null,

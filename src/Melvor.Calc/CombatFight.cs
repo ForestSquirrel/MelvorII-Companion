@@ -55,8 +55,8 @@ public sealed record FightResult(
 /// waves, loot doubling). The closed form here (attacks per kill solved exactly over the enemy's HP when
 /// small enough, else HP ÷ mean damage + ½; enemy damage from its attack table, the normal attack filling
 /// the remaining chance) is only the quick estimate the engine's results replace: it ignores effects,
-/// special attacks, ward and armour. Not modelled: conditions on the fight's state (<see cref="PlayerCondition"/>
-/// returns null for those; the engine lists them as skipped).
+/// special attacks, ward and armour. Bonus conditions are settled from the loadout and fight (<see cref="PlayerCondition"/>);
+/// one it can't tell returns null and the engine lists it as skipped.
 /// </summary>
 public static class CombatFight
 {
@@ -94,9 +94,12 @@ public static class CombatFight
     /// <item>CharacterUsingCombatStyle (UsingCombatStyleCondition): the stance's combat style is that style.</item>
     /// <item>EquipmentSlotEquipped (SlotEquippedCondition): an item is in that slot (not just blocked by a two-handed weapon).</item>
     /// <item>FightingSlayerTask (FightingSlayerTaskCondition): the enemy is a slayer task (<see cref="CombatLoadout.OnSlayerTask"/>).</item>
+    /// <item>CombatInArea (InAreaCondition): fighting in an area (combat area or dungeon) that is Area, if set, and of Category, if set.</item>
+    /// <item>PrayerActive (PrayerActiveCondition): that prayer is active, or any prayer when none is named.</item>
+    /// <item>UsingSpell (UsingSpellCondition): the selected spell is that spell (whatever the stance).</item>
     /// </list>
     /// </summary>
-    public static bool? PlayerCondition(GameData data, CombatLoadout l, JsonElement condition, string? enemyId = null)
+    public static bool? PlayerCondition(GameData data, CombatLoadout l, JsonElement condition, string? enemyId = null, GameObject? area = null)
     {
         string type = (ActionCtx.Str(condition, "Type") ?? "").Replace("MelvorBase:", "");
         if (!condition.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object) return null;
@@ -112,6 +115,14 @@ public static class CombatFight
                 return l.Equipment.TryGetValue(slot, out var item) && !string.IsNullOrEmpty(item) && !OccupiedByOther(data, l, slot);
             case "FightingSlayerTask":
                 return l.OnSlayerTask(enemyId);
+            case "CombatInArea" when component == "Areas":
+                if (area is null) return null;
+                return (ActionCtx.Str(d, "Area") is not { } wantArea || wantArea == area.Id)
+                    && (ActionCtx.Str(d, "Category") is not { } wantCat || wantCat == ActionCtx.Str(area.Json, "Category"));
+            case "PrayerActive" when component == "Prayer":
+                return ActionCtx.Str(d, "Prayer") is { } prayer ? l.Prayers.Contains(prayer) : l.Prayers.Count > 0;
+            case "UsingSpell" when component == "MagicSpells" && ActionCtx.Str(d, "Spell") is { } spellId:
+                return l.SpellId == spellId;
             default:
                 return null;
         }
@@ -215,8 +226,8 @@ public static class CombatFight
                 : Math.Max(0, (int)(m.Query("MelvorBase:CombatAreas", "FlatAreaEffectMagnitude", actx).Total * 100) + (int)ActionCtx.Num(ae, "Magnitude"));
             if (mag > 0) m.Add(new ModifierSource("Area effect", area.DisplayName ?? area.Id), am, mag);
         }
-        // Conditions on the player's stance, style, equipment or slayer task are known from the loadout.
-        return m.ResolveConditions(c => PlayerCondition(data, l, c, enemy?.Id));
+        // Conditions on the player's stance, style, equipment, slayer task, prayers, spell and area are known from the loadout and fight.
+        return m.ResolveConditions(c => PlayerCondition(data, l, c, enemy?.Id, area));
     }
 
     /// <summary>
