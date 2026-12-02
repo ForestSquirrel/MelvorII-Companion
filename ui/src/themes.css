@@ -1,0 +1,466 @@
+/*
+ * Melvor Calc themes: 8 themes, a topbar scene per theme, and a bridge for colors styles.css hard-codes.
+ * Load AFTER styles.css. Pick a theme with <html data-theme="ember">. No data-theme = your current blue dark.
+ * Themes: ember, grove, astral, royal, runic, terminal, frost, sakura.
+ */
+/* ---------- Theme tokens ---------- */
+
+/* Ember forge */
+:root[data-theme="ember"] {
+  color-scheme: dark;
+  --bg: #120c0a;
+  --bg-elevated: #1a1210;
+  --bg-panel: #221714;
+  --bg-panel-2: #2c1d18;
+  --bg-input: #0e0908;
+  --border: #3a2620;
+  --border-strong: #553529;
+  --text: #f3e6dc;
+  --text-muted: #c0a493;
+  --text-faint: #8f7464;
+  --accent: #ff7a45;
+  --accent-strong: #f0602e;
+  --accent-hover: #ff8d5c;
+  --accent-soft: rgba(255, 122, 69, 0.14);
+  --on-accent: #1a0a04;
+  --good: #86d993;
+  --warn: #f2c94e;
+  --bad: #ff5c7a;
+  --partial: #a78bfa;
+  --radius: 8px;
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+  --topbar-bg: #170f0c;
+  --tooltip-bg: #0c0706;
+  --scroll-thumb: #4a2e24;
+  --row-dash: rgba(85, 53, 41, 0.6);
+  --font-head: var(--font);
+  --head-tracking: 0.01em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%233a2620'/%3E%3Crect x='8' y='6' width='3' height='1' fill='%23ff7a45'/%3E%3Crect x='9' y='5' width='1' height='1' fill='%23f2c94e'/%3E%3Crect x='40' y='5' width='6' height='2' fill='%23553529'/%3E%3Crect x='42' y='4' width='2' height='1' fill='%23ff7a45'/%3E%3Crect x='70' y='6' width='2' height='1' fill='%23c0451f'/%3E%3Crect x='84' y='5' width='4' height='2' fill='%232c1d18'/%3E%3Crect x='85' y='4' width='1' height='1' fill='%23ff9a5c'/%3E%3C/svg%3E");
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52' shape-rendering='crispEdges'%3E%3Crect x='6' y='40' width='1' height='1' fill='%23ff7a45'/%3E%3Crect x='22' y='14' width='2' height='2' fill='%23f2c94e'/%3E%3Crect x='38' y='30' width='1' height='1' fill='%23ff9a5c'/%3E%3Crect x='51' y='6' width='1' height='1' fill='%23ff7a45'/%3E%3Crect x='14' y='24' width='1' height='1' fill='%23c0451f'/%3E%3Crect x='45' y='46' width='1' height='1' fill='%23f2c94e'/%3E%3C/svg%3E");
+  --particles-anim: tb-rise 5s linear infinite;
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52' shape-rendering='crispEdges'%3E%3Crect x='30' y='8' width='1' height='1' fill='%23ffb066'/%3E%3Crect x='2' y='20' width='1' height='1' fill='%23ff7a45'/%3E%3Crect x='55' y='36' width='2' height='2' fill='%23c0451f'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-rise 8s linear infinite, tb-flicker 1.3s steps(2) infinite;
+}
+
+/* Mossy grove */
+:root[data-theme="grove"] {
+  color-scheme: dark;
+  --bg: #0e1410;
+  --bg-elevated: #131b15;
+  --bg-panel: #18231b;
+  --bg-panel-2: #1f2d22;
+  --bg-input: #0b100c;
+  --border: #26362a;
+  --border-strong: #34493a;
+  --text: #e6efe3;
+  --text-muted: #a3b5a0;
+  --text-faint: #76896f;
+  --accent: #e0bc5e;
+  --accent-strong: #cfa847;
+  --accent-hover: #ebc96f;
+  --accent-soft: rgba(224, 188, 94, 0.14);
+  --on-accent: #161004;
+  --good: #8fe3b0;
+  --warn: #f0a35a;
+  --bad: #ef7272;
+  --partial: #8fb8f0;
+  --radius: 10px;
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+  --topbar-bg: #111914;
+  --tooltip-bg: #0a0f0b;
+  --scroll-thumb: #34493a;
+  --row-dash: rgba(52, 73, 58, 0.6);
+  --font-head: Georgia, "Times New Roman", serif;
+  --head-tracking: 0.01em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%2326362a'/%3E%3Crect x='10' y='5' width='1' height='2' fill='%233f6b45'/%3E%3Crect x='12' y='4' width='1' height='3' fill='%234f8656'/%3E%3Crect x='14' y='5' width='1' height='2' fill='%233f6b45'/%3E%3Crect x='36' y='4' width='3' height='1' fill='%23c4553f'/%3E%3Crect x='37' y='5' width='1' height='2' fill='%23e6efe3'/%3E%3Crect x='60' y='6' width='1' height='1' fill='%238fe3b0'/%3E%3Crect x='61' y='5' width='1' height='2' fill='%233f6b45'/%3E%3Crect x='78' y='5' width='1' height='2' fill='%234f8656'/%3E%3Crect x='80' y='4' width='1' height='3' fill='%233f6b45'/%3E%3C/svg%3E");
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='52' shape-rendering='crispEdges'%3E%3Crect x='10' y='12' width='1' height='1' fill='%23e8f08a'/%3E%3Crect x='44' y='30' width='1' height='1' fill='%23d6f07a'/%3E%3Crect x='70' y='44' width='1' height='1' fill='%23e8f08a'/%3E%3Crect x='28' y='40' width='1' height='1' fill='%23c8e870'/%3E%3C/svg%3E");
+  --particles-anim: tb-drift 18s linear infinite, tb-twinkle 2.6s ease-in-out infinite alternate;
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='52' shape-rendering='crispEdges'%3E%3Crect x='60' y='18' width='1' height='1' fill='%23e8f08a'/%3E%3Crect x='20' y='26' width='1' height='1' fill='%23d6f07a'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-drift 24s linear infinite reverse, tb-twinkle 3.4s ease-in-out infinite alternate-reverse;
+}
+
+/* Astral */
+:root[data-theme="astral"] {
+  color-scheme: dark;
+  --bg: #0d0b1a;
+  --bg-elevated: #13102a;
+  --bg-panel: #1a1636;
+  --bg-panel-2: #221d44;
+  --bg-input: #0a0816;
+  --border: #2c2652;
+  --border-strong: #3d3570;
+  --text: #ebe8ff;
+  --text-muted: #a9a3d6;
+  --text-faint: #7b75ab;
+  --accent: #c08bff;
+  --accent-strong: #a970f5;
+  --accent-hover: #cd9fff;
+  --accent-soft: rgba(192, 139, 255, 0.15);
+  --on-accent: #12062a;
+  --good: #5ee6c8;
+  --warn: #ffcf6b;
+  --bad: #ff6b9a;
+  --partial: #7cc8ff;
+  --radius: 12px;
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+  --topbar-bg: #100d22;
+  --tooltip-bg: #08061a;
+  --scroll-thumb: #3d3570;
+  --row-dash: rgba(61, 53, 112, 0.6);
+  --font-head: var(--font);
+  --head-tracking: 0.06em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%232c2652'/%3E%3Crect x='30' y='4' width='1' height='3' fill='%23c08bff'/%3E%3Crect x='32' y='5' width='1' height='2' fill='%237cc8ff'/%3E%3Crect x='31' y='6' width='1' height='1' fill='%233d3570'/%3E%3Crect x='58' y='5' width='5' height='2' fill='%233d3570'/%3E%3Crect x='60' y='4' width='1' height='1' fill='%23c08bff'/%3E%3Crect x='82' y='6' width='1' height='1' fill='%235ee6c8'/%3E%3C/svg%3E");
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='52' shape-rendering='crispEdges'%3E%3Crect x='8' y='8' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='34' y='22' width='1' height='1' fill='%23c08bff'/%3E%3Crect x='62' y='6' width='1' height='1' fill='%23ebe8ff'/%3E%3Crect x='80' y='30' width='1' height='1' fill='%237cc8ff'/%3E%3Crect x='20' y='38' width='1' height='1' fill='%23ebe8ff'/%3E%3Crect x='50' y='40' width='1' height='1' fill='%23ffffff'/%3E%3C/svg%3E");
+  --particles-anim: tb-twinkle 3s ease-in-out infinite alternate;
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='52' shape-rendering='crispEdges'%3E%3Crect x='46' y='14' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='72' y='18' width='1' height='1' fill='%23c08bff'/%3E%3Crect x='14' y='26' width='1' height='1' fill='%237cc8ff'/%3E%3Crect x='88' y='44' width='1' height='1' fill='%23ebe8ff'/%3E%3Crect x='40' y='30' width='3' height='1' fill='%23c08bff'/%3E%3Crect x='41' y='29' width='1' height='3' fill='%23c08bff'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-twinkle 4.2s ease-in-out infinite alternate-reverse;
+}
+
+/* Royal velvet */
+:root[data-theme="royal"] {
+  color-scheme: dark;
+  --bg: #160b10;
+  --bg-elevated: #1e0f16;
+  --bg-panel: #27131d;
+  --bg-panel-2: #321a26;
+  --bg-input: #12080d;
+  --border: #3d2030;
+  --border-strong: #573044;
+  --text: #f5e9ee;
+  --text-muted: #c7a8b5;
+  --text-faint: #937583;
+  --accent: #e6c068;
+  --accent-strong: #d4ab4f;
+  --accent-hover: #efcd7e;
+  --accent-soft: rgba(230, 192, 104, 0.14);
+  --on-accent: #1b1205;
+  --good: #7ccf9a;
+  --warn: #f29b5c;
+  --bad: #ff6b7f;
+  --partial: #a9b8ff;
+  --radius: 6px;
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+  --topbar-bg: #1a0d13;
+  --tooltip-bg: #10070b;
+  --scroll-thumb: #573044;
+  --row-dash: rgba(87, 48, 68, 0.6);
+  --font-head: "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --head-tracking: 0.02em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%23573044'/%3E%3Crect x='0' y='6' width='96' height='1' fill='%233d2030'/%3E%3Crect x='4' y='6' width='2' height='1' fill='%23e6c068'/%3E%3Crect x='28' y='6' width='2' height='1' fill='%23e6c068'/%3E%3Crect x='52' y='6' width='2' height='1' fill='%23e6c068'/%3E%3Crect x='76' y='6' width='2' height='1' fill='%23e6c068'/%3E%3Crect x='16' y='6' width='1' height='1' fill='%238a3a55'/%3E%3Crect x='40' y='6' width='1' height='1' fill='%238a3a55'/%3E%3Crect x='64' y='6' width='1' height='1' fill='%238a3a55'/%3E%3Crect x='88' y='6' width='1' height='1' fill='%238a3a55'/%3E%3C/svg%3E");
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='52' shape-rendering='crispEdges'%3E%3Crect x='10' y='10' width='1' height='1' fill='%23ffe7a3'/%3E%3Crect x='9' y='11' width='3' height='1' fill='%23e6c068'/%3E%3Crect x='10' y='12' width='1' height='1' fill='%23ffe7a3'/%3E%3Crect x='48' y='32' width='1' height='1' fill='%23e6c068'/%3E%3Crect x='62' y='8' width='1' height='1' fill='%23ffe7a3'/%3E%3C/svg%3E");
+  --particles-anim: tb-twinkle 2.8s ease-in-out infinite alternate;
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='52' shape-rendering='crispEdges'%3E%3Crect x='30' y='20' width='1' height='1' fill='%23ffe7a3'/%3E%3Crect x='29' y='21' width='3' height='1' fill='%23e6c068'/%3E%3Crect x='30' y='22' width='1' height='1' fill='%23ffe7a3'/%3E%3Crect x='66' y='40' width='1' height='1' fill='%23e6c068'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-twinkle 3.6s ease-in-out infinite alternate-reverse;
+}
+
+/* Runic abyss */
+:root[data-theme="runic"] {
+  color-scheme: dark;
+  --bg: #071214;
+  --bg-elevated: #0a191c;
+  --bg-panel: #0e2226;
+  --bg-panel-2: #132b30;
+  --bg-input: #061012;
+  --border: #163236;
+  --border-strong: #21474d;
+  --text: #dff7f6;
+  --text-muted: #93c3c1;
+  --text-faint: #5f8e8c;
+  --accent: #3ee6e0;
+  --accent-strong: #22cfc9;
+  --accent-hover: #62efea;
+  --accent-soft: rgba(62, 230, 224, 0.13);
+  --on-accent: #03201f;
+  --good: #9ae66e;
+  --warn: #ffc65c;
+  --bad: #ff6b6b;
+  --partial: #c79bff;
+  --radius: 4px;
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+  --topbar-bg: #08161a;
+  --tooltip-bg: #040c0e;
+  --scroll-thumb: #21474d;
+  --row-dash: rgba(33, 71, 77, 0.6);
+  --font-head: var(--font);
+  --head-tracking: 0.04em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%23163236'/%3E%3Crect x='14' y='5' width='5' height='2' fill='%2321474d'/%3E%3Crect x='16' y='5' width='1' height='1' fill='%233ee6e0'/%3E%3Crect x='50' y='4' width='4' height='3' fill='%2321474d'/%3E%3Crect x='51' y='5' width='2' height='1' fill='%233ee6e0'/%3E%3Crect x='78' y='6' width='3' height='1' fill='%2321474d'/%3E%3Crect x='79' y='6' width='1' height='1' fill='%23c79bff'/%3E%3C/svg%3E");
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='52' shape-rendering='crispEdges'%3E%3Crect x='10' y='40' width='1' height='1' fill='%233ee6e0'/%3E%3Crect x='40' y='20' width='3' height='1' fill='%233ee6e0'/%3E%3Crect x='41' y='19' width='1' height='3' fill='%233ee6e0'/%3E%3Crect x='56' y='46' width='1' height='1' fill='%239ff5f2'/%3E%3Crect x='24' y='8' width='1' height='1' fill='%233ee6e0'/%3E%3C/svg%3E");
+  --particles-anim: tb-rise 10s linear infinite;
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='52' shape-rendering='crispEdges'%3E%3Crect x='4' y='26' width='1' height='1' fill='%23c79bff'/%3E%3Crect x='32' y='44' width='1' height='1' fill='%239ff5f2'/%3E%3Crect x='60' y='12' width='1' height='1' fill='%233ee6e0'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-rise 14s linear infinite, tb-twinkle 2s ease-in-out infinite alternate;
+}
+
+/* Terminal */
+:root[data-theme="terminal"] {
+  color-scheme: dark;
+  --bg: #050a06;
+  --bg-elevated: #08110a;
+  --bg-panel: #0b160d;
+  --bg-panel-2: #0f1e12;
+  --bg-input: #040804;
+  --border: #173a1d;
+  --border-strong: #22592b;
+  --text: #b6ffbf;
+  --text-muted: #74d882;
+  --text-faint: #4a9a55;
+  --accent: #39ff6a;
+  --accent-strong: #2be35a;
+  --accent-hover: #5cff85;
+  --accent-soft: rgba(57, 255, 106, 0.12);
+  --on-accent: #031006;
+  --good: #5cf2ff;
+  --warn: #ffb347;
+  --bad: #ff5b5b;
+  --partial: #e08cff;
+  --radius: 0;
+  --shadow: 0 0 0 1px #173a1d;
+  --topbar-bg: #06100a;
+  --tooltip-bg: #030703;
+  --scroll-thumb: #22592b;
+  --row-dash: rgba(34, 89, 43, 0.7);
+  --font: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --font-head: var(--font);
+  --head-tracking: 0.08em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='6' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='12' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='18' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='24' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='30' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='36' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='42' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='48' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='54' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='60' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='66' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='72' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='78' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='84' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='90' y='7' width='3' height='1' fill='%2322592b'/%3E%3Crect x='40' y='4' width='1' height='1' fill='%2339ff6a'/%3E%3Crect x='41' y='5' width='1' height='1' fill='%2339ff6a'/%3E%3Crect x='40' y='6' width='1' height='1' fill='%2339ff6a'/%3E%3Crect x='43' y='6' width='3' height='1' fill='%2339ff6a'/%3E%3C/svg%3E");
+  --particles: repeating-linear-gradient(180deg, transparent 0 2px, rgba(57, 255, 106, 0.07) 2px 3px);
+  --particles-anim: tb-flicker 0.12s steps(2) infinite;
+}
+
+/* Frostbite */
+:root[data-theme="frost"] {
+  color-scheme: light;
+  --bg: #eef4f8;
+  --bg-elevated: #e3edf3;
+  --bg-panel: #ffffff;
+  --bg-panel-2: #f3f8fb;
+  --bg-input: #ffffff;
+  --border: #d3e1ea;
+  --border-strong: #b8cddb;
+  --text: #102230;
+  --text-muted: #45606f;
+  --text-faint: #6a8595;
+  --accent: #0e7490;
+  --accent-strong: #0e7490;
+  --accent-hover: #0b5f76;
+  --accent-soft: rgba(14, 116, 144, 0.1);
+  --on-accent: #ffffff;
+  --good: #15803d;
+  --warn: #a16207;
+  --bad: #be123c;
+  --partial: #6d28d9;
+  --radius: 6px;
+  --shadow: 0 10px 28px rgba(16, 34, 48, 0.12);
+  --topbar-bg: #e6eff5;
+  --tooltip-bg: #ffffff;
+  --scroll-thumb: #b8cddb;
+  --row-dash: rgba(184, 205, 219, 0.9);
+  --font-head: var(--font);
+  --head-tracking: 0.01em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%23b8cddb'/%3E%3Crect x='6' y='5' width='10' height='2' fill='%23ffffff'/%3E%3Crect x='8' y='4' width='6' height='1' fill='%23ffffff'/%3E%3Crect x='6' y='6' width='10' height='1' fill='%23f3f8fb'/%3E%3Crect x='44' y='5' width='7' height='2' fill='%23ffffff'/%3E%3Crect x='46' y='4' width='3' height='1' fill='%23ffffff'/%3E%3Crect x='70' y='6' width='2' height='1' fill='%239fc3d6'/%3E%3Crect x='71' y='5' width='1' height='1' fill='%230e7490'/%3E%3Crect x='84' y='5' width='6' height='2' fill='%23ffffff'/%3E%3C/svg%3E");
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52' shape-rendering='crispEdges'%3E%3Crect x='6' y='6' width='1' height='1' fill='%238fb6cb'/%3E%3Crect x='24' y='22' width='2' height='2' fill='%23a9c8d8'/%3E%3Crect x='44' y='12' width='1' height='1' fill='%238fb6cb'/%3E%3Crect x='52' y='38' width='1' height='1' fill='%23a9c8d8'/%3E%3Crect x='14' y='44' width='2' height='2' fill='%238fb6cb'/%3E%3C/svg%3E");
+  --particles-anim: tb-fall 7s linear infinite;
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52' shape-rendering='crispEdges'%3E%3Crect x='34' y='4' width='1' height='1' fill='%23a9c8d8'/%3E%3Crect x='2' y='30' width='1' height='1' fill='%238fb6cb'/%3E%3Crect x='40' y='46' width='1' height='1' fill='%23a9c8d8'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-fall 11s linear infinite;
+}
+
+/* Sakura */
+:root[data-theme="sakura"] {
+  color-scheme: light;
+  --bg: #fdf6f7;
+  --bg-elevated: #f8ebee;
+  --bg-panel: #ffffff;
+  --bg-panel-2: #fbf1f3;
+  --bg-input: #ffffff;
+  --border: #f0dbe0;
+  --border-strong: #e2c2ca;
+  --text: #2d1a20;
+  --text-muted: #74505b;
+  --text-faint: #9a7782;
+  --accent: #be185d;
+  --accent-strong: #be185d;
+  --accent-hover: #9d174d;
+  --accent-soft: rgba(190, 24, 93, 0.09);
+  --on-accent: #ffffff;
+  --good: #15803d;
+  --warn: #a16207;
+  --bad: #b91c1c;
+  --partial: #6d4ab0;
+  --radius: 14px;
+  --shadow: 0 10px 28px rgba(80, 30, 45, 0.12);
+  --topbar-bg: #fbf0f2;
+  --tooltip-bg: #ffffff;
+  --scroll-thumb: #e2c2ca;
+  --row-dash: rgba(226, 194, 202, 0.9);
+  --font-head: ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif;
+  --head-tracking: 0.01em;
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%23e2c2ca'/%3E%3Crect x='10' y='5' width='1' height='2' fill='%239cc58f'/%3E%3Crect x='12' y='6' width='2' height='1' fill='%23f4a6bf'/%3E%3Crect x='30' y='6' width='2' height='1' fill='%23e879a6'/%3E%3Crect x='48' y='5' width='1' height='2' fill='%239cc58f'/%3E%3Crect x='49' y='4' width='1' height='1' fill='%23f4a6bf'/%3E%3Crect x='66' y='6' width='2' height='1' fill='%23f4a6bf'/%3E%3Crect x='84' y='5' width='1' height='2' fill='%239cc58f'/%3E%3Crect x='86' y='6' width='2' height='1' fill='%23e879a6'/%3E%3C/svg%3E");
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52' shape-rendering='crispEdges'%3E%3Crect x='6' y='8' width='2' height='1' fill='%23f4a6bf'/%3E%3Crect x='7' y='9' width='1' height='1' fill='%23e879a6'/%3E%3Crect x='30' y='26' width='2' height='1' fill='%23f4a6bf'/%3E%3Crect x='48' y='40' width='2' height='1' fill='%23e879a6'/%3E%3Crect x='18' y='44' width='1' height='1' fill='%23f4a6bf'/%3E%3C/svg%3E");
+  --particles-anim: tb-petal 9s linear infinite;
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52' shape-rendering='crispEdges'%3E%3Crect x='40' y='12' width='2' height='1' fill='%23f9c4d4'/%3E%3Crect x='12' y='30' width='2' height='1' fill='%23f4a6bf'/%3E%3Crect x='54' y='22' width='1' height='1' fill='%23e879a6'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-petal 13s linear infinite;
+}
+
+/* ---------- Topbar scene: ground strip and particles ---------- */
+
+:root[data-theme] .topbar {
+  background: var(--topbar-bg);
+}
+
+:root[data-theme] .topbar-terrain {
+  background: var(--terrain) repeat-x left bottom;
+}
+
+/* Two particle layers behind the cat. They come before the cat in paint order, so the cat stays on top. */
+:root[data-theme] .topbar-scene::before,
+:root[data-theme] .topbar-scene::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+
+:root[data-theme] .topbar-scene::before {
+  background: var(--particles, none);
+  animation: var(--particles-anim, none);
+}
+
+:root[data-theme] .topbar-scene::after {
+  background: var(--particles-2, none);
+  animation: var(--particles-2-anim, none);
+}
+
+/* Click-to-pause also pauses the particles (the * rule in styles.css doesn't reach pseudo-elements). */
+:root[data-theme] .topbar-scene--paused::before,
+:root[data-theme] .topbar-scene--paused::after {
+  animation-play-state: paused;
+}
+
+@keyframes tb-rise { from { background-position: 0 0; } to { background-position: 0 -52px; } }
+@keyframes tb-fall { from { background-position: 0 0; } to { background-position: 0 52px; } }
+@keyframes tb-petal { from { background-position: 0 0; } to { background-position: 60px 52px; } }
+@keyframes tb-drift { from { background-position: 0 0; } to { background-position: 80px -52px; } }
+@keyframes tb-twinkle { from { opacity: 0.25; } to { opacity: 1; } }
+@keyframes tb-flicker { from { opacity: 0.85; } to { opacity: 1; } }
+
+/* ---------- Bridge: colors styles.css hard-codes, now themed ---------- */
+
+:root[data-theme] body { font-family: var(--font); }
+
+:root[data-theme] :is(.screen-title, .detail-title) {
+  font-family: var(--font-head);
+  letter-spacing: var(--head-tracking);
+}
+
+:root[data-theme] :is(.panel-title, .section-heading, .empty-state-title, .item-group-head, .save-card-name, .quest-title, .item-tooltip-name) {
+  font-family: var(--font-head);
+}
+
+:root[data-theme] * { scrollbar-color: var(--scroll-thumb) transparent; }
+:root[data-theme] ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); background-clip: padding-box; }
+
+:root[data-theme] .tooltip-card { background: var(--tooltip-bg); }
+
+:root[data-theme] .btn--primary { color: var(--on-accent); }
+:root[data-theme] .btn--primary:hover { border-color: var(--accent-hover); background: var(--accent-hover); }
+:root[data-theme] .btn:hover { border-color: color-mix(in srgb, var(--border-strong) 70%, var(--text) 30%); }
+
+:root[data-theme] .nav-btn--active { border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+:root[data-theme] .item-card--selected { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent); }
+:root[data-theme] .banner--info,
+:root[data-theme] .sync-badge--selectSave { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+:root[data-theme] .csim-prayer { background: var(--accent-soft); }
+
+/* Dashed row separators */
+:root[data-theme] :is(.edge-row, .summary-row, .stat-row, .wave) { border-bottom-color: var(--row-dash); }
+:root[data-theme] :is(.drop-table td, .calc-table td, .combat-effect) { border-top-color: var(--row-dash); }
+
+/* Surfaces that used dark-only fills */
+:root[data-theme] .flow-node { box-shadow: 0 3px 12px color-mix(in srgb, var(--bg) 40%, rgba(0, 0, 0, 0.18)); }
+:root[data-theme] .flow-node--action { background: color-mix(in srgb, var(--good) 5%, var(--bg-panel)); }
+:root[data-theme] .slot-silhouette-inner {
+  background: var(--bg-panel-2);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-theme] .modal-backdrop { background: color-mix(in srgb, var(--bg) 65%, rgba(0, 0, 0, 0.4)); }
+:root[data-theme] .item-icon { background: color-mix(in srgb, var(--text) 3%, transparent); }
+
+/* Tone groups: each element picks a tone, then shares one tinted style */
+:root[data-theme] :is(.chip--good, .risk--safe, .flow-action-skill, .flow-tag--best, .quest-tag--ready, .astro-point--ready,
+  .flow-tag--good, .sync-badge--synced, .flow-node--satisfied, .flow-node--best, .calc-row--best td, .mastery-skill--ready,
+  .mastery-task--ready, .astro-eta-row--next, .save-card--current, .effect-chip--positive) { --tone: var(--good); }
+
+:root[data-theme] :is(.chip--warn, .risk--careful, .flow-tag--quest, .quest-tag--blocked, .astro-point--blocked,
+  .astro-req--unmet, .sync-badge--reading, .mock-pill, .edge-unavailable, .fact--cycle, .flow-node--cycle,
+  .legend-swatch--cycle, .banner--warn, .sim-log-species, .sim-log-collectable, .sim-log-rare) { --tone: var(--warn); }
+
+:root[data-theme] :is(.chip--bad, .risk--deadly, .flow-tag--locked, .sync-badge--error, .save-select-error, .sim-card--warn,
+  .sim-log-death, .effect-chip) { --tone: var(--bad); }
+
+:root[data-theme] .flow-node--partial { --tone: var(--partial); }
+:root[data-theme] .sync-badge--noSave { --tone: var(--text-muted); }
+
+/* Chips and pills: tinted border, fill and text */
+:root[data-theme] :is(.chip--good, .chip--warn, .chip--bad, .risk--safe, .risk--careful, .risk--deadly, .flow-action-skill,
+  .flow-tag--best, .flow-tag--good, .flow-tag--quest, .flow-tag--locked, .quest-tag--ready, .quest-tag--blocked,
+  .astro-point--ready, .astro-point--blocked, .mock-pill, .edge-unavailable, .fact--cycle, .banner--warn, .save-select-error) {
+  border-color: color-mix(in srgb, var(--tone) 42%, transparent);
+  background: color-mix(in srgb, var(--tone) 11%, transparent);
+  color: var(--tone);
+}
+:root[data-theme] :is(.flow-tag--good, .flow-tag--locked, .flow-tag--quest, .astro-req--unmet) { background: transparent; }
+
+/* Surfaces: tinted border and fill, text keeps its own color */
+:root[data-theme] :is(.sync-badge--synced, .sync-badge--reading, .sync-badge--error, .sync-badge--noSave, .sim-card--warn) {
+  border-color: color-mix(in srgb, var(--tone) 36%, transparent);
+  background: color-mix(in srgb, var(--tone) 9%, transparent);
+}
+:root[data-theme] :is(.flow-node--satisfied, .flow-node--partial) {
+  border-color: color-mix(in srgb, var(--tone) 55%, transparent) !important;
+  background: color-mix(in srgb, var(--tone) 8%, var(--bg-panel)) !important;
+}
+:root[data-theme] .flow-node--best {
+  border-color: color-mix(in srgb, var(--tone) 70%, transparent) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tone) 35%, transparent);
+}
+:root[data-theme] :is(.flow-node--cycle, .legend-swatch--cycle) { background: color-mix(in srgb, var(--tone) 9%, transparent); }
+:root[data-theme] :is(.calc-row--best td, .astro-eta-row--next) { background: color-mix(in srgb, var(--tone) 8%, transparent); }
+:root[data-theme] :is(.sim-log-death, .sim-log-species, .sim-log-collectable, .sim-log-rare) {
+  background: color-mix(in srgb, var(--tone) 11%, transparent);
+}
+:root[data-theme] .effect-chip { background: color-mix(in srgb, var(--tone) 11%, transparent); }
+:root[data-theme] .save-card--current { border-color: color-mix(in srgb, var(--tone) 45%, transparent); }
+:root[data-theme] .mastery-skill--ready { border-color: color-mix(in srgb, var(--tone) 55%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--tone) 20%, transparent); }
+:root[data-theme] .mastery-skill--ready.mastery-skill--active { background: color-mix(in srgb, var(--tone) 14%, transparent); }
+:root[data-theme] .mastery-task--ready { border-color: color-mix(in srgb, var(--tone) 60%, transparent); background: color-mix(in srgb, var(--tone) 8%, transparent); }
+:root[data-theme] .mastery-task--done .mastery-task-check { border-color: color-mix(in srgb, var(--good) 50%, transparent); }
+
+/* Light themes: the sync dot's glow and heavy overlays read as smudges on a light background */
+:root[data-theme="frost"] .sync-badge-dot,
+:root[data-theme="sakura"] .sync-badge-dot { box-shadow: none; }
+
+/* ---------- Per-theme extras ---------- */
+
+/* Terminal: square everything, uppercase headings, a soft phosphor glow on the accent */
+:root[data-theme="terminal"] *,
+:root[data-theme="terminal"] *::before,
+:root[data-theme="terminal"] *::after { border-radius: 0 !important; }
+:root[data-theme="terminal"] :is(.screen-title, .detail-title, .panel-title) { text-transform: uppercase; }
+:root[data-theme="terminal"] .btn--primary,
+:root[data-theme="terminal"] .nav-btn--active .nav-icon { text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
+
+/* Royal velvet: a thin gold rule under screen headers */
+:root[data-theme="royal"] .screen-header { box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 35%, transparent); }
+
+/* Astral: the active nav item glows faintly */
+:root[data-theme="astral"] .nav-btn--active { box-shadow: inset 2px 0 0 var(--accent), 0 0 14px var(--accent-soft); }
+
+/* Sakura: rounder chips and cards */
+:root[data-theme="sakura"] :is(.panel, .summary, .bank-panel, .slot) { border-radius: 16px; }
+
+/* ---------- Motion preference ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme] .topbar-scene::before,
+  :root[data-theme] .topbar-scene::after { animation: none; }
+}

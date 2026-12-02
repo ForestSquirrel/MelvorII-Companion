@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
+import { ThemePicker } from "./ThemePicker";
 import { TopbarScene } from "./TopbarScene";
 
 export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money";
@@ -69,6 +70,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
             );
           })}
           <div className="sidebar-footer">
+            <ThemePicker />
             {mock ? (
               <>
                 <div>Static screen templates</div>
