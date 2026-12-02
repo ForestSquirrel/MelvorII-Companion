@@ -27,6 +27,8 @@ public sealed class SaveWatcher : IDisposable
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>> Mastery { get; private set; }
         = new Dictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>>();
     public DateTime? ReadAtUtc { get; private set; }
+    /// <summary>Last write time (UTC) of the save file currently loaded; the game rewrites it every few seconds.</summary>
+    public DateTime? WrittenAtUtc => _lastWrite == default ? null : DateTime.SpecifyKind(_lastWrite, DateTimeKind.Utc);
     public string? Error { get; private set; }
     public bool Reading => _busy != 0;
     public event Action? Changed;

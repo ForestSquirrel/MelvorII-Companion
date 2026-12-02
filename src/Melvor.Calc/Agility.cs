@@ -125,18 +125,35 @@ public static class Agility
                 int q = Math.Max(1, (int)(ActionCtx.Num(x, "Quantity") * (1 + pctReward.Total)));
                 items.Add(new ItemRate(x.GetProperty("Item").GetString()!, runs * q, 1, q, "per run"));
             }
-        if (cj.TryGetProperty("TimedCompletionRewards", out var tr) && tr.ValueKind == JsonValueKind.Array)
+        if (cj.TryGetProperty("TimedCompletionRewards", out var tr) && tr.ValueKind == JsonValueKind.Array && n > 0)
         {
-            // Only the fastest tier the run beats rolls; uses the clean-run time.
-            double cleanMs = obstacles.Sum(o => o.T);
-            var tier = tr.EnumerateArray().OrderBy(x => ActionCtx.Num(x, "TimeInMS")).FirstOrDefault(x => cleanMs <= ActionCtx.Num(x, "TimeInMS"));
-            if (tier.ValueKind == JsonValueKind.Object)
-                foreach (var x in tier.GetProperty("Items").EnumerateArray())
+            // GrantTimedCompletionRewards: the run's time is counted from the last (re)start of the path; tiers are
+            // tried fastest first and only the first one the time beats rolls its chance (a miss gives nothing).
+            var tiers = tr.EnumerateArray().OrderBy(x => ActionCtx.Num(x, "TimeInMS")).ToList();
+            var dist = RunTimeDistribution(obstacles.Select(o => (o.P, o.Skip, o.Repeat, Ticks(o.T))).ToList());
+            var share = new double[tiers.Count];
+            foreach (var (ticks, prob) in dist)
+            {
+                double ms = ticks * TickMs;
+                int k = tiers.FindIndex(x => !(ms > ActionCtx.Num(x, "TimeInMS")));
+                if (k >= 0) share[k] += prob;
+            }
+            var parts = new List<string>();
+            for (int k = 0; k < tiers.Count; k++)
+            {
+                double limit = ActionCtx.Num(tiers[k], "TimeInMS") / 1000;
+                parts.Add($"under {limit:0.#}s: {share[k]:P1} of runs × {ActionCtx.Num(tiers[k], "Chance"):P1}");
+                if (share[k] <= 0 || !tiers[k].TryGetProperty("Items", out var ti) || ti.ValueKind != JsonValueKind.Array) continue;
+                foreach (var x in ti.EnumerateArray())
                 {
-                    double ch = ActionCtx.Num(tier, "Chance") * clean;
+                    double ch = share[k] * ActionCtx.Num(tiers[k], "Chance");
                     items.Add(new ItemRate(x.GetProperty("Item").GetString()!, runs * ch * ActionCtx.Num(x, "Quantity"), ch,
-                        (int)ActionCtx.Num(x, "Quantity"), $"run under {ActionCtx.Num(tier, "TimeInMS") / 1000:0.#}s"));
+                        (int)ActionCtx.Num(x, "Quantity"), $"run under {limit:0.#}s ({share[k]:P0} of runs)"));
                 }
+            }
+            double expectedTicks = dist.Sum(kv => kv.Key * kv.Value);
+            pa.Add("Timed rewards", expectedTicks * TickMs, "completing run's time since the last restart (fails before it restart the clock; "
+                + "repeats add time; skips and shortcuts take none); only the fastest tier it beats rolls: " + string.Join("; ", parts));
         }
         // Obstacle reward (ActiveAgilityCoursePath.RollNewObstacleReward / CollectCurrentObstacleReward): each
         // completion picks a uniformly random obstacle and rolls that obstacle's ObstacleRewards; the reward is
@@ -275,6 +292,52 @@ public static class Agility
             B[i] = (p * nB + (1 - p) * k * (1 - r)) / denom;
         }
         return B[0] >= 1 - 1e-12 ? 0 : Math.Clamp(A[0] / (1 - B[0]), 0, 1);
+    }
+
+    private const double TickMs = 1000.0 / 60;
+    private static long Ticks(double ms) => ms <= 0 ? 0 : Math.Max(1, (long)Math.Round(ms / TickMs, MidpointRounding.ToEven));
+
+    /// <summary>
+    /// Distribution of the completing run's time in ticks (ActiveAgilityCoursePath.CurrentTick, reset by every
+    /// restart): the path attempt that completes passes each obstacle after k tries (k − 1 failed tries that
+    /// rolled "repeat"), each try taking that obstacle's interval; a skipped obstacle (rolled on arrival after a
+    /// non-skipped completion) and a shortcut (interval 0) add nothing. Normalised over completing attempts.
+    /// </summary>
+    public static Dictionary<long, double> RunTimeDistribution(IReadOnlyList<(double P, double Skip, double Repeat, long Ticks)> obstacles)
+    {
+        int n = obstacles.Count;
+        var done = new Dictionary<long, double>();
+        if (n == 0) return done;
+        var at = new Dictionary<long, double>[n];
+        for (int i = 0; i < n; i++) at[i] = [];
+        at[0][0] = 1;
+        static void Add(Dictionary<long, double> d, long t, double p) => d[t] = d.GetValueOrDefault(t) + p;
+        for (int i = 0; i < n; i++)
+        {
+            var (p, _, r, ticks) = obstacles[i];
+            if (p <= 0) continue;
+            // Tries until a success without a restart: P(k) = ((1 − p)·r)^(k−1)·p.
+            var tries = new List<(long Extra, double P)>();
+            double q = (1 - p) * r, pk = p;
+            for (int k = 1; k <= 1000 && pk > 1e-15; k++, pk *= q) tries.Add((k * ticks, pk));
+            foreach (var (t, mass) in at[i])
+                foreach (var (extra, pt) in tries)
+                {
+                    long t2 = t + extra;
+                    double m = mass * pt;
+                    if (i == n - 1) { Add(done, t2, m); continue; }
+                    double skip = obstacles[i + 1].Skip;
+                    if (skip > 0)
+                    {
+                        if (i + 1 == n - 1) Add(done, t2, m * skip);
+                        else Add(at[i + 2], t2, m * skip);
+                    }
+                    Add(at[i + 1], t2, m * (1 - skip));
+                }
+        }
+        double total = done.Values.Sum();
+        if (total <= 0) return [];
+        return done.ToDictionary(kv => kv.Key, kv => kv.Value / total);
     }
 
     /// <summary>

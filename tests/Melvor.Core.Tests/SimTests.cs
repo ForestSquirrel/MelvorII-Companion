@@ -61,4 +61,56 @@ public class SimTests
         // 10 of every 11 minutes at double XP.
         Assert.InRange(r.XpGained / r.Hours, calc.XpPerHour * (1 + 10.0 / 11) * 0.95, calc.XpPerHour * (1 + 10.0 / 11) * 1.05);
     }
+
+    private static ModifierSet KoMajor2()
+    {
+        var m = new ModifierSet();
+        m.Add(new ModifierSource("Astrology", "KoMajor2"), TestEnv.Data.Get("AstrologyNode", "MelvorBase:KoMajor2")!.Json.GetProperty("Bonuses"));
+        return m;
+    }
+
+    [GameDataFact]
+    public void Same_area_pickpocketing_adds_the_other_npcs_loot()
+    {
+        var data = TestEnv.Data;
+        var herbalist = data.Get("ThievingRecipe", "MelvorBase:Herbalist")!;
+        var farmer = data.Get("ThievingRecipe", "MelvorBase:Farmer")!;
+        var mods = KoMajor2();
+        var with = Thieving.Calculate(data, herbalist, mods, 99);
+        var without = Thieving.Calculate(data, herbalist, NoMods, 99);
+        var f = Thieving.Calculate(data, farmer, mods, 99, sameArea: false);
+        Assert.Equal(0.1, with.Stats!.SameAreaChance, 9);
+        Assert.Equal(["MelvorBase:Farmer"], with.Stats.SameArea!.Select(t => t.Recipe.Id));
+        // Only NPCs (not the market's stall or chest), and extra loot = successes × 10 % × Farmer's success × its loot per success.
+        double rolls = without.AttemptsPerHour * without.SuccessChance * 0.1 * f.SuccessChance;
+        double fSuccesses = f.AttemptsPerHour * f.SuccessChance;
+        Assert.Equal(without.CurrencyPerHour + rolls * f.CurrencyPerHour / fSuccesses, with.CurrencyPerHour, 6);
+        Assert.Contains(with.Items, i => i.When == "same area");
+        // Fail-safe: the extra rolls never add damage or change XP.
+        Assert.Equal(without.DamagePerHour, with.DamagePerHour, 9);
+        Assert.Equal(without.XpPerHour, with.XpPerHour, 9);
+        // Below the level of the other NPC there's nothing to steal from.
+        Assert.Empty(Thieving.SameAreaRecipes(data, herbalist, 1));
+    }
+
+    [GameDataFact]
+    public void Thieving_sim_matches_the_calculator_with_same_area_pickpocketing()
+    {
+        var recipe = TestEnv.Data.Get("ThievingRecipe", "MelvorBase:Herbalist")!;
+        var mods = KoMajor2();
+        var calc = Thieving.Calculate(TestEnv.Data, recipe, mods, 99);
+        var survival = SurvivalInfo.For(mods, Thieving.Entity, 99, "MelvorBase:Shark");
+        var food = new SimFood("MelvorBase:Shark", long.MaxValue / 4, 10_000, 1, 0);
+        var r = new ThievingSim(recipe, (_, _) => calc.Stats!, ExperienceTable.XpForLevel(99), survival, food, [], id => id,
+            new SimStop(StopKind.Hours, 2000), seed: 11).Run();
+        Assert.InRange(r.Gained["MelvorBase:GoldPieces"] / r.Hours, calc.CurrencyPerHour * 0.97, calc.CurrencyPerHour * 1.03);
+        Assert.InRange(r.Counters["Same-area pickpockets"] / r.Counters["Successes"], 0.095, 0.105);
+        // Failed same-area rolls deal no damage: damage per hour is the main attempts' only.
+        Assert.InRange(r.Counters["Damage taken"] / r.Hours, calc.DamagePerHour * 0.95, calc.DamagePerHour * 1.05);
+        foreach (var item in calc.Items.Where(i => i.When == "same area" && i.PerHour > 5).Select(i => i.ItemId).Distinct())
+        {
+            double expected = calc.Items.Where(i => i.ItemId == item && i.When != "on completion").Sum(i => i.PerHour);
+            Assert.InRange(r.Gained.GetValueOrDefault(item) / r.Hours, expected * 0.95, expected * 1.05);
+        }
+    }
 }

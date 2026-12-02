@@ -24,8 +24,8 @@ export function initialsFor(name: string): string {
 }
 
 /**
- * Item artwork with a deterministic placeholder. The host does not serve icons
- * yet, so every image errors and the placeholder is what we actually see.
+ * Item artwork from the host's /icons cache, with a deterministic placeholder
+ * (initials) when the image is missing or fails to load.
  */
 export function ItemIcon({ icon, name, size = 32 }: ItemIconProps) {
   const [failed, setFailed] = useState(false);

@@ -226,14 +226,28 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         switch (key)
         {
             case "woodcutting":
-                notModelled.Add("Overgrowth effects");
+            {
+                string? ogOpt = options.GetValueOrDefault("overgrowth");
+                var ogMode = ogOpt switch { "on" => OvergrowthMode.On, "off" => OvergrowthMode.Off, _ => OvergrowthMode.FromSave };
+                var ogStacks = save?.Current?.ReadOvergrowth() ?? [];
+                opts.Add(new CalcOptionDto("overgrowth", "Overgrowth", [Choice("on", "Always on"), Choice("off", "Off")],
+                    ogOpt is "on" or "off" ? ogOpt : null, "From save",
+                    Hint: "Bushes with overgrowth stacks get +1 logs, +1 on-hit and +1 on-cut item quantity; each cut spends a stack. "
+                        + "From save: on where the save has stacks. Stacks are added by hits on other trees (application chance, e.g. Deedree major node 1)."));
+                var wc = Woodcutting.All(lk.Data, lk.Skills, mods, level, new OvergrowthSetup(ogMode, ogStacks));
+                bool anyRate = wc.Any(r => r.Overgrowth?.StacksPerHour > 0);
                 cols = [Col("interval", "Hit every", "seconds"), Col("health", "Health", "int"), Col("hits", "Hits / tree", "number", true),
-                    Col("output", "Logs / h", "number", true), Col("xp", "XP / h", "number", true, true)];
-                rows = Woodcutting.All(lk.Data, lk.Skills, mods, level).Select(r => Row(r.RecipeId, r.Name, r.Icon, null, r.LevelRequired,
+                    Col("output", "Logs / h", "number", true), Col("xp", "XP / h", "number", true, true),
+                    Col("og", "Overgrowth stacks", "int", true), Col("oglasts", "Stacks last", "hours", true),
+                    .. anyRate ? new[] { Col("ogph", "Overgrowth / h", "number", true) } : []];
+                rows = wc.Select(r => Row(r.RecipeId, r.Name, r.Icon, null, r.LevelRequired,
                     Req("WoodcuttingRecipe", r.RecipeId), Unlocked(state, "WoodcuttingRecipe", r.RecipeId, r.Unlocked),
-                    V(("interval", r.IntervalMs), ("health", r.MaxHealth), ("hits", r.HitsPerCut), ("output", r.LogsPerHour), ("xp", r.XpPerHour)),
+                    V(("interval", r.IntervalMs), ("health", r.MaxHealth), ("hits", r.HitsPerCut), ("output", r.LogsPerHour), ("xp", r.XpPerHour),
+                        ("og", r.Overgrowth is { AppliesHere: true } o ? o.Stacks : null), ("oglasts", r.Overgrowth?.HoursLeft),
+                        ("ogph", r.Overgrowth?.StacksPerHour > 0 ? r.Overgrowth.StacksPerHour : null)),
                     [new ItemRateDto(lk.Ref("Item", r.ProductId), r.LogsPerHour, 1, r.ProductQuantity, "per tree"), .. Items(r.ExtraItems)], [], r.Breakdown)).ToList();
                 break;
+            }
 
             case "fishing":
             {
@@ -246,10 +260,39 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                     Fishing.AddBait(fmods, bait);
                 }
                 opts.Add(new CalcOptionDto("bait", "Bait", baits.Select(b => lk.Ref("Item", b.Id)).ToList(), baitId));
-                notModelled.Add("Priority fish");
+
+                // Priority fish: the save's per spot (the game keeps a saved one even if the rank is lost), or a what-if fish.
+                string? prioOpt = options.GetValueOrDefault("priority");
+                var savedPrio = save?.Current?.ReadFishingPriorities() ?? [];
+                var fishRecipes = lk.Data.OfType("FishingRecipe").Where(r => lk.Skills.SkillOf("FishingRecipe", r.Id) == Fishing.Entity)
+                    .OrderBy(r => ActionCtx.LevelRequired(r, Fishing.Entity)).ToList();
+                var fishItems = fishRecipes.SelectMany(Fishing.FishOf).Distinct().ToList();
+                bool? prioMet = null;
+                string? prioReq = null;
+                foreach (var loc in lk.Data.OfType("FishingLocation"))
+                    if (loc.Json.TryGetProperty("PriorityRequirements", out var pr) && pr.ValueKind == JsonValueKind.Array && pr.GetArrayLength() > 0)
+                    {
+                        prioMet = pr.EnumerateArray().All(r => Auroras.RequirementMet(lk.Data, r, mods.Guild, state));
+                        prioReq = lk.Skills.DescribeRequirements(new GameObject(loc.Id, "FishingPriority", JsonDocument.Parse(
+                            $"{{\"Requirements\":{pr.GetRawText()}}}").RootElement));
+                        break;
+                    }
+                opts.Add(new CalcOptionDto("priority", prioMet == false ? "Priority fish (locked)" : "Priority fish",
+                    [Choice("off", "No priority"), .. fishItems.Select(i => lk.Ref("Item", i))],
+                    prioOpt == "off" || (prioOpt is not null && fishItems.Contains(prioOpt)) ? prioOpt : null, "From save",
+                    Hint: "Each cast first rolls the fish chance and the fish table; the priority fish is kept, anything else falls through to the normal roll. "
+                        + "A picked fish applies to every spot that has it; on a one-fish spot priority is a second fish roll. "
+                        + $"From save: each spot's own priority ({(savedPrio.Count == 0 ? "none set" : string.Join(", ", savedPrio.Select(kv => $"{lk.NameOf(kv.Key)} → {lk.Ref("Item", kv.Value).Name}")))}). "
+                        + (prioReq is null ? "" : $"Needs {prioReq} (Lifebinder Pool needs nothing)") + (prioMet == false ? " — not met, shown as a what-if." : ".")));
+                Func<string, string?> priority = prioOpt switch
+                {
+                    "off" => _ => null,
+                    null => id => savedPrio.GetValueOrDefault(id),
+                    _ => _ => prioOpt,
+                };
                 cols = [Col("interval", "Avg cast", "seconds"), Col("fish", "Fish chance", "percent", true), Col("xp", "XP / h", "number", true, true),
                     Col("gp", "Junk → GP / h", "number")];
-                rows = Fishing.All(lk.Data, lk.Skills, fmods, level).Select(r => Row(r.RecipeId, r.Name, r.Icon, r.Location, r.LevelRequired,
+                rows = Fishing.All(lk.Data, lk.Skills, fmods, level, priority).Select(r => Row(r.RecipeId, r.Name, r.Icon, r.Location, r.LevelRequired,
                     Req("FishingRecipe", r.RecipeId), Unlocked(state, "FishingRecipe", r.RecipeId, r.Unlocked),
                     V(("interval", (r.MinIntervalMs + r.MaxIntervalMs) / 2), ("fish", r.FishChance), ("xp", r.XpPerHour), ("gp", r.JunkGpPerHour)),
                     Items(r.Items), [], r.Breakdown)).ToList();
@@ -267,7 +310,6 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
             case "thieving":
             {
-                notModelled.Add("Same-area pickpocketing");
                 (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
                 survival = Survival(mods, state, skill.Entity, foodId);
                 var sv = survival;
@@ -276,7 +318,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                     Col("xp", "XP / h", "number", true, true), Col("gp", "Currency / h", "number", true), Col("maxhit", "Max hit", "int", true),
                     Col("damage", "Damage taken / h", "number"), foodCol];
                 groupRows = true;
-                rows = Thieving.All(lk.Data, lk.Skills, mods, level).Select(r =>
+                rows = Thieving.All(lk.Data, lk.Skills, mods, level, RecipeRequirements.OtherThanLevel(state)).Select(r =>
                 {
                     double maxHit = lk.Data.Get("ThievingRecipe", r.RecipeId) is { } tr ? ActionCtx.Num(tr.Json, "Damage") : 0;
                     var risk = sv.Risk(maxHit, r.SuccessChance < 1);
@@ -319,7 +361,6 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                             _ => $"{mode.Name} on: expected values — products are lost on the crafts that become offerings.{cats}",
                         });
                 }
-                if (mode is null) notModelled.Add("Alternative reward modes");
                 cols = !useMode ? CraftCols(steps: true) : mode is SacrificialAnvil ? AnvilCols() : OfferingCols();
                 rows = Artisan.All(lk.Data, lk.Skills, mods, skill.Entity, level, useMode ? mode : null).Select(r => CraftRow("ArtisanRecipe", r, state)).ToList();
                 break;
@@ -378,7 +419,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 bool bait = options.GetValueOrDefault("bait") == "on";
                 opts.Add(new CalcOptionDto("trapless", "Trapless where unlocked", [Choice("on", "Trapless where unlocked")], trapless ? "on" : null, Toggle: true, Hint: "Off: use traps"));
                 opts.Add(new CalcOptionDto("bait", "Preferred bait", [Choice("on", "Preferred bait")], bait ? "on" : null, Toggle: true, Hint: "Off: no bait"));
-                notModelled.Add("Surveying XP and insights");
+                notes.Add("Surveying gives no XP and no insights in this game version: the locations' survey XP and insight chance are in the data but the game never uses them.");
                 var journal = save?.Current is { } sv ? sv.ReadHuntingJournal() : new Dictionary<string, (bool, double)>();
                 cols = [Col("cycle", "Per catch", "seconds"), Col("track", "Track chance", "percent"), Col("trap", "Trap chance", "percent", true),
                     Col("steps", "Steps", "number"), Col("size", "Size ×", "number"), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
@@ -396,7 +437,6 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
             case "agility":
             {
-                notModelled.Add("Timed rewards use the clean-run time");
                 (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
                 survival = Survival(mods, state, skill.Entity, foodId);
                 var sv2 = survival;
@@ -435,10 +475,30 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 bool water = options.GetValueOrDefault("water") == "on";
                 opts.Add(new CalcOptionDto("compost", "Compost", composts.Select(c => lk.Ref("Item", c.Id)).ToList(), compost, "No compost"));
                 opts.Add(new CalcOptionDto("water", "Watered", [Choice("on", "Watered")], water ? "on" : null, Toggle: true, Hint: "Off: not watered"));
-                notModelled.Add("Automation (wine) costs, flower bonuses, the grain mill; rates are per plot");
+                string? flowerMode = options.GetValueOrDefault("flowers");
+                if (flowerMode is not ("none" or "pick")) flowerMode = null;
+                var allFlowers = Farming.Flowers(lk.Data).ToList();
+                var savedFlowers = save?.Current is { } sf ? Farming.FlowersFromSave(lk.Data, sf.ReadFarmingPlots(), mods) : [];
+                IReadOnlyList<FlowerBonus> flowers = flowerMode switch
+                {
+                    "none" => [],
+                    "pick" => allFlowers.Where(f => options.GetValueOrDefault("flower:" + f.Id) == "on")
+                        .Select(f => new FlowerBonus(f, 1, f.DisplayName ?? f.Id)).ToList(),
+                    _ => savedFlowers,
+                };
+                opts.Add(new CalcOptionDto("flowers", "Flowers", [Choice("none", "No flowers"), Choice("pick", "Pick flowers")], flowerMode, "From save",
+                    Hint: savedFlowers.Count == 0 ? "From save: no flower is growing or giving its bonus"
+                        : "From save: " + string.Join("; ", savedFlowers.Select(f => f.Label))));
+                if (flowerMode == "pick")
+                    foreach (var f in allFlowers)
+                        opts.Add(new CalcOptionDto("flower:" + f.Id, f.DisplayName ?? f.Id, [Choice("on", f.DisplayName ?? f.Id)],
+                            options.GetValueOrDefault("flower:" + f.Id) == "on" ? "on" : null, Toggle: true,
+                            Hint: "Full bonus (after it has grown): " + string.Join(", ", lk.Lines(f.Json.GetProperty("BonusesWhenGrown")).Select(l => l.Text))
+                                + ". Up to 4 flower plots."));
+                notModelled.Add("Automation (wine) costs, the grain mill; rates are per plot");
                 cols = [Col("cycle", "Cycle", "hours"), Col("harvests", "Harvests", "int"), Col("product", "Per harvest", "number"),
                     Col("output", "Product / h / plot", "number", true), Col("xp", "XP / h / plot", "number", true, true), Col("plots", "Plots", "int")];
-                rows = Farming.All(lk.Data, lk.Skills, mods, level, compost, water).Select(r => Row(r.RecipeId, r.Name, r.Icon, r.Category,
+                rows = Farming.All(lk.Data, lk.Skills, mods, level, compost, water, flowers).Select(r => Row(r.RecipeId, r.Name, r.Icon, r.Category,
                     r.LevelRequired, Req("FarmingRecipe", r.RecipeId), Unlocked(state, "FarmingRecipe", r.RecipeId, r.Unlocked),
                     V(("cycle", r.HoursPerCycle), ("harvests", r.Harvests), ("product", r.ProductPerHarvest), ("output", r.ProductPerHourPerPlot),
                         ("xp", r.XpPerHourPerPlot), ("plots", r.PlotsInCategory)),

@@ -132,7 +132,15 @@ public sealed record ItemDetailDto(
     /// <summary>Openable items (chests, geodes…): what one opening gives (one table roll + guaranteed items).</summary>
     IReadOnlyList<DropDto>? Contents,
     /// <summary>Set for pets (type "Pet"): what the pet does and how it is obtained.</summary>
-    PetInfoDto? Pet = null);
+    PetInfoDto? Pet = null,
+    /// <summary>Food items: healing and the bonuses while it is the selected food.</summary>
+    FoodDto? Food = null);
+
+/// <summary>
+/// Food capability: base healing, HP per food eaten in combat with the save's bonuses (null without a save),
+/// and the bonuses it gives while selected as food in <see cref="EffectsIn"/> (Combat, Thieving or Agility).
+/// </summary>
+public sealed record FoodDto(double BaseHealing, int? Healing, string? EffectsIn, IReadOnlyList<EffectLineDto> Effects);
 
 public sealed record SyncStatusDto(
     string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId,
@@ -178,7 +186,21 @@ public sealed record LiveDto(
     string? ActivityNote, IReadOnlyList<ObjectRefDto> Loadout, IReadOnlyList<LivePetDto> Pets,
     CalcRowDto? Activity, IReadOnlyList<LiveOpenableDto> Openables,
     /// <summary>Combat: XP per hour for each skill the fight trains (Attack, Hitpoints, Prayer…), with levels and time to next.</summary>
-    IReadOnlyList<LiveSkillXpDto>? SkillXp = null);
+    IReadOnlyList<LiveSkillXpDto>? SkillXp = null,
+    /// <summary>Every skill's aurora with its save state (active / held first). Display only.</summary>
+    IReadOnlyList<LiveAuroraDto>? Auroras = null,
+    /// <summary>When the save file was last written (UTC, file time; the header timestamp is local time); the trained skill's aurora timer counts down from here.</summary>
+    DateTime? SavedAt = null);
+
+/// <summary>
+/// A skill's aurora (RareBonusesEvent): Status "active" (bonuses on, a charge per minute of skilling), "held"
+/// (rolled, waiting for the player to activate it) or "none". SecondsLeft: skilling time the held charges last;
+/// SecondsToRoll: until the skill's 60 s timer next fires (it only runs while that skill is trained).
+/// </summary>
+public sealed record LiveAuroraDto(
+    string Id, string Name, string? Icon, string Skill, string SkillName, string? SkillIcon,
+    bool Unlocked, string? Requirement, string Status, int ChargesLeft, int Charges,
+    double? SecondsLeft, double? SecondsToRoll, double ChancePerRoll, bool Training, IReadOnlyList<EffectLineDto> Bonuses);
 
 /// <summary>One skill a combat fight trains: current level/XP, XP per hour and hours to the next level.</summary>
 public sealed record LiveSkillXpDto(string Entity, string Name, string? Icon, int Level, double Xp, double XpPerHour, double? HoursToNextLevel);

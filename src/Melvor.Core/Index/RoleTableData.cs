@@ -145,7 +145,6 @@ internal static class RoleTableData
         ["MasteryGuildTask|ConditionGoal<ItemStatistic>.Data.Item"] = Ref(Item),
         ["MasteryGuildTask|ConditionGoal<PetUnlocked>.Data.Pet"] = Ref("Pet"),
         ["MasteryGuildTask|ConditionGoal<RanchingAnimalStatistic>.Data.Animal"] = Ref("RanchingAnimal"),
-        ["MasteryGuildTask|Goal<ActionGainItem>.Data.Item"] = Ref(Item),
         ["MasteryGuildTask|Goal<ArtisanPreserveItem>.Data.Item"] = Ref(Item),
         ["MasteryGuildTask|Goal<CookRecipe>.Data.Recipe"] = Ref("CookingRecipe"),
         ["MasteryGuildTask|Goal<FiremakingBurnRecipe>.Data.Recipe"] = Ref("FiremakingRecipe"),

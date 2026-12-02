@@ -249,7 +249,9 @@ public abstract class SkillSim
 /// otherwise an attempt succeeds with the success chance. A failure rolls damage 1..Damage (unless
 /// avoided; auto-eat may follow; at 0 HP the player dies, loses a random toolbelt slot's item and
 /// thieving stops) and a stun unless avoided. A success rolls currency, common and rare loot, advances
-/// a stage (two on a skip) and, past the last stage, rolls completion loot and gives the XP.
+/// a stage (two on a skip) and, past the last stage, rolls completion loot and gives the XP. After the
+/// success's own loot, the same-area chance makes each other NPC in the location roll its own success and,
+/// on one, its currency/common/rare loot (no stage, XP, damage or stun).
 /// </summary>
 public sealed class ThievingSim : SkillSim
 {
@@ -314,13 +316,18 @@ public sealed class ThievingSim : SkillSim
         }
 
         Count("Successes");
-        if (Roll(_s.CurrencyChance) && _s.CurrencyId is { } cur)
+        Loot(_s, _common, _rare);
+        if (_s.SameArea is { Count: > 0 } targets && Roll(_s.SameAreaChance))
         {
-            long q = _s.CurrencyMax <= _s.CurrencyMin ? _s.CurrencyMin : _s.CurrencyMin + (long)(Rng.NextDouble() * (_s.CurrencyMax - _s.CurrencyMin + 1));
-            Gain(cur, q);
+            Count("Same-area pickpockets");
+            foreach (var t in targets)
+            {
+                if (!Roll(t.Stats.SuccessChance)) continue;
+                Count("Same-area steals");
+                var (common, rare) = Tables(t.Recipe);
+                Loot(t.Stats, common, rare);
+            }
         }
-        if (Roll(_s.CommonChance)) Drop(_common, "common", log: false);
-        if (Roll(_s.RareChance)) Drop(_rare, "rare", log: true);
         _stage += Roll(_s.SkipStage) ? 2 : 1;
         if (_stage > _s.Stages)
         {
@@ -333,12 +340,32 @@ public sealed class ThievingSim : SkillSim
         return Ticks(_s.IntervalMs);
     }
 
-    private void Drop(List<(string Item, int Min, int Max, int Weight)> table, string kind, bool log)
+    private readonly Dictionary<string, (List<(string Item, int Min, int Max, int Weight)> Common, List<(string Item, int Min, int Max, int Weight)> Rare)> _tables =
+        new(StringComparer.Ordinal);
+
+    private (List<(string Item, int Min, int Max, int Weight)> Common, List<(string Item, int Min, int Max, int Weight)> Rare) Tables(GameObject recipe) =>
+        _tables.TryGetValue(recipe.Id, out var t) ? t
+            : _tables[recipe.Id] = (DropTable(recipe.Json, "CommonDropTable"), DropTable(recipe.Json, "RareDropTable"));
+
+    /// <summary>AddPickpocketRewards: currency, common and rare rolls with these stats.</summary>
+    private void Loot(ThievingStats s, List<(string Item, int Min, int Max, int Weight)> common, List<(string Item, int Min, int Max, int Weight)> rare)
+    {
+        if (Roll(s.CurrencyChance) && s.CurrencyId is { } cur)
+        {
+            long q = s.CurrencyMax <= s.CurrencyMin ? s.CurrencyMin : s.CurrencyMin + (long)(Rng.NextDouble() * (s.CurrencyMax - s.CurrencyMin + 1));
+            Gain(cur, q);
+        }
+        if (Roll(s.CommonChance)) Drop(common, "common", log: false, s);
+        if (Roll(s.RareChance)) Drop(rare, "rare", log: true, s);
+    }
+
+    private void Drop(List<(string Item, int Min, int Max, int Weight)> table, string kind, bool log, ThievingStats? stats = null)
     {
         if (table.Count == 0) return;
+        var st = stats ?? _s;
         var d = RollWeighted(table, x => x.Weight);
-        int q = (int)Math.Floor(NextInclusive(d.Min, d.Max) * (1 + _s.Fortune / 100));
-        if (Roll(_s.Doubling)) q *= 2;
+        int q = (int)Math.Floor(NextInclusive(d.Min, d.Max) * (1 + st.Fortune / 100));
+        if (Roll(st.Doubling)) q *= 2;
         Gain(d.Item, q);
         Occur(d.Item, kind, $"{(kind == "rare" ? "Rare drop" : "Completion drop")}: {q} × {_name(d.Item)}", log);
     }

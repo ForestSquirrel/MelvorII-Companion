@@ -27,7 +27,8 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         // Idle character: no activity, but the pet and openable collections still apply.
         if (string.IsNullOrEmpty(header.ActiveEntityName))
             return new LiveDto(null, "Idle", null, null, null, null, "idle", null, 0, 0, null, null, null,
-                [], Pets(state, new Dictionary<string, double>()), null, Openables(current));
+                [], Pets(state, new Dictionary<string, double>()), null, Openables(current), null,
+                Auroras.Live(lk, current, state, null), save?.WrittenAtUtc);
 
         var entityId = ResolveEntity(header.ActiveEntityName, header.ActiveEntityIcon);
         string entityName = entityId is null ? header.ActiveEntityName : Skills.Name(entityId);
@@ -108,7 +109,8 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
             entityId, entityName, StripRes(header.ActiveEntityIcon),
             actionId, header.ActiveActionName, StripRes(header.ActiveActionIcon), kind,
             skillKey, level, xp, xpPerHour, hoursToNext, activityNote,
-            Loadout(current, entityId), Pets(state, xpRates), activity, Openables(current), skillXp);
+            Loadout(current, entityId), Pets(state, xpRates), activity, Openables(current), skillXp,
+            Auroras.Live(lk, current, state, entityId), save?.WrittenAtUtc);
     }
 
     /// <summary>

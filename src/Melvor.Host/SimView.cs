@@ -228,7 +228,7 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
         {
             case "thieving" when Data.Get("ThievingRecipe", actionId) is { } recipe:
             {
-                var calc = Thieving.Calculate(Data, recipe, mods, level);
+                var calc = Thieving.Calculate(Data, recipe, mods, level, RecipeRequirements.OtherThanLevel(state));
                 foreach (var i in calc.Items) rates[i.ItemId] = rates.GetValueOrDefault(i.ItemId) + i.PerHour;
                 if (calc.CurrencyId is { } cur) rates[cur] = calc.CurrencyPerHour;
                 return (rates, calc.XpPerHour);
@@ -324,8 +324,7 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
                 if (Data.Get("RareBonusesEvent", id) is { } ev)
                 {
                     var mods = PlayerModifiers.Build(Data, save?.Current);
-                    bool met = !ev.Json.TryGetProperty("Requirements", out var reqs) || reqs.ValueKind != JsonValueKind.Array
-                        || reqs.EnumerateArray().All(r => RequirementMet(r, mods, state));
+                    bool met = Auroras.RequirementsMet(Data, ev, mods.Guild, state);
                     list.Add(new SimTargetDto(id, ev.DisplayName ?? id, ev.Icon, met ? "aurora (60 s rolls)" : "aurora (needs Skilled Astrologer)",
                         met ? 60 * ActionCtx.Num(ev.Json, "Chance") : null, null));
                 }
@@ -369,7 +368,8 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
                 if (Data.Get("ThievingRecipe", req.Action) is not { } recipe) return null;
                 var (aurora, auroraMods) = AuroraFor(entity, mods, state);
                 var cache = new Dictionary<(int, bool), ThievingStats>();
-                ThievingStats At(int l, bool au) => cache.TryGetValue((l, au), out var s) ? s : cache[(l, au)] = Thieving.Calculate(Data, recipe, au ? auroraMods : mods, l).Stats!;
+                var otherReqs = RecipeRequirements.OtherThanLevel(state);
+                ThievingStats At(int l, bool au) => cache.TryGetValue((l, au), out var s) ? s : cache[(l, au)] = Thieving.Calculate(Data, recipe, au ? auroraMods : mods, l, otherReqs).Stats!;
                 (expected, expectedXp) = Expected(key, req.Action, mods, state, level, HuntingSetup.Default);
                 survival = SurvivalInfo.For(mods, entity, state?.Level("MelvorBase:Hitpoints") ?? 10, foodId);
                 SimFood? food = null;
@@ -472,34 +472,11 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     /// </summary>
     private (SimAurora? Aurora, ModifierSet WithBonuses) AuroraFor(string entity, ModifierSet mods, PlayerState? state)
     {
-        if (Data.Get(GameData.EntityConfigType, entity) is not { } cfg || !cfg.Json.TryGetProperty("GlobalTimedEvents", out var ge)
-            || ge.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).OfType<string>().Select(id => Data.Get("RareBonusesEvent", id)).FirstOrDefault(e => e is not null) is not { } ev)
-            return (null, mods);
-        bool met = !ev.Json.TryGetProperty("Requirements", out var reqs) || reqs.ValueKind != JsonValueKind.Array
-            || reqs.EnumerateArray().All(r => RequirementMet(r, mods, state));
-        if (!met) return (null, mods);
+        if (Auroras.For(Data, entity) is not { } ev || !Auroras.RequirementsMet(Data, ev, mods.Guild, state)) return (null, mods);
         var with = new ModifierSet();
         with.AddEntries(mods);
         if (ev.Json.TryGetProperty("Bonuses", out var b)) with.Add(new ModifierSource("Aurora", ev.DisplayName ?? ev.Id), b);
         return (new SimAurora(ev.Id, ev.DisplayName ?? ev.Id, ActionCtx.Num(ev.Json, "Chance"), (int)ActionCtx.Num(ev.Json, "Charges")), with);
-    }
-
-    /// <summary>A requirement, including Mastery Guild ranks (from the guild standing the modifiers were built with).</summary>
-    private bool RequirementMet(JsonElement r, ModifierSet mods, PlayerState? state)
-    {
-        if (ActionCtx.Str(r, "Type") == "MelvorBase:MasteryGuildRank" && r.TryGetProperty("Data", out var d))
-        {
-            string? rank = ActionCtx.Str(d, "Rank");
-            string? skill = d.TryGetProperty("Component", out var c) ? ActionCtx.Str(c, "Entity") : null;
-            if (rank is null || skill is null || Data.Get(GameData.EntityConfigType, skill) is not { } cfg
-                || !cfg.Json.TryGetProperty("MasteryGuildRanks", out var ranks)) return false;
-            var order = ranks.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).ToList();
-            var standing = mods.Guild.FirstOrDefault(g => g.Skill == skill);
-            return standing?.RankMin is { } have && order.IndexOf(have) >= order.IndexOf(rank) && order.IndexOf(rank) >= 0;
-        }
-        if (state is null) return true;
-        using var doc = JsonDocument.Parse($"[{r.GetRawText()}]");
-        return state.AllMet(doc.RootElement) == true;
     }
 
     /// <summary>Per-hour rate of every leaf astrology event (table entries weighted), for the targets list.</summary>

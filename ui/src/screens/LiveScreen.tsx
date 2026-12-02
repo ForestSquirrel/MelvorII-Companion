@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { AuroraBadge, AurorasCard } from "../components/Auroras";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { OpenableTooltipCard } from "../components/OpenableTooltipCard";
@@ -57,6 +58,7 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
   }
   const s = live.value;
   if (!s) return <p className="empty-inline">{live.error ?? "Reading your save…"}</p>;
+  const liveAurora = s.auroras?.find((a) => a.training);
 
   return (
     <div className="screen live-screen">
@@ -87,6 +89,7 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                     : `Level ${s.level}`}
                 </div>
               </div>
+              {liveAurora ? <AuroraBadge aurora={liveAurora} savedAt={s.savedAt} /> : null}
             </div>
 
             <div className="live-grid" style={{ marginTop: 16 }}>
@@ -142,9 +145,15 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
 
               {s.activity ? <RatesCard title="This activity gives / h" rates={s.activity.items} empty="No item drops." /> : null}
               {s.activity && s.activity.costs.length > 0 ? <RatesCard title="This activity spends / h" rates={s.activity.costs} /> : null}
+              {s.auroras && s.auroras.length > 0 ? <AurorasCard auroras={s.auroras} savedAt={s.savedAt} /> : null}
             </div>
           </>
         )}
+        {s.kind === "idle" && s.auroras && s.auroras.length > 0 ? (
+          <div className="live-grid" style={{ marginTop: 16 }}>
+            <AurorasCard auroras={s.auroras} savedAt={s.savedAt} />
+          </div>
+        ) : null}
 
         <div className="tabs tabs--inline live-collection-tabs" role="tablist" aria-label="Collection">
           <button

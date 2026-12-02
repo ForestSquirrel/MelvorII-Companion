@@ -50,11 +50,13 @@ public sealed record FightResult(
     IReadOnlyDictionary<string, double>? UsedPerHour = null, double PrayerXpPerHour = 0);
 
 /// <summary>
-/// Combat calculator (expected values): player and enemy stats from <see cref="CombatModel"/>, attacks
-/// per kill solved exactly over the enemy's HP when small enough (else HP ÷ mean damage + ½), enemy
-/// damage from its attack table (normal attack fills the remaining chance). Not modelled yet: combat
-/// effects (burn, poison, bleed…), weapon special attacks, ward, armour breaking, passives' effects,
-/// dungeon bonuses, loot modifiers.
+/// Combat calculator: player and enemy stats from <see cref="CombatModel"/>, then the fight run tick by tick
+/// in <see cref="CombatEngine"/> (combat effects, special attacks, ward, armour breaking, passives, dungeon
+/// waves, loot doubling). The closed form here (attacks per kill solved exactly over the enemy's HP when
+/// small enough, else HP ÷ mean damage + ½; enemy damage from its attack table, the normal attack filling
+/// the remaining chance) is only the quick estimate the engine's results replace: it ignores effects,
+/// special attacks, ward and armour. Not modelled: conditions on the fight's state (<see cref="PlayerCondition"/>
+/// returns null for those; the engine lists them as skipped).
 /// </summary>
 public static class CombatFight
 {

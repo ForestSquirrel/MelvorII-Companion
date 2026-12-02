@@ -140,6 +140,16 @@ export interface ToolbeltInfo {
   usedUp: string[];
 }
 
+/** Food: base healing, HP per food in combat with your bonuses, and the bonuses while it is your selected food. */
+export interface FoodInfo {
+  baseHealing: number;
+  /** Combat, with your save's healing bonuses (absent without a save). */
+  healing?: number;
+  /** Skill whose food slot the effects apply in (Combat, Thieving, Agility). */
+  effectsIn?: string;
+  effects: EffectLine[];
+}
+
 export interface InputRef {
   ref: ObjectRef;
   quantity?: number;
@@ -159,6 +169,8 @@ export interface ItemDetail extends ItemSummary {
   equipment?: EquipmentInfo;
   /** Present for skill/combat toolbelt items (skill gear, potions, utilities). */
   toolbelt?: ToolbeltInfo;
+  /** Present for food. */
+  food?: FoodInfo;
   /** Openable items: what one opening gives (one roll on the table + guaranteed items). */
   contents?: Drop[];
   /** Present for pets: what the pet does and how it is obtained. */
@@ -608,6 +620,37 @@ export interface LiveState {
   openables: LiveOpenable[];
   /** Combat: XP per hour for each skill the fight trains, fastest first. */
   skillXp?: LiveSkillXp[];
+  /** Every skill's aurora with its save state, active / held first. Display only. */
+  auroras?: LiveAurora[];
+  /** When the save was written (ISO, UTC); the trained skill's aurora timer counts down from here. */
+  savedAt?: string;
+}
+
+/**
+ * A skill's aurora (timed rare bonus). "active": bonuses on, one charge per minute of skilling;
+ * "held": rolled, waiting for you to activate it in game; "none": nothing rolled yet.
+ */
+export interface LiveAurora {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  skill: string;
+  skillName: string;
+  skillIcon?: IconPath;
+  /** Requirements met, so it can roll. */
+  unlocked: boolean;
+  requirement?: string;
+  status: "active" | "held" | "none";
+  chargesLeft: number;
+  charges: number;
+  /** Skilling time the held charges last, from the save. */
+  secondsLeft?: number;
+  /** Until the skill's 60 s timer next fires (it only runs while that skill is trained). */
+  secondsToRoll?: number;
+  chancePerRoll: number;
+  /** This is the skill being trained right now. */
+  training: boolean;
+  bonuses: EffectLine[];
 }
 
 /** One skill a combat fight trains (Attack, Hitpoints, Prayer…). */

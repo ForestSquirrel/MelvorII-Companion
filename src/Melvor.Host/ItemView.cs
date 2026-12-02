@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Melvor.Calc;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
+using Melvor.Core.Modifiers;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -169,7 +171,30 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             Index.CycleGroupOf(id),
             Equipment(i),
             Toolbelt(i),
-            Contents(id));
+            Contents(id),
+            Food: Food(i));
+    }
+
+    /// <summary>Food capability: base healing, combat healing per food with the save's bonuses, and its food bonuses.</summary>
+    public FoodDto? Food(GameObject item)
+    {
+        if (!item.Json.TryGetProperty("Capabilities", out var caps) || caps.ValueKind != JsonValueKind.Object
+            || !caps.TryGetProperty("MelvorBase:Food", out var f) || f.ValueKind != JsonValueKind.Object)
+            return null;
+        double baseHeal = f.TryGetProperty("BaseHealing", out var bh) && bh.ValueKind == JsonValueKind.Number ? bh.GetDouble() : 0;
+        string? where = null;
+        IReadOnlyList<EffectLineDto> effects = [];
+        if (f.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
+        {
+            if (b.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty("Entity", out var e)
+                && e.GetString() is { } entity)
+                where = Skills.Name(entity);
+            if (b.TryGetProperty("Modifiers", out var m) && m.ValueKind == JsonValueKind.Object) effects = lk.Lines(m);
+        }
+        int? healing = null;
+        if (save?.Current is { } current)
+            healing = SurvivalInfo.FoodStats(PlayerModifiers.Build(Data, current), "MelvorBase:Combat", item).HealPerFood;
+        return new FoodDto(baseHeal, healing, where, effects);
     }
 
     /// <summary>A pet's detail: what it does (its bonuses) and how it is obtained (its trigger).</summary>

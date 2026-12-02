@@ -1,4 +1,5 @@
-import type { EquipmentInfo, Stat, ToolbeltInfo } from "../api/types";
+import { formatNumber } from "../lib/format";
+import type { EquipmentInfo, FoodInfo, Stat, ToolbeltInfo } from "../api/types";
 import { EffectText } from "./EffectText";
 
 function groupStats(stats: Stat[]): [string, Stat[]][] {
@@ -105,6 +106,39 @@ export function ToolbeltPanel({ toolbelt }: { toolbelt: ToolbeltInfo }) {
             </ul>
           </div>
         ) : null}
+      </div>
+    </section>
+  );
+}
+
+export function FoodPanel({ food }: { food: FoodInfo }) {
+  const boosted = food.healing != null && food.healing !== food.baseHealing;
+  return (
+    <section className="panel equip-panel">
+      <header className="panel-head">
+        <div>
+          <h2 className="panel-title">Food</h2>
+          <p className="panel-subtitle">
+            Heals {formatNumber(food.baseHealing)} HP
+            {boosted ? ` · ${formatNumber(food.healing!)} HP per food in combat with your bonuses` : ""}
+          </p>
+        </div>
+      </header>
+      <div className="panel-body equip-body">
+        <div className="equip-effects">
+          <h3 className="role-title">Special effects{food.effectsIn ? ` (selected as ${food.effectsIn} food)` : ""}</h3>
+          {food.effects.length > 0 ? (
+            <ul className="effect-list">
+              {food.effects.map((e, i) => (
+                <li key={i}>
+                  <EffectText line={e} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="empty-inline">No special effects.</p>
+          )}
+        </div>
       </div>
     </section>
   );

@@ -207,6 +207,16 @@ switch (cmd)
             Console.WriteLine($"technique {t}: xp={txp}");
         var shortcuts = Melvor.Core.Saves.MoreProgressReader.ReadAgilityShortcuts(save);
         Console.WriteLine($"agility shortcuts: {shortcuts.Count}" + string.Concat(shortcuts.Select(x => $"\n  {x.Path} / {x.Obstacle}")));
+        Console.WriteLine($"bonfire: unlock bought={Melvor.Core.Saves.ProgressReader.ReadShopPurchases(save).ContainsKey("MelvorBase:UnlockBonfire")}, burning={Melvor.Core.Saves.MoreProgressReader.ReadActiveBonfire(save) ?? "-"}");
+        foreach (var (recipe, fish) in Melvor.Core.Saves.FishingReader.ReadFishingPriorities(save))
+            Console.WriteLine($"priority fish {recipe}: {fish}");
+        Console.WriteLine($"fishing recipes read: {(save.HasComponent("MelvorBase:Fishing", "Action") ? "yes" : "no")}");
+        foreach (var (tree, effects) in Melvor.Core.Saves.WoodcuttingReader.ReadOvergrowth(save))
+            Console.WriteLine($"overgrowth {tree}: {string.Join(", ", effects.Select(kv => $"{kv.Key}={kv.Value}"))}");
+        foreach (var fp in Melvor.Core.Saves.FarmingReader.ReadFarmingPlots(save))
+            Console.WriteLine($"farming plot {fp.Plot}: state={fp.State} recipe={fp.Recipe ?? "-"} left={fp.TicksLeft / 60.0 / 3600:0.##} h of {fp.WaitTicks / 60.0 / 3600:0.##} h");
+        foreach (var re in Melvor.Core.Saves.RareEventsReader.ReadRareEvents(save).Where(x => x.EventId is not null || x.TimerRunning))
+            Console.WriteLine($"rare events {re.EntityId}: active={re.EventId ?? "-"} activated={re.IsActivated} charges={re.ChargesLeft} timer={(re.TimerRunning ? "running" : "stopped")} {re.TicksLeft}/{re.WaitTicks}");
         var bank = Melvor.Core.Saves.BankReader.ReadBank(save);
         Console.WriteLine($"bank: {bank.Count} distinct items, {bank.Values.Sum()} total");
         foreach (var (item, q) in bank.OrderByDescending(kv => kv.Value).Take(10)) Console.WriteLine($"  {q,10}  {item}");

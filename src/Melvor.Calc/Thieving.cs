@@ -15,14 +15,21 @@ public sealed record ThievingResult(
 public sealed record ThievingStats(
     double IntervalMs, double SuccessChance, double StunMs, double StunAvoid, double DamageAvoid, int Damage,
     int Stages, double SkipStage, double XpPerCompletion, double CommonChance, double RareChance, double CurrencyChance,
-    string? CurrencyId, long CurrencyMin, long CurrencyMax, double Fortune, double Doubling);
+    string? CurrencyId, long CurrencyMin, long CurrencyMax, double Fortune, double Doubling,
+    double SameAreaChance = 0, IReadOnlyList<SameAreaTarget>? SameArea = null);
+
+/// <summary>Another NPC in the same location that a same-area pickpocket rolls (its own success and loot stats).</summary>
+public sealed record SameAreaTarget(GameObject Recipe, ThievingStats Stats);
 
 /// <summary>
 /// Thieving, ported from ThievingActionComponent / ThievingActionStats (0.11.6). Each attempt takes
 /// Interval and succeeds with min(1, (100 + stealth) / (100 + perception)). A failure deals damage and,
 /// unless avoided, stuns: the next wait is the stun interval with no action. A success rolls currency,
 /// common and rare loot (quantity × (1 + fortune/100), floored, doubling ×2) and advances one stage (two
-/// on a skip). Past the last stage: completion loot and XP. Not modelled: same-area pickpocketing.
+/// on a skip). Past the last stage: completion loot and XP.
+/// Same-area pickpocketing: after a success, SameAreaPickpocketChance (Ko major node 2: +10 % for NPCs) makes
+/// every other unlocked recipe of the same type in the location roll its own success; each success gives
+/// that recipe's currency/common/rare loot with its own stats. No stages, XP, damage or stun for those rolls.
 /// </summary>
 public static class Thieving
 {
@@ -30,11 +37,23 @@ public static class Thieving
     private const string StatsType = "MelvorBase:ThievingAction";
     private const double BaseStunInterval = 2000; // ThievingActionComponent.BaseStunInterval
 
-    public static IReadOnlyList<ThievingResult> All(GameData data, Skills skills, ModifierSet mods, int level) =>
+    /// <param name="otherRequirements">Requirements other than the level for a same-area target (e.g. read from the save); null: none.</param>
+    public static IReadOnlyList<ThievingResult> All(GameData data, Skills skills, ModifierSet mods, int level, Func<GameObject, bool>? otherRequirements = null) =>
         ActionCtx.Recipes(data, skills, "ThievingRecipe", Entity)
-            .Select(r => Calculate(data, r, mods, level)).OrderBy(r => r.LevelRequired).ToList();
+            .Select(r => Calculate(data, r, mods, level, otherRequirements)).OrderBy(r => r.LevelRequired).ToList();
 
-    public static ThievingResult Calculate(GameData data, GameObject recipe, ModifierSet mods, int level)
+    /// <summary>The other recipes a same-area pickpocket at <paramref name="recipe"/> rolls: same location and type, unlocked at this level.</summary>
+    public static IEnumerable<GameObject> SameAreaRecipes(GameData data, GameObject recipe, int level, Func<GameObject, bool>? otherRequirements = null)
+    {
+        string? category = ActionCtx.Str(recipe.Json, "Category"), type = ActionCtx.Str(recipe.Json, "RecipeType");
+        if (category is null || type is null) return [];
+        return data.OfType("ThievingRecipe").Where(o => o.Id != recipe.Id
+            && ActionCtx.Str(o.Json, "Category") == category && ActionCtx.Str(o.Json, "RecipeType") == type
+            && level >= ActionCtx.LevelRequired(o, Entity) && (otherRequirements?.Invoke(o) ?? true));
+    }
+
+    public static ThievingResult Calculate(GameData data, GameObject recipe, ModifierSet mods, int level,
+        Func<GameObject, bool>? otherRequirements = null, bool sameArea = true)
     {
         var j = recipe.Json;
         string? category = ActionCtx.Str(j, "Category");
@@ -131,6 +150,33 @@ public static class Thieving
             a.Add("Currency per success", curr * (lo + hi) / 2, $"{curr:P1} × average of {lo}–{hi}", ("FlatCurrencyReward", flatC), ("PercentCurrencyReward", pctC));
         }
 
+        // Same-area pickpocketing: per success, the chance × each other target's success × its loot per success.
+        var sameQ = a.Q("SameAreaPickpocketChance");
+        double sameChance = Math.Clamp(sameQ.Total, 0, 1);
+        var targets = new List<SameAreaTarget>();
+        var sameItems = new Dictionary<string, (double PerHour, int Qty)>(StringComparer.Ordinal);
+        if (sameArea && sameChance > 0)
+        {
+            foreach (var o in SameAreaRecipes(data, recipe, level, otherRequirements))
+            {
+                var or = Calculate(data, o, mods, level, null, sameArea: false);
+                targets.Add(new SameAreaTarget(o, or.Stats!));
+                double oSuccesses = or.AttemptsPerHour * or.SuccessChance;
+                if (oSuccesses <= 0) continue;
+                double rolls = successes * sameChance * or.SuccessChance; // target successes per hour
+                foreach (var it in or.Items.Where(i => i.When is "common" or "rare"))
+                {
+                    var prev = sameItems.GetValueOrDefault(it.ItemId);
+                    sameItems[it.ItemId] = (prev.PerHour + rolls * it.PerHour / oSuccesses, Math.Max(prev.Qty, it.Quantity));
+                }
+                if (or.CurrencyId is not null && or.CurrencyId == currency) currencyPerHour += rolls * or.CurrencyPerHour / oSuccesses;
+            }
+            a.Add("Same-area pickpocket", sameChance,
+                targets.Count == 0 ? "no other unlocked NPC here" :
+                $"after a success, each other NPC here rolls its own success: {string.Join(", ", targets.Select(t => $"{t.Recipe.DisplayName ?? t.Recipe.Id} {t.Stats.SuccessChance:P0}"))}",
+                ("SameAreaPickpocketChance", sameQ));
+        }
+
         // Damage: uniform 1..Damage on a failed attempt, unless avoided.
         var dmgAvoid = a.Q("DamageAvoidanceChance");
         double damage = ActionCtx.Num(j, "Damage");
@@ -143,10 +189,12 @@ public static class Thieving
             data.Get("ThievingRecipeType", type)?.DisplayName ?? Skills.Name(type), lvl, level >= lvl,
             interval, success, stealth, perception, stages, perCompletion, stun, xp, attempts, completions, completions * xp,
             currencyPerHour, currency, damagePerHour,
-            items.Select(kv => new ItemRate(kv.Key, kv.Value.PerHour, kv.Value.Chance, kv.Value.Qty, kv.Value.When)).ToList(),
+            [.. items.Select(kv => new ItemRate(kv.Key, kv.Value.PerHour, kv.Value.Chance, kv.Value.Qty, kv.Value.When)),
+                .. sameItems.Select(kv => new ItemRate(kv.Key, kv.Value.PerHour, 0, kv.Value.Qty, "same area"))],
             a.Breakdown,
             new ThievingStats(interval, success, stun, Math.Clamp(stunAvoid.Total, 0, 1), Math.Clamp(dmgAvoid.Total, 0, 1), (int)damage,
-                stages, Math.Clamp(skip.Total, 0, 1), xp, common, rare, curr, currency, (long)curLo, (long)curHi, fortune, dbl));
+                stages, Math.Clamp(skip.Total, 0, 1), xp, common, rare, curr, currency, (long)curLo, (long)curHi, fortune, dbl,
+                sameChance, targets));
     }
 
     /// <summary>Expected successes to pass <paramref name="stages"/> stages when a skip advances two.</summary>

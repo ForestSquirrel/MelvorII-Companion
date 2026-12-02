@@ -8,25 +8,35 @@ public sealed record FishingResult(
     string RecipeId, string Name, string? Icon, string? Location, int LevelRequired, bool Unlocked,
     double MinIntervalMs, double MaxIntervalMs, double FishChance, double DoublingChance,
     double XpPerAction, double ActionsPerHour, double XpPerHour, double JunkGpPerHour,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<StatBreakdown> Breakdown, string? PriorityItem = null);
 
 /// <summary>
 /// Fishing, ported from FishingActionComponent / FishingActionStats (0.11.6). Each cast waits a
 /// uniform random time in [min, max]; then fish (FishChance, else a junk reroll chance) picked by
 /// weight with a random quantity (doubling ×2), or 1 junk (+1 on doubling; turned into GP when
 /// JunkToGP &gt; 0); special items roll in ascending chance order, first hit wins, with a chance of a
-/// second special roll; XP every cast. Not modelled: the "priority fish" option.
+/// second special roll; XP every cast.
+/// Priority fish (RollForPriorityProduct): before the normal roll, a cast rolls the fish chance (no junk reroll)
+/// and the weighted fish; if that fish is the priority one it is caught, otherwise the cast continues with the
+/// normal roll. So P(priority) = f·w + (1 − f·w)·g·w, other fish (1 − f·w)·g·wᵢ, junk (1 − f·w)(1 − g), with
+/// f the fish chance, g = f + (1 − f)·reroll and w the weight shares. On a one-fish spot it is a second fish roll.
 /// </summary>
 public static class Fishing
 {
     public const string Entity = "MelvorBase:Fishing";
     private const string StatsType = "MelvorBase:FishingAction";
 
-    public static IReadOnlyList<FishingResult> All(GameData data, Skills skills, ModifierSet mods, int level) =>
+    /// <param name="priority">Priority fish item for a recipe id (null: none); ignored when the recipe doesn't have that fish.</param>
+    public static IReadOnlyList<FishingResult> All(GameData data, Skills skills, ModifierSet mods, int level, Func<string, string?>? priority = null) =>
         ActionCtx.Recipes(data, skills, "FishingRecipe", Entity)
-            .Select(r => Calculate(data, r, mods, level)).OrderBy(r => r.LevelRequired).ToList();
+            .Select(r => Calculate(data, r, mods, level, priority?.Invoke(r.Id))).OrderBy(r => r.LevelRequired).ToList();
 
-    public static FishingResult Calculate(GameData data, GameObject recipe, ModifierSet mods, int level)
+    /// <summary>Fish items a recipe can catch (RandomProducts), in data order.</summary>
+    public static IEnumerable<string> FishOf(GameObject recipe) =>
+        recipe.Json.TryGetProperty("RandomProducts", out var p) && p.ValueKind == JsonValueKind.Array
+            ? p.EnumerateArray().Select(x => ActionCtx.Str(x, "Item")).OfType<string>() : [];
+
+    public static FishingResult Calculate(GameData data, GameObject recipe, ModifierSet mods, int level, string? priorityItem = null)
     {
         var j = recipe.Json;
         string? location = ActionCtx.Str(j, "Location");
@@ -49,8 +59,19 @@ public static class Fishing
         var reroll = a.Q("JunkRerollChance");
         double baseFish = ActionCtx.Num(j, "FishChance");
         double fish = Math.Clamp((baseFish + flatFish.Total) * (1 + incFish.Total), 0, 1);
-        double gotFish = fish + (1 - fish) * Math.Clamp(reroll.Total, 0, 1);
-        a.Add("Fish chance", gotFish, $"({baseFish} + flat) × (1 + increased); a junk roll is rerolled into fish with the reroll chance",
+        double normalFish = fish + (1 - fish) * Math.Clamp(reroll.Total, 0, 1);
+
+        // Priority pre-roll: fish chance × the priority fish's weight share.
+        double totalWeight = j.TryGetProperty("RandomProducts", out var prods) && prods.ValueKind == JsonValueKind.Array
+            ? prods.EnumerateArray().Sum(p => ActionCtx.Num(p, "Weight")) : 0;
+        if (priorityItem is not null && !FishOf(recipe).Contains(priorityItem)) priorityItem = null;
+        double priorityShare = priorityItem is null || totalWeight <= 0 ? 0
+            : prods.EnumerateArray().Where(p => ActionCtx.Str(p, "Item") == priorityItem).Sum(p => ActionCtx.Num(p, "Weight")) / totalWeight;
+        double pre = fish * priorityShare;
+        double gotFish = pre + (1 - pre) * normalFish;
+        a.Add("Fish chance", gotFish, priorityItem is null
+                ? $"({baseFish} + flat) × (1 + increased); a junk roll is rerolled into fish with the reroll chance"
+                : $"priority pre-roll {pre:P2} (fish chance × {priorityShare:P1} share), then the normal roll ({normalFish:P2} with junk reroll)",
             ("FlatFishChance", flatFish), ("IncreasedFishChance", incFish), ("JunkRerollChance", reroll));
 
         var doubling = a.Q("DoublingChance");
@@ -65,11 +86,14 @@ public static class Fishing
         if (j.TryGetProperty("RandomProducts", out var products) && products.ValueKind == JsonValueKind.Array)
         {
             double total = products.EnumerateArray().Sum(p => ActionCtx.Num(p, "Weight"));
+            // Several entries of the same fish share the pre-roll: count it once, spread by weight.
             foreach (var p in products.EnumerateArray())
             {
                 double share = total > 0 ? ActionCtx.Num(p, "Weight") / total : 0;
+                string item = p.GetProperty("Item").GetString()!;
+                double chance = (1 - pre) * normalFish * share + (item == priorityItem ? fish * share : 0);
                 double qty = (ActionCtx.Num(p, "MinQuantity") + ActionCtx.Num(p, "MaxQuantity")) / 2;
-                items.Add(new ItemRate(p.GetProperty("Item").GetString()!, actions * gotFish * share * qty * (1 + dbl), gotFish * share, (int)qty, "per cast"));
+                items.Add(new ItemRate(item, actions * chance * qty * (1 + dbl), chance, (int)qty, item == priorityItem ? "per cast (priority)" : "per cast"));
             }
         }
         // Junk: 1 (+1 on doubling); JunkToGP converts it to GP instead.
@@ -116,7 +140,7 @@ public static class Fishing
         int lvl = ActionCtx.LevelRequired(recipe, Entity);
         return new FishingResult(recipe.Id, recipe.DisplayName ?? recipe.Id, recipe.Icon,
             location is null ? null : data.Get("FishingLocation", location)?.DisplayName, lvl, level >= lvl,
-            min, max, gotFish, dbl, xp, actions, actions * xp, junkGp, items, a.Breakdown);
+            min, max, gotFish, dbl, xp, actions, actions * xp, junkGp, items, a.Breakdown, priorityItem);
     }
 
     /// <summary>Bait items (FishingBait capability) for the bait picker.</summary>

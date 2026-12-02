@@ -16,8 +16,14 @@ public sealed record FarmingResult(
 /// (× 2 on doubling) and XP. Product = max(1, floor((base + flat) × (1 + %) × adjustment)), adjustment =
 /// 1 − (max(0, pest − pest protection) + max(0, disease − disease protection)) / 100. Compost and
 /// watering are options: they add the item's / category's templates for the plot. Seeds are spent per
-/// planting unless preserved. Not modelled: automation (wine) costs, flower bonuses, the grain mill.
+/// planting unless preserved. Flowers (recipes with BonusesWhenGrown) are never harvested: they grow for
+/// Interval giving their bonuses × PercentBonusesWhileGrowing (only if &gt; 0), then give them in full for
+/// GrownInterval and empty the plot; no product, no XP. Active flowers (<see cref="FlowerBonus"/>) add their
+/// bonuses to every farming row. Not modelled: automation (wine) costs, the grain mill.
 /// </summary>
+/// <summary>A flower plot's bonuses at <paramref name="Multiplier"/> (1 while providing, the growing % while growing).</summary>
+public sealed record FlowerBonus(GameObject Recipe, double Multiplier, string Label);
+
 public static class Farming
 {
     public const string Entity = "MelvorBase:Farming";
@@ -26,12 +32,56 @@ public static class Farming
     public static IEnumerable<GameObject> Composts(GameData data) =>
         data.OfType("Item").Where(i => i.Json.TryGetProperty("Capabilities", out var c) && c.TryGetProperty("MelvorBase:Compost", out _));
 
-    public static IReadOnlyList<FarmingResult> All(GameData data, Skills skills, ModifierSet mods, int level, string? compost, bool water) =>
-        ActionCtx.Recipes(data, skills, "FarmingRecipe", Entity)
+    public static bool IsFlower(GameObject recipe) =>
+        recipe.Json.TryGetProperty("BonusesWhenGrown", out var b) && b.ValueKind == JsonValueKind.Object;
+
+    public static IEnumerable<GameObject> Flowers(GameData data) => data.OfType("FarmingRecipe").Where(IsFlower);
+
+    /// <summary>PercentBonusesWhileGrowing for a flower (its share of the bonuses while it grows; 0 without nodes).</summary>
+    public static double GrowingMultiplier(GameData data, GameObject recipe, ModifierSet mods)
+    {
+        string? category = ActionCtx.Str(recipe.Json, "Category");
+        string? plot = data.OfType("FarmingPlot").FirstOrDefault(p => ActionCtx.Str(p.Json, "Category") == category)?.Id;
+        return new ActionCtx(mods, Entity, StatsType, "Passive", ("Recipe", recipe.Id), ("Plot", plot), ("Category", category))
+            .Q("PercentBonusesWhileGrowing").Total;
+    }
+
+    /// <summary>Flower bonuses from the save's plots: providing → full, growing → × PercentBonusesWhileGrowing when &gt; 0.</summary>
+    public static IReadOnlyList<FlowerBonus> FlowersFromSave(GameData data, IEnumerable<Melvor.Core.Saves.FarmingPlotSave> plots, ModifierSet mods)
+    {
+        var list = new List<FlowerBonus>();
+        foreach (var p in plots)
+        {
+            if (p.Recipe is null || data.Get("FarmingRecipe", p.Recipe) is not { } r || !IsFlower(r)) continue;
+            string name = r.DisplayName ?? r.Id;
+            string plotName = data.Get("FarmingPlot", p.Plot)?.DisplayName ?? p.Plot;
+            double hours = p.TicksLeft / 60.0 / 3600;
+            if (p.State == Melvor.Core.Saves.FarmingPlotSave.ProvidingBonus)
+                list.Add(new FlowerBonus(r, 1, $"{name} ({plotName}, {hours:0.#} h left)"));
+            else if (p.State == Melvor.Core.Saves.FarmingPlotSave.Growing && GrowingMultiplier(data, r, mods) is var g && g > 0)
+                list.Add(new FlowerBonus(r, g, $"{name} growing ({plotName}, × {g:P0}, {hours:0.#} h to full)"));
+        }
+        return list;
+    }
+
+    public static IReadOnlyList<FarmingResult> All(GameData data, Skills skills, ModifierSet mods, int level, string? compost, bool water,
+        IReadOnlyList<FlowerBonus>? flowers = null)
+    {
+        if (flowers is { Count: > 0 })
+        {
+            var with = new ModifierSet();
+            with.AddEntries(mods);
+            foreach (var f in flowers)
+                with.Add(new ModifierSource("Flower", f.Label), f.Recipe.Json.GetProperty("BonusesWhenGrown"), f.Multiplier);
+            mods = with;
+        }
+        return ActionCtx.Recipes(data, skills, "FarmingRecipe", Entity)
             .Select(r => Calculate(data, r, mods, level, compost, water)).OrderBy(r => r.LevelRequired).ThenBy(r => r.Name).ToList();
+    }
 
     public static FarmingResult Calculate(GameData data, GameObject recipe, ModifierSet baseMods, int level, string? compost, bool water)
     {
+        if (IsFlower(recipe)) return Flower(data, recipe, baseMods, level);
         var j = recipe.Json;
         string? category = ActionCtx.Str(j, "Category");
         var cat = category is null ? null : data.Get("FarmingCategory", category);
@@ -112,5 +162,40 @@ public static class Farming
         int lvl = ActionCtx.LevelRequired(recipe, Entity);
         return new FarmingResult(recipe.Id, recipe.DisplayName ?? recipe.Id, recipe.Icon, cat?.DisplayName, lvl, level >= lvl,
             cycleMs / 3_600_000, harvests, product, adjustment, dbl, xp, cyclesPerHour * harvests * xp, perHour, plots.Count, items, costs, a.Breakdown);
+    }
+
+    /// <summary>A flower row: no harvest (no product, no XP); cycle = grow + grown, bonus uptime over a replanting cycle.</summary>
+    private static FarmingResult Flower(GameData data, GameObject recipe, ModifierSet mods, int level)
+    {
+        var j = recipe.Json;
+        string? category = ActionCtx.Str(j, "Category");
+        var cat = category is null ? null : data.Get("FarmingCategory", category);
+        var plots = data.OfType("FarmingPlot").Where(p => ActionCtx.Str(p.Json, "Category") == category).ToList();
+        var a = new ActionCtx(mods, Entity, StatsType, "Passive", ("Recipe", recipe.Id), ("Plot", plots.FirstOrDefault()?.Id), ("Category", category));
+        var flatI = a.Q("FlatInterval");
+        var pctI = a.Q("PercentInterval");
+        double grow = Math.Floor((ActionCtx.Num(j, "BaseInterval") + flatI.Total) * (1 + pctI.Total));
+        double grown = ActionCtx.Num(j, "GrownInterval");
+        var growingQ = a.Q("PercentBonusesWhileGrowing");
+        double g = Math.Max(0, growingQ.Total);
+        double cycle = grow + grown;
+        a.Add("Cycle", cycle / 3_600_000, $"grow {grow / 3_600_000:0.##} h, then gives its bonus for {grown / 3_600_000:0.##} h and the plot empties; never harvested (no product, no XP)",
+            ("FlatInterval", flatI), ("PercentInterval", pctI));
+        double uptime = cycle > 0 ? (grown + grow * g) / cycle : 0;
+        a.Add("Bonus uptime", uptime, $"averaged over a replanting cycle: (grown + grow × {g:P0} while growing) / cycle; applies to all of Farming",
+            ("PercentBonusesWhileGrowing", growingQ));
+        var pres = a.Q("PreservationChance");
+        double keep = Math.Clamp(pres.Total, 0, 1);
+        var costs = new List<IngredientRate>();
+        double cyclesPerHour = cycle > 0 ? 3_600_000 / cycle : 0;
+        if (j.TryGetProperty("Ingredients", out var ing) && ing.TryGetProperty("Items", out var its))
+            foreach (var it in its.EnumerateArray())
+            {
+                double q = Math.Max(1, (int)ActionCtx.Num(it, "Quantity")) * (1 - keep);
+                costs.Add(new IngredientRate(it.GetProperty("Item").GetString()!, "Item", q, q * cyclesPerHour));
+            }
+        int lvl = ActionCtx.LevelRequired(recipe, Entity);
+        return new FarmingResult(recipe.Id, recipe.DisplayName ?? recipe.Id, recipe.Icon, cat?.DisplayName, lvl, level >= lvl,
+            cycle / 3_600_000, 0, 0, 1, 0, 0, 0, 0, plots.Count, [], costs, a.Breakdown);
     }
 }

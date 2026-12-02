@@ -42,7 +42,8 @@ public sealed record HuntingStats(
 /// steps again. A catch gives products and XP × the size multiplier (average 0.9 + journal level / 100),
 /// doubled products on a rare species plus its extra products. Trap and bait are calculator options.
 /// Journal level bonuses apply to the animal; trap fail bonuses stack once per failed attempt and reset
-/// on a catch (solved exactly over the attempt number). Not modelled: surveying XP/insights.
+/// on a catch (solved exactly over the attempt number). Surveying gives no XP or insights: HuntingLocation's
+/// BaseSurveyingExperience and BaseInsightsChance are data-only (unused by the game in 0.11.7 and 0.11.8).
 /// </summary>
 public static class Hunting
 {

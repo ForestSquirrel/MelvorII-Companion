@@ -4219,6 +4219,108 @@ button.sync-badge:focus-visible,
   text-align: right;
 }
 
+/* Auroras (Live & Stats; display only) */
+.aurora-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.aurora-badge--active {
+  border-color: var(--good);
+  color: var(--text);
+  background: color-mix(in srgb, var(--good) 14%, transparent);
+}
+
+.aurora-badge--held {
+  border-color: var(--warn);
+  color: var(--text);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+.aurora-status {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.aurora-status--active {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 16%, transparent);
+}
+
+.aurora-status--held {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+
+.aurora-row {
+  cursor: default;
+}
+
+.aurora-group {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aurora-icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.aurora-icon {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+.aurora-icon--training {
+  border-color: var(--accent);
+}
+
+.aurora-icon--locked {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+.aurora-tip {
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aurora-tip-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.aurora-tip-name {
+  font-weight: 600;
+}
+
+.aurora-tip-lines {
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .live-skill-xp {
   display: inline-flex;
   align-items: center;

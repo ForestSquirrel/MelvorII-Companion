@@ -20,8 +20,10 @@ public static class PlayerModifiers
     /// any skill. Skill-local state (agility obstacles/techniques, fishing bait, hunting, ranching,
     /// farming plots, thieving locations) only affects its own skill and is listed by that skill's
     /// calculator; prayers, combat areas/passives, food and spells are combat-only (Phase 3).
+    /// Auroras (rare timed bonus events) are out of scope for the calculators by design: Live &amp; Stats only
+    /// displays them (FINDINGS.md §13), and the skill simulators roll them as a what-if.
     /// </summary>
-    public static readonly string[] Pending = ["Rare bonus events (temporary)"];
+    public static readonly string[] Pending = [];
 
     /// <param name="toolbeltOverride">
     /// Per skill entity, toolbelt slots to replace (slot id → item id, or null for an empty slot), e.g. a
