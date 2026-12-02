@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
+import { TopbarScene } from "./TopbarScene";
 
 export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money";
 
@@ -39,17 +40,8 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            MC
-          </span>
-          <span className="brand-text">
-            <span className="brand-name">Melvor Calc</span>
-            <span className="brand-sub">Desktop companion</span>
-          </span>
-        </div>
+        <TopbarScene status={status} />
         {mock ? <span className="mock-pill">Mock data</span> : null}
-        <div className="topbar-spacer" />
         <SyncStatusBadge status={status} onClick={onStatusClick} />
       </header>
 

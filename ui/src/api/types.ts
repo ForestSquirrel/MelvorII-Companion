@@ -388,6 +388,11 @@ export interface SyncStatus {
   message?: string;
   /** Id of the selected save (uuid from save_<uuid>.sav). */
   saveId?: string;
+  /** Skill/entity the character is training, e.g. "Woodcutting" or "Combat". */
+  activeSkill?: string;
+  /** Active action, e.g. "Oak Tree" (the enemy name in combat). */
+  activeAction?: string;
+  activeActionIcon?: IconPath;
 }
 
 /** One save slot, from its header only. GET /api/saves. */

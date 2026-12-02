@@ -78,7 +78,10 @@ public static class ToolHost
             watcher?.Current?.Header.CharacterName,
             StatusState(selection, watcher),
             watcher?.Error,
-            selection?.SelectedId));
+            selection?.SelectedId,
+            NullIfEmpty(watcher?.Current?.Header.ActiveEntityName),
+            NullIfEmpty(watcher?.Current?.Header.ActiveActionName),
+            NullIfEmpty(LiveView.StripRes(watcher?.Current?.Header.ActiveActionIcon))));
         api.MapGet("/saves", () => selection is null
             ? new SaveListDto(null, [])
             : new SaveListDto(selection.SelectedId, selection.List().Select(SaveDto).ToList()));
@@ -168,6 +171,8 @@ public static class ToolHost
         }
         return app;
     }
+
+    private static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
 
     private static string StatusState(SaveSelection? selection, SaveWatcher? watcher)
     {

@@ -135,7 +135,8 @@ public sealed record ItemDetailDto(
     PetInfoDto? Pet = null);
 
 public sealed record SyncStatusDto(
-    string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId);
+    string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId,
+    string? ActiveSkill = null, string? ActiveAction = null, string? ActiveActionIcon = null);
 
 public sealed record SaveSummaryDto(
     string Id, string? CharacterName, string? Gamemode, string? SavedAt, string FileModifiedAt,

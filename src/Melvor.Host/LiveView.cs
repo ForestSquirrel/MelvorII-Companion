@@ -265,7 +265,8 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         return null;
     }
 
-    private static string? StripRes(string? icon) =>
+    /// <summary>Icon path with the Godot "res://" prefix removed, as the icon cache keys it.</summary>
+    internal static string? StripRes(string? icon) =>
         icon is not null && icon.StartsWith("res://", StringComparison.Ordinal) ? icon["res://".Length..] : icon;
 
     private static bool NameMatches(string? a, string? b) =>

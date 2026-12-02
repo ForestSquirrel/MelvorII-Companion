@@ -6,6 +6,8 @@ export const mockSyncStatus: SyncStatus = {
   saveReadAt: "2026-11-17T09:42:13Z",
   characterName: "Aria the Unlucky",
   state: "synced",
+  activeSkill: "Woodcutting",
+  activeAction: "Oak Tree",
 };
 
 /** Badge states, useful when previewing the sync badge in isolation. */

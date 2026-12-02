@@ -110,43 +110,180 @@ p {
   background: linear-gradient(180deg, #171e29, #131922);
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+/* Animated cat scene (TopbarScene.tsx): fills the space left of the sync badge. */
+.topbar-scene {
+  position: relative;
+  flex: 1;
+  align-self: stretch;
+  min-width: 120px;
+  overflow: hidden;
 }
 
-.brand-mark {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  background: linear-gradient(145deg, var(--accent), #4d6bb8);
-  color: #0a0f18;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.03em;
+.topbar-terrain {
+  position: absolute;
+  right: 0;
+  bottom: 6px;
+  left: 0;
+  height: 8px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%23263041'/%3E%3Crect x='10' y='5' width='2' height='2' fill='%232b3a2f'/%3E%3Crect x='13' y='4' width='2' height='3' fill='%23304634'/%3E%3Crect x='46' y='5' width='5' height='2' fill='%23354259'/%3E%3Crect x='47' y='4' width='3' height='1' fill='%233d4b63'/%3E%3Crect x='74' y='6' width='2' height='1' fill='%232b3a2f'/%3E%3Crect x='77' y='5' width='2' height='2' fill='%23304634'/%3E%3C/svg%3E") repeat-x left bottom;
 }
 
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
+.cat-mover {
+  position: absolute;
+  bottom: 7px;
+  left: 0;
+  line-height: 0;
 }
 
-.brand-name {
-  font-size: 13.5px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+.cat-sprite {
+  display: block;
+  overflow: hidden;
 }
 
-.brand-sub {
+/* Frame strips (Frames in TopbarScene.tsx): duration, steps(n) and --strip are set inline. */
+.cat-strip {
+  animation: cat-strip 1s infinite;
+}
+@keyframes cat-strip {
+  from { transform: translateX(0); }
+  to { transform: translateX(var(--strip)); }
+}
+
+.cat-eye {
+  animation: cat-blink 4.3s infinite;
+}
+/* Group/eye toggles use opacity: a child's visibility would override a hidden parent. */
+@keyframes cat-blink {
+  0%, 95.9% { opacity: 1; }
+  96%, 98% { opacity: 0; }
+  98.1%, 100% { opacity: 1; }
+}
+
+/* Roaming: walk right, sit and turn, walk back, sit and turn. */
+.cat-mover--roam {
+  animation: cat-roam 24s linear infinite;
+}
+.cat-flip {
+  transform-origin: center;
+}
+.cat-flip--left {
+  transform: scaleX(-1);
+}
+.cat-flip--roam {
+  animation: cat-roam-flip 24s infinite;
+}
+.cat-roam-walk {
+  animation: cat-roam-walk 24s infinite;
+}
+.cat-roam-sit {
+  animation: cat-roam-sit 24s infinite;
+}
+@keyframes cat-roam {
+  0% { left: 0; }
+  42% { left: calc(100% - 36px); }
+  50% { left: calc(100% - 36px); }
+  92% { left: 0; }
+  100% { left: 0; }
+}
+@keyframes cat-roam-flip {
+  0%, 45.9% { transform: scaleX(1); }
+  46%, 95.9% { transform: scaleX(-1); }
+  96%, 100% { transform: scaleX(1); }
+}
+@keyframes cat-roam-walk {
+  0%, 41.9% { opacity: 1; }
+  42%, 49.9% { opacity: 0; }
+  50%, 91.9% { opacity: 1; }
+  92%, 100% { opacity: 0; }
+}
+@keyframes cat-roam-sit {
+  0%, 41.9% { opacity: 0; }
+  42%, 49.9% { opacity: 1; }
+  50%, 91.9% { opacity: 0; }
+  92%, 100% { opacity: 1; }
+}
+
+/* The action's game icon, next to the cat at the action spot. */
+.topbar-prop {
+  position: absolute;
+  bottom: 7px;
+  line-height: 0;
+  transform-origin: center bottom;
+  animation: prop-pop 0.45s ease-out both;
+}
+.topbar-prop-art {
+  opacity: 0.75;
+  transition: opacity 0.4s ease;
+}
+.topbar-prop--active {
+  opacity: 1;
+}
+/* A new spot: the prop springs up out of the ground. */
+@keyframes prop-pop {
+  0% { opacity: 0; transform: scale(0.2, 0); }
+  60% { opacity: 1; transform: scale(1.1, 1.15); }
+  100% { opacity: 1; transform: none; }
+}
+.topbar-prop--active.topbar-prop--swing {
+  animation: prop-hit-late 1s infinite;
+}
+.topbar-prop--active.topbar-prop--attack {
+  animation: prop-hit-mid 1s infinite;
+}
+.topbar-prop--active.topbar-prop--cast {
+  animation: prop-bob 1s infinite ease-in-out;
+}
+.topbar-prop--active.topbar-prop--craft {
+  animation: prop-tap 1s infinite;
+}
+@keyframes prop-hit-late {
+  0%, 66% { transform: none; }
+  72% { transform: translateX(calc(2px * var(--hit-dir, 1))) rotate(calc(5deg * var(--hit-dir, 1))); }
+  82% { transform: translateX(calc(-1px * var(--hit-dir, 1))) rotate(calc(-2deg * var(--hit-dir, 1))); }
+  90%, 100% { transform: none; }
+}
+@keyframes prop-hit-mid {
+  0%, 33% { transform: none; filter: none; }
+  38% { transform: translateX(calc(3px * var(--hit-dir, 1))); filter: brightness(1.8); }
+  48% { transform: translateX(calc(-1px * var(--hit-dir, 1))); filter: none; }
+  56%, 100% { transform: none; }
+}
+@keyframes prop-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1px); }
+}
+@keyframes prop-tap {
+  0%, 50% { transform: none; }
+  56% { transform: translateY(1px) scaleY(0.94); }
+  70%, 100% { transform: none; }
+}
+
+.topbar-scene-label {
+  position: absolute;
+  top: 50%;
+  right: 10px;
   color: var(--text-faint);
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+}
+.topbar-scene:hover .topbar-scene-label {
+  opacity: 1;
+}
+
+/* Click-to-pause (the scene ignores prefers-reduced-motion on purpose, see TopbarScene.tsx). */
+.topbar-scene {
+  cursor: pointer;
+}
+.topbar-scene:focus-visible {
+  outline-offset: -2px;
+}
+.topbar-scene--paused * {
+  animation-play-state: paused !important;
 }
 
 .mock-pill {
@@ -158,10 +295,6 @@ p {
   font-size: 10px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-}
-
-.topbar-spacer {
-  flex: 1;
 }
 
 .sync-badge {
