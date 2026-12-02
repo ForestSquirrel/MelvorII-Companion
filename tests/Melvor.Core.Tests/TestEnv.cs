@@ -1,6 +1,8 @@
 using Melvor.Core.Data;
 using Melvor.Core.Extraction;
 using Melvor.Core.Index;
+using Xunit.Abstractions;
+using Xunit.Sdk;
 
 namespace Melvor.Core.Tests;
 
@@ -54,11 +56,21 @@ public sealed class GameDataFactAttribute : FactAttribute
 }
 
 /// <summary>Fact that needs a real save file; skipped when none is found.</summary>
-public sealed class SaveFactAttribute : FactAttribute
+[TraitDiscoverer("Melvor.Core.Tests.SaveFactTraitDiscoverer", "Melvor.Core.Tests")]
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class SaveFactAttribute : FactAttribute, ITraitAttribute
 {
     public SaveFactAttribute()
     {
         if (TestEnv.CacheDir is null || TestEnv.NewestSave is null)
             Skip = "No save file or no game-data cache (set MELVOR_SAVE / MELVOR_CACHE).";
+    }
+}
+
+public sealed class SaveFactTraitDiscoverer : ITraitDiscoverer
+{
+    public IEnumerable<KeyValuePair<string, string>> GetTraits(IAttributeInfo traitAttribute)
+    {
+        yield return new("Category", "SaveFact");
     }
 }

@@ -11,3 +11,6 @@ ui/dist/
 ui/*.tsbuildinfo
 publish/
 settings.json
+
+PLAN.md
+FINDINGS.md
