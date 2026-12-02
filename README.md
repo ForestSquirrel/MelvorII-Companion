@@ -1,9 +1,8 @@
-# Melvor Calc
+# MelvorII Companion
 
 A local, offline companion app for **Melvor Idle 2**. It reads the game data straight from your
 own install and your save file automatically, and computes skilling and combat rates with the
-game's own formulas (ported from the game code). It's a faster, save-aware take on the web
-calculator at <https://mi2.ziboune.com>.
+game's own formulas (ported from the game code).
 
 > Fan-made tool, not affiliated with or endorsed by Games By Malcs. No game data or art ships with
 > it: everything is extracted from **your** installed copy on first run.
@@ -23,11 +22,20 @@ calculator at <https://mi2.ziboune.com>.
 - **Money making**: the best GP per hour you can make right now.
 - Themes, including two light ones.
 
+| | |
+|---|---|
+| ![Calculators: rates per action, with every counted bonus](docs/screenshots/calculators.png) | ![Combat simulator](docs/screenshots/combat-sim.png) |
+| **Calculators**: expand a row to see every bonus that was counted | **Combat sim**: gear, food, run conditions, best loadout |
+| ![Acquisition tree](docs/screenshots/tree.png) | ![Money making](docs/screenshots/money.png) |
+| **Acquisition tree**: the fastest ways to get an item | **Money making**: GP per hour, ranked |
+| ![Items database](docs/screenshots/items.png) | ![Live & Stats in the Sakura theme](docs/screenshots/live-sakura.png) |
+| **Items**: every item, grouped by source | **Live & Stats** (Sakura theme) |
+
 The save file is only ever **read**. The app never writes to it.
 
 ## Download and run (Windows)
 
-1. Get `MelvorCalc.exe` from the [Releases](../../releases) page. It's a single standalone exe,
+1. Get `MelvorIICompanion.exe` from the [Releases](../../releases) page. It's a single standalone exe,
    with no install and no .NET needed.
 2. Run it. It finds the game through Steam (or asks you for the folder containing `Melvor2.exe`),
    extracts the game data and icons on first run, and opens the newest save it finds.
@@ -38,7 +46,7 @@ Requirements:
 - The Microsoft Edge **WebView2 Runtime**, which Windows 11 already has; the app tells you if it's missing.
 - Melvor Idle 2 installed through Steam.
 
-Extracted data goes to `%LOCALAPPDATA%\MelvorCalc\cache`. For a portable setup, put an empty
+Extracted data goes to `%LOCALAPPDATA%\MelvorIICompanion\cache`. For a portable setup, put an empty
 `portable.txt` next to the exe (or start it with `--portable`); the cache then lives beside the exe.
 
 ## Building from source
@@ -51,7 +59,7 @@ Tools you need:
 ```bash
 dotnet build                 # all projects; warnings are errors
 dotnet test                  # unit tests (see below)
-tools/publish.sh             # builds the React UI, then publishes publish/MelvorCalc.exe
+tools/publish.sh             # builds the React UI, then publishes publish/MelvorIICompanion.exe
 ```
 
 `publish.sh` cross-publishes the Windows exe from Linux/WSL as well as from Windows.
@@ -94,3 +102,20 @@ agent notes.
 GitHub Actions (`.github/workflows/release.yml`) does the following:
 - On every push and PR to `main`: runs lint and the tests, then builds the exe.
 - On a pushed tag such as `v1.2.3`: also attaches the exe to a GitHub Release.
+
+## License
+
+[MIT](LICENSE). Melvor Idle 2, its data and its art belong to Games By Malcs; none of it is
+included here.
+
+## Declaration of GenAI usage
+
+The author thanks:
+- **Claude Opus 5.5** and **DeepSeek-V4-Pro**, for help with digging through the game data,
+  implementation and co-authoring.
+- **Gemini Hydrogen** and **Nano Banana**, for app icon ideas.
+
+## Acknowledgements
+
+- Sam Altman, for leaving some DRAM for non-OpenAI models.
+- Jensen Huang, for facilitating ~~(vibe)~~ agentic coding with his GPUs.

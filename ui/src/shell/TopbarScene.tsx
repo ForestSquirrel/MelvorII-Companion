@@ -510,7 +510,7 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
     ? [status.activeSkill, status.activeAction].filter(Boolean).join(" · ")
     : status.activeSkill
       ? status.activeSkill
-      : "Melvor Calc";
+      : "MelvorII Companion";
 
   let mover: ReactNode;
   if (phase === "act" && pose) {
@@ -560,7 +560,7 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
       role="button"
       tabIndex={0}
       aria-pressed={paused}
-      aria-label={`Melvor Calc: ${label}. ${paused ? "Resume" : "Pause"} animation`}
+      aria-label={`MelvorII Companion: ${label}. ${paused ? "Resume" : "Pause"} animation`}
       title={`${label} (click to ${paused ? "resume" : "pause"})`}
       onClick={togglePause}
       onKeyDown={(e) => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the React UI and publishes the standalone Windows exe to ./publish/MelvorCalc.exe.
+# Builds the React UI and publishes the standalone Windows exe to ./publish/MelvorIICompanion.exe.
 # Works from WSL/Linux (cross-publish) or Git Bash on Windows.
 # Run it (`tools/publish.sh`); sourcing also works and leaves your shell options untouched.
 

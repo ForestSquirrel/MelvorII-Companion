@@ -21,7 +21,7 @@ DTOs, never DOM/React.
 | Mode | UI source | API |
 |---|---|---|
 | **Development** | Vite dev server (`npm run dev`) in a browser | Vite proxies `/api` and `/icons` to `127.0.0.1:5177` (`ui/vite.config.ts`) |
-| **Packaged** | `ui/dist` embedded in `MelvorCalc.exe` as resources | Host serves the files itself via `ManifestEmbeddedFileProvider` |
+| **Packaged** | `ui/dist` embedded in `MelvorIICompanion.exe` as resources | Host serves the files itself via `ManifestEmbeddedFileProvider` |
 
 The host detects the mode from `ToolHostOptions.UiFiles` (null in dev, an embedded file provider
 in the packaged exe). `src/Melvor.App` builds the embedded provider; `Melvor.Cli` runs the same

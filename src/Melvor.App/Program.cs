@@ -24,7 +24,7 @@ internal static class Program
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            MessageBox.Show($"Melvor Calc needs the Microsoft Edge WebView2 Runtime.\n\nInstall it from:\n{WebView2Download}",
+            MessageBox.Show($"MelvorII Companion needs the Microsoft Edge WebView2 Runtime.\n\nInstall it from:\n{WebView2Download}",
                 "WebView2 Runtime missing", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -51,7 +51,7 @@ internal static class Program
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            MessageBox.Show($"Could not read game data from\n{gameDir}\n\n{e.Message}", "Melvor Calc",
+            MessageBox.Show($"Could not read game data from\n{gameDir}\n\n{e.Message}", "MelvorII Companion",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 3;
         }
@@ -83,7 +83,7 @@ internal static class Program
         while (dlg.ShowDialog() == DialogResult.OK)
         {
             if (File.Exists(Path.Combine(dlg.SelectedPath, GameExtractor.ExeName))) return dlg.SelectedPath;
-            MessageBox.Show($"{GameExtractor.ExeName} was not found in that folder.", "Melvor Calc");
+            MessageBox.Show($"{GameExtractor.ExeName} was not found in that folder.", "MelvorII Companion");
         }
         return null;
     }
