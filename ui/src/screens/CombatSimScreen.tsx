@@ -266,7 +266,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                   {action?.slayerTasks?.length ? (
                     <p className="sim-hint">
                       <SlayerTaskMark tasks={action.slayerTasks} /> Current Slayer task ({slayerTaskText(action.slayerTasks)}): "on a Slayer task" bonuses apply, and kills give Slayer XP
-                      and coins until the task is done (with "Slayer task" ticked: every kill, without end).
+                      and coins, until the task's remaining kills are done (then the bonuses end too). With "Slayer task" ticked the task never
+                      ends.
                     </p>
                   ) : null}
                 </section>

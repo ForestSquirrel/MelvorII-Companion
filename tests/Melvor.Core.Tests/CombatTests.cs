@@ -507,6 +507,51 @@ public class SlayerTaskTests
         Assert.Equal(on.Kills * Math.Max(1L, (long)(0.1 * Math.Pow(hp, 1.15))), on.Drops[CombatEngine.SlayerCoins], 6);
     }
 
+    /// <summary>The Harpy Bow's "on a Slayer task" max hit in the engine's current fight modifiers.</summary>
+    private static double HarpyMaxHit(CombatEngine e) => e.FightMods
+        .Query("MelvorBase:Character", "PercentMaxHit", new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Player") })
+        .Counted.Where(x => x.Source.Name.Contains("Harpy")).Sum(x => x.Value);
+
+    private static CombatEngine HarpyRun(bool toggle, IReadOnlyDictionary<string, int>? left, params string[] masters)
+    {
+        var data = TestEnv.Data;
+        var enemy = data.OfType("Enemy").Where(e => !(e.Json.TryGetProperty("Passives", out var p) && p.GetArrayLength() > 0))
+            .MinBy(e => CombatModel.Compute(data, CombatFight.EnemySetup(e, CombatFight.EnemyStances(e)[0].Stance, new ModifierSet())).MaxHitpoints)!;
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+        var mods = new ModifierSet();
+        PlayerModifiers.AddEquipment(data, mods, new HashSet<string> { "MelvorBase:HarpyBow" });
+        var targets = new Dictionary<string, IReadOnlyList<string>> { [enemy.Id] = masters };
+        // Fights with an Iron Sword; the Harpy Bow's bonuses (its "on a Slayer task" max hit) are only added as modifiers.
+        var l = new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:IronSword" }, "MelvorBase:Slash", null, [], null, toggle, targets);
+        return new CombatEngine(new CombatSetupInput(data, levels, l, mods, enemy, null, null, SlayerKillsLeft: left), 7);
+    }
+
+    [GameDataFact]
+    public void On_a_slayer_task_bonuses_end_when_the_save_task_is_done()
+    {
+        var e = HarpyRun(false, new Dictionary<string, int> { ["MelvorBase:Kuren"] = 5 }, "MelvorBase:Kuren");
+        e.Run(x => x.Tally.Kills >= 1, (long)(50 * CombatEngine.TicksPerHour));
+        Assert.Equal(0.02, HarpyMaxHit(e), 9);
+        e.Run(x => x.Tally.SlayerTaskKills >= 5 && x.Tally.Kills >= 8, (long)(50 * CombatEngine.TicksPerHour));
+        Assert.Equal(0, HarpyMaxHit(e));
+        Assert.Empty(e.FightLoadout.SlayerTargets!);
+        Assert.Contains(e.Log, x => x.Text.Contains("bonuses end"));
+    }
+
+    [GameDataFact]
+    public void On_a_slayer_task_bonuses_stay_with_the_toggle_or_another_unfinished_task()
+    {
+        var toggle = HarpyRun(true, null, "MelvorBase:Kuren");
+        toggle.Run(x => x.Tally.Kills >= 10, (long)(50 * CombatEngine.TicksPerHour));
+        Assert.Equal(0.02, HarpyMaxHit(toggle), 9);
+
+        // Kuren's task ends after 2 kills; Allevia's (no count: without end) keeps the enemy a task.
+        var two = HarpyRun(false, new Dictionary<string, int> { ["MelvorBase:Kuren"] = 2 }, "MelvorBase:Kuren", "MelvorBase:Allevia");
+        two.Run(x => x.Tally.Kills >= 6, (long)(50 * CombatEngine.TicksPerHour));
+        Assert.Equal(0.02, HarpyMaxHit(two), 9);
+        Assert.DoesNotContain(two.Log, x => x.Text.Contains("bonuses end"));
+    }
+
     [GameDataFact]
     public void A_save_task_stops_paying_after_its_remaining_kills()
     {

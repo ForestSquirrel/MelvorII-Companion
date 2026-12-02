@@ -155,6 +155,12 @@ public sealed class CombatEngine
     private readonly GameData _data;
     private readonly CombatDefs _defs;
     private readonly CombatSetupInput _in;
+
+    /// <summary>
+    /// The loadout the fight's conditions see: the input's, minus the save's slayer tasks once they are done (the game
+    /// gives the master a new random task, so "on a Slayer task" bonuses on this enemy end).
+    /// </summary>
+    private CombatLoadout _loadout;
     private readonly Random _rng;
     private readonly Fighter _p = new(true), _e = new(false);
     private readonly List<Fighter> _effectOrder = [];
@@ -199,6 +205,10 @@ public sealed class CombatEngine
     private readonly int _respawnMs;
     public CombatTally Tally { get; } = new();
     public List<SimLogEntry> Log { get; } = [];
+
+    /// <summary>For tests: the loadout the fight's conditions see now, and the current enemy's fight modifiers.</summary>
+    internal CombatLoadout FightLoadout => _loadout;
+    internal ModifierSet FightMods => _ctx.Base;
     /// <summary>Bonuses with a condition the engine doesn't evaluate (left out).</summary>
     public IReadOnlyCollection<string> Skipped => _skipped;
     public bool OutOfFood => _food is not null && _foodLeft <= 0;
@@ -210,6 +220,7 @@ public sealed class CombatEngine
     public CombatEngine(CombatSetupInput input, int? seed)
     {
         _in = input;
+        _loadout = input.Loadout;
         _data = input.Data;
         _defs = CombatDefs.Of(_data);
         _rng = seed is { } s ? new Random(s) : new Random();
@@ -440,7 +451,7 @@ public sealed class CombatEngine
     /// <summary>The fight's modifiers without the triangle/elements (those apply while fighting), combat stats only.</summary>
     private ModifierSet BaseMods(ModifierSet playerMods, GameObject enemy)
     {
-        var m = CombatFight.FightModifiers(_data, playerMods, _in.Loadout, enemy, _in.Area, _imbuementGone ? null : _in.ImbuementId);
+        var m = CombatFight.FightModifiers(_data, playerMods, _loadout, enemy, _in.Area, _imbuementGone ? null : _in.ImbuementId);
         if (_toolsGone.Count > 0)
         {
             // A used-up toolbelt or worn item's bonuses (PlayerModifiers names them "Combat toolbelt: <item>" / "Equipment: <item>").
@@ -493,7 +504,7 @@ public sealed class CombatEngine
         foreach (var e in effects)
             mods.Add(new ModifierSource("Effect", $"{e.Def.Name} on {(e.Target.IsPlayer ? "you" : "the enemy")}"), e.Def.Modifiers!.Value, e.ModMult,
                 new Dictionary<string, string> { ["Component"] = ModifierSet.ComponentKey(CombatFight.Entity, e.Target.IsPlayer ? "Player" : "Enemy") });
-        var p = CombatModel.Compute(_data, CombatFight.PlayerSetup(_data, _levels, _in.Loadout, mods, Darkness));
+        var p = CombatModel.Compute(_data, CombatFight.PlayerSetup(_data, _levels, _loadout, mods, Darkness));
         var en = CombatModel.Compute(_data, CombatFight.EnemySetup(_ctx.Enemy, _enemyStance, mods));
         string dp = _p.DamageType, de = _e.DamageType;
         return new StatState
@@ -744,6 +755,7 @@ public sealed class CombatEngine
     /// </summary>
     private void SlayerTaskKill(int baseMaxHp)
     {
+        bool finished = false;
         foreach (var master in _in.Loadout.SlayerMastersFor(_ctx.Enemy.Id))
         {
             int left = master is not null && _slayerLeft.TryGetValue(master, out int l) ? l : int.MaxValue;
@@ -759,10 +771,27 @@ public sealed class CombatEngine
             {
                 _slayerLeft[master] = left - times;
                 if (left - times <= 0)
+                {
+                    finished = true;
                     Log.Add(new SimLogEntry(Tally.Hours, "level", SlayerEntity,
                         $"Slayer task done ({_data.Get("SlayerMaster", master)?.DisplayName ?? master}): no more Slayer XP from this enemy"));
+                }
             }
         }
+        if (finished) EndSlayerTask(_ctx.Enemy.Id);
+    }
+
+    /// <summary>
+    /// Every save task on this enemy is done (none with the "Slayer task" toggle, whose tasks never end): it is no
+    /// longer a task, so "on a Slayer task" bonuses stop (FightingSlayerTaskCondition) and the fight is rebuilt.
+    /// </summary>
+    private void EndSlayerTask(string enemyId)
+    {
+        if (_loadout.SlayerTask || _loadout.SlayerTargets is not { } targets || !targets.TryGetValue(enemyId, out var masters)) return;
+        if (masters.Any(m => !_slayerLeft.TryGetValue(m, out int left) || left > 0)) return;
+        _loadout = _loadout with { SlayerTargets = targets.Where(kv => kv.Key != enemyId).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal) };
+        Log.Add(new SimLogEntry(Tally.Hours, "level", SlayerEntity, "No Slayer task on this enemy any more: \"on a Slayer task\" bonuses end"));
+        RebuildContexts();
     }
 
     private (double XpFlat, double XpPct, double CoinPct, double CoinFlat) SlayerStats(string? master)
@@ -1246,7 +1275,7 @@ public sealed class CombatEngine
             double ward = S(enemy ? _e : _p).BaseMaxWard;
             return (min is null || ward >= min) && (max is null || ward <= max);
         }
-        return CombatFight.PlayerCondition(_data, _in.Loadout, cond, _enemyObj?.Id, _in.Area) == true;
+        return CombatFight.PlayerCondition(_data, _loadout, cond, _enemyObj?.Id, _in.Area) == true;
     }
 
     private void Attacked(Fighter f, bool hit, int attacks, int hits, int health)
