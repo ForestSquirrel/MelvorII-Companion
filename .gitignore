@@ -14,3 +14,12 @@ settings.json
 
 PLAN.md
 FINDINGS.md
+
+# Never commit player data or Windows download markers
+*.sav
+jwt.dat
+*:Zone.Identifier
+# Editors
+.vs/
+.idea/
+.vscode/

@@ -31,10 +31,10 @@ export const mockSyncStates: SyncStatus[] = [
 
 /** Mock save slots for previewing the save picker without a host. */
 export const mockSaveList: SaveList = {
-  selectedId: "7cac3b5f-4f79-43d7-88bd-e6822b95ea48",
+  selectedId: "00000000-0000-4000-8000-000000000001",
   saves: [
     {
-      id: "7cac3b5f-4f79-43d7-88bd-e6822b95ea48",
+      id: "00000000-0000-4000-8000-000000000001",
       characterName: "Aria the Unlucky",
       gamemode: "Standard",
       savedAt: "2026-11-17T09:42:13Z",

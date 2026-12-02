@@ -1,0 +1,96 @@
+# Melvor Calc
+
+A local, offline companion app for **Melvor Idle 2**. It reads the game data straight from your
+own install and your save file automatically, and computes skilling and combat rates with the
+game's own formulas (ported from the game code). It's a faster, save-aware take on the web
+calculator at <https://mi2.ziboune.com>.
+
+> Fan-made tool, not affiliated with or endorsed by Games By Malcs. No game data or art ships with
+> it: everything is extracted from **your** installed copy on first run.
+
+## Features
+
+- **Items**: search every item; see each item's sources and uses, and an acquisition tree of how to get it.
+- **Calculators**: XP, items and GP per hour for every skill and every action, using your levels,
+  gear, toolbelt, shop upgrades, pets, astrology, mastery guild ranks and more. Expand any row to see
+  exactly which bonuses were counted. Try toolbelt items you don't own without changing anything in game.
+- **Simulators**: tick-by-tick Thieving and Hunting runs, including rare drops, deaths and supplies.
+- **Combat sim**: enemies and dungeons, gear, prayers, spells, food and potions, Slayer tasks, and a
+  best-loadout search.
+- **Quests**: steps and requirements, checked against your save.
+- **Live & Stats**: what your character is doing right now, rates for that activity, auroras,
+  pets, openables, masteries and astrology.
+- **Money making**: the best GP per hour you can make right now.
+- Themes, including two light ones.
+
+The save file is only ever **read**. The app never writes to it.
+
+## Download and run (Windows)
+
+1. Get `MelvorCalc.exe` from the [Releases](../../releases) page. It's a single standalone exe,
+   with no install and no .NET needed.
+2. Run it. It finds the game through Steam (or asks you for the folder containing `Melvor2.exe`),
+   extracts the game data and icons on first run, and opens the newest save it finds.
+3. Re-extraction happens automatically when the game updates.
+
+Requirements:
+- Windows 10/11 x64.
+- The Microsoft Edge **WebView2 Runtime**, which Windows 11 already has; the app tells you if it's missing.
+- Melvor Idle 2 installed through Steam.
+
+Extracted data goes to `%LOCALAPPDATA%\MelvorCalc\cache`. For a portable setup, put an empty
+`portable.txt` next to the exe (or start it with `--portable`); the cache then lives beside the exe.
+
+## Building from source
+
+Tools you need:
+- .NET 10 SDK
+- Node.js 20+ and npm
+- bash (WSL, Linux or Git Bash), for the publish script
+
+```bash
+dotnet build                 # all projects; warnings are errors
+dotnet test                  # unit tests (see below)
+tools/publish.sh             # builds the React UI, then publishes publish/MelvorCalc.exe
+```
+
+`publish.sh` cross-publishes the Windows exe from Linux/WSL as well as from Windows.
+
+To work on the UI with hot reload:
+1. Run the host: `dotnet run --project src/Melvor.Cli -- serve "<game dir>" cache "<save file>"`.
+2. In `ui/`, run `npm install && npm run dev`. Vite proxies `/api` and `/icons` to the host on
+   `127.0.0.1:5177`.
+
+### Tests
+
+`tests/Melvor.Core.Tests` (xUnit) has three tiers:
+
+| Tier | Needs | Without it |
+|---|---|---|
+| plain `[Fact]` | nothing | always runs |
+| `[GameDataFact]` | extracted game data in `cache/` (or `MELVOR_CACHE`) | skipped |
+| `[SaveFact]` | a real save (`MELVOR_SAVE`, or the newest Steam save) | skipped |
+
+To get local game data for the second tier, run
+`python3 -I tools/extract_game.py --game "<game dir>"`, which writes to `cache/`.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/Melvor.Core` | Game data extraction, data model, reverse index, save reader, modifiers |
+| `src/Melvor.Calc` | Skilling calculators, simulators, combat engine |
+| `src/Melvor.Host` | Local HTTP API for the UI (ASP.NET Core minimal API) |
+| `src/Melvor.App` | Windows app: WinForms + WebView2 window, single-file exe |
+| `src/Melvor.Cli` | Command-line tools (`extract`, `item`, `tree`, `save`, `serve`, …) |
+| `ui/` | React 19 + TypeScript (Vite) front end |
+| `tools/` | Extraction and save-decoding scripts, publish script |
+
+`BRIDGE.md` describes the API between the C# host and the UI. `AGENTS.md` has contributor and
+agent notes.
+
+## Releases
+
+GitHub Actions (`.github/workflows/release.yml`) does the following:
+- On every push and PR to `main`: runs lint and the tests, then builds the exe.
+- On a pushed tag such as `v1.2.3`: also attaches the exe to a GitHub Release.
