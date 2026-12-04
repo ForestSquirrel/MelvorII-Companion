@@ -823,6 +823,9 @@ public sealed class CombatEngine
 
     public int LevelOf(string skill) => ExperienceTable.LevelFromXp(_xpNow?.GetValueOrDefault(skill) ?? 0);
 
+    /// <summary>The skill's XP now (with <see cref="WithProgress"/>; 0 without).</summary>
+    public double XpOf(string skill) => _xpNow?.GetValueOrDefault(skill) ?? 0;
+
     private void AddXp(string skill, double amount, bool countInTotal = true)
     {
         if (countInTotal) CombatTally.Add(Tally.Xp, skill, amount);

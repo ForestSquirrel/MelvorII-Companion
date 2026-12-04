@@ -99,10 +99,13 @@ How to handle it:
 | `GET /api/mastery-task/enemies?task=` | Enemies a combat mastery task can be done on (`EligibleEnemy[]`), with their never-found loot |
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
 | `GET /api/astrology/rare?constellation=` | A constellation's rare things (`SimTarget[]`): expected rate, times seen in the save |
-| `POST /api/combat`, `POST /api/combat/setup`, `POST /api/combat/optimize` | Combat calculator + optimizer |
+| `POST /api/combat`, `POST /api/combat/setup` | Combat calculator, the fighting setup |
+| `POST /api/combat/optimize`, `GET /api/combat/optimize/{id}`, `DELETE /api/combat/optimize/{id}` | Best loadout: a background job (`OptimizeRequest` → `JobStatus<OptimizeResult>`, one at a time; a new start cancels the running one), poll its progress (screening, then simulating) and result, cancel |
+| `POST /api/combat/sim`, `GET /api/combat/sim/{id}`, `DELETE /api/combat/sim/{id}` | Combat simulation: a background job (`SimRequest` → `JobStatus<SimResult>`; progress from the stop condition: hours, XP to the level, events, food eaten, else the compute-time cap), cancel |
 | `POST /api/combat/train`, `GET /api/combat/train/{id}`, `DELETE /api/combat/train/{id}` | Training spots: start a background search (`TrainRequest` → `TrainStatus`, one job at a time; a new start cancels the running one), poll its progress and partial results, cancel |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
+| `GET /api/help/{lang}` | The user's `help.<lang>.json` override for Help mode (`HelpOverride`: path + entries; 404 when none, 400 with the file's problem when it doesn't parse) from the settings folder or the exe's folder |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.

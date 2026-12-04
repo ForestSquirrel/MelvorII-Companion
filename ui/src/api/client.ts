@@ -21,6 +21,8 @@ import type {
   SimSkill,
   SimTarget,
   CombatSetup,
+  HelpOverride,
+  JobStatus,
   OptimizeRequest,
   OptimizeResult,
   TrainRequest,
@@ -88,13 +90,20 @@ export const api = {
   mastery: (skill: string) => request<Mastery>(`/api/mastery/${encodeURIComponent(skill)}`),
   masteryTaskEnemies: (task: string) => request<EligibleEnemy[]>(`/api/mastery-task/enemies?task=${encodeURIComponent(task)}`),
   combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
-  combatOptimize: (body: OptimizeRequest) =>
-    request<OptimizeResult>("/api/combat/optimize", { method: "POST", body: JSON.stringify(body) }),
+  combatOptimizeStart: (body: OptimizeRequest) =>
+    request<JobStatus<OptimizeResult>>("/api/combat/optimize", { method: "POST", body: JSON.stringify(body) }),
+  combatOptimizeStatus: (id: string) => request<JobStatus<OptimizeResult>>(`/api/combat/optimize/${encodeURIComponent(id)}`),
+  combatOptimizeCancel: (id: string) => request<void>(`/api/combat/optimize/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  combatSimStart: (body: SimRequest) => request<JobStatus<SimResult>>("/api/combat/sim", { method: "POST", body: JSON.stringify(body) }),
+  combatSimStatus: (id: string) => request<JobStatus<SimResult>>(`/api/combat/sim/${encodeURIComponent(id)}`),
+  combatSimCancel: (id: string) => request<void>(`/api/combat/sim/${encodeURIComponent(id)}`, { method: "DELETE" }),
   combatTrainStart: (body: TrainRequest) =>
     request<TrainStatus>("/api/combat/train", { method: "POST", body: JSON.stringify(body) }),
   combatTrainStatus: (id: string) => request<TrainStatus>(`/api/combat/train/${encodeURIComponent(id)}`),
   combatTrainCancel: (id: string) => request<void>(`/api/combat/train/${encodeURIComponent(id)}`, { method: "DELETE" }),
   combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
+  helpOverride: (lang: string) =>
+    request<HelpOverride>(`/api/help/${encodeURIComponent(lang)}`, { signal: AbortSignal.timeout(2500) }),
   simSkills: () => request<SimSkill[]>("/api/sim"),
   simSetup: (skill: string) => request<SimSetup>(`/api/sim/${skill}`),
   simTargets: (skill: string, action: string) => request<SimTarget[]>(`/api/sim/${skill}/targets?action=${encodeURIComponent(action)}`),

@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { HelpOverlay } from "../help/HelpOverlay";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 import { ThemePicker } from "./ThemePicker";
@@ -69,70 +70,97 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
   const version = mock ? undefined : status.appVersion;
   const releaseBuild = !!version && !version.endsWith("-dev") && !version.startsWith("0.0.0");
   const update = useUpdateCheck(checkUpdates && releaseBuild);
+  // Help mode: the app goes inert under the overlay; F1 toggles it too.
+  const [help, setHelp] = useState(false);
+  const closeHelp = useCallback(() => setHelp(false), []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F1") return;
+      e.preventDefault();
+      setHelp((h) => !h);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <TopbarScene status={status} />
-        {mock ? <span className="mock-pill">Mock data</span> : null}
-        <SyncStatusBadge status={status} onClick={onStatusClick} />
-      </header>
+    <>
+      <div className="app-shell" inert={help}>
+        <header className="topbar">
+          <TopbarScene status={status} />
+          {mock ? <span className="mock-pill">Mock data</span> : null}
+          <button type="button" className="help-btn" data-help="shell.help" aria-pressed={help} title="Show what things do (F1)" onClick={() => setHelp(true)}>
+            <span className="help-btn-mark" aria-hidden="true">
+              ?
+            </span>
+            Help
+          </button>
+          <span className="help-anchor" data-help="shell.sync">
+            <SyncStatusBadge status={status} onClick={onStatusClick} />
+          </span>
+        </header>
 
-      <div className="update-slot">{update ? <UpdateBanner info={update} /> : null}</div>
+        <div className="update-slot">{update ? <UpdateBanner info={update} /> : null}</div>
 
-      <div className={collapsed ? "app-body app-body--collapsed" : "app-body"}>
-        <nav className="sidebar" aria-label="Main navigation">
-          <div className="sidebar-heading">
-            <span className="sidebar-heading-text">Workspace</span>
-            <button
-              type="button"
-              className="sidebar-toggle"
-              onClick={toggle}
-              aria-expanded={!collapsed}
-              title={collapsed ? "Expand the sidebar" : "Collapse the sidebar to icons"}
-            >
-              {collapsed ? "»" : "«"}
-            </button>
-          </div>
-          {NAV_ITEMS.map((item) => {
-            const active = item.id === screen;
-            return (
+        <div className={collapsed ? "app-body app-body--collapsed" : "app-body"}>
+          <nav className="sidebar" aria-label="Main navigation">
+            <div className="sidebar-heading">
+              <span className="sidebar-heading-text">Workspace</span>
               <button
-                key={item.id}
                 type="button"
-                className={active ? "nav-btn nav-btn--active" : "nav-btn"}
-                aria-current={active ? "page" : undefined}
-                aria-label={collapsed ? item.label : undefined}
-                title={collapsed ? `${item.label} · ${item.hint}` : undefined}
-                onClick={() => onNavigate(item.id)}
+                data-help="shell.collapse"
+                className="sidebar-toggle"
+                onClick={toggle}
+                aria-expanded={!collapsed}
+                title={collapsed ? "Expand the sidebar" : "Collapse the sidebar to icons"}
               >
-                <span className="nav-icon" aria-hidden="true">
-                  {item.icon}
-                </span>
-                <span className="nav-text">
-                  <span className="nav-label">{item.label}</span>
-                  <span className="nav-hint">{item.hint}</span>
-                </span>
+                {collapsed ? "»" : "«"}
               </button>
-            );
-          })}
-          <div className="sidebar-footer">
-            <ThemePicker compact={collapsed} />
-            {collapsed || mock ? null : (
-              <UpdateSettings version={version} checkUpdates={checkUpdates} onChange={changeCheckUpdates} info={update} />
-            )}
-            {collapsed ? null : mock ? (
-              <>
-                <div>Static screen templates</div>
-                <div>No host connected · 2,500 mock items</div>
-              </>
-            ) : (
-              <div>Connected to tool host</div>
-            )}
-          </div>
-        </nav>
+            </div>
+            {NAV_ITEMS.map((item) => {
+              const active = item.id === screen;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-help={`nav.${item.id}`}
+                  className={active ? "nav-btn nav-btn--active" : "nav-btn"}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={collapsed ? item.label : undefined}
+                  title={collapsed ? `${item.label} · ${item.hint}` : undefined}
+                  onClick={() => onNavigate(item.id)}
+                >
+                  <span className="nav-icon" aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  <span className="nav-text">
+                    <span className="nav-label">{item.label}</span>
+                    <span className="nav-hint">{item.hint}</span>
+                  </span>
+                </button>
+              );
+            })}
+            <div className="sidebar-footer">
+              <span className="help-anchor" data-help="shell.theme">
+                <ThemePicker compact={collapsed} />
+              </span>
+              {collapsed || mock ? null : (
+                <UpdateSettings version={version} checkUpdates={checkUpdates} onChange={changeCheckUpdates} info={update} />
+              )}
+              {collapsed ? null : mock ? (
+                <>
+                  <div>Static screen templates</div>
+                  <div>No host connected · 2,500 mock items</div>
+                </>
+              ) : (
+                <div>Connected to tool host</div>
+              )}
+            </div>
+          </nav>
 
-        <main className="main">{children}</main>
+          <main className="main">{children}</main>
+        </div>
       </div>
-    </div>
+      {help ? <HelpOverlay onClose={closeHelp} /> : null}
+    </>
   );
 }

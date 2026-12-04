@@ -1174,6 +1174,24 @@ export interface TrainSpot {
   alternative?: OptimizeCandidate;
 }
 
+/**
+ * A background job's status (POST /api/combat/optimize, POST /api/combat/sim; polled with GET …/{jobId}, cancelled
+ * with DELETE): phase, done of total within the phase, fraction of the whole job (0–1), hours simulated (combat
+ * simulation), the result once finished.
+ */
+export interface JobStatus<T> {
+  jobId: string;
+  phase: "starting" | "screening" | "simulating" | "done";
+  done: number;
+  total: number;
+  fraction: number;
+  elapsedMs: number;
+  finished: boolean;
+  error?: string;
+  result?: T;
+  hours: number;
+}
+
 export interface TrainStatus {
   jobId: string;
   phase: "starting" | "screening" | "simulating" | "done";
@@ -1298,4 +1316,15 @@ export interface Mastery {
   tasksTotal: number;
   /** Condition kinds not read from the save yet (keeps ranks a range). */
   unknownConditions: string[];
+}
+
+// ---------- Help ----------
+
+/** A help entry as written in a help file: just the text, or the text with its target, title and side. null removes it. */
+export type HelpEntryRaw = string | { text?: string; title?: string; target?: string; side?: "top" | "bottom" | "left" | "right" } | null;
+
+/** GET /api/help/{lang}: the user's help.<lang>.json, where it was found and its entries (404 when there is none). */
+export interface HelpOverride {
+  path: string;
+  entries: Record<string, HelpEntryRaw>;
 }

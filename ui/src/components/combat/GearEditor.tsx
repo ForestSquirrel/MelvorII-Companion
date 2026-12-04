@@ -128,7 +128,7 @@ export function GearEditor({ state, pins }: { state: EquipmentState; pins?: PinP
     <>
       <section className="loadout-section">
         <div className="gear-toolbar">
-          <label className="field field--inline">
+          <label className="field field--inline" data-help="csim.source">
             <span className="field-label">Start from</span>
             <select className="select" value={source} onChange={(e) => setCombatLoadout({ source: e.target.value, dirty: false })}>
               {sources.map((s) => (
@@ -144,7 +144,7 @@ export function GearEditor({ state, pins }: { state: EquipmentState; pins?: PinP
             </button>
           ) : null}
         </div>
-        <div className="gear-grid">
+        <div className="gear-grid" data-help="csim.gear">
           {state.slots.map((slot) => {
             const entry = gear[slot.id];
             const worn = entry && "item" in entry ? entry : undefined;

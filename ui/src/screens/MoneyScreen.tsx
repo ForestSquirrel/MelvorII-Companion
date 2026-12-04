@@ -71,7 +71,7 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
         </div>
       </header>
 
-      <div className="tabs calc-tabs" role="tablist">
+      <div className="tabs calc-tabs" role="tablist" data-help="money.tabs">
         <button
           type="button"
           role="tab"
@@ -117,7 +117,7 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
             <Segmented value={count} options={TOP_CHOICES.map((n) => ({ value: n, label: n === 0 ? "All" : String(n) }))} onChange={setCount} />
           </div>
           {mode === "selling" ? (
-            <label className="toggle" title="Count the whole production chain from raw materials, not just the final action">
+            <label className="toggle" data-help="money.fullChain" title="Count the whole production chain from raw materials, not just the final action">
               <input type="checkbox" checked={fullChain} onChange={(e) => setFullChain(e.target.checked)} />
               Full chain
             </label>

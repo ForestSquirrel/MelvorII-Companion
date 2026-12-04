@@ -122,7 +122,31 @@ internal sealed partial class SimView
         return s;
     }
 
-    private SimResultDto RunCombat(SimRequest req)
+    private readonly JobSlot<JobStatusDto<SimResultDto>> _simulating = new();
+
+    /// <summary>The combat simulation as a background job (one at a time; a new one cancels the running one).</summary>
+    public JobStatusDto<SimResultDto> StartCombatSim(SimRequest req)
+    {
+        req = req with { Action = GameData.Qualify("MelvorBase", req.Action) };
+        if (Target(req.Action) is null) throw new InvalidOperationException("Pick an enemy or a dungeon.");
+        var job = _simulating.Start(new JobStatusDto<SimResultDto>("", "starting", 0, 0, 0, 0, false, null, null), (job, cancel, report) =>
+        {
+            var r = RunCombat(req, cancel, (fraction, hours) =>
+                report(new JobStatusDto<SimResultDto>(job.Id, "simulating", 0, 0, fraction, 0, false, null, null, hours)));
+            return new JobStatusDto<SimResultDto>(job.Id, "done", 0, 0, 1, 0, true, null, r, r.Hours);
+        });
+        return CombatSimStatus(job.Id)!;
+    }
+
+    public JobStatusDto<SimResultDto>? CombatSimStatus(string id) => _simulating.Get(id) is { } job ? job.Status() : null;
+
+    public bool CancelCombatSim(string id) => _simulating.Cancel(id);
+
+    /// <summary>
+    /// <paramref name="progress"/> (every 1,024 events): the share of the run done, by the stop condition (hours, XP to the
+    /// level, events, food eaten) or else by the compute-time and hour caps, and the hours simulated so far.
+    /// </summary>
+    private SimResultDto RunCombat(SimRequest req, CancellationToken cancel = default, Action<double, double>? progress = null)
     {
         var clock = Stopwatch.StartNew();
         var t = Target(req.Action) ?? throw new InvalidOperationException("Pick an enemy or a dungeon.");
@@ -151,9 +175,30 @@ internal sealed partial class SimView
         string reason = "";
         bool cap = false;
         double v = Math.Max(0, req.StopValue);
+        double xpFrom = engine.XpOf(mainSkill), xpTo = req.StopKind == "level" ? ExperienceTable.XpForLevel((int)Math.Clamp(v, 1, 200)) : 0;
+        double Fraction(CombatEngine e)
+        {
+            var tl = e.Tally;
+            double capped = Math.Max(clock.Elapsed / SkillSim.MaxWallClock, tl.Hours / SkillSim.MaxHours);
+            double byStop = req.StopKind switch
+            {
+                "hours" => v > 0 ? tl.Hours / v : 0,
+                "level" => xpTo > xpFrom ? (e.XpOf(mainSkill) - xpFrom) / (xpTo - xpFrom) : 0,
+                "supplies" when foodCount is > 0 => tl.FoodEaten / foodCount.Value,
+                "event" when req.StopTarget is { } target and not "death" && v > 0 =>
+                    (target switch { "kills" => tl.Kills, "dungeons" => tl.Dungeons, _ => tl.DropEvents.GetValueOrDefault(target) }) / v,
+                _ => 0,
+            };
+            return Math.Clamp(Math.Max(byStop, capped), 0, 1);
+        }
         engine.Run(e =>
         {
             var tl = e.Tally;
+            if ((tl.Events & 0x3FF) == 0)
+            {
+                cancel.ThrowIfCancellationRequested();
+                progress?.Invoke(Fraction(e), tl.Hours);
+            }
             if ((tl.Events & 0x3FF) == 0 && clock.Elapsed > SkillSim.MaxWallClock)
             {
                 reason = $"Stopped after {SkillSim.MaxWallClock.TotalSeconds:0} s of computing ({tl.Hours:N0} hours simulated)";
