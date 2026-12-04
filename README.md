@@ -117,5 +117,5 @@ The author thanks:
 
 ## Acknowledgements
 
-- Sam Altman, for leaving some DRAM for non-OpenAI models.
-- Jensen Huang, for facilitating ~~(vibe)~~ agentic coding with his GPUs.
+- Sam Altman, for leaving some DRAM for non-OpenAI models and in my PC.
+- Jensen Huang, for facilitating ~~vibe~~ agentic coding with his GPUs.
