@@ -137,7 +137,8 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         // Save re-reads (every few seconds while playing) rarely change anything combat uses: reuse the last result then.
         string signature = Signature(req, resolved, save?.Current is null ? null : save.Found.Count);
         lock (_cacheLock)
-            if (_lastSignature == signature && _last is not null) return _last with { ComputeMs = clock.Elapsed.TotalMilliseconds };
+            if (_lastSignature == signature && _last is not null)
+                return _last with { Enemies = WithTaskProgress(_last.Enemies, resolved.SlayerTasks), ComputeMs = clock.Elapsed.TotalMilliseconds };
 
         var defs = CombatDefs.Of(Data);
         var enemyList = Data.OfType("Enemy").ToList();
@@ -196,12 +197,14 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     }
 
     /// <summary>Everything a fight depends on, for reusing the last result across save re-reads.</summary>
-    private static string Signature(CombatRequest req, Resolved r, int? foundCount) =>
+    internal static string Signature(CombatRequest req, Resolved r, int? foundCount) =>
         string.Join("|", JsonSerializer.Serialize(req), JsonSerializer.Serialize(r.Levels), r.Food, r.Imbuement, r.Loadout.StanceId,
             string.Join(";", r.Mods.Entries.Select(e => $"{e.Source.Kind}:{e.Source.Name}:{e.Name}:{e.Value}")),
             string.Join(";", r.Mods.CombatEffects.Select(e => $"{e.Source.Name}:{e.Key}:{e.Chance}")),
             string.Join(";", r.Toolbelt.Select(kv => $"{kv.Key}={kv.Value}")),
-            string.Join(";", r.SlayerTasks.SelectMany(kv => kv.Value).Select(t => $"{t.MasterId}={t.EnemyId}:{t.Progress}/{t.Length}")),
+            // The task itself, not its kill count: the fights only use which enemy each master's task is (the count, shown on
+            // the rows, moves on every kill and is refreshed on a cached result by WithTaskProgress).
+            string.Join(";", r.SlayerTasks.SelectMany(kv => kv.Value).Select(t => $"{t.MasterId}={t.EnemyId}:{t.Length}:{t.Progress >= t.Length}")),
             // Found items only grow: their count changes when a new one is found (the rows' unfound loot).
             foundCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-");
 
@@ -239,6 +242,10 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             SlayerTaskDtos(slayerTasks, enemy.Id));
     }
 
+    /// <summary>Cached rows with the save's current slayer task kill counts.</summary>
+    private List<CombatEnemyRowDto> WithTaskProgress(IReadOnlyList<CombatEnemyRowDto> rows, IReadOnlyDictionary<string, List<SlayerTask>> slayerTasks) =>
+        rows.Select(row => row.SlayerTasks is null && !slayerTasks.ContainsKey(row.Id) ? row : row with { SlayerTasks = SlayerTaskDtos(slayerTasks, row.Id) }).ToList();
+
     /// <summary>The masters whose current task is this enemy (null: none).</summary>
     internal IReadOnlyList<SlayerTaskDto>? SlayerTaskDtos(IReadOnlyDictionary<string, List<SlayerTask>> slayerTasks, string enemyId) =>
         slayerTasks.TryGetValue(enemyId, out var ts)
@@ -263,7 +270,8 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var resolved = Resolve(req);
         string signature = enemy.Id + "|" + Signature(req, resolved, save?.Current is null ? null : save.Found.Count);
         lock (_cacheLock)
-            if (_liveSignature == signature) return _live;
+            if (_liveSignature == signature)
+                return _live is null ? null : _live with { Row = _live.Row with { SlayerTasks = SlayerTaskDtos(resolved.SlayerTasks, _live.Row.Id) } };
 
         var (_, _, survival) = PlayerStats(resolved);
         var area = lk.Locations.AreasOf(enemy.Id).FirstOrDefault();
