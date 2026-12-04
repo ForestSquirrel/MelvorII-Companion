@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 import { ThemePicker } from "./ThemePicker";
@@ -36,8 +36,28 @@ export interface AppShellProps {
   children: ReactNode;
 }
 
-/** App chrome: top bar with sync badge, left navigation, screen slot. */
+const COLLAPSED_KEY = "melvor-calc.sidebarCollapsed";
+
+function loadCollapsed(): boolean {
+  try {
+    return localStorage.getItem(COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** App chrome: top bar with sync badge, left navigation (collapsible to icons, remembered), screen slot. */
 export function AppShell({ screen, onNavigate, status, mock, onStatusClick, children }: AppShellProps) {
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const toggle = () =>
+    setCollapsed((c) => {
+      try {
+        localStorage.setItem(COLLAPSED_KEY, c ? "0" : "1");
+      } catch {
+        /* storage unavailable: still toggles for this session */
+      }
+      return !c;
+    });
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -46,9 +66,20 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
         <SyncStatusBadge status={status} onClick={onStatusClick} />
       </header>
 
-      <div className="app-body">
+      <div className={collapsed ? "app-body app-body--collapsed" : "app-body"}>
         <nav className="sidebar" aria-label="Main navigation">
-          <div className="sidebar-heading">Workspace</div>
+          <div className="sidebar-heading">
+            <span className="sidebar-heading-text">Workspace</span>
+            <button
+              type="button"
+              className="sidebar-toggle"
+              onClick={toggle}
+              aria-expanded={!collapsed}
+              title={collapsed ? "Expand the sidebar" : "Collapse the sidebar to icons"}
+            >
+              {collapsed ? "»" : "«"}
+            </button>
+          </div>
           {NAV_ITEMS.map((item) => {
             const active = item.id === screen;
             return (
@@ -57,6 +88,8 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
                 type="button"
                 className={active ? "nav-btn nav-btn--active" : "nav-btn"}
                 aria-current={active ? "page" : undefined}
+                aria-label={collapsed ? item.label : undefined}
+                title={collapsed ? `${item.label} · ${item.hint}` : undefined}
                 onClick={() => onNavigate(item.id)}
               >
                 <span className="nav-icon" aria-hidden="true">
@@ -70,8 +103,8 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
             );
           })}
           <div className="sidebar-footer">
-            <ThemePicker />
-            {mock ? (
+            <ThemePicker compact={collapsed} />
+            {collapsed ? null : mock ? (
               <>
                 <div>Static screen templates</div>
                 <div>No host connected · 2,500 mock items</div>

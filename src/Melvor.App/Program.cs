@@ -36,7 +36,7 @@ internal static class Program
         string? gameDir = GameLocator.FindGameDir() ?? AskForGameDir();
         if (gameDir is null) return 2;
 
-        int port = FreePort();
+        int port = AppPort();
         Microsoft.AspNetCore.Builder.WebApplication host;
         try
         {
@@ -86,6 +86,26 @@ internal static class Program
             MessageBox.Show($"{GameExtractor.ExeName} was not found in that folder.", "MelvorII Companion");
         }
         return null;
+    }
+
+    /// <summary>
+    /// The same port on every launch when it's free: the page's origin (http://127.0.0.1:port) is what WebView2 keys
+    /// its localStorage by, so a new port each launch would forget the theme and every other UI setting.
+    /// </summary>
+    private const int PreferredPort = 51770;
+
+    private static int AppPort()
+    {
+        try
+        {
+            using var l = new TcpListener(IPAddress.Loopback, PreferredPort);
+            l.Start();
+            return PreferredPort;
+        }
+        catch (SocketException)
+        {
+            return FreePort();
+        }
     }
 
     private static int FreePort()
