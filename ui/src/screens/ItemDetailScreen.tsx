@@ -152,7 +152,7 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
             <div className="detail-eyebrow">{isPet ? "Pet" : item.category}</div>
             <h1 className="detail-title">{item.name}</h1>
             {detail.description ? <p className="detail-description">{detail.description}</p> : null}
-            <div className="detail-facts">
+            <div className="detail-facts" data-help="detail.facts">
               {isPet ? (
                 <span className="fact">
                   <span className="fact-label">Obtained</span>
@@ -188,7 +188,7 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
 
           <div className="detail-actions">
             {!isPet ? (
-              <button type="button" className="btn btn--primary" onClick={onShowTree}>
+              <button type="button" className="btn btn--primary" data-help="detail.tree" onClick={onShowTree}>
                 Show acquisition tree
               </button>
             ) : null}

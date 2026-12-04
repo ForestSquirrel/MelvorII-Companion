@@ -57,7 +57,7 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
             Every quest and its steps in order, with what each step needs. Claimed quests are dimmed.
           </p>
         </div>
-        <label className="toggle">
+        <label className="toggle" data-help="quests.hideDone">
           <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} />
           Hide completed
         </label>

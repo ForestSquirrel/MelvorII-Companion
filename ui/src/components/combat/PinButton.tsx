@@ -14,6 +14,7 @@ export function PinButton({ pins, pinKey, label }: { pins: PinProps; pinKey: str
     <button
       type="button"
       className={`pin-btn${on ? " pin-btn--on" : ""}`}
+      data-help="csim.pin"
       disabled={!!off}
       aria-pressed={on}
       title={off ?? (on ? `${label}: pinned (kept by the best-loadout finder)` : `Pin ${label} for the best-loadout finder`)}

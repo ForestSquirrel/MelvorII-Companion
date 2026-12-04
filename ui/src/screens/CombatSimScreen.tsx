@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { CombatSetup, EquipmentState, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
+import type { CombatSetup, EquipmentState, JobStatus, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
+import { JobProgress } from "../components/combat/JobProgress";
 import { FightSetup } from "../components/combat/FightSetup";
 import { SlayerTaskMark, slayerTaskText } from "../components/combat/SlayerTaskMark";
 import { GearEditor } from "../components/combat/GearEditor";
@@ -18,6 +19,7 @@ import { useCombatResult } from "../data/useCombatResult";
 import { CombatEnemies, CombatStats } from "./CombatEnemies";
 import { CombatTraining } from "./CombatTraining";
 import { trainingBadge, useTrainingJob } from "../data/useTrainingJob";
+import { jobPercent, usePolledJob, type JobEndpoints } from "../data/usePolledJob";
 import { foodOption, formatDuration, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
 
 const COMBAT_SKILLS: [string, string][] = [
@@ -51,6 +53,19 @@ function pickerOptions(actions: SimAction[]): IconOption[] {
       .sort((a, b) => a.levelRequired - b.levelRequired)
       .map((a) => ({ id: a.id, name: a.name, icon: a.icon, group: g, sub: `combat lvl ${a.levelRequired}${a.unlocked ? "" : " · locked"}${a.slayerTasks?.length ? ` · Slayer task (${slayerTaskText(a.slayerTasks)})` : ""}`, dim: !a.unlocked })),
   );
+}
+
+const SIM_JOB: JobEndpoints<SimRequest, JobStatus<SimResult>> = { start: api.combatSimStart, status: api.combatSimStatus, cancel: api.combatSimCancel };
+const BEST_JOB: JobEndpoints<OptimizeRequest, JobStatus<OptimizeResult>> = {
+  start: api.combatOptimizeStart,
+  status: api.combatOptimizeStatus,
+  cancel: api.combatOptimizeCancel,
+};
+
+/** A finished job's error: "Cancelled." is shown as a hint, anything else as an error. */
+function JobError({ error }: { error?: string }) {
+  if (!error) return null;
+  return <p className={error === "Cancelled." ? "sim-hint" : "sim-error"}>{error}</p>;
 }
 
 function n(v: number): string {
@@ -133,16 +148,16 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const [stopValue, setStopValue] = useState<Record<SimStopKind, string>>({ hours: "8", level: "", supplies: "", event: "100" });
   const [levelSkill, setLevelSkill] = useState("");
   const [stopTarget, setStopTarget] = useState<string>();
-  const [result, setResult] = useState<SimResult>();
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string>();
+  const sim = usePolledJob(SIM_JOB);
+  const result = sim.status?.result;
+  const running = sim.busy;
   // Best-loadout finder: what it keeps (pins on the loadout cells), its prayer/imbuement modes and its result.
   const [pinned, setPinned] = useState<Record<string, boolean>>({});
   const [prayerMode, setPrayerMode] = useState<SearchMode>("search");
   const [imbMode, setImbMode] = useState<SearchMode>("search");
-  const [best, setBest] = useState<OptimizeResult>();
-  const [bestBusy, setBestBusy] = useState(false);
-  const [bestError, setBestError] = useState<string>();
+  const bestJob = usePolledJob(BEST_JOB);
+  const best = bestJob.status?.result;
+  const bestBusy = bestJob.busy;
   const [tab, setTab] = useState<"sim" | "best" | "train" | "enemies">("sim");
   const training = useTrainingJob();
   const combat = useCombatResult(version);
@@ -156,8 +171,9 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   }, [setup, actionId]);
   useEffect(() => {
     setStopTarget(undefined);
-    setResult(undefined);
-    setBest(undefined);
+    sim.reset();
+    bestJob.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionId]);
 
   const fs = fighting.value;
@@ -178,10 +194,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
           : undefined,
   };
 
-  const run = async () => {
+  const run = () => {
     if (!actionId) return;
-    setRunning(true);
-    setError(undefined);
     setTab("sim");
     const req: SimRequest = {
       action: actionId,
@@ -196,26 +210,12 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
       stopTarget: stopKind === "event" ? (stopTarget ?? targets.value?.[0]?.id) : stopKind === "level" ? levelSkill || undefined : undefined,
       combat: creq,
     };
-    try {
-      setResult(await api.simRun("combat", req));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Simulation failed");
-    } finally {
-      setRunning(false);
-    }
+    void sim.start(req);
   };
 
-  const find = async (req: OptimizeRequest) => {
-    setBestBusy(true);
-    setBestError(undefined);
+  const find = (req: OptimizeRequest) => {
     setTab("best");
-    try {
-      setBest(await api.combatOptimize(req));
-    } catch (e) {
-      setBestError(e instanceof Error ? e.message : "Search failed");
-    } finally {
-      setBestBusy(false);
-    }
+    void bestJob.start(req);
   };
 
   const use = (c: OptimizeCandidate) => {
@@ -245,7 +245,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
         {fs ? <FightSetup setup={fs} pins={pins} /> : <p className="empty-inline">{fighting.error ?? "Loading…"}</p>}
         {setup ? (
           <section className="loadout-section">
-            <h2 className="section-heading">
+            <h2 className="section-heading" data-help="csim.toolbelt">
               Combat toolbelt{" "}
               {Object.keys(toolbelt).length ? (
                 <button type="button" className="btn btn--ghost btn--small" onClick={() => setToolbelt({})}>
@@ -267,12 +267,13 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
             <div className="csim-controls">
               <div className="csim-stack">
                 <section className="sim-section">
-                  <h4 className="skill-title csim-enemy-head">
+                  <h4 className="skill-title csim-enemy-head" data-help="csim.enemy">
                     Enemy or dungeon
                     {currentAction ? (
                       <button
                         type="button"
                         className="btn btn--ghost btn--small csim-current"
+                        data-help="csim.current"
                         disabled={currentAction.id === actionId}
                         onClick={() => setActionId(currentAction.id)}
                         title={`The enemy you're fighting in game: ${currentAction.name}`}
@@ -300,7 +301,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 </section>
 
                 <section className="sim-section">
-                  <h4 className="skill-title">Food</h4>
+                  <h4 className="skill-title" data-help="csim.food">Food</h4>
                   <IconPicker
                     value={effectiveFood}
                     options={setup.foods.map((f) => foodOption(f, setup.savedFood?.id))}
@@ -323,7 +324,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                         />
                       </label>
                     ) : null}
-                    <label className="toggle" title="Ignore how much food, runes and ammo you have">
+                    <label className="toggle" data-help="csim.unlimited" title="Ignore how much food, runes and ammo you have">
                       <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
                       Unlimited food, runes and ammo
                     </label>
@@ -332,7 +333,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
               </div>
 
               <section className="sim-section csim-run">
-                <h4 className="skill-title">Run until</h4>
+                <h4 className="skill-title" data-help="csim.stop">Run until</h4>
                 <StopRow kind="hours" current={stopKind} onPick={setStopKind}>
                   <input className="input sim-number" type="number" min={0.1} step="any" value={stopValue.hours}
                     onChange={(e) => setStopValue((v) => ({ ...v, hours: e.target.value }))} /> hours
@@ -362,10 +363,16 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                     ))}
                   </select>
                 </StopRow>
-                <button type="button" className="btn btn--primary sim-run" disabled={running || !actionId || (stopKind === "level" && !stopValue.level)} onClick={run}>
-                  {running ? "Simulating…" : "Simulate"}
-                </button>
-                {error ? <p className="sim-error">{error}</p> : null}
+                {running ? (
+                  <button type="button" className="btn sim-run" data-help="csim.simulate" onClick={sim.cancel}>
+                    Cancel
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn--primary sim-run" data-help="csim.simulate" disabled={!actionId || (stopKind === "level" && !stopValue.level)} onClick={run}>
+                    Simulate
+                  </button>
+                )}
+                {sim.error ? <p className="sim-error">{sim.error}</p> : null}
               </section>
             </div>
 
@@ -384,19 +391,28 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 imbMode={imbMode}
                 onImbMode={setImbMode}
                 busy={bestBusy}
-                error={bestError}
+                error={bestJob.error}
                 onFind={find}
+                onCancel={bestJob.cancel}
               />
             ) : null}
 
-            <div className="tabs csim-tabs" role="tablist">
+            <div className="tabs csim-tabs" role="tablist" data-help="csim.tabs">
               <button type="button" role="tab" aria-selected={tab === "sim"} className={tab === "sim" ? "tab tab--active" : "tab"} onClick={() => setTab("sim")}>
                 Simulation
-                {running ? <span className="tab-count">running…</span> : result ? <span className="tab-count">{formatDuration(result.hours)}</span> : null}
+                {running ? (
+                  <span className="tab-count">{sim.status ? jobPercent(sim.status.fraction) : "…"}</span>
+                ) : result ? (
+                  <span className="tab-count">{formatDuration(result.hours)}</span>
+                ) : null}
               </button>
               <button type="button" role="tab" aria-selected={tab === "best"} className={tab === "best" ? "tab tab--active" : "tab"} onClick={() => setTab("best")}>
                 Best loadouts
-                {bestBusy ? <span className="tab-count">searching…</span> : best ? <span className="tab-count">{best.best.length}</span> : null}
+                {bestBusy ? (
+                  <span className="tab-count">{bestJob.status ? jobPercent(bestJob.status.fraction) : "…"}</span>
+                ) : best ? (
+                  <span className="tab-count">{best.best.length}</span>
+                ) : null}
               </button>
               <button type="button" role="tab" aria-selected={tab === "train"} className={tab === "train" ? "tab tab--active" : "tab"} onClick={() => setTab("train")}>
                 Training
@@ -410,11 +426,18 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
 
             {tab === "sim" ? (
               <div className="sim-results">
+                {sim.status && !sim.status.finished ? (
+                  <JobProgress fraction={sim.status.fraction}>
+                    {sim.status.phase === "simulating" ? `Simulating · ${formatDuration(sim.status.hours)} of fighting so far` : "Starting…"} ·{" "}
+                    {(sim.status.elapsedMs / 1000).toFixed(0)} s
+                  </JobProgress>
+                ) : null}
+                <JobError error={sim.status?.error} />
                 {result ? <Results result={result} /> : <p className="empty-inline">{running ? "Simulating…" : "Pick an enemy or a dungeon and press Simulate."}</p>}
                 <Targets targets={result?.targets ?? targets.value ?? []} ran={!!result} />
               </div>
             ) : tab === "best" ? (
-              <BestLoadoutResults result={best} busy={bestBusy} onUse={use} />
+              <BestLoadoutResults status={bestJob.status} busy={bestBusy} onUse={use} />
             ) : tab === "train" ? (
               <CombatTraining
                 job={training}
@@ -460,6 +483,7 @@ function BestLoadout({
   busy,
   error,
   onFind,
+  onCancel,
 }: {
   target: string;
   targetName: string;
@@ -476,6 +500,7 @@ function BestLoadout({
   busy: boolean;
   error?: string;
   onFind: (req: OptimizeRequest) => void;
+  onCancel: () => void;
 }) {
   const loadout = useCombatLoadout();
   const [scope, setScope] = useState<"owned" | "reachable">("owned");
@@ -511,8 +536,8 @@ function BestLoadout({
   return (
     <section className="sim-section csim-best">
       <div className="csim-best-head">
-        <h2 className="section-heading">Best loadout for {targetName}</h2>
-        <div className="csim-best-scope">
+        <h2 className="section-heading" data-help="csim.best">Best loadout for {targetName}</h2>
+        <div className="csim-best-scope" data-help="csim.scope">
           <label className="toggle">
             <input type="radio" checked={scope === "owned"} onChange={() => setScope("owned")} /> Items I have
           </label>
@@ -587,9 +612,15 @@ function BestLoadout({
           Food, runes, ammo, potions and prayer points are assumed not to run out. Prayers and imbuements come from the ones you
           unlocked; "If I farm a bit" also counts items you can get whose ingredients you have or can get.
         </p>
-        <button type="button" className="btn btn--primary csim-find" disabled={busy} onClick={find}>
-          {busy ? "Searching…" : "Find the best loadout"}
-        </button>
+        {busy ? (
+          <button type="button" className="btn csim-find" data-help="csim.find" onClick={onCancel}>
+            Cancel
+          </button>
+        ) : (
+          <button type="button" className="btn btn--primary csim-find" data-help="csim.find" onClick={find}>
+            Find the best loadout
+          </button>
+        )}
       </div>
       {error ? <p className="sim-error">{error}</p> : null}
     </section>
@@ -597,8 +628,27 @@ function BestLoadout({
 }
 
 /** The finder's ranked loadouts. */
-function BestLoadoutResults({ result, busy, onUse }: { result?: OptimizeResult; busy: boolean; onUse: (c: OptimizeCandidate) => void }) {
-  if (!result) return <p className="empty-inline">{busy ? "Searching…" : "Press “Find the best loadout” to rank loadouts for this fight."}</p>;
+function BestLoadoutResults({ status, busy, onUse }: { status?: JobStatus<OptimizeResult>; busy: boolean; onUse: (c: OptimizeCandidate) => void }) {
+  const result = status?.result;
+  const progress =
+    status && !status.finished ? (
+      <JobProgress fraction={status.fraction}>
+        {status.phase === "screening"
+          ? `Screening weapons and stances ${status.done}/${status.total}`
+          : status.phase === "simulating"
+            ? `Simulating the best ${status.done}/${status.total}`
+            : "Starting…"}{" "}
+        · {(status.elapsedMs / 1000).toFixed(0)} s
+      </JobProgress>
+    ) : null;
+  if (!result)
+    return (
+      <div className="csim-best-results">
+        {progress}
+        <JobError error={status?.error} />
+        {busy ? null : status?.error ? null : <p className="empty-inline">Press “Find the best loadout” to rank loadouts for this fight.</p>}
+      </div>
+    );
   return (
     <div className="csim-best-results">
       <p className="sim-hint">

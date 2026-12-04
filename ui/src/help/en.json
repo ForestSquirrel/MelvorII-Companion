@@ -1,0 +1,77 @@
+{
+  "$comment": "Help mode text (F1 / the Help button). Each key is shown as a bubble pointing at the element with data-help=\"<key>\", when that element is on screen. An entry is its text, or { \"text\", \"title\", \"target\" (any CSS selector, instead of data-help), \"side\" (top, bottom, left, right) }. Override or translate without rebuilding: put help.<lang>.json next to settings.json or the exe (same keys; null hides an entry). See ui/src/help/README.md.",
+
+  "shell.help": { "text": "Click anywhere or Esc to close. F1 opens it.", "side": "left" },
+  "shell.sync": { "text": "Your save, followed live and never written. Click to switch.", "side": "bottom" },
+  "shell.collapse": { "text": "Sidebar to icons", "side": "top" },
+  "shell.theme": { "text": "Colour theme.", "side": "right" },
+
+  "nav.items": { "text": "Every item; filter by source and found", "side": "right" },
+  "nav.detail": { "text": "Where an item comes from, what uses it", "side": "right" },
+  "nav.tree": { "text": "The whole chain to get an item", "side": "right" },
+  "nav.enemies": { "text": "Drops, stats and attacks of every enemy", "side": "right" },
+  "nav.calc": { "text": "Skilling rates per hour, for you", "side": "right" },
+  "nav.sim": { "text": "Tick-by-tick runs with rare rolls", "side": "right" },
+  "nav.combatsim": { "text": "Gear, fights, best loadout, training", "side": "right" },
+  "nav.quests": { "text": "Quest steps and what each needs", "side": "right" },
+  "nav.live": { "text": "What you're doing now; collections", "side": "right" },
+  "nav.money": { "text": "Best GP per hour at your levels", "side": "right" },
+
+  "items.search": null,
+  "items.found": null,
+  "items.tags": "Filter by where items come from (a skill, combat, shops…). Pick several to combine.",
+  "items.matchAll": "On: only items that come from every selected source. Off: from any of them.",
+  "items.grouped": "Show the list in groups by source; an item can appear in several groups.",
+
+  "detail.facts": "What you own, what it sells for, and whether you've found it.",
+  "detail.tree": { "text": "Every way to get this item, ingredients included, as a tree.", "side": "left" },
+
+  "tree.amount": "How many you want: every quantity and time in the tree scales with it.",
+  "tree.ways": "How many alternative ways to show for each item (the fastest first).",
+  "tree.depth": "How many levels of ingredients to expand.",
+  "tree.group": "Merge ways that use the same skill into one node.",
+  "tree.available": null,
+  "tree.quests": "Count quest rewards as a way to get items (each quest only once).",
+  "tree.automation": null,
+
+  "enemies.search": "Find an enemy, area or dungeon by name.",
+  "enemies.list": { "text": "Areas and dungeons; open one to see its enemies, click an enemy for its drops and attacks.", "side": "right" },
+
+  "calc.tabs": "One calculator per skill; the number is your level.",
+  "calc.toolbelt": "Try other toolbelt items: the rates update. Reset goes back to your save.",
+  "calc.item": { "text": "Sort the actions by how many of this item they give per hour.", "side": "top" },
+  "calc.unlocked": { "text": "Hide actions your levels or requirements don't allow yet.", "side": "right" },
+  "calc.table": { "text": "Rates per hour for every action. Click a row for what it gives and spends, and how the rate is worked out.", "side": "bottom" },
+
+  "sim.tabs": "Pick the skill to simulate.",
+  "sim.stop": "When the simulation stops: after some hours, at a level, when supplies run out, or after a number of rare events.",
+  "sim.unlimited": "Ignore how many traps, bait or food you own.",
+  "sim.run": "Run it: the game's own loop, 60 ticks a second, with random rolls.",
+  "sim.targets": { "text": "Rare things this action can give: the expected rate, how often you've seen them, and how many the run got.", "side": "left" },
+
+  "csim.source": "The loadout to start from: what you wear now, or one of your saved loadouts.",
+  "csim.gear": { "text": "Click a slot to change the item. Changes stay in the tool; your save is never edited.", "side": "right" },
+  "csim.pin": { "text": "Pin a slot to keep it as it is when finding the best loadout or training spots.", "side": "right" },
+  "csim.setup": { "text": "Attack style, spell, prayers and imbuement for the fight.", "side": "right" },
+  "csim.toolbelt": { "text": "Potions and tools for combat. Starts from your save.", "side": "right" },
+  "csim.enemy": "The enemy or dungeon to fight.",
+  "csim.current": "Jump to the enemy you're fighting in game right now.",
+  "csim.food": "Food to auto-eat, and how many you bring.",
+  "csim.unlimited": "Never run out of food, runes or ammo.",
+  "csim.stop": "When the simulation stops. A death always ends it, as in game.",
+  "csim.simulate": "Fight it out tick by tick. The bar in the Simulation tab shows how far it got; Cancel stops it.",
+  "csim.best": "Searches your items for the loadout that kills this enemy fastest (or runs the dungeon fastest).",
+  "csim.scope": "Only items you own, or also ones you could get soon: a recipe you can make, a drop you can farm, the shop.",
+  "csim.find": "Start the search. Pinned slots stay as they are.",
+  "csim.tabs": { "text": "Simulation results, the best loadouts found, where to train combat skills, and every enemy at a glance.", "side": "top" },
+
+  "train.skills": "Skills to train. Several at once ranks by their XP per hour added up.",
+  "train.scope": "Only items you own, or also ones you could get soon.",
+  "train.find": "Find the enemies where you'd train fastest, each with its best loadout.",
+
+  "quests.hideDone": "Hide quests you've completed.",
+  "live.collections": "Your collections: pets, openables, masteries, astrology and auroras.",
+  "money.tabs": "Overall, or the best ways to make money within one skill.",
+  "money.fullChain": "Count the whole production chain from raw materials, not just the last step.",
+  "save.refresh": "Look for saves again."
+}

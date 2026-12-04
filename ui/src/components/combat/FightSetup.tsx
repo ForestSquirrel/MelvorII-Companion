@@ -27,7 +27,7 @@ export function FightSetup({ setup: s, hideFood = false, pins }: { setup: Combat
   };
   return (
     <section className="loadout-section combat-setup">
-      <h2 className="section-heading">Fighting setup</h2>
+      <h2 className="section-heading" data-help="csim.setup">Fighting setup</h2>
       <div className="combat-setup-grid">
         <label className="field">
           <span className="field-label">Stance</span>

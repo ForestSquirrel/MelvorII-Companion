@@ -510,7 +510,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }
         </div>
         <div className="tree-header-right">
           <div className="tree-controls">
-            <label className="field field--inline">
+            <label className="field field--inline" data-help="tree.amount">
               <span className="field-label">Amount</span>
               <input
                 className="input tree-qty"
@@ -520,7 +520,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }
                 onChange={(e) => set("quantity", Math.max(1, Math.floor(Number(e.target.value) || 1)))}
               />
             </label>
-            <label className="field field--inline">
+            <label className="field field--inline" data-help="tree.ways">
               <span className="field-label">Ways per item</span>
               <select className="select" value={options.alternatives} onChange={(e) => set("alternatives", Number(e.target.value))}>
                 {[1, 2, 3, 4, 6, 8, 12].map((n) => (
@@ -530,7 +530,7 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }
                 ))}
               </select>
             </label>
-            <label className="field field--inline">
+            <label className="field field--inline" data-help="tree.depth">
               <span className="field-label">Depth</span>
               <select className="select" value={options.depth} onChange={(e) => set("depth", Number(e.target.value))}>
                 {[2, 3, 4, 6, 8, 10].map((n) => (
@@ -540,19 +540,19 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }
                 ))}
               </select>
             </label>
-            <label className="toggle" title="Collapse ways of the same skill into one node">
+            <label className="toggle" data-help="tree.group" title="Collapse ways of the same skill into one node">
               <input type="checkbox" checked={options.group} onChange={(e) => set("group", e.target.checked)} />
               Group by skill
             </label>
-            <label className="toggle" title="Hide ways you can't do yet (levels, requirements, quests you can't finish yet)">
+            <label className="toggle" data-help="tree.available" title="Hide ways you can't do yet (levels, requirements, quests you can't finish yet)">
               <input type="checkbox" checked={options.available} onChange={(e) => set("available", e.target.checked)} />
               Only what I can do
             </label>
-            <label className="toggle" title="Quest rewards as ways to get items (each quest only once)">
+            <label className="toggle" data-help="tree.quests" title="Quest rewards as ways to get items (each quest only once)">
               <input type="checkbox" checked={options.quests} onChange={(e) => set("quests", e.target.checked)} />
               Quests
             </label>
-            <label className="toggle" title="Farming automation fees (farmhands are paid in Wine)">
+            <label className="toggle" data-help="tree.automation" title="Farming automation fees (farmhands are paid in Wine)">
               <input type="checkbox" checked={options.automation} onChange={(e) => set("automation", e.target.checked)} />
               Wine (automation)
             </label>

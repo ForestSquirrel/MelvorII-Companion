@@ -62,6 +62,9 @@ public sealed record OptimizerCandidate(IReadOnlyDictionary<string, string> Equi
 public sealed record OptimizerResult(IReadOnlyList<OptimizerCandidate> Best, int Screened, int Simulated, IReadOnlyList<string> Notes, double ScreenBest = 0,
     IReadOnlyList<ScreenedLoadout>? ScreenTop = null);
 
+/// <summary>The search's progress: Phase "screening" (weapon × stance combos done) or "simulating" (finalists done), Done of Total.</summary>
+public sealed record OptimizerProgress(string Phase, int Done, int Total);
+
 /// <summary>A loadout as screened: every slot key (equipment, "tb:", "pr:", "imb"), the stance and spell, its screening value.</summary>
 public sealed record ScreenedLoadout(IReadOnlyDictionary<string, string> Slots, string Stance, string? Spell, double Value);
 
@@ -131,7 +134,7 @@ public static class CombatOptimizer
         public required Dictionary<string, double> Stats;
     }
 
-    public static OptimizerResult Find(OptimizerInput input, CancellationToken cancel = default)
+    public static OptimizerResult Find(OptimizerInput input, CancellationToken cancel = default, Action<OptimizerProgress>? progress = null)
     {
         var data = input.Data;
         var notes = new List<string>();
@@ -282,7 +285,15 @@ public static class CombatOptimizer
         var fightBases = new ConcurrentDictionary<string, ModifierSet>(StringComparer.Ordinal);
         int screened = 0;
         var results = new ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>();
+        int combosDone = 0;
+        progress?.Invoke(new OptimizerProgress("screening", 0, combos.Count));
         Parallel.ForEach(combos, new ParallelOptions { CancellationToken = cancel }, combo =>
+        {
+            try { ScreenCombo(combo); }
+            finally { progress?.Invoke(new OptimizerProgress("screening", Interlocked.Increment(ref combosDone), combos.Count)); }
+        });
+
+        void ScreenCombo((string? Weapon, string Stance) combo)
         {
             var gear = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (slot, id) in input.Start)
@@ -348,7 +359,7 @@ public static class CombatOptimizer
                 if (!changed) break;
             }
             results.Add((gear, combo.Stance, spell, cur.Kph, cur.Taken));
-        });
+        }
 
         (double Kph, double Taken) Score(Dictionary<string, string> gear, string stance, string? spell)
         {
@@ -434,7 +445,15 @@ public static class CombatOptimizer
                 finals.Take(3).Select(f => new ScreenedLoadout(f.Gear, f.Stance, f.Spell, f.Kph)).ToList());
 
         var sims = new ConcurrentBag<OptimizerCandidate>();
+        int finalsDone = 0;
+        progress?.Invoke(new OptimizerProgress("simulating", 0, finals.Count));
         Parallel.ForEach(finals, new ParallelOptions { CancellationToken = cancel }, f =>
+        {
+            try { SimulateFinal(f); }
+            finally { progress?.Invoke(new OptimizerProgress("simulating", Interlocked.Increment(ref finalsDone), finals.Count)); }
+        });
+
+        void SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f)
         {
             var worn = GearOf(f.Gear);
             var tb = ToolbeltOf(f.Gear);
@@ -454,7 +473,7 @@ public static class CombatOptimizer
                     sims.Add(new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo));
             }
             catch (Exception) { }
-        });
+        }
 
         var best = sims.ToList();
         if (input.Objective is { } objective) best.Sort((a, b) => CompareXp(objective, a, b));

@@ -57,7 +57,7 @@ export function SimulatorsScreen({ hostConnected }: { hostConnected: boolean }) 
           </p>
         </div>
       </header>
-      <div className="tabs calc-tabs" role="tablist">
+      <div className="tabs calc-tabs" role="tablist" data-help="sim.tabs">
         {(skills.value ?? []).map((s) => (
           <button
             key={s.key}
@@ -217,7 +217,7 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
         ) : null}
 
         <section className="sim-section">
-          <h4 className="skill-title">Run until</h4>
+          <h4 className="skill-title" data-help="sim.stop">Run until</h4>
           <StopRow kind="hours" current={stopKind} onPick={setStopKind}>
             <input className="input sim-number" type="number" min={0.1} step="any" value={stopValue.hours}
               onChange={(e) => setStopValue((v) => ({ ...v, hours: e.target.value }))} /> hours
@@ -240,11 +240,11 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
               ))}
             </select>
           </StopRow>
-          <label className="toggle" title="Ignore how many traps, bait or food you own">
+          <label className="toggle" data-help="sim.unlimited" title="Ignore how many traps, bait or food you own">
             <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
             Unlimited supplies
           </label>
-          <button type="button" className="btn btn--primary sim-run" disabled={running || !actionId} onClick={run}>
+          <button type="button" className="btn btn--primary sim-run" data-help="sim.run" disabled={running || !actionId} onClick={run}>
             {running ? "Simulating…" : "Simulate"}
           </button>
           {error ? <p className="sim-error">{error}</p> : null}
@@ -476,7 +476,7 @@ function AmountTable({ title, rows, hours, expected }: { title: string; rows: Si
 export function Targets({ targets, ran }: { targets: SimTarget[]; ran: boolean }) {
   if (!targets.length) return null;
   return (
-    <section className="sim-section sim-targets">
+    <section className="sim-section sim-targets" data-help="sim.targets">
       <h4 className="skill-title">Rare things here · your save's history</h4>
       <table className="calc-table sim-table">
         <thead>

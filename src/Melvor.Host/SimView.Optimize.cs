@@ -34,17 +34,45 @@ internal sealed partial class SimView
 {
     public CalcView? Calc { get; set; }
 
-    public OptimizeResultDto Optimize(OptimizeRequest req)
+    private readonly JobSlot<JobStatusDto<OptimizeResultDto>> _optimizing = new();
+
+    public OptimizeResultDto Optimize(OptimizeRequest req, CancellationToken cancel = default, Action<OptimizerProgress>? progress = null)
     {
         var clock = Stopwatch.StartNew();
         var t = Target(req.Target) ?? throw new InvalidOperationException("Pick an enemy or a dungeon.");
         var ctx = PrepareOptimizer(req, t.Enemy, t.Area);
         var notes = ctx.Notes;
-        var result = CombatOptimizer.Find(ctx.Input);
+        var result = CombatOptimizer.Find(ctx.Input, cancel, progress);
         notes.AddRange(result.Notes);
         var best = result.Best.Select(c => CandidateDto(c, ctx)).ToList();
         return new OptimizeResultDto(best, result.Screened, result.Simulated, clock.Elapsed.TotalMilliseconds, notes);
     }
+
+    /// <summary>
+    /// "Find the best loadout" as a background job (one at a time; a new one cancels the running one): screening is
+    /// most of the work for a single enemy, simulating the finalists the rest.
+    /// </summary>
+    public JobStatusDto<OptimizeResultDto> StartOptimize(OptimizeRequest req)
+    {
+        if (Target(req.Target) is null) throw new InvalidOperationException("Pick an enemy or a dungeon.");
+        var job = _optimizing.Start(new JobStatusDto<OptimizeResultDto>("", "starting", 0, 0, 0, 0, false, null, null), (job, cancel, report) =>
+        {
+            var r = Optimize(req, cancel, p => report(new JobStatusDto<OptimizeResultDto>(job.Id, p.Phase, p.Done, p.Total,
+                OptimizeFraction(p), 0, false, null, null)));
+            return new JobStatusDto<OptimizeResultDto>(job.Id, "done", 1, 1, 1, 0, true, null, r);
+        });
+        return OptimizeStatus(job.Id)!;
+    }
+
+    private static double OptimizeFraction(OptimizerProgress p)
+    {
+        double part = p.Total > 0 ? (double)p.Done / p.Total : 0;
+        return p.Phase == "screening" ? 0.6 * part : 0.6 + 0.4 * part;
+    }
+
+    public JobStatusDto<OptimizeResultDto>? OptimizeStatus(string id) => _optimizing.Get(id) is { } job ? job.Status() : null;
+
+    public bool CancelOptimize(string id) => _optimizing.Cancel(id);
 
     /// <summary>The loadout search's input for one fight, and what the result's DTOs need (owned items).</summary>
     private sealed record OptimizerContext(OptimizerInput Input, List<string> Notes, HashSet<string> Owned, bool NoSave);

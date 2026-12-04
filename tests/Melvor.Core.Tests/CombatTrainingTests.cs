@@ -86,6 +86,22 @@ public class CombatTrainingTests
             new Dictionary<string, string?>(), new Dictionary<string, string>(), null, null, null, []);
 
     [GameDataFact]
+    public void Optimizer_reports_screening_then_simulating_progress()
+    {
+        var data = TestEnv.Data;
+        var steps = new System.Collections.Concurrent.ConcurrentQueue<OptimizerProgress>();
+        var r = CombatOptimizer.Find(Template(data.Get("Enemy", "MelvorBase:Hobgolbin")!, data.Get("CombatArea", "MelvorBase:GolbinForest")),
+            progress: steps.Enqueue);
+        Assert.NotEmpty(r.Best);
+        var screening = steps.Where(p => p.Phase == "screening").ToList();
+        var simulating = steps.Where(p => p.Phase == "simulating").ToList();
+        Assert.Equal(0, screening[0].Done);
+        Assert.Contains(screening, p => p.Done == p.Total && p.Total > 0);
+        Assert.Contains(simulating, p => p.Done == r.Simulated && p.Total == r.Simulated);
+        Assert.True(steps.ToList().FindLastIndex(p => p.Phase == "screening") < steps.ToList().FindIndex(p => p.Phase == "simulating"));
+    }
+
+    [GameDataFact]
     public void Defence_training_picks_a_defence_stance_and_ranks_by_defence_xp()
     {
         var data = TestEnv.Data;

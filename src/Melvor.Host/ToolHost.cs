@@ -54,6 +54,8 @@ public static class ToolHost
         string settingsPath = o.SettingsPath ?? Path.Combine(Path.GetDirectoryName(cache.Root)!, "settings.json");
         var selection = o.ListSaves is null ? null : new SaveSelection(o.ListSaves, settingsPath);
         var watcher = selection is null ? null : new SaveWatcher(selection.SelectedPath, o.SavePollInterval);
+        var help = new HelpOverrides(new[] { Path.GetDirectoryName(Path.GetFullPath(settingsPath)), Path.GetDirectoryName(Environment.ProcessPath) }
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList());
         var lookups = new Lookups(data, index);
         var view = new ItemView(lookups, watcher);
         var enemies = new EnemyView(lookups, view);
@@ -85,6 +87,12 @@ public static class ToolHost
         app.Lifetime.ApplicationStopping.Register(() => { watcher?.Dispose(); data.Dispose(); });
 
         var api = app.MapGroup("/api");
+        // A user's help.<lang>.json (overrides the Help mode's built-in text); 404 when there is none.
+        api.MapGet("/help/{lang}", (string lang) =>
+        {
+            try { return help.Find(lang) is { } h ? Results.Ok(h) : Results.NotFound(); }
+            catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException) { return Results.BadRequest(new { error = e.Message }); }
+        });
         api.MapGet("/status", () => new SyncStatusDto(
             versionLock.GameVersion,
             watcher?.ReadAtUtc?.ToString("o"),
@@ -147,11 +155,21 @@ public static class ToolHost
 
         api.MapPost("/combat", (CombatRequest req) => combat.Compute(req));
         api.MapPost("/combat/setup", (CombatRequest req) => combat.SetupFor(req));
+        // Best loadout and the combat simulation: background jobs (one of each at a time), polled for progress and the result; DELETE cancels.
         api.MapPost("/combat/optimize", (OptimizeRequest req) =>
         {
-            try { return Results.Ok(sim.Optimize(req)); }
+            try { return Results.Ok(sim.StartOptimize(req)); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
+        api.MapGet("/combat/optimize/{id}", (string id) => sim.OptimizeStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/combat/optimize/{id}", (string id) => sim.CancelOptimize(id) ? Results.NoContent() : Results.NotFound());
+        api.MapPost("/combat/sim", (SimRequest req) =>
+        {
+            try { return Results.Ok(sim.StartCombatSim(req)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/combat/sim/{id}", (string id) => sim.CombatSimStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/combat/sim/{id}", (string id) => sim.CancelCombatSim(id) ? Results.NoContent() : Results.NotFound());
         // Training spots: a background search (one at a time), polled for progress and partial results; DELETE cancels.
         api.MapPost("/combat/train", (TrainRequest req) =>
         {

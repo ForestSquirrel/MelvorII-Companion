@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { OptimizeCandidate, TrainRequest, TrainSpot, TrainStatus } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
+import { JobProgress } from "../components/combat/JobProgress";
 import { ItemIcon } from "../components/ItemIcon";
 import { trainingFraction, type TrainingJob } from "../data/useTrainingJob";
 import { formatNumber } from "../lib/format";
@@ -60,7 +61,7 @@ export function CombatTraining({
       <section className="sim-section">
         <div className="csim-best-head">
           <h2 className="section-heading">Where to train</h2>
-          <div className="csim-best-scope">
+          <div className="csim-best-scope" data-help="train.scope">
             <label className="toggle">
               <input type="radio" checked={scope === "owned"} onChange={() => setScope("owned")} /> Items I have
             </label>
@@ -74,7 +75,7 @@ export function CombatTraining({
             ) : null}
           </div>
         </div>
-        <div className="csim-train-skills" role="group" aria-label="Skills to train">
+        <div className="csim-train-skills" role="group" aria-label="Skills to train" data-help="train.skills">
           {TRAIN_SKILLS.map(([id, name]) => (
             <button
               key={id}
@@ -104,7 +105,7 @@ export function CombatTraining({
               Cancel
             </button>
           ) : (
-            <button type="button" className="btn btn--primary csim-find" disabled={skills.length === 0 || impossible} onClick={run}
+            <button type="button" className="btn btn--primary csim-find" data-help="train.find" disabled={skills.length === 0 || impossible} onClick={run}
               title={impossible ? "No attack style trains these together" : undefined}>
               Find training spots
             </button>
@@ -112,19 +113,14 @@ export function CombatTraining({
         </div>
         {impossible ? <p className="sim-hint sim-hint--warn">No attack style trains {styleSkills.map((s) => NAME[s]).join(" and ")} together.</p> : null}
         {status && !status.finished ? (
-          <div className="pets-progress csim-train-progress">
-            <div className="pets-progress-bar">
-              <div className="pets-progress-fill" style={{ width: `${(trainingFraction(status) * 100).toFixed(1)}%` }} />
-            </div>
-            <span className="pets-progress-label">
-              {status.phase === "screening"
-                ? `Valuing enemies ${status.done}/${status.total}`
-                : status.phase === "simulating"
-                  ? `Simulating the best ${status.done}/${status.total}`
-                  : "Starting…"}{" "}
-              · {(status.elapsedMs / 1000).toFixed(0)} s
-            </span>
-          </div>
+          <JobProgress fraction={trainingFraction(status)}>
+            {status.phase === "screening"
+              ? `Valuing enemies ${status.done}/${status.total}`
+              : status.phase === "simulating"
+                ? `Simulating the best ${status.done}/${status.total}`
+                : "Starting…"}{" "}
+            · {(status.elapsedMs / 1000).toFixed(0)} s
+          </JobProgress>
         ) : null}
         {error ? <p className="sim-error">{error}</p> : null}
         {status?.error ? <p className={status.error === "Cancelled." ? "sim-hint" : "sim-error"}>{status.error}</p> : null}

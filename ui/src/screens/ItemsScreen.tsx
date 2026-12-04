@@ -179,7 +179,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
           </p>
         </div>
         <div className="items-toolbar">
-          <label className="field">
+          <label className="field" data-help="items.search">
             <span className="field-label">Search</span>
             <input
               className="input search-input"
@@ -192,7 +192,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
 
           <div className="field">
             <span className="field-label">Found</span>
-            <div className="seg" role="group" aria-label="Filter by found state">
+            <div className="seg" role="group" aria-label="Filter by found state" data-help="items.found">
               {FOUND_FILTERS.map((option) => (
                 <button
                   key={option.id}
@@ -209,7 +209,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
         </div>
       </header>
 
-      <div className="tag-bar" role="group" aria-label="Filter by skill">
+      <div className="tag-bar" role="group" aria-label="Filter by skill" data-help="items.tags">
         {tagCounts.map(([tag, count]) => (
           <button
             key={tag}
@@ -230,11 +230,11 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
           </button>
         ) : null}
         <span className="tag-bar-spacer" />
-        <label className="toggle" title="Only items obtained from every selected source">
+        <label className="toggle" data-help="items.matchAll" title="Only items obtained from every selected source">
           <input type="checkbox" checked={matchAll} onChange={(e) => setMatchAll(e.target.checked)} />
           Must match all selected
         </label>
-        <label className="toggle" title="Group items by where they are obtained (items can appear in several groups)">
+        <label className="toggle" data-help="items.grouped" title="Group items by where they are obtained (items can appear in several groups)">
           <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
           Group by source
         </label>

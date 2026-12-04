@@ -54,6 +54,8 @@ contract is `ui/src/api/types.ts` (mirrors the C# DTOs in `src/Melvor.Host/ApiMo
 - **Game data and icons are not in the exe or the repo.** They are extracted from the player's
   own game install into `cache/` on first run / version mismatch. `cache/` and `ref/` are
   git-ignored (copyrighted material).
+- **Help mode text lives only in `ui/src/help/en.json`** (see `ui/src/help/README.md`). When adding or changing a
+  user-facing control, add a `data-help="<key>"` hook and its entry; `npm run build` fails on a hook without text.
 - **Do not read or send `data/jwt.dat`** (the login token) — see save paths below.
 - **Do not grep across whole `/mnt/c` or `/mnt/z`.** Those mounts contain the entire Windows drive
   (game install, saves, everything). Greping them is prohibited: it is slow and noisy. Game data

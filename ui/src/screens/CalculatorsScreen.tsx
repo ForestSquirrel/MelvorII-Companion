@@ -42,7 +42,7 @@ export function CalculatorsScreen({ hostConnected, target }: { hostConnected: bo
           <p className="screen-subtitle">Rates per hour from the game's own formulas and your save's levels and modifiers.</p>
         </div>
       </header>
-      <div className="tabs calc-tabs" role="tablist">
+      <div className="tabs calc-tabs" role="tablist" data-help="calc.tabs">
         {(skills.value ?? []).map((s) => (
           <button
             key={s.key}
@@ -97,7 +97,7 @@ function ToolbeltBar({
           <span className="calc-toolbelt-sub">from your save</span>
         )}
         {slots.length > 0 ? (
-          <button type="button" className="btn btn--small" onClick={onOpen}>
+          <button type="button" className="btn btn--small" data-help="calc.toolbelt" onClick={onOpen}>
             Open Toolbelt
           </button>
         ) : null}
@@ -304,7 +304,7 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
           </label>
           ),
         )}
-        <div className="field field--inline">
+        <div className="field field--inline" data-help="calc.item">
           <span className="field-label">Item</span>
           <IconPicker
             value={itemFilter}
@@ -314,13 +314,13 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
             onChange={setItemFilter}
           />
         </div>
-        <label className="toggle">
+        <label className="toggle" data-help="calc.unlocked">
           <input type="checkbox" checked={onlyUnlocked} onChange={(e) => setOnlyUnlocked(e.target.checked)} />
           Only what I can do
         </label>
       </div>
       <table className="calc-table">
-        <thead>
+        <thead data-help="calc.table">
           <tr>
             <th>Action</th>
             <th className={sortKey === "level" ? "sortable sorted" : "sortable"} onClick={() => setSortKey("level")}>

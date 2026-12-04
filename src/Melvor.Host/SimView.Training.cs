@@ -25,6 +25,13 @@ public sealed record TrainStatusDto(string JobId, string Phase, int Done, int To
     IReadOnlyList<string> Notes, bool Finished, string? Error, int Considered = 0, int Skipped = 0, int Screened = 0, int Simulated = 0);
 
 /// <summary>
+/// A background job's status (Best loadout, combat simulation): Phase ("starting", "screening", "simulating", "done"),
+/// Done of Total within the phase, Fraction of the whole job (0–1), Hours simulated (combat simulation), Result once finished.
+/// </summary>
+public sealed record JobStatusDto<T>(string JobId, string Phase, int Done, int Total, double Fraction, double ElapsedMs,
+    bool Finished, string? Error, T? Result, double Hours = 0) where T : class;
+
+/// <summary>
 /// One background job at a time (a new one cancels the running one): its latest status, polled by the UI.
 /// </summary>
 internal sealed class JobSlot<T> where T : class
@@ -74,6 +81,16 @@ internal sealed class JobSlot<T> where T : class
         if (job is null) return false;
         job.Cancel.Cancel();
         return true;
+    }
+}
+
+internal static class JobStatusExtensions
+{
+    /// <summary>The job's latest status with its id, the time so far and how it ended.</summary>
+    public static JobStatusDto<T> Status<T>(this JobSlot<JobStatusDto<T>>.Job job) where T : class
+    {
+        bool finished = job.Finished;
+        return job.Latest! with { JobId = job.Id, ElapsedMs = job.Clock.Elapsed.TotalMilliseconds, Finished = finished, Error = job.Error };
     }
 }
 

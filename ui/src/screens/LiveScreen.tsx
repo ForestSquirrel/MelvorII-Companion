@@ -131,7 +131,7 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
           </>
         )}
 
-        <div className="tabs tabs--inline live-collection-tabs" role="tablist" aria-label="Collection">
+        <div className="tabs tabs--inline live-collection-tabs" role="tablist" aria-label="Collection" data-help="live.collections">
           <button
             type="button"
             role="tab"

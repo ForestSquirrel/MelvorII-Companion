@@ -52,7 +52,7 @@ export function SaveSelectScreen({ loadSaves, onSelect, onCancel }: SaveSelectSc
           </p>
         </div>
         <div className="save-select-actions">
-          <button type="button" className="btn btn--ghost" onClick={reload}>
+          <button type="button" className="btn btn--ghost" data-help="save.refresh" onClick={reload}>
             Refresh
           </button>
           {onCancel ? (

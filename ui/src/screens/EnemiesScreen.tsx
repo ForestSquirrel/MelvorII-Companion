@@ -92,14 +92,14 @@ export function EnemiesScreen({ hostConnected, onOpenItem, focus }: EnemiesScree
           </p>
         </div>
         <div className="items-toolbar">
-          <label className="field">
+          <label className="field" data-help="enemies.search">
             <span className="field-label">Search</span>
             <input className="input search-input" type="search" value={query} placeholder="Enemy or area…" onChange={(e) => setQuery(e.target.value)} />
           </label>
         </div>
       </header>
       <div className="enemies-body">
-        <div className="enemy-list">
+        <div className="enemy-list" data-help="enemies.list">
           {areas.loading && !areas.value ? <p className="empty-inline">Loading…</p> : null}
           {groups.map(([category, list]) => (
             <section key={category} className="area-category">
