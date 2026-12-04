@@ -33,7 +33,7 @@ public sealed record CombatLoadout(
 public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, double XpPerHour, IReadOnlyDictionary<string, double> XpBySkill,
     double DamageTakenPerHour, double FoodPerHour, double DeathsPerHour, double PrayerPointsPerHour,
     IReadOnlyDictionary<string, double> UsedPerHour, IReadOnlyDictionary<string, double> DropsPerHour,
-    IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack);
+    IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack, double PrayerXpPerHour = 0);
 
 /// <summary>One enemy attack choice: chance, and per hit (count, damage range or fixed share).</summary>
 public sealed record EnemyAttackInfo(string Id, string Name, double Chance, int Hits, bool Avoidable, double MeanPerHit, int MaxPerHit,
@@ -446,7 +446,7 @@ public static class CombatFight
         return new RunSummary(t.Kills / h, t.Dungeons / h, t.Xp.Values.Sum() / h, t.Xp.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DamageTaken.Values.Sum() / h, t.FoodEaten / h, t.Deaths / h, t.PrayerPoints / h,
             t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Drops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
-            t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine));
+            t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h);
     }
 
     /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>

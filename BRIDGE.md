@@ -100,6 +100,7 @@ How to handle it:
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
 | `GET /api/astrology/rare?constellation=` | A constellation's rare things (`SimTarget[]`): expected rate, times seen in the save |
 | `POST /api/combat`, `POST /api/combat/setup`, `POST /api/combat/optimize` | Combat calculator + optimizer |
+| `POST /api/combat/train`, `GET /api/combat/train/{id}`, `DELETE /api/combat/train/{id}` | Training spots: start a background search (`TrainRequest` → `TrainStatus`, one job at a time; a new start cancels the running one), poll its progress and partial results, cancel |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 

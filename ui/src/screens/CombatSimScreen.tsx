@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { CombatSetup, EquipmentState, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
+import { CandidateGear } from "../components/combat/CandidateGear";
 import { FightSetup } from "../components/combat/FightSetup";
 import { SlayerTaskMark, slayerTaskText } from "../components/combat/SlayerTaskMark";
 import { GearEditor } from "../components/combat/GearEditor";
@@ -9,11 +10,14 @@ import { IconPicker } from "../components/IconPicker";
 import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout } from "../data/combatLoadout";
+import type { CombatLoadoutState } from "../data/combatLoadout";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 import { useCombatResult } from "../data/useCombatResult";
 import { CombatEnemies, CombatStats } from "./CombatEnemies";
+import { CombatTraining } from "./CombatTraining";
+import { trainingBadge, useTrainingJob } from "../data/useTrainingJob";
 import { foodOption, formatDuration, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
 
 const COMBAT_SKILLS: [string, string][] = [
@@ -91,6 +95,28 @@ export function CombatSimScreen({ hostConnected }: { hostConnected: boolean }) {
 
 type SearchMode = "search" | "none";
 
+/** What the loadout finders keep: the pinned loadout cells with their current values (null: keep empty). */
+function pinnedKeep(
+  pinned: Record<string, boolean>,
+  loadout: CombatLoadoutState,
+  equipment: EquipmentState,
+  toolbeltSlots: SimSlot[],
+  toolbelt: Record<string, string | null>,
+  fight: CombatSetup | undefined,
+  prayerMode: SearchMode,
+  imbMode: SearchMode,
+): Record<string, string | null> {
+  const worn: Record<string, string> =
+    loadout.equipment ?? Object.fromEntries(equipment.equipped.filter((e) => !e.occupied).map((e) => [e.slot, e.item.id]));
+  const keep: Record<string, string | null> = {};
+  for (const s of equipment.slots) if (pinned[s.id]) keep[s.id] = worn[s.id] ?? null;
+  for (const s of toolbeltSlots) if (pinned[`tb:${s.id}`]) keep[`tb:${s.id}`] = (s.id in toolbelt ? toolbelt[s.id] : s.current?.id) ?? null;
+  const prayerSlots = fight?.prayerSlots ?? 0;
+  if (prayerMode === "search") for (let i = 0; i < prayerSlots; i++) if (pinned[`pr:${i}`]) keep[`pr:${i}`] = fight?.prayers[i] ?? null;
+  if (imbMode === "search" && pinned.imb) keep.imb = fight?.imbuement ?? null;
+  return keep;
+}
+
 function CombatSimBody({ equipment, version }: { equipment: EquipmentState; version: string }) {
   const setupFetch = useFetch(() => api.simSetup("combat"), `combat@${version}`);
   const setup = setupFetch.value;
@@ -117,7 +143,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const [best, setBest] = useState<OptimizeResult>();
   const [bestBusy, setBestBusy] = useState(false);
   const [bestError, setBestError] = useState<string>();
-  const [tab, setTab] = useState<"sim" | "best" | "enemies">("sim");
+  const [tab, setTab] = useState<"sim" | "best" | "train" | "enemies">("sim");
+  const training = useTrainingJob();
   const combat = useCombatResult(version);
   // What the save is fighting right now (its enemy id), for the "Current enemy" shortcut.
   const live = useFetch(api.live, `live@${version}`);
@@ -371,6 +398,10 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 Best loadouts
                 {bestBusy ? <span className="tab-count">searching…</span> : best ? <span className="tab-count">{best.best.length}</span> : null}
               </button>
+              <button type="button" role="tab" aria-selected={tab === "train"} className={tab === "train" ? "tab tab--active" : "tab"} onClick={() => setTab("train")}>
+                Training
+                {trainingBadge(training) ? <span className="tab-count">{trainingBadge(training)}</span> : null}
+              </button>
               <button type="button" role="tab" aria-selected={tab === "enemies"} className={tab === "enemies" ? "tab tab--active" : "tab"} onClick={() => setTab("enemies")}>
                 All enemies
                 {combat.loading ? <span className="tab-count">updating…</span> : combat.result ? <span className="tab-count">{combat.result.enemies.length}</span> : null}
@@ -384,6 +415,24 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
               </div>
             ) : tab === "best" ? (
               <BestLoadoutResults result={best} busy={bestBusy} onUse={use} />
+            ) : tab === "train" ? (
+              <CombatTraining
+                job={training}
+                levels={fs?.levels}
+                request={() => ({
+                  combat: creq,
+                  pinned: pinnedKeep(pinned, loadout, equipment, setup.toolbelt, toolbelt, fs, prayerMode, imbMode),
+                  toolbelt: Object.keys(toolbelt).length ? toolbelt : undefined,
+                  prayers: prayerMode,
+                  imbuement: imbMode,
+                  nonConsumableToolbelt: false,
+                })}
+                onUse={(spot, c) => {
+                  use(c);
+                  setActionId(spot.enemy.id);
+                  setTab("sim");
+                }}
+              />
             ) : (
               <CombatEnemies state={combat} />
             )}
@@ -441,16 +490,8 @@ function BestLoadout({
   const imbPinned = !!pinned.imb;
   const pinCount = Object.values(pinned).filter(Boolean).length;
 
-  // The gear the finder starts from (and the pinned items).
-  const worn: Record<string, string> =
-    loadout.equipment ?? Object.fromEntries(equipment.equipped.filter((e) => !e.occupied).map((e) => [e.slot, e.item.id]));
-
   const find = () => {
-    const keep: Record<string, string | null> = {};
-    for (const s of equipment.slots) if (pinned[s.id]) keep[s.id] = worn[s.id] ?? null;
-    for (const s of toolbeltSlots) if (pinned[`tb:${s.id}`]) keep[`tb:${s.id}`] = (s.id in toolbelt ? toolbelt[s.id] : s.current?.id) ?? null;
-    if (prayerMode === "search") for (let i = 0; i < prayerSlots; i++) if (pinned[`pr:${i}`]) keep[`pr:${i}`] = fight?.prayers[i] ?? null;
-    if (imbMode === "search" && imbPinned) keep.imb = fight?.imbuement ?? null;
+    const keep = pinnedKeep(pinned, loadout, equipment, toolbeltSlots, toolbelt, fight, prayerMode, imbMode);
     onFind({
       target,
       combat: combatRequestOf(loadout),
@@ -584,26 +625,7 @@ function BestLoadoutResults({ result, busy, onUse }: { result?: OptimizeResult; 
                 Use this
               </button>
             </div>
-            <div className="sim-gear">
-              {[...c.items, ...c.toolbeltItems].map((it, k) => {
-                const missing = c.notOwned.some((m) => m.id === it.id);
-                return (
-                  <span key={k} title={missing ? `${it.name} (to get)` : it.name} className={missing ? "csim-missing" : undefined}>
-                    <ItemIcon icon={it.icon} name={it.name} size={28} />
-                  </span>
-                );
-              })}
-              {c.prayers.map((p) => (
-                <span key={p.id} title={`Prayer: ${p.name}`} className="csim-prayer">
-                  <ItemIcon icon={p.icon} name={p.name} size={24} />
-                </span>
-              ))}
-              {c.imbuement ? (
-                <span title={`Imbuement: ${c.imbuement.name}`} className="csim-prayer">
-                  <ItemIcon icon={c.imbuement.icon} name={c.imbuement.name} size={24} />
-                </span>
-              ) : null}
-            </div>
+            <CandidateGear c={c} />
           </li>
         ))}
       </ol>

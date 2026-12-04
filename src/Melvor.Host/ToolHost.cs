@@ -130,6 +130,14 @@ public static class ToolHost
             try { return Results.Ok(sim.Optimize(req)); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
+        // Training spots: a background search (one at a time), polled for progress and partial results; DELETE cancels.
+        api.MapPost("/combat/train", (TrainRequest req) =>
+        {
+            try { return Results.Ok(sim.StartTraining(req)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/combat/train/{id}", (string id) => sim.TrainingStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/combat/train/{id}", (string id) => sim.CancelTraining(id) ? Results.NoContent() : Results.NotFound());
         api.MapGet("/sim", () => sim.List());
         api.MapGet("/sim/{skill}", (string skill) => sim.Setup(skill) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapGet("/sim/{skill}/targets", (string skill, string action) => sim.Targets(skill, GameData.Qualify("MelvorBase", action)));

@@ -1119,6 +1119,56 @@ export interface OptimizeResult {
   notes: string[];
 }
 
+/**
+ * "Where do I train these skills fastest" (POST /api/combat/train): a background search over every enemy you can
+ * fight (with Slayer: only tasks a master you unlocked can give), ranked by the summed XP/h of `skills`.
+ */
+export interface TrainRequest {
+  skills: string[];
+  combat?: CombatRequest;
+  scope: "owned" | "reachable";
+  includeRare: boolean;
+  pinned?: Record<string, string | null>;
+  toolbelt?: Record<string, string | null>;
+  prayers: "search" | "none";
+  imbuement: "search" | "none";
+  nonConsumableToolbelt: boolean;
+  /** How many of the best screened enemies get the full simulated search (default 12). */
+  simulate?: number;
+}
+
+export interface TrainSpot {
+  enemy: ObjectRef;
+  area?: string;
+  combatLevel: number;
+  /** Slayer masters that can give this enemy as a task (that you unlocked). */
+  masters: ObjectRef[];
+  /** The chosen skills' XP per hour, simulated. */
+  xpPerHour: number;
+  /** The same by the screening formulas. */
+  screenXpPerHour: number;
+  /** XP per hour of every skill the fight trains (Prayer included). */
+  xpBySkill: Record<string, number>;
+  best: OptimizeCandidate;
+  alternative?: OptimizeCandidate;
+}
+
+export interface TrainStatus {
+  jobId: string;
+  phase: "starting" | "screening" | "simulating" | "done";
+  done: number;
+  total: number;
+  elapsedMs: number;
+  spots: TrainSpot[];
+  notes: string[];
+  finished: boolean;
+  error?: string;
+  considered: number;
+  skipped: number;
+  screened: number;
+  simulated: number;
+}
+
 // ---------- Mastery ----------
 
 export interface MasterySkill {

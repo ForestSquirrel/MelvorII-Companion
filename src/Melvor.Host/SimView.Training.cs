@@ -1,0 +1,163 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Melvor.Calc;
+using Melvor.Core.Data;
+
+namespace Melvor.Host;
+
+/// <summary>
+/// "Where do I train these skills fastest": every enemy you can fight (with Slayer among the skills, only the ones a
+/// master you unlocked can give as a task, fought as that task), each with its best loadout for the summed XP per
+/// hour of <see cref="Skills"/>. Item scope, prayers, imbuement, toolbelt and pins as in <see cref="OptimizeRequest"/>.
+/// <see cref="Simulate"/>: how many of the best screened enemies get the full simulated search.
+/// </summary>
+public sealed record TrainRequest(
+    IReadOnlyList<string> Skills, CombatRequest? Combat, string Scope, bool IncludeRare, Dictionary<string, string?>? Pinned,
+    Dictionary<string, string?>? Toolbelt, string Prayers = "search", string Imbuement = "search", bool NonConsumableToolbelt = false,
+    int Simulate = 12);
+
+/// <summary>A place to train: XpBySkill per hour (every skill the fight gives XP to, Prayer included), Masters (Slayer) that give the task.</summary>
+public sealed record TrainSpotDto(ObjectRefDto Enemy, string? Area, int CombatLevel, IReadOnlyList<ObjectRefDto> Masters,
+    double XpPerHour, double ScreenXpPerHour, IReadOnlyDictionary<string, double> XpBySkill, OptimizeCandidateDto Best, OptimizeCandidateDto? Alternative);
+
+/// <summary>Phase: "starting", "screening", "simulating", "done"; Done/Total within the phase.</summary>
+public sealed record TrainStatusDto(string JobId, string Phase, int Done, int Total, double ElapsedMs, IReadOnlyList<TrainSpotDto> Spots,
+    IReadOnlyList<string> Notes, bool Finished, string? Error, int Considered = 0, int Skipped = 0, int Screened = 0, int Simulated = 0);
+
+/// <summary>
+/// One background job at a time (a new one cancels the running one): its latest status, polled by the UI.
+/// </summary>
+internal sealed class JobSlot<T> where T : class
+{
+    internal sealed class Job(string id)
+    {
+        public string Id { get; } = id;
+        public CancellationTokenSource Cancel { get; } = new();
+        public Stopwatch Clock { get; } = Stopwatch.StartNew();
+        public Task? Task { get; set; }
+        private T? _latest;
+        public T? Latest { get => Volatile.Read(ref _latest); set => Volatile.Write(ref _latest, value); }
+        public volatile bool Finished;
+        public volatile string? Error;
+    }
+
+    private readonly Lock _gate = new();
+    private Job? _current;
+
+    /// <summary>Starts <paramref name="work"/> (given the token and a status reporter; it returns the final status).</summary>
+    public Job Start(T initial, Func<Job, CancellationToken, Action<T>, T> work)
+    {
+        var job = new Job(Guid.NewGuid().ToString("N")) { Latest = initial };
+        lock (_gate)
+        {
+            _current?.Cancel.Cancel();
+            _current = job;
+        }
+        job.Task = Task.Run(() =>
+        {
+            try { job.Latest = work(job, job.Cancel.Token, s => job.Latest = s); }
+            catch (OperationCanceledException) { job.Error = "Cancelled."; }
+            catch (Exception e) { job.Error = e.Message; }
+            finally { job.Finished = true; }
+        });
+        return job;
+    }
+
+    public Job? Get(string id)
+    {
+        lock (_gate) return _current?.Id == id ? _current : null;
+    }
+
+    public bool Cancel(string id)
+    {
+        var job = Get(id);
+        if (job is null) return false;
+        job.Cancel.Cancel();
+        return true;
+    }
+}
+
+internal sealed partial class SimView
+{
+    private readonly JobSlot<TrainStatusDto> _training = new();
+    private SlayerMasters? _masters;
+    private SlayerMasters Masters => _masters ??= new SlayerMasters(Data);
+
+    /// <summary>The skills you can train in combat, for the target picker.</summary>
+    internal static readonly string[] TrainableSkills =
+    [
+        "MelvorBase:Attack", "MelvorBase:Strength", "MelvorBase:Defence", "MelvorBase:Hitpoints",
+        "MelvorBase:Ranged", "MelvorBase:Magic", TrainingObjective.Prayer, TrainingObjective.Slayer,
+    ];
+
+    /// <summary>
+    /// The enemies to consider: not dungeon-only, fought in an area you unlocked (and the enemy's own requirements met);
+    /// with Slayer, only ones a master you unlocked can give as a task (those masters listed, lowest level first).
+    /// </summary>
+    internal List<TrainingTarget> TrainingTargets(bool slayer)
+    {
+        var state = State;
+        var list = new List<TrainingTarget>();
+        foreach (var e in Data.OfType("Enemy"))
+        {
+            var area = FightArea(state, e.Id);
+            if (area is null || !Unlocked(state, area)) continue;
+            if (state is not null && e.Json.TryGetProperty("Requirements", out var rq) && rq.ValueKind == JsonValueKind.Array && state.AllMet(rq) == false) continue;
+            var masters = Masters.MastersFor(e.Id)
+                .Where(m => state is null || m.UnlockRequirements.ValueKind != JsonValueKind.Array || state.AllMet(m.UnlockRequirements) != false)
+                .Select(m => m.Id).ToList();
+            if (slayer && masters.Count == 0) continue;
+            list.Add(new TrainingTarget(e, area, masters));
+        }
+        return list;
+    }
+
+    public TrainStatusDto StartTraining(TrainRequest req)
+    {
+        var skills = req.Skills.Select(s => GameData.Qualify("MelvorBase", s)).Distinct().ToList();
+        if (skills.Count == 0) throw new InvalidOperationException("Pick at least one skill to train.");
+        if (skills.FirstOrDefault(s => !TrainableSkills.Contains(s)) is { } bad) throw new InvalidOperationException($"{Skills.Name(bad)} isn't trained in combat.");
+        var objective = new TrainingObjective(skills);
+        if (!Data.OfType("AttackStance").Any(st => objective.Allows(Data, st.Id)))
+            throw new InvalidOperationException($"No attack style trains {string.Join(" and ", objective.StanceSkills.Select(Skills.Name))} together.");
+        var targets = TrainingTargets(skills.Contains(TrainingObjective.Slayer));
+
+        var opt = new OptimizeRequest("", req.Combat, req.Scope, req.IncludeRare, req.Pinned, null, null, req.Toolbelt,
+            req.Prayers, req.Imbuement, req.NonConsumableToolbelt);
+        var first = targets.FirstOrDefault();
+        var ctx = PrepareOptimizer(opt, first?.Enemy ?? Data.OfType("Enemy").First(), first?.Area);
+        var input = new TrainingInput(ctx.Input, objective, targets, Math.Clamp(req.Simulate, 1, 40));
+        var baseNotes = ctx.Notes.ToList();
+
+        TrainStatusDto Status(string id, JobSlot<TrainStatusDto>.Job job, string phase, int done, int total, IReadOnlyList<TrainingSpot> spots,
+            IReadOnlyList<string> notes, bool finished, TrainingResult? r = null) =>
+            new(id, phase, done, total, job.Clock.Elapsed.TotalMilliseconds, spots.Select(s => SpotDto(s, ctx)).ToList(), notes, finished, null,
+                targets.Count, r?.Skipped ?? 0, r?.Screened ?? 0, r?.Simulated ?? 0);
+
+        var job = _training.Start(new TrainStatusDto("", "starting", 0, targets.Count, 0, [], baseNotes, false, null, targets.Count), (job, cancel, report) =>
+        {
+            var r = CombatTrainer.Run(input, p => report(Status(job.Id, job, p.Phase, p.Done, p.Total, p.Spots, baseNotes, false)), cancel);
+            return Status(job.Id, job, "done", r.Spots.Count, r.Spots.Count, r.Spots, [.. baseNotes, .. r.Notes], true, r);
+        });
+        return TrainingStatus(job.Id)!;
+    }
+
+    public TrainStatusDto? TrainingStatus(string id)
+    {
+        if (_training.Get(id) is not { } job) return null;
+        var s = job.Latest!;
+        return s with { JobId = job.Id, ElapsedMs = job.Clock.Elapsed.TotalMilliseconds, Finished = job.Finished, Error = job.Error };
+    }
+
+    public bool CancelTraining(string id) => _training.Cancel(id);
+
+    private TrainSpotDto SpotDto(TrainingSpot s, OptimizerContext ctx)
+    {
+        var xp = s.Best.Run.XpBySkill.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        if (s.Best.Run.PrayerXpPerHour > 0) xp[TrainingObjective.Prayer] = s.Best.Run.PrayerXpPerHour;
+        var e = s.Target.Enemy;
+        return new TrainSpotDto(lk.Ref("Enemy", e.Id) with { Icon = e.Icon }, s.Target.Area?.DisplayName ?? s.Target.Area?.Id, enemies.CombatLevel(e),
+            s.Target.Masters.Select(m => lk.Ref("SlayerMaster", m)).ToList(), s.XpPerHour, s.ScreenXpPerHour, xp,
+            CandidateDto(s.Best, ctx), s.Alternative is null ? null : CandidateDto(s.Alternative, ctx));
+    }
+}

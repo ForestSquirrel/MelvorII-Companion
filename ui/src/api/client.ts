@@ -23,6 +23,8 @@ import type {
   CombatSetup,
   OptimizeRequest,
   OptimizeResult,
+  TrainRequest,
+  TrainStatus,
   Quest,
   LiveState,
   Money,
@@ -87,6 +89,10 @@ export const api = {
   combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
   combatOptimize: (body: OptimizeRequest) =>
     request<OptimizeResult>("/api/combat/optimize", { method: "POST", body: JSON.stringify(body) }),
+  combatTrainStart: (body: TrainRequest) =>
+    request<TrainStatus>("/api/combat/train", { method: "POST", body: JSON.stringify(body) }),
+  combatTrainStatus: (id: string) => request<TrainStatus>(`/api/combat/train/${encodeURIComponent(id)}`),
+  combatTrainCancel: (id: string) => request<void>(`/api/combat/train/${encodeURIComponent(id)}`, { method: "DELETE" }),
   combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
   simSkills: () => request<SimSkill[]>("/api/sim"),
   simSetup: (skill: string) => request<SimSetup>(`/api/sim/${skill}`),

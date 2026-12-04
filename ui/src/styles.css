@@ -3956,6 +3956,63 @@ button.sync-badge:focus-visible,
   color: var(--text-muted);
 }
 
+/* Training tab */
+.csim-train {
+  display: grid;
+  gap: 10px;
+}
+
+.csim-train-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.csim-train-skill--on {
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--accent-soft);
+}
+
+.csim-train-level {
+  margin-left: 6px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.csim-train-progress {
+  max-width: none;
+  margin-top: 8px;
+}
+
+.csim-train-enemy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.csim-train-xp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.csim-train-masters {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.csim-train-master {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
 .csim-missing {
   opacity: 0.45;
   outline: 1px dashed var(--text-faint);

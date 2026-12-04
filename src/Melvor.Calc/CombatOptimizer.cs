@@ -21,12 +21,49 @@ public sealed record OptimizerInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, ModifierSet BaseMods, GameObject Enemy, GameObject? Area,
     IReadOnlyList<OptimizerSlot> Slots, IReadOnlyDictionary<string, string?> Pinned, IReadOnlyDictionary<string, string> Start,
     string? Stance, string? Style, string? Food, IReadOnlyList<string> Spells,
-    IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null);
+    IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null,
+    TrainingObjective? Objective = null, bool Simulate = true);
+
+/// <summary>
+/// Rank loadouts by the XP per hour of these skills (summed) instead of kills per hour. Only stances that train every
+/// targeted combat skill (Attack, Strength, Defence, Ranged, Magic) are tried; Hitpoints (every stance), Prayer (with
+/// prayers on) and Slayer (on a task) don't restrict stances.
+/// </summary>
+public sealed record TrainingObjective(IReadOnlyList<string> Skills)
+{
+    public const string Hitpoints = "MelvorBase:Hitpoints", Prayer = "MelvorBase:Prayer", Slayer = "MelvorBase:Slayer";
+
+    /// <summary>The targets a stance must give XP to.</summary>
+    public IEnumerable<string> StanceSkills => Skills.Where(s => s is not (Hitpoints or Prayer or Slayer));
+
+    /// <summary>The targets' XP per hour in a simulated run (prayer XP is tallied apart from the rest).</summary>
+    public double Of(RunSummary r) => Skills.Sum(s => s == Prayer ? r.PrayerXpPerHour : r.XpBySkill.GetValueOrDefault(s));
+
+    /// <summary>The skills a stance gives XP to (AttackStance.ExperienceGain).</summary>
+    public static IReadOnlyList<string> StanceGains(GameData data, string stance) =>
+        data.Get("AttackStance", stance) is { } so && so.Json.TryGetProperty("ExperienceGain", out var gains) && gains.ValueKind == JsonValueKind.Array
+            ? gains.EnumerateArray().Select(g => g.TryGetProperty("Component", out var c) ? ActionCtx.Str(c, "Entity") : null).OfType<string>().ToList()
+            : [];
+
+    public bool Allows(GameData data, string stance)
+    {
+        var gains = StanceGains(data, stance);
+        return StanceSkills.All(gains.Contains);
+    }
+}
 
 public sealed record OptimizerCandidate(IReadOnlyDictionary<string, string> Equipment, IReadOnlyDictionary<string, string> Toolbelt,
     IReadOnlyList<string> Prayers, string? Imbuement, string Stance, string? Spell, RunSummary Run, double ScreenKillsPerHour, double AmmoPerHour);
 
-public sealed record OptimizerResult(IReadOnlyList<OptimizerCandidate> Best, int Screened, int Simulated, IReadOnlyList<string> Notes);
+/// <summary>
+/// <see cref="ScreenBest"/>: the best screening value (kills per hour, or the objective's XP per hour), also without simulating.
+/// <see cref="ScreenTop"/>: without simulating, the best screened loadouts.
+/// </summary>
+public sealed record OptimizerResult(IReadOnlyList<OptimizerCandidate> Best, int Screened, int Simulated, IReadOnlyList<string> Notes, double ScreenBest = 0,
+    IReadOnlyList<ScreenedLoadout>? ScreenTop = null);
+
+/// <summary>A loadout as screened: every slot key (equipment, "tb:", "pr:", "imb"), the stance and spell, its screening value.</summary>
+public sealed record ScreenedLoadout(IReadOnlyDictionary<string, string> Slots, string Stance, string? Spell, double Value);
 
 /// <summary>
 /// "Find the best loadout": every allowed weapon × stance (× best spell), the other slots improved one at
@@ -209,10 +246,14 @@ public static class CombatOptimizer
                 if (input.Stance is not null && st != input.Stance) continue;
                 string style = data.Get("AttackStance", st) is { } so ? ActionCtx.Str(so.Json, "CombatStyle") ?? "" : "";
                 if (input.Style is not null && style != input.Style) continue;
+                if (input.Objective is { } obj && !obj.Allows(data, st)) continue;
                 combos.Add((w, st));
             }
         }
-        if (combos.Count == 0) return new OptimizerResult([], 0, 0, ["No weapon and stance fits the pins and the item choice."]);
+        if (combos.Count == 0)
+            return new OptimizerResult([], 0, 0, [input.Objective is { } o && o.StanceSkills.Any()
+                ? $"No stance you can use trains all of {string.Join(", ", o.StanceSkills.Select(s => data.Get("EntityConfig", s)?.DisplayName ?? s))}."
+                : "No weapon and stance fits the pins and the item choice."]);
 
         // Per slot: drop items another item beats on every stat (unless they have bonuses, effects, set membership).
         var pools = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
@@ -234,8 +275,10 @@ public static class CombatOptimizer
         foreach (var (k, id) in input.Pinned) if (!pools.ContainsKey(k) && k != Weapon) pools[k] = [id];
 
         // Screening only needs combat stats: a much smaller modifier list, and one fight base per enemy (and imbuement state).
+        // Training: XP and Slayer task bonuses too.
         var combatBase = input.BaseMods.Filter(e => e.IsGlobal || e.StatsType is "MelvorBase:Character" or "MelvorBase:Target"
-            or "MelvorBase:CombatEffect" or "MelvorBase:CombatAction");
+            or "MelvorBase:CombatEffect" or "MelvorBase:CombatAction"
+            || (input.Objective is not null && e.StatsType is "MelvorBase:Experience" or "MelvorBase:SlayerTasks" or "MelvorBase:Prayer"));
         var fightBases = new ConcurrentDictionary<string, ModifierSet>(StringComparer.Ordinal);
         int screened = 0;
         var results = new ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>();
@@ -313,7 +356,7 @@ public static class CombatOptimizer
             var worn = GearOf(gear);
             var l = new CombatLoadout(worn, stance, spell, PrayersOf(gear), input.Food, input.SlayerTask, input.SlayerTargets);
             string? imbId = ImbOf(gear);
-            double cycle = 0, taken = 0, weightSum = 0;
+            double cycle = 0, taken = 0, weightSum = 0, xp = 0;
             foreach (var (enemy, count) in fights)
             {
                 string imb = CombatFight.ActiveImbuement(data, l, imbId)?.Id ?? "";
@@ -346,8 +389,11 @@ public static class CombatOptimizer
                 cycle += count * (killSec + spawn);
                 taken += count * (killSec * 1000 / Math.Max(e.AttackInterval, 1)) * q * em;
                 weightSum += count;
+                if (input.Objective is { } obj && hit > 0 && mean > 0)
+                    xp += count * TrainingXpPerKill(data, obj, m, l, enemy.Id, stance, pStyle, e, hit, mean);
             }
             if (cycle <= 0) return (0, 0);
+            if (input.Objective is not null) return (xp / cycle * 3600, taken / cycle * 3600);
             double perHour = 3600 / cycle * (dungeon ? 1 : weightSum);
             return (perHour, taken / cycle * 3600);
         }
@@ -382,6 +428,11 @@ public static class CombatOptimizer
             }
         }
 
+        double screenBest = ranked.Count > 0 ? ranked[0].Kph : 0;
+        if (!input.Simulate)
+            return new OptimizerResult([], screened, 0, notes, screenBest,
+                finals.Take(3).Select(f => new ScreenedLoadout(f.Gear, f.Stance, f.Spell, f.Kph)).ToList());
+
         var sims = new ConcurrentBag<OptimizerCandidate>();
         Parallel.ForEach(finals, new ParallelOptions { CancellationToken = cancel }, f =>
         {
@@ -406,9 +457,10 @@ public static class CombatOptimizer
         });
 
         var best = sims.ToList();
-        best.Sort(Compare);
+        if (input.Objective is { } objective) best.Sort((a, b) => CompareXp(objective, a, b));
+        else best.Sort(Compare);
         if (best.Count > 0 && best[0].Run.DeathsPerHour > 0) notes.Add("Every loadout found dies in this fight (a single hit can kill between auto-eats).");
-        return new OptimizerResult(best.Take(8).ToList(), screened, finals.Count, notes);
+        return new OptimizerResult(best.Take(8).ToList(), screened, finals.Count, notes, screenBest);
 
         void Place(Dictionary<string, string> g, string slot, string id) => g[slot] = id;
     }
@@ -425,6 +477,67 @@ public static class CombatOptimizer
         if (Math.Abs(ta - tb) > 0.01 * Math.Max(ta, tb) + 1) return ta.CompareTo(tb);
         if (a.AmmoPerHour != b.AmmoPerHour) return a.AmmoPerHour.CompareTo(b.AmmoPerHour);
         return rb.CompareTo(ra);
+    }
+
+    /// <summary>Training: deaths last; then the targets' XP per hour (within 1 %), HP lost per hour, ammo.</summary>
+    private static int CompareXp(TrainingObjective obj, OptimizerCandidate a, OptimizerCandidate b)
+    {
+        int d = (a.Run.DeathsPerHour > 0).CompareTo(b.Run.DeathsPerHour > 0);
+        if (d != 0) return d;
+        double ra = obj.Of(a.Run), rb = obj.Of(b.Run);
+        if (Math.Abs(ra - rb) > 0.01 * Math.Max(ra, rb)) return rb.CompareTo(ra);
+        double ta = a.Run.DamageTakenPerHour, tb = b.Run.DamageTakenPerHour;
+        if (Math.Abs(ta - tb) > 0.01 * Math.Max(ta, tb) + 1) return ta.CompareTo(tb);
+        if (a.AmmoPerHour != b.AmmoPerHour) return a.AmmoPerHour.CompareTo(b.AmmoPerHour);
+        return rb.CompareTo(ra);
+    }
+
+    /// <summary>
+    /// The objective's XP from one kill, by the formulas the engine uses: per damage (the enemy's HP) and the kill bonus
+    /// (4 × base armour + 50 × base ward) × the stance's XP per damage (CombatExperienceStats); Slayer per task kill
+    /// (base max HP ÷ 8 + 4, doubled on a TaskDoublingChance roll, per master with it as a task); Prayer per damaging
+    /// hit √(3 + 0.2 × damage × prayer cost), with prayers on.
+    /// </summary>
+    internal static double TrainingXpPerKill(GameData data, TrainingObjective obj, ModifierSet m, CombatLoadout l, string enemyId, string stance,
+        string style, CombatantStats e, double hit, double meanDamage)
+    {
+        double total = 0;
+        if (data.Get("AttackStance", stance) is { } so && so.Json.TryGetProperty("ExperienceGain", out var gains))
+            foreach (var g in gains.EnumerateArray())
+            {
+                string? skill = g.TryGetProperty("Component", out var c) ? ActionCtx.Str(c, "Entity") : null;
+                if (skill is null || !obj.Skills.Contains(skill)) continue;
+                var ctx = new HashSet<string> { ModifierSet.ComponentKey(skill, "Experience") };
+                var from = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "ExperienceGain"), $"CombatStyle={style}", $"AttackStance={stance}" };
+                double pct = m.Query("MelvorBase:Experience", "PercentXPGained", ctx, from, "GlobalPercentXpGained").Total;
+                total += (e.MaxHitpoints + 4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * ActionCtx.Num(g, "ExperiencePerDamage") * (1 + pct);
+            }
+        if (obj.Skills.Contains(TrainingObjective.Slayer))
+        {
+            int baseHp = e.BaseMaxHitpoints > 0 ? e.BaseMaxHitpoints : e.MaxHitpoints;
+            double doubling = Math.Clamp(m.Query("MelvorBase:SlayerTasks", "TaskDoublingChance",
+                new HashSet<string> { ModifierSet.ComponentKey(CombatEngine.SlayerEntity, "Tasks") }).Total, 0, 1);
+            var xpCtx = new HashSet<string> { ModifierSet.ComponentKey(CombatEngine.SlayerEntity, "Experience") };
+            foreach (var master in l.SlayerMastersFor(enemyId))
+            {
+                var local = new HashSet<string> { ModifierSet.ComponentKey(CombatEngine.SlayerEntity, "Tasks") };
+                if (master is not null) local.Add($"Master={master}");
+                double flat = m.Query("MelvorBase:Experience", "FlatXPGained", xpCtx, local, "GlobalFlatXpGained").Total;
+                double pct = m.Query("MelvorBase:Experience", "PercentXPGained", xpCtx, local, "GlobalPercentXpGained").Total;
+                total += (baseHp / 8.0 + 4.0 + flat) * (1 + pct) * (1 + doubling);
+            }
+        }
+        if (obj.Skills.Contains(TrainingObjective.Prayer) && l.Prayers.Count > 0)
+        {
+            double cost = l.Prayers.Sum(p => data.Get("Prayer", p) is { } pr && pr.Json.TryGetProperty("Cost", out var cj) ? ActionCtx.Num(cj, "Quantity") : 0);
+            var ctx = new HashSet<string> { ModifierSet.ComponentKey(TrainingObjective.Prayer, "Experience") };
+            var from = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Prayer") };
+            double flat = m.Query("MelvorBase:Experience", "FlatXPGained", ctx, from, "GlobalFlatXpGained").Total;
+            double pct = m.Query("MelvorBase:Experience", "PercentXPGained", ctx, from, "GlobalPercentXpGained").Total;
+            double hits = e.MaxHitpoints / Math.Max(meanDamage, 1e-9);
+            total += hits * (Math.Sqrt(3.0 + 0.2 * meanDamage * cost) + flat) * (1 + pct);
+        }
+        return total;
     }
 
     private static bool Better((double Kph, double Taken) a, (double Kph, double Taken) b) =>

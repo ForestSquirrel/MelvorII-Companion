@@ -38,6 +38,31 @@ internal sealed partial class SimView
     {
         var clock = Stopwatch.StartNew();
         var t = Target(req.Target) ?? throw new InvalidOperationException("Pick an enemy or a dungeon.");
+        var ctx = PrepareOptimizer(req, t.Enemy, t.Area);
+        var notes = ctx.Notes;
+        var result = CombatOptimizer.Find(ctx.Input);
+        notes.AddRange(result.Notes);
+        var best = result.Best.Select(c => CandidateDto(c, ctx)).ToList();
+        return new OptimizeResultDto(best, result.Screened, result.Simulated, clock.Elapsed.TotalMilliseconds, notes);
+    }
+
+    /// <summary>The loadout search's input for one fight, and what the result's DTOs need (owned items).</summary>
+    private sealed record OptimizerContext(OptimizerInput Input, List<string> Notes, HashSet<string> Owned, bool NoSave);
+
+    private OptimizeCandidateDto CandidateDto(OptimizerCandidate c, OptimizerContext ctx) => new(
+        c.Equipment, c.Equipment.Values.Select(Item).ToList(),
+        lk.Ref("AttackStance", c.Stance) with { Icon = Data.Get("AttackStance", c.Stance)?.Icon },
+        c.Spell is null ? null : lk.Ref("MagicSpell", c.Spell) with { Icon = Data.Get("MagicSpell", c.Spell)?.Icon },
+        c.Toolbelt, c.Toolbelt.Values.Select(Item).ToList(),
+        c.Prayers.Select(p => lk.Ref("Prayer", p) with { Icon = Data.Get("Prayer", p)?.Icon }).ToList(),
+        c.Imbuement is null ? null : lk.Ref("Imbuement", c.Imbuement) with { Icon = Data.Get("Imbuement", c.Imbuement)?.Icon },
+        c.Run.KillsPerHour, c.Run.DungeonsPerHour, c.Run.XpPerHour, c.Run.DamageTakenPerHour, c.Run.FoodPerHour, c.AmmoPerHour,
+        c.Run.DeathsPerHour, c.Run.PrayerPointsPerHour,
+        c.Run.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null).Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, "used")).ToList(),
+        ctx.NoSave ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !ctx.Owned.Contains(id)).Select(Item).ToList());
+
+    private OptimizerContext PrepareOptimizer(OptimizeRequest req, GameObject enemy, GameObject? area)
+    {
         var r = combat.Resolve(req.Combat ?? new CombatRequest(null, null, null, null, null), req.Toolbelt);
         var state = State;
         var bank = Bank;
@@ -132,23 +157,11 @@ internal sealed partial class SimView
             new Dictionary<string, IReadOnlyDictionary<string, string?>> { [CombatFight.Entity] = emptyTb }, new Dictionary<string, string>());
         baseMods = SkillFood.With(baseMods, r.Food is null ? null : Data.Get("Item", r.Food), CombatFight.Entity);
 
-        var result = CombatOptimizer.Find(new OptimizerInput(Data, r.Levels, baseMods, t.Enemy, t.Area, slots,
+        var input = new OptimizerInput(Data, r.Levels, baseMods, enemy, area, slots,
             pinned, start, req.Stance, req.Style, r.Food, spells,
             // "Items I have": as many copies as you own; items you'd still get: no limit.
-            req.Scope == "owned" && !noSave ? copies : null, r.Loadout.SlayerTask, r.Loadout.SlayerTargets));
-        notes.AddRange(result.Notes);
-        var best = result.Best.Select(c => new OptimizeCandidateDto(
-            c.Equipment, c.Equipment.Values.Select(Item).ToList(),
-            lk.Ref("AttackStance", c.Stance) with { Icon = Data.Get("AttackStance", c.Stance)?.Icon },
-            c.Spell is null ? null : lk.Ref("MagicSpell", c.Spell) with { Icon = Data.Get("MagicSpell", c.Spell)?.Icon },
-            c.Toolbelt, c.Toolbelt.Values.Select(Item).ToList(),
-            c.Prayers.Select(p => lk.Ref("Prayer", p) with { Icon = Data.Get("Prayer", p)?.Icon }).ToList(),
-            c.Imbuement is null ? null : lk.Ref("Imbuement", c.Imbuement) with { Icon = Data.Get("Imbuement", c.Imbuement)?.Icon },
-            c.Run.KillsPerHour, c.Run.DungeonsPerHour, c.Run.XpPerHour, c.Run.DamageTakenPerHour, c.Run.FoodPerHour, c.AmmoPerHour,
-            c.Run.DeathsPerHour, c.Run.PrayerPointsPerHour,
-            c.Run.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null).Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, "used")).ToList(),
-            noSave ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList())).ToList();
-        return new OptimizeResultDto(best, result.Screened, result.Simulated, clock.Elapsed.TotalMilliseconds, notes);
+            req.Scope == "owned" && !noSave ? copies : null, r.Loadout.SlayerTask, r.Loadout.SlayerTargets);
+        return new OptimizerContext(input, notes, owned, noSave);
     }
 
     /// <summary>

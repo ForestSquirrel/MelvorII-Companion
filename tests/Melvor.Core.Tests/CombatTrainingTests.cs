@@ -1,0 +1,158 @@
+using Melvor.Calc;
+using Melvor.Core.Data;
+using Melvor.Core.Modifiers;
+using Melvor.Host;
+using Xunit;
+
+namespace Melvor.Core.Tests;
+
+public class TrainingJobTests
+{
+    private sealed record Status(int N);
+
+    [Fact]
+    public async Task Job_reports_progress_and_finishes()
+    {
+        var slot = new JobSlot<Status>();
+        using var go = new ManualResetEventSlim();
+        var job = slot.Start(new Status(0), (_, _, report) => { report(new Status(1)); go.Wait(5000); return new Status(2); });
+        Assert.Same(job, slot.Get(job.Id));
+        go.Set();
+        await job.Task!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(job.Finished);
+        Assert.Null(job.Error);
+        Assert.Equal(2, job.Latest!.N);
+    }
+
+    [Fact]
+    public async Task Cancel_stops_the_job_and_a_new_start_replaces_it()
+    {
+        var slot = new JobSlot<Status>();
+        Status Loop(CancellationToken c) { while (true) { c.ThrowIfCancellationRequested(); Thread.Sleep(5); } }
+        var first = slot.Start(new Status(0), (_, c, _) => Loop(c));
+        var second = slot.Start(new Status(0), (_, c, _) => Loop(c));
+        await first.Task!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Cancelled.", first.Error);
+        Assert.Null(slot.Get(first.Id));
+        Assert.False(slot.Cancel(first.Id));
+        Assert.True(slot.Cancel(second.Id));
+        await second.Task!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(second.Finished);
+        Assert.Equal("Cancelled.", second.Error);
+    }
+
+    [Fact]
+    public async Task Failure_is_reported()
+    {
+        var slot = new JobSlot<Status>();
+        var job = slot.Start(new Status(0), (_, _, _) => throw new InvalidDataException("boom"));
+        await job.Task!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("boom", job.Error);
+    }
+}
+
+public class CombatTrainingTests
+{
+    private static Dictionary<string, int> Levels(int level) => TestEnv.Data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => level);
+
+    [GameDataFact]
+    public void Slayer_masters_read_from_game_data()
+    {
+        var masters = new SlayerMasters(TestEnv.Data);
+        Assert.Equal(10, masters.All.Count);
+        Assert.Equal(0, masters.All.Single(m => m.Id == "MelvorBase:Kuren").RequiredSlayerLevel);
+        Assert.Equal(15, masters.All.Single(m => m.Id == "MelvorBase:Kuren").BaseTaskLength);
+        Assert.Equal(95, masters.All.Single(m => m.Id == "MelvorBase:Zaos").RequiredSlayerLevel);
+        Assert.Contains(masters.MastersFor("MelvorBase:Golbin"), m => m.Id == "MelvorBase:Kuren");
+        Assert.Contains(masters.MastersFor("MelvorBase:MagicCow"), m => m.Id == "MelvorBase:Kuren");
+    }
+
+    [GameDataFact]
+    public void Objective_keeps_only_stances_that_train_the_skills()
+    {
+        var data = TestEnv.Data;
+        IEnumerable<string> Allowed(params string[] skills) =>
+            data.OfType("AttackStance").Where(s => new TrainingObjective(skills).Allows(data, s.Id)).Select(s => s.Id[(s.Id.IndexOf(':') + 1)..]).Order();
+        Assert.Equal(["Block", "Defensive", "LongRange"], Allowed("MelvorBase:Defence"));
+        Assert.Equal(["Slash"], Allowed("MelvorBase:Attack", "MelvorBase:Strength"));
+        Assert.Equal(["Block", "Defensive", "LongRange"], Allowed(TrainingObjective.Slayer, "MelvorBase:Defence"));
+        Assert.Equal(9, Allowed(TrainingObjective.Slayer).Count());
+        Assert.Empty(Allowed("MelvorBase:Attack", "MelvorBase:Magic"));
+    }
+
+    private static OptimizerInput Template(GameObject enemy, GameObject? area) =>
+        new(TestEnv.Data, Levels(60), new ModifierSet(), enemy, area,
+            [new OptimizerSlot("MelvorBase:Weapon", "MelvorBase:Weapon", ["MelvorBase:IronSword", "MelvorBase:CopperSword", "MelvorBase:Iron2HSword"])],
+            new Dictionary<string, string?>(), new Dictionary<string, string>(), null, null, null, []);
+
+    [GameDataFact]
+    public void Defence_training_picks_a_defence_stance_and_ranks_by_defence_xp()
+    {
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Hobgolbin")!;
+        var obj = new TrainingObjective(["MelvorBase:Defence"]);
+        var r = CombatOptimizer.Find(Template(enemy, data.Get("CombatArea", "MelvorBase:GolbinForest")) with { Objective = obj });
+        Assert.NotEmpty(r.Best);
+        Assert.All(r.Best, c => Assert.Equal("MelvorBase:Block", c.Stance));
+        Assert.True(r.Best[0].Run.XpBySkill.GetValueOrDefault("MelvorBase:Defence") > 0);
+        var nonDying = r.Best.Where(c => c.Run.DeathsPerHour == 0).Select(c => obj.Of(c.Run)).ToList();
+        for (int i = 1; i < nonDying.Count; i++) Assert.True(nonDying[i] <= nonDying[i - 1] * 1.01);
+        Assert.True(r.ScreenBest > 0);
+
+        var screenOnly = CombatOptimizer.Find(Template(enemy, null) with { Objective = obj, Simulate = false });
+        Assert.Empty(screenOnly.Best);
+        Assert.True(screenOnly.ScreenBest > 0);
+    }
+
+    [GameDataFact]
+    public void Slayer_training_only_uses_the_masters_enemies_and_reports_progress()
+    {
+        var data = TestEnv.Data;
+        var masters = new SlayerMasters(data);
+        var kuren = masters.All.Single(m => m.Id == "MelvorBase:Kuren");
+        var targets = kuren.Areas.Select(a => data.Get("CombatArea", a)!)
+            .SelectMany(a => a.Json.GetProperty("Enemies").EnumerateArray().Select(e => (Enemy: data.Get("Enemy", e.GetString()!)!, Area: a)))
+            .Select(x => new TrainingTarget(x.Enemy, x.Area, [kuren.Id])).ToList();
+        var obj = new TrainingObjective([TrainingObjective.Slayer]);
+        var phases = new List<string>();
+        var r = CombatTrainer.Run(new TrainingInput(Template(targets[0].Enemy, targets[0].Area), obj, targets, Simulate: 3, Top: 3),
+            p => { lock (phases) phases.Add(p.Phase); });
+        Assert.NotEmpty(r.Spots);
+        Assert.True(r.Spots.Count <= 3);
+        Assert.Contains("screening", phases);
+        Assert.Contains("simulating", phases);
+        Assert.Equal("done", phases[^1]);
+        var ids = targets.Select(t => t.Enemy.Id).ToHashSet();
+        foreach (var s in r.Spots)
+        {
+            Assert.Contains(s.Target.Enemy.Id, ids);
+            Assert.True(s.Best.Run.XpBySkill.GetValueOrDefault(TrainingObjective.Slayer) > 0);
+        }
+        for (int i = 1; i < r.Spots.Count; i++)
+            if (r.Spots[i].Best.Run.DeathsPerHour == 0) Assert.True(r.Spots[i].XpPerHour <= r.Spots[i - 1].XpPerHour);
+    }
+
+    [GameDataFact]
+    public void Bound_is_lower_for_weak_enemies()
+    {
+        var data = TestEnv.Data;
+        var obj = new TrainingObjective(["MelvorBase:Attack"]);
+        var stances = data.OfType("AttackStance").Where(s => obj.Allows(data, s.Id)).Select(s => s.Id).ToList();
+        double weak = CombatTrainer.Bound(data, obj, stances, new TrainingTarget(data.Get("Enemy", "MelvorBase:Golbin")!, null, []), 3);
+        double strong = CombatTrainer.Bound(data, obj, stances, new TrainingTarget(data.Get("Enemy", "MelvorBase:Hobgolbin")!, null, []), 3);
+        Assert.True(weak > 0 && weak < strong);
+        Assert.True(double.IsPositiveInfinity(CombatTrainer.Bound(data, new TrainingObjective([TrainingObjective.Prayer]), stances,
+            new TrainingTarget(data.Get("Enemy", "MelvorBase:Golbin")!, null, []), 3)));
+    }
+
+    [GameDataFact]
+    public void Cancelled_search_throws()
+    {
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Golbin")!;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => CombatTrainer.Run(
+            new TrainingInput(Template(enemy, null), new TrainingObjective(["MelvorBase:Attack"]), [new TrainingTarget(enemy, null, [])]), null, cts.Token));
+    }
+}
