@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Release builds get the tag's version (tools/publish.sh, MELVOR_VERSION); anything else is a dev build,
+         which never checks for updates. -->
+    <Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
     <!-- Release: symbols inside the dlls, so a single-file publish is just the exe. -->
     <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
   </PropertyGroup>

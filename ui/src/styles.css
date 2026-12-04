@@ -96,7 +96,8 @@ p {
 
 .app-shell {
   display: grid;
-  grid-template-rows: 52px minmax(0, 1fr);
+  /* top bar · update banner (empty unless an update is available) · body */
+  grid-template-rows: 52px auto minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
 }
@@ -5620,4 +5621,96 @@ button.sync-badge:focus-visible,
 
 .aurora-groups .aurora-group {
   margin-top: 0;
+}
+
+/* ---- Updates (shell/Updates.tsx) ---- */
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+}
+
+.update-banner-icon {
+  color: var(--accent);
+  font-size: 14px;
+}
+
+.update-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.update-banner-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.update-banner-actions a.btn {
+  text-decoration: none;
+}
+
+.update-modal {
+  width: min(560px, calc(100vw - 48px));
+}
+
+.update-modal .modal-body p {
+  margin: 8px 0;
+  line-height: 1.5;
+}
+
+.update-notes summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.update-notes pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+}
+
+.update-error {
+  color: var(--bad);
+}
+
+.update-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.update-settings {
+  margin-bottom: 8px;
+}
+
+.update-settings-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.update-settings-error {
+  color: var(--warn);
+}
+
+.update-settings-ok {
+  color: var(--text-muted);
+}
+
+.update-banner .btn:disabled,
+.update-modal .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

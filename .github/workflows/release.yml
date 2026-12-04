@@ -42,6 +42,9 @@ jobs:
         run: dotnet test Melvor.slnx --no-restore --filter "Category!=SaveFact"
 
       - name: Publish Windows application
+        # Tag builds carry the tag's version (the app compares it to GitHub's latest release); others are dev builds.
+        env:
+          MELVOR_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: tools/publish.sh
 
       - name: Upload release executable

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Melvor.Core.Cache;
 using Melvor.Core.Extraction;
 using Melvor.Host;
+using Melvor.Host.Updates;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Web.WebView2.Core;
 
@@ -15,6 +16,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // The updater copy (see Updater): a console window, no UI, no game data.
+        if (args.Contains(Updater.Flag)) return Updater.Run(args);
+
         ApplicationConfiguration.Initialize();
 
         // WebView2 ships with Windows 11 and comes with Edge updates on Windows 10; explain if missing.
@@ -36,7 +40,12 @@ internal static class Program
         string? gameDir = GameLocator.FindGameDir() ?? AskForGameDir();
         if (gameDir is null) return 2;
 
-        int port = AppPort();
+        // Just updated: the previous process has exited, but give its port a moment so the UI keeps its origin
+        // (and with it localStorage: theme, settings).
+        int port = AppPort(args.Contains(Updater.AfterUpdateFlag) ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
+        string appVersion = AppVersion.Of(typeof(Program).Assembly);
+        MainForm? form = null;
+        var relaunchArgs = args.Where(a => a == "--portable").ToList();
         Microsoft.AspNetCore.Builder.WebApplication host;
         try
         {
@@ -47,6 +56,14 @@ internal static class Program
                 Port = port,
                 ListSaves = () => GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()),
                 UiFiles = EmbeddedUi(),
+                AppVersion = appVersion,
+                StartUpdate = plan => Updater.Launch(plan, appVersion, relaunchArgs, () =>
+                    // Let the API answer the request before the window (and the host with it) goes away.
+                    form?.BeginInvoke(async () =>
+                    {
+                        await Task.Delay(400);
+                        form.Close();
+                    })),
             });
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -56,9 +73,12 @@ internal static class Program
             return 3;
         }
         host.StartAsync().GetAwaiter().GetResult();
+        // This exe started fine: drop the previous one kept by an update, and old updater copies.
+        if (Environment.ProcessPath is { } self) UpdateInstaller.CleanupAfterStart(self, Updater.Leftovers());
         try
         {
-            Application.Run(new MainForm(new Uri($"http://127.0.0.1:{port}/")));
+            form = new MainForm(new Uri($"http://127.0.0.1:{port}/"));
+            Application.Run(form);
         }
         finally
         {
@@ -94,17 +114,22 @@ internal static class Program
     /// </summary>
     private const int PreferredPort = 51770;
 
-    private static int AppPort()
+    private static int AppPort(TimeSpan wait)
     {
-        try
+        var until = DateTime.UtcNow + wait;
+        while (true)
         {
-            using var l = new TcpListener(IPAddress.Loopback, PreferredPort);
-            l.Start();
-            return PreferredPort;
-        }
-        catch (SocketException)
-        {
-            return FreePort();
+            try
+            {
+                using var l = new TcpListener(IPAddress.Loopback, PreferredPort);
+                l.Start();
+                return PreferredPort;
+            }
+            catch (SocketException)
+            {
+                if (DateTime.UtcNow >= until) return FreePort();
+                Thread.Sleep(250);
+            }
         }
     }
 

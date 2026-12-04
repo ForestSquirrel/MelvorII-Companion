@@ -405,6 +405,27 @@ export interface SyncStatus {
   /** Active action, e.g. "Oak Tree" (the enemy name in combat). */
   activeAction?: string;
   activeActionIcon?: IconPath;
+  /** The app's version ("0.2.0"; "0.0.0-dev" for builds not made from a release tag). Missing from the CLI host. */
+  appVersion?: string;
+}
+
+/**
+ * GET /api/update: the running version against GitHub's latest release. Called only while the "Check for updates"
+ * setting is on. POST /api/update/apply hands the update to the updater, which closes and restarts the app.
+ */
+export interface UpdateInfo {
+  current: string;
+  /** False for dev builds (and the CLI): no check was made. */
+  enabled: boolean;
+  latest?: string;
+  available: boolean;
+  /** Release notes (GitHub markdown). */
+  notes?: string;
+  releaseUrl: string;
+  publishedAt?: string;
+  /** A newer release with a SHA-256 to verify against, and an app that can run the updater. */
+  canAutoUpdate: boolean;
+  error?: string;
 }
 
 /** One save slot, from its header only. GET /api/saves. */

@@ -144,7 +144,16 @@ public sealed record FoodDto(double BaseHealing, int? Healing, string? EffectsIn
 
 public sealed record SyncStatusDto(
     string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId,
-    string? ActiveSkill = null, string? ActiveAction = null, string? ActiveActionIcon = null);
+    string? ActiveSkill = null, string? ActiveAction = null, string? ActiveActionIcon = null, string? AppVersion = null);
+
+/// <summary>
+/// GET /api/update: the running version against GitHub's latest release. <c>Enabled</c> is false for builds not
+/// made from a release tag (no check is made). <c>CanAutoUpdate</c>: a newer release with a verifiable exe, and an
+/// app that can run the updater.
+/// </summary>
+public sealed record UpdateInfoDto(
+    string Current, bool Enabled, string? Latest, bool Available, string? Notes, string ReleaseUrl, string? PublishedAt,
+    bool CanAutoUpdate, string? Error);
 
 public sealed record SaveSummaryDto(
     string Id, string? CharacterName, string? Gamemode, string? SavedAt, string FileModifiedAt,

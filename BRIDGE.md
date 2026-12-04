@@ -102,6 +102,7 @@ How to handle it:
 | `POST /api/combat`, `POST /api/combat/setup`, `POST /api/combat/optimize` | Combat calculator + optimizer |
 | `POST /api/combat/train`, `GET /api/combat/train/{id}`, `DELETE /api/combat/train/{id}` | Training spots: start a background search (`TrainRequest` → `TrainStatus`, one job at a time; a new start cancels the running one), poll its progress and partial results, cancel |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
+| `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
@@ -115,6 +116,20 @@ Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.me
 4. Add the typed helper to **`ui/src/api/client.ts`**.
 5. Verify: `dotnet test`, `ui` typecheck/build (`npm run build`), then `tools/publish.sh` (see
    `AGENTS.md`). If symbols changed, reindex with codebase-memory-mcp.
+
+## Updates
+
+The exe's version comes from the release tag (`MELVOR_VERSION` → `tools/publish.sh` → `-p:Version`); other
+builds are `0.0.0-dev` and never check. `Melvor.Host/Updates/UpdateChecker` reads
+`/repos/ForestSquirrel/MelvorII-Companion/releases/latest` and only offers an automatic update when the
+`MelvorIICompanion.exe` asset has GitHub's `sha256:` digest and a download URL under that repo. "Update
+automatically" makes the app copy itself to `%TEMP%\MelvorIICompanionUpdater.exe` and start it with
+`--self-update` (`src/Melvor.App/Updater.cs`): a console window that waits for (then kills) the app, downloads to
+`<exe>.new`, verifies the SHA-256, renames `<exe>` → `<exe>.old` and `<exe>.new` → `<exe>`, and starts the new
+version with `--after-update` (which waits for port 51770 so localStorage survives). Once the new process opens
+its window (any version does so only after its host is up) the updater deletes `<exe>.old`; if it exits before
+that, or any earlier step fails, the updater rolls back and restarts the old version. As a fallback the app also
+deletes `<exe>.old` and stale updater copies at startup.
 
 ## Gotchas
 

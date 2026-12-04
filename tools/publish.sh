@@ -2,6 +2,8 @@
 # Builds the React UI and publishes the standalone Windows exe to ./publish/MelvorIICompanion.exe.
 # Works from WSL/Linux (cross-publish) or Git Bash on Windows.
 # Run it (`tools/publish.sh`); sourcing also works and leaves your shell options untouched.
+# MELVOR_VERSION=v1.2.3 (or 1.2.3) stamps the exe with that version, as the release workflow does from the tag;
+# without it the exe is a dev build (0.0.0-dev), which never checks for updates.
 
 # BASH_SOURCE (not $0) so the repo root is found when the script is sourced too.
 _melvor_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,7 +13,11 @@ _melvor_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   set -euo pipefail
   root="$_melvor_root"
   (cd "$root/ui" && npm ci --ignore-scripts && npm run build)
-  dotnet publish "$root/src/Melvor.App" -c Release -o "$root/publish"
+  version_args=()
+  if [[ -n "${MELVOR_VERSION:-}" ]]; then
+    version_args=("-p:Version=${MELVOR_VERSION#v}")
+  fi
+  dotnet publish "$root/src/Melvor.App" -c Release -o "$root/publish" ${version_args[@]+"${version_args[@]}"}
   ls -la "$root/publish"
 )
 _melvor_status=$?

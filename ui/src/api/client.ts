@@ -31,6 +31,7 @@ import type {
   MasterySkill,
   EligibleEnemy,
   Mastery,
+  UpdateInfo,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -106,6 +107,8 @@ export const api = {
       .join("&");
     return request<CalcTable>(`/api/calc/${skill}${q ? `?${q}` : ""}`);
   },
+  update: (force = false) => request<UpdateInfo>(`/api/update${force ? "?force=true" : ""}`),
+  updateApply: () => request<void>("/api/update/apply", { method: "POST" }),
   saves: () => request<SaveList>("/api/saves"),
   selectSave: (id: string) =>
     request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),

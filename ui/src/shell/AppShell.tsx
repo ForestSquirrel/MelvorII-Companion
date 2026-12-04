@@ -3,6 +3,8 @@ import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 import { ThemePicker } from "./ThemePicker";
 import { TopbarScene } from "./TopbarScene";
+import { loadCheckUpdates, saveCheckUpdates, useUpdateCheck } from "../data/updates";
+import { UpdateBanner, UpdateSettings } from "./Updates";
 
 export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money";
 
@@ -58,6 +60,15 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
       }
       return !c;
     });
+  const [checkUpdates, setCheckUpdates] = useState(loadCheckUpdates);
+  const changeCheckUpdates = (on: boolean) => {
+    saveCheckUpdates(on);
+    setCheckUpdates(on);
+  };
+  // Mock mode (no host) and dev builds have nothing to check against.
+  const version = mock ? undefined : status.appVersion;
+  const releaseBuild = !!version && !version.endsWith("-dev") && !version.startsWith("0.0.0");
+  const update = useUpdateCheck(checkUpdates && releaseBuild);
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -65,6 +76,8 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
         {mock ? <span className="mock-pill">Mock data</span> : null}
         <SyncStatusBadge status={status} onClick={onStatusClick} />
       </header>
+
+      <div className="update-slot">{update ? <UpdateBanner info={update} /> : null}</div>
 
       <div className={collapsed ? "app-body app-body--collapsed" : "app-body"}>
         <nav className="sidebar" aria-label="Main navigation">
@@ -104,6 +117,9 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
           })}
           <div className="sidebar-footer">
             <ThemePicker compact={collapsed} />
+            {collapsed || mock ? null : (
+              <UpdateSettings version={version} checkUpdates={checkUpdates} onChange={changeCheckUpdates} info={update} />
+            )}
             {collapsed ? null : mock ? (
               <>
                 <div>Static screen templates</div>

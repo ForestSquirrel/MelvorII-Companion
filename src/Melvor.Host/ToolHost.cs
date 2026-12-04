@@ -3,6 +3,7 @@ using Melvor.Core.Cache;
 using Melvor.Core.Data;
 using Melvor.Core.Extraction;
 using Melvor.Core.Index;
+using Melvor.Host.Updates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -25,6 +26,15 @@ public sealed class ToolHostOptions
     /// <summary>Built React app; null in development (Vite dev server serves the UI).</summary>
     public IFileProvider? UiFiles { get; init; }
     public TimeSpan SavePollInterval { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>The app's version (stamped from the release tag). Null (the CLI) turns update checks off.</summary>
+    public string? AppVersion { get; init; }
+    /// <summary>
+    /// Hands an update to the updater and closes the app; returns an error to show instead, or null once started.
+    /// Null when this host can't update itself (the CLI): the UI then only links to the releases page.
+    /// </summary>
+    public Func<UpdatePlan, string?>? StartUpdate { get; init; }
+    /// <summary>GitHub API client for update checks; defaults to api.github.com.</summary>
+    public HttpClient? UpdateHttp { get; init; }
 }
 
 /// <summary>
@@ -60,6 +70,8 @@ public static class ToolHost
         var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
+        var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
+            canInstall: o.StartUpdate is not null);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
@@ -82,7 +94,17 @@ public static class ToolHost
             selection?.SelectedId,
             NullIfEmpty(watcher?.Current?.Header.ActiveEntityName),
             NullIfEmpty(watcher?.Current?.Header.ActiveActionName),
-            NullIfEmpty(LiveView.StripRes(watcher?.Current?.Header.ActiveActionIcon))));
+            NullIfEmpty(LiveView.StripRes(watcher?.Current?.Header.ActiveActionIcon)),
+            o.AppVersion));
+        // Update check against GitHub's latest release (cached; ?force=true asks again). The UI calls it only while
+        // the "Check for updates" setting is on, so with it off the app makes no request to GitHub.
+        api.MapGet("/update", (bool? force, CancellationToken ct) => updates.CheckAsync(force ?? false, ct));
+        api.MapPost("/update/apply", () =>
+        {
+            if (o.StartUpdate is null) return Results.BadRequest(new { error = "This build can't update itself." });
+            if (updates.Pending is not { } plan) return Results.BadRequest(new { error = "No verified update is available." });
+            return o.StartUpdate(plan) is { } error ? Results.BadRequest(new { error }) : Results.Accepted();
+        });
         api.MapGet("/saves", () => selection is null
             ? new SaveListDto(null, [])
             : new SaveListDto(selection.SelectedId, selection.List().Select(SaveDto).ToList()));
