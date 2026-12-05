@@ -100,7 +100,8 @@ How to handle it:
 | `GET /api/mastery-task/enemies?task=` | Enemies a combat mastery task can be done on (`EligibleEnemy[]`), with their never-found loot |
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
 | `GET /api/astrology/rare?constellation=` | A constellation's rare things (`SimTarget[]`): expected rate, times seen in the save |
-| `POST /api/combat`, `POST /api/combat/setup` | Combat calculator, the fighting setup |
+| `POST /api/combat/setup` | The fighting setup |
+| `POST /api/combat/all`, `GET /api/combat/all/{id}`, `DELETE /api/combat/all/{id}` | All enemies: the player's stats and one fight per enemy as a background job (`CombatRequest` → `JobStatus<CombatResult>`, one at a time; a new start cancels the running one; progress is fights done of all enemies; a save re-read that changes nothing combat uses finishes at once from the last result), cancel |
 | `POST /api/combat/optimize`, `GET /api/combat/optimize/{id}`, `DELETE /api/combat/optimize/{id}` | Best loadout: a background job (`OptimizeRequest` → `JobStatus<OptimizeResult>`, one at a time; a new start cancels the running one), poll its progress (screening, then simulating) and result, cancel |
 | `POST /api/combat/sim`, `GET /api/combat/sim/{id}`, `DELETE /api/combat/sim/{id}` | Combat simulation: a background job (`SimRequest` → `JobStatus<SimResult>`; progress from the stop condition: hours, XP to the level, events, food eaten, else the compute-time cap), cancel |
 | `POST /api/combat/train`, `GET /api/combat/train/{id}`, `DELETE /api/combat/train/{id}` | Training spots: start a background search (`TrainRequest` → `TrainStatus`, one job at a time; a new start cancels the running one), poll its progress and partial results, cancel |

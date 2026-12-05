@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useState } from "react";
 import type { CalcColumn, CombatEnemyRow, CombatResult } from "../api/types";
 import { EffectText } from "../components/EffectText";
+import { JobProgress } from "../components/combat/JobProgress";
 import { IconPicker } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
@@ -85,26 +86,33 @@ export function CombatStats({ result }: { result: CombatResult }) {
 /** The auto-eat survival banner and the fight against every enemy. */
 export function CombatEnemies({ state }: { state: CombatResultState }) {
   const { result, error, loading } = state;
-  if (!result) return <p className="empty-inline">{error ?? "Calculating fights…"}</p>;
+  const progress = (
+    <JobProgress fraction={state.fraction}>{state.total ? `Fighting every enemy · ${state.done} of ${state.total}` : "Starting…"}</JobProgress>
+  );
+  if (!result) return error && !loading ? <p className="empty-inline">{error}</p> : progress;
   return (
-    <div className={loading ? "combat-enemies-tab combat-panel--loading" : "combat-enemies-tab"}>
-      {result.survival ? (
-        <div className="banner survival-banner">
-          <span>
-            <strong>{formatNumber(result.survival.maxHp)} HP</strong> · auto-eat when HP ≤ {formatNumber(result.survival.autoEatHp - 1)} (
-            {Math.round(result.survival.threshold * 100)}%){result.survival.food ? <> with <ObjectRefChip objectRef={result.survival.food} /></> : <strong className="risk-text--deadly"> · no food selected</strong>}
-          </span>
-          <span className="survival-bands">
-            Enemy max hit: <span className="risk risk--safe">Safe &lt; {formatNumber(Math.ceil(0.9 * result.survival.autoEatHp))}</span>
-            <span className="risk risk--careful">Careful up to {formatNumber(result.survival.autoEatHp - 1)}</span>
-            <span className="risk risk--deadly">Death risk ≥ {formatNumber(result.survival.autoEatHp)}</span>
-          </span>
-        </div>
-      ) : null}
-      <p className="sim-hint">
-        {result.enemies.length} enemies computed in {Math.round(result.computeMs)} ms, each fight simulated tick by tick (300 kills or 10 h, unlimited food) with every combat effect, ward, armour breaking, reflect and special attacks. Toolbelt changes on the left don't apply here (it uses the save's toolbelt). Not modelled yet: {result.notModelled.join("; ")}.
-      </p>
-      <EnemyTable columns={result.columns} rows={result.enemies} />
+    <div className="combat-enemies-tab">
+      {loading ? progress : null}
+      {error && !loading ? <p className="empty-inline">{error}</p> : null}
+      <div className={loading ? "combat-enemies-body combat-panel--loading" : "combat-enemies-body"}>
+        {result.survival ? (
+          <div className="banner survival-banner">
+            <span>
+              <strong>{formatNumber(result.survival.maxHp)} HP</strong> · auto-eat when HP ≤ {formatNumber(result.survival.autoEatHp - 1)} (
+              {Math.round(result.survival.threshold * 100)}%){result.survival.food ? <> with <ObjectRefChip objectRef={result.survival.food} /></> : <strong className="risk-text--deadly"> · no food selected</strong>}
+            </span>
+            <span className="survival-bands">
+              Enemy max hit: <span className="risk risk--safe">Safe &lt; {formatNumber(Math.ceil(0.9 * result.survival.autoEatHp))}</span>
+              <span className="risk risk--careful">Careful up to {formatNumber(result.survival.autoEatHp - 1)}</span>
+              <span className="risk risk--deadly">Death risk ≥ {formatNumber(result.survival.autoEatHp)}</span>
+            </span>
+          </div>
+        ) : null}
+        <p className="sim-hint">
+          {result.enemies.length} enemies computed in {Math.round(result.computeMs)} ms, each fight simulated tick by tick (300 kills or 10 h, unlimited food) with every combat effect, ward, armour breaking, reflect and special attacks. Toolbelt changes on the left don't apply here (it uses the save's toolbelt). Not modelled yet: {result.notModelled.join("; ")}.
+        </p>
+        <EnemyTable columns={result.columns} rows={result.enemies} />
+      </div>
     </div>
   );
 }

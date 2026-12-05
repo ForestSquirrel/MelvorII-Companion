@@ -1260,13 +1260,14 @@ export interface TrainSpot {
 }
 
 /**
- * A background job's status (POST /api/combat/optimize, POST /api/combat/sim; polled with GET …/{jobId}, cancelled
+ * A background job's status (POST /api/combat/optimize, POST /api/combat/sim, POST /api/combat/all; polled with GET …/{jobId}, cancelled
  * with DELETE): phase, done of total within the phase, fraction of the whole job (0–1), hours simulated (combat
  * simulation), the result once finished.
  */
 export interface JobStatus<T> {
   jobId: string;
-  phase: "starting" | "screening" | "simulating" | "done";
+  /** "fighting": All enemies, done of total fights. */
+  phase: "starting" | "screening" | "simulating" | "fighting" | "done";
   done: number;
   total: number;
   fraction: number;
