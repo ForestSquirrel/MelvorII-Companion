@@ -5227,6 +5227,51 @@ button.sync-badge:focus-visible,
   }
 }
 
+.mastery-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.mastery-toolbar-btns {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.mastery-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.mastery-group-toggle:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.mastery-group-toggle:disabled {
+  cursor: default;
+}
+
+.mastery-group-caret {
+  display: inline-block;
+  transition: transform 0.12s;
+}
+
+.mastery-group-caret--open {
+  transform: rotate(90deg);
+}
+
 .mastery-hide-toggle {
   margin-left: auto;
   padding-bottom: 0;

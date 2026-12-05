@@ -5,11 +5,15 @@ export interface PinProps {
   toggle: (key: string) => void;
   /** Why the pin can't be used right now (it keeps its state). */
   disabled?: (key: string) => string | undefined;
+  /** Why the slot is locked on the save (it starts pinned empty). */
+  locked?: (key: string) => string | undefined;
 }
 
 export function PinButton({ pins, pinKey, label }: { pins: PinProps; pinKey: string; label: string }) {
   const off = pins.disabled?.(pinKey);
   const on = pins.pinned(pinKey) && !off;
+  const locked = pins.locked?.(pinKey);
+  const lockNote = locked ? ` · not unlocked on your save (needs ${locked}): pinned empty by default, unpin to try it` : "";
   return (
     <button
       type="button"
@@ -17,7 +21,7 @@ export function PinButton({ pins, pinKey, label }: { pins: PinProps; pinKey: str
       data-help="csim.pin"
       disabled={!!off}
       aria-pressed={on}
-      title={off ?? (on ? `${label}: pinned (kept by the best-loadout finder)` : `Pin ${label} for the best-loadout finder`)}
+      title={off ?? (on ? `${label}: pinned (kept by the best-loadout finder)` : `Pin ${label} for the best-loadout finder`) + lockNote}
       onClick={(e) => {
         e.stopPropagation();
         pins.toggle(pinKey);

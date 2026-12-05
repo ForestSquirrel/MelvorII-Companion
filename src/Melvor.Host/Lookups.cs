@@ -23,6 +23,15 @@ internal sealed partial class Lookups(GameData data, ReverseIndex index)
     }
 
     /// <summary>Name of the object of a known type; ids repeat across types ("Normal" is a damage type and a bonfire).</summary>
+    /// <summary>
+    /// What the save still needs to unlock an equipment or toolbelt slot (its UnlockRequirements, e.g. "Crafting
+    /// level 150"), or null when it is unlocked, has no requirements, or there is no save.
+    /// </summary>
+    public string? SlotLocked(GameObject slot, Melvor.Core.Progress.PlayerState? state) =>
+        state is not null && slot.Json.TryGetProperty("UnlockRequirements", out var u) && u.ValueKind == JsonValueKind.Array
+            && state.AllMet(u) == false
+            ? Skills.DescribeRequirements(slot) ?? "Locked" : null;
+
     public string NameOf(string type, string id) => Data.Get(type, id)?.DisplayName ?? NameOf(id);
 
     /// <summary>Name of any object with this id (types unknown), else the bare id.</summary>

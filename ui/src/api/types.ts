@@ -257,6 +257,8 @@ export interface SlotInfo {
   fitsType: string;
   x: number;
   y: number;
+  /** What the save still needs to unlock this slot ("Crafting 150"); absent when open or no save. */
+  locked?: string;
 }
 
 export interface EquippedEntry {
@@ -893,6 +895,8 @@ export interface SimSlot {
   choices: SimChoice[];
   /** How many of the saved item are equipped (stackable consumables). */
   quantity?: number;
+  /** What the save still needs to unlock this slot ("Bought Combat Toolbelt"); absent when open or no save. */
+  locked?: string;
 }
 
 export interface SimFood {

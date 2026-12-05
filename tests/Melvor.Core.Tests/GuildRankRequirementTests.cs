@@ -15,7 +15,7 @@ public class GuildRankRequirementTests
         """).RootElement;
 
     /// <summary>A save with a header and no entities: no guild progress, no shortcuts.</summary>
-    private static SaveFile Empty()
+    internal static SaveFile Empty()
     {
         var ms = new MemoryStream();
         using (var w = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))

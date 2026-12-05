@@ -64,6 +64,7 @@ public static class ToolHost
         view.Calc = calc;
         var unlocks = new Unlocks(lookups, watcher);
         view.Unlocks = unlocks;
+        equipment.Unlocks = unlocks;
         var quests = new QuestView(lookups, watcher) { Unlocks = unlocks };
         var combat = new CombatView(lookups, enemies, watcher);
         var live = new LiveView(lookups, watcher) { Calc = calc, Combat = combat };

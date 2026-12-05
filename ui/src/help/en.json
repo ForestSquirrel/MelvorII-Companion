@@ -51,7 +51,7 @@
 
   "csim.source": "The loadout to start from: what you wear now, or one of your saved loadouts.",
   "csim.gear": { "text": "Click a slot to change the item. Changes stay in the tool; your save is never edited.", "side": "right" },
-  "csim.pin": { "text": "Pin a slot to keep it as it is when finding the best loadout or training spots.", "side": "right" },
+  "csim.pin": { "text": "Pin a slot to keep it as it is when finding the best loadout or training spots. Slots your save hasn't unlocked yet (🔒, e.g. Ring Slot 2, Combat Utility 1 and 2) start pinned empty; unpin one to see what it would give.", "side": "right" },
   "csim.setup": { "text": "Attack style, spell, prayers and imbuement for the fight.", "side": "right" },
   "csim.toolbelt": { "text": "Potions and tools for combat. Starts from your save.", "side": "right" },
   "csim.enemy": "The enemy or dungeon to fight.",
@@ -71,6 +71,9 @@
 
   "quests.hideDone": "Hide quests you've completed.",
   "live.collections": "Your collections: pets, openables, masteries, astrology and auroras.",
+  "live.masterySearch": "Search this skill's mastery tasks by any word they show: an item, recipe, enemy, area… e.g. \"Shrimp\" lists every Shrimp task from Novice to the hardest tier. Every word must match. Groups with a match open while you search.",
+  "live.masteryCollapseAll": "Open or close every task group at once. Closed groups stay closed across skills and restarts.",
+  "live.masteryGroup": { "text": "Click a group name to show or hide its tasks.", "target": ".mastery-group-toggle" },
   "money.tabs": "Overall, or the best ways to make money within one skill.",
   "money.fullChain": "Count the whole production chain from raw materials, not just the last step.",
   "save.refresh": "Look for saves again."

@@ -7,6 +7,9 @@ namespace Melvor.Host;
 internal sealed class EquipmentView(Lookups lk, ItemView items, SaveWatcher? save)
 {
     private IReadOnlyList<SlotDto>? _slots;
+
+    /// <summary>For the save's unlocks (which slots are still locked).</summary>
+    public Unlocks? Unlocks { get; set; }
     private IReadOnlyList<(string ItemId, string Type, List<string> Occupies, IReadOnlyList<StatDto> Stats)>? _equippable;
 
     private IReadOnlyList<SlotDto> Slots() => _slots ??= lk.Data.OfType("EquipmentSlot").Select(s =>
@@ -42,8 +45,9 @@ internal sealed class EquipmentView(Lookups lk, ItemView items, SaveWatcher? sav
     public EquipmentStateDto State()
     {
         var eq = save?.Current?.ReadEquipment();
+        var state = Unlocks?.Current?.State;
         return new EquipmentStateDto(
-            Slots(),
+            Slots().Select(s => lk.Data.Get("EquipmentSlot", s.Id) is { } o && lk.SlotLocked(o, state) is { } why ? s with { Locked = why } : s).ToList(),
             eq is null ? [] : Equipped(eq.Slots),
             Equippable().Select(e => new EquippableDto(items.Summary(lk.Data.Get("Item", e.ItemId)!), e.Type, e.Occupies, e.Stats)).ToList(),
             eq is null ? new Dictionary<string, IReadOnlyList<EquippedDto>>()
