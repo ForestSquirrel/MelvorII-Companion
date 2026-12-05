@@ -41,6 +41,87 @@ export interface ItemSummary extends ObjectRef {
   obtainedFrom?: string[];
   /** For pets: how the pet is obtained, e.g. "Per Woodcutting XP gained". */
   petHow?: string;
+  /** Structured attributes for the advanced search (equipment, toolbelt, food items; absent for pets). */
+  facets?: ItemFacets;
+}
+
+/** An id with its display name (and icon), for filter options. */
+export interface Named {
+  id: string;
+  name: string;
+  icon?: IconPath;
+}
+
+/** What the Items tab's advanced search filters and sorts on (game data only; healing is the base value). */
+export interface ItemFacets {
+  equip?: EquipFacet;
+  toolbelt?: ToolbeltFacet;
+  food?: FoodFacet;
+  /** Skill levels needed to equip/use it (highest per skill). */
+  requires: LevelReq[];
+  effects: EffectFacet[];
+  /** Lowest skill level of any recipe that makes it (crafting/gathering), per skill. */
+  makes: LevelReq[];
+  /** What its bonuses change ("Turn interval", "Enemy respawn interval"…). */
+  modifiers: ModifierFacet[];
+}
+
+/** A modifier by what it changes; key is the lower-cased name. */
+export interface ModifierFacet {
+  key: string;
+  name: string;
+}
+
+export interface EquipFacet {
+  /** Equipment type (Helmet, Weapon, Ring…). */
+  slot: Named;
+  twoHanded: boolean;
+  weaponType?: Named;
+  damageType?: Named;
+  elements: Named[];
+  ammoType?: string;
+  /** Stat id → value; "PowerRating"/"ProtectionRating" are the summed ratings. */
+  stats: Record<string, number>;
+}
+
+export interface ToolbeltFacet {
+  slotType: Named;
+  /** Potion, Tool, Helmet, Utility item… */
+  category?: Named;
+  /** Skills that have a toolbelt slot of this type. */
+  skills: Named[];
+}
+
+export interface FoodFacet {
+  baseHealing: number;
+  hasBonus: boolean;
+  /** Where the bonus applies: Combat, Thieving, Agility. */
+  bonusIn?: string;
+}
+
+export interface LevelReq {
+  skillId: string;
+  skill: string;
+  level: number;
+}
+
+/** A combat effect the item names. applies: it inflicts/grants it; otherwise it only modifies it (avoidance…). */
+export interface EffectFacet {
+  id: string;
+  name: string;
+  icon?: IconPath;
+  applies: boolean;
+}
+
+/** An equipment stat the advanced search can filter/sort on (GET /api/item-stats). */
+export interface StatInfo {
+  id: string;
+  name: string;
+  category: string;
+  /** Shown value = raw × scale (intervals: ms → seconds). */
+  scale: number;
+  /** Shown after the value: "s", "%" or "". */
+  unit: string;
 }
 
 export interface TagInfo {

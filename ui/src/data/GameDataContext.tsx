@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from "react";
 import { api } from "../api/client";
 import type { HostMode } from "../api/useHost";
-import type { AcquisitionNode, ItemDetail, ItemSummary, SyncStatus, TreeOptions } from "../api/types";
+import type { AcquisitionNode, ItemDetail, ItemSummary, StatInfo, SyncStatus, TreeOptions } from "../api/types";
 import { getItemDetail } from "../mock/itemDetail";
 import { items as mockItems } from "../mock/items";
 import { acquisitionTree as mockTree } from "../mock/tree";
@@ -19,6 +19,8 @@ export interface GameData {
   getDetail: (id: string, type?: string) => Promise<ItemDetail>;
   /** Mock mode always returns the one mock tree. */
   getTree: (id: string, options: TreeOptions) => Promise<AcquisitionNode>;
+  /** Equipment stat names/categories for the advanced item search (empty in mock mode or until loaded). */
+  statInfo: StatInfo[];
 }
 
 const GameDataContext = createContext<GameData | null>(null);
@@ -56,6 +58,20 @@ export function GameDataProvider({ mode, status, children }: { mode: HostMode; s
     };
   }, [mode, version]);
 
+  // Stat names depend on game data only: fetched once.
+  const [statInfo, setStatInfo] = useState<StatInfo[]>([]);
+  useEffect(() => {
+    if (mode !== "host") return;
+    let cancelled = false;
+    api
+      .itemStats()
+      .then((list) => !cancelled && setStatInfo(list))
+      .catch(() => undefined); // names fall back to the humanized id
+    return () => {
+      cancelled = true;
+    };
+  }, [mode]);
+
   const items = useMemo(
     () => (mode === "host" ? (hostItems ?? []) : mode === "mock" ? mockItems : []),
     [mode, hostItems],
@@ -89,6 +105,7 @@ export function GameDataProvider({ mode, status, children }: { mode: HostMode; s
     version,
     getDetail,
     getTree,
+    statInfo,
   };
   return <GameDataContext.Provider value={value}>{children}</GameDataContext.Provider>;
 }

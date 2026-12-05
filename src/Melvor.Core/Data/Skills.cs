@@ -114,6 +114,30 @@ public sealed class Skills
         return text.Length == 0 ? null : text.ToString();
     }
 
+    /// <summary>
+    /// Skill level requirements (Type "Level") of a holder's Requirements / UnlockRequirements /
+    /// AccessRequirements, as (skill entity, level). Other requirement types are skipped.
+    /// </summary>
+    public static IReadOnlyList<(string Skill, int Level)> LevelRequirements(JsonElement holder)
+    {
+        var list = new List<(string, int)>();
+        if (holder.ValueKind != JsonValueKind.Object) return list;
+        foreach (var key in RequirementKeys)
+        {
+            if (!holder.TryGetProperty(key, out var reqs) || reqs.ValueKind != JsonValueKind.Array) continue;
+            foreach (var req in reqs.EnumerateArray())
+            {
+                if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty("Type", out var t) || t.GetString() is not { } tag
+                    || Name(tag) != "Level" || !req.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object) continue;
+                if (d.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Object
+                    && c.TryGetProperty("Entity", out var e) && e.GetString() is { } skill
+                    && d.TryGetProperty("Level", out var l) && l.ValueKind == JsonValueKind.Number)
+                    list.Add((skill, (int)l.GetDouble()));
+            }
+        }
+        return list;
+    }
+
     /// <summary>One requirement (its Type tag and Data block) as readable text.</summary>
     public string DescribeRequirement(string tag, JsonElement d)
     {

@@ -91,6 +91,7 @@ How to handle it:
 | `GET /api/status` | Sync/version/connection status |
 | `GET /api/saves`, `PUT /api/saves/selected` | List save slots; select the active save |
 | `GET /api/items`, `GET /api/items/{id}`, `GET /api/items/{id}/tree` | Item list, detail, acquisition tree |
+| `GET /api/item-stats` | Equipment stats (`StatInfo[]`: id, name, category) for the Items tab's advanced search; the list's `facets` carry the values |
 | `GET /api/enemies`, `GET /api/enemies/{id}`, `GET /api/areas` | Enemies and combat areas/dungeons |
 | `GET /api/tags`, `GET /api/equipment`, `GET /api/quests` | Tags, gear state, quests |
 | `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |

@@ -125,6 +125,7 @@ public static class ToolHost
             return Results.NoContent();
         });
         api.MapGet("/items", () => view.Items());
+        api.MapGet("/item-stats", () => view.Facets.Stats());
         api.MapGet("/items/{id}", (string id, string? type) =>
             view.Detail(GameData.Qualify("MelvorBase", id), type) is { } d ? Results.Ok(d) : Results.NotFound());
         // ?qty=1&alternatives=4&depth=6&bank=true&quests=true&automation=false&group=true&available=false

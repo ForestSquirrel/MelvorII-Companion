@@ -17,6 +17,10 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     public Unlocks? Unlocks { get; set; }
 
     private const string ItemType = "Item";
+    private ItemFacets? _facets;
+
+    /// <summary>Advanced-search attributes (game data only, cached).</summary>
+    public ItemFacets Facets => _facets ??= new ItemFacets(lk);
     private GameData Data => lk.Data;
     private ReverseIndex Index => lk.Index;
     private Skills Skills => lk.Skills;
@@ -139,7 +143,8 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     };
 
     public ItemSummaryDto Summary(GameObject i) =>
-        new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id), Tags(i), SourceGroups(i.Id));
+        new(i.Id, ItemType, i.DisplayName ?? Skills.Name(i.Id), i.Icon, Category(i), SellsFor(i), Owned(i.Id), Found(i.Id), Tags(i), SourceGroups(i.Id),
+            Facets: Facets.Of(i));
 
     /// <summary>A pet as an Items-DB entry: its own "Pets" source group, obtained from the save.</summary>
     public ItemSummaryDto PetSummary(GameObject pet) =>
