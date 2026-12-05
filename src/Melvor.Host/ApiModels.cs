@@ -82,7 +82,8 @@ public sealed record EnemyDetailDto(
     string? NoLoot,
     IReadOnlyList<string> Dungeons);
 
-public sealed record SlotDto(string Id, string Name, string FitsType, int X, int Y);
+/// <summary>An equipment slot. Locked: what the save still needs to unlock it ("Crafting level 150"); null when open or no save.</summary>
+public sealed record SlotDto(string Id, string Name, string FitsType, int X, int Y, string? Locked = null);
 
 public sealed record EquippedDto(string Slot, ItemSummaryDto Item, int Quantity, bool Occupied);
 

@@ -163,7 +163,8 @@ export function GearEditor({ state, pins }: { state: EquipmentState; pins?: PinP
                 {pins ? <PinButton pins={pins} pinKey={slot.id} label={slot.name} /> : null}
                 <IconPicker
                   variant="tile"
-                  label={blocked ? `${slot.name} · two-handed` : slot.name}
+                  label={(blocked ? `${slot.name} · two-handed` : slot.name) + (slot.locked ? " 🔒" : "")}
+                  title={slot.locked ? `${slot.name}: not unlocked on your save (needs ${slot.locked})` : undefined}
                   value={worn?.item.item.id}
                   options={options}
                   noneLabel="Empty"

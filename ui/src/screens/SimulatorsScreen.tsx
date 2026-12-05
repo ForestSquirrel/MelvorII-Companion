@@ -305,7 +305,8 @@ export function ToolbeltGrid({
             {pins ? <PinButton pins={pins} pinKey={`tb:${slot.id}`} label={slot.name} /> : null}
             <IconPicker
               variant="tile"
-              label={slot.name.replace(/^(Thieving|Hunting) /, "")}
+              label={slot.name.replace(/^(Thieving|Hunting) /, "") + (slot.locked ? " 🔒" : "")}
+              title={slot.locked ? `${slot.name}: not unlocked on your save (needs ${slot.locked})` : undefined}
               value={value}
               options={options.map((o) => (o.id === slot.current?.id ? { ...o, name: `${o.name} · equipped` } : o))}
               noneLabel="Empty"

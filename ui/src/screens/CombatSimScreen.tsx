@@ -152,7 +152,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const result = sim.status?.result;
   const running = sim.busy;
   // Best-loadout finder: what it keeps (pins on the loadout cells), its prayer/imbuement modes and its result.
-  const [pinned, setPinned] = useState<Record<string, boolean>>({});
+  // Your pin choices; a slot the save hasn't unlocked (Ring Slot 2, combat utility slots) is pinned (empty) until you unpin it.
+  const [pinChoice, setPinChoice] = useState<Record<string, boolean>>({});
   const [prayerMode, setPrayerMode] = useState<SearchMode>("search");
   const [imbMode, setImbMode] = useState<SearchMode>("search");
   const bestJob = usePolledJob(BEST_JOB);
@@ -183,9 +184,15 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const action = setup?.actions.find((a) => a.id === actionId);
   const dungeon = !!action?.group?.startsWith("Dungeons");
 
+  const lockedSlots: Record<string, string> = {};
+  for (const s of equipment.slots) if (s.locked) lockedSlots[s.id] = s.locked;
+  for (const s of setup?.toolbelt ?? []) if (s.locked) lockedSlots[`tb:${s.id}`] = s.locked;
+  const pinned: Record<string, boolean> = { ...Object.fromEntries(Object.keys(lockedSlots).map((k) => [k, true])), ...pinChoice };
+
   const pins: PinProps = {
     pinned: (key) => !!pinned[key],
-    toggle: (key) => setPinned((p) => ({ ...p, [key]: !p[key] })),
+    toggle: (key) => setPinChoice((p) => ({ ...p, [key]: !(p[key] ?? key in lockedSlots) })),
+    locked: (key) => lockedSlots[key],
     disabled: (key) =>
       key.startsWith("pr:") && prayerMode === "none"
         ? "Prayers are set to none in the best-loadout finder"
