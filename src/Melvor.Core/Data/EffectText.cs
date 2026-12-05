@@ -100,6 +100,45 @@ public sealed partial class EffectText
         return $"{Skills.Humanize(name)}{where}: {(value > 0 ? "+" : "")}{value.ToString("0.##", Inv)}";
     }
 
+    /// <summary>
+    /// What a modifier changes, without its value, from the same template as its line: "Turn interval",
+    /// "Enemy respawn interval", "Woodcutting interval". Flat and percent forms of a stat share a label.
+    /// </summary>
+    public string ModifierLabel(JsonElement m, bool global)
+    {
+        string? template = null;
+        string fallback;
+        if (global)
+        {
+            string group = m.TryGetProperty("StatGroup", out var sg) && sg.GetString() is { } g ? g : "?";
+            _global.TryGetValue(group, out template);
+            fallback = Skills.Humanize(group);
+        }
+        else
+        {
+            var stat = m.GetProperty("Stat");
+            string statsType = stat.GetProperty("StatsType").GetString()!, name = stat.GetProperty("Name").GetString()!;
+            var fields = m.TryGetProperty("LocalContext", out var lc) && lc.ValueKind == JsonValueKind.Object
+                ? lc.EnumerateObject().Where(p => p.Value.ValueKind != JsonValueKind.Null).Select(p => p.Name).ToList() : [];
+            _component.TryGetValue(ComponentKey(statsType, name, fields), out template);
+            fallback = Skills.Humanize(Regex.Replace(name, "^(Flat|Percent)", ""));
+            if (fields.Contains("Component")) fallback = ContextName(lc, "Component") + " " + fallback;
+        }
+        if (template is null) return Tidy(fallback);
+        string noValue = Placeholder().Replace(template, x => x.Groups[1].Value is "Value" or "0" ? "" : x.Value);
+        return Tidy(Render(noValue, 0, m));
+    }
+
+    /// <summary>Collapse spaces, drop leading signs/symbols left by a removed value, capitalize.</summary>
+    private static string Tidy(string s)
+    {
+        s = Regex.Replace(s, @"\[/?[a-zA-Z]+(=[^\]]*)?\]", ""); // BBCode ([b]Starfall[/b])
+        s = Regex.Replace(s, @"\s+", " ").Trim();
+        s = Regex.Replace(s, @"^[\s+\-−×%.,:]+", "");
+        if (s.Count(c => c == '"') % 2 == 1) s = s.Replace("\"", ""); // the value ate an opening quote
+        return Capitalize(s);
+    }
+
     /// <summary>A modifier with an Effect context ("+100% Burn avoidance") references that effect.</summary>
     private IReadOnlyList<EffectRef> RefsOfModifier(JsonElement m) =>
         m.TryGetProperty("LocalContext", out var lc) && lc.ValueKind == JsonValueKind.Object

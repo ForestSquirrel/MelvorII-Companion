@@ -8,6 +8,7 @@ import type {
   EquipmentState,
   ItemDetail,
   ItemSummary,
+  StatInfo,
   SaveList,
   CalcSkill,
   CalcTable,
@@ -67,6 +68,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   status: () => request<SyncStatus>("/api/status", { signal: AbortSignal.timeout(2500) }),
   items: () => request<ItemSummary[]>("/api/items"),
+  itemStats: () => request<StatInfo[]>("/api/item-stats"),
   itemDetail: (id: string, type?: string) =>
     request<ItemDetail>(`/api/items/${encodeURIComponent(id)}${type ? `?type=${encodeURIComponent(type)}` : ""}`),
   tree: (id: string, o: TreeOptions) =>

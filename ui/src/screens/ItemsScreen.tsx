@@ -6,6 +6,18 @@ import { ItemTooltipCard } from "../components/ItemTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
 import { formatNumber, formatOwned } from "../lib/format";
 import { useGameData } from "../data/GameDataContext";
+import { AdvancedPanel } from "./items/AdvancedPanel";
+import {
+  EMPTY_FILTER,
+  activeChips,
+  facetOptions,
+  isActive,
+  matches,
+  sortItems,
+  statScales,
+  type AdvancedFilter,
+  type SortKey,
+} from "./items/advancedFilter";
 
 type FoundFilter = "all" | "found" | "missing";
 
@@ -57,10 +69,23 @@ const persisted = {
   foundFilter: "all" as FoundFilter,
   columns: 4,
   scrollTop: 0,
+  advOpen: false,
+  adv: EMPTY_FILTER as AdvancedFilter,
+  sort: "game" as SortKey,
+  sortDesc: false,
 };
 
+const BASE_SORTS: Array<{ id: SortKey; label: string }> = [
+  { id: "game", label: "Game order" },
+  { id: "name", label: "Name" },
+  { id: "sell", label: "Sell price" },
+  { id: "level", label: "Level to equip" },
+  { id: "make", label: "Level to make" },
+  { id: "heal", label: "Healing" },
+];
+
 export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
-  const { items, loading, error } = useGameData();
+  const { items, loading, error, statInfo } = useGameData();
   // Chips are acquisition sources (where an item is obtained), never where it is used.
   const tagCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -80,11 +105,25 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
   const [query, setQuery] = useState(persisted.query);
   const [foundFilter, setFoundFilter] = useState<FoundFilter>(persisted.foundFilter);
   const [columns, setColumns] = useState(persisted.columns);
+  const [advOpen, setAdvOpen] = useState(persisted.advOpen);
+  const [adv, setAdv] = useState<AdvancedFilter>(persisted.adv);
+  const [sort, setSort] = useState<SortKey>(persisted.sort);
+  const [sortDesc, setSortDesc] = useState(persisted.sortDesc);
   const deferredQuery = useDeferredValue(query);
+  const deferredAdv = useDeferredValue(adv);
 
   useEffect(() => {
-    Object.assign(persisted, { selectedTags, matchAll, grouped, query, foundFilter, columns });
-  }, [selectedTags, matchAll, grouped, query, foundFilter, columns]);
+    Object.assign(persisted, { selectedTags, matchAll, grouped, query, foundFilter, columns, advOpen, adv, sort, sortDesc });
+  }, [selectedTags, matchAll, grouped, query, foundFilter, columns, advOpen, adv, sort, sortDesc]);
+
+  const options = useMemo(() => facetOptions(items, statInfo), [items, statInfo]);
+  const advChips = useMemo(() => activeChips(adv, options, statInfo), [adv, options, statInfo]);
+  const scales = useMemo(() => statScales(statInfo), [statInfo]);
+  const advActive = isActive(adv);
+  const sorts = useMemo(
+    () => [...BASE_SORTS, ...options.stats.map((s) => ({ id: `stat:${s.id}`, label: s.name }))],
+    [options.stats],
+  );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -105,7 +144,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
 
   const filtered = useMemo(() => {
     const needle = deferredQuery.trim().toLowerCase();
-    return items.filter((item) => {
+    const list = items.filter((item) => {
       if (selectedTags.size > 0) {
         const src = sourcesOf(item);
         const ok = matchAll ? [...selectedTags].every((t) => src.includes(t)) : src.some((t) => selectedTags.has(t));
@@ -114,9 +153,11 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
       if (foundFilter === "found" && item.found !== true) return false;
       if (foundFilter === "missing" && item.found !== false) return false;
       if (needle && !item.name.toLowerCase().includes(needle)) return false;
+      if (!matches(item, deferredAdv, scales)) return false;
       return true;
     });
-  }, [items, selectedTags, matchAll, deferredQuery, foundFilter]);
+    return sortItems(list, sort, sortDesc);
+  }, [items, selectedTags, matchAll, deferredQuery, foundFilter, deferredAdv, scales, sort, sortDesc]);
 
   // Rows for the virtual list: a header per source group, then that group's items in grid rows.
   // An item obtained several ways appears under each of its (shown) groups.
@@ -150,7 +191,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
 
   // Jump back to the top when the filters change — but not on mount (that would discard the
   // restored position). Compared by value so StrictMode's double effect run is harmless.
-  const filterKey = JSON.stringify([[...selectedTags].sort(), matchAll, grouped, foundFilter, deferredQuery]);
+  const filterKey = JSON.stringify([[...selectedTags].sort(), matchAll, grouped, foundFilter, deferredQuery, deferredAdv, sort, sortDesc]);
   const lastFilterKey = useRef(filterKey);
   useEffect(() => {
     if (lastFilterKey.current === filterKey) return;
@@ -206,8 +247,57 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
               ))}
             </div>
           </div>
+
+          <label className="field" data-help="items.sort">
+            <span className="field-label">Sort</span>
+            <span className="items-sort">
+              <select className="select" value={sort} onChange={(e) => setSort(e.target.value)}>
+                {sorts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                title={sortDesc ? "Descending" : "Ascending"}
+                aria-label={sortDesc ? "Descending" : "Ascending"}
+                onClick={() => setSortDesc((d) => !d)}
+              >
+                {sortDesc ? "↓" : "↑"}
+              </button>
+            </span>
+          </label>
+
+          <button
+            type="button"
+            className={advOpen || advActive ? "btn adv-toggle adv-toggle--on" : "btn adv-toggle"}
+            aria-expanded={advOpen}
+            data-help="items.advanced"
+            onClick={() => setAdvOpen((v) => !v)}
+          >
+            Advanced{advChips.length > 0 ? <span className="tab-count">{advChips.length}</span> : null} {advOpen ? "▴" : "▾"}
+          </button>
         </div>
       </header>
+
+      {advOpen ? <AdvancedPanel filter={adv} onChange={setAdv} options={options} statInfo={statInfo} /> : null}
+
+      {advChips.length > 0 ? (
+        <div className="adv-active" role="group" aria-label="Active advanced filters">
+          <span className="adv-active-label">Active:</span>
+          {advChips.map((c) => (
+            <button key={c.key} type="button" className="tag-chip tag-chip--on" onClick={() => setAdv(c.remove(adv))} title="Remove">
+              {c.icon ? <ItemIcon icon={c.icon} name={c.label} size={16} /> : null}
+              {c.label} ×
+            </button>
+          ))}
+          <button type="button" className="btn btn--ghost tag-clear" onClick={() => setAdv(EMPTY_FILTER)}>
+            Clear all
+          </button>
+        </div>
+      ) : null}
 
       <div className="tag-bar" role="group" aria-label="Filter by skill" data-help="items.tags">
         {tagCounts.map(([tag, count]) => (
@@ -274,6 +364,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
                 setQuery("");
                 setSelectedTags(new Set());
                 setFoundFilter("all");
+                setAdv(EMPTY_FILTER);
               }}
             >
               Clear filters

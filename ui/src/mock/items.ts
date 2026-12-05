@@ -1,4 +1,4 @@
-import type { IconPath, ItemSummary, ObjectRef, Price } from "../api/types";
+import type { IconPath, ItemFacets, ItemSummary, ObjectRef, Price } from "../api/types";
 
 /**
  * Mock item database. Everything in the UI is rendered from this data until the
@@ -83,6 +83,65 @@ const CURATED: ItemSummary[] = [
   curatedItem("Uncut Sapphire", "Gems", 150, 5, true),
   curatedItem("Sapphire", "Gems", 240, 1, true),
 ];
+
+const named = (id: string, name: string) => ({ id: `MelvorBase:${id}`, name });
+const req = (skill: string, level: number) => ({ skillId: `MelvorBase:${skill}`, skill, level });
+const bleed = { id: "MelvorBase:Bleed", name: "Bleed", icon: "Assets/Icons/Combat/Bleed.png", applies: true };
+
+/** Advanced-search facets for a few curated items, so mock mode exercises the panel. */
+const MOCK_FACETS: Record<string, ItemFacets> = {
+  "Bronze Sword": {
+    equip: { slot: named("Weapon", "Weapon"), twoHanded: false, weaponType: named("Sword", "Sword"), elements: [named("Neutral", "Neutral")], stats: { "MelvorBase:MeleeStrengthBonus": 6, "MelvorBase:AttackInterval": 2400 } },
+    requires: [req("Attack", 1)],
+    effects: [],
+    makes: [req("Smithing", 1)],
+    modifiers: [],
+  },
+  "Steel Sword": {
+    equip: { slot: named("Weapon", "Weapon"), twoHanded: false, weaponType: named("Sword", "Sword"), elements: [named("Neutral", "Neutral")], stats: { "MelvorBase:MeleeStrengthBonus": 18, "MelvorBase:AttackInterval": 2400 } },
+    requires: [req("Attack", 20)],
+    effects: [bleed],
+    makes: [req("Smithing", 30)],
+    modifiers: [{ key: "turn interval", name: "Turn interval" }],
+  },
+  "Oak Shortbow": {
+    equip: { slot: named("Weapon", "Weapon"), twoHanded: true, weaponType: named("Bow", "Bow"), elements: [named("Neutral", "Neutral")], stats: { "MelvorBase:RangedStrengthBonus": 8 } },
+    requires: [req("Ranged", 10)],
+    effects: [],
+    makes: [],
+    modifiers: [],
+  },
+  "Iron Helmet": {
+    equip: { slot: named("Helmet", "Helmet"), twoHanded: false, elements: [], stats: { "MelvorBase:StabDefenceBonus": 5 } },
+    requires: [req("Defence", 10)],
+    effects: [],
+    makes: [],
+    modifiers: [],
+  },
+  "Iron Gloves": {
+    equip: { slot: named("Gloves", "Gloves"), twoHanded: false, elements: [], stats: { "MelvorBase:StabDefenceBonus": 2 } },
+    requires: [req("Defence", 10), req("Ranged", 5)],
+    effects: [{ ...bleed, applies: false }],
+    makes: [],
+    modifiers: [],
+  },
+  Shrimp: { food: { baseHealing: 30, hasBonus: false }, requires: [], effects: [], makes: [req("Cooking", 1)], modifiers: [] },
+  Trout: {
+    food: { baseHealing: 70, hasBonus: true, bonusIn: "Combat" },
+    requires: [],
+    effects: [],
+    makes: [req("Cooking", 15)],
+    modifiers: [{ key: "light", name: "Light" }],
+  },
+  "Small Healing Potion": {
+    toolbelt: { slotType: named("CombatPotion", "Combat Potion"), category: named("Potion", "Potion"), skills: [{ id: "MelvorBase:Combat", name: "Combat", icon: "Assets/Icons/Combat.png" }] },
+    requires: [],
+    effects: [],
+    makes: [],
+    modifiers: [],
+  },
+};
+for (const item of CURATED) if (MOCK_FACETS[item.name]) item.facets = MOCK_FACETS[item.name];
 
 const PREFIXES = [
   "Copper",

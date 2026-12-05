@@ -12,7 +12,48 @@ public sealed record ItemSummaryDto(
     /// <summary>Where the item is obtained (skills, Combat, Bank, Shop, Quests), best first; never "used in".</summary>
     IReadOnlyList<string> ObtainedFrom,
     /// <summary>For pets: how the pet is obtained ("Per Woodcutting XP gained").</summary>
-    string? PetHow = null);
+    string? PetHow = null,
+    /// <summary>Structured attributes for the Items tab's advanced search (null for pets).</summary>
+    ItemFacetsDto? Facets = null);
+
+/// <summary>
+/// What the advanced item search filters and sorts on, read straight from the item's capabilities.
+/// Game-data only (no save): healing is the base value.
+/// </summary>
+public sealed record ItemFacetsDto(
+    EquipFacetDto? Equip, ToolbeltFacetDto? Toolbelt, FoodFacetDto? Food,
+    IReadOnlyList<LevelReqDto> Requires, IReadOnlyList<EffectFacetDto> Effects,
+    /// <summary>Lowest skill level of any recipe that makes the item (crafting/gathering), per skill.</summary>
+    IReadOnlyList<LevelReqDto> Makes,
+    /// <summary>What the item's bonuses change (equipment, toolbelt, food), by label.</summary>
+    IReadOnlyList<ModifierFacetDto> Modifiers);
+
+/// <summary>A modifier on the item, by what it changes ("Turn interval"); Key is the lower-cased label.</summary>
+public sealed record ModifierFacetDto(string Key, string Name);
+
+/// <summary>An id with its display name (and icon), for filter options.</summary>
+public sealed record NamedDto(string Id, string Name, string? Icon = null);
+
+/// <summary>Equipment: slot type, 2-handed, weapon type/damage type/elements, and stat values by stat id.</summary>
+public sealed record EquipFacetDto(
+    NamedDto Slot, bool TwoHanded, NamedDto? WeaponType, NamedDto? DamageType, IReadOnlyList<NamedDto> Elements,
+    string? AmmoType, IReadOnlyDictionary<string, double> Stats);
+
+/// <summary>Toolbelt: the slot type it fits, that type's category (Potion, Tool, Helmet…), and the skills with such a slot.</summary>
+public sealed record ToolbeltFacetDto(NamedDto SlotType, NamedDto? Category, IReadOnlyList<NamedDto> Skills);
+
+/// <summary>Food: base healing, and where its bonus applies (Combat, Thieving, Agility) if it has one.</summary>
+public sealed record FoodFacetDto(double BaseHealing, bool HasBonus, string? BonusIn);
+
+/// <summary>An equipment stat the advanced search can filter/sort on (GET /api/item-stats).</summary>
+/// <summary>Scale: shown value = raw × Scale (intervals in ms → seconds); Unit is shown after it ("s", "%", or empty).</summary>
+public sealed record StatInfoDto(string Id, string Name, string Category, double Scale = 1, string Unit = "");
+
+/// <summary>A skill level needed to equip the item (equipment or toolbelt).</summary>
+public sealed record LevelReqDto(string SkillId, string Skill, int Level);
+
+/// <summary>A combat effect the item names. Applies: it inflicts/grants it (on-hit, special attack), else it only modifies it (avoidance…).</summary>
+public sealed record EffectFacetDto(string Id, string Name, string? Icon, bool Applies);
 
 /// <summary>Bank tag (mostly skills) with its icon, for the item filter chips.</summary>
 public sealed record TagDto(string Id, string Name, string Icon, int Count);
