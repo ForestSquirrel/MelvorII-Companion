@@ -3830,7 +3830,8 @@ button.sync-badge:focus-visible,
   width: auto;
 }
 
-.combat-enemies-tab {
+.combat-enemies-tab,
+.combat-enemies-body {
   display: grid;
   gap: 12px;
   min-width: 0;
@@ -6069,4 +6070,73 @@ button.sync-badge:focus-visible,
 /* A wrapper that only carries a data-help hook: takes its child's box. */
 .help-anchor {
   display: inline-flex;
+}
+
+/* BusyBar: indeterminate progress for one long request that reports no share done (Money making). */
+.busy-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, 100%);
+}
+
+.busy-bar-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.busy-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 35%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent-strong), var(--good));
+  animation: busy-bar-slide 1.3s ease-in-out infinite;
+}
+
+@keyframes busy-bar-slide {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+.busy-bar-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  animation: busy-bar-fade 0.35s ease;
+}
+
+@keyframes busy-bar-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The Money making screen before its first result: the bar centred in the screen. */
+.busy-state {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .busy-bar-fill {
+    animation-duration: 3s;
+  }
+  .busy-bar-label {
+    animation: none;
+  }
 }

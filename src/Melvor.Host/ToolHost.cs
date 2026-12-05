@@ -155,8 +155,11 @@ public static class ToolHost
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>
             calc.Table(skill, req.Query.ToDictionary(q => q.Key, q => (string?)q.Value.ToString())) is { } t ? Results.Ok(t) : Results.NotFound());
 
-        api.MapPost("/combat", (CombatRequest req) => combat.Compute(req));
         api.MapPost("/combat/setup", (CombatRequest req) => combat.SetupFor(req));
+        // The fight against every enemy (All enemies tab): a background job (one at a time), polled for progress and the result; DELETE cancels.
+        api.MapPost("/combat/all", (CombatRequest req) => combat.StartAll(req));
+        api.MapGet("/combat/all/{id}", (string id) => combat.AllStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/combat/all/{id}", (string id) => combat.CancelAll(id) ? Results.NoContent() : Results.NotFound());
         // Best loadout and the combat simulation: background jobs (one of each at a time), polled for progress and the result; DELETE cancels.
         api.MapPost("/combat/optimize", (OptimizeRequest req) =>
         {

@@ -123,7 +123,29 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         return Setup(r.Levels, r.Loadout, r.StanceIds, r.SavedFood, r.Imbuement);
     }
 
-    public CombatDto Compute(CombatRequest req)
+    private readonly JobSlot<JobStatusDto<CombatDto>> _all = new();
+
+    /// <summary>The fight against every enemy as a background job (one at a time; a new one cancels the running one).</summary>
+    public JobStatusDto<CombatDto> StartAll(CombatRequest req)
+    {
+        var job = _all.Start(new JobStatusDto<CombatDto>("", "starting", 0, 0, 0, 0, false, null, null), (job, cancel, report) =>
+        {
+            var r = Compute(req, cancel, (done, total) =>
+                report(new JobStatusDto<CombatDto>(job.Id, "fighting", done, total, total == 0 ? 0 : (double)done / total, 0, false, null, null)));
+            return new JobStatusDto<CombatDto>(job.Id, "done", r.Enemies.Count, r.Enemies.Count, 1, 0, true, null, r);
+        });
+        return AllStatus(job.Id)!;
+    }
+
+    public JobStatusDto<CombatDto>? AllStatus(string id) => _all.Get(id) is { } job ? job.Status() : null;
+
+    public bool CancelAll(string id) => _all.Cancel(id);
+
+    /// <summary>
+    /// The player's stats and one tick-by-tick fight per enemy. <paramref name="progress"/> gets (fights done, total)
+    /// as they finish (from worker threads); <paramref name="cancel"/> stops between fights.
+    /// </summary>
+    public CombatDto Compute(CombatRequest req, CancellationToken cancel = default, Action<int, int>? progress = null)
     {
         var clock = Stopwatch.StartNew();
         var resolved = Resolve(req);
@@ -147,7 +169,9 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var cl = enemyList.Select(enemies.CombatLevel).ToList();
         var results = new FightResult?[enemyList.Count];
         // The fights run in parallel (game data is read-only); text lookups below are not thread-safe.
-        Parallel.For(0, enemyList.Count, i =>
+        int done = 0;
+        progress?.Invoke(0, enemyList.Count);
+        Parallel.For(0, enemyList.Count, new ParallelOptions { CancellationToken = cancel }, i =>
         {
             try
             {
@@ -156,6 +180,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
                     Toolbelt: resolved.Toolbelt), SimKills, SimHours);
             }
             catch (Exception) { }
+            progress?.Invoke(Interlocked.Increment(ref done), enemyList.Count);
         });
         for (int i = 0; i < enemyList.Count; i++)
             if (results[i] is { } r) rows[i] = Row(defs, enemyList[i], areas[i], r, survival, food, resolved.SlayerTasks);

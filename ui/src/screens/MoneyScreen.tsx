@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { MoneyRow, ObjectRef } from "../api/types";
+import { BusyBar } from "../components/BusyBar";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
@@ -12,6 +13,24 @@ type Mode = "raw" | "selling";
 const OVERALL = "";
 const TOP_CHOICES = [5, 10, 20, 0] as const; // 0 = all
 const SELLS_SHOWN = 3;
+
+/** Shown in turn while the money list is first computed. */
+const MONEY_FLAVOUR = [
+  "Consulting the ancient merchants' guild...",
+  "Shaking the coin purse to see what falls out...",
+  "Bribing the spreadsheet goblins for better numbers...",
+  "Cross-referencing loot tables with your life choices...",
+  "Teaching an AI to flip virtual furniture...",
+  "Negotiating with the auction house bot mafia...",
+  "Crunching numbers harder than a dragon crunches bones...",
+  "Checking if 'just grind more' counts as a strategy...",
+  "Polishing the gold coins for maximum shine-per-coin...",
+  "Almost rich! Just need to dodge the nerf bat...",
+  "Asking the economy to please cooperate for once...",
+  "Simulating 10,000 futures where you don't go broke...",
+  "Double-checking the math with a suspiciously smart parrot...",
+  "Calculating profit margins at goblin-market speed...",
+] as const;
 
 export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version, lookup } = useGameData();
@@ -53,7 +72,18 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
       </div>
     );
   }
-  if (!money.value) return <p className="empty-inline">{money.error ?? "Crunching the numbers…"}</p>;
+  if (!money.value)
+    return (
+      <div className="screen">
+        {money.error ? (
+          <p className="empty-inline">{money.error}</p>
+        ) : (
+          <div className="busy-state">
+            <BusyBar messages={MONEY_FLAVOUR} />
+          </div>
+        )}
+      </div>
+    );
 
   // A skill that drops out (e.g. no raw money) falls back to the overall list.
   const picked = skills.find((s) => s.name === skill);

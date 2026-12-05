@@ -91,7 +91,9 @@ export const api = {
     request<SimTarget[]>(`/api/astrology/rare?constellation=${encodeURIComponent(constellation)}`),
   mastery: (skill: string) => request<Mastery>(`/api/mastery/${encodeURIComponent(skill)}`),
   masteryTaskEnemies: (task: string) => request<EligibleEnemy[]>(`/api/mastery-task/enemies?task=${encodeURIComponent(task)}`),
-  combat: (body: CombatRequest) => request<CombatResult>("/api/combat", { method: "POST", body: JSON.stringify(body) }),
+  combatAllStart: (body: CombatRequest) => request<JobStatus<CombatResult>>("/api/combat/all", { method: "POST", body: JSON.stringify(body) }),
+  combatAllStatus: (id: string) => request<JobStatus<CombatResult>>(`/api/combat/all/${encodeURIComponent(id)}`),
+  combatAllCancel: (id: string) => request<void>(`/api/combat/all/${encodeURIComponent(id)}`, { method: "DELETE" }),
   combatOptimizeStart: (body: OptimizeRequest) =>
     request<JobStatus<OptimizeResult>>("/api/combat/optimize", { method: "POST", body: JSON.stringify(body) }),
   combatOptimizeStatus: (id: string) => request<JobStatus<OptimizeResult>>(`/api/combat/optimize/${encodeURIComponent(id)}`),

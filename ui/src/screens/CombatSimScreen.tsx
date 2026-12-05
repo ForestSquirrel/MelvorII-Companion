@@ -161,7 +161,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const bestBusy = bestJob.busy;
   const [tab, setTab] = useState<"sim" | "best" | "train" | "enemies">("sim");
   const training = useTrainingJob();
-  const combat = useCombatResult(version);
+  const combat = useCombatResult(version, tab === "enemies");
   // What the save is fighting right now (its enemy id), for the "Current enemy" shortcut.
   const live = useFetch(api.live, `live@${version}`);
   const liveEnemy = live.value?.kind === "combat" ? live.value.actionId : undefined;
@@ -427,7 +427,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
               </button>
               <button type="button" role="tab" aria-selected={tab === "enemies"} className={tab === "enemies" ? "tab tab--active" : "tab"} onClick={() => setTab("enemies")}>
                 All enemies
-                {combat.loading ? <span className="tab-count">updating…</span> : combat.result ? <span className="tab-count">{combat.result.enemies.length}</span> : null}
+                {combat.loading ? <span className="tab-count">{jobPercent(combat.fraction)}</span> : combat.result ? <span className="tab-count">{combat.result.enemies.length}</span> : null}
               </button>
             </div>
 
