@@ -161,7 +161,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const bestBusy = bestJob.busy;
   const [tab, setTab] = useState<"sim" | "best" | "train" | "enemies">("sim");
   const training = useTrainingJob();
-  const combat = useCombatResult(version);
+  const combat = useCombatResult(version, tab === "enemies");
   // What the save is fighting right now (its enemy id), for the "Current enemy" shortcut.
   const live = useFetch(api.live, `live@${version}`);
   const liveEnemy = live.value?.kind === "combat" ? live.value.actionId : undefined;

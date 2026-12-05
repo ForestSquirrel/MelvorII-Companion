@@ -12,9 +12,11 @@ export interface CombatResultState {
 
 /**
  * The fight against every enemy for the shared combat loadout: stats the gear gives (with effects like
- * "chance to inflict Bleed on hit") and one tick-by-tick fight per enemy. Recomputed when the loadout changes.
+ * "chance to inflict Bleed on hit") and one tick-by-tick fight per enemy. Computed only while `active` (the
+ * All enemies tab is open): on opening it if the loadout or save changed since the last run, and on each change
+ * while it stays open. Changes made while it is closed cost nothing.
  */
-export function useCombatResult(version: string): CombatResultState {
+export function useCombatResult(version: string, active: boolean): CombatResultState {
   const lo = useCombatLoadout();
   const [result, setResult] = useState<CombatResult>();
   const [error, setError] = useState<string>();
@@ -23,15 +25,26 @@ export function useCombatResult(version: string): CombatResultState {
   const requestKey = JSON.stringify(request);
   const key = requestKey + version;
   const lastJson = useRef<string | undefined>(undefined);
-  const lastRequest = useRef<string | undefined>(undefined);
+  /** The request of the last run that finished, to tell a gear change from a quiet save re-read. */
+  const doneRequest = useRef<string | undefined>(undefined);
+  /** The key of the last run that finished: reopening the tab with nothing changed reuses it. */
+  const doneKey = useRef<string | undefined>(undefined);
+  const wasActive = useRef(false);
 
   useEffect(() => {
+    const justOpened = active && !wasActive.current;
+    wasActive.current = active;
+    if (!active) {
+      // A run cut short by closing the tab is redone when it reopens.
+      setLoading(false);
+      return;
+    }
+    if (doneKey.current === key) return;
     let cancelled = false;
     // Dim only when the question changed (gear, stance…); a new save read refreshes quietly.
-    const userChange = lastRequest.current !== requestKey;
-    lastRequest.current = requestKey;
+    const userChange = doneRequest.current !== requestKey;
     if (userChange) setLoading(true);
-    // Debounced: dragging gear around fires many changes.
+    // Debounced while open: dragging gear around fires many changes. On opening the tab, run at once.
     const t = setTimeout(
       () => {
         api
@@ -45,18 +58,20 @@ export function useCombatResult(version: string): CombatResultState {
               setResult(r);
             }
             setError(undefined);
+            doneKey.current = key;
+            doneRequest.current = requestKey;
           })
           .catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : "Failed"))
           .finally(() => !cancelled && setLoading(false));
       },
-      userChange ? 250 : 0,
+      userChange && !justOpened ? 250 : 0,
     );
     return () => {
       cancelled = true;
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, active]);
 
   return { result, error, loading };
 }
