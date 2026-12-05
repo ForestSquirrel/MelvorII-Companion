@@ -10,7 +10,35 @@ import { formatNumber } from "../lib/format";
 
 const SKILL_KEY = "live.masterySkill";
 const HIDE_KEY = "live.masteryHideCompleted";
+const COLLAPSED_KEY = "live.masteryCollapsed";
 const DEFAULT_SKILL = "MelvorBase:Woodcutting";
+
+/** Collapsed guild categories, by name (Novice, Easy…): shared by every skill. */
+function loadCollapsed(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Lower-case, with every dash (‐ ‑ ‒ – — ― − ﹣ －) as a plain "-", so "1–9" matches "1-9". */
+function normalize(text: string): string {
+  return text.toLowerCase().replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-");
+}
+
+/** Every bit of text a task shows: its name, requirements, refs, extras and conditions. */
+function taskText(t: MasteryTask): string {
+  const parts: (string | null | undefined)[] = [t.name];
+  const piece = (p: MasteryPart) => parts.push(p.label, p.before, p.after, p.ref?.name);
+  for (const r of t.requirements) {
+    parts.push(r.label, r.before, r.after, r.ref?.name);
+    r.extras.forEach(piece);
+    r.conditions.forEach(piece);
+  }
+  return normalize(parts.filter(Boolean).join(" "));
+}
 
 function loadHideCompleted(): boolean {
   try {
@@ -50,6 +78,23 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
       // per-viewer convenience only
     }
   };
+  const [collapsed, setCollapsedState] = useState(loadCollapsed);
+  const setCollapsed = (next: Set<string>) => {
+    setCollapsedState(next);
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+    } catch {
+      // per-viewer convenience only
+    }
+  };
+  const toggleGroup = (name: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(name)) next.add(name);
+    setCollapsed(next);
+  };
+  const [query, setQuery] = useState("");
+  const terms = normalize(query.trim()).split(/\s+/).filter(Boolean);
+  const searching = terms.length > 0;
   const detail = useFetch(skill ? () => api.mastery(skill) : null, `mastery:${skill ?? "-"}@${version}`);
   const d = detail.value?.id === skill ? detail.value : undefined;
 
@@ -64,6 +109,13 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
         ordered.push({ category: { id: name, name: name || "Other", basePoints: tasks[0]?.points ?? 0, taskCount: tasks.length, done: 0 }, tasks });
     return ordered.filter((g) => g.tasks.length > 0);
   }, [d]);
+  const texts = useMemo(() => new Map(d?.tasks.map((t) => [t.id, taskText(t)]) ?? []), [d]);
+  const matches = (t: MasteryTask) => terms.every((w) => texts.get(t.id)?.includes(w));
+  const visible = groups.map((g) => ({
+    ...g,
+    shown: g.tasks.filter((t) => (!hideCompleted || t.state !== "Complete") && (!searching || matches(t))),
+  }));
+  const shownCount = visible.reduce((n, g) => n + g.shown.length, 0);
 
   const totalDone = skills.reduce((n, s) => n + s.tasksDone, 0);
   const totalTasks = skills.reduce((n, s) => n + s.tasksTotal, 0);
@@ -148,28 +200,75 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
             ) : null}
           </div>
 
-          {hideCompleted && groups.every((g) => g.tasks.every((t) => t.state === "Complete")) ? (
+          <div className="mastery-toolbar">
+            <input
+              className="input search-input"
+              type="search"
+              placeholder="Search tasks (e.g. Shrimp)…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              data-help="live.masterySearch"
+            />
+            {searching ? (
+              <span className="live-sub">
+                {shownCount} matching task{shownCount === 1 ? "" : "s"}
+              </span>
+            ) : null}
+            <div className="mastery-toolbar-btns" data-help="live.masteryCollapseAll">
+              <button type="button" className="btn btn--ghost" onClick={() => setCollapsed(new Set())}>
+                Expand all
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={() => setCollapsed(new Set([...collapsed, ...groups.map((g) => g.category.name)]))}
+              >
+                Collapse all
+              </button>
+            </div>
+          </div>
+
+          {searching && shownCount === 0 ? (
+            <p className="empty-inline">
+              No {d.name} mastery task matches “{query.trim()}”{hideCompleted ? " (completed tasks are hidden)" : ""}.
+            </p>
+          ) : !searching && hideCompleted && groups.every((g) => g.tasks.every((t) => t.state === "Complete")) ? (
             <p className="empty-inline">Every {d.name} mastery task is complete.</p>
           ) : null}
-          {groups.map(({ category, tasks }) => {
+          {visible.map(({ category, tasks, shown }) => {
             const ready = tasks.filter((t) => t.ready).length;
-            const shown = hideCompleted ? tasks.filter((t) => t.state !== "Complete") : tasks;
             if (shown.length === 0) return null;
+            // A search opens every group that has a match.
+            const open = searching || !collapsed.has(category.name);
             return (
               <div key={category.id} className="mastery-group">
                 <h3 className="pets-group-title">
-                  {category.name}
+                  <button
+                    type="button"
+                    className="mastery-group-toggle"
+                    aria-expanded={open}
+                    disabled={searching}
+                    onClick={() => toggleGroup(category.name)}
+                  >
+                    <span className={`mastery-group-caret${open ? " mastery-group-caret--open" : ""}`} aria-hidden>
+                      ▸
+                    </span>
+                    {category.name}
+                  </button>
                   <span className="pets-group-count">
                     {tasks.filter((t) => t.state === "Complete").length} / {tasks.length}
                   </span>
                   <span className="mastery-group-points">{category.basePoints} pt each</span>
+                  {searching ? <span className="mastery-group-points">· {shown.length} match{shown.length === 1 ? "" : "es"}</span> : null}
                   {ready > 0 ? <span className="quest-tag quest-tag--ready">{ready} can complete now</span> : null}
                 </h3>
-                <div className="mastery-list">
-                  {shown.map((t) => (
-                    <TaskRow key={t.id} task={t} />
-                  ))}
-                </div>
+                {open ? (
+                  <div className="mastery-list">
+                    {shown.map((t) => (
+                      <TaskRow key={t.id} task={t} />
+                    ))}
+                  </div>
+                ) : null}
               </div>
             );
           })}

@@ -71,6 +71,9 @@
 
   "quests.hideDone": "Hide quests you've completed.",
   "live.collections": "Your collections: pets, openables, masteries, astrology and auroras.",
+  "live.masterySearch": "Search this skill's mastery tasks by any word they show: an item, recipe, enemy, area… e.g. \"Shrimp\" lists every Shrimp task from Novice to the hardest tier. Every word must match. Groups with a match open while you search.",
+  "live.masteryCollapseAll": "Open or close every task group at once. Closed groups stay closed across skills and restarts.",
+  "live.masteryGroup": { "text": "Click a group name to show or hide its tasks.", "target": ".mastery-group-toggle" },
   "money.tabs": "Overall, or the best ways to make money within one skill.",
   "money.fullChain": "Count the whole production chain from raw materials, not just the last step.",
   "save.refresh": "Look for saves again."
