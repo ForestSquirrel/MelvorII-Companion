@@ -21,6 +21,8 @@ export interface GameData {
   getTree: (id: string, options: TreeOptions) => Promise<AcquisitionNode>;
   /** Equipment stat names/categories for the advanced item search (empty in mock mode or until loaded). */
   statInfo: StatInfo[];
+  /** The host's sync status (save, what the character is doing now). */
+  status: SyncStatus;
 }
 
 const GameDataContext = createContext<GameData | null>(null);
@@ -106,6 +108,7 @@ export function GameDataProvider({ mode, status, children }: { mode: HostMode; s
     getDetail,
     getTree,
     statInfo,
+    status,
   };
   return <GameDataContext.Provider value={value}>{children}</GameDataContext.Provider>;
 }

@@ -45,12 +45,12 @@ public class PlannerTests
 
         public double? UnitHours(string itemId) => itemId == "ore" ? 0.01 : null;
 
-        public IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
+        public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
             Action<string, int, int>? progress, CancellationToken cancel)
         {
             progress?.Invoke("training", 1, 2);
             progress?.Invoke("training", 2, 2);
-            return skills.ToDictionary(s => s, _ => 10_000.0);
+            return new PlanCombatSpot(skills.ToDictionary(s => s, _ => 10_000.0), "spot:" + string.Join(",", skills));
         }
 
         private static Dictionary<string, double> D(params (string K, double V)[] kv) => kv.ToDictionary(x => x.K, x => x.V, StringComparer.Ordinal);
@@ -175,6 +175,14 @@ public class PlannerTests
         var half = seen.First(p => p.Phase == "training" && p.Done == 1);
         Assert.Equal(0.75, half.Fraction, 6);
         Assert.Equal(1, seen[^1].Fraction, 6);
+    }
+
+    [Fact]
+    public void Searched_combat_goal_names_its_spot()
+    {
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>())
+            .Run([new CombatLevelGoal("g", ["MelvorBase:Attack"], 10, null, null)]);
+        Assert.Equal("spot:MelvorBase:Attack", r.Steps[0].CombatSpot);
     }
 
     // ---- real data and save ----------------------------------------------------------------------------------------

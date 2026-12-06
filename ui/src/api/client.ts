@@ -113,6 +113,7 @@ export const api = {
   planCancel: (id: string) => request<void>(`/api/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
   planInputs: (skills: string[], combat: boolean) =>
     request<{ signature: string }>(`/api/plan/inputs?skills=${encodeURIComponent(skills.join(","))}&combat=${combat}`),
+  planProgress: () => request<{ xp: Record<string, number> }>("/api/plan/progress"),
   planMasteryTask: (task: string) => request<PlanTask>(`/api/plan/mastery-task?task=${encodeURIComponent(task)}`),
   combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
   helpOverride: (lang: string) =>

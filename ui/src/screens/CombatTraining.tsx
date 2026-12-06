@@ -183,6 +183,7 @@ function TrainingSpotRow({
       skills,
       target: Math.min(120, (Number.isFinite(lowest) ? lowest : 1) + 1),
       xpPerHour: spot.xpBySkill,
+      spot,
       label: `${spot.enemy.name}${spot.area ? ` (${spot.area})` : ""}`,
     },
   ];

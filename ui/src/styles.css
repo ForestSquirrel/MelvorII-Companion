@@ -6547,3 +6547,55 @@ button.sync-badge:focus-visible,
 .planner-itempicker-more {
   padding: 4px 6px;
 }
+
+.planner-combat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-panel-2);
+}
+
+.planner-goal--now {
+  border-color: var(--accent-strong);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.planner-bar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 92px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.planner-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent-soft);
+}
+
+.planner-bar--now .planner-bar-fill {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.planner-bar--done .planner-bar-fill {
+  background: color-mix(in srgb, var(--good) 35%, transparent);
+}
+
+.planner-bar-label {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-seg--now td {
+  background: var(--accent-soft);
+}

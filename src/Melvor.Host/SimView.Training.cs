@@ -148,17 +148,14 @@ internal sealed partial class SimView
     }
 
     /// <summary>
-    /// The planner's combat rate: the best training spot for these skills (items you have, the save's gear as the
-    /// base), as XP per hour per skill (Prayer included); null when there is no spot.
+    /// The planner's combat spot: the best training spot for these skills (items you have, the save's gear as the
+    /// base), with its enemy, loadout and XP per hour per skill (Prayer included); null when there is no spot.
     /// </summary>
-    internal IReadOnlyDictionary<string, double>? TrainingXpPerHour(IReadOnlyList<string> skills, Action<string, int, int>? progress, CancellationToken cancel)
+    internal TrainSpotDto? TrainingSpot(IReadOnlyList<string> skills, Action<string, int, int>? progress, CancellationToken cancel)
     {
-        var (input, _, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, null, null, Simulate: 6));
+        var (input, ctx, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, null, null, Simulate: 6));
         var best = CombatTrainer.Run(input, progress is null ? null : p => progress(p.Phase, p.Done, p.Total), cancel).Spots.FirstOrDefault();
-        if (best is null) return null;
-        var xp = best.Best.Run.XpBySkill.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-        if (best.Best.Run.PrayerXpPerHour > 0) xp[TrainingObjective.Prayer] = best.Best.Run.PrayerXpPerHour;
-        return xp;
+        return best is null ? null : SpotDto(best, ctx);
     }
 
     public TrainStatusDto StartTraining(TrainRequest req)

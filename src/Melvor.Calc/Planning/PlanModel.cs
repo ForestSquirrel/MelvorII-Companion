@@ -47,6 +47,9 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs);
 
+/// <summary>A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by.</summary>
+public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key);
+
 /// <summary>A calculator row that produces an item.</summary>
 public sealed record PlanProducer(string Skill, string RowId);
 
@@ -73,15 +76,15 @@ public interface IPlanRates
     /// XP per hour per skill at the best training spot for these combat skills, or null when none.
     /// <paramref name="progress"/> gets the search's (phase, done, total) while it runs.
     /// </summary>
-    IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
+    PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
         Action<string, int, int>? progress, CancellationToken cancel);
 }
 
 /// <summary>A stretch of one row between two levels.</summary>
 public sealed record PlanSegment(string Skill, string RowId, string Name, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
 
-/// <summary>A skill's level before and after a step.</summary>
-public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, double XpGained);
+/// <summary>A skill's level before and after a step, and its XP when the step starts.</summary>
+public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, double XpGained, double StartXp = 0);
 
 /// <summary>
 /// One goal worked out. <see cref="Missing"/>: inputs the bank didn't have (item → quantity); <see cref="Children"/>:
@@ -95,6 +98,8 @@ public sealed class PlanStep
     public string? ItemId { get; init; }
     public string? Skill { get; init; }
     public string? RowId { get; init; }
+    /// <summary>The training spot a combat goal used (<see cref="PlanCombatSpot.Key"/>), when the planner searched one.</summary>
+    public string? CombatSpot { get; set; }
     public double Hours { get; set; }
     public bool Reached { get; set; } = true;
     public List<PlanSegment> Segments { get; } = [];

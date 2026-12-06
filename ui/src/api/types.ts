@@ -1438,6 +1438,8 @@ export interface PlanGoal {
   useBank?: boolean;
   skills?: string[];
   xpPerHour?: Record<string, number>;
+  /** The training spot a combat goal was added from (shown in the Planner; the host uses xpPerHour). */
+  spot?: TrainSpot;
   text?: string;
   label?: string;
   group?: string;
@@ -1459,6 +1461,8 @@ export interface PlanSkillChange {
   fromLevel: number;
   toLevel: number;
   xpGained: number;
+  /** XP when the step (or plan) starts. */
+  startXp: number;
 }
 
 export interface PlanQuantity {
@@ -1476,6 +1480,8 @@ export interface PlanStep {
   item?: ObjectRef;
   skill?: string;
   rowId?: string;
+  /** The training spot a combat goal searched (enemy, loadout, XP per hour). */
+  combat?: TrainSpot;
   segments: PlanSegment[];
   skills: PlanSkillChange[];
   consumed: PlanQuantity[];
@@ -1505,6 +1511,8 @@ export interface PlanResult {
   inputSkills: string[];
   usesCombat: boolean;
   inputSignature: string;
+  /** Bank count of every item a step is about, when the plan was computed (for live progress). */
+  startBank: Record<string, number>;
 }
 
 /** A Mastery Guild task as goals (GET /api/plan/mastery-task?task=). */

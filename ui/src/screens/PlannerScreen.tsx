@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanStep } from "../api/types";
+import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanStep, TrainSpot } from "../api/types";
+import { CandidateGear } from "../components/combat/CandidateGear";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { JobProgress } from "../components/combat/JobProgress";
@@ -63,6 +64,56 @@ function useCalcRows(skill: string | undefined) {
   return useFetch(skill ? () => calcRows(skill, version) : null, `${version}|${skill ?? ""}`);
 }
 
+/** What the save says now, for progress bars drawn over a computed plan without recomputing it. */
+interface LiveInfo {
+  xp: Record<string, number>;
+  bank: (itemId: string) => number;
+  startBank: Record<string, number>;
+  /** The save's current action name and skill name (header), e.g. "Ironsteel Bar" / "Smithing". */
+  action?: string;
+  skillName?: string;
+}
+const LiveContext = createContext<LiveInfo | undefined>(undefined);
+
+/** Share done of a step (0–1) by what the save shows now: bank gained toward an item, else XP toward its levels. */
+function stepFraction(step: PlanStep, goal: PlanGoal | undefined, live: LiveInfo): number | undefined {
+  if (step.item) {
+    const now = live.bank(step.item.id);
+    if (goal?.kind === "item" && goal.useBank !== false && goal.quantity) return Math.min(1, now / goal.quantity);
+    const made = step.produced.find((p) => p.item.id === step.item!.id)?.quantity ?? 0;
+    if (made <= 0) return step.reached ? 1 : undefined;
+    return clamp01((now - (live.startBank[step.item.id] ?? 0)) / made);
+  }
+  const skills = goal?.kind === "combat" ? step.skills.filter((k) => goal.skills?.includes(k.skill.id)) : [...step.skills].sort((a, b) => b.xpGained - a.xpGained).slice(0, 1);
+  const parts = skills.filter((k) => k.xpGained > 0).map((k) => clamp01(((live.xp[k.skill.id] ?? k.startXp) - k.startXp) / k.xpGained));
+  return parts.length ? Math.min(...parts) : undefined;
+}
+
+function clamp01(v: number): number {
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+}
+
+/** The step is what the character is doing right now (an action of one of its segments, or its training enemy). */
+function stepIsNow(step: PlanStep, live: LiveInfo, spot?: TrainSpot): boolean {
+  if (!live.action) return false;
+  if ((step.combat ?? spot)?.enemy.name === live.action) return true;
+  return step.segments.some((s) => s.row.name === live.action) || step.children.some((c) => stepIsNow(c, live));
+}
+
+function ProgressBar({ fraction, now }: { fraction: number; now: boolean }) {
+  const done = fraction >= 0.999;
+  return (
+    <span
+      className={`planner-bar${done ? " planner-bar--done" : ""}${now ? " planner-bar--now" : ""}`}
+      data-help="planner.progress"
+      title={done ? "Done, by your save" : `${Math.round(fraction * 100)} % done, by your save${now ? " — doing it now" : ""}`}
+    >
+      <span className="planner-bar-fill" style={{ width: `${(fraction * 100).toFixed(1)}%` }} />
+      <span className="planner-bar-label">{done ? "✓ done" : `${now ? "▶ " : ""}${Math.round(fraction * 100)} %`}</span>
+    </span>
+  );
+}
+
 /**
  * Planner: an ordered list of goals (reach a level, do an action N times, get items, train combat, checklist lines),
  * worked out on the host one after another (each starts from the levels and bank the previous left): time, the
@@ -77,7 +128,18 @@ export function PlannerScreen({
   onOpenCalc: (skill: string, row: string) => void;
 }) {
   const plan = usePlan();
-  const { version } = useGameData();
+  const { version, lookup, status } = useGameData();
+  const progress = useFetch(hostConnected && plan.result ? () => api.planProgress() : null, `progress|${version}|${plan.computedVersion ?? ""}`);
+  const live: LiveInfo | undefined =
+    plan.result && progress.value
+      ? {
+          xp: progress.value.xp,
+          bank: (id) => lookup(id, "Item")?.owned ?? 0,
+          startBank: plan.result.startBank ?? {},
+          action: status.activeAction,
+          skillName: status.activeSkill,
+        }
+      : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
   const key = planKey(plan.goals);
   const stale = plan.computedFor !== key;
@@ -144,7 +206,7 @@ export function PlannerScreen({
             <PlanSummary result={plan.result} stale={stale} />
             {saveChanged && !running ? (
               <div className="planner-savechanged" data-help="planner.refresh">
-                Save changed since this plan (bank only — levels and combat setup are the same).
+                Save changed since this plan — the progress bars follow it; Refresh plans again from where you are now.
                 <button type="button" className="btn btn--ghost btn--small" onClick={() => void computePlan(version)}>
                   Refresh
                 </button>
@@ -163,6 +225,7 @@ export function PlannerScreen({
               </div>
             ) : null}
             {plan.error ? <p className="planner-error">{plan.error}</p> : null}
+            <LiveContext.Provider value={stale ? undefined : live}>
             <ol className="planner-goals" data-help="planner.goals">
               {blocks.map((block, bi) =>
                 block[0].group ? (
@@ -211,6 +274,7 @@ export function PlannerScreen({
                 ),
               )}
             </ol>
+            </LiveContext.Provider>
             {plan.result?.notes.length ? (
               <ul className="planner-notes">
                 {plan.result.notes.map((t) => (
@@ -329,13 +393,17 @@ function GoalCard({
   onOpenCalc: (skill: string, row: string) => void;
 }) {
   const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", note: "Checklist" }[goal.kind];
+  const live = useContext(LiveContext);
+  const fraction = step && live ? stepFraction(step, goal, live) : undefined;
+  const now = !!step && !!live && stepIsNow(step, live, goal.spot);
   return (
-    <li className={`planner-goal${step && !step.reached ? " planner-goal--stuck" : ""}`}>
+    <li className={`planner-goal${step && !step.reached ? " planner-goal--stuck" : ""}${now ? " planner-goal--now" : ""}`}>
       <div className="planner-goal-head">
         <span className="planner-kind">{kindLabel}</span>
         <div className="planner-goal-edit">
           <GoalEditor goal={goal} skills={skills} />
         </div>
+        {fraction !== undefined ? <ProgressBar fraction={fraction} now={now} /> : null}
         {step && goal.kind !== "note" ? <span className="planner-goal-time">{formatHours(step.totalHours)}</span> : null}
         {move}
         <button type="button" className="btn btn--ghost btn--small" title="Remove this goal" onClick={() => removeGoal(goal.id)}>
@@ -343,7 +411,7 @@ function GoalCard({
         </button>
       </div>
       {goal.label && goal.kind !== "note" ? <div className="planner-goal-label">{goal.label}</div> : null}
-      {step ? <StepView step={step} onOpenCalc={onOpenCalc} /> : null}
+      {step ? <StepView step={step} onOpenCalc={onOpenCalc} spot={goal.spot} /> : null}
     </li>
   );
 }
@@ -437,7 +505,12 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
                   type="checkbox"
                   checked={(goal.skills ?? []).includes(id)}
                   onChange={(e) =>
-                    set({ skills: e.target.checked ? [...(goal.skills ?? []), id] : (goal.skills ?? []).filter((s) => s !== id), xpPerHour: undefined })
+                    set({
+                      skills: e.target.checked ? [...(goal.skills ?? []), id] : (goal.skills ?? []).filter((s) => s !== id),
+                      xpPerHour: undefined,
+                      spot: undefined,
+                      label: undefined,
+                    })
                   }
                 />
                 {name}
@@ -449,7 +522,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           {goal.xpPerHour ? (
             <span className="planner-combat-rate" title="XP per hour from the training spot it was added from">
               at {goal.label ?? "a training spot"}{" "}
-              <button type="button" className="btn btn--ghost btn--small" title="Forget the spot: let the planner search one" onClick={() => set({ xpPerHour: undefined, label: undefined })}>
+              <button type="button" className="btn btn--ghost btn--small" title="Forget the spot: let the planner search one" onClick={() => set({ xpPerHour: undefined, label: undefined, spot: undefined })}>
                 ✕
               </button>
             </span>
@@ -581,14 +654,30 @@ function rankItems(items: ItemSummary[], q: string): { list: ItemSummary[]; more
 
 // ---- step results -----------------------------------------------------------------------------------------------
 
-function StepView({ step, onOpenCalc, child }: { step: PlanStep; onOpenCalc: (skill: string, row: string) => void; child?: boolean }) {
+function StepView({
+  step,
+  onOpenCalc,
+  child,
+  spot,
+}: {
+  step: PlanStep;
+  onOpenCalc: (skill: string, row: string) => void;
+  child?: boolean;
+  /** A combat goal's training spot it was added from (else the one the planner found). */
+  spot?: TrainSpot;
+}) {
   const nav = useNavigation();
+  const live = useContext(LiveContext);
+  const combat = step.combat ?? spot;
+  const childFraction = child && live ? stepFraction(step, undefined, live) : undefined;
   return (
     <div className={child ? "planner-step planner-step--child" : "planner-step"}>
+      {combat ? <CombatSpotView spot={combat} searched={!!step.combat} /> : null}
       {child ? (
         <div className="planner-step-title">
           {step.item ? <ObjectRefChip objectRef={step.item} /> : null}
           <span>{step.title}</span>
+          {childFraction !== undefined && live ? <ProgressBar fraction={childFraction} now={stepIsNow(step, live)} /> : null}
           <span className="planner-goal-time">{formatHours(step.totalHours)}</span>
         </div>
       ) : null}
@@ -603,7 +692,7 @@ function StepView({ step, onOpenCalc, child }: { step: PlanStep; onOpenCalc: (sk
         <table className="planner-table planner-segments">
           <tbody>
             {step.segments.map((s, i) => (
-              <tr key={i}>
+              <tr key={i} className={live?.action === s.row.name ? "planner-seg--now" : undefined} title={live?.action === s.row.name ? "Doing this now" : undefined}>
                 <td className="planner-seg-lv">
                   {s.fromLevel === s.toLevel ? `Lv ${s.fromLevel}` : `Lv ${s.fromLevel}→${s.toLevel}`}
                 </td>
@@ -668,6 +757,31 @@ function StepView({ step, onOpenCalc, child }: { step: PlanStep; onOpenCalc: (sk
           ))}
         </ul>
       ) : null}
+    </div>
+  );
+}
+
+/** Where a combat goal trains: the enemy (Ctrl+click: Enemies), area, XP and kill rates, and the loadout. */
+function CombatSpotView({ spot, searched }: { spot: TrainSpot; searched: boolean }) {
+  const c = spot.best;
+  return (
+    <div className="planner-combat" data-help="planner.combat">
+      <div className="planner-line">
+        <span className="planner-line-k">{searched ? "Train at" : "Spot"}</span>
+        <ObjectRefChip objectRef={spot.enemy} />
+        <span className="planner-hint">
+          lvl {spot.combatLevel}
+          {spot.area ? ` · ${spot.area}` : ""}
+        </span>
+        <span>{n(spot.xpPerHour)} XP/h</span>
+        <span className="planner-hint">
+          {c.killsPerHour.toFixed(c.killsPerHour >= 100 ? 0 : 1)} kills/h · {c.stance.name}
+          {c.spell ? ` · ${c.spell.name}` : ""}
+          {c.deathsPerHour > 0 ? ` · dies ${c.deathsPerHour.toFixed(2)}/h` : ""}
+        </span>
+        {spot.masters.length ? <span className="planner-hint">Slayer task from {spot.masters.map((m) => m.name).join(", ")}</span> : null}
+      </div>
+      <CandidateGear c={c} />
     </div>
   );
 }

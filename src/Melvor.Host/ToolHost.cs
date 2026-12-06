@@ -195,6 +195,8 @@ public static class ToolHost
         // The current save's state of what a plan depends on (compare with its InputSignature to know whether to recompute).
         api.MapGet("/plan/inputs", (string? skills, bool? combat) =>
             planner.Inputs((skills ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries), combat ?? false));
+        // The current save's XP per skill, for the Planner's live progress bars.
+        api.MapGet("/plan/progress", () => planner.Progress());
         // A Mastery Guild task as plan goals (one per unfinished requirement).
         api.MapGet("/plan/mastery-task", (string task) =>
             planner.MasteryTask(GameData.Qualify("MelvorBase", task)) is { } t ? Results.Ok(t) : Results.NotFound());

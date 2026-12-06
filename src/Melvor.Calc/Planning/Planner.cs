@@ -50,7 +50,8 @@ public sealed class Planner
         _inner = null;
 
         var skills = _xp.Where(kv => kv.Value != _startXp.GetValueOrDefault(kv.Key))
-            .Select(kv => new PlanSkillChange(kv.Key, Level(_startXp.GetValueOrDefault(kv.Key)), Level(kv.Value), kv.Value - _startXp.GetValueOrDefault(kv.Key)))
+            .Select(kv => new PlanSkillChange(kv.Key, Level(_startXp.GetValueOrDefault(kv.Key)), Level(kv.Value), kv.Value - _startXp.GetValueOrDefault(kv.Key),
+                _startXp.GetValueOrDefault(kv.Key)))
             .OrderBy(s => s.Skill, StringComparer.Ordinal).ToList();
         var missing = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var s in steps) Collect(s, missing);
@@ -212,7 +213,7 @@ public sealed class Planner
     private static void AddSkill(PlanStep step, string entity, double from, double to)
     {
         int i = step.Skills.FindIndex(s => s.Skill == entity);
-        if (i < 0) step.Skills.Add(new PlanSkillChange(entity, Level(from), Level(to), to - from));
+        if (i < 0) step.Skills.Add(new PlanSkillChange(entity, Level(from), Level(to), to - from, from));
         else step.Skills[i] = step.Skills[i] with { ToLevel = Level(to), XpGained = step.Skills[i].XpGained + (to - from) };
     }
 
@@ -278,7 +279,7 @@ public sealed class Planner
 
     private static PlanStep Retitle(PlanStep s, string title)
     {
-        var copy = new PlanStep { GoalId = s.GoalId, Title = title, Hours = s.Hours, Reached = s.Reached, ItemId = s.ItemId, Skill = s.Skill, RowId = s.RowId };
+        var copy = new PlanStep { GoalId = s.GoalId, Title = title, Hours = s.Hours, Reached = s.Reached, ItemId = s.ItemId, Skill = s.Skill, RowId = s.RowId, CombatSpot = s.CombatSpot };
         copy.Segments.AddRange(s.Segments);
         copy.Skills.AddRange(s.Skills);
         foreach (var (k, v) in s.Consumed) copy.Consumed[k] = v;
@@ -384,7 +385,9 @@ public sealed class Planner
             int lowest = behind.Min(s => Level(_xp.GetValueOrDefault(s)));
             if (g.XpPerHour is null && (rates is null || lowest >= refreshAt))
             {
-                rates = _rates.CombatXpPerHour(g.Skills, _xp, _inner, _cancel);
+                var spot = _rates.CombatXpPerHour(g.Skills, _xp, _inner, _cancel);
+                rates = spot?.XpPerHour;
+                step.CombatSpot = spot?.Key ?? step.CombatSpot;
                 refreshAt = lowest + CombatRefreshLevels;
                 if (rates is null)
                 {
