@@ -19,6 +19,12 @@ public abstract record PlanGoal(string Id)
     /// or <see cref="Planner.BuySource"/>); others take the fastest.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Sources { get; init; }
+
+    /// <summary>
+    /// Calculator key → its calculator options for the goal's steps (e.g. hunting: "trap:&lt;type&gt;", "trapless", "bait");
+    /// skills not named use the calculator defaults.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? Options { get; init; }
 }
 
 /// <summary>Reach <see cref="Target"/> in the calculator skill <see cref="Skill"/> ("smithing").</summary>
@@ -83,7 +89,7 @@ public interface IPlanRates
     string? SkillEntity(string skillKey);
 
     /// <summary>The skill's rows for a player with this XP (skill entity → XP): levels and unlocks follow it.</summary>
-    IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp);
+    IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, string>? options = null);
 
     /// <summary>Calculator rows that give this item.</summary>
     IReadOnlyList<PlanProducer> Producers(string itemId);

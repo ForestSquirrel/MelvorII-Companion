@@ -6621,3 +6621,13 @@ button.sync-badge:focus-visible,
 .planner-confirm {
   max-width: 520px;
 }
+
+.planner-setup {
+  gap: 10px;
+}
+
+.planner-setup-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

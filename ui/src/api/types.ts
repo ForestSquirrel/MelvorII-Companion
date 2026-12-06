@@ -1444,6 +1444,8 @@ export interface PlanGoal {
   bestLoadout?: string[];
   /** Item goals: item → the source to get it by (a PlanSource key or "buy"), at any depth; others take the fastest. */
   sources?: Record<string, string>;
+  /** Calculator key → its options for the goal's steps (hunting: "trap:<type>", "trapless", "bait"); others use the defaults. */
+  options?: Record<string, Record<string, string>>;
   text?: string;
   label?: string;
   group?: string;
@@ -1506,6 +1508,8 @@ export interface PlanStep {
   /** The item's source ("row:skill/rowId", "enemy:id" or "buy") and every option, available first, fastest first. */
   source?: string;
   sources: PlanSource[];
+  /** Calculator options that shape this step's rows (hunting setup), with the goal's choices selected. */
+  options?: CalcOption[];
   segments: PlanSegment[];
   skills: PlanSkillChange[];
   consumed: PlanQuantity[];

@@ -79,7 +79,7 @@ public sealed class Planner
 
     private static int Level(double xp) => ExperienceTable.LevelFromXp(xp, LevelCap);
 
-    private PlanStep Solve(PlanGoal goal) => WithSources(goal.Sources, () => goal switch
+    private PlanStep Solve(PlanGoal goal) => WithSources(goal, () => goal switch
     {
         SkillLevelGoal g => ExpandMissing(SolveLevel(g)),
         ActionGoal g => ExpandMissing(SolveAction(g)),
@@ -111,13 +111,18 @@ public sealed class Planner
     public const string BuySource = "buy";
 
     private IReadOnlyDictionary<string, string>? _sources;
+    private IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? _options;
 
-    private PlanStep WithSources(IReadOnlyDictionary<string, string>? sources, Func<PlanStep> solve)
+    private PlanStep WithSources(PlanGoal goal, Func<PlanStep> solve)
     {
-        _sources = sources;
+        _sources = goal.Sources;
+        _options = goal.Options;
         try { return solve(); }
-        finally { _sources = null; }
+        finally { _sources = null; _options = null; }
     }
+
+    /// <summary>A skill's rows at the plan's levels, with the current goal's options for that calculator.</summary>
+    private IReadOnlyList<PlanRow> Rows(string skillKey) => _rates.Rows(skillKey, _xp, _options?.GetValueOrDefault(skillKey));
 
     // ---- the piecewise loop -------------------------------------------------------------------------------------
 
@@ -162,7 +167,7 @@ public sealed class Planner
             }
             double xp = _xp.GetValueOrDefault(entity);
             int level = Level(xp);
-            var row = pick(_rates.Rows(skillKey, _xp));
+            var row = pick(Rows(skillKey));
             if (row is null)
             {
                 step.Reached = false;
@@ -353,7 +358,7 @@ public sealed class Planner
         {
             foreach (var p in _rates.Producers(itemId))
             {
-                var r0 = _rates.Rows(p.Skill, _xp).FirstOrDefault(r => r.RowId == p.RowId);
+                var r0 = Rows(p.Skill).FirstOrDefault(r => r.RowId == p.RowId);
                 if (r0 is null) continue;
                 double rate = r0.Gives.GetValueOrDefault(itemId);
                 rows.Add((new PlanSourceOption($"row:{p.Skill}/{p.RowId}", r0.Name, p.Skill, rate, r0.Unlocked && rate > 0), p.Skill, r0));
@@ -412,16 +417,25 @@ public sealed class Planner
         visiting.Add(itemId);
         try
         {
-            // Inputs first, for the amount the current rates need (more preservation later only leaves some over).
+            // Inputs first, for the amount the current rates need (more preservation later only leaves some over). Each
+            // is set aside once planned (bank or made), so a later input's chain can't spend it (a Net's String taking
+            // the String made for the Trap); they go back to the bank just before the step uses them.
             double perUnitHours = 1 / row.Gives[itemId];
+            var reserved = new Dictionary<string, double>(StringComparer.Ordinal);
             foreach (var (input, perHour) in row.Costs)
             {
                 double q = perHour * perUnitHours * need;
                 double inBank = Math.Max(0, _bank.GetValueOrDefault(input));
-                if (q - inBank <= 1e-9) continue;
-                var child = SolveItem(goalId, input, q - inBank, false, depth + 1, visiting);
-                step.Children.Add(child);
+                if (q - inBank > 1e-9)
+                {
+                    step.Children.Add(SolveItem(goalId, input, q - inBank, false, depth + 1, visiting));
+                    inBank = Math.Max(0, _bank.GetValueOrDefault(input));
+                }
+                double take = Math.Min(q, inBank);
+                reserved[input] = reserved.GetValueOrDefault(input) + take;
+                _bank[input] = inBank - take;
             }
+            foreach (var (input, q) in reserved) _bank[input] = _bank.GetValueOrDefault(input) + q;
             // The made items go to the bank (RunSkill), for the step that needed them or for later goals.
             RunSkill(step, skill, new Stop.Made(itemId, need), rows =>
                 rows.FirstOrDefault(r => r.RowId == row.RowId && r.Unlocked) is { } r && r.Gives.GetValueOrDefault(itemId) > 0 ? r : null);

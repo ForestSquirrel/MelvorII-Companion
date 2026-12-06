@@ -14,7 +14,7 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
     IReadOnlyList<string>? Rows = null, string? RowId = null, string? RowName = null, double? Count = null, string? Item = null,
     double? Quantity = null, bool? UseBank = null, IReadOnlyList<string>? Skills = null, Dictionary<string, double>? XpPerHour = null,
     string? Text = null, string? Label = null, string? Group = null, string? GroupLabel = null, IReadOnlyList<string>? BestLoadout = null,
-    Dictionary<string, string>? Sources = null);
+    Dictionary<string, string>? Sources = null, Dictionary<string, Dictionary<string, string>>? Options = null);
 
 /// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
 public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available);
@@ -33,13 +33,15 @@ public sealed record PlanQuantityDto(ObjectRefDto Item, double Quantity);
 /// <summary>
 /// One goal worked out (or, under Children, an input an item goal needed first). Hours: its own; TotalHours: with
 /// its children. Missing: inputs the bank lacked; FromBank: what it took from the bank. Combat: the training spot a
-/// combat goal searched (enemy, loadout, XP per hour).
+/// combat goal searched (enemy, loadout, XP per hour). Options: the calculator options that shape this step's rows (hunting:
+/// the trap of each trap type it uses, trapless, bait), with the goal's choices selected; null when the step has none.
 /// </summary>
 public sealed record PlanStepDto(string GoalId, string Title, double Hours, double TotalHours, bool Reached, ObjectRefDto? Item,
     string? Skill, string? RowId, TrainSpotDto? Combat, ObjectRefDto? Enemy, double Kills, OptimizeCandidateDto? Loadout,
     IReadOnlyList<ObjectRefDto> DroppedBy, string? Source, IReadOnlyList<PlanSourceDto> Sources, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
-    IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children);
+    IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children,
+    IReadOnlyList<CalcOptionDto>? Options = null);
 
 /// <summary>An item no step could make: how many, and the hours to get one (and all) from scratch when known.</summary>
 public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double? UnitHours, double? Hours);
@@ -143,7 +145,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     public bool Cancel(string id) => _job.Cancel(id);
 
-    private static PlanGoal ToGoal(PlanGoalDto g) => ToGoalKind(g) with { Sources = g.Sources };
+    private static PlanGoal ToGoal(PlanGoalDto g) => ToGoalKind(g) with
+    {
+        Sources = g.Sources,
+        Options = g.Options?.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.Ordinal),
+    };
 
     private static PlanGoal ToGoalKind(PlanGoalDto g) => g.Kind switch
     {
@@ -199,7 +205,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         skills.ExceptWith(r.Skills.Select(k => k.Skill));
         var list = skills.Order(StringComparer.Ordinal).ToList();
         return new(
-            r.Steps.Select(s => Step(s, rates)).ToList(), r.TotalHours, r.Skills.Select(Skill).ToList(),
+            r.Steps.Select(s => Step(s, rates, goals.FirstOrDefault(g => g.Id == s.GoalId)?.Options)).ToList(), r.TotalHours, r.Skills.Select(Skill).ToList(),
             r.Shopping.Select(l => new PlanShoppingDto(ItemRef(l.ItemId), l.Quantity, l.UnitHours, l.UnitHours * l.Quantity)).ToList(),
             Quantities(r.BankChange), r.Notes, list, combat, Signature(state, list, combat),
             bankItems.ToDictionary(i => i, i => (double)(save?.Bank.GetValueOrDefault(i) ?? 0), StringComparer.Ordinal));
@@ -207,7 +213,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     public PlanProgressDto Progress() => new(calc.State?.Xp ?? new Dictionary<string, double>());
 
-    private PlanStepDto Step(PlanStep s, Rates rates) => new(
+    private PlanStepDto Step(PlanStep s, Rates rates, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options) => new(
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
         s.CombatSpot is null ? null : _combatCache.GetValueOrDefault(s.CombatSpot),
         s.Enemy is null ? null : EnemyRef(s.Enemy), s.Kills,
@@ -219,7 +225,28 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             o.PerHour, o.Available)).ToList(),
         s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
-        s.Notes, s.Children.Select(c => Step(c, rates)).ToList());
+        s.Notes, s.Children.Select(c => Step(c, rates, options)).ToList(), HuntingOptions(s, rates, options?.GetValueOrDefault("hunting")));
+
+    /// <summary>
+    /// A step's hunting setup: the trap option of each trap type its animals use, and trapless / bait when one of them
+    /// allows it (the Hunting calculator's options, with the goal's choices).
+    /// </summary>
+    private IReadOnlyList<CalcOptionDto>? HuntingOptions(PlanStep s, Rates rates, IReadOnlyDictionary<string, string>? chosen)
+    {
+        var animals = s.Segments.Where(x => x.Skill == "hunting").Select(x => x.RowId).ToHashSet(StringComparer.Ordinal);
+        if (s.Skill == "hunting" && s.RowId is not null) animals.Add(s.RowId);
+        if (animals.Count == 0) return null;
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in animals)
+        {
+            if (lk.Data.Get("HuntingAnimal", id) is not { } a) continue;
+            if (Melvor.Calc.ActionCtx.Str(a.Json, "TrapType") is { } tt) keys.Add("trap:" + tt);
+            if (a.Json.TryGetProperty("EnableTrapless", out var et) && et.ValueKind == System.Text.Json.JsonValueKind.True) keys.Add("trapless");
+            if (Melvor.Calc.ActionCtx.Str(a.Json, "PreferredBait") is not null) keys.Add("bait");
+        }
+        var list = rates.CalcOptions("hunting", chosen).Where(o => keys.Contains(o.Key)).ToList();
+        return list.Count == 0 ? null : list;
+    }
 
     // ---- Mastery Guild task → goals -------------------------------------------------------------------------------
 
@@ -329,6 +356,21 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         bool alwaysBest) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
+        private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
+
+        private static string OptionsKey(IReadOnlyDictionary<string, string>? options) =>
+            options is null ? "" : string.Join(";", options.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
+
+        private static IReadOnlyDictionary<string, string?> Opts(IReadOnlyDictionary<string, string>? options) =>
+            options is null ? NoOptions : options.ToDictionary(kv => kv.Key, kv => (string?)kv.Value, StringComparer.Ordinal);
+
+        /// <summary>A calculator's options with these choices selected (from a plan run's tables, else the current levels).</summary>
+        public IReadOnlyList<CalcOptionDto> CalcOptions(string skillKey, IReadOnlyDictionary<string, string>? options)
+        {
+            string key = skillKey + "|" + OptionsKey(options);
+            if (_calcOptions.TryGetValue(key, out var cached)) return cached;
+            return _calcOptions[key] = calc.Table(skillKey, Opts(options), state)?.Options ?? [];
+        }
         private readonly Dictionary<string, IReadOnlyList<PlanRow>> _rows = new(StringComparer.Ordinal);
         private readonly Dictionary<string, (string? Icon, string Type)> _rowInfo = new(StringComparer.Ordinal);
         private IReadOnlyDictionary<string, double?>? _unitHours;
@@ -340,13 +382,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         public string? SkillEntity(string skillKey) => CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity;
 
-        public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp)
+        public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, string>? options = null)
         {
             string levels = string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
                 .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
-            string key = skillKey + "|" + levels;
+            string key = skillKey + "|" + OptionsKey(options) + "|" + levels;
             if (_rows.TryGetValue(key, out var cached)) return cached;
-            var table = calc.Table(skillKey, NoOptions, state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
+            var table = calc.Table(skillKey, Opts(options), state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
+            if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
             IReadOnlyList<PlanRow> rows = table is null ? [] : table.Rows.Select(r =>
             {
                 _rowInfo[skillKey + "|" + r.Id] = (r.Icon, calc.SourceType(skillKey) ?? "CalcRow");

@@ -174,3 +174,11 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
     </div>
   );
 }
+
+/** An item choice; a trailing "(N in bank)" in its name becomes the second line. */
+export function itemChoice(c: { id: string; name: string; icon?: string }): IconOption {
+  const m = /^(.*) \(([\d,.\s]+) in bank\)$/.exec(c.name);
+  return m
+    ? { id: c.id, name: m[1], icon: c.icon, sub: `${m[2]} in bank`, dim: /^0$/.test(m[2].trim()) }
+    : { id: c.id, name: c.name, icon: c.icon };
+}

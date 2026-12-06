@@ -1,8 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { CalcColumn, CalcProgressRate, CalcRow, CalcSurvival, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";
-import { IconPicker } from "../components/IconPicker";
-import type { IconOption } from "../components/IconPicker";
+import { IconPicker, itemChoice } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ToolbeltPopup } from "../components/ToolbeltPopup";
@@ -170,14 +169,6 @@ function SurvivalBanner({ s }: { s: CalcSurvival }) {
       </span>
     </div>
   );
-}
-
-/** An item choice; a trailing "(N in bank)" in its name becomes the second line. */
-function itemChoice(c: { id: string; name: string; icon?: string }): IconOption {
-  const m = /^(.*) \(([\d,.\s]+) in bank\)$/.exec(c.name);
-  return m
-    ? { id: c.id, name: m[1], icon: c.icon, sub: `${m[2]} in bank`, dim: /^0$/.test(m[2].trim()) }
-    : { id: c.id, name: c.name, icon: c.icon };
 }
 
 function formatValue(v: number | null | undefined, col: CalcColumn): string {

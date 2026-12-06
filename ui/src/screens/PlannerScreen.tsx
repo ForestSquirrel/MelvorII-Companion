@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { api } from "../api/client";
 import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanStep, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
+import { IconPicker, itemChoice } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { JobProgress } from "../components/combat/JobProgress";
@@ -717,6 +718,7 @@ function StepView({
       ) : null}
       {step.item && (step.sources?.length || step.source) ? <SourcePicker step={step} /> : null}
       <FightView step={step} />
+      {step.options?.length ? <SetupView step={step} skill="hunting" /> : null}
       {step.children.length ? (
         <div className="planner-children">
           {step.children.map((c, i) => (
@@ -914,14 +916,15 @@ function FightView({ step }: { step: PlanStep }) {
         {step.loadout ? <CandidateGear c={step.loadout} /> : null}
       </div>
     );
-  if (!step.droppedBy?.length) return null;
+  // Not fighting: the droppers are named only when no source gets the item (the Via list has them otherwise).
+  if (!step.droppedBy?.length || step.source) return null;
   return (
     <>
       {step.droppedBy.map((e) => {
         const option = step.sources?.find((o) => o.key === `enemy:${e.id}`);
         const searched = alwaysBestLoadout || best.has(e.id);
         const why = option?.available
-          ? `drops ${option.perHour >= 10 ? n(option.perHour) : option.perHour.toFixed(2)}/h — another source is faster`
+          ? `drops ${option.perHour >= 10 ? n(option.perHour) : option.perHour.toFixed(2)}/h`
           : searched
             ? "even the best loadout you own can't kill it"
             : "you can't kill it with your current loadout";
@@ -935,6 +938,50 @@ function FightView({ step }: { step: PlanStep }) {
         );
       })}
     </>
+  );
+}
+
+/**
+ * A step's calculator setup (hunting: trap per trap type, trapless, bait), saved on the goal for every step of that
+ * skill in it; defaults as in the calculator (best trap in bank, traps, no bait).
+ */
+function SetupView({ step, skill }: { step: PlanStep; skill: string }) {
+  const { goals } = usePlan();
+  const goal = goals.find((g) => g.id === step.goalId);
+  const chosen = goal?.options?.[skill] ?? {};
+  const set = (key: string, value: string | undefined) => {
+    if (!goal) return;
+    const mine = { ...chosen };
+    if (value) mine[key] = value;
+    else delete mine[key];
+    const all = { ...(goal.options ?? {}) };
+    if (Object.keys(mine).length) all[skill] = mine;
+    else delete all[skill];
+    updateGoal(goal.id, { options: Object.keys(all).length ? all : undefined });
+  };
+  return (
+    <div className="planner-line planner-setup" data-help="planner.setup">
+      <span className="planner-line-k">Setup</span>
+      {step.options!.map((o) =>
+        o.toggle ? (
+          <label key={o.key} className="toggle" title={o.hint}>
+            <input type="checkbox" checked={chosen[o.key] === "on"} disabled={!goal} onChange={(e) => set(o.key, e.target.checked ? "on" : undefined)} />
+            {o.label}
+          </label>
+        ) : (
+          <span key={o.key} className="planner-setup-pick">
+            <span className="planner-hint">{o.label}</span>
+            <IconPicker
+              value={chosen[o.key]}
+              options={o.choices.map(itemChoice)}
+              noneLabel={o.noneLabel ?? "None"}
+              disabled={!goal}
+              onChange={(id) => set(o.key, id)}
+            />
+          </span>
+        ),
+      )}
+    </div>
   );
 }
 

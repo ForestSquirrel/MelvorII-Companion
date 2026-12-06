@@ -20,17 +20,22 @@ public class PlannerTests
         public string SkillName(string s) => s;
         public string? SkillEntity(string key) => key switch { "smithing" => Smith, "mining" => Mine, _ => null };
 
-        public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp)
+        public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, string>? options = null)
         {
             RowsCalls++;
             int lv(string s) => ExperienceTable.LevelFromXp(xp.GetValueOrDefault(s));
+            // Option "pick" = "on" doubles mining's ore per hour (a calculator option such as a hunting trap).
+            double ore = options?.GetValueOrDefault("pick") == "on" ? 200 : 100;
             return skillKey switch
             {
-                "mining" => [new PlanRow("ore", "Ore", true, 1, 1000, 100, D(("ore", 100)), D())],
+                "mining" => [new PlanRow("ore", "Ore", true, 1, 1000, 100, D(("ore", ore)), D())],
                 "smithing" =>
                 [
                     new PlanRow("bar", "Bar", true, 1, 2000, 50, D(("bar", 50)), D(("ore", 100))),
                     new PlanRow("fastbar", "Fast bar", lv(Smith) >= 10, 10, 4000, 50, D(("bar", 50)), D(("ore", 100))),
+                    // A kit takes ore and a pick, and the pick takes ore too (a Trap's String and its Net's String).
+                    new PlanRow("kit", "Kit", true, 1, 1, 50, D(("kit", 50)), D(("ore", 100), ("pick", 10))),
+                    new PlanRow("pick", "Pick", true, 1, 1, 50, D(("pick", 50)), D(("ore", 100))),
                 ],
                 _ => [],
             };
@@ -40,6 +45,8 @@ public class PlannerTests
         {
             "ore" => [new PlanProducer("mining", "ore")],
             "bar" => [new PlanProducer("smithing", "bar"), new PlanProducer("smithing", "fastbar")],
+            "kit" => [new PlanProducer("smithing", "kit")],
+            "pick" => [new PlanProducer("smithing", "pick")],
             _ => [],
         };
 
@@ -255,6 +262,31 @@ public class PlannerTests
         Assert.Equal("rock", step.Enemy);
         Assert.Equal("enemy:rock", step.Source);
         Assert.Equal(["row:mining/ore", "enemy:rock"], step.Sources.Select(o => o.Key));
+    }
+
+    [Fact]
+    public void A_later_input_does_not_spend_an_earlier_inputs_items()
+    {
+        var r = new Planner(new FakeRates(), Xp(), D()).Run([new ItemGoal("g", "kit", 50, false)]);
+        var kit = r.Steps[0];
+        Assert.Empty(kit.Missing);
+        Assert.Empty(r.Shopping);
+        Assert.Equal(100, kit.Consumed["ore"], 6);
+        // The pick's ore is mined for the pick (20), not taken from the kit's 100.
+        var pick = kit.Children.Single(c => c.ItemId == "pick");
+        Assert.Equal(20, pick.Children.Single(c => c.ItemId == "ore").Produced["ore"], 6);
+    }
+
+    [Fact]
+    public void Goal_options_reach_the_calculator_rows()
+    {
+        var plain = new Planner(new FakeRates(), Xp(), D()).Run([new ItemGoal("g", "ore", 100, false)]).Steps[0];
+        var goal = new ItemGoal("g", "ore", 100, false)
+        {
+            Options = new Dictionary<string, IReadOnlyDictionary<string, string>> { ["mining"] = new Dictionary<string, string> { ["pick"] = "on" } },
+        };
+        var withPick = new Planner(new FakeRates(), Xp(), D()).Run([goal]).Steps[0];
+        Assert.Equal(plain.Hours / 2, withPick.Hours, 6);
     }
 
     [Fact]
