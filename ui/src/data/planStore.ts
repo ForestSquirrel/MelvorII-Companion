@@ -13,8 +13,10 @@ export interface PlanState {
   /** The last finished result (kept while a recompute runs, so the page doesn't blink). */
   result?: PlanResult;
   error?: string;
-  /** What the shown result was computed for (goals + save version); a different key needs a recompute. */
+  /** The goals the shown result was computed for; different goals need a recompute. */
   computedFor?: string;
+  /** The save version the result was computed from; a newer save that changes nothing the plan used only shows "Save changed". */
+  computedVersion?: string;
 }
 
 const STORAGE_KEY = "planner.plan";
@@ -82,7 +84,7 @@ export function removeGroup(group: string) {
 }
 
 export function clearPlan() {
-  set({ goals: [], status: undefined, result: undefined, error: undefined, computedFor: undefined });
+  set({ goals: [], status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined });
 }
 
 /** Blocks of the plan: an ungrouped goal alone, or the consecutive goals of one Mastery task. */
@@ -126,48 +128,74 @@ function stop() {
   timer = undefined;
 }
 
-function poll(id: string, key: string, delay: number) {
+function poll(id: string, key: string, version: string, delay: number) {
   timer = window.setTimeout(async () => {
     if (jobId !== id) return;
     try {
       const s = await api.planStatus(id);
       if (jobId !== id) return;
-      apply(s, key);
-      if (!s.finished) poll(id, key, 250);
+      apply(s, key, version);
+      if (!s.finished) poll(id, key, version, 250);
     } catch (e) {
       if (jobId === id) set({ error: e instanceof Error ? e.message : "Lost the plan job" });
     }
   }, delay);
 }
 
-function apply(s: JobStatus<PlanResult>, key: string) {
+function apply(s: JobStatus<PlanResult>, key: string, version: string) {
   const done = s.finished && !s.error && !!s.result;
-  set({ status: s, error: s.error, result: done ? s.result : state.result, computedFor: done ? key : state.computedFor });
+  set({
+    status: s,
+    error: s.error,
+    result: done ? s.result : state.result,
+    computedFor: done ? key : state.computedFor,
+    computedVersion: done ? version : state.computedVersion,
+  });
 }
 
-/** The key a result is computed for: the goals (notes don't need the host, but keep it simple) and the save version. */
-export function planKey(goals: PlanGoal[], version: string): string {
-  return `${version}|${JSON.stringify(goals)}`;
+/** The key a result is computed for: the goals. */
+export function planKey(goals: PlanGoal[]): string {
+  return JSON.stringify(goals);
+}
+
+let checking: string | undefined;
+
+/**
+ * A new save was read: recompute only when it changed what the plan used (levels of its skills, the combat setup);
+ * otherwise the result stays and the screen offers a Refresh. Bank changes alone never recompute.
+ */
+export async function checkSave(version: string) {
+  const r = state.result;
+  if (!r || state.computedVersion === version || checking === version || (state.status && !state.status.finished)) return;
+  checking = version;
+  try {
+    const { signature } = await api.planInputs(r.inputSkills, r.usesCombat);
+    if (signature !== r.inputSignature) await computePlan(version);
+  } catch {
+    /* keep the result; Refresh still works */
+  } finally {
+    if (checking === version) checking = undefined;
+  }
 }
 
 /** Works the plan out on the host (cancelling a run in progress). */
 export async function computePlan(version: string) {
   const goals = state.goals;
-  const key = planKey(goals, version);
+  const key = planKey(goals);
   stop();
   const old = jobId;
   jobId = undefined;
   if (old) void api.planCancel(old).catch(() => undefined);
   if (goals.length === 0) {
-    set({ status: undefined, error: undefined, result: undefined, computedFor: key });
+    set({ status: undefined, error: undefined, result: undefined, computedFor: key, computedVersion: version });
     return;
   }
   set({ error: undefined });
   try {
     const s = await api.planStart(goals);
     jobId = s.jobId;
-    apply(s, key);
-    if (!s.finished) poll(s.jobId, key, 60);
+    apply(s, key, version);
+    if (!s.finished) poll(s.jobId, key, version, 60);
   } catch (e) {
     set({ error: e instanceof Error ? e.message : "Failed" });
   }

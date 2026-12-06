@@ -6535,3 +6535,15 @@ button.sync-badge:focus-visible,
   gap: 6px;
   margin-bottom: 6px;
 }
+
+.planner-savechanged {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.planner-itempicker-more {
+  padding: 4px 6px;
+}

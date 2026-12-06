@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanStep } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
@@ -10,6 +10,7 @@ import { useFetch } from "../data/useFetch";
 import {
   addGoals,
   cancelPlan,
+  checkSave,
   clearPlan,
   computePlan,
   moveBlock,
@@ -78,16 +79,24 @@ export function PlannerScreen({
   const plan = usePlan();
   const { version } = useGameData();
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
-  const key = planKey(plan.goals, version);
+  const key = planKey(plan.goals);
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
+  const saveChanged = !stale && !!plan.result && !!plan.computedVersion && plan.computedVersion !== version;
 
-  // Recompute shortly after the plan or the save changes (a running job is replaced).
+  // Recompute shortly after the goals change (a running job is replaced). The latest version is read when it fires.
+  const versionRef = useRef(version);
+  versionRef.current = version;
   useEffect(() => {
     if (!hostConnected || !stale) return;
-    const t = window.setTimeout(() => void computePlan(version), 350);
+    const t = window.setTimeout(() => void computePlan(versionRef.current), 350);
     return () => window.clearTimeout(t);
-  }, [hostConnected, stale, version, key]);
+  }, [hostConnected, stale, key]);
+
+  // A new save read: recompute only if it changed what the plan used (levels, combat setup), not for bank changes.
+  useEffect(() => {
+    if (hostConnected && !stale) void checkSave(version);
+  }, [hostConnected, stale, version]);
 
   if (!hostConnected) {
     return (
@@ -133,10 +142,20 @@ export function PlannerScreen({
         ) : (
           <>
             <PlanSummary result={plan.result} stale={stale} />
+            {saveChanged && !running ? (
+              <div className="planner-savechanged" data-help="planner.refresh">
+                Save changed since this plan (bank only — levels and combat setup are the same).
+                <button type="button" className="btn btn--ghost btn--small" onClick={() => void computePlan(version)}>
+                  Refresh
+                </button>
+              </div>
+            ) : null}
             {running ? (
               <div className="planner-progress">
                 <JobProgress fraction={plan.status!.fraction}>
-                  Planning… {plan.status!.done} / {plan.status!.total} goals{" "}
+                  {plan.status!.phase === "training"
+                    ? `Finding where to train… ${plan.status!.done} / ${plan.status!.total}`
+                    : `Planning… ${plan.status!.done} / ${plan.status!.total} goals`}{" "}
                   <button type="button" className="btn btn--ghost btn--small" onClick={() => cancelPlan()}>
                     Cancel
                   </button>
@@ -501,11 +520,7 @@ function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string
   const current = value ? lookup(value, "Item") : undefined;
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(!value);
-  const matches = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    if (!s) return [];
-    return items.filter((i: ItemSummary) => i.type === "Item" && i.name.toLowerCase().includes(s)).slice(0, 12);
-  }, [items, q]);
+  const matches = useMemo(() => rankItems(items, q), [items, q]);
   if (!open && current)
     return (
       <button type="button" className="btn btn--small planner-item-current" title="Change the item" onClick={() => setOpen(true)}>
@@ -516,9 +531,9 @@ function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string
   return (
     <span className="planner-itempicker">
       <input autoFocus placeholder="Item…" value={q} onChange={(e) => setQ(e.target.value)} onBlur={() => window.setTimeout(() => current && setOpen(false), 150)} />
-      {matches.length ? (
+      {matches.list.length ? (
         <div className="planner-itempicker-pop">
-          {matches.map((i) => (
+          {matches.list.map((i) => (
             <button
               key={i.id}
               type="button"
@@ -535,10 +550,33 @@ function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string
               {i.owned ? <span className="planner-hint">{formatNumber(i.owned)} owned</span> : null}
             </button>
           ))}
+          {matches.more > 0 ? <div className="planner-hint planner-itempicker-more">{matches.more} more — keep typing</div> : null}
         </div>
       ) : null}
     </span>
   );
+}
+
+const PICKER_MAX = 200;
+
+/**
+ * Items whose name contains every word typed, best first: the whole name starts with the text, then a word starts with
+ * it, then anywhere; then by name. At most PICKER_MAX shown (the rest counted).
+ */
+function rankItems(items: ItemSummary[], q: string): { list: ItemSummary[]; more: number } {
+  const s = q.trim().toLowerCase();
+  if (!s) return { list: [], more: 0 };
+  const words = s.split(/\s+/);
+  const scored: { item: ItemSummary; rank: number }[] = [];
+  for (const i of items) {
+    if (i.type !== "Item") continue;
+    const name = i.name.toLowerCase();
+    if (!words.every((w) => name.includes(w))) continue;
+    const rank = name.startsWith(s) ? 0 : name.split(/[\s(-]+/).some((w) => w.startsWith(words[0])) ? 1 : 2;
+    scored.push({ item: i, rank });
+  }
+  scored.sort((a, b) => a.rank - b.rank || a.item.name.localeCompare(b.item.name));
+  return { list: scored.slice(0, PICKER_MAX).map((x) => x.item), more: Math.max(0, scored.length - PICKER_MAX) };
 }
 
 // ---- step results -----------------------------------------------------------------------------------------------

@@ -97,5 +97,6 @@
   "planner.move": "Move a goal (or a whole Mastery task) earlier or later in the plan.",
   "planner.method": "Counting inputs: the most XP per hour of total time, with the time to make what it spends (actions needing items no skill makes are skipped unless your bank has them). Inputs free: the raw XP/h. Chosen: only the actions you pick (the fastest of them at each level).",
   "planner.rows": "The actions this goal may use; at each level the fastest unlocked one of them is used.",
+  "planner.refresh": "A newer save changed only your bank: the plan stays as it was. Refresh works it out again from the new save.",
   "planner.useBank": "On: what the bank already holds counts. Off: every unit is gained (Mastery “gain” tasks count gains, not the bank)."
 }

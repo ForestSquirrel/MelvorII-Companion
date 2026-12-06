@@ -69,8 +69,12 @@ public interface IPlanRates
     /// <summary>Hours to get one of this item from scratch by the fastest available way, or null when unknown.</summary>
     double? UnitHours(string itemId);
 
-    /// <summary>XP per hour per skill at the best training spot for these combat skills, or null when none.</summary>
-    IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp, CancellationToken cancel);
+    /// <summary>
+    /// XP per hour per skill at the best training spot for these combat skills, or null when none.
+    /// <paramref name="progress"/> gets the search's (phase, done, total) while it runs.
+    /// </summary>
+    IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
+        Action<string, int, int>? progress, CancellationToken cancel);
 }
 
 /// <summary>A stretch of one row between two levels.</summary>
@@ -114,3 +118,13 @@ public sealed record PlanResult(IReadOnlyList<PlanStep> Steps, double TotalHours
     IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes);
 
 public sealed record PlanShoppingLine(string ItemId, double Quantity, double? UnitHours);
+
+/// <summary>
+/// How far a plan run is: goals done of all, and inside the current goal a long search's phase ("training"…) and its
+/// done/total (Phase "planning" with 0/0 between searches).
+/// </summary>
+public sealed record PlanProgress(int GoalsDone, int Goals, string Phase, int Done, int Total)
+{
+    /// <summary>The whole run's share done (0–1): goals done plus the current goal's inner share.</summary>
+    public double Fraction => Goals == 0 ? 1 : Math.Min(1, (GoalsDone + (Total > 0 ? (double)Done / Total : 0)) / Goals);
+}

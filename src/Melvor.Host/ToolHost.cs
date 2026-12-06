@@ -192,6 +192,9 @@ public static class ToolHost
         });
         api.MapGet("/plan/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapDelete("/plan/{id}", (string id) => planner.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        // The current save's state of what a plan depends on (compare with its InputSignature to know whether to recompute).
+        api.MapGet("/plan/inputs", (string? skills, bool? combat) =>
+            planner.Inputs((skills ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries), combat ?? false));
         // A Mastery Guild task as plan goals (one per unfinished requirement).
         api.MapGet("/plan/mastery-task", (string task) =>
             planner.MasteryTask(GameData.Qualify("MelvorBase", task)) is { } t ? Results.Ok(t) : Results.NotFound());

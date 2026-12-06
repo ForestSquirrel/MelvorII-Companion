@@ -1266,8 +1266,8 @@ export interface TrainSpot {
  */
 export interface JobStatus<T> {
   jobId: string;
-  /** "fighting": All enemies, done of total fights; "planning": Planner, done of total goals. */
-  phase: "starting" | "screening" | "simulating" | "fighting" | "planning" | "done";
+  /** "fighting": All enemies, done of total fights; "planning": Planner, done of total goals; "training": the Planner's training-spot search. */
+  phase: "starting" | "screening" | "simulating" | "fighting" | "planning" | "training" | "done";
   done: number;
   total: number;
   fraction: number;
@@ -1501,6 +1501,10 @@ export interface PlanResult {
   shopping: PlanShopping[];
   bankChange: PlanQuantity[];
   notes: string[];
+  /** Skills (entity ids) whose level shaped the plan, whether it used the combat setup, and their state when computed. */
+  inputSkills: string[];
+  usesCombat: boolean;
+  inputSignature: string;
 }
 
 /** A Mastery Guild task as goals (GET /api/plan/mastery-task?task=). */

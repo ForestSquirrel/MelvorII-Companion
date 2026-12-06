@@ -45,8 +45,13 @@ public class PlannerTests
 
         public double? UnitHours(string itemId) => itemId == "ore" ? 0.01 : null;
 
-        public IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp, CancellationToken cancel) =>
-            skills.ToDictionary(s => s, _ => 10_000.0);
+        public IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
+            Action<string, int, int>? progress, CancellationToken cancel)
+        {
+            progress?.Invoke("training", 1, 2);
+            progress?.Invoke("training", 2, 2);
+            return skills.ToDictionary(s => s, _ => 10_000.0);
+        }
 
         private static Dictionary<string, double> D(params (string K, double V)[] kv) => kv.ToDictionary(x => x.K, x => x.V, StringComparer.Ordinal);
     }
@@ -158,6 +163,18 @@ public class PlannerTests
         var fake = new FakeRates();
         new Planner(fake, Xp(), new Dictionary<string, double> { ["ore"] = 1e9 }).Run([new SkillLevelGoal("g", "smithing", 20, LevelMethod.Fastest, [])]);
         Assert.InRange(fake.RowsCalls, 19, 21);
+    }
+
+    [Fact]
+    public void Combat_search_progress_reaches_the_caller()
+    {
+        var seen = new List<PlanProgress>();
+        new Planner(new FakeRates(), Xp(), new Dictionary<string, double>())
+            .Run([new ActionGoal("a", "mining", ["ore"], 10), new CombatLevelGoal("g", ["MelvorBase:Attack"], 10, null, null)], seen.Add);
+        Assert.Contains(seen, p => p.Phase == "training" && p.GoalsDone == 1 && p.Done == 1 && p.Total == 2);
+        var half = seen.First(p => p.Phase == "training" && p.Done == 1);
+        Assert.Equal(0.75, half.Fraction, 6);
+        Assert.Equal(1, seen[^1].Fraction, 6);
     }
 
     // ---- real data and save ----------------------------------------------------------------------------------------

@@ -33,16 +33,21 @@ public sealed class Planner
         _cancel = cancel;
     }
 
-    /// <summary>Runs every goal in order; <paramref name="progress"/> gets (goals done, total).</summary>
-    public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<int, int>? progress = null)
+    private Action<string, int, int>? _inner;
+
+    /// <summary>Runs every goal in order; <paramref name="progress"/> follows the goals and any long search inside one.</summary>
+    public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress = null)
     {
         var steps = new List<PlanStep>();
         for (int i = 0; i < goals.Count; i++)
         {
             _cancel.ThrowIfCancellationRequested();
+            int at = i;
+            _inner = progress is null ? null : (phase, done, total) => progress(new PlanProgress(at, goals.Count, phase, done, total));
             steps.Add(Solve(goals[i]));
-            progress?.Invoke(i + 1, goals.Count);
+            progress?.Invoke(new PlanProgress(i + 1, goals.Count, "planning", 0, 0));
         }
+        _inner = null;
 
         var skills = _xp.Where(kv => kv.Value != _startXp.GetValueOrDefault(kv.Key))
             .Select(kv => new PlanSkillChange(kv.Key, Level(_startXp.GetValueOrDefault(kv.Key)), Level(kv.Value), kv.Value - _startXp.GetValueOrDefault(kv.Key)))
@@ -379,7 +384,7 @@ public sealed class Planner
             int lowest = behind.Min(s => Level(_xp.GetValueOrDefault(s)));
             if (g.XpPerHour is null && (rates is null || lowest >= refreshAt))
             {
-                rates = _rates.CombatXpPerHour(g.Skills, _xp, _cancel);
+                rates = _rates.CombatXpPerHour(g.Skills, _xp, _inner, _cancel);
                 refreshAt = lowest + CombatRefreshLevels;
                 if (rates is null)
                 {

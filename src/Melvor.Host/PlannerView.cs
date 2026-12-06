@@ -36,8 +36,15 @@ public sealed record PlanStepDto(string GoalId, string Title, double Hours, doub
 /// <summary>An item no step could make: how many, and the hours to get one (and all) from scratch when known.</summary>
 public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double? UnitHours, double? Hours);
 
+/// <summary>
+/// InputSkills/UsesCombat: what of the save the plan depends on beyond the bank; InputSignature: their state when it was
+/// computed (compare with GET /api/plan/inputs to know whether a save re-read changes the plan).
+/// </summary>
 public sealed record PlanResultDto(IReadOnlyList<PlanStepDto> Steps, double TotalHours, IReadOnlyList<PlanSkillChangeDto> Skills,
-    IReadOnlyList<PlanShoppingDto> Shopping, IReadOnlyList<PlanQuantityDto> BankChange, IReadOnlyList<string> Notes);
+    IReadOnlyList<PlanShoppingDto> Shopping, IReadOnlyList<PlanQuantityDto> BankChange, IReadOnlyList<string> Notes,
+    IReadOnlyList<string> InputSkills, bool UsesCombat, string InputSignature);
+
+public sealed record PlanInputsDto(string Signature);
 
 /// <summary>A Mastery Guild task turned into plan goals (one per unfinished requirement).</summary>
 public sealed record PlanTaskDto(string TaskId, string Name, ObjectRefDto Skill, int Points, IReadOnlyList<PlanGoalDto> Goals);
@@ -58,17 +65,34 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bank = save.Bank.ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
-            var rates = new Rates(lk, calc, items, sim, state);
+            var rates = new Rates(lk, calc, items, sim, state, _combatCache, CombatSignature(state));
             var planner = new Planner(rates, state.Xp, bank, cancel);
-            var result = planner.Run(goals, (done, total) =>
-                report(new JobStatusDto<PlanResultDto>(job.Id, "planning", done, total, total == 0 ? 1 : (double)done / total, 0, false, null, null)));
-            var dto = Dto(result, rates);
+            var result = planner.Run(goals, p =>
+                report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
+                    p.Phase == "planning" ? p.Goals : p.Total, p.Fraction, 0, false, null, null)));
+            var dto = Dto(result, rates, goals, state);
             return new JobStatusDto<PlanResultDto>(job.Id, "done", goals.Count, goals.Count, 1, 0, true, null, dto);
         });
         return Status(job.Id)!;
     }
 
     public JobStatusDto<PlanResultDto>? Status(string id) => _job.Get(id) is { } job ? job.Status() : null;
+
+    /// <summary>Training searches by skill set and combat setup, kept across plan runs (the search takes tens of seconds).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyDictionary<string, double>?> _combatCache = new(StringComparer.Ordinal);
+
+    /// <summary>What the training search depends on: combat skill levels, worn items, items ever found (new gear).</summary>
+    private string CombatSignature(PlayerState state) =>
+        string.Join(",", SimView.TrainableSkills.Select(s => state.Level(s).ToString(CultureInfo.InvariantCulture)))
+        + "|" + string.Join(",", state.WornItems.Order(StringComparer.Ordinal))
+        + "|" + (save?.Current is null ? 0 : save.Found.Count).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The current save's state of what a plan depends on (levels of these skills, and the combat setup).</summary>
+    public PlanInputsDto Inputs(IReadOnlyList<string> skills, bool combat) =>
+        new(calc.State is { } state ? Signature(state, skills, combat) : "");
+
+    private string Signature(PlayerState state, IReadOnlyList<string> skills, bool combat) =>
+        string.Join(",", skills.Order(StringComparer.Ordinal).Select(s => $"{s}={state.Level(s)}")) + (combat ? "|" + CombatSignature(state) : "");
 
     public bool Cancel(string id) => _job.Cancel(id);
 
@@ -104,10 +128,26 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     private PlanSkillChangeDto Skill(PlanSkillChange s) => new(SkillRef(s.Skill), s.FromLevel, s.ToLevel, s.XpGained);
 
-    private PlanResultDto Dto(PlanResult r, Rates rates) => new(
-        r.Steps.Select(s => Step(s, rates)).ToList(), r.TotalHours, r.Skills.Select(Skill).ToList(),
-        r.Shopping.Select(l => new PlanShoppingDto(ItemRef(l.ItemId), l.Quantity, l.UnitHours, l.UnitHours * l.Quantity)).ToList(),
-        Quantities(r.BankChange), r.Notes);
+    private PlanResultDto Dto(PlanResult r, Rates rates, IReadOnlyList<PlanGoal> goals, PlayerState state)
+    {
+        // Skills whose level shaped the plan: every skill a step levelled or used (their start level sets the rates).
+        var skills = new HashSet<string>(StringComparer.Ordinal);
+        void Walk(PlanStep s)
+        {
+            foreach (var k in s.Skills) skills.Add(k.Skill);
+            foreach (var seg in s.Segments) if (rates.SkillEntity(seg.Skill) is { } e) skills.Add(e);
+            foreach (var c in s.Children) Walk(c);
+        }
+        foreach (var s in r.Steps) Walk(s);
+        foreach (var g in goals)
+            if (g switch { SkillLevelGoal l => l.Skill, ActionGoal a => a.Skill, _ => null } is { } key && rates.SkillEntity(key) is { } e) skills.Add(e);
+        bool combat = goals.Any(g => g is CombatLevelGoal { XpPerHour: null });
+        var list = skills.Order(StringComparer.Ordinal).ToList();
+        return new(
+            r.Steps.Select(s => Step(s, rates)).ToList(), r.TotalHours, r.Skills.Select(Skill).ToList(),
+            r.Shopping.Select(l => new PlanShoppingDto(ItemRef(l.ItemId), l.Quantity, l.UnitHours, l.UnitHours * l.Quantity)).ToList(),
+            Quantities(r.BankChange), r.Notes, list, combat, Signature(state, list, combat));
+    }
 
     private PlanStepDto Step(PlanStep s, Rates rates) => new(
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
@@ -215,12 +255,12 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// The planner's view of the calculators: rows at the plan's levels (a what-if player with the plan's XP; cached
     /// per skill and level set within one plan), producers from the rate book, unit hours from scratch, combat spots.
     /// </summary>
-    private sealed class Rates(Lookups lk, CalcView calc, ItemView items, SimView sim, PlayerState state) : IPlanRates
+    private sealed class Rates(Lookups lk, CalcView calc, ItemView items, SimView sim, PlayerState state,
+        System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyDictionary<string, double>?> combatCache, string combatSignature) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<PlanRow>> _rows = new(StringComparer.Ordinal);
         private readonly Dictionary<string, (string? Icon, string Type)> _rowInfo = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, IReadOnlyDictionary<string, double>?> _combat = new(StringComparer.Ordinal);
         private IReadOnlyDictionary<string, double?>? _unitHours;
 
         public string ItemName(string itemId) => lk.NameOf("Item", itemId);
@@ -269,12 +309,16 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         public double? UnitHours(string itemId) => (_unitHours ??= items.UnitHoursFromScratch()).GetValueOrDefault(itemId);
 
-        public IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp, CancellationToken cancel)
+        public IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
+            Action<string, int, int>? progress, CancellationToken cancel)
         {
-            // The training search works from the save's levels and gear, so one search per skill set serves every level.
-            string key = string.Join(",", skills.Order(StringComparer.Ordinal));
-            if (_combat.TryGetValue(key, out var c)) return c;
-            return _combat[key] = sim.TrainingXpPerHour(skills, cancel);
+            // The training search works from the save's levels and gear, so one search per skill set and combat setup
+            // serves every level and every later plan run until that setup changes.
+            string key = string.Join(",", skills.Order(StringComparer.Ordinal)) + "|" + combatSignature;
+            if (combatCache.TryGetValue(key, out var c)) return c;
+            var r = sim.TrainingXpPerHour(skills, progress is null ? null : (phase, done, total) => progress("training", done, total), cancel);
+            combatCache[key] = r;
+            return r;
         }
     }
 }
