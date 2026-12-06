@@ -13,7 +13,11 @@ namespace Melvor.Host;
 public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, int? Target = null, string? Method = null,
     IReadOnlyList<string>? Rows = null, string? RowId = null, string? RowName = null, double? Count = null, string? Item = null,
     double? Quantity = null, bool? UseBank = null, IReadOnlyList<string>? Skills = null, Dictionary<string, double>? XpPerHour = null,
-    string? Text = null, string? Label = null, string? Group = null, string? GroupLabel = null);
+    string? Text = null, string? Label = null, string? Group = null, string? GroupLabel = null, IReadOnlyList<string>? BestLoadout = null,
+    Dictionary<string, string>? Sources = null);
+
+/// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
+public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available);
 
 public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals);
 
@@ -31,7 +35,8 @@ public sealed record PlanQuantityDto(ObjectRefDto Item, double Quantity);
 /// combat goal searched (enemy, loadout, XP per hour).
 /// </summary>
 public sealed record PlanStepDto(string GoalId, string Title, double Hours, double TotalHours, bool Reached, ObjectRefDto? Item,
-    string? Skill, string? RowId, TrainSpotDto? Combat, ObjectRefDto? Enemy, double Kills, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
+    string? Skill, string? RowId, TrainSpotDto? Combat, ObjectRefDto? Enemy, double Kills, OptimizeCandidateDto? Loadout,
+    IReadOnlyList<ObjectRefDto> DroppedBy, string? Source, IReadOnlyList<PlanSourceDto> Sources, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
     IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children);
 
@@ -70,7 +75,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bank = save.Bank.ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
-            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state));
+            var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
+            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache);
             var planner = new Planner(rates, state.Xp, bank, cancel);
             var result = planner.Run(goals, p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
@@ -85,6 +91,10 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     /// <summary>Training searches by skill set and combat setup, kept across plan runs (the search takes tens of seconds).</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> _combatCache = new(StringComparer.Ordinal);
+
+    /// <summary>Best-loadout searches by enemy and combat setup, kept across plan runs.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> _loadoutCache =
+        new(StringComparer.Ordinal);
 
     /// <summary>What the training search depends on: combat skill levels, worn items, slots still locked, items ever found (new gear).</summary>
     private string CombatSignature(PlayerState state) =>
@@ -140,7 +150,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             _ => LevelMethod.Fastest,
         }, g.Rows ?? []),
         "action" => new ActionGoal(g.Id, g.Skill ?? "", g.RowId is { } one ? [one] : g.Rows ?? [], g.Count ?? 0),
-        "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true),
+        "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true, g.Sources),
         "combat" => new CombatLevelGoal(g.Id, (g.Skills ?? []).Select(s => GameData.Qualify("MelvorBase", s)).ToList(), g.Target ?? 1,
             g.XpPerHour?.ToDictionary(kv => GameData.Qualify("MelvorBase", kv.Key), kv => kv.Value, StringComparer.Ordinal), g.Label),
         _ => new NoteGoal(g.Id, g.Text ?? g.Label ?? ""),
@@ -154,6 +164,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             : CalcView.SkillKeys.FirstOrDefault(s => s.Key == keyOrEntity).Entity ?? keyOrEntity;
         return new ObjectRefDto(entity, "Skill", Skills.Name(entity), Skills.Icon(entity));
     }
+
+    private ObjectRefDto EnemyRef(string id) => lk.Ref("Enemy", id) with { Icon = lk.Data.Get("Enemy", id)?.Icon };
 
     private ObjectRefDto ItemRef(string id) => lk.Ref(lk.Data.Get("Item", id) is null ? "Currency" : "Item", id);
 
@@ -194,7 +206,13 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     private PlanStepDto Step(PlanStep s, Rates rates) => new(
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
         s.CombatSpot is null ? null : _combatCache.GetValueOrDefault(s.CombatSpot),
-        s.Enemy is null ? null : lk.Ref("Enemy", s.Enemy) with { Icon = lk.Data.Get("Enemy", s.Enemy)?.Icon }, s.Kills,
+        s.Enemy is null ? null : EnemyRef(s.Enemy), s.Kills,
+        s.FightLoadout is null ? null : _loadoutCache.GetValueOrDefault(s.FightLoadout)?.Loadout,
+        s.DroppedBy.Select(EnemyRef).ToList(), s.Source,
+        s.Sources.Select(o => new PlanSourceDto(o.Key, o.Name, o.Skill is null ? null : SkillRef(o.Skill),
+            o.Key.StartsWith("enemy:", StringComparison.Ordinal) ? lk.Data.Get("Enemy", o.Key[6..])?.Icon
+                : o.Skill is null ? null : rates.RowRef(o.Skill, o.Key[(o.Key.IndexOf('/') + 1)..], o.Name).Icon,
+            o.PerHour, o.Available)).ToList(),
         s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
         s.Notes, s.Children.Select(c => Step(c, rates)).ToList());
@@ -301,7 +319,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// </summary>
     private sealed class Rates(Lookups lk, CalcView calc, ItemView items, SimView sim, CombatView combat,
         IReadOnlyDictionary<string, HashSet<string>> droppedBy, PlayerState state,
-        System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> combatCache, string combatSignature) : IPlanRates
+        System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> combatCache, string combatSignature,
+        IReadOnlySet<string> bestFor,
+        System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<PlanRow>> _rows = new(StringComparer.Ordinal);
@@ -375,10 +395,33 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 }
             return _fights.Enemies
                 .Where(e => enemyIds.Contains(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked)
-                .Select(e => new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
+                .Select(e => bestFor.Contains(e.Id) ? Best(e) : new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
                     e.XpBySkill ?? new Dictionary<string, double>(),
-                    Sum(e.Drops), Sum(e.Used)))
+                    Sum(e.Drops), Sum(e.Used.Where(u => !Toolbelt(u.Item.Id)))))
                 .ToList();
+
+            // The enemy's rates with the best loadout you own (searched once per enemy and combat setup).
+            PlanCombatSource Best(CombatEnemyRowDto e)
+            {
+                string key = e.Id + "|" + combatSignature;
+                if (!loadoutCache.TryGetValue(key, out var found))
+                    loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing", p.Done, p.Total), cancel);
+                if (found is not { Run: var run }) return new PlanCombatSource(e.Id, e.Name, 0, new Dictionary<string, double>(), Zero(e.Drops), new Dictionary<string, double>(), key);
+                var xp = new Dictionary<string, double>(run.XpBySkill, StringComparer.Ordinal);
+                if (run.PrayerXpPerHour > 0) xp["MelvorBase:Prayer"] = xp.GetValueOrDefault("MelvorBase:Prayer") + run.PrayerXpPerHour;
+                var gives = Zero(e.Drops);
+                foreach (var (id, q) in run.DropsPerHour) if (lk.Data.Get("Item", id) is not null && double.IsFinite(q) && q >= 0) gives[id] = q;
+                var costs = run.UsedPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && !Toolbelt(kv.Key) && double.IsFinite(kv.Value) && kv.Value > 0)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+                return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key);
+            }
+
+            // Toolbelt consumables (potions) are used as equipped, as in skilling rows: not plan inputs.
+            bool Toolbelt(string itemId) => lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c)
+                && c.ValueKind == System.Text.Json.JsonValueKind.Object && c.TryGetProperty("MelvorBase:Toolbelt", out _);
+
+            static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
+                rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
 
             static Dictionary<string, double> Sum(IEnumerable<ItemRateDto> rates)
             {

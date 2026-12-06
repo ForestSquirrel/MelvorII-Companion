@@ -75,6 +75,22 @@ export function updateGoal(id: string, patch: Partial<PlanGoal>) {
   set({ goals: state.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
 }
 
+/** Every enemy some goal asked the best loadout for (fights there use it, plan-wide). */
+export function bestLoadoutEnemies(goals: PlanGoal[]): Set<string> {
+  return new Set(goals.flatMap((g) => g.bestLoadout ?? []));
+}
+
+/** Ask (on: on the goal) or stop asking (off: on every goal) for the best loadout at an enemy. */
+export function setBestLoadout(goalId: string, enemyId: string, on: boolean) {
+  set({
+    goals: state.goals.map((g) => {
+      const list = (g.bestLoadout ?? []).filter((e) => e !== enemyId);
+      if (on && g.id === goalId) list.push(enemyId);
+      return list.length === (g.bestLoadout?.length ?? 0) && !(on && g.id === goalId) ? g : { ...g, bestLoadout: list.length ? list : undefined };
+    }),
+  });
+}
+
 export function removeGoal(id: string) {
   set({ goals: state.goals.filter((g) => g.id !== id) });
 }

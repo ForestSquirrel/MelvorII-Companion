@@ -1267,7 +1267,7 @@ export interface TrainSpot {
 export interface JobStatus<T> {
   jobId: string;
   /** "fighting": All enemies, done of total fights; "planning": Planner, done of total goals; "training": the Planner's training-spot search. */
-  phase: "starting" | "screening" | "simulating" | "fighting" | "planning" | "training" | "done";
+  phase: "starting" | "screening" | "simulating" | "fighting" | "planning" | "training" | "optimizing" | "done";
   done: number;
   total: number;
   fraction: number;
@@ -1440,6 +1440,10 @@ export interface PlanGoal {
   xpPerHour?: Record<string, number>;
   /** The training spot a combat goal was added from (shown in the Planner; the host uses xpPerHour). */
   spot?: TrainSpot;
+  /** Enemies whose fights use the best loadout you own instead of the current gear (plan-wide). */
+  bestLoadout?: string[];
+  /** Item goals: item → the source to get it by (a PlanSource key or "buy"), at any depth; others take the fastest. */
+  sources?: Record<string, string>;
   text?: string;
   label?: string;
   group?: string;
@@ -1454,6 +1458,16 @@ export interface PlanSegment {
   xpPerHour: number;
   hours: number;
   actions: number;
+}
+
+/** A way to get a plan step's item: a calculator row or an enemy, its rate now, usable now. */
+export interface PlanSource {
+  key: string;
+  name: string;
+  skill?: ObjectRef;
+  icon?: IconPath;
+  perHour: number;
+  available: boolean;
 }
 
 export interface PlanSkillChange {
@@ -1485,6 +1499,13 @@ export interface PlanStep {
   /** An item step that fights an enemy for its drops (current gear), and the kills that takes. */
   enemy?: ObjectRef;
   kills: number;
+  /** The fight's best loadout you own (searched on request); absent: current gear. */
+  loadout?: OptimizeCandidate;
+  /** Every enemy you can reach that drops the step's item. */
+  droppedBy: ObjectRef[];
+  /** The item's source ("row:skill/rowId", "enemy:id" or "buy") and every option, available first, fastest first. */
+  source?: string;
+  sources: PlanSource[];
   segments: PlanSegment[];
   skills: PlanSkillChange[];
   consumed: PlanQuantity[];

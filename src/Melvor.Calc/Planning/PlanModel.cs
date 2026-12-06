@@ -27,7 +27,12 @@ public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> R
 /// Have <see cref="Quantity"/> of an item (made ones stay in the bank). <see cref="UseBank"/>: what the bank (as the
 /// plan left it) holds counts; otherwise every unit is gained (a Mastery Guild "gain" counts gains, not the bank).
 /// </summary>
-public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank) : PlanGoal(Id);
+/// <see cref="Sources"/>: item → the source to get it by, at any depth ("row:skill/rowId", "enemy:id" or
+/// <see cref="Planner.BuySource"/>); others take the fastest.
+public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank, IReadOnlyDictionary<string, string>? Sources = null) : PlanGoal(Id);
+
+/// <summary>A way to get an item: its key (see <see cref="ItemGoal.Sources"/>), name, the skill (rows), items per hour now, usable now.</summary>
+public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available);
 
 /// <summary>
 /// Train combat skills (entities) until each of <see cref="Skills"/> reaches <see cref="Target"/>.
@@ -54,8 +59,10 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 /// An enemy that drops an item, fought with the current gear: kills, XP per skill, every drop and what the fight uses
 /// (food, ammo, runes) per hour.
 /// </summary>
+/// <see cref="Loadout"/>: a key the caller can show the loadout by when the rates come from a searched best loadout
+/// (else the current gear).
 public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
-    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs);
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null);
 
 /// <summary>A calculator row that produces an item.</summary>
 public sealed record PlanProducer(string Skill, string RowId);
@@ -112,6 +119,13 @@ public sealed class PlanStep
     /// <summary>The enemy an item step fights for its drops, and how many kills.</summary>
     public string? Enemy { get; set; }
     public double Kills { get; set; }
+    /// <summary>The fight's searched best loadout (<see cref="PlanCombatSource.Loadout"/>); null: current gear.</summary>
+    public string? FightLoadout { get; set; }
+    /// <summary>Every enemy you can reach that drops the item (whether or not the step fights it).</summary>
+    public List<string> DroppedBy { get; } = [];
+    /// <summary>An item step's source (<see cref="ItemGoal.Sources"/> key) and every option, available first, fastest first.</summary>
+    public string? Source { get; set; }
+    public List<PlanSourceOption> Sources { get; } = [];
     public double Hours { get; set; }
     public bool Reached { get; set; } = true;
     public List<PlanSegment> Segments { get; } = [];

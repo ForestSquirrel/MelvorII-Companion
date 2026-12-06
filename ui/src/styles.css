@@ -6599,3 +6599,13 @@ button.sync-badge:focus-visible,
 .planner-seg--now td {
   background: var(--accent-soft);
 }
+
+.planner-dropper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.planner-source {
+  max-width: 420px;
+}

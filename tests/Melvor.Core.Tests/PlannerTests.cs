@@ -213,6 +213,57 @@ public class PlannerTests
     }
 
     [Fact]
+    public void Fight_with_a_searched_loadout_names_it()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("dragon", "Dragon", 100, D(), D(("hide", 10)), D(), Loadout: "dragon|sig"));
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "hide", 10, false)]).Steps[0];
+        Assert.Equal("dragon|sig", step.FightLoadout);
+        Assert.Equal(["dragon"], step.DroppedBy);
+    }
+
+    [Fact]
+    public void Best_loadout_that_cannot_kill_says_so()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("dragon", "Dragon", 0, D(), D(("hide", 0)), D(), Loadout: "dragon|sig"));
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "hide", 10, false)]).Steps[0];
+        Assert.Contains(step.Notes, n => n.Contains("even the best loadout"));
+    }
+
+    [Fact]
+    public void Chosen_source_beats_the_fastest()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("rock", "Rock golem", 100, D(), D(("ore", 10)), D()));
+        var goal = new ItemGoal("g", "ore", 100, false, new Dictionary<string, string> { ["ore"] = "enemy:rock" });
+        var step = new Planner(rates, Xp(), D()).Run([goal]).Steps[0];
+        Assert.Equal("rock", step.Enemy);
+        Assert.Equal("enemy:rock", step.Source);
+        Assert.Equal(["row:mining/ore", "enemy:rock"], step.Sources.Select(o => o.Key));
+    }
+
+    [Fact]
+    public void Chosen_source_applies_to_inputs()
+    {
+        var goal = new ItemGoal("g", "bar", 50, false, new Dictionary<string, string> { ["ore"] = Planner.BuySource });
+        var r = new Planner(new FakeRates(), Xp(), D()).Run([goal]);
+        var ore = r.Steps[0].Children.Single();
+        Assert.Equal(Planner.BuySource, ore.Source);
+        Assert.Empty(ore.Segments);
+        Assert.Equal(100, r.Shopping.Single(l => l.ItemId == "ore").Quantity, 6);
+    }
+
+    [Fact]
+    public void Unavailable_chosen_source_falls_back()
+    {
+        var goal = new ItemGoal("g", "bar", 50, false, new Dictionary<string, string> { ["bar"] = "row:smithing/fastbar" });
+        var step = new Planner(new FakeRates(), Xp(), D(("ore", 1000))).Run([goal]).Steps[0];
+        Assert.Equal("row:smithing/bar", step.Source);
+        Assert.Contains(step.Notes, n => n.Contains("your choice"));
+    }
+
+    [Fact]
     public void Faster_skilling_beats_a_slow_drop()
     {
         var rates = new FakeRates();

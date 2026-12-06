@@ -83,11 +83,23 @@ public sealed class Planner
     {
         SkillLevelGoal g => SolveLevel(g),
         ActionGoal g => SolveAction(g),
-        ItemGoal g => SolveItem(g.Id, g.ItemId, g.Quantity, g.UseBank, 0, []),
+        ItemGoal g => WithSources(g.Sources, () => SolveItem(g.Id, g.ItemId, g.Quantity, g.UseBank, 0, [])),
         CombatLevelGoal g => SolveCombat(g),
         NoteGoal g => new PlanStep { GoalId = g.Id, Title = g.Text },
         _ => throw new ArgumentException($"Unknown goal {goal.GetType().Name}"),
     };
+
+    /// <summary>Source key: get the item outside the plan (bought, or by hand), so it goes on the shopping list.</summary>
+    public const string BuySource = "buy";
+
+    private IReadOnlyDictionary<string, string>? _sources;
+
+    private PlanStep WithSources(IReadOnlyDictionary<string, string>? sources, Func<PlanStep> solve)
+    {
+        _sources = sources;
+        try { return solve(); }
+        finally { _sources = null; }
+    }
 
     // ---- the piecewise loop -------------------------------------------------------------------------------------
 
@@ -279,7 +291,7 @@ public sealed class Planner
 
     private static PlanStep Retitle(PlanStep s, string title)
     {
-        var copy = new PlanStep { GoalId = s.GoalId, Title = title, Hours = s.Hours, Reached = s.Reached, ItemId = s.ItemId, Skill = s.Skill, RowId = s.RowId, CombatSpot = s.CombatSpot, Enemy = s.Enemy, Kills = s.Kills };
+        var copy = new PlanStep { GoalId = s.GoalId, Title = title, Hours = s.Hours, Reached = s.Reached, ItemId = s.ItemId, Skill = s.Skill, RowId = s.RowId, CombatSpot = s.CombatSpot, Enemy = s.Enemy, Kills = s.Kills, FightLoadout = s.FightLoadout, Source = s.Source };
         copy.Segments.AddRange(s.Segments);
         copy.Skills.AddRange(s.Skills);
         foreach (var (k, v) in s.Consumed) copy.Consumed[k] = v;
@@ -288,6 +300,8 @@ public sealed class Planner
         foreach (var (k, v) in s.FromBank) copy.FromBank[k] = v;
         copy.Notes.AddRange(s.Notes);
         copy.Children.AddRange(s.Children);
+        copy.DroppedBy.AddRange(s.DroppedBy);
+        copy.Sources.AddRange(s.Sources);
         return copy;
     }
 
@@ -314,27 +328,68 @@ public sealed class Planner
         if (need <= 1e-9) return step;
 
         bool blocked = depth >= MaxItemDepth || visiting.Contains(itemId);
-        var best = blocked ? null : BestProducer(itemId);
-        // An enemy that drops it faster than any skilling action wins (fixed rates, current gear).
-        var fights = blocked ? [] : _rates.CombatSources(itemId, _inner, _cancel).Where(f => f.Gives.ContainsKey(itemId)).ToList();
-        var fight = fights.Where(f => f.Gives[itemId] > 0).MaxBy(f => f.Gives[itemId]);
-        if (fight is not null && fight.Gives[itemId] > (best?.Row.Gives.GetValueOrDefault(itemId) ?? 0))
+        // Every way to get it: calculator rows (unlocked or not at the current levels) and enemies that drop it.
+        var rows = new List<(PlanSourceOption Option, string Skill, PlanRow Row)>();
+        var fights = new List<(PlanSourceOption Option, PlanCombatSource Fight)>();
+        if (!blocked)
         {
+            foreach (var p in _rates.Producers(itemId))
+            {
+                var r0 = _rates.Rows(p.Skill, _xp).FirstOrDefault(r => r.RowId == p.RowId);
+                if (r0 is null) continue;
+                double rate = r0.Gives.GetValueOrDefault(itemId);
+                rows.Add((new PlanSourceOption($"row:{p.Skill}/{p.RowId}", r0.Name, p.Skill, rate, r0.Unlocked && rate > 0), p.Skill, r0));
+            }
+            foreach (var f in _rates.CombatSources(itemId, _inner, _cancel).Where(f => f.Gives.ContainsKey(itemId)))
+                fights.Add((new PlanSourceOption($"enemy:{f.EnemyId}", f.Name, null, f.Gives[itemId], f.Gives[itemId] > 0), f));
+            step.DroppedBy.AddRange(fights.Select(f => f.Fight.EnemyId));
+            step.Sources.AddRange(rows.Select(r => r.Option).Concat(fights.Select(f => f.Option))
+                .OrderByDescending(o => o.Available).ThenByDescending(o => o.PerHour));
+        }
+
+        // Your choice of source for this item (any goal step that needs it), else the fastest available.
+        string? want = _sources?.GetValueOrDefault(itemId);
+        if (want == BuySource && !blocked)
+        {
+            step.Source = BuySource;
+            GetOutside(step, itemId, need);
+            step.Notes.Add("Got outside the plan (your choice): on the shopping list.");
+            return step;
+        }
+        PlanSourceOption? pick = null;
+        if (want is not null && !blocked)
+        {
+            pick = step.Sources.FirstOrDefault(o => o.Key == want);
+            if (pick is not { Available: true })
+            {
+                step.Notes.Add(pick is null ? "The source you chose doesn't give this any more: using the fastest."
+                    : $"{pick.Name} (your choice) isn't available at your levels or gear: using the fastest.");
+                pick = null;
+            }
+        }
+        pick ??= step.Sources.Where(o => o.Available).MaxBy(o => o.PerHour);
+        if (pick is not null && fights.FirstOrDefault(f => f.Option.Key == pick.Key).Fight is { } fight)
+        {
+            step.Source = pick.Key;
             Fight(step, fight, itemId, need);
             return step;
         }
+        (string Skill, PlanRow Row)? best = pick is null ? null : rows.Where(r => r.Option.Key == pick.Key).Select(r => (r.Skill, r.Row)).FirstOrDefault();
         if (best is null)
         {
-            step.Missing[itemId] = need;
+            GetOutside(step, itemId, need);
             step.Reached = false;
             step.Notes.Add(depth >= MaxItemDepth ? "Too deep: bought or gathered outside the plan."
                 : visiting.Contains(itemId) ? "Made from itself: get it outside the plan."
                 : fights.Count > 0
-                    ? $"Dropped by {string.Join(", ", fights.Take(3).Select(f => f.Name))}{(fights.Count > 3 ? "…" : "")}, but your current combat gear "
-                      + "kills none there (no ammo or runes?): fix it in the Combat sim."
+                    ? fights.All(f => f.Fight.Loadout is not null)
+                        ? $"Dropped by {Names(fights.Select(f => f.Fight.Name))}, but even the best loadout you own kills none there."
+                        : $"Dropped by {Names(fights.Select(f => f.Fight.Name))}, but your current combat gear "
+                          + "kills none there (no ammo or runes?): find the best loadout, or fix it in the Combat sim."
                     : "No skilling action or enemy you can fight gives this: see the acquisition tree.");
             return step;
         }
+        step.Source = pick!.Key;
         var (skill, row) = best.Value;
         visiting.Add(itemId);
         try
@@ -362,6 +417,7 @@ public sealed class Planner
     {
         double hours = need / f.Gives[itemId];
         step.Enemy = f.EnemyId;
+        step.FightLoadout = f.Loadout;
         step.Kills += f.KillsPerHour * hours;
         Apply(step, new PlanRow("enemy:" + f.EnemyId, f.Name, true, 0, f.XpPerHour.Values.Sum(), f.KillsPerHour, f.Gives, f.Costs), hours);
         foreach (var (skill, perHour) in f.XpPerHour)
@@ -371,25 +427,24 @@ public sealed class Planner
             _xp[skill] = from + perHour * hours;
             AddSkill(step, skill, from, _xp[skill]);
         }
-        step.Notes.Add("Fight rates with your current gear and levels (they don't change as levels rise).");
+        step.Notes.Add(f.Loadout is null ? "Fight rates with your current gear and levels (they don't change as levels rise)."
+            : "Fight rates with the best loadout you own for this enemy, at your current levels (they don't change as levels rise).");
     }
 
-    /// <summary>The unlocked calculator row making the most of the item per hour at the current levels.</summary>
-    private (string Skill, PlanRow Row)? BestProducer(string itemId)
+    /// <summary>
+    /// An item got outside the plan (shopping list): it is in the bank afterwards, so the step that needed it takes it
+    /// from there instead of counting it missing a second time.
+    /// </summary>
+    private void GetOutside(PlanStep step, string itemId, double q)
     {
-        (string, PlanRow)? best = null;
-        double bestRate = 0;
-        foreach (var p in _rates.Producers(itemId))
-        {
-            var row = _rates.Rows(p.Skill, _xp).FirstOrDefault(r => r.RowId == p.RowId);
-            double rate = row is { Unlocked: true } ? row.Gives.GetValueOrDefault(itemId) : 0;
-            if (rate > bestRate)
-            {
-                bestRate = rate;
-                best = (p.Skill, row!);
-            }
-        }
-        return best;
+        step.Missing[itemId] = step.Missing.GetValueOrDefault(itemId) + q;
+        _bank[itemId] = Math.Max(0, _bank.GetValueOrDefault(itemId)) + q;
+    }
+
+    private static string Names(IEnumerable<string> names)
+    {
+        var list = names.ToList();
+        return string.Join(", ", list.Take(3)) + (list.Count > 3 ? "…" : "");
     }
 
     private PlanStep SolveCombat(CombatLevelGoal g)

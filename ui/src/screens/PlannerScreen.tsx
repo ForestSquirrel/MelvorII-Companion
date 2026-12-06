@@ -23,6 +23,8 @@ import {
   removeGroup,
   updateGoal,
   usePlan,
+  bestLoadoutEnemies,
+  setBestLoadout,
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 
@@ -219,6 +221,8 @@ export function PlannerScreen({
                     ? `Finding where to train… ${plan.status!.done} / ${plan.status!.total}`
                     : plan.status!.phase === "fighting"
                       ? `Fighting every enemy for drops… ${plan.status!.done} / ${plan.status!.total}`
+                      : plan.status!.phase === "optimizing"
+                        ? `Finding the best loadout… ${plan.status!.done} / ${plan.status!.total}`
                       : `Planning… ${plan.status!.done} / ${plan.status!.total} goals`}{" "}
                   <button type="button" className="btn btn--ghost btn--small" onClick={() => cancelPlan()}>
                     Cancel
@@ -675,14 +679,6 @@ function StepView({
   return (
     <div className={child ? "planner-step planner-step--child" : "planner-step"}>
       {combat ? <CombatSpotView spot={combat} searched={!!step.combat} /> : null}
-      {step.enemy ? (
-        <div className="planner-line" data-help="planner.fight">
-          <span className="planner-line-k">Fight</span>
-          <ObjectRefChip objectRef={step.enemy} />
-          <span>{n(step.kills)} kills</span>
-          <span className="planner-hint">{step.hours > 0 ? `${n(step.kills / step.hours)} kills/h · current gear` : "current gear"}</span>
-        </div>
-      ) : null}
       {child ? (
         <div className="planner-step-title">
           {step.item ? <ObjectRefChip objectRef={step.item} /> : null}
@@ -691,6 +687,8 @@ function StepView({
           <span className="planner-goal-time">{formatHours(step.totalHours)}</span>
         </div>
       ) : null}
+      {step.item && (step.sources?.length || step.source) ? <SourcePicker step={step} /> : null}
+      <FightView step={step} />
       {step.children.length ? (
         <div className="planner-children">
           {step.children.map((c, i) => (
@@ -767,6 +765,89 @@ function StepView({
           ))}
         </ul>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * How the step gets its item: the fastest by default, or your choice of any calculator row or enemy that gives it, or
+ * "outside the plan" (shopping list). Saved on the goal, for this item wherever the goal needs it.
+ */
+function SourcePicker({ step }: { step: PlanStep }) {
+  const { goals } = usePlan();
+  const goal = goals.find((g) => g.id === step.goalId);
+  const itemId = step.item!.id;
+  const chosen = goal?.sources?.[itemId];
+  const set = (key: string) => {
+    if (!goal) return;
+    const next = { ...(goal.sources ?? {}) };
+    if (key) next[itemId] = key;
+    else delete next[itemId];
+    updateGoal(goal.id, { sources: Object.keys(next).length ? next : undefined });
+  };
+  const rate = (v: number) => (v >= 10 ? n(v) : v.toFixed(2));
+  return (
+    <div className="planner-line" data-help="planner.source">
+      <span className="planner-line-k">Via</span>
+      <select className="select planner-source" value={chosen ?? ""} onChange={(e) => set(e.target.value)} disabled={!goal}>
+        <option value="">Fastest{step.source && !chosen ? ` (${sourceName(step)})` : ""}</option>
+        {step.sources.map((o) => (
+          <option key={o.key} value={o.key} disabled={!o.available && o.key !== chosen}>
+            {o.skill ? `${o.skill.name}: ` : "Fight: "}
+            {o.name} — {o.available ? `${rate(o.perHour)}/h` : o.perHour > 0 ? "locked" : o.skill ? "locked" : "your gear kills none"}
+          </option>
+        ))}
+        <option value="buy">Outside the plan (buy / by hand)</option>
+      </select>
+    </div>
+  );
+}
+
+function sourceName(step: PlanStep): string {
+  if (step.source === "buy") return "outside the plan";
+  return step.sources.find((o) => o.key === step.source)?.name ?? "";
+}
+
+/** An item step's enemy: the fight (kills, gear) or, when it doesn't fight, who drops the item; best-loadout toggles. */
+function FightView({ step }: { step: PlanStep }) {
+  const { goals } = usePlan();
+  const best = bestLoadoutEnemies(goals);
+  const toggle = (enemyId: string) => (
+    <button
+      type="button"
+      className="btn btn--ghost btn--small"
+      data-help="planner.bestLoadout"
+      onClick={() => setBestLoadout(step.goalId, enemyId, !best.has(enemyId))}
+    >
+      {best.has(enemyId) ? "Use current gear" : "Find best loadout"}
+    </button>
+  );
+  if (step.enemy)
+    return (
+      <div className="planner-combat" data-help="planner.fight">
+        <div className="planner-line">
+          <span className="planner-line-k">Fight</span>
+          <ObjectRefChip objectRef={step.enemy} />
+          <span>{n(step.kills)} kills</span>
+          <span className="planner-hint">
+            {step.hours > 0 ? `${n(step.kills / step.hours)} kills/h · ` : ""}
+            {step.loadout ? `best loadout you own · ${step.loadout.stance.name}${step.loadout.spell ? ` · ${step.loadout.spell.name}` : ""}` : "current gear"}
+          </span>
+          {toggle(step.enemy.id)}
+        </div>
+        {step.loadout ? <CandidateGear c={step.loadout} /> : null}
+      </div>
+    );
+  if (!step.droppedBy?.length) return null;
+  return (
+    <div className="planner-line" data-help="planner.droppedBy">
+      <span className="planner-line-k">Dropped by</span>
+      {step.droppedBy.map((e) => (
+        <span key={e.id} className="planner-dropper">
+          <ObjectRefChip objectRef={e} />
+          {toggle(e.id)}
+        </span>
+      ))}
     </div>
   );
 }
