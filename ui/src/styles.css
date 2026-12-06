@@ -5887,6 +5887,71 @@ button.sync-badge:focus-visible,
   cursor: not-allowed;
 }
 
+/* ---------- What's new popup (shell/WhatsNew.tsx) ---------- */
+
+.whatsnew-modal {
+  width: min(560px, calc(100vw - 48px));
+}
+
+.whatsnew-kicker {
+  color: var(--accent);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.whatsnew-intro {
+  margin: 8px 0 4px;
+  line-height: 1.5;
+}
+
+.whatsnew-section h3 {
+  margin: 12px 0 4px;
+  font-size: 13px;
+}
+
+.whatsnew-section ul {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+
+.whatsnew-section li + li {
+  margin-top: 3px;
+}
+
+.whatsnew-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.whatsnew-hide {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.whatsnew-link {
+  display: block;
+  margin-bottom: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.whatsnew-link:hover {
+  text-decoration: underline;
+}
+
 /* ---------- Help mode (help/HelpOverlay.tsx) ---------- */
 
 .help-btn {

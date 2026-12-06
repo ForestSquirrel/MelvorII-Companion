@@ -5,6 +5,8 @@
   "shell.sync": { "text": "Your save, followed live and never written. Click to switch.", "side": "bottom" },
   "shell.collapse": { "text": "Sidebar to icons", "side": "top" },
   "shell.theme": { "text": "Colour theme.", "side": "right" },
+  "shell.whatsNew": { "text": "Reopen the notes on what changed in this version.", "side": "right" },
+  "shell.whatsNewHide": { "text": "Stop showing these notes at start. They come back when a version brings new ones.", "side": "top" },
 
   "nav.items": { "text": "Every item; filter by source, found, or Advanced search", "side": "right" },
   "nav.detail": { "text": "Where an item comes from, what uses it", "side": "right" },

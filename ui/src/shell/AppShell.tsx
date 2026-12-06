@@ -6,6 +6,8 @@ import { ThemePicker } from "./ThemePicker";
 import { TopbarScene } from "./TopbarScene";
 import { loadCheckUpdates, saveCheckUpdates, useUpdateCheck } from "../data/updates";
 import { UpdateBanner, UpdateSettings } from "./Updates";
+import { WhatsNewDialog } from "./WhatsNew";
+import { shouldShowWhatsNew } from "../whatsnew/notes";
 import { usePlan } from "../data/planStore";
 import { jobPercent } from "../data/usePolledJob";
 
@@ -78,6 +80,9 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
   const update = useUpdateCheck(checkUpdates && releaseBuild);
   // Help mode: the app goes inert under the overlay; F1 toggles it too.
   const [help, setHelp] = useState(false);
+  // Hand-written release notes: at start until "Don't show again" for this version; the sidebar link reopens them.
+  const [whatsNew, setWhatsNew] = useState(shouldShowWhatsNew);
+  const closeWhatsNew = useCallback(() => setWhatsNew(false), []);
   const closeHelp = useCallback(() => setHelp(false), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -155,6 +160,11 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
               {collapsed || mock ? null : (
                 <UpdateSettings version={version} checkUpdates={checkUpdates} onChange={changeCheckUpdates} info={update} />
               )}
+              {collapsed ? null : (
+                <button type="button" className="whatsnew-link" data-help="shell.whatsNew" onClick={() => setWhatsNew(true)}>
+                  What's new
+                </button>
+              )}
               {collapsed ? null : mock ? (
                 <>
                   <div>Static screen templates</div>
@@ -169,6 +179,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
           <main className="main">{children}</main>
         </div>
       </div>
+      {whatsNew && !help ? <WhatsNewDialog onClose={closeWhatsNew} /> : null}
       {help ? <HelpOverlay onClose={closeHelp} /> : null}
     </>
   );
