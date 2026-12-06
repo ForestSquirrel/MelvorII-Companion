@@ -36,6 +36,7 @@ import type {
   Mastery,
   UpdateInfo,
   PlanGoal,
+  PlanLists,
   PlanResult,
   PlanTask,
 } from "./types";
@@ -108,8 +109,9 @@ export const api = {
     request<TrainStatus>("/api/combat/train", { method: "POST", body: JSON.stringify(body) }),
   combatTrainStatus: (id: string) => request<TrainStatus>(`/api/combat/train/${encodeURIComponent(id)}`),
   combatTrainCancel: (id: string) => request<void>(`/api/combat/train/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  planStart: (goals: PlanGoal[], alwaysBestLoadout = false) =>
-    request<JobStatus<PlanResult>>("/api/plan", { method: "POST", body: JSON.stringify({ goals, alwaysBestLoadout }) }),
+  planStart: (goals: PlanGoal[], alwaysBestLoadout = false, whitelist: string[] = [], blacklist: string[] = []) =>
+    request<JobStatus<PlanResult>>("/api/plan", { method: "POST", body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist }) }),
+  planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),
   planStatus: (id: string) => request<JobStatus<PlanResult>>(`/api/plan/${encodeURIComponent(id)}`),
   planCancel: (id: string) => request<void>(`/api/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
   planInputs: (skills: string[], combat: boolean) =>

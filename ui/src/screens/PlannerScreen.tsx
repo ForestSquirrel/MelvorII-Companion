@@ -27,6 +27,9 @@ import {
   bestLoadoutEnemies,
   setBestLoadout,
   setAlwaysBestLoadout,
+  ensureLists,
+  resetLists,
+  setLists,
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { FlatSteps, PlanLedger, PlannerViewToggle, usePlannerView, type PlannerView } from "./PlannerSteps";
@@ -146,8 +149,12 @@ export function PlannerScreen({
         }
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
-  const key = planKey(plan.goals, plan.alwaysBestLoadout);
+  const key = planKey(plan.goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist);
   const [confirmBest, setConfirmBest] = useState(false);
+  const [listsOpen, setListsOpen] = useState(false);
+  useEffect(() => {
+    if (hostConnected) void ensureLists();
+  }, [hostConnected]);
   const [view, setView] = usePlannerView();
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
@@ -201,6 +208,7 @@ export function PlannerScreen({
           <p className="sim-hint">Without it, fights use your current gear, and “Find best loadout” searches only the enemies you pick.</p>
         </ConfirmDialog>
       ) : null}
+      {listsOpen ? <ListsDialog onClose={() => setListsOpen(false)} /> : null}
       <header className="screen-header">
         <div>
           <h1 className="screen-title">Planner</h1>
@@ -218,6 +226,15 @@ export function PlannerScreen({
             Always use best loadout
           </label>
           {plan.goals.length ? <PlannerViewToggle value={view} onChange={setView} /> : null}
+          <button
+            type="button"
+            className="btn btn--ghost"
+            data-help="planner.lists"
+            title="Items the planner takes as free, and items it ignores"
+            onClick={() => setListsOpen(true)}
+          >
+            Item lists ({plan.whitelist.length} / {plan.blacklist.length})
+          </button>
           <AddGoalMenu skills={skills.value ?? []} />
           {plan.goals.length ? (
             <button type="button" className="btn btn--ghost" data-help="planner.clear" onClick={() => clearPlan()}>
@@ -391,6 +408,12 @@ function PlanSummary({ result, stale }: { result?: PlanResult; stale: boolean })
             </tbody>
           </table>
         </div>
+      ) : null}
+      {result.free?.length ? (
+        <details className="planner-bank" data-help="planner.free">
+          <summary>Free items used (whitelist)</summary>
+          <Quantities list={result.free} />
+        </details>
       ) : null}
       {result.bankChange.length ? (
         <details className="planner-bank">
@@ -775,6 +798,12 @@ function StepView({
           <Quantities list={step.consumed} />
         </div>
       ) : null}
+      {step.free?.length ? (
+        <div className="planner-line planner-line--free" title="Whitelisted: taken as free">
+          <span className="planner-line-k">Free</span>
+          <Quantities list={step.free} />
+        </div>
+      ) : null}
       {step.produced.length ? (
         <div className="planner-line">
           <span className="planner-line-k">Makes</span>
@@ -822,6 +851,88 @@ function StepSettings({ step }: { step: PlanStep }) {
       <FightView step={step} />
       {step.options?.length ? <SetupView step={step} skill="hunting" /> : null}
     </>
+  );
+}
+
+/**
+ * The whitelist (free, unlimited: farming produce by default) and blacklist (ignored: geode pickaxes by default). An
+ * item is on one list at most; the plan recomputes when either changes.
+ */
+function ListsDialog({ onClose }: { onClose: () => void }) {
+  const { whitelist, blacklist } = usePlan();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal planner-lists" role="dialog" aria-modal="true" aria-labelledby="planner-lists-title" onMouseDown={(e) => e.stopPropagation()}>
+        <header className="modal-head">
+          <h2 className="panel-title" id="planner-lists-title">
+            Item lists
+          </h2>
+        </header>
+        <div className="modal-body planner-lists-body">
+          <div data-help="planner.whitelist">
+          <ItemList
+            title="Whitelist — free"
+            hint="Always available, as many as needed: never made, bought or taken from your bank. Default: everything Farming grows."
+            ids={whitelist}
+            onChange={(ids) => setLists({ whitelist: ids })}
+          />
+          </div>
+          <div data-help="planner.blacklist">
+          <ItemList
+            title="Blacklist — ignored"
+            hint="The planner acts as if these don't exist: actions that spend one, or make one as their main product, are never used. Default: the pickaxes that come from geodes."
+            ids={blacklist}
+            onChange={(ids) => setLists({ blacklist: ids })}
+          />
+          </div>
+        </div>
+        <footer className="update-modal-actions">
+          <button type="button" className="btn btn--ghost" data-help="planner.listsReset" onClick={() => void resetLists()}>
+            Reset to defaults
+          </button>
+          <button type="button" className="btn btn--primary" onClick={onClose} autoFocus>
+            Done
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function ItemList({ title, hint, ids, onChange }: { title: string; hint: string; ids: string[]; onChange: (ids: string[]) => void }) {
+  const { lookup } = useGameData();
+  const [adding, setAdding] = useState(0);
+  const sorted = useMemo(
+    () => [...ids].sort((a, b) => (lookup(a, "Item")?.name ?? a).localeCompare(lookup(b, "Item")?.name ?? b)),
+    [ids, lookup],
+  );
+  return (
+    <section className="planner-list">
+      <h3>
+        {title} <span className="planner-hint">{ids.length}</span>
+      </h3>
+      <p className="sim-hint">{hint}</p>
+      <ItemPicker key={adding} onChange={(id) => (ids.includes(id) ? undefined : onChange([...ids, id]), setAdding((n) => n + 1))} />
+      <div className="planner-list-items">
+        {sorted.map((id) => {
+          const it = lookup(id, "Item");
+          return (
+            <span key={id} className="planner-list-item">
+              <ItemIcon icon={it?.icon} name={it?.name ?? id} size={16} />
+              {it?.name ?? id}
+              <button type="button" className="btn btn--ghost btn--small" title="Remove from the list" onClick={() => onChange(ids.filter((x) => x !== id))}>
+                ✕
+              </button>
+            </span>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 

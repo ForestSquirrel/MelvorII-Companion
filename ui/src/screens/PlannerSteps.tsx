@@ -103,6 +103,8 @@ interface FlatRow {
   consumed: Map<string, PlanQuantity>;
   produced: Map<string, PlanQuantity>;
   missing: Map<string, PlanQuantity>;
+  /** Whitelisted inputs (free). */
+  free: Map<string, PlanQuantity>;
   rowNames: Set<string>;
 }
 
@@ -152,6 +154,7 @@ export function flattenStep(root: PlanStep): FlatRow[] {
         consumed: new Map(),
         produced: new Map(),
         missing: new Map(),
+        free: new Map(),
         rowNames: new Set(),
       };
       rows.set(k.key, r);
@@ -174,6 +177,7 @@ export function flattenStep(root: PlanStep): FlatRow[] {
     addAll(r.consumed, s.consumed);
     addAll(r.produced, s.produced);
     addAll(r.missing, s.missing);
+    addAll(r.free, s.free ?? []);
   };
   visit(root);
   return [...rows.values()];
@@ -292,6 +296,7 @@ export function FlatSteps({
           const mains = outputs.filter((q) => r.mains.has(q.item.id));
           const extras = outputs.filter((q) => !r.mains.has(q.item.id));
           const inputs = [...r.consumed.values()];
+          const free = [...r.free.values()];
           const settingsStep = r.steps.find(hasSettings);
           const levels = [...r.levels.values()].filter((l) => l.to > l.from);
           return (
@@ -336,10 +341,16 @@ export function FlatSteps({
                     {auto ? " · done by your save" : ""}
                   </span>
                 </div>
-                {inputs.length || outputs.length || r.missing.size ? (
+                {inputs.length || free.length || outputs.length || r.missing.size ? (
                   <div className="planner-flat-flow">
                     <Chips list={inputs} className="planner-flat-in" />
-                    {inputs.length && outputs.length ? (
+                    {free.length ? (
+                      <span className="planner-flat-free" title="Whitelisted: taken as free">
+                        <span className="planner-flat-free-k">free</span>
+                        <Chips list={free} className="planner-flat-in" />
+                      </span>
+                    ) : null}
+                    {(inputs.length || free.length) && outputs.length ? (
                       <span className="planner-flat-arrow" aria-label="makes">
                         →
                       </span>

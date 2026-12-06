@@ -197,6 +197,8 @@ public static class ToolHost
             planner.Inputs((skills ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries), combat ?? false));
         // The current save's XP per skill, for the Planner's live progress bars.
         api.MapGet("/plan/progress", () => planner.Progress());
+        // The Planner's default whitelist (farming produce) and blacklist (geode pickaxes), for a first run.
+        api.MapGet("/plan/lists/defaults", () => planner.DefaultLists());
         // A Mastery Guild task as plan goals (one per unfinished requirement).
         api.MapGet("/plan/mastery-task", (string task) =>
             planner.MasteryTask(GameData.Qualify("MelvorBase", task)) is { } t ? Results.Ok(t) : Results.NotFound());

@@ -19,6 +19,12 @@ export interface PlanState {
   computedVersion?: string;
   /** Every fight uses the best loadout you own (searched per enemy): slower. */
   alwaysBestLoadout: boolean;
+  /** Item ids the planner takes as free and unlimited (default: farming produce). */
+  whitelist: string[];
+  /** Item ids the planner treats as nonexistent (default: the pickaxes that come from geodes). */
+  blacklist: string[];
+  /** False until the lists are read from storage or seeded from the host's defaults. */
+  listsReady: boolean;
 }
 
 const STORAGE_KEY = "planner.plan";
@@ -43,7 +49,69 @@ function loadAlwaysBest(): boolean {
   }
 }
 
-let state: PlanState = { goals: load(), alwaysBestLoadout: loadAlwaysBest() };
+const LISTS_KEY = "planner.lists";
+
+function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
+  try {
+    const raw = localStorage.getItem(LISTS_KEY);
+    if (!raw) return undefined;
+    const p = JSON.parse(raw) as { whitelist?: unknown; blacklist?: unknown };
+    const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+    return { whitelist: ids(p.whitelist), blacklist: ids(p.blacklist) };
+  } catch {
+    return undefined;
+  }
+}
+
+const storedLists = loadLists();
+
+let state: PlanState = {
+  goals: load(),
+  alwaysBestLoadout: loadAlwaysBest(),
+  whitelist: storedLists?.whitelist ?? [],
+  blacklist: storedLists?.blacklist ?? [],
+  listsReady: !!storedLists,
+};
+
+function saveLists() {
+  try {
+    localStorage.setItem(LISTS_KEY, JSON.stringify({ whitelist: state.whitelist, blacklist: state.blacklist }));
+  } catch {
+    /* kept for this session */
+  }
+}
+
+/** Replaces the whitelist and/or blacklist (an item is on at most one: adding it to one takes it off the other). */
+export function setLists(patch: { whitelist?: string[]; blacklist?: string[] }) {
+  let whitelist = patch.whitelist ?? state.whitelist;
+  let blacklist = patch.blacklist ?? state.blacklist;
+  if (patch.whitelist) blacklist = blacklist.filter((id) => !whitelist.includes(id));
+  else if (patch.blacklist) whitelist = whitelist.filter((id) => !blacklist.includes(id));
+  set({ whitelist, blacklist, listsReady: true });
+  saveLists();
+}
+
+let seeding: Promise<void> | undefined;
+
+/** Seeds the lists from the host's defaults the first time (nothing stored yet); no-op afterwards. */
+export function ensureLists(): Promise<void> {
+  if (state.listsReady) return Promise.resolve();
+  seeding ??= api
+    .planListDefaults()
+    .then((d) => {
+      if (!state.listsReady) setLists({ whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+    })
+    .catch(() => {
+      seeding = undefined;
+    });
+  return seeding;
+}
+
+/** Puts both lists back to the host's defaults. */
+export async function resetLists() {
+  const d = await api.planListDefaults();
+  setLists({ whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+}
 
 /** Turns "always use the best loadout" on or off (the plan recomputes: the key changes). */
 export function setAlwaysBestLoadout(on: boolean) {
@@ -191,9 +259,9 @@ function apply(s: JobStatus<PlanResult>, key: string, version: string) {
   });
 }
 
-/** The key a result is computed for: the goals and the plan options. */
-export function planKey(goals: PlanGoal[], alwaysBestLoadout: boolean): string {
-  return JSON.stringify({ goals, alwaysBestLoadout });
+/** The key a result is computed for: the goals and the plan options (lists included). */
+export function planKey(goals: PlanGoal[], alwaysBestLoadout: boolean, whitelist: string[] = [], blacklist: string[] = []): string {
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist });
 }
 
 let checking: string | undefined;
@@ -218,9 +286,11 @@ export async function checkSave(version: string) {
 
 /** Works the plan out on the host (cancelling a run in progress). */
 export async function computePlan(version: string) {
+  await ensureLists();
   const goals = state.goals;
   const always = state.alwaysBestLoadout;
-  const key = planKey(goals, always);
+  const { whitelist, blacklist } = state;
+  const key = planKey(goals, always, whitelist, blacklist);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -231,7 +301,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always);
+    const s = await api.planStart(goals, always, whitelist, blacklist);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);

@@ -19,8 +19,15 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
 /// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
 public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available);
 
-/// <summary>AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.</summary>
-public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false);
+/// <summary>
+/// AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.
+/// Whitelist: item ids taken as free and unlimited; Blacklist: item ids treated as nonexistent (<see cref="PlanLists"/>).
+/// </summary>
+public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false,
+    IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null);
+
+/// <summary>The Planner's default item lists: farming produce (whitelist), pickaxes that come from geodes (blacklist).</summary>
+public sealed record PlanListsDto(IReadOnlyList<ObjectRefDto> Whitelist, IReadOnlyList<ObjectRefDto> Blacklist);
 
 /// <summary>A stretch of one calculator row (Row: its id, source type and name) between two levels of Skill (calculator key).</summary>
 public sealed record PlanSegmentDto(string Skill, ObjectRefDto Row, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
@@ -41,7 +48,7 @@ public sealed record PlanStepDto(string GoalId, string Title, double Hours, doub
     IReadOnlyList<ObjectRefDto> DroppedBy, string? Source, IReadOnlyList<PlanSourceDto> Sources, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
     IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children,
-    IReadOnlyList<CalcOptionDto>? Options = null);
+    IReadOnlyList<CalcOptionDto>? Options = null, IReadOnlyList<PlanQuantityDto>? Free = null);
 
 /// <summary>An item no step could make: how many, and the hours to get one (and all) from scratch when known.</summary>
 public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double? UnitHours, double? Hours);
@@ -52,7 +59,8 @@ public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double?
 /// </summary>
 public sealed record PlanResultDto(IReadOnlyList<PlanStepDto> Steps, double TotalHours, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanShoppingDto> Shopping, IReadOnlyList<PlanQuantityDto> BankChange, IReadOnlyList<string> Notes,
-    IReadOnlyList<string> InputSkills, bool UsesCombat, string InputSignature, IReadOnlyDictionary<string, double> StartBank);
+    IReadOnlyList<string> InputSkills, bool UsesCombat, string InputSignature, IReadOnlyDictionary<string, double> StartBank,
+    IReadOnlyList<PlanQuantityDto>? Free = null);
 
 public sealed record PlanInputsDto(string Signature);
 
@@ -81,7 +89,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
             var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
                 req.AlwaysBestLoadout);
-            var planner = new Planner(rates, state.Xp, bank, cancel);
+            var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
+            var planner = new Planner(rates, state.Xp, bank, cancel, lists);
             var result = planner.Run(goals, p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
                     p.Phase == "planning" ? p.Goals : p.Total, p.Fraction, 0, false, null, null)));
@@ -89,6 +98,25 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return new JobStatusDto<PlanResultDto>(job.Id, "done", goals.Count, goals.Count, 1, 0, true, null, dto);
         });
         return Status(job.Id)!;
+    }
+
+    /// <summary>The pickaxes whose damaged form only drops from geodes (Smithing repairs it): both forms are blacklisted by default.</summary>
+    private static readonly string[] DefaultBlacklist =
+    [
+        "StonersPickaxe", "StonersPickaxeDamaged", "EssenceImbuedPickaxe", "EssenceImbuedPickaxeDamaged",
+        "InfernalPickaxe", "InfernalPickaxeDamaged", "GemstonePickaxe", "GemstonePickaxeDamaged",
+    ];
+
+    /// <summary>Default lists: every Farming recipe's product (whitelist) and the geode pickaxes (blacklist).</summary>
+    public PlanListsDto DefaultLists()
+    {
+        var produce = new List<string>();
+        foreach (var r in lk.Data.OfType("FarmingRecipe"))
+            if (r.Json.TryGetProperty("Product", out var p) && p.ValueKind == System.Text.Json.JsonValueKind.Object
+                && Melvor.Calc.ActionCtx.Str(p, "Item") is { } id && lk.Data.Get("Item", id) is not null && !produce.Contains(id))
+                produce.Add(id);
+        var banned = DefaultBlacklist.Select(i => GameData.Qualify("MelvorBase", i)).Where(i => lk.Data.Get("Item", i) is not null);
+        return new(produce.Select(ItemRef).ToList(), banned.Select(ItemRef).ToList());
     }
 
     public JobStatusDto<PlanResultDto>? Status(string id) => _job.Get(id) is { } job ? job.Status() : null;
@@ -208,7 +236,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             r.Steps.Select(s => Step(s, rates, goals.FirstOrDefault(g => g.Id == s.GoalId)?.Options)).ToList(), r.TotalHours, r.Skills.Select(Skill).ToList(),
             r.Shopping.Select(l => new PlanShoppingDto(ItemRef(l.ItemId), l.Quantity, l.UnitHours, l.UnitHours * l.Quantity)).ToList(),
             Quantities(r.BankChange), r.Notes, list, combat, Signature(state, list, combat),
-            bankItems.ToDictionary(i => i, i => (double)(save?.Bank.GetValueOrDefault(i) ?? 0), StringComparer.Ordinal));
+            bankItems.ToDictionary(i => i, i => (double)(save?.Bank.GetValueOrDefault(i) ?? 0), StringComparer.Ordinal),
+            Quantities(r.Free ?? new Dictionary<string, double>()));
     }
 
     public PlanProgressDto Progress() => new(calc.State?.Xp ?? new Dictionary<string, double>());
@@ -225,7 +254,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             o.PerHour, o.Available)).ToList(),
         s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
-        s.Notes, s.Children.Select(c => Step(c, rates, options)).ToList(), HuntingOptions(s, rates, options?.GetValueOrDefault("hunting")));
+        s.Notes, s.Children.Select(c => Step(c, rates, options)).ToList(), HuntingOptions(s, rates, options?.GetValueOrDefault("hunting")),
+        Quantities(s.Free));
 
     /// <summary>
     /// A step's hunting setup: the trap option of each trap type its animals use, and trapless / bait when one of them

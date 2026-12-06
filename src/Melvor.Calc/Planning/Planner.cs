@@ -22,10 +22,13 @@ public sealed class Planner
     private readonly Dictionary<string, double> _startBank;
     private readonly Dictionary<string, double> _startXp;
     private readonly CancellationToken _cancel;
+    private readonly PlanLists _lists;
 
-    public Planner(IPlanRates rates, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, double> bank, CancellationToken cancel = default)
+    public Planner(IPlanRates rates, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, double> bank, CancellationToken cancel = default,
+        PlanLists? lists = null)
     {
         _rates = rates;
+        _lists = lists ?? PlanLists.None;
         _xp = new(xp, StringComparer.Ordinal);
         _bank = new(bank, StringComparer.Ordinal);
         _startXp = new(xp, StringComparer.Ordinal);
@@ -68,12 +71,20 @@ public sealed class Planner
             "Expected values: rates are recomputed at every level up; modifiers that come from levels (if any) stay as in the save.",
             "Toolbelt consumables (potions…) are used as equipped and not counted as inputs.",
         };
-        return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes);
+        var free = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var s in steps) CollectFree(s, free);
+        return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes, free);
 
         static void Collect(PlanStep s, Dictionary<string, double> into)
         {
             foreach (var (k, v) in s.Missing) into[k] = into.GetValueOrDefault(k) + v;
             foreach (var c in s.Children) Collect(c, into);
+        }
+
+        static void CollectFree(PlanStep s, Dictionary<string, double> into)
+        {
+            foreach (var (k, v) in s.Free) into[k] = into.GetValueOrDefault(k) + v;
+            foreach (var c in s.Children) CollectFree(c, into);
         }
     }
 
@@ -136,8 +147,18 @@ public sealed class Planner
         finally { _sources = null; _options = null; }
     }
 
-    /// <summary>A skill's rows at the plan's levels, with the current goal's options for that calculator.</summary>
-    private IReadOnlyList<PlanRow> Rows(string skillKey) => _rates.Rows(skillKey, _xp, _options?.GetValueOrDefault(skillKey));
+    /// <summary>
+    /// A skill's rows at the plan's levels, with the current goal's options for that calculator; rows the blacklist
+    /// rules out (<see cref="PlanLists.Bans"/>) are left out.
+    /// </summary>
+    private IReadOnlyList<PlanRow> Rows(string skillKey)
+    {
+        var rows = AllRows(skillKey);
+        return _lists.Banned.Count == 0 ? rows : rows.Where(r => !_lists.Bans(r)).ToList();
+    }
+
+    /// <summary>Every row of the skill, the blacklisted ones too.</summary>
+    private IReadOnlyList<PlanRow> AllRows(string skillKey) => _rates.Rows(skillKey, _xp, _options?.GetValueOrDefault(skillKey));
 
     // ---- the piecewise loop -------------------------------------------------------------------------------------
 
@@ -239,6 +260,11 @@ public sealed class Planner
         {
             double q = perHour * hours;
             if (q <= 0) continue;
+            if (_lists.Free.Contains(id))
+            {
+                step.Free[id] = step.Free.GetValueOrDefault(id) + q;
+                continue;
+            }
             step.Consumed[id] = step.Consumed.GetValueOrDefault(id) + q;
             double have = Math.Max(0, _bank.GetValueOrDefault(id));
             double take = Math.Min(have, q);
@@ -300,6 +326,7 @@ public sealed class Planner
         double extra = 0;
         foreach (var (id, perHour) in r.Costs)
         {
+            if (_lists.Free.Contains(id)) continue;
             if (_rates.UnitHours(id) is { } h && double.IsFinite(h)) extra += perHour * h;
             else if (_bank.GetValueOrDefault(id) < perHour) return 0;
         }
@@ -319,6 +346,13 @@ public sealed class Planner
         });
         if (names.Count == 0)
         {
+            var banned = AllRows(g.Skill).Where(r => ids.Contains(r.RowId)).ToList();
+            if (banned.Count > 0)
+            {
+                step.Reached = false;
+                step.Notes.Add($"{Names(banned.Select(r => r.Name))}: uses or makes a blacklisted item — remove it from the blacklist to plan it.");
+                return Retitle(step, $"{Names(banned.Select(r => r.Name))} × {g.Count:N0}");
+            }
             step.Notes.Add($"Action not found in {_rates.SkillName(g.Skill)}.");
             return step;
         }
@@ -340,6 +374,7 @@ public sealed class Planner
         copy.Children.AddRange(s.Children);
         copy.DroppedBy.AddRange(s.DroppedBy);
         copy.Sources.AddRange(s.Sources);
+        foreach (var (k, v) in s.Free) copy.Free[k] = v;
         return copy;
     }
 
@@ -352,6 +387,26 @@ public sealed class Planner
     {
         var step = new PlanStep { GoalId = goalId, Title = $"{_rates.ItemName(itemId)} × {Math.Ceiling(quantity - 1e-9):N0}", ItemId = itemId };
         double need = Math.Max(0, quantity);
+        if (_lists.Free.Contains(itemId))
+        {
+            // Whitelisted: always there, as many as wanted; the bank keeps what it has.
+            if (need > 1e-9) step.Free[itemId] = need;
+            step.Notes.Add("Whitelisted: taken as free.");
+            return step;
+        }
+        if (_lists.Banned.Contains(itemId))
+        {
+            if (useBank && Math.Min(Math.Max(0, _bank.GetValueOrDefault(itemId)), need) is var owned and > 0)
+            {
+                step.FromBank[itemId] = owned;
+                need -= owned;
+            }
+            if (need <= 1e-9) return step;
+            GetOutside(step, itemId, need);
+            step.Reached = false;
+            step.Notes.Add("Blacklisted: the planner doesn't get it — remove it from the blacklist to plan it.");
+            return step;
+        }
         if (useBank)
         {
             // What is owned already counts (and stays in the bank: an item goal is "have N").
@@ -439,6 +494,7 @@ public sealed class Planner
             var reserved = new Dictionary<string, double>(StringComparer.Ordinal);
             foreach (var (input, perHour) in row.Costs)
             {
+                if (_lists.Free.Contains(input)) continue;
                 double q = perHour * perUnitHours * need;
                 double inBank = Math.Max(0, _bank.GetValueOrDefault(input));
                 if (q - inBank > 1e-9)

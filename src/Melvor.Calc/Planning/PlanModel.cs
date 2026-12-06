@@ -43,6 +43,21 @@ public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> R
 /// </summary>
 public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank) : PlanGoal(Id);
 
+/// <summary>
+/// Plan-wide item lists. <see cref="Free"/> (whitelist): always available and unlimited: never made, bought or taken
+/// from the bank, and costing nothing when a row is scored. <see cref="Banned"/> (blacklist): treated as nonexistent:
+/// a row that spends one, or whose main product (its largest output) is one, is never used, and the planner never gets one.
+/// </summary>
+public sealed record PlanLists(IReadOnlySet<string> Free, IReadOnlySet<string> Banned)
+{
+    public static readonly PlanLists None = new(new HashSet<string>(), new HashSet<string>());
+
+    /// <summary>Whether a row spends a banned item or makes one as its main product (byproducts don't count).</summary>
+    public bool Bans(PlanRow row) =>
+        Banned.Count > 0 && (row.Costs.Keys.Any(Banned.Contains)
+            || row.Gives.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() is { } main && Banned.Contains(main));
+}
+
 /// <summary>A way to get an item: its key (see <see cref="ItemGoal.Sources"/>), name, the skill (rows), items per hour now, usable now.</summary>
 public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available);
 
@@ -146,6 +161,8 @@ public sealed class PlanStep
     public Dictionary<string, double> Produced { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, double> Missing { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, double> FromBank { get; } = new(StringComparer.Ordinal);
+    /// <summary>Whitelisted items the step used (<see cref="PlanLists.Free"/>): not in <see cref="Consumed"/>, never missing.</summary>
+    public Dictionary<string, double> Free { get; } = new(StringComparer.Ordinal);
     public List<string> Notes { get; } = [];
     public List<PlanStep> Children { get; } = [];
 
@@ -155,10 +172,12 @@ public sealed class PlanStep
 
 /// <summary>
 /// A whole plan: the steps in order, total hours, each skill's level change over the plan, the shopping list
-/// (inputs no step could make, with the hours to get each from scratch when known) and the bank change.
+/// (inputs no step could make, with the hours to get each from scratch when known), the bank change and the whitelisted
+/// items used (<see cref="PlanLists.Free"/>).
 /// </summary>
 public sealed record PlanResult(IReadOnlyList<PlanStep> Steps, double TotalHours, IReadOnlyList<PlanSkillChange> Skills,
-    IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes);
+    IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes,
+    IReadOnlyDictionary<string, double>? Free = null);
 
 public sealed record PlanShoppingLine(string ItemId, double Quantity, double? UnitHours);
 

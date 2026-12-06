@@ -142,6 +142,84 @@ public class PlannerTests
         Assert.False(r.BankChange.ContainsKey("ore"));
     }
 
+    private static PlanLists Lists(string[]? free = null, string[]? banned = null) =>
+        new((free ?? []).ToHashSet(StringComparer.Ordinal), (banned ?? []).ToHashSet(StringComparer.Ordinal));
+
+    [Fact]
+    public void Whitelisted_inputs_are_free_not_made_bought_or_spent()
+    {
+        var bank = new Dictionary<string, double> { ["ore"] = 30 };
+        var planner = new Planner(new FakeRates(), Xp(), bank, lists: Lists(free: ["ore"]));
+        var r = planner.Run([new ItemGoal("g", "kit", 50, UseBank: false)]);
+        var step = Assert.Single(r.Steps);
+        Assert.True(step.Reached);
+        // Only the pick is made (its ore is free too); no ore step, nothing missing, the bank's ore untouched.
+        var pick = Assert.Single(step.Children);
+        Assert.Equal("pick", pick.ItemId);
+        Assert.Equal(100, step.Free["ore"], 6);       // 50 kits: 100 ore
+        Assert.Equal(20, pick.Free["ore"], 6);        // 10 picks: 20 ore
+        Assert.False(step.Consumed.ContainsKey("ore"));
+        Assert.Empty(r.Shopping);
+        Assert.Equal(120, r.Free!["ore"], 6);
+        Assert.False(r.BankChange.ContainsKey("ore"));
+    }
+
+    [Fact]
+    public void Whitelisted_item_goal_is_free_and_reached()
+    {
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>(), lists: Lists(free: ["bar"]))
+            .Run([new ItemGoal("g", "bar", 10, UseBank: true)]);
+        var step = Assert.Single(r.Steps);
+        Assert.True(step.Reached);
+        Assert.Equal(0, r.TotalHours, 6);
+        Assert.Equal(10, step.Free["bar"], 6);
+        Assert.Empty(r.Shopping);
+    }
+
+    [Fact]
+    public void Blacklisted_input_rules_out_the_rows_that_spend_it()
+    {
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9, ["pick"] = 1e9 }, lists: Lists(banned: ["pick"]))
+            .Run([new ActionGoal("g", "smithing", ["kit"], 10)]);
+        var step = Assert.Single(r.Steps);
+        Assert.False(step.Reached);
+        Assert.Contains(step.Notes, n => n.Contains("blacklisted", StringComparison.Ordinal));
+        Assert.Equal(0, step.Hours, 6);
+    }
+
+    [Fact]
+    public void Blacklisted_item_is_never_got_but_owned_ones_count()
+    {
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["pick"] = 3 }, lists: Lists(banned: ["pick"]))
+            .Run([new ItemGoal("g", "pick", 5, UseBank: true)]);
+        var step = Assert.Single(r.Steps);
+        Assert.False(step.Reached);
+        Assert.Equal(3, step.FromBank["pick"], 6);
+        Assert.Equal(2, step.Missing["pick"], 6);
+        Assert.Empty(step.Segments);
+    }
+
+    [Fact]
+    public void Blacklisted_main_product_rules_a_row_out_but_a_byproduct_does_not()
+    {
+        var lists = Lists(banned: ["gem"]);
+        var mine = new PlanRow("ore", "Ore", true, 1, 1000, 100, D(("ore", 100), ("gem", 1)), D());
+        var cut = new PlanRow("gem", "Gem", true, 1, 1000, 100, D(("gem", 50)), D());
+        Assert.False(lists.Bans(mine));
+        Assert.True(lists.Bans(cut));
+        Assert.False(PlanLists.None.Bans(cut));
+    }
+
+    [Fact]
+    public void Level_goal_skips_rows_making_a_blacklisted_item()
+    {
+        // Banning bars leaves only kit and pick (1 XP/h each): the level goal must use one of those.
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9, ["pick"] = 1e9 }, lists: Lists(banned: ["bar"]))
+            .Run([new SkillLevelGoal("g", "smithing", 2, LevelMethod.Fastest, [])]);
+        Assert.DoesNotContain(r.Steps[0].Segments, x => x.RowId is "bar" or "fastbar");
+        Assert.NotEmpty(r.Steps[0].Segments);
+    }
+
     [Fact]
     public void Item_goal_gets_its_inputs_first()
     {

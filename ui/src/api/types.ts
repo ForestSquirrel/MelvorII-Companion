@@ -1516,6 +1516,8 @@ export interface PlanStep {
   produced: PlanQuantity[];
   missing: PlanQuantity[];
   fromBank: PlanQuantity[];
+  /** Whitelisted items the step used: free, never spent from the bank or missing. */
+  free?: PlanQuantity[];
   notes: string[];
   children: PlanStep[];
 }
@@ -1541,6 +1543,14 @@ export interface PlanResult {
   inputSignature: string;
   /** Bank count of every item a step is about, when the plan was computed (for live progress). */
   startBank: Record<string, number>;
+  /** Whitelisted items the whole plan used (free). */
+  free?: PlanQuantity[];
+}
+
+/** The Planner's default item lists (GET /api/plan/lists/defaults): farming produce, geode pickaxes. */
+export interface PlanLists {
+  whitelist: ObjectRef[];
+  blacklist: ObjectRef[];
 }
 
 /** A Mastery Guild task as goals (GET /api/plan/mastery-task?task=). */
