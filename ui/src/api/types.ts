@@ -1266,8 +1266,8 @@ export interface TrainSpot {
  */
 export interface JobStatus<T> {
   jobId: string;
-  /** "fighting": All enemies, done of total fights. */
-  phase: "starting" | "screening" | "simulating" | "fighting" | "done";
+  /** "fighting": All enemies, done of total fights; "planning": Planner, done of total goals. */
+  phase: "starting" | "screening" | "simulating" | "fighting" | "planning" | "done";
   done: number;
   total: number;
   fraction: number;
@@ -1413,4 +1413,101 @@ export type HelpEntryRaw = string | { text?: string; title?: string; target?: st
 export interface HelpOverride {
   path: string;
   entries: Record<string, HelpEntryRaw>;
+}
+
+// ---------- Planner ----------
+
+/**
+ * One goal of a plan (POST /api/plan). Kind "level": skill (calculator key) to target, by method (fastest |
+ * selfsufficient | chosen: the fastest of rows); "action": a calculator row count times; "item": quantity of an item
+ * (useBank: what the bank holds counts); "combat": skills (entity ids) to target, xpPerHour from a training spot (or
+ * none: the planner searches); "note": a checklist line. group/groupLabel: the Mastery Guild task it came from.
+ */
+export interface PlanGoal {
+  id: string;
+  kind: "level" | "action" | "item" | "combat" | "note";
+  skill?: string;
+  target?: number;
+  method?: "fastest" | "selfsufficient" | "chosen";
+  rows?: string[];
+  rowId?: string;
+  rowName?: string;
+  count?: number;
+  item?: string;
+  quantity?: number;
+  useBank?: boolean;
+  skills?: string[];
+  xpPerHour?: Record<string, number>;
+  text?: string;
+  label?: string;
+  group?: string;
+  groupLabel?: string;
+}
+
+export interface PlanSegment {
+  skill: string;
+  row: ObjectRef;
+  fromLevel: number;
+  toLevel: number;
+  xpPerHour: number;
+  hours: number;
+  actions: number;
+}
+
+export interface PlanSkillChange {
+  skill: ObjectRef;
+  fromLevel: number;
+  toLevel: number;
+  xpGained: number;
+}
+
+export interface PlanQuantity {
+  item: ObjectRef;
+  quantity: number;
+}
+
+/** A goal worked out; children: the inputs an item goal got first. hours: its own; totalHours: with children. */
+export interface PlanStep {
+  goalId: string;
+  title: string;
+  hours: number;
+  totalHours: number;
+  reached: boolean;
+  item?: ObjectRef;
+  skill?: string;
+  rowId?: string;
+  segments: PlanSegment[];
+  skills: PlanSkillChange[];
+  consumed: PlanQuantity[];
+  produced: PlanQuantity[];
+  missing: PlanQuantity[];
+  fromBank: PlanQuantity[];
+  notes: string[];
+  children: PlanStep[];
+}
+
+/** An item no step could make: quantity, hours for one (and all) from scratch when known. */
+export interface PlanShopping {
+  item: ObjectRef;
+  quantity: number;
+  unitHours?: number;
+  hours?: number;
+}
+
+export interface PlanResult {
+  steps: PlanStep[];
+  totalHours: number;
+  skills: PlanSkillChange[];
+  shopping: PlanShopping[];
+  bankChange: PlanQuantity[];
+  notes: string[];
+}
+
+/** A Mastery Guild task as goals (GET /api/plan/mastery-task?task=). */
+export interface PlanTask {
+  taskId: string;
+  name: string;
+  skill: ObjectRef;
+  points: number;
+  goals: PlanGoal[];
 }

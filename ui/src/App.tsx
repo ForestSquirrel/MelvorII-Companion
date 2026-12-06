@@ -10,6 +10,7 @@ import { CombatSimScreen } from "./screens/CombatSimScreen";
 import { QuestsScreen } from "./screens/QuestsScreen";
 import { LiveScreen } from "./screens/LiveScreen";
 import { MoneyScreen } from "./screens/MoneyScreen";
+import { PlannerScreen } from "./screens/PlannerScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
 import { NavigationContext } from "./data/Navigation";
@@ -72,7 +73,15 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
 
   return (
     <NavigationContext.Provider
-      value={{ openItem, openEnemy: (id) => openEnemies("enemy", id), openArea: (id) => openEnemies("area", id) }}
+      value={{
+        openItem,
+        openEnemy: (id) => openEnemies("enemy", id),
+        openArea: (id) => openEnemies("area", id),
+        openPlanner: () => {
+          setScreen("planner");
+          setPickingSave(false);
+        },
+      }}
     >
     <AppShell
       screen={screen}
@@ -122,6 +131,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && screen === "quests" ? <QuestsScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "planner" ? <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : null}
     </AppShell>
     </NavigationContext.Provider>
   );

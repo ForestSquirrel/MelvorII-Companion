@@ -7,6 +7,7 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
+import { AddToPlanButton } from "../components/AddToPlanButton";
 
 const SKILL_KEY = "live.masterySkill";
 const HIDE_KEY = "live.masteryHideCompleted";
@@ -356,6 +357,14 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
       ) : (
         <span className="mastery-task-state">{t.ready ? "Can complete now" : STATE_LABEL[t.state]}</span>
       )}
+      <span className="mastery-task-plan">
+        {done ? null : (
+          <AddToPlanButton
+            title="Add this task's unfinished requirements to the Planner"
+            goals={async () => (await api.planMasteryTask(t.id)).goals}
+          />
+        )}
+      </span>
       <span className="mastery-task-points" title={`${t.points} mastery points`}>
         +{t.points}
       </span>

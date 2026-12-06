@@ -35,6 +35,9 @@ import type {
   EligibleEnemy,
   Mastery,
   UpdateInfo,
+  PlanGoal,
+  PlanResult,
+  PlanTask,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -105,6 +108,10 @@ export const api = {
     request<TrainStatus>("/api/combat/train", { method: "POST", body: JSON.stringify(body) }),
   combatTrainStatus: (id: string) => request<TrainStatus>(`/api/combat/train/${encodeURIComponent(id)}`),
   combatTrainCancel: (id: string) => request<void>(`/api/combat/train/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  planStart: (goals: PlanGoal[]) => request<JobStatus<PlanResult>>("/api/plan", { method: "POST", body: JSON.stringify({ goals }) }),
+  planStatus: (id: string) => request<JobStatus<PlanResult>>(`/api/plan/${encodeURIComponent(id)}`),
+  planCancel: (id: string) => request<void>(`/api/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  planMasteryTask: (task: string) => request<PlanTask>(`/api/plan/mastery-task?task=${encodeURIComponent(task)}`),
   combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
   helpOverride: (lang: string) =>
     request<HelpOverride>(`/api/help/${encodeURIComponent(lang)}`, { signal: AbortSignal.timeout(2500) }),

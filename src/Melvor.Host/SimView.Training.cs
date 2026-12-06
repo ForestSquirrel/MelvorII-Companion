@@ -129,7 +129,8 @@ internal sealed partial class SimView
         return list;
     }
 
-    public TrainStatusDto StartTraining(TrainRequest req)
+    /// <summary>The training search's input for a request (throws InvalidOperationException on a bad skill pick).</summary>
+    private (TrainingInput Input, OptimizerContext Ctx, List<TrainingTarget> Targets) PrepareTraining(TrainRequest req)
     {
         var skills = req.Skills.Select(s => GameData.Qualify("MelvorBase", s)).Distinct().ToList();
         if (skills.Count == 0) throw new InvalidOperationException("Pick at least one skill to train.");
@@ -143,7 +144,26 @@ internal sealed partial class SimView
             req.Prayers, req.Imbuement, req.NonConsumableToolbelt);
         var first = targets.FirstOrDefault();
         var ctx = PrepareOptimizer(opt, first?.Enemy ?? Data.OfType("Enemy").First(), first?.Area);
-        var input = new TrainingInput(ctx.Input, objective, targets, Math.Clamp(req.Simulate, 1, 40));
+        return (new TrainingInput(ctx.Input, objective, targets, Math.Clamp(req.Simulate, 1, 40)), ctx, targets);
+    }
+
+    /// <summary>
+    /// The planner's combat rate: the best training spot for these skills (items you have, the save's gear as the
+    /// base), as XP per hour per skill (Prayer included); null when there is no spot.
+    /// </summary>
+    internal IReadOnlyDictionary<string, double>? TrainingXpPerHour(IReadOnlyList<string> skills, CancellationToken cancel)
+    {
+        var (input, _, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, null, null, Simulate: 6));
+        var best = CombatTrainer.Run(input, null, cancel).Spots.FirstOrDefault();
+        if (best is null) return null;
+        var xp = best.Best.Run.XpBySkill.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        if (best.Best.Run.PrayerXpPerHour > 0) xp[TrainingObjective.Prayer] = best.Best.Run.PrayerXpPerHour;
+        return xp;
+    }
+
+    public TrainStatusDto StartTraining(TrainRequest req)
+    {
+        var (input, ctx, targets) = PrepareTraining(req);
         var baseNotes = ctx.Notes.ToList();
 
         TrainStatusDto Status(string id, JobSlot<TrainStatusDto>.Job job, string phase, int done, int total, IReadOnlyList<TrainingSpot> spots,

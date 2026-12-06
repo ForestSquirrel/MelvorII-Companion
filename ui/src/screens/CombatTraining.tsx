@@ -1,5 +1,7 @@
 import { useState } from "react";
-import type { OptimizeCandidate, TrainRequest, TrainSpot, TrainStatus } from "../api/types";
+import type { OptimizeCandidate, PlanGoal, TrainRequest, TrainSpot, TrainStatus } from "../api/types";
+import { AddToPlanButton } from "../components/AddToPlanButton";
+import { newGoalId } from "../data/planStore";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { JobProgress } from "../components/combat/JobProgress";
 import { ItemIcon } from "../components/ItemIcon";
@@ -126,12 +128,22 @@ export function CombatTraining({
         {status?.error ? <p className={status.error === "Cancelled." ? "sim-hint" : "sim-error"}>{status.error}</p> : null}
       </section>
 
-      <TrainingResults status={status} skills={skills} onUse={onUse} />
+      <TrainingResults status={status} skills={skills} levels={levels} onUse={onUse} />
     </div>
   );
 }
 
-function TrainingResults({ status, skills, onUse }: { status?: TrainStatus; skills: string[]; onUse: (spot: TrainSpot, c: OptimizeCandidate) => void }) {
+function TrainingResults({
+  status,
+  skills,
+  levels,
+  onUse,
+}: {
+  status?: TrainStatus;
+  skills: string[];
+  levels?: Record<string, number>;
+  onUse: (spot: TrainSpot, c: OptimizeCandidate) => void;
+}) {
   if (!status) return <p className="empty-inline">Pick the skills and press “Find training spots”.</p>;
   const shown = status.spots;
   return (
@@ -145,14 +157,35 @@ function TrainingResults({ status, skills, onUse }: { status?: TrainStatus; skil
       {status.finished && shown.length === 0 && !status.error ? <p className="empty-inline">Nothing found for these choices.</p> : null}
       <ol className="csim-candidates">
         {shown.map((s) => (
-          <TrainingSpotRow key={s.enemy.id} spot={s} skills={skills} onUse={onUse} />
+          <TrainingSpotRow key={s.enemy.id} spot={s} skills={skills} levels={levels} onUse={onUse} />
         ))}
       </ol>
     </div>
   );
 }
 
-function TrainingSpotRow({ spot, skills, onUse }: { spot: TrainSpot; skills: string[]; onUse: (spot: TrainSpot, c: OptimizeCandidate) => void }) {
+function TrainingSpotRow({
+  spot,
+  skills,
+  levels,
+  onUse,
+}: {
+  spot: TrainSpot;
+  skills: string[];
+  levels?: Record<string, number>;
+  onUse: (spot: TrainSpot, c: OptimizeCandidate) => void;
+}) {
+  const lowest = Math.min(...skills.map((s) => levels?.[s] ?? 1));
+  const planGoal = (): PlanGoal[] => [
+    {
+      id: newGoalId(),
+      kind: "combat",
+      skills,
+      target: Math.min(120, (Number.isFinite(lowest) ? lowest : 1) + 1),
+      xpPerHour: spot.xpBySkill,
+      label: `${spot.enemy.name}${spot.area ? ` (${spot.area})` : ""}`,
+    },
+  ];
   const [alt, setAlt] = useState(false);
   const c = alt && spot.alternative ? spot.alternative : spot.best;
   const slayer = skills.includes("MelvorBase:Slayer");
@@ -186,6 +219,7 @@ function TrainingSpotRow({ spot, skills, onUse }: { spot: TrainSpot; skills: str
         <button type="button" className="btn btn--small" onClick={() => onUse(spot, c)} title="Wear this loadout and pick this enemy in the Simulation tab">
           Use this
         </button>
+        <AddToPlanButton title="A goal to train these skills here (change the target level in the Planner)" goals={planGoal} />
       </div>
       <div className="csim-train-xp">
         {(alt ? [] : others).map(([id, v]) => (

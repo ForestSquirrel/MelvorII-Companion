@@ -9,6 +9,8 @@ import { ToolbeltPopup } from "../components/ToolbeltPopup";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
+import { AddToPlanButton } from "../components/AddToPlanButton";
+import { newGoalId } from "../data/planStore";
 
 /** A row to open (from the acquisition tree's "calc" links); seq makes repeated jumps re-trigger. */
 export interface CalcTarget {
@@ -444,6 +446,20 @@ function CalcRowView(props: {
       {open ? (
         <tr className="calc-breakdown-row">
           <td colSpan={colCount}>
+            <div className="calc-plan">
+              <AddToPlanButton
+                label={`+ Plan: level ${table.name} with this`}
+                title={`A goal to reach level ${Math.min(120, table.level + 1)} in ${table.name} using only this action (change the level in the Planner)`}
+                goals={() => [
+                  { id: newGoalId(), kind: "level", skill: table.skill, target: Math.min(120, table.level + 1), method: "chosen", rows: [r.id] },
+                ]}
+              />
+              <AddToPlanButton
+                label="+ Plan: do ×100"
+                title="A goal to do this 100 times (change the count in the Planner)"
+                goals={() => [{ id: newGoalId(), kind: "action", skill: table.skill, rowId: r.id, rowName: r.name, count: 100 }]}
+              />
+            </div>
             <div className="calc-detail">
               {r.requirement ? <p className="calc-req">Requires: {r.requirement}</p> : null}
               <RateList title="Gives per hour" rates={r.items} />

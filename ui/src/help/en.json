@@ -16,6 +16,7 @@
   "nav.quests": { "text": "Quest steps and what each needs", "side": "right" },
   "nav.live": { "text": "What you're doing now; collections", "side": "right" },
   "nav.money": { "text": "Best GP per hour at your levels", "side": "right" },
+  "nav.planner": { "text": "Goals in order: how long, what it takes. The badge counts goals.", "side": "right" },
 
   "items.search": null,
   "items.found": null,
@@ -85,5 +86,16 @@
   "live.masteryGroup": { "text": "Click a group name to show or hide its tasks.", "target": ".mastery-group-toggle" },
   "money.tabs": "Overall, or the best ways to make money within one skill.",
   "money.fullChain": "Count the whole production chain from raw materials, not just the last step.",
-  "save.refresh": "Look for saves again."
+  "save.refresh": "Look for saves again.",
+
+  "addToPlan": "Add this to the Planner as a goal. Shift+click also opens the Planner.",
+  "planner.add": { "text": "Add a goal: reach a level, do an action N times, get an item, train combat, or a checklist line.", "side": "left" },
+  "planner.clear": { "text": "Remove every goal.", "side": "bottom" },
+  "planner.summary": { "text": "The whole plan: total time, levels gained, and items no step makes (with the time to get them from scratch).", "side": "bottom" },
+  "planner.shopping": "Inputs the bank won't have when they're needed. “+ Get these” adds a goal that makes them (their inputs first).",
+  "planner.goals": { "text": "Goals run top to bottom; each starts from the levels and bank the ones above leave. Under each: the actions level by level, time, what it spends and makes.", "side": "right" },
+  "planner.move": "Move a goal (or a whole Mastery task) earlier or later in the plan.",
+  "planner.method": "Counting inputs: the most XP per hour of total time, with the time to make what it spends (actions needing items no skill makes are skipped unless your bank has them). Inputs free: the raw XP/h. Chosen: only the actions you pick (the fastest of them at each level).",
+  "planner.rows": "The actions this goal may use; at each level the fastest unlocked one of them is used.",
+  "planner.useBank": "On: what the bank already holds counts. Off: every unit is gained (Mastery “gain” tasks count gains, not the bank)."
 }

@@ -73,6 +73,7 @@ public static class ToolHost
         var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
+        var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery);
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null);
 
@@ -183,6 +184,17 @@ public static class ToolHost
         });
         api.MapGet("/combat/train/{id}", (string id) => sim.TrainingStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapDelete("/combat/train/{id}", (string id) => sim.CancelTraining(id) ? Results.NoContent() : Results.NotFound());
+        // Planner: an ordered plan of goals worked out as a background job (one at a time), polled; DELETE cancels.
+        api.MapPost("/plan", (PlanRequestDto req) =>
+        {
+            try { return Results.Ok(planner.Start(req)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/plan/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/plan/{id}", (string id) => planner.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        // A Mastery Guild task as plan goals (one per unfinished requirement).
+        api.MapGet("/plan/mastery-task", (string task) =>
+            planner.MasteryTask(GameData.Qualify("MelvorBase", task)) is { } t ? Results.Ok(t) : Results.NotFound());
         api.MapGet("/sim", () => sim.List());
         api.MapGet("/sim/{skill}", (string skill) => sim.Setup(skill) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapGet("/sim/{skill}/targets", (string skill, string action) => sim.Targets(skill, GameData.Qualify("MelvorBase", action)));

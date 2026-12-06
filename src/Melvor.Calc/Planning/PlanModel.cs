@@ -1,0 +1,116 @@
+namespace Melvor.Calc.Planning;
+
+/// <summary>How a skill-level goal picks the action at each level.</summary>
+public enum LevelMethod
+{
+    /// <summary>The unlocked row with the most XP per hour (inputs taken as free).</summary>
+    Fastest,
+    /// <summary>The unlocked row with the most XP per hour of total time, counting the hours to get its inputs from scratch.</summary>
+    SelfSufficient,
+    /// <summary>The fastest of the rows the user picked (that are unlocked at that level).</summary>
+    Chosen,
+}
+
+/// <summary>One goal of a plan. Goals run in order; each starts from the XP and bank the previous ones left.</summary>
+public abstract record PlanGoal(string Id);
+
+/// <summary>Reach <see cref="Target"/> in the calculator skill <see cref="Skill"/> ("smithing").</summary>
+public sealed record SkillLevelGoal(string Id, string Skill, int Target, LevelMethod Method, IReadOnlyList<string> Rows) : PlanGoal(Id);
+
+/// <summary>
+/// Do a calculator row <see cref="Count"/> times (crafts, cooks, catches… — its action count). With several
+/// <see cref="Rows"/>, any of them counts (a Mastery "craft any Copper Gear weapon"): the one done fastest at each level.
+/// </summary>
+public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> Rows, double Count) : PlanGoal(Id);
+
+/// <summary>
+/// Have <see cref="Quantity"/> of an item (made ones stay in the bank). <see cref="UseBank"/>: what the bank (as the
+/// plan left it) holds counts; otherwise every unit is gained (a Mastery Guild "gain" counts gains, not the bank).
+/// </summary>
+public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank) : PlanGoal(Id);
+
+/// <summary>
+/// Train combat skills (entities) until each of <see cref="Skills"/> reaches <see cref="Target"/>.
+/// <see cref="XpPerHour"/>: XP per hour per skill from a training spot already computed (Combat sim → Training);
+/// null: the planner asks the training search.
+/// </summary>
+public sealed record CombatLevelGoal(string Id, IReadOnlyList<string> Skills, int Target, IReadOnlyDictionary<string, double>? XpPerHour,
+    string? Label) : PlanGoal(Id);
+
+/// <summary>A checklist line with no time (equip X, a condition the planner can't model).</summary>
+public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
+
+/// <summary>
+/// A calculator row at given levels: XP per hour to its skill, actions per hour, items gained and spent per hour
+/// (item id → per hour).
+/// </summary>
+public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs);
+
+/// <summary>A calculator row that produces an item.</summary>
+public sealed record PlanProducer(string Skill, string RowId);
+
+/// <summary>What the planner needs from the calculators and the rest of the tool.</summary>
+public interface IPlanRates
+{
+    /// <summary>Display names, for step titles.</summary>
+    string ItemName(string itemId);
+    string SkillName(string skillKeyOrEntity);
+
+    /// <summary>The skill entity ("MelvorBase:Smithing") of a calculator key, or null when unknown.</summary>
+    string? SkillEntity(string skillKey);
+
+    /// <summary>The skill's rows for a player with this XP (skill entity → XP): levels and unlocks follow it.</summary>
+    IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp);
+
+    /// <summary>Calculator rows that give this item.</summary>
+    IReadOnlyList<PlanProducer> Producers(string itemId);
+
+    /// <summary>Hours to get one of this item from scratch by the fastest available way, or null when unknown.</summary>
+    double? UnitHours(string itemId);
+
+    /// <summary>XP per hour per skill at the best training spot for these combat skills, or null when none.</summary>
+    IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp, CancellationToken cancel);
+}
+
+/// <summary>A stretch of one row between two levels.</summary>
+public sealed record PlanSegment(string Skill, string RowId, string Name, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
+
+/// <summary>A skill's level before and after a step.</summary>
+public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, double XpGained);
+
+/// <summary>
+/// One goal worked out. <see cref="Missing"/>: inputs the bank didn't have (item → quantity); <see cref="Children"/>:
+/// the steps an item goal needed first (its inputs). <see cref="Reached"/>: false when it got stuck (Notes say why).
+/// </summary>
+public sealed class PlanStep
+{
+    public required string GoalId { get; init; }
+    public required string Title { get; init; }
+    /// <summary>What the step is about, for links: an item (item goals), a calculator row (skill + row), a skill.</summary>
+    public string? ItemId { get; init; }
+    public string? Skill { get; init; }
+    public string? RowId { get; init; }
+    public double Hours { get; set; }
+    public bool Reached { get; set; } = true;
+    public List<PlanSegment> Segments { get; } = [];
+    public List<PlanSkillChange> Skills { get; } = [];
+    public Dictionary<string, double> Consumed { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, double> Produced { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, double> Missing { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, double> FromBank { get; } = new(StringComparer.Ordinal);
+    public List<string> Notes { get; } = [];
+    public List<PlanStep> Children { get; } = [];
+
+    /// <summary>This step's hours with its children's.</summary>
+    public double TotalHours => Hours + Children.Sum(c => c.TotalHours);
+}
+
+/// <summary>
+/// A whole plan: the steps in order, total hours, each skill's level change over the plan, the shopping list
+/// (inputs no step could make, with the hours to get each from scratch when known) and the bank change.
+/// </summary>
+public sealed record PlanResult(IReadOnlyList<PlanStep> Steps, double TotalHours, IReadOnlyList<PlanSkillChange> Skills,
+    IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes);
+
+public sealed record PlanShoppingLine(string ItemId, double Quantity, double? UnitHours);

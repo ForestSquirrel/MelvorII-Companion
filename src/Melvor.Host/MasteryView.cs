@@ -65,6 +65,15 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             info?.UnknownConditions ?? []);
     }
 
+    /// <summary>One task with its skill (entity id), as the Mastery list shows it; null when no skill has it.</summary>
+    public (string Skill, MasteryTaskDto Task)? Task(string taskId)
+    {
+        foreach (var e in Entities())
+            if (Ids(e, "MasteryGuildTasks").Contains(taskId))
+                return Detail(e.Id)?.Tasks.FirstOrDefault(t => t.Id == taskId) is { } t ? (e.Id, t) : null;
+        return null;
+    }
+
     /// <summary>Per-skill state from the save (via the SaveWatcher's cached task progress).</summary>
     private IReadOnlyDictionary<string, MasteryGuildInfo> Infos()
     {

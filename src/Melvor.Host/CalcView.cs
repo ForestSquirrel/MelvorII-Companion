@@ -101,7 +101,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return copy;
     }
 
-    private (SaveFile? Save, Dictionary<string, List<RateEntry>> Book)? _rates;
+    private (SaveFile? Save, Dictionary<string, List<RateEntry>> Book, Dictionary<string, List<RateEntry>> Producers)? _rates;
 
     /// <summary>Which calculator(s) a source type of the reverse index is computed by.</summary>
     private static readonly Dictionary<string, string[]> SkillsOfSource = new()
@@ -120,10 +120,16 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     public RateEntry? Rate(string sourceType, string sourceId)
     {
         if (!SkillsOfSource.TryGetValue(sourceType, out var skills)) return null;
+        return Book().TryGetValue(sourceId, out var list) ? list.FirstOrDefault(e => skills.Contains(e.Skill)) : null;
+    }
+
+    private Dictionary<string, List<RateEntry>> Book()
+    {
         var current = save?.Current;
         if (_rates is not { } r || !ReferenceEquals(r.Save, current))
         {
             var book = new Dictionary<string, List<RateEntry>>(StringComparer.Ordinal);
+            var producers = new Dictionary<string, List<RateEntry>>(StringComparer.Ordinal);
             var none = new Dictionary<string, string?>();
             foreach (var (key, _) in Skills)
                 if (Table(key, none) is { } t)
@@ -133,10 +139,12 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                         var e = new RateEntry(key, row.Id, row.Name, row.Unlocked, gives);
                         Add(book, row.Id, e);
                         if (row.Id.IndexOf('/') is var slash && slash > 0) Add(book, row.Id[(slash + 1)..], e);
+                        foreach (var item in row.Items.Where(i => i.Item.Type == "Item" && i.PerHour > 0).Select(i => i.Item.Id).Distinct())
+                            Add(producers, item, e);
                     }
-            _rates = r = (current, book);
+            _rates = r = (current, book, producers);
         }
-        return r.Book.TryGetValue(sourceId, out var list) ? list.FirstOrDefault(e => skills.Contains(e.Skill)) : null;
+        return r.Book;
 
         static void Add(Dictionary<string, List<RateEntry>> book, string id, RateEntry e)
         {
@@ -145,7 +153,20 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         }
     }
 
+    /// <summary>Every calculator row (default options, any level) that gives this item.</summary>
+    public IReadOnlyList<RateEntry> Producers(string itemId)
+    {
+        Book();
+        return _rates!.Value.Producers.TryGetValue(itemId, out var list) ? list : [];
+    }
+
     private int Level(PlayerState? state, string entity) => state is null ? 99 : state.Level(entity);
+
+    /// <summary>The player state the calculators use (null without a save), for what-ifs on it.</summary>
+    public PlayerState? State => Load().State;
+
+    /// <summary>Every calculator key with its skill entity.</summary>
+    public static IEnumerable<(string Key, string Entity)> SkillKeys => Skills;
 
     /// <summary>The calculator key ("woodcutting") for a skill entity id, or null.</summary>
     public string? SkillKey(string entity) => Skills.FirstOrDefault(s => s.Entity == entity).Key;
@@ -222,11 +243,13 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return (Melvor.Calc.AstrologyNodes.All(lk.Data, results, state), state);
     }
 
-    public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options)
+    /// <param name="stateOverride">A what-if player (the planner's later levels) for levels and unlocks; modifiers stay the save's.</param>
+    public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options, PlayerState? stateOverride = null)
     {
         var skill = Skills.FirstOrDefault(s => s.Key == key);
         if (skill.Entity is null) return null;
         var (mods, state) = Load();
+        if (stateOverride is not null) state = stateOverride;
         var tbOver = ToolbeltOverride(options);
         if (tbOver is not null)
             mods = PlayerModifiers.Build(lk.Data, save?.Current, new Dictionary<string, IReadOnlyDictionary<string, string?>> { [skill.Entity] = tbOver });

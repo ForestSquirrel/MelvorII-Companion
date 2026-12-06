@@ -6,8 +6,10 @@ import { ThemePicker } from "./ThemePicker";
 import { TopbarScene } from "./TopbarScene";
 import { loadCheckUpdates, saveCheckUpdates, useUpdateCheck } from "../data/updates";
 import { UpdateBanner, UpdateSettings } from "./Updates";
+import { usePlan } from "../data/planStore";
+import { jobPercent } from "../data/usePolledJob";
 
-export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money";
+export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "planner";
 
 interface NavItem {
   id: ScreenId;
@@ -27,6 +29,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "quests", label: "Quests", icon: "❖", hint: "Steps and requirements" },
   { id: "live", label: "Live & Stats", icon: "◉", hint: "What you're doing now" },
   { id: "money", label: "Money making", icon: "◈", hint: "Best GP per hour" },
+  { id: "planner", label: "Planner", icon: "☰", hint: "Goals: time & resources" },
 ];
 
 export interface AppShellProps {
@@ -52,6 +55,9 @@ function loadCollapsed(): boolean {
 /** App chrome: top bar with sync badge, left navigation (collapsible to icons, remembered), screen slot. */
 export function AppShell({ screen, onNavigate, status, mock, onStatusClick, children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const plan = usePlan();
+  const planBadge =
+    plan.status && !plan.status.finished ? jobPercent(plan.status.fraction) : plan.goals.length ? String(plan.goals.length) : undefined;
   const toggle = () =>
     setCollapsed((c) => {
       try {
@@ -133,7 +139,10 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
                     {item.icon}
                   </span>
                   <span className="nav-text">
-                    <span className="nav-label">{item.label}</span>
+                    <span className="nav-label">
+                      {item.label}
+                      {item.id === "planner" && planBadge ? <span className="nav-badge">{planBadge}</span> : null}
+                    </span>
                     <span className="nav-hint">{item.hint}</span>
                   </span>
                 </button>

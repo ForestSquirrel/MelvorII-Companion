@@ -1,0 +1,280 @@
+using System.Globalization;
+using Melvor.Calc.Planning;
+using Melvor.Core.Data;
+using Melvor.Core.Progress;
+
+namespace Melvor.Host;
+
+/// <summary>
+/// One goal of a plan, as the UI sends it. Kind: "level" (Skill, Target, Method fastest|selfsufficient|chosen, Rows),
+/// "action" (Skill, RowId — or Rows, any of which counts — Count), "item" (Item, Quantity, UseBank), "combat" (Skills, Target, XpPerHour from a training
+/// spot or null), "note" (Text). Group/GroupLabel: the Mastery Guild task the goal came from (UI grouping only).
+/// </summary>
+public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, int? Target = null, string? Method = null,
+    IReadOnlyList<string>? Rows = null, string? RowId = null, string? RowName = null, double? Count = null, string? Item = null,
+    double? Quantity = null, bool? UseBank = null, IReadOnlyList<string>? Skills = null, Dictionary<string, double>? XpPerHour = null,
+    string? Text = null, string? Label = null, string? Group = null, string? GroupLabel = null);
+
+public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals);
+
+/// <summary>A stretch of one calculator row (Row: its id, source type and name) between two levels of Skill (calculator key).</summary>
+public sealed record PlanSegmentDto(string Skill, ObjectRefDto Row, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
+
+public sealed record PlanSkillChangeDto(ObjectRefDto Skill, int FromLevel, int ToLevel, double XpGained);
+
+public sealed record PlanQuantityDto(ObjectRefDto Item, double Quantity);
+
+/// <summary>
+/// One goal worked out (or, under Children, an input an item goal needed first). Hours: its own; TotalHours: with
+/// its children. Missing: inputs the bank lacked; FromBank: what it took from the bank.
+/// </summary>
+public sealed record PlanStepDto(string GoalId, string Title, double Hours, double TotalHours, bool Reached, ObjectRefDto? Item,
+    string? Skill, string? RowId, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
+    IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
+    IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children);
+
+/// <summary>An item no step could make: how many, and the hours to get one (and all) from scratch when known.</summary>
+public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double? UnitHours, double? Hours);
+
+public sealed record PlanResultDto(IReadOnlyList<PlanStepDto> Steps, double TotalHours, IReadOnlyList<PlanSkillChangeDto> Skills,
+    IReadOnlyList<PlanShoppingDto> Shopping, IReadOnlyList<PlanQuantityDto> BankChange, IReadOnlyList<string> Notes);
+
+/// <summary>A Mastery Guild task turned into plan goals (one per unfinished requirement).</summary>
+public sealed record PlanTaskDto(string TaskId, string Name, ObjectRefDto Skill, int Points, IReadOnlyList<PlanGoalDto> Goals);
+
+/// <summary>
+/// The Planner: runs an ordered list of goals (<see cref="Planner"/>) against the calculators at the levels the plan
+/// reaches, as a background job; and turns Mastery Guild tasks into goals.
+/// </summary>
+internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, ItemView items, SimView sim, MasteryView mastery)
+{
+    private readonly JobSlot<JobStatusDto<PlanResultDto>> _job = new();
+
+    public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
+    {
+        if (save?.Current is null || calc.State is not { } state)
+            throw new InvalidOperationException("The Planner needs a save: none is loaded.");
+        var goals = req.Goals.Select(ToGoal).ToList();
+        var bank = save.Bank.ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
+        var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
+        {
+            var rates = new Rates(lk, calc, items, sim, state);
+            var planner = new Planner(rates, state.Xp, bank, cancel);
+            var result = planner.Run(goals, (done, total) =>
+                report(new JobStatusDto<PlanResultDto>(job.Id, "planning", done, total, total == 0 ? 1 : (double)done / total, 0, false, null, null)));
+            var dto = Dto(result, rates);
+            return new JobStatusDto<PlanResultDto>(job.Id, "done", goals.Count, goals.Count, 1, 0, true, null, dto);
+        });
+        return Status(job.Id)!;
+    }
+
+    public JobStatusDto<PlanResultDto>? Status(string id) => _job.Get(id) is { } job ? job.Status() : null;
+
+    public bool Cancel(string id) => _job.Cancel(id);
+
+    private static PlanGoal ToGoal(PlanGoalDto g) => g.Kind switch
+    {
+        "level" => new SkillLevelGoal(g.Id, g.Skill ?? "", g.Target ?? 1, g.Method switch
+        {
+            "selfsufficient" => LevelMethod.SelfSufficient,
+            "chosen" => LevelMethod.Chosen,
+            _ => LevelMethod.Fastest,
+        }, g.Rows ?? []),
+        "action" => new ActionGoal(g.Id, g.Skill ?? "", g.RowId is { } one ? [one] : g.Rows ?? [], g.Count ?? 0),
+        "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true),
+        "combat" => new CombatLevelGoal(g.Id, (g.Skills ?? []).Select(s => GameData.Qualify("MelvorBase", s)).ToList(), g.Target ?? 1,
+            g.XpPerHour?.ToDictionary(kv => GameData.Qualify("MelvorBase", kv.Key), kv => kv.Value, StringComparer.Ordinal), g.Label),
+        _ => new NoteGoal(g.Id, g.Text ?? g.Label ?? ""),
+    };
+
+    // ---- result → DTO ---------------------------------------------------------------------------------------------
+
+    private ObjectRefDto SkillRef(string keyOrEntity)
+    {
+        string entity = keyOrEntity.Contains(':') ? keyOrEntity
+            : CalcView.SkillKeys.FirstOrDefault(s => s.Key == keyOrEntity).Entity ?? keyOrEntity;
+        return new ObjectRefDto(entity, "Skill", Skills.Name(entity), Skills.Icon(entity));
+    }
+
+    private ObjectRefDto ItemRef(string id) => lk.Ref(lk.Data.Get("Item", id) is null ? "Currency" : "Item", id);
+
+    private IReadOnlyList<PlanQuantityDto> Quantities(IReadOnlyDictionary<string, double> q) =>
+        q.Where(kv => Math.Abs(kv.Value) > 1e-9).OrderByDescending(kv => Math.Abs(kv.Value))
+            .Select(kv => new PlanQuantityDto(ItemRef(kv.Key), kv.Value)).ToList();
+
+    private PlanSkillChangeDto Skill(PlanSkillChange s) => new(SkillRef(s.Skill), s.FromLevel, s.ToLevel, s.XpGained);
+
+    private PlanResultDto Dto(PlanResult r, Rates rates) => new(
+        r.Steps.Select(s => Step(s, rates)).ToList(), r.TotalHours, r.Skills.Select(Skill).ToList(),
+        r.Shopping.Select(l => new PlanShoppingDto(ItemRef(l.ItemId), l.Quantity, l.UnitHours, l.UnitHours * l.Quantity)).ToList(),
+        Quantities(r.BankChange), r.Notes);
+
+    private PlanStepDto Step(PlanStep s, Rates rates) => new(
+        s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
+        s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions)).ToList(),
+        s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
+        s.Notes, s.Children.Select(c => Step(c, rates)).ToList());
+
+    // ---- Mastery Guild task → goals -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// One goal per unfinished requirement: crafting a recipe → do it the remaining times; gaining an item → get that
+    /// many (bank not counted: the task counts gains); equipping → get one (bank counts) and a checklist line; anything
+    /// else (kills, conditions) → a checklist line with its progress.
+    /// </summary>
+    public PlanTaskDto? MasteryTask(string taskId)
+    {
+        if (mastery.Task(taskId) is not { } found) return null;
+        var (skill, task) = found;
+        var goals = new List<PlanGoalDto>();
+        string group = "mt:" + task.Id;
+        string groupLabel = $"{Skills.Name(skill)} mastery: {task.Name}";
+        int n = 0;
+        string Id() => $"{group}#{n++}";
+        string? taskSkill = calc.SkillKey(skill);
+        foreach (var r in task.Requirements)
+        {
+            if (r.Met == true) continue;
+            double? remaining = r.Max is { } max ? Math.Max(0, max - (r.Progress ?? 0)) : r.Quantity;
+            string progress = r.Max is { } m ? $" ({r.Progress ?? 0:N0} / {m:N0})" : "";
+            string? rowSkill = r.Ref is { } rf && CalcSourceTypes.Contains(rf.Type) && lk.Skills.SkillOf(rf.Type, rf.Id) is { } ent ? calc.SkillKey(ent) : null;
+            List<string>? matching = r.Kind == "goal" && rowSkill is null && taskSkill is not null && r.Ref is { } cat && r.Ref.Type != "Item"
+                ? MatchingRows(taskSkill, [cat.Id, .. r.Extras.Where(e => e.Ref is not null).Select(e => e.Ref!.Id)]) : null;
+            if (r.Kind == "goal" && rowSkill is not null && remaining is > 0)
+                goals.Add(new PlanGoalDto(Id(), "action", Skill: rowSkill, RowId: r.Ref!.Id, RowName: r.Ref.Name, Count: Math.Ceiling(remaining.Value),
+                    Label: r.Label, Group: group, GroupLabel: groupLabel));
+            else if (matching is { Count: > 0 } && remaining is > 0)
+                goals.Add(new PlanGoalDto(Id(), "action", Skill: taskSkill, Rows: matching, Count: Math.Ceiling(remaining.Value),
+                    Label: r.Label, Group: group, GroupLabel: groupLabel));
+            else if (r.Ref is null && LevelCondition(r.Label) is { } lv)
+                goals.Add(lv.Combat
+                    ? new PlanGoalDto(Id(), "combat", Skills: [lv.Skill], Target: lv.Level, Label: null, Group: group, GroupLabel: groupLabel)
+                    : new PlanGoalDto(Id(), "level", Skill: lv.Skill, Target: lv.Level, Method: "selfsufficient", Group: group, GroupLabel: groupLabel));
+            else if (r.Ref is { Type: "Item" } item && (r.Before ?? "").StartsWith("Equip", StringComparison.Ordinal))
+            {
+                if ((r.Owned ?? 0) < 1)
+                    goals.Add(new PlanGoalDto(Id(), "item", Item: item.Id, Quantity: 1, UseBank: true, Label: r.Label, Group: group, GroupLabel: groupLabel));
+                goals.Add(new PlanGoalDto(Id(), "note", Text: r.Label, Group: group, GroupLabel: groupLabel));
+            }
+            else if ((r.Ref?.Type == "Item" || r.Jump is not null) && remaining is > 0 && r.Kind != "trigger")
+                goals.Add(new PlanGoalDto(Id(), "item", Item: r.Ref?.Type == "Item" ? r.Ref.Id : r.Jump, Quantity: Math.Ceiling(remaining.Value), UseBank: false,
+                    Label: r.Label, Group: group, GroupLabel: groupLabel));
+            else
+                goals.Add(new PlanGoalDto(Id(), "note", Text: r.Label + progress, Group: group, GroupLabel: groupLabel));
+        }
+        if (goals.Count == 0)
+            goals.Add(new PlanGoalDto(Id(), "note", Text: task.State == "Complete" ? "Task already complete." : task.Name, Group: group, GroupLabel: groupLabel));
+        return new PlanTaskDto(task.Id, task.Name, SkillRef(skill), task.Points, goals);
+    }
+
+    /// <summary>
+    /// The skill's calculator rows whose recipe names every one of <paramref name="refs"/> (as its category,
+    /// subcategory, potion group, recipe type… or one of its goal categories): "craft any [Copper Gear] [Melee Weapons]".
+    /// </summary>
+    private List<string> MatchingRows(string skillKey, IReadOnlyList<string> refs)
+    {
+        if (calc.SourceType(skillKey) is not { } type || CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity is not { } entity) return [];
+        var rows = new List<string>();
+        foreach (var o in lk.Data.OfType(type))
+        {
+            if (lk.Skills.SkillOf(type, o.Id) != entity) continue;
+            var values = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var p in o.Json.EnumerateObject())
+                if (p.Value.ValueKind == System.Text.Json.JsonValueKind.String && p.Value.GetString() is { } v) values.Add(v);
+                else if (p.Name == "GoalCategories" && p.Value.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var g in p.Value.EnumerateArray())
+                        if (g.ValueKind == System.Text.Json.JsonValueKind.String && g.GetString() is { } gv) values.Add(gv);
+            if (refs.All(values.Contains)) rows.Add(o.Id);
+        }
+        return rows;
+    }
+
+    /// <summary>"Agility 80": a skill (calculator key, or a combat skill entity) and level, or null.</summary>
+    private (string Skill, int Level, bool Combat)? LevelCondition(string label)
+    {
+        int space = label.LastIndexOf(' ');
+        if (space <= 0 || !int.TryParse(label[(space + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int level)) return null;
+        string name = label[..space];
+        foreach (var (key, entity) in CalcView.SkillKeys)
+            if (Skills.Name(entity) == name) return (key, level, false);
+        foreach (var entity in SimView.TrainableSkills)
+            if (Skills.Name(entity) == name) return (entity, level, true);
+        return null;
+    }
+
+    /// <summary>Source types the calculators have rows for.</summary>
+    private static readonly HashSet<string> CalcSourceTypes =
+    [
+        "WoodcuttingRecipe", "FishingRecipe", "MiningRecipe", "ThievingRecipe", "ArtisanRecipe", "FiremakingRecipe", "CookingRecipe",
+        "AstrologyConstellation", "HerbloreRecipe", "HuntingAnimal", "FarmingRecipe", "RanchingAnimal",
+    ];
+
+    // ---- the calculators for the planner --------------------------------------------------------------------------
+
+    /// <summary>
+    /// The planner's view of the calculators: rows at the plan's levels (a what-if player with the plan's XP; cached
+    /// per skill and level set within one plan), producers from the rate book, unit hours from scratch, combat spots.
+    /// </summary>
+    private sealed class Rates(Lookups lk, CalcView calc, ItemView items, SimView sim, PlayerState state) : IPlanRates
+    {
+        private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
+        private readonly Dictionary<string, IReadOnlyList<PlanRow>> _rows = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (string? Icon, string Type)> _rowInfo = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyDictionary<string, double>?> _combat = new(StringComparer.Ordinal);
+        private IReadOnlyDictionary<string, double?>? _unitHours;
+
+        public string ItemName(string itemId) => lk.NameOf("Item", itemId);
+
+        public string SkillName(string keyOrEntity) =>
+            Skills.Name(keyOrEntity.Contains(':') ? keyOrEntity : SkillEntity(keyOrEntity) ?? keyOrEntity);
+
+        public string? SkillEntity(string skillKey) => CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity;
+
+        public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp)
+        {
+            string levels = string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+            string key = skillKey + "|" + levels;
+            if (_rows.TryGetValue(key, out var cached)) return cached;
+            var table = calc.Table(skillKey, NoOptions, state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
+            IReadOnlyList<PlanRow> rows = table is null ? [] : table.Rows.Select(r =>
+            {
+                _rowInfo[skillKey + "|" + r.Id] = (r.Icon, calc.SourceType(skillKey) ?? "CalcRow");
+                return ToRow(r);
+            }).ToList();
+            return _rows[key] = rows;
+        }
+
+        private static PlanRow ToRow(CalcRowDto r)
+        {
+            double V(string k) => r.Values.TryGetValue(k, out var v) && v is { } d && double.IsFinite(d) ? d : 0;
+            double xp = V("xp");
+            double xpPer = r.Breakdown.FirstOrDefault(b => b.Name == "XP per action")?.Value ?? 0;
+            double actions = V("crafts") > 0 ? V("crafts") : V("runs") > 0 ? V("runs") : xpPer > 0 ? xp / xpPer : 0;
+            var gives = r.Items.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
+                .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
+            // Toolbelt consumables come out of the toolbelt, not the bank: not counted as inputs.
+            var costs = r.Costs.Where(i => i.Item.Type == "Item" && i.PerHour > 0 && !i.When.StartsWith("toolbelt", StringComparison.Ordinal)).GroupBy(i => i.Item.Id)
+                .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
+            return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs);
+        }
+
+        public ObjectRefDto RowRef(string skillKey, string rowId, string name) =>
+            _rowInfo.TryGetValue(skillKey + "|" + rowId, out var i) ? new ObjectRefDto(rowId, i.Type, name, i.Icon) : new ObjectRefDto(rowId, "CalcRow", name, null);
+
+        public IReadOnlyList<PlanProducer> Producers(string itemId) =>
+            calc.Producers(itemId)
+                .Where(e => calc.SourceType(e.Skill) is not { } type || lk.Locations.UnavailableReason(type, e.RowId) is null)
+                .Select(e => new PlanProducer(e.Skill, e.RowId)).ToList();
+
+        public double? UnitHours(string itemId) => (_unitHours ??= items.UnitHoursFromScratch()).GetValueOrDefault(itemId);
+
+        public IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp, CancellationToken cancel)
+        {
+            // The training search works from the save's levels and gear, so one search per skill set serves every level.
+            string key = string.Join(",", skills.Order(StringComparer.Ordinal));
+            if (_combat.TryGetValue(key, out var c)) return c;
+            return _combat[key] = sim.TrainingXpPerHour(skills, cancel);
+        }
+    }
+}

@@ -1,0 +1,246 @@
+using Melvor.Calc.Planning;
+using Melvor.Core.Saves;
+using Melvor.Host;
+
+namespace Melvor.Core.Tests;
+
+public class PlannerTests
+{
+    private const string Smith = "MelvorBase:Smithing";
+    private const string Mine = "MelvorBase:Mining";
+
+    /// <summary>
+    /// A made-up world: mining "ore" (1000 XP/h, 100 ore/h); smithing "bar" (2000 XP/h, 50 bars/h from 100 ore/h,
+    /// level 1) and "fastbar" (4000 XP/h from level 10, same bars and ore).
+    /// </summary>
+    private sealed class FakeRates : IPlanRates
+    {
+        public int RowsCalls;
+        public string ItemName(string itemId) => itemId;
+        public string SkillName(string s) => s;
+        public string? SkillEntity(string key) => key switch { "smithing" => Smith, "mining" => Mine, _ => null };
+
+        public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp)
+        {
+            RowsCalls++;
+            int lv(string s) => ExperienceTable.LevelFromXp(xp.GetValueOrDefault(s));
+            return skillKey switch
+            {
+                "mining" => [new PlanRow("ore", "Ore", true, 1, 1000, 100, D(("ore", 100)), D())],
+                "smithing" =>
+                [
+                    new PlanRow("bar", "Bar", true, 1, 2000, 50, D(("bar", 50)), D(("ore", 100))),
+                    new PlanRow("fastbar", "Fast bar", lv(Smith) >= 10, 10, 4000, 50, D(("bar", 50)), D(("ore", 100))),
+                ],
+                _ => [],
+            };
+        }
+
+        public IReadOnlyList<PlanProducer> Producers(string itemId) => itemId switch
+        {
+            "ore" => [new PlanProducer("mining", "ore")],
+            "bar" => [new PlanProducer("smithing", "bar"), new PlanProducer("smithing", "fastbar")],
+            _ => [],
+        };
+
+        public double? UnitHours(string itemId) => itemId == "ore" ? 0.01 : null;
+
+        public IReadOnlyDictionary<string, double>? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp, CancellationToken cancel) =>
+            skills.ToDictionary(s => s, _ => 10_000.0);
+
+        private static Dictionary<string, double> D(params (string K, double V)[] kv) => kv.ToDictionary(x => x.K, x => x.V, StringComparer.Ordinal);
+    }
+
+    private static Dictionary<string, double> Xp(double smith = 0, double mine = 0) => new(StringComparer.Ordinal) { [Smith] = smith, [Mine] = mine };
+
+    [Fact]
+    public void Level_goal_sums_hours_and_switches_to_the_faster_row_once_unlocked()
+    {
+        var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9 });
+        var r = planner.Run([new SkillLevelGoal("g", "smithing", 15, LevelMethod.Fastest, [])]);
+        var step = Assert.Single(r.Steps);
+        Assert.True(step.Reached);
+        Assert.Equal(2, step.Segments.Count);
+        Assert.Equal("bar", step.Segments[0].RowId);
+        Assert.Equal(1, step.Segments[0].FromLevel);
+        Assert.Equal(10, step.Segments[0].ToLevel);
+        Assert.Equal("fastbar", step.Segments[1].RowId);
+        Assert.Equal(15, step.Segments[1].ToLevel);
+        double expected = ExperienceTable.XpForLevel(10) / 2000 + (ExperienceTable.XpForLevel(15) - ExperienceTable.XpForLevel(10)) / 4000;
+        Assert.Equal(expected, r.TotalHours, 6);
+        var skill = Assert.Single(r.Skills);
+        Assert.Equal(15, skill.ToLevel);
+        Assert.Empty(r.Shopping);
+    }
+
+    [Fact]
+    public void Chosen_rows_restrict_the_pick()
+    {
+        var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9 });
+        var r = planner.Run([new SkillLevelGoal("g", "smithing", 15, LevelMethod.Chosen, ["bar"])]);
+        Assert.All(r.Steps[0].Segments, s => Assert.Equal("bar", s.RowId));
+        Assert.Equal(ExperienceTable.XpForLevel(15) / 2000, r.TotalHours, 6);
+    }
+
+    [Fact]
+    public void Missing_inputs_go_to_the_shopping_list_with_unit_hours()
+    {
+        var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>());
+        var r = planner.Run([new ActionGoal("g", "smithing", ["bar"], 100)]);
+        Assert.Equal(2, r.TotalHours, 6); // 100 crafts at 50/h
+        var line = Assert.Single(r.Shopping);
+        Assert.Equal("ore", line.ItemId);
+        Assert.Equal(200, line.Quantity, 6);
+        Assert.Equal(0.01, line.UnitHours);
+    }
+
+    [Fact]
+    public void Ordered_goals_share_xp_and_bank()
+    {
+        var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>());
+        var r = planner.Run(
+        [
+            new ActionGoal("mine", "mining", ["ore"], 200),   // 2 h, 200 ore into the bank
+            new ActionGoal("smith", "smithing", ["bar"], 100), // spends exactly that ore
+        ]);
+        Assert.Empty(r.Shopping);
+        Assert.Equal(200, r.Steps[1].FromBank["ore"], 6);
+        Assert.Equal(100, r.BankChange["bar"], 6);
+        Assert.False(r.BankChange.ContainsKey("ore"));
+    }
+
+    [Fact]
+    public void Item_goal_gets_its_inputs_first()
+    {
+        var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>());
+        var r = planner.Run([new ItemGoal("g", "bar", 50, UseBank: true)]);
+        var step = Assert.Single(r.Steps);
+        Assert.True(step.Reached);
+        var child = Assert.Single(step.Children);
+        Assert.Equal("ore", child.ItemId);
+        Assert.Equal(1, child.Hours, 6);     // 100 ore at 100/h
+        Assert.Equal(1, step.Hours, 6);      // 50 bars at 50/h
+        Assert.Equal(2, r.TotalHours, 6);
+        Assert.Empty(r.Shopping);
+    }
+
+    [Fact]
+    public void Item_goal_uses_the_bank_when_allowed_and_not_otherwise()
+    {
+        var bank = new Dictionary<string, double> { ["bar"] = 30, ["ore"] = 1e9 };
+        var a = new Planner(new FakeRates(), Xp(), bank).Run([new ItemGoal("g", "bar", 50, UseBank: true)]);
+        Assert.Equal(20.0 / 50, a.TotalHours, 6);
+        var b = new Planner(new FakeRates(), Xp(), bank).Run([new ItemGoal("g", "bar", 50, UseBank: false)]);
+        Assert.Equal(1, b.TotalHours, 6);
+    }
+
+    [Fact]
+    public void Locked_action_is_reported_not_reached()
+    {
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run([new ActionGoal("g", "smithing", ["fastbar"], 10)]);
+        Assert.False(r.Steps[0].Reached);
+        Assert.Contains(r.Steps[0].Notes, n => n.Contains("unlocked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Combat_goal_uses_the_given_rates()
+    {
+        var rates = new Dictionary<string, double> { ["MelvorBase:Attack"] = 20_000, ["MelvorBase:Hitpoints"] = 5_000 };
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>())
+            .Run([new CombatLevelGoal("g", ["MelvorBase:Attack"], 30, rates, null)]);
+        Assert.Equal(ExperienceTable.XpForLevel(30) / 20_000, r.TotalHours, 6);
+        Assert.Contains(r.Skills, s => s.Skill == "MelvorBase:Hitpoints" && s.XpGained > 0);
+    }
+
+    [Fact]
+    public void Rows_are_asked_once_per_level_not_per_segment_merge()
+    {
+        var fake = new FakeRates();
+        new Planner(fake, Xp(), new Dictionary<string, double> { ["ore"] = 1e9 }).Run([new SkillLevelGoal("g", "smithing", 20, LevelMethod.Fastest, [])]);
+        Assert.InRange(fake.RowsCalls, 19, 21);
+    }
+
+    // ---- real data and save ----------------------------------------------------------------------------------------
+
+    private static (PlannerView Planner, SaveWatcher Watch) Setup()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
+        watch.Poll();
+        var view = new ItemView(lk, watch);
+        var enemies = new EnemyView(lk, view);
+        var calc = new CalcView(lk, watch);
+        view.Calc = calc;
+        var combat = new CombatView(lk, enemies, watch);
+        var sim = new SimView(lk, watch, combat, enemies) { Calc = calc };
+        var mastery = new MasteryView(lk, watch, enemies);
+        return (new PlannerView(lk, watch, calc, view, sim, mastery), watch);
+    }
+
+    private static PlanResultDto Run(PlannerView planner, params PlanGoalDto[] goals)
+    {
+        var s = planner.Start(new PlanRequestDto(goals));
+        var deadline = DateTime.UtcNow.AddMinutes(2);
+        while (planner.Status(s.JobId) is { Finished: false } && DateTime.UtcNow < deadline) Thread.Sleep(20);
+        var done = planner.Status(s.JobId)!;
+        Assert.Null(done.Error);
+        return done.Result!;
+    }
+
+    // Woodcutting five levels up by the fastest tree: segments chain level to level, and the hours are positive.
+    [SaveFact]
+    public void Real_level_plan_chains_segments()
+    {
+        var (planner, watch) = Setup();
+        try
+        {
+            int level = ExperienceTable.LevelFromXp(new Melvor.Core.Progress.PlayerState(watch.Current!, TestEnv.Data).Xp.GetValueOrDefault("MelvorBase:Woodcutting"));
+            if (level >= Planner.LevelCap - 5) return;
+            var r = Run(planner, new PlanGoalDto("g", "level", Skill: "woodcutting", Target: level + 5, Method: "fastest"));
+            var step = Assert.Single(r.Steps);
+            Assert.True(step.Reached, string.Join("; ", step.Notes));
+            Assert.True(r.TotalHours > 0);
+            Assert.Equal(level, step.Segments[0].FromLevel);
+            Assert.Equal(level + 5, step.Segments[^1].ToLevel);
+            for (int i = 1; i < step.Segments.Count; i++) Assert.Equal(step.Segments[i - 1].ToLevel, step.Segments[i].FromLevel);
+        }
+        finally { watch.Dispose(); }
+    }
+
+    // A copper bar from nothing: the plan mines its ores first (children), then smelts.
+    [SaveFact]
+    public void Real_item_plan_expands_into_its_inputs()
+    {
+        var (planner, watch) = Setup();
+        try
+        {
+            var r = Run(planner, new PlanGoalDto("g", "item", Item: "MelvorBase:CopperBar", Quantity: 10, UseBank: false));
+            var step = Assert.Single(r.Steps);
+            Assert.True(step.Hours > 0, string.Join("; ", step.Notes));
+            Assert.NotEmpty(step.Children);
+        }
+        finally { watch.Dispose(); }
+    }
+
+    // Every Mastery Guild task of every skill expands into at least one goal, each with a kind the planner knows.
+    [SaveFact]
+    public void Mastery_tasks_expand_into_goals()
+    {
+        var (planner, watch) = Setup();
+        try
+        {
+            var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+            var mastery = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch)));
+            var tasks = mastery.List().SelectMany(s => mastery.Detail(s.Id)!.Tasks.Take(8)).ToList();
+            Assert.NotEmpty(tasks);
+            foreach (var t in tasks)
+            {
+                var dto = planner.MasteryTask(t.Id);
+                Assert.NotNull(dto);
+                Assert.NotEmpty(dto.Goals);
+                Assert.All(dto.Goals, g => Assert.Contains(g.Kind, new[] { "level", "action", "item", "combat", "note" }));
+            }
+        }
+        finally { watch.Dispose(); }
+    }
+}

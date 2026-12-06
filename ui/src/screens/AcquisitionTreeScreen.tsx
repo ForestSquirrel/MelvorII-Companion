@@ -11,6 +11,8 @@ import { WaysPopup } from "../components/WaysPopup";
 import { useGameData } from "../data/GameDataContext";
 import { formatNumber } from "../lib/format";
 import { countTreeNodes } from "../mock/tree";
+import { AddToPlanButton } from "../components/AddToPlanButton";
+import { newGoalId } from "../data/planStore";
 
 // ---------- Node data ----------
 
@@ -557,6 +559,11 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }
               Wine (automation)
             </label>
           </div>
+          <AddToPlanButton
+            label={`+ Plan: get ×${options.quantity}`}
+            title="A goal to get this amount: the Planner makes it the fastest way, inputs first"
+            goals={() => [{ id: newGoalId(), kind: "item", item: item.id, quantity: options.quantity, useBank: true }]}
+          />
           <button type="button" className="btn btn--ghost" onClick={onBack}>
             ← Item detail
           </button>

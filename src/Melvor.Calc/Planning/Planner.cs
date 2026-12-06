@@ -1,0 +1,427 @@
+using Melvor.Core.Saves;
+
+namespace Melvor.Calc.Planning;
+
+/// <summary>
+/// Works out an ordered plan of goals against the calculators, deterministically and piecewise: rates are recomputed
+/// at every level boundary (and every unlock that comes with it), so a goal that levels a skill speeds itself up, and
+/// later goals start from the XP and bank the earlier ones left.
+/// </summary>
+public sealed class Planner
+{
+    /// <summary>Highest level the planner aims for (the XP table's cap).</summary>
+    public const int LevelCap = 120;
+    private const int MaxSegments = 20_000;
+    private const int MaxItemDepth = 6;
+    /// <summary>Combat rates without a snapshot are re-searched every this many levels.</summary>
+    private const int CombatRefreshLevels = 5;
+
+    private readonly IPlanRates _rates;
+    private readonly Dictionary<string, double> _xp;
+    private readonly Dictionary<string, double> _bank;
+    private readonly Dictionary<string, double> _startBank;
+    private readonly Dictionary<string, double> _startXp;
+    private readonly CancellationToken _cancel;
+
+    public Planner(IPlanRates rates, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, double> bank, CancellationToken cancel = default)
+    {
+        _rates = rates;
+        _xp = new(xp, StringComparer.Ordinal);
+        _bank = new(bank, StringComparer.Ordinal);
+        _startXp = new(xp, StringComparer.Ordinal);
+        _startBank = new(bank, StringComparer.Ordinal);
+        _cancel = cancel;
+    }
+
+    /// <summary>Runs every goal in order; <paramref name="progress"/> gets (goals done, total).</summary>
+    public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<int, int>? progress = null)
+    {
+        var steps = new List<PlanStep>();
+        for (int i = 0; i < goals.Count; i++)
+        {
+            _cancel.ThrowIfCancellationRequested();
+            steps.Add(Solve(goals[i]));
+            progress?.Invoke(i + 1, goals.Count);
+        }
+
+        var skills = _xp.Where(kv => kv.Value != _startXp.GetValueOrDefault(kv.Key))
+            .Select(kv => new PlanSkillChange(kv.Key, Level(_startXp.GetValueOrDefault(kv.Key)), Level(kv.Value), kv.Value - _startXp.GetValueOrDefault(kv.Key)))
+            .OrderBy(s => s.Skill, StringComparer.Ordinal).ToList();
+        var missing = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var s in steps) Collect(s, missing);
+        var shopping = missing.Where(kv => kv.Value > 1e-9).OrderByDescending(kv => kv.Value)
+            .Select(kv => new PlanShoppingLine(kv.Key, kv.Value, _rates.UnitHours(kv.Key))).ToList();
+        var change = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var id in _bank.Keys.Union(_startBank.Keys))
+        {
+            double d = Math.Max(0, _bank.GetValueOrDefault(id)) - _startBank.GetValueOrDefault(id);
+            if (Math.Abs(d) > 1e-9) change[id] = d;
+        }
+        var notes = new List<string>
+        {
+            "Expected values: rates are recomputed at every level up; modifiers that come from levels (if any) stay as in the save.",
+            "Toolbelt consumables (potions…) are used as equipped and not counted as inputs.",
+        };
+        return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes);
+
+        static void Collect(PlanStep s, Dictionary<string, double> into)
+        {
+            foreach (var (k, v) in s.Missing) into[k] = into.GetValueOrDefault(k) + v;
+            foreach (var c in s.Children) Collect(c, into);
+        }
+    }
+
+    private static int Level(double xp) => ExperienceTable.LevelFromXp(xp, LevelCap);
+
+    private PlanStep Solve(PlanGoal goal) => goal switch
+    {
+        SkillLevelGoal g => SolveLevel(g),
+        ActionGoal g => SolveAction(g),
+        ItemGoal g => SolveItem(g.Id, g.ItemId, g.Quantity, g.UseBank, 0, []),
+        CombatLevelGoal g => SolveCombat(g),
+        NoteGoal g => new PlanStep { GoalId = g.Id, Title = g.Text },
+        _ => throw new ArgumentException($"Unknown goal {goal.GetType().Name}"),
+    };
+
+    // ---- the piecewise loop -------------------------------------------------------------------------------------
+
+    /// <summary>What a run of one skill stops on: an XP total, an action count, or a quantity of an item made.</summary>
+    private abstract record Stop
+    {
+        public sealed record Xp(double Total) : Stop;
+        public sealed record Actions(double Count) : Stop;
+        public sealed record Made(string ItemId, double Quantity) : Stop;
+    }
+
+    /// <summary>
+    /// Runs a skill from the planner's XP until <paramref name="stop"/>, picking a row at each level with
+    /// <paramref name="pick"/> (null: stuck). Items gained go to the bank, items spent come out of it (what it lacks is Missing).
+    /// </summary>
+    private void RunSkill(PlanStep step, string skillKey, Stop stop, Func<IReadOnlyList<PlanRow>, PlanRow?> pick)
+    {
+        string? entity = _rates.SkillEntity(skillKey);
+        if (entity is null)
+        {
+            step.Reached = false;
+            step.Notes.Add($"Unknown skill \"{skillKey}\".");
+            return;
+        }
+        double startXp = _xp.GetValueOrDefault(entity);
+        double done = 0;
+        double target = stop switch
+        {
+            Stop.Xp x => x.Total - startXp,
+            Stop.Actions a => a.Count,
+            Stop.Made m => m.Quantity,
+            _ => 0,
+        };
+        for (int guard = 0; done < target - 1e-9; guard++)
+        {
+            _cancel.ThrowIfCancellationRequested();
+            if (guard > MaxSegments)
+            {
+                step.Reached = false;
+                step.Notes.Add("Stopped: too many steps.");
+                break;
+            }
+            double xp = _xp.GetValueOrDefault(entity);
+            int level = Level(xp);
+            var row = pick(_rates.Rows(skillKey, _xp));
+            if (row is null)
+            {
+                step.Reached = false;
+                step.Notes.Add($"No usable {skillKey} action at level {level}.");
+                break;
+            }
+            double rate = stop switch
+            {
+                Stop.Xp => row.XpPerHour,
+                Stop.Actions => row.ActionsPerHour,
+                Stop.Made m => row.Gives.GetValueOrDefault(m.ItemId),
+                _ => 0,
+            };
+            if (!(rate > 0) || !double.IsFinite(rate))
+            {
+                step.Reached = false;
+                step.Notes.Add($"{row.Name} makes no progress at level {level}.");
+                break;
+            }
+            double hours = (target - done) / rate;
+            bool levelUp = false;
+            if (level < LevelCap && row.XpPerHour > 0)
+            {
+                double toNext = (ExperienceTable.XpForLevel(level + 1) - xp) / row.XpPerHour;
+                if (toNext < hours)
+                {
+                    hours = Math.Max(0, toNext);
+                    levelUp = true;
+                }
+            }
+            done += rate * hours;
+            double newXp = xp + row.XpPerHour * hours;
+            if (levelUp) newXp = Math.Max(newXp, ExperienceTable.XpForLevel(level + 1));
+            _xp[entity] = newXp;
+            Apply(step, row, hours);
+            AddSegment(step, new PlanSegment(skillKey, row.RowId, row.Name, level, Level(newXp), row.XpPerHour, hours, row.ActionsPerHour * hours));
+        }
+        double endXp = _xp.GetValueOrDefault(entity);
+        if (endXp != startXp) AddSkill(step, entity, startXp, endXp);
+    }
+
+    /// <summary>Items gained and spent over <paramref name="hours"/> of a row, through the bank.</summary>
+    private void Apply(PlanStep step, PlanRow row, double hours)
+    {
+        step.Hours += hours;
+        foreach (var (id, perHour) in row.Gives)
+        {
+            double q = perHour * hours;
+            if (q <= 0) continue;
+            step.Produced[id] = step.Produced.GetValueOrDefault(id) + q;
+            _bank[id] = _bank.GetValueOrDefault(id) + q;
+        }
+        foreach (var (id, perHour) in row.Costs)
+        {
+            double q = perHour * hours;
+            if (q <= 0) continue;
+            step.Consumed[id] = step.Consumed.GetValueOrDefault(id) + q;
+            double have = Math.Max(0, _bank.GetValueOrDefault(id));
+            double take = Math.Min(have, q);
+            _bank[id] = have - take;
+            if (take > 0) step.FromBank[id] = step.FromBank.GetValueOrDefault(id) + take;
+            if (q - take > 1e-9) step.Missing[id] = step.Missing.GetValueOrDefault(id) + (q - take);
+        }
+    }
+
+    /// <summary>Adds a segment, merged into the previous one when it is the same row (levels just extend).</summary>
+    private static void AddSegment(PlanStep step, PlanSegment seg)
+    {
+        if (step.Segments.Count > 0 && step.Segments[^1] is var last && last.Skill == seg.Skill && last.RowId == seg.RowId)
+        {
+            double hours = last.Hours + seg.Hours;
+            double xpRate = hours > 0 ? (last.XpPerHour * last.Hours + seg.XpPerHour * seg.Hours) / hours : seg.XpPerHour;
+            step.Segments[^1] = last with { ToLevel = seg.ToLevel, Hours = hours, XpPerHour = xpRate, Actions = last.Actions + seg.Actions };
+        }
+        else step.Segments.Add(seg);
+    }
+
+    private static void AddSkill(PlanStep step, string entity, double from, double to)
+    {
+        int i = step.Skills.FindIndex(s => s.Skill == entity);
+        if (i < 0) step.Skills.Add(new PlanSkillChange(entity, Level(from), Level(to), to - from));
+        else step.Skills[i] = step.Skills[i] with { ToLevel = Level(to), XpGained = step.Skills[i].XpGained + (to - from) };
+    }
+
+    // ---- goals --------------------------------------------------------------------------------------------------
+
+    private PlanStep SolveLevel(SkillLevelGoal g)
+    {
+        int target = Math.Clamp(g.Target, 1, LevelCap);
+        var step = new PlanStep { GoalId = g.Id, Title = $"{_rates.SkillName(g.Skill)} → level {target}", Skill = g.Skill };
+        string? entity = _rates.SkillEntity(g.Skill);
+        if (entity is not null && Level(_xp.GetValueOrDefault(entity)) >= target)
+        {
+            step.Notes.Add("Already at or above this level.");
+            return step;
+        }
+        var chosen = g.Rows.ToHashSet(StringComparer.Ordinal);
+        if (g.Method == LevelMethod.Chosen && chosen.Count == 0)
+        {
+            step.Reached = false;
+            step.Notes.Add("No action chosen.");
+            return step;
+        }
+        Func<PlanRow, double> score = g.Method == LevelMethod.SelfSufficient ? SelfSufficientScore : r => r.XpPerHour;
+        RunSkill(step, g.Skill, new Stop.Xp(ExperienceTable.XpForLevel(target)), rows =>
+            rows.Where(r => r.Unlocked && r.XpPerHour > 0 && (g.Method != LevelMethod.Chosen || chosen.Contains(r.RowId)))
+                .Select(r => (Row: r, Score: score(r))).Where(x => x.Score > 0).MaxBy(x => x.Score).Row);
+        return step;
+    }
+
+    /// <summary>XP per hour of total time: the row's time plus, per hour of it, the hours to get its inputs from scratch.</summary>
+    /// <remarks>An input no skilling action makes rules the row out, unless the bank holds an hour of it.</remarks>
+    private double SelfSufficientScore(PlanRow r)
+    {
+        double extra = 0;
+        foreach (var (id, perHour) in r.Costs)
+        {
+            if (_rates.UnitHours(id) is { } h && double.IsFinite(h)) extra += perHour * h;
+            else if (_bank.GetValueOrDefault(id) < perHour) return 0;
+        }
+        return r.XpPerHour / (1 + extra);
+    }
+
+    private PlanStep SolveAction(ActionGoal g)
+    {
+        var ids = g.Rows.ToHashSet(StringComparer.Ordinal);
+        var step = new PlanStep { GoalId = g.Id, Title = $"{string.Join(" / ", g.Rows)} × {g.Count:N0}", Skill = g.Skill, RowId = g.Rows.Count == 1 ? g.Rows[0] : null };
+        var names = new List<string>();
+        RunSkill(step, g.Skill, new Stop.Actions(Math.Max(0, g.Count)), rows =>
+        {
+            var mine = rows.Where(r => ids.Contains(r.RowId)).ToList();
+            if (names.Count == 0) names.AddRange(mine.Select(r => r.Name));
+            return mine.Where(r => r.Unlocked && r.ActionsPerHour > 0).MaxBy(r => r.ActionsPerHour);
+        });
+        if (names.Count == 0)
+        {
+            step.Notes.Add($"Action not found in {_rates.SkillName(g.Skill)}.");
+            return step;
+        }
+        if (!step.Reached) step.Notes.Add(names.Count == 1 ? $"{names[0]} isn't unlocked yet — add a level goal before it." : "None of these is unlocked yet — add a level goal before it.");
+        string what = names.Count == 1 ? names[0] : names.Count <= 3 ? string.Join(" / ", names) : $"any of {names.Count} {_rates.SkillName(g.Skill)} actions";
+        return Retitle(step, $"{what} × {g.Count:N0}");
+    }
+
+    private static PlanStep Retitle(PlanStep s, string title)
+    {
+        var copy = new PlanStep { GoalId = s.GoalId, Title = title, Hours = s.Hours, Reached = s.Reached, ItemId = s.ItemId, Skill = s.Skill, RowId = s.RowId };
+        copy.Segments.AddRange(s.Segments);
+        copy.Skills.AddRange(s.Skills);
+        foreach (var (k, v) in s.Consumed) copy.Consumed[k] = v;
+        foreach (var (k, v) in s.Produced) copy.Produced[k] = v;
+        foreach (var (k, v) in s.Missing) copy.Missing[k] = v;
+        foreach (var (k, v) in s.FromBank) copy.FromBank[k] = v;
+        copy.Notes.AddRange(s.Notes);
+        copy.Children.AddRange(s.Children);
+        return copy;
+    }
+
+    /// <summary>
+    /// Gets an item: from the bank (when allowed), then by the calculator row that makes it fastest at the current
+    /// levels, after first getting that row's inputs the same way (up to <see cref="MaxItemDepth"/> deep). Items no
+    /// calculator makes (drops, shop…) go to the shopping list.
+    /// </summary>
+    private PlanStep SolveItem(string goalId, string itemId, double quantity, bool useBank, int depth, HashSet<string> visiting)
+    {
+        var step = new PlanStep { GoalId = goalId, Title = $"{_rates.ItemName(itemId)} × {Math.Ceiling(quantity - 1e-9):N0}", ItemId = itemId };
+        double need = Math.Max(0, quantity);
+        if (useBank)
+        {
+            // What is owned already counts (and stays in the bank: an item goal is "have N").
+            double have = Math.Max(0, _bank.GetValueOrDefault(itemId));
+            double covered = Math.Min(have, need);
+            if (covered > 0)
+            {
+                step.FromBank[itemId] = covered;
+                need -= covered;
+            }
+        }
+        if (need <= 1e-9) return step;
+
+        var best = depth >= MaxItemDepth || visiting.Contains(itemId) ? null : BestProducer(itemId);
+        if (best is null)
+        {
+            step.Missing[itemId] = need;
+            step.Reached = false;
+            step.Notes.Add(depth >= MaxItemDepth ? "Too deep: bought or gathered outside the plan."
+                : visiting.Contains(itemId) ? "Made from itself: get it outside the plan."
+                : "No skilling action available makes this: see the acquisition tree.");
+            return step;
+        }
+        var (skill, row) = best.Value;
+        visiting.Add(itemId);
+        try
+        {
+            // Inputs first, for the amount the current rates need (more preservation later only leaves some over).
+            double perUnitHours = 1 / row.Gives[itemId];
+            foreach (var (input, perHour) in row.Costs)
+            {
+                double q = perHour * perUnitHours * need;
+                double inBank = Math.Max(0, _bank.GetValueOrDefault(input));
+                if (q - inBank <= 1e-9) continue;
+                var child = SolveItem(goalId, input, q - inBank, false, depth + 1, visiting);
+                step.Children.Add(child);
+            }
+            // The made items go to the bank (RunSkill), for the step that needed them or for later goals.
+            RunSkill(step, skill, new Stop.Made(itemId, need), rows =>
+                rows.FirstOrDefault(r => r.RowId == row.RowId && r.Unlocked) is { } r && r.Gives.GetValueOrDefault(itemId) > 0 ? r : null);
+        }
+        finally { visiting.Remove(itemId); }
+        return step;
+    }
+
+    /// <summary>The unlocked calculator row making the most of the item per hour at the current levels.</summary>
+    private (string Skill, PlanRow Row)? BestProducer(string itemId)
+    {
+        (string, PlanRow)? best = null;
+        double bestRate = 0;
+        foreach (var p in _rates.Producers(itemId))
+        {
+            var row = _rates.Rows(p.Skill, _xp).FirstOrDefault(r => r.RowId == p.RowId);
+            double rate = row is { Unlocked: true } ? row.Gives.GetValueOrDefault(itemId) : 0;
+            if (rate > bestRate)
+            {
+                bestRate = rate;
+                best = (p.Skill, row!);
+            }
+        }
+        return best;
+    }
+
+    private PlanStep SolveCombat(CombatLevelGoal g)
+    {
+        int target = Math.Clamp(g.Target, 1, LevelCap);
+        var step = new PlanStep { GoalId = g.Id, Title = g.Label ?? $"Combat → level {target}" };
+        if (g.Skills.Count == 0)
+        {
+            step.Reached = false;
+            step.Notes.Add("No combat skill chosen.");
+            return step;
+        }
+        var start = _xp.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        var rates = g.XpPerHour;
+        int refreshAt = -1;
+        double goalXp = ExperienceTable.XpForLevel(target);
+        for (int guard = 0; guard < MaxSegments; guard++)
+        {
+            _cancel.ThrowIfCancellationRequested();
+            var behind = g.Skills.Where(s => _xp.GetValueOrDefault(s) < goalXp).ToList();
+            if (behind.Count == 0) break;
+            int lowest = behind.Min(s => Level(_xp.GetValueOrDefault(s)));
+            if (g.XpPerHour is null && (rates is null || lowest >= refreshAt))
+            {
+                rates = _rates.CombatXpPerHour(g.Skills, _xp, _cancel);
+                refreshAt = lowest + CombatRefreshLevels;
+                if (rates is null)
+                {
+                    step.Reached = false;
+                    step.Notes.Add("No training spot found for these skills.");
+                    break;
+                }
+            }
+            // Next stop: the first level boundary among the skills still training (or their goal).
+            double hours = double.PositiveInfinity;
+            foreach (var s in behind)
+            {
+                double r = rates!.GetValueOrDefault(s);
+                if (r <= 0) continue;
+                double xp = _xp.GetValueOrDefault(s);
+                double next = Math.Min(goalXp, ExperienceTable.XpForLevel(Math.Min(LevelCap, Level(xp) + 1)));
+                if (next <= xp) next = goalXp;
+                hours = Math.Min(hours, (next - xp) / r);
+            }
+            if (double.IsInfinity(hours))
+            {
+                step.Reached = false;
+                step.Notes.Add($"The training spot gives no XP to {string.Join(", ", behind)}.");
+                break;
+            }
+            foreach (var (s, r) in rates!)
+            {
+                double xp = _xp.GetValueOrDefault(s) + r * hours;
+                // Land exactly on boundaries so rounding never leaves a sliver to the next one.
+                if (behind.Contains(s))
+                {
+                    double next = ExperienceTable.XpForLevel(Math.Min(LevelCap, Level(_xp.GetValueOrDefault(s)) + 1));
+                    if (Math.Abs(xp - next) < 1e-6 * Math.Max(1, next)) xp = Math.Max(xp, next);
+                    if (Math.Abs(xp - goalXp) < 1e-6 * Math.Max(1, goalXp)) xp = Math.Max(xp, goalXp);
+                }
+                _xp[s] = xp;
+            }
+            step.Hours += hours;
+        }
+        foreach (var (s, xp) in _xp)
+            if (xp != start.GetValueOrDefault(s)) AddSkill(step, s, start.GetValueOrDefault(s), xp);
+        if (g.XpPerHour is not null) step.Notes.Add("Rates from the training spot as computed (they don't change as levels rise).");
+        return step;
+    }
+}

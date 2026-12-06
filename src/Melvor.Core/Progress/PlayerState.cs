@@ -11,7 +11,7 @@ namespace Melvor.Core.Progress;
 /// </summary>
 public sealed class PlayerState
 {
-    public IReadOnlyDictionary<string, double> Xp { get; }
+    public IReadOnlyDictionary<string, double> Xp { get; private init; }
     public AllStatistics Stats { get; }
     public IReadOnlyDictionary<string, int> ShopPurchases { get; }
     public IReadOnlySet<string> Pets { get; }
@@ -63,9 +63,14 @@ public sealed class PlayerState
         AgilityShortcuts = o.AgilityShortcuts; _data = o._data; _guild = o._guild;
     }
 
-    /// <summary>The same player with quests assumed claimed and/or a quest step assumed active.</summary>
-    public PlayerState With(IEnumerable<string>? claimed = null, (string Quest, int Step)? activeStep = null, Func<string, bool>? canEquip = null) => new(this)
+    /// <summary>
+    /// The same player with quests assumed claimed and/or a quest step assumed active, and/or other skill XP
+    /// (the planner's later levels: level requirements then follow it).
+    /// </summary>
+    public PlayerState With(IEnumerable<string>? claimed = null, (string Quest, int Step)? activeStep = null, Func<string, bool>? canEquip = null,
+        IReadOnlyDictionary<string, double>? xp = null) => new(this)
     {
+        Xp = xp ?? Xp,
         AssumedClaimed = claimed is null ? AssumedClaimed : claimed.ToHashSet(StringComparer.Ordinal),
         AssumedActiveStep = activeStep ?? AssumedActiveStep,
         CanEquip = canEquip ?? CanEquip,

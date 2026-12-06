@@ -8,6 +8,8 @@ import { EffectText } from "../components/EffectText";
 import { useNavigation } from "../data/Navigation";
 import { formatFound, formatNumber, formatOwned, formatPrice } from "../lib/format";
 import { useItemDetail } from "../data/GameDataContext";
+import { AddToPlanButton } from "../components/AddToPlanButton";
+import { newGoalId } from "../data/planStore";
 
 const ROLE_LABELS: Record<EdgeRole, string> = {
   produces: "Produces",
@@ -191,6 +193,13 @@ export function ItemDetailScreen({ item, onShowTree, onBack }: ItemDetailScreenP
               <button type="button" className="btn btn--primary" data-help="detail.tree" onClick={onShowTree}>
                 Show acquisition tree
               </button>
+            ) : null}
+            {!isPet ? (
+              <AddToPlanButton
+                label="+ Plan: get this"
+                title="A goal to get one of this item (change the amount in the Planner)"
+                goals={() => [{ id: newGoalId(), kind: "item", item: item.id, quantity: 1, useBank: true }]}
+              />
             ) : null}
           </div>
         </header>

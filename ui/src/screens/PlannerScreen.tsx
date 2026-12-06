@@ -1,0 +1,671 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { api } from "../api/client";
+import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanStep } from "../api/types";
+import { ItemIcon } from "../components/ItemIcon";
+import { ObjectRefChip } from "../components/ObjectRefChip";
+import { JobProgress } from "../components/combat/JobProgress";
+import { useGameData } from "../data/GameDataContext";
+import { useNavigation } from "../data/Navigation";
+import { useFetch } from "../data/useFetch";
+import {
+  addGoals,
+  cancelPlan,
+  clearPlan,
+  computePlan,
+  moveBlock,
+  moveGoal,
+  newGoalId,
+  planBlocks,
+  planKey,
+  removeGoal,
+  removeGroup,
+  updateGoal,
+  usePlan,
+} from "../data/planStore";
+import { formatHours, formatNumber } from "../lib/format";
+
+const COMBAT_SKILLS: [string, string][] = [
+  ["MelvorBase:Attack", "Attack"],
+  ["MelvorBase:Strength", "Strength"],
+  ["MelvorBase:Defence", "Defence"],
+  ["MelvorBase:Hitpoints", "Hitpoints"],
+  ["MelvorBase:Ranged", "Ranged"],
+  ["MelvorBase:Magic", "Magic"],
+  ["MelvorBase:Prayer", "Prayer"],
+  ["MelvorBase:Slayer", "Slayer"],
+];
+const COMBAT_NAME = Object.fromEntries(COMBAT_SKILLS);
+
+function n(v: number): string {
+  return formatNumber(Math.round(v));
+}
+
+function qty(v: number): string {
+  return formatNumber(Math.ceil(v - 1e-9));
+}
+
+/** Calculator rows per skill (default options, the save's levels), fetched once per save version. */
+const rowCache = new Map<string, Promise<CalcRow[]>>();
+function calcRows(skill: string, version: string): Promise<CalcRow[]> {
+  const key = `${version}|${skill}`;
+  let p = rowCache.get(key);
+  if (!p) {
+    p = api.calc(skill, {}).then((t) => t.rows);
+    p.catch(() => rowCache.delete(key));
+    rowCache.set(key, p);
+  }
+  return p;
+}
+
+function useCalcRows(skill: string | undefined) {
+  const { version } = useGameData();
+  return useFetch(skill ? () => calcRows(skill, version) : null, `${version}|${skill ?? ""}`);
+}
+
+/**
+ * Planner: an ordered list of goals (reach a level, do an action N times, get items, train combat, checklist lines),
+ * worked out on the host one after another (each starts from the levels and bank the previous left): time, the
+ * actions level by level, what is spent and made, and a shopping list of what no step makes. Goals come from here or
+ * from "+ Plan" on other tabs (Mastery tasks, calculator rows, items, training spots).
+ */
+export function PlannerScreen({
+  hostConnected,
+  onOpenCalc,
+}: {
+  hostConnected: boolean;
+  onOpenCalc: (skill: string, row: string) => void;
+}) {
+  const plan = usePlan();
+  const { version } = useGameData();
+  const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
+  const key = planKey(plan.goals, version);
+  const stale = plan.computedFor !== key;
+  const running = !!plan.status && !plan.status.finished;
+
+  // Recompute shortly after the plan or the save changes (a running job is replaced).
+  useEffect(() => {
+    if (!hostConnected || !stale) return;
+    const t = window.setTimeout(() => void computePlan(version), 350);
+    return () => window.clearTimeout(t);
+  }, [hostConnected, stale, version, key]);
+
+  if (!hostConnected) {
+    return (
+      <div className="screen">
+        <div className="empty-state">
+          <div className="empty-state-title">The Planner needs the tool running</div>
+          <div className="empty-state-text">It works plans out with the calculators and your save.</div>
+        </div>
+      </div>
+    );
+  }
+
+  const steps = new Map((plan.result?.steps ?? []).map((s) => [s.goalId, s]));
+  const blocks = planBlocks(plan.goals);
+
+  return (
+    <div className="screen planner-screen">
+      <header className="screen-header">
+        <div>
+          <h1 className="screen-title">Planner</h1>
+          <p className="screen-subtitle">
+            Goals in order, each from the levels and bank the previous ones leave. Add goals here or with “+ Plan” on other tabs.
+          </p>
+        </div>
+        <div className="planner-header-actions">
+          <AddGoalMenu skills={skills.value ?? []} />
+          {plan.goals.length ? (
+            <button type="button" className="btn btn--ghost" data-help="planner.clear" onClick={() => clearPlan()}>
+              Clear plan
+            </button>
+          ) : null}
+        </div>
+      </header>
+      <div className="planner-scroll">
+        {plan.goals.length === 0 ? (
+          <div className="empty-state planner-empty">
+            <div className="empty-state-title">No goals yet</div>
+            <div className="empty-state-text">
+              Add one above, or press “+ Plan” on a Mastery task (Live &amp; Stats → Masteries), a calculator row, an item or a
+              training spot.
+            </div>
+          </div>
+        ) : (
+          <>
+            <PlanSummary result={plan.result} stale={stale} />
+            {running ? (
+              <div className="planner-progress">
+                <JobProgress fraction={plan.status!.fraction}>
+                  Planning… {plan.status!.done} / {plan.status!.total} goals{" "}
+                  <button type="button" className="btn btn--ghost btn--small" onClick={() => cancelPlan()}>
+                    Cancel
+                  </button>
+                </JobProgress>
+              </div>
+            ) : null}
+            {plan.error ? <p className="planner-error">{plan.error}</p> : null}
+            <ol className="planner-goals" data-help="planner.goals">
+              {blocks.map((block, bi) =>
+                block[0].group ? (
+                  <li key={block[0].group} className="planner-group">
+                    <div className="planner-group-head">
+                      <strong>{block[0].groupLabel}</strong>
+                      <span className="planner-group-time">
+                        {formatHours(block.reduce((h, g) => h + (steps.get(g.id)?.totalHours ?? 0), 0))}
+                      </span>
+                      <BlockButtons id={block[0].id} first={bi === 0} last={bi === blocks.length - 1} />
+                      <button type="button" className="btn btn--ghost btn--small" title="Remove this task's goals" onClick={() => removeGroup(block[0].group!)}>
+                        ✕
+                      </button>
+                    </div>
+                    <ol className="planner-goals planner-goals--inner">
+                      {block.map((g, gi) => (
+                        <GoalCard
+                          key={g.id}
+                          goal={g}
+                          step={steps.get(g.id)}
+                          skills={skills.value ?? []}
+                          onOpenCalc={onOpenCalc}
+                          move={
+                            <span className="planner-move">
+                              <button type="button" className="btn btn--ghost btn--small" disabled={gi === 0} title="Earlier in the task" onClick={() => moveGoal(g.id, -1)}>
+                                ↑
+                              </button>
+                              <button type="button" className="btn btn--ghost btn--small" disabled={gi === block.length - 1} title="Later in the task" onClick={() => moveGoal(g.id, 1)}>
+                                ↓
+                              </button>
+                            </span>
+                          }
+                        />
+                      ))}
+                    </ol>
+                  </li>
+                ) : (
+                  <GoalCard
+                    key={block[0].id}
+                    goal={block[0]}
+                    step={steps.get(block[0].id)}
+                    skills={skills.value ?? []}
+                    onOpenCalc={onOpenCalc}
+                    move={<BlockButtons id={block[0].id} first={bi === 0} last={bi === blocks.length - 1} />}
+                  />
+                ),
+              )}
+            </ol>
+            {plan.result?.notes.length ? (
+              <ul className="planner-notes">
+                {plan.result.notes.map((t) => (
+                  <li key={t}>{t}</li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BlockButtons({ id, first, last }: { id: string; first: boolean; last: boolean }) {
+  return (
+    <span className="planner-move" data-help="planner.move">
+      <button type="button" className="btn btn--ghost btn--small" disabled={first} title="Move earlier in the plan" onClick={() => moveBlock(id, -1)}>
+        ↑
+      </button>
+      <button type="button" className="btn btn--ghost btn--small" disabled={last} title="Move later in the plan" onClick={() => moveBlock(id, 1)}>
+        ↓
+      </button>
+    </span>
+  );
+}
+
+// ---- summary ----------------------------------------------------------------------------------------------------
+
+function PlanSummary({ result, stale }: { result?: PlanResult; stale: boolean }) {
+  if (!result) return null;
+  return (
+    <section className={`planner-summary${stale ? " planner-summary--stale" : ""}`} data-help="planner.summary">
+      <div className="planner-total">
+        <span className="planner-total-label">Total time</span>
+        <span className="planner-total-value">{formatHours(result.totalHours)}</span>
+        {result.skills.length ? (
+          <span className="planner-levels">
+            {result.skills.map((s) => (
+              <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
+                <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
+                {s.skill.name} {s.fromLevel}→{s.toLevel}
+              </span>
+            ))}
+          </span>
+        ) : null}
+      </div>
+      {result.shopping.length ? (
+        <div className="planner-shopping" data-help="planner.shopping">
+          <h3>Shopping list — not made by any step</h3>
+          <table className="planner-table">
+            <tbody>
+              {result.shopping.map((l) => (
+                <tr key={l.item.id}>
+                  <td>
+                    <ObjectRefChip objectRef={l.item} quantity={Math.ceil(l.quantity - 1e-9)} />
+                  </td>
+                  <td className="num">{l.hours !== undefined && l.hours !== null ? `≈ ${formatHours(l.hours)} from scratch` : "no skilling source"}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small"
+                      title="Add a goal to get these (its inputs first)"
+                      onClick={() =>
+                        addGoals([{ id: newGoalId(), kind: "item", item: l.item.id, quantity: Math.ceil(l.quantity - 1e-9), useBank: true }])
+                      }
+                    >
+                      + Get these
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {result.bankChange.length ? (
+        <details className="planner-bank">
+          <summary>Bank change over the plan</summary>
+          <Quantities list={result.bankChange} signed />
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
+function Quantities({ list, signed }: { list: PlanQuantity[]; signed?: boolean }) {
+  return (
+    <span className="planner-qty">
+      {list.map((q) => (
+        <span key={q.item.id} className={signed ? (q.quantity < 0 ? "planner-neg" : "planner-pos") : undefined}>
+          <ObjectRefChip objectRef={q.item} />
+          <span className="planner-qty-n">
+            {signed && q.quantity > 0 ? "+" : ""}
+            {signed && q.quantity < 0 ? "−" + qty(-q.quantity) : qty(q.quantity)}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+// ---- goal cards -------------------------------------------------------------------------------------------------
+
+function GoalCard({
+  goal,
+  step,
+  skills,
+  move,
+  onOpenCalc,
+}: {
+  goal: PlanGoal;
+  step?: PlanStep;
+  skills: CalcSkill[];
+  move: ReactNode;
+  onOpenCalc: (skill: string, row: string) => void;
+}) {
+  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", note: "Checklist" }[goal.kind];
+  return (
+    <li className={`planner-goal${step && !step.reached ? " planner-goal--stuck" : ""}`}>
+      <div className="planner-goal-head">
+        <span className="planner-kind">{kindLabel}</span>
+        <div className="planner-goal-edit">
+          <GoalEditor goal={goal} skills={skills} />
+        </div>
+        {step && goal.kind !== "note" ? <span className="planner-goal-time">{formatHours(step.totalHours)}</span> : null}
+        {move}
+        <button type="button" className="btn btn--ghost btn--small" title="Remove this goal" onClick={() => removeGoal(goal.id)}>
+          ✕
+        </button>
+      </div>
+      {goal.label && goal.kind !== "note" ? <div className="planner-goal-label">{goal.label}</div> : null}
+      {step ? <StepView step={step} onOpenCalc={onOpenCalc} /> : null}
+    </li>
+  );
+}
+
+function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?: string; onChange: (key: string) => void }) {
+  return (
+    <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+      {value ? null : <option value="">Skill…</option>}
+      {skills.map((s) => (
+        <option key={s.key} value={s.key}>
+          {s.name} ({s.level})
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function NumberInput({ value, min = 1, max, onChange, width = 70 }: { value?: number; min?: number; max?: number; onChange: (v: number) => void; width?: number }) {
+  const [text, setText] = useState(String(value ?? ""));
+  useEffect(() => setText(String(value ?? "")), [value]);
+  const commit = () => {
+    const v = Math.round(Number(text));
+    if (Number.isFinite(v) && v >= min && (max === undefined || v <= max)) onChange(v);
+    else setText(String(value ?? ""));
+  };
+  return (
+    <input
+      className="planner-num"
+      style={{ width }}
+      inputMode="numeric"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+    />
+  );
+}
+
+function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
+  const set = (patch: Partial<PlanGoal>) => updateGoal(goal.id, patch);
+  switch (goal.kind) {
+    case "level":
+      return (
+        <>
+          <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rows: [] })} />
+          <span>to level</span>
+          <NumberInput value={goal.target} max={120} onChange={(target) => set({ target })} width={52} />
+          <select value={goal.method ?? "fastest"} data-help="planner.method" onChange={(e) => set({ method: e.target.value as PlanGoal["method"] })}>
+            <option value="selfsufficient">fastest, counting inputs</option>
+            <option value="fastest">fastest XP/h (inputs free)</option>
+            <option value="chosen">with chosen actions</option>
+          </select>
+          {goal.method === "chosen" && goal.skill ? <RowPicker skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
+        </>
+      );
+    case "action":
+      return (
+        <>
+          <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rowId: undefined, rowName: undefined, rows: undefined })} />
+          {goal.skill && !goal.rowId && goal.rows?.length ? (
+            <>
+              <span>any of</span>
+              <RowPicker skill={goal.skill} selected={goal.rows} onChange={(rows) => set({ rows })} />
+            </>
+          ) : goal.skill ? (
+            <RowSelect skill={goal.skill} value={goal.rowId} onChange={(r) => set({ rowId: r.id, rowName: r.name, rows: undefined })} />
+          ) : null}
+          <span>×</span>
+          <NumberInput value={goal.count} onChange={(count) => set({ count })} />
+        </>
+      );
+    case "item":
+      return (
+        <>
+          <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
+          <span>×</span>
+          <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
+          <label className="toggle planner-toggle" data-help="planner.useBank" title="Off: every unit is made (a Mastery 'gain' task counts gains, not the bank)">
+            <input type="checkbox" checked={goal.useBank ?? true} onChange={(e) => set({ useBank: e.target.checked })} />
+            count bank
+          </label>
+        </>
+      );
+    case "combat":
+      return (
+        <>
+          <span className="planner-combat-skills">
+            {COMBAT_SKILLS.map(([id, name]) => (
+              <label key={id} className="toggle planner-toggle">
+                <input
+                  type="checkbox"
+                  checked={(goal.skills ?? []).includes(id)}
+                  onChange={(e) =>
+                    set({ skills: e.target.checked ? [...(goal.skills ?? []), id] : (goal.skills ?? []).filter((s) => s !== id), xpPerHour: undefined })
+                  }
+                />
+                {name}
+              </label>
+            ))}
+          </span>
+          <span>to level</span>
+          <NumberInput value={goal.target} max={120} onChange={(target) => set({ target })} width={52} />
+          {goal.xpPerHour ? (
+            <span className="planner-combat-rate" title="XP per hour from the training spot it was added from">
+              at {goal.label ?? "a training spot"}{" "}
+              <button type="button" className="btn btn--ghost btn--small" title="Forget the spot: let the planner search one" onClick={() => set({ xpPerHour: undefined, label: undefined })}>
+                ✕
+              </button>
+            </span>
+          ) : (
+            <span className="planner-hint">best spot with items you have</span>
+          )}
+        </>
+      );
+    case "note":
+      return <input className="planner-note-input" value={goal.text ?? ""} placeholder="Something to do…" onChange={(e) => set({ text: e.target.value })} />;
+  }
+}
+
+function RowSelect({ skill, value, onChange }: { skill: string; value?: string; onChange: (row: CalcRow) => void }) {
+  const rows = useCalcRows(skill);
+  const list = rows.value ?? [];
+  return (
+    <select value={value ?? ""} onChange={(e) => list.find((r) => r.id === e.target.value) && onChange(list.find((r) => r.id === e.target.value)!)}>
+      {value ? null : <option value="">{rows.loading ? "Loading…" : "Action…"}</option>}
+      {value && !list.some((r) => r.id === value) ? <option value={value}>{value}</option> : null}
+      {list.map((r) => (
+        <option key={r.id} value={r.id}>
+          {r.name} (lv {r.levelRequired}){r.unlocked ? "" : " — locked"}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function RowPicker({ skill, selected, onChange }: { skill: string; selected: string[]; onChange: (rows: string[]) => void }) {
+  const rows = useCalcRows(skill);
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const list = (rows.value ?? []).filter((r) => r.name.toLowerCase().includes(q.toLowerCase()));
+  const names = (rows.value ?? []).filter((r) => selected.includes(r.id)).map((r) => r.name);
+  return (
+    <span className="planner-rowpicker">
+      <button type="button" className="btn btn--small" data-help="planner.rows" onClick={() => setOpen((o) => !o)}>
+        {selected.length ? `${selected.length} chosen: ${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""}` : "Choose actions…"}
+      </button>
+      {open ? (
+        <div className="planner-rowpicker-pop">
+          <input autoFocus placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="planner-rowpicker-list">
+            {list.map((r) => (
+              <label key={r.id} className="planner-rowpicker-row">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(r.id)}
+                  onChange={(e) => onChange(e.target.checked ? [...selected, r.id] : selected.filter((x) => x !== r.id))}
+                />
+                <ItemIcon icon={r.icon} name={r.name} size={16} />
+                {r.name} <span className="planner-hint">lv {r.levelRequired}</span>
+              </label>
+            ))}
+          </div>
+          <button type="button" className="btn btn--small" onClick={() => setOpen(false)}>
+            Done
+          </button>
+        </div>
+      ) : null}
+    </span>
+  );
+}
+
+function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string) => void }) {
+  const { items, lookup } = useGameData();
+  const current = value ? lookup(value, "Item") : undefined;
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(!value);
+  const matches = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    if (!s) return [];
+    return items.filter((i: ItemSummary) => i.type === "Item" && i.name.toLowerCase().includes(s)).slice(0, 12);
+  }, [items, q]);
+  if (!open && current)
+    return (
+      <button type="button" className="btn btn--small planner-item-current" title="Change the item" onClick={() => setOpen(true)}>
+        <ItemIcon icon={current.icon} name={current.name} size={16} />
+        {current.name}
+      </button>
+    );
+  return (
+    <span className="planner-itempicker">
+      <input autoFocus placeholder="Item…" value={q} onChange={(e) => setQ(e.target.value)} onBlur={() => window.setTimeout(() => current && setOpen(false), 150)} />
+      {matches.length ? (
+        <div className="planner-itempicker-pop">
+          {matches.map((i) => (
+            <button
+              key={i.id}
+              type="button"
+              className="planner-itempicker-row"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onChange(i.id);
+                setQ("");
+                setOpen(false);
+              }}
+            >
+              <ItemIcon icon={i.icon} name={i.name} size={16} />
+              {i.name}
+              {i.owned ? <span className="planner-hint">{formatNumber(i.owned)} owned</span> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </span>
+  );
+}
+
+// ---- step results -----------------------------------------------------------------------------------------------
+
+function StepView({ step, onOpenCalc, child }: { step: PlanStep; onOpenCalc: (skill: string, row: string) => void; child?: boolean }) {
+  const nav = useNavigation();
+  return (
+    <div className={child ? "planner-step planner-step--child" : "planner-step"}>
+      {child ? (
+        <div className="planner-step-title">
+          {step.item ? <ObjectRefChip objectRef={step.item} /> : null}
+          <span>{step.title}</span>
+          <span className="planner-goal-time">{formatHours(step.totalHours)}</span>
+        </div>
+      ) : null}
+      {step.children.length ? (
+        <div className="planner-children">
+          {step.children.map((c, i) => (
+            <StepView key={i} step={c} onOpenCalc={onOpenCalc} child />
+          ))}
+        </div>
+      ) : null}
+      {step.segments.length ? (
+        <table className="planner-table planner-segments">
+          <tbody>
+            {step.segments.map((s, i) => (
+              <tr key={i}>
+                <td className="planner-seg-lv">
+                  {s.fromLevel === s.toLevel ? `Lv ${s.fromLevel}` : `Lv ${s.fromLevel}→${s.toLevel}`}
+                </td>
+                <td>
+                  <button type="button" className="planner-link" title="Open in Calculators" onClick={() => onOpenCalc(s.skill, s.row.id)}>
+                    <ItemIcon icon={s.row.icon} name={s.row.name} size={16} />
+                    {s.row.name}
+                  </button>
+                </td>
+                <td className="num">{n(s.actions)} actions</td>
+                <td className="num">{n(s.xpPerHour)} XP/h</td>
+                <td className="num">{formatHours(s.hours)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      {step.fromBank.length ? (
+        <div className="planner-line">
+          <span className="planner-line-k">From bank</span>
+          <Quantities list={step.fromBank} />
+        </div>
+      ) : null}
+      {step.consumed.length ? (
+        <div className="planner-line">
+          <span className="planner-line-k">Spends</span>
+          <Quantities list={step.consumed} />
+        </div>
+      ) : null}
+      {step.produced.length ? (
+        <div className="planner-line">
+          <span className="planner-line-k">Makes</span>
+          <Quantities list={step.produced} />
+        </div>
+      ) : null}
+      {step.missing.length ? (
+        <div className="planner-line planner-line--missing">
+          <span className="planner-line-k">Missing</span>
+          <Quantities list={step.missing} />
+          {step.item && step.missing.some((m) => m.item.id === step.item!.id) ? (
+            <button type="button" className="btn btn--ghost btn--small" title="See every way to get it" onClick={() => nav.openItem(step.item!.id)}>
+              Ways to get it
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {!child && step.skills.length ? (
+        <div className="planner-line">
+          <span className="planner-line-k">Levels</span>
+          {step.skills.map((s) => (
+            <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
+              <ItemIcon icon={s.skill.icon} name={s.skill.name} size={14} />
+              {COMBAT_NAME[s.skill.id] ?? s.skill.name} {s.fromLevel}→{s.toLevel}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {step.notes.length ? (
+        <ul className="planner-step-notes">
+          {step.notes.map((t, i) => (
+            <li key={i}>{t}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+// ---- add a goal from scratch ------------------------------------------------------------------------------------
+
+function AddGoalMenu({ skills }: { skills: CalcSkill[] }) {
+  const add = (kind: PlanGoal["kind"]) => {
+    const first = skills[0];
+    const goal: PlanGoal =
+      kind === "level"
+        ? { id: newGoalId(), kind, skill: first?.key, target: Math.min(120, (first?.level ?? 1) + 1), method: "selfsufficient" }
+        : kind === "action"
+          ? { id: newGoalId(), kind, skill: first?.key, count: 100 }
+          : kind === "item"
+            ? { id: newGoalId(), kind, quantity: 1, useBank: true }
+            : kind === "combat"
+              ? { id: newGoalId(), kind, skills: ["MelvorBase:Attack"], target: 50 }
+              : { id: newGoalId(), kind, text: "" };
+    addGoals([goal]);
+  };
+  return (
+    <select
+      className="planner-add"
+      data-help="planner.add"
+      value=""
+      onChange={(e) => {
+        if (e.target.value) add(e.target.value as PlanGoal["kind"]);
+      }}
+    >
+      <option value="">+ Add goal…</option>
+      <option value="level">Reach a skill level</option>
+      <option value="action">Do an action N times</option>
+      <option value="item">Get an item</option>
+      <option value="combat">Train combat skills</option>
+      <option value="note">Checklist line</option>
+    </select>
+  );
+}
