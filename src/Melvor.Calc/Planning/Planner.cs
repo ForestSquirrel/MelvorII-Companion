@@ -79,15 +79,33 @@ public sealed class Planner
 
     private static int Level(double xp) => ExperienceTable.LevelFromXp(xp, LevelCap);
 
-    private PlanStep Solve(PlanGoal goal) => goal switch
+    private PlanStep Solve(PlanGoal goal) => WithSources(goal.Sources, () => goal switch
     {
-        SkillLevelGoal g => SolveLevel(g),
-        ActionGoal g => SolveAction(g),
-        ItemGoal g => WithSources(g.Sources, () => SolveItem(g.Id, g.ItemId, g.Quantity, g.UseBank, 0, [])),
+        SkillLevelGoal g => ExpandMissing(SolveLevel(g)),
+        ActionGoal g => ExpandMissing(SolveAction(g)),
+        ItemGoal g => SolveItem(g.Id, g.ItemId, g.Quantity, g.UseBank, 0, []),
         CombatLevelGoal g => SolveCombat(g),
         NoteGoal g => new PlanStep { GoalId = g.Id, Title = g.Text },
         _ => throw new ArgumentException($"Unknown goal {goal.GetType().Name}"),
-    };
+    });
+
+    /// <summary>
+    /// A level or action step's missing inputs as sub-steps (made, fought for, or got outside the plan, as an item
+    /// goal's are). The step has already spent them, so what a sub-step gets goes to it, not to the bank.
+    /// </summary>
+    private PlanStep ExpandMissing(PlanStep step)
+    {
+        foreach (var (input, q) in step.Missing.OrderByDescending(kv => kv.Value).ToList())
+        {
+            if (q <= 1e-9) continue;
+            step.Children.Add(SolveItem(step.GoalId, input, q, false, 1, []));
+            step.Missing.Remove(input);
+            _bank[input] = Math.Max(0, _bank.GetValueOrDefault(input) - q);
+        }
+        if (step.Children.Count > 0)
+            step.Notes.Add("Inputs the bank lacked are planned as sub-steps (from the step's own rates).");
+        return step;
+    }
 
     /// <summary>Source key: get the item outside the plan (bought, or by hand), so it goes on the shopping list.</summary>
     public const string BuySource = "buy";

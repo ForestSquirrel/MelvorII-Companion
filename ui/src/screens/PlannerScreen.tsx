@@ -916,15 +916,25 @@ function FightView({ step }: { step: PlanStep }) {
     );
   if (!step.droppedBy?.length) return null;
   return (
-    <div className="planner-line" data-help="planner.droppedBy">
-      <span className="planner-line-k">Dropped by</span>
-      {step.droppedBy.map((e) => (
-        <span key={e.id} className="planner-dropper">
-          <ObjectRefChip objectRef={e} />
-          {toggle(e.id)}
-        </span>
-      ))}
-    </div>
+    <>
+      {step.droppedBy.map((e) => {
+        const option = step.sources?.find((o) => o.key === `enemy:${e.id}`);
+        const searched = alwaysBestLoadout || best.has(e.id);
+        const why = option?.available
+          ? `drops ${option.perHour >= 10 ? n(option.perHour) : option.perHour.toFixed(2)}/h — another source is faster`
+          : searched
+            ? "even the best loadout you own can't kill it"
+            : "you can't kill it with your current loadout";
+        return (
+          <div key={e.id} className={option?.available ? "planner-line" : "planner-line planner-line--missing"} data-help="planner.droppedBy">
+            <span className="planner-line-k">Fight</span>
+            <ObjectRefChip objectRef={e} />
+            <span className="planner-hint">{why}</span>
+            {toggle(e.id)}
+          </div>
+        );
+      })}
+    </>
   );
 }
 

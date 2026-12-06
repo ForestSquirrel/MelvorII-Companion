@@ -95,11 +95,25 @@ public class PlannerTests
     }
 
     [Fact]
-    public void Missing_inputs_go_to_the_shopping_list_with_unit_hours()
+    public void Missing_inputs_become_sub_steps()
     {
         var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>());
         var r = planner.Run([new ActionGoal("g", "smithing", ["bar"], 100)]);
-        Assert.Equal(2, r.TotalHours, 6); // 100 crafts at 50/h
+        var step = r.Steps[0];
+        Assert.Equal(2, step.Hours, 6); // 100 crafts at 50/h
+        var ore = Assert.Single(step.Children);
+        Assert.Equal("ore", ore.ItemId);
+        Assert.Equal(2, ore.Hours, 6); // 200 ore at 100/h
+        Assert.Empty(step.Missing);
+        Assert.Empty(r.Shopping);
+        Assert.Equal(0, r.BankChange.GetValueOrDefault("ore"), 6);
+    }
+
+    [Fact]
+    public void Bought_inputs_go_to_the_shopping_list_with_unit_hours()
+    {
+        var goal = new ActionGoal("g", "smithing", ["bar"], 100) { Sources = new Dictionary<string, string> { ["ore"] = Planner.BuySource } };
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run([goal]);
         var line = Assert.Single(r.Shopping);
         Assert.Equal("ore", line.ItemId);
         Assert.Equal(200, line.Quantity, 6);
@@ -236,7 +250,7 @@ public class PlannerTests
     {
         var rates = new FakeRates();
         rates.Fights.Add(new PlanCombatSource("rock", "Rock golem", 100, D(), D(("ore", 10)), D()));
-        var goal = new ItemGoal("g", "ore", 100, false, new Dictionary<string, string> { ["ore"] = "enemy:rock" });
+        var goal = new ItemGoal("g", "ore", 100, false) { Sources = new Dictionary<string, string> { ["ore"] = "enemy:rock" } };
         var step = new Planner(rates, Xp(), D()).Run([goal]).Steps[0];
         Assert.Equal("rock", step.Enemy);
         Assert.Equal("enemy:rock", step.Source);
@@ -246,7 +260,7 @@ public class PlannerTests
     [Fact]
     public void Chosen_source_applies_to_inputs()
     {
-        var goal = new ItemGoal("g", "bar", 50, false, new Dictionary<string, string> { ["ore"] = Planner.BuySource });
+        var goal = new ItemGoal("g", "bar", 50, false) { Sources = new Dictionary<string, string> { ["ore"] = Planner.BuySource } };
         var r = new Planner(new FakeRates(), Xp(), D()).Run([goal]);
         var ore = r.Steps[0].Children.Single();
         Assert.Equal(Planner.BuySource, ore.Source);
@@ -257,7 +271,7 @@ public class PlannerTests
     [Fact]
     public void Unavailable_chosen_source_falls_back()
     {
-        var goal = new ItemGoal("g", "bar", 50, false, new Dictionary<string, string> { ["bar"] = "row:smithing/fastbar" });
+        var goal = new ItemGoal("g", "bar", 50, false) { Sources = new Dictionary<string, string> { ["bar"] = "row:smithing/fastbar" } };
         var step = new Planner(new FakeRates(), Xp(), D(("ore", 1000))).Run([goal]).Steps[0];
         Assert.Equal("row:smithing/bar", step.Source);
         Assert.Contains(step.Notes, n => n.Contains("your choice"));

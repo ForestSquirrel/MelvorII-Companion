@@ -12,7 +12,14 @@ public enum LevelMethod
 }
 
 /// <summary>One goal of a plan. Goals run in order; each starts from the XP and bank the previous ones left.</summary>
-public abstract record PlanGoal(string Id);
+public abstract record PlanGoal(string Id)
+{
+    /// <summary>
+    /// Item → the source to get it by, for the goal's item steps and the inputs it needs ("row:skill/rowId", "enemy:id"
+    /// or <see cref="Planner.BuySource"/>); others take the fastest.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Sources { get; init; }
+}
 
 /// <summary>Reach <see cref="Target"/> in the calculator skill <see cref="Skill"/> ("smithing").</summary>
 public sealed record SkillLevelGoal(string Id, string Skill, int Target, LevelMethod Method, IReadOnlyList<string> Rows) : PlanGoal(Id);
@@ -27,9 +34,7 @@ public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> R
 /// Have <see cref="Quantity"/> of an item (made ones stay in the bank). <see cref="UseBank"/>: what the bank (as the
 /// plan left it) holds counts; otherwise every unit is gained (a Mastery Guild "gain" counts gains, not the bank).
 /// </summary>
-/// <see cref="Sources"/>: item → the source to get it by, at any depth ("row:skill/rowId", "enemy:id" or
-/// <see cref="Planner.BuySource"/>); others take the fastest.
-public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank, IReadOnlyDictionary<string, string>? Sources = null) : PlanGoal(Id);
+public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank) : PlanGoal(Id);
 
 /// <summary>A way to get an item: its key (see <see cref="ItemGoal.Sources"/>), name, the skill (rows), items per hour now, usable now.</summary>
 public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available);

@@ -143,7 +143,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     public bool Cancel(string id) => _job.Cancel(id);
 
-    private static PlanGoal ToGoal(PlanGoalDto g) => g.Kind switch
+    private static PlanGoal ToGoal(PlanGoalDto g) => ToGoalKind(g) with { Sources = g.Sources };
+
+    private static PlanGoal ToGoalKind(PlanGoalDto g) => g.Kind switch
     {
         "level" => new SkillLevelGoal(g.Id, g.Skill ?? "", g.Target ?? 1, g.Method switch
         {
@@ -152,7 +154,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             _ => LevelMethod.Fastest,
         }, g.Rows ?? []),
         "action" => new ActionGoal(g.Id, g.Skill ?? "", g.RowId is { } one ? [one] : g.Rows ?? [], g.Count ?? 0),
-        "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true, g.Sources),
+        "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true),
         "combat" => new CombatLevelGoal(g.Id, (g.Skills ?? []).Select(s => GameData.Qualify("MelvorBase", s)).ToList(), g.Target ?? 1,
             g.XpPerHour?.ToDictionary(kv => GameData.Qualify("MelvorBase", kv.Key), kv => kv.Value, StringComparer.Ordinal), g.Label),
         _ => new NoteGoal(g.Id, g.Text ?? g.Label ?? ""),
