@@ -6609,3 +6609,15 @@ button.sync-badge:focus-visible,
 .planner-source {
   max-width: 420px;
 }
+
+.planner-always {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.planner-confirm {
+  max-width: 520px;
+}

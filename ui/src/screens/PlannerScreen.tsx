@@ -25,6 +25,7 @@ import {
   usePlan,
   bestLoadoutEnemies,
   setBestLoadout,
+  setAlwaysBestLoadout,
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 
@@ -143,7 +144,8 @@ export function PlannerScreen({
         }
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
-  const key = planKey(plan.goals);
+  const key = planKey(plan.goals, plan.alwaysBestLoadout);
+  const [confirmBest, setConfirmBest] = useState(false);
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
   const saveChanged = !stale && !!plan.result && !!plan.computedVersion && plan.computedVersion !== version;
@@ -178,6 +180,24 @@ export function PlannerScreen({
 
   return (
     <div className="screen planner-screen">
+      {confirmBest ? (
+        <ConfirmDialog
+          title="Always use the best loadout?"
+          confirm="Enable"
+          onConfirm={() => {
+            setConfirmBest(false);
+            setAlwaysBestLoadout(true);
+          }}
+          onCancel={() => setConfirmBest(false)}
+        >
+          <p>
+            Every fight in the plan will use the best loadout you own, searched automatically for each enemy that drops an item a goal
+            needs (up to 4 enemies per item). Each search takes several seconds, so this can slow the Planner down significantly — the
+            first time, and again whenever your combat levels or gear change.
+          </p>
+          <p className="sim-hint">Without it, fights use your current gear, and “Find best loadout” searches only the enemies you pick.</p>
+        </ConfirmDialog>
+      ) : null}
       <header className="screen-header">
         <div>
           <h1 className="screen-title">Planner</h1>
@@ -186,6 +206,14 @@ export function PlannerScreen({
           </p>
         </div>
         <div className="planner-header-actions">
+          <label className="planner-always" data-help="planner.alwaysBest">
+            <input
+              type="checkbox"
+              checked={plan.alwaysBestLoadout}
+              onChange={(e) => (e.target.checked ? setConfirmBest(true) : setAlwaysBestLoadout(false))}
+            />
+            Always use best loadout
+          </label>
           <AddGoalMenu skills={skills.value ?? []} />
           {plan.goals.length ? (
             <button type="button" className="btn btn--ghost" data-help="planner.clear" onClick={() => clearPlan()}>
@@ -769,6 +797,53 @@ function StepView({
   );
 }
 
+/** A small yes/no modal (backdrop click or Escape cancels). */
+function ConfirmDialog({
+  title,
+  confirm,
+  onConfirm,
+  onCancel,
+  children,
+}: {
+  title: string;
+  confirm: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  return (
+    <div className="modal-backdrop" onMouseDown={onCancel}>
+      <div
+        className="modal planner-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="planner-confirm-title"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <header className="modal-head">
+          <h2 className="panel-title" id="planner-confirm-title">
+            {title}
+          </h2>
+        </header>
+        <div className="modal-body">{children}</div>
+        <footer className="update-modal-actions">
+          <button type="button" className="btn btn--ghost" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn--primary" onClick={onConfirm} autoFocus>
+            {confirm}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
 /**
  * How the step gets its item: the fastest by default, or your choice of any calculator row or enemy that gives it, or
  * "outside the plan" (shopping list). Saved on the goal, for this item wherever the goal needs it.
@@ -810,18 +885,19 @@ function sourceName(step: PlanStep): string {
 
 /** An item step's enemy: the fight (kills, gear) or, when it doesn't fight, who drops the item; best-loadout toggles. */
 function FightView({ step }: { step: PlanStep }) {
-  const { goals } = usePlan();
+  const { goals, alwaysBestLoadout } = usePlan();
   const best = bestLoadoutEnemies(goals);
-  const toggle = (enemyId: string) => (
-    <button
-      type="button"
-      className="btn btn--ghost btn--small"
-      data-help="planner.bestLoadout"
-      onClick={() => setBestLoadout(step.goalId, enemyId, !best.has(enemyId))}
-    >
-      {best.has(enemyId) ? "Use current gear" : "Find best loadout"}
-    </button>
-  );
+  const toggle = (enemyId: string) =>
+    alwaysBestLoadout ? null : (
+      <button
+        type="button"
+        className="btn btn--ghost btn--small"
+        data-help="planner.bestLoadout"
+        onClick={() => setBestLoadout(step.goalId, enemyId, !best.has(enemyId))}
+      >
+        {best.has(enemyId) ? "Use current gear" : "Find best loadout"}
+      </button>
+    );
   if (step.enemy)
     return (
       <div className="planner-combat" data-help="planner.fight">

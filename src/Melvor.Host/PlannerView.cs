@@ -19,7 +19,8 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
 /// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
 public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available);
 
-public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals);
+/// <summary>AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.</summary>
+public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false);
 
 /// <summary>A stretch of one calculator row (Row: its id, source type and name) between two levels of Skill (calculator key).</summary>
 public sealed record PlanSegmentDto(string Skill, ObjectRefDto Row, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
@@ -76,7 +77,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
-            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache);
+            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
+                req.AlwaysBestLoadout);
             var planner = new Planner(rates, state.Xp, bank, cancel);
             var result = planner.Run(goals, p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
@@ -321,7 +323,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         IReadOnlyDictionary<string, HashSet<string>> droppedBy, PlayerState state,
         System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> combatCache, string combatSignature,
         IReadOnlySet<string> bestFor,
-        System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache) : IPlanRates
+        System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
+        bool alwaysBest) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<PlanRow>> _rows = new(StringComparer.Ordinal);
@@ -374,6 +377,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         public double? UnitHours(string itemId) => (_unitHours ??= items.UnitHoursFromScratch()).GetValueOrDefault(itemId);
 
+        /// <summary>With "always best loadout", how many of an item's droppers get a loadout search.</summary>
+        private const int AlwaysBestMax = 4;
+
         private CombatDto? _fights;
         private bool _fightsFailed;
 
@@ -393,9 +399,16 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     _fightsFailed = true;
                     return [];
                 }
-            return _fights.Enemies
-                .Where(e => enemyIds.Contains(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked)
-                .Select(e => bestFor.Contains(e.Id) ? Best(e) : new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
+            var reachable = _fights.Enemies
+                .Where(e => enemyIds.Contains(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked).ToList();
+            // "Always best loadout": search the enemies that drop the most of it per kill (a common drop like bones has
+            // dozens of droppers; each search takes seconds).
+            var searched = alwaysBest
+                ? reachable.OrderByDescending(e => e.Drops.Where(d => d.Item.Id == itemId).Sum(d => d.Chance * d.Quantity))
+                    .Take(AlwaysBestMax).Select(e => e.Id).ToHashSet(StringComparer.Ordinal)
+                : [];
+            return reachable
+                .Select(e => bestFor.Contains(e.Id) || searched.Contains(e.Id) ? Best(e) : new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
                     e.XpBySkill ?? new Dictionary<string, double>(),
                     Sum(e.Drops), Sum(e.Used.Where(u => !Toolbelt(u.Item.Id)))))
                 .ToList();

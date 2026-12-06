@@ -17,6 +17,8 @@ export interface PlanState {
   computedFor?: string;
   /** The save version the result was computed from; a newer save that changes nothing the plan used only shows "Save changed". */
   computedVersion?: string;
+  /** Every fight uses the best loadout you own (searched per enemy): slower. */
+  alwaysBestLoadout: boolean;
 }
 
 const STORAGE_KEY = "planner.plan";
@@ -31,7 +33,27 @@ function load(): PlanGoal[] {
   }
 }
 
-let state: PlanState = { goals: load() };
+const ALWAYS_BEST_KEY = "planner.alwaysBestLoadout";
+
+function loadAlwaysBest(): boolean {
+  try {
+    return localStorage.getItem(ALWAYS_BEST_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+let state: PlanState = { goals: load(), alwaysBestLoadout: loadAlwaysBest() };
+
+/** Turns "always use the best loadout" on or off (the plan recomputes: the key changes). */
+export function setAlwaysBestLoadout(on: boolean) {
+  try {
+    localStorage.setItem(ALWAYS_BEST_KEY, on ? "1" : "0");
+  } catch {
+    /* kept for this session */
+  }
+  set({ alwaysBestLoadout: on });
+}
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<PlanState>) {
@@ -169,9 +191,9 @@ function apply(s: JobStatus<PlanResult>, key: string, version: string) {
   });
 }
 
-/** The key a result is computed for: the goals. */
-export function planKey(goals: PlanGoal[]): string {
-  return JSON.stringify(goals);
+/** The key a result is computed for: the goals and the plan options. */
+export function planKey(goals: PlanGoal[], alwaysBestLoadout: boolean): string {
+  return JSON.stringify({ goals, alwaysBestLoadout });
 }
 
 let checking: string | undefined;
@@ -197,7 +219,8 @@ export async function checkSave(version: string) {
 /** Works the plan out on the host (cancelling a run in progress). */
 export async function computePlan(version: string) {
   const goals = state.goals;
-  const key = planKey(goals);
+  const always = state.alwaysBestLoadout;
+  const key = planKey(goals, always);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -208,7 +231,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals);
+    const s = await api.planStart(goals, always);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);
