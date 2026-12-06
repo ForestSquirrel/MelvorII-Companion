@@ -38,7 +38,8 @@ public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> R
 
 /// <summary>
 /// Have <see cref="Quantity"/> of an item (made ones stay in the bank). <see cref="UseBank"/>: what the bank (as the
-/// plan left it) holds counts; otherwise every unit is gained (a Mastery Guild "gain" counts gains, not the bank).
+/// plan left it) holds counts, for the item and its inputs; otherwise the goal is planned from scratch: every unit is
+/// gained (a Mastery Guild "gain" counts gains, not the bank) and its inputs are made too, as if the bank were empty.
 /// </summary>
 public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank) : PlanGoal(Id);
 

@@ -6631,3 +6631,242 @@ button.sync-badge:focus-visible,
   align-items: center;
   gap: 6px;
 }
+
+/* ---------- Planner: steps view (PlannerSteps.tsx) ---------- */
+
+.planner-view-toggle {
+  flex: none;
+}
+
+.planner-flat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.planner-flat-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-flat-track {
+  flex: 1;
+  max-width: 220px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-input);
+}
+
+.planner-flat-track > span {
+  display: block;
+  height: 100%;
+  background: var(--good);
+  transition: width 0.2s ease;
+}
+
+.planner-flat-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  list-style: none;
+}
+
+.planner-flat-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+}
+
+.planner-flat-row + .planner-flat-row {
+  border-top: 1px solid var(--border);
+}
+
+.planner-flat-row.is-missing {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+
+.planner-flat-row.is-now {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.planner-flat-row.is-done .planner-flat-main {
+  opacity: 0.45;
+}
+
+.planner-flat-row.is-done .planner-flat-title {
+  text-decoration: line-through;
+}
+
+.planner-flat-check {
+  margin: 3px 0 0;
+  accent-color: var(--good);
+  cursor: pointer;
+}
+
+.planner-flat-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.planner-flat-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-weight: 600;
+}
+
+.planner-flat-no {
+  min-width: 14px;
+  color: var(--text-faint);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-flat-verb {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.planner-flat-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.planner-flat-arrow {
+  padding: 0 2px;
+  color: var(--text-faint);
+}
+
+.planner-flat-out .ref-chip {
+  border-color: rgba(87, 201, 139, 0.45);
+  background: rgba(87, 201, 139, 0.1);
+}
+
+.planner-flat-out .ref-chip-qty {
+  color: var(--good);
+}
+
+.planner-flat-extra .ref-chip {
+  border-style: dashed;
+  background: transparent;
+}
+
+.planner-flat-short-k {
+  margin-left: 6px;
+  color: var(--warn);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.planner-flat-short .ref-chip {
+  border-color: rgba(224, 178, 90, 0.5);
+  background: rgba(224, 178, 90, 0.1);
+}
+
+.planner-flat-short .ref-chip-qty {
+  color: var(--warn);
+}
+
+.planner-flat-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.planner-flat-time {
+  min-width: 52px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.planner-flat-bar {
+  width: 56px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-input);
+}
+
+.planner-flat-bar > span {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.planner-flat-bar.is-now > span {
+  background: var(--accent);
+}
+
+.planner-flat-side .btn.is-open {
+  background: var(--bg-panel-2);
+  color: var(--text);
+}
+
+.planner-flat-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-panel-2);
+}
+
+.planner-ledger summary {
+  color: var(--text-faint);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.planner-ledger-table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.planner-ledger-table th {
+  padding: 3px 12px 3px 0;
+  color: var(--text-faint);
+  font-weight: 500;
+  text-align: right;
+}
+
+.planner-ledger-table th:first-child {
+  text-align: left;
+}
+
+.planner-ledger-table td {
+  padding: 3px 12px 3px 0;
+  border-top: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.planner-ledger-table td.num {
+  min-width: 64px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.planner-ledger-neg {
+  color: var(--bad);
+  font-weight: 600;
+}

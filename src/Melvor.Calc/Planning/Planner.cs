@@ -83,7 +83,7 @@ public sealed class Planner
     {
         SkillLevelGoal g => ExpandMissing(SolveLevel(g)),
         ActionGoal g => ExpandMissing(SolveAction(g)),
-        ItemGoal g => SolveItem(g.Id, g.ItemId, g.Quantity, g.UseBank, 0, []),
+        ItemGoal g => g.UseBank ? SolveItem(g.Id, g.ItemId, g.Quantity, true, 0, []) : FromScratch(() => SolveItem(g.Id, g.ItemId, g.Quantity, false, 0, [])),
         CombatLevelGoal g => SolveCombat(g),
         NoteGoal g => new PlanStep { GoalId = g.Id, Title = g.Text },
         _ => throw new ArgumentException($"Unknown goal {goal.GetType().Name}"),
@@ -105,6 +105,21 @@ public sealed class Planner
         if (step.Children.Count > 0)
             step.Notes.Add("Inputs the bank lacked are planned as sub-steps (from the step's own rates).");
         return step;
+    }
+
+    /// <summary>
+    /// Solves with the bank hidden (an item goal without "count bank": the whole chain from scratch); what it makes
+    /// and leaves over joins the bank afterwards.
+    /// </summary>
+    private PlanStep FromScratch(Func<PlanStep> solve)
+    {
+        var kept = new Dictionary<string, double>(_bank, StringComparer.Ordinal);
+        _bank.Clear();
+        try { return solve(); }
+        finally
+        {
+            foreach (var (id, q) in kept) _bank[id] = _bank.GetValueOrDefault(id) + q;
+        }
     }
 
     /// <summary>Source key: get the item outside the plan (bought, or by hand), so it goes on the shopping list.</summary>

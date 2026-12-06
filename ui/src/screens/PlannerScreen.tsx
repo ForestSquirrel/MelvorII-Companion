@@ -29,6 +29,7 @@ import {
   setAlwaysBestLoadout,
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
+import { FlatSteps, PlanLedger, PlannerViewToggle, usePlannerView, type PlannerView } from "./PlannerSteps";
 
 const COMBAT_SKILLS: [string, string][] = [
   ["MelvorBase:Attack", "Attack"],
@@ -147,6 +148,7 @@ export function PlannerScreen({
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
   const key = planKey(plan.goals, plan.alwaysBestLoadout);
   const [confirmBest, setConfirmBest] = useState(false);
+  const [view, setView] = usePlannerView();
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
   const saveChanged = !stale && !!plan.result && !!plan.computedVersion && plan.computedVersion !== version;
@@ -215,6 +217,7 @@ export function PlannerScreen({
             />
             Always use best loadout
           </label>
+          {plan.goals.length ? <PlannerViewToggle value={view} onChange={setView} /> : null}
           <AddGoalMenu skills={skills.value ?? []} />
           {plan.goals.length ? (
             <button type="button" className="btn btn--ghost" data-help="planner.clear" onClick={() => clearPlan()}>
@@ -235,6 +238,7 @@ export function PlannerScreen({
         ) : (
           <>
             <PlanSummary result={plan.result} stale={stale} />
+            {view === "steps" && plan.result && !stale ? <PlanLedger steps={plan.result.steps} startBank={plan.result.startBank} /> : null}
             {saveChanged && !running ? (
               <div className="planner-savechanged" data-help="planner.refresh">
                 Save changed since this plan — the progress bars follow it; Refresh plans again from where you are now.
@@ -283,6 +287,7 @@ export function PlannerScreen({
                           step={steps.get(g.id)}
                           skills={skills.value ?? []}
                           onOpenCalc={onOpenCalc}
+                          view={view}
                           move={
                             <span className="planner-move">
                               <button type="button" className="btn btn--ghost btn--small" disabled={gi === 0} title="Earlier in the task" onClick={() => moveGoal(g.id, -1)}>
@@ -304,6 +309,7 @@ export function PlannerScreen({
                     step={steps.get(block[0].id)}
                     skills={skills.value ?? []}
                     onOpenCalc={onOpenCalc}
+                    view={view}
                     move={<BlockButtons id={block[0].id} first={bi === 0} last={bi === blocks.length - 1} />}
                   />
                 ),
@@ -420,12 +426,14 @@ function GoalCard({
   skills,
   move,
   onOpenCalc,
+  view = "tree",
 }: {
   goal: PlanGoal;
   step?: PlanStep;
   skills: CalcSkill[];
   move: ReactNode;
   onOpenCalc: (skill: string, row: string) => void;
+  view?: PlannerView;
 }) {
   const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", note: "Checklist" }[goal.kind];
   const live = useContext(LiveContext);
@@ -446,7 +454,14 @@ function GoalCard({
         </button>
       </div>
       {goal.label && goal.kind !== "note" ? <div className="planner-goal-label">{goal.label}</div> : null}
-      {step ? <StepView step={step} onOpenCalc={onOpenCalc} spot={goal.spot} /> : null}
+      {step ? (
+        // Combat goals are one training spot: the tree view already shows them flat, with the loadout.
+        view === "steps" && goal.kind !== "combat" ? (
+          <FlatSteps step={step} live={live} onOpenCalc={onOpenCalc} renderSettings={(s) => <StepSettings step={s} />} />
+        ) : (
+          <StepView step={step} onOpenCalc={onOpenCalc} spot={goal.spot} />
+        )
+      ) : null}
     </li>
   );
 }
@@ -524,7 +539,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
-          <label className="toggle planner-toggle" data-help="planner.useBank" title="Off: every unit is made (a Mastery 'gain' task counts gains, not the bank)">
+          <label className="toggle planner-toggle" data-help="planner.useBank" title="Off: from scratch, the item and its inputs all made (your bank is ignored)">
             <input type="checkbox" checked={goal.useBank ?? true} onChange={(e) => set({ useBank: e.target.checked })} />
             count bank
           </label>
@@ -796,6 +811,17 @@ function StepView({
         </ul>
       ) : null}
     </div>
+  );
+}
+
+/** A step's own controls (source, fight, setup), for the Steps view's gear button. */
+function StepSettings({ step }: { step: PlanStep }) {
+  return (
+    <>
+      {step.item && (step.sources?.length || step.source) ? <SourcePicker step={step} /> : null}
+      <FightView step={step} />
+      {step.options?.length ? <SetupView step={step} skill="hunting" /> : null}
+    </>
   );
 }
 

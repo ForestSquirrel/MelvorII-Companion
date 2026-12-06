@@ -163,8 +163,9 @@ public class PlannerTests
         var bank = new Dictionary<string, double> { ["bar"] = 30, ["ore"] = 1e9 };
         var a = new Planner(new FakeRates(), Xp(), bank).Run([new ItemGoal("g", "bar", 50, UseBank: true)]);
         Assert.Equal(20.0 / 50, a.TotalHours, 6);
+        // From scratch: the 50 bars (1 h) and their 100 ore (1 h); the bank's ore is ignored too.
         var b = new Planner(new FakeRates(), Xp(), bank).Run([new ItemGoal("g", "bar", 50, UseBank: false)]);
-        Assert.Equal(1, b.TotalHours, 6);
+        Assert.Equal(2, b.TotalHours, 6);
     }
 
     [Fact]
@@ -210,7 +211,7 @@ public class PlannerTests
     {
         var rates = new FakeRates();
         rates.Fights.Add(new PlanCombatSource("dragon", "Dragon", 100, D(("MelvorBase:Attack", 5000)), D(("hide", 50), ("bones", 100)), D(("food", 20))));
-        var r = new Planner(rates, Xp(), D(("food", 1000))).Run([new ItemGoal("g", "hide", 100, false)]);
+        var r = new Planner(rates, Xp(), D(("food", 1000))).Run([new ItemGoal("g", "hide", 100, true)]);
         var step = r.Steps[0];
         Assert.True(step.Reached);
         Assert.Equal("dragon", step.Enemy);
@@ -275,6 +276,19 @@ public class PlannerTests
         // The pick's ore is mined for the pick (20), not taken from the kit's 100.
         var pick = kit.Children.Single(c => c.ItemId == "pick");
         Assert.Equal(20, pick.Children.Single(c => c.ItemId == "ore").Produced["ore"], 6);
+    }
+
+    [Fact]
+    public void Item_goal_without_the_bank_makes_its_inputs_too()
+    {
+        // 500 ore in the bank: counted for a bank goal's inputs, ignored (but kept) for one from scratch.
+        var withBank = new Planner(new FakeRates(), Xp(), D(("ore", 500))).Run([new ItemGoal("g", "bar", 50, true)]);
+        Assert.Empty(withBank.Steps[0].Children);
+        var scratch = new Planner(new FakeRates(), Xp(), D(("ore", 500))).Run([new ItemGoal("g", "bar", 50, false)]);
+        var ore = scratch.Steps[0].Children.Single();
+        Assert.Equal("ore", ore.ItemId);
+        Assert.Equal(100, ore.Produced["ore"], 6);
+        Assert.Equal(500, scratch.BankChange.GetValueOrDefault("ore") + 500, 6);
     }
 
     [Fact]
