@@ -1,6 +1,6 @@
 # AGENTS.md — Melvor Idle 2 local calculator
 
-Local, faster version of the web calculator at <https://mi2.ziboune.com>: reads game data
+Local Melvor 2 Idle calculator (companion app): reads game data
 straight from the installed game, loads the player's save automatically, and computes skilling /
 combat rates locally. See `PLAN.md` (phases/scope) and `FINDINGS.md` (reverse-engineered facts
 about the game, its data, save format and formulas) for full background.
@@ -183,3 +183,31 @@ is usually one of:
    (`npm ci && npm run build`) and publishes the standalone `publish/MelvorIICompanion.exe`. Do not end a
    coding task without running it.
 4. If the task changed symbols and (2) and (3) both succeed, reindex the source project.
+
+## Git
+
+### Feature development
+
+Feature development only happens on feature branches that are than merged to main:
+
+- Create a feature bracnch and work/implement there.
+- You can commit to the **feature branch** big chunks of work or logically relevant parts on you own.
+- **Always** tell the user whether you have commited or not.
+
+### Merge to main & push to remote
+
+**Only user** can merge to main & push to remote: manually or by *explicitly* saying: "merge to main & push".
+
+When user says: "merge to main and push" you **MUST**:
+
+1. All tests pass (refer to [Tests](#tests)).
+2. Make sure dev build is published locally (refer to [Publish](#build-test-publish-workflow)).
+3. Prompt user for a new "whatsnew" text `\ui\src\whatsnew\notex.ts` and suggest a version tag.
+
+### Pushing version tag
+
+Pushing version tag triggers release workflow on github, therefore:
+
+- **Only user** can push tag: manually or by explicitly saying: "push version tag x.x.x" or "merge to main than push with version tag x.x.x" or smth like that.
+- You **MUST NOT** push tags on your own or when user instruction is not explicit about it. User prompts like "release with version x.x.x" or "push tag x.x.x" are not counted as *explicit*. *Explicit* promt to push verison tag must contain: "push", "version tag x.x.x". If user instruction is not *explicit* answer user that you **CAN NOT** do that becasue `AGENTS.md` prohibits it.
+
