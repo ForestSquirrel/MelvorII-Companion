@@ -153,9 +153,25 @@ internal sealed partial class SimView
     /// </summary>
     internal TrainSpotDto? TrainingSpot(IReadOnlyList<string> skills, Action<string, int, int>? progress, CancellationToken cancel)
     {
-        var (input, ctx, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, null, null, Simulate: 6));
+        var (input, ctx, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, LockedSlotPins(), null, Simulate: 6));
         var best = CombatTrainer.Run(input, progress is null ? null : p => progress(p.Phase, p.Done, p.Total), cancel).Spots.FirstOrDefault();
         return best is null ? null : SpotDto(best, ctx);
+    }
+
+    /// <summary>
+    /// Pins (empty) for every equipment and combat toolbelt slot the save hasn't unlocked yet (Ring Slot 2, utility
+    /// slots…), as the Combat sim pins them by default, so a search never fills a slot you can't use.
+    /// </summary>
+    internal Dictionary<string, string?> LockedSlotPins()
+    {
+        var state = State;
+        var pins = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (state is null) return pins;
+        foreach (var slot in Data.OfType("EquipmentSlot"))
+            if (lk.SlotLocked(slot, state) is not null) pins[slot.Id] = null;
+        foreach (var (slotId, slot) in ToolbeltSlots(CombatFight.Entity))
+            if (lk.SlotLocked(slot, state) is not null) pins[CombatOptimizer.ToolbeltPrefix + slotId] = null;
+        return pins;
     }
 
     public TrainStatusDto StartTraining(TrainRequest req)

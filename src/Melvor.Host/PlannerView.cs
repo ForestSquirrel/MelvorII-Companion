@@ -31,7 +31,7 @@ public sealed record PlanQuantityDto(ObjectRefDto Item, double Quantity);
 /// combat goal searched (enemy, loadout, XP per hour).
 /// </summary>
 public sealed record PlanStepDto(string GoalId, string Title, double Hours, double TotalHours, bool Reached, ObjectRefDto? Item,
-    string? Skill, string? RowId, TrainSpotDto? Combat, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
+    string? Skill, string? RowId, TrainSpotDto? Combat, ObjectRefDto? Enemy, double Kills, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
     IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children);
 
@@ -58,7 +58,7 @@ public sealed record PlanTaskDto(string TaskId, string Name, ObjectRefDto Skill,
 /// The Planner: runs an ordered list of goals (<see cref="Planner"/>) against the calculators at the levels the plan
 /// reaches, as a background job; and turns Mastery Guild tasks into goals.
 /// </summary>
-internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, ItemView items, SimView sim, MasteryView mastery)
+internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, ItemView items, SimView sim, MasteryView mastery, CombatView combat)
 {
     private readonly JobSlot<JobStatusDto<PlanResultDto>> _job = new();
 
@@ -70,7 +70,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bank = save.Bank.ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
-            var rates = new Rates(lk, calc, items, sim, state, _combatCache, CombatSignature(state));
+            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state));
             var planner = new Planner(rates, state.Xp, bank, cancel);
             var result = planner.Run(goals, p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
@@ -86,11 +86,41 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// <summary>Training searches by skill set and combat setup, kept across plan runs (the search takes tens of seconds).</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> _combatCache = new(StringComparer.Ordinal);
 
-    /// <summary>What the training search depends on: combat skill levels, worn items, items ever found (new gear).</summary>
+    /// <summary>What the training search depends on: combat skill levels, worn items, slots still locked, items ever found (new gear).</summary>
     private string CombatSignature(PlayerState state) =>
         string.Join(",", SimView.TrainableSkills.Select(s => state.Level(s).ToString(CultureInfo.InvariantCulture)))
         + "|" + string.Join(",", state.WornItems.Order(StringComparer.Ordinal))
+        + "|" + string.Join(",", sim.LockedSlotPins().Keys.Order(StringComparer.Ordinal))
         + "|" + (save?.Current is null ? 0 : save.Found.Count).ToString(CultureInfo.InvariantCulture);
+
+    private IReadOnlyDictionary<string, HashSet<string>>? _droppedBy;
+
+    /// <summary>Item → the enemies whose drop table names it (game data only, built once).</summary>
+    private IReadOnlyDictionary<string, HashSet<string>> DroppedBy()
+    {
+        if (_droppedBy is not null) return _droppedBy;
+        var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var e in lk.Data.OfType("Enemy"))
+            if (e.Json.TryGetProperty("Drops", out var d)) Walk(d, e.Id);
+        return _droppedBy = map;
+
+        void Walk(System.Text.Json.JsonElement el, string enemy)
+        {
+            switch (el.ValueKind)
+            {
+                case System.Text.Json.JsonValueKind.String:
+                    if (el.GetString() is { } id && lk.Data.Get("Item", id) is not null)
+                        (map.TryGetValue(id, out var set) ? set : map[id] = new HashSet<string>(StringComparer.Ordinal)).Add(enemy);
+                    break;
+                case System.Text.Json.JsonValueKind.Object:
+                    foreach (var p in el.EnumerateObject()) Walk(p.Value, enemy);
+                    break;
+                case System.Text.Json.JsonValueKind.Array:
+                    foreach (var x in el.EnumerateArray()) Walk(x, enemy);
+                    break;
+            }
+        }
+    }
 
     /// <summary>The current save's state of what a plan depends on (levels of these skills, and the combat setup).</summary>
     public PlanInputsDto Inputs(IReadOnlyList<string> skills, bool combat) =>
@@ -164,6 +194,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     private PlanStepDto Step(PlanStep s, Rates rates) => new(
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
         s.CombatSpot is null ? null : _combatCache.GetValueOrDefault(s.CombatSpot),
+        s.Enemy is null ? null : lk.Ref("Enemy", s.Enemy) with { Icon = lk.Data.Get("Enemy", s.Enemy)?.Icon }, s.Kills,
         s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
         s.Notes, s.Children.Select(c => Step(c, rates)).ToList());
@@ -268,7 +299,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// The planner's view of the calculators: rows at the plan's levels (a what-if player with the plan's XP; cached
     /// per skill and level set within one plan), producers from the rate book, unit hours from scratch, combat spots.
     /// </summary>
-    private sealed class Rates(Lookups lk, CalcView calc, ItemView items, SimView sim, PlayerState state,
+    private sealed class Rates(Lookups lk, CalcView calc, ItemView items, SimView sim, CombatView combat,
+        IReadOnlyDictionary<string, HashSet<string>> droppedBy, PlayerState state,
         System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> combatCache, string combatSignature) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
@@ -321,6 +353,41 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 .Select(e => new PlanProducer(e.Skill, e.RowId)).ToList();
 
         public double? UnitHours(string itemId) => (_unitHours ??= items.UnitHoursFromScratch()).GetValueOrDefault(itemId);
+
+        private CombatDto? _fights;
+        private bool _fightsFailed;
+
+        public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel)
+        {
+            if (!droppedBy.TryGetValue(itemId, out var enemyIds) || _fightsFailed) return [];
+            if (_fights is null)
+                try
+                {
+                    // Every enemy with the current gear (the All enemies table; cached there across save re-reads).
+                    _fights = combat.Compute(new CombatRequest(null, null, null, null, null), cancel,
+                        progress is null ? null : (done, total) => progress("fighting", done, total));
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception)
+                {
+                    _fightsFailed = true;
+                    return [];
+                }
+            return _fights.Enemies
+                .Where(e => enemyIds.Contains(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked)
+                .Select(e => new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
+                    e.XpBySkill ?? new Dictionary<string, double>(),
+                    Sum(e.Drops), Sum(e.Used)))
+                .ToList();
+
+            static Dictionary<string, double> Sum(IEnumerable<ItemRateDto> rates)
+            {
+                var d = new Dictionary<string, double>(StringComparer.Ordinal);
+                // Zero rates stay (an enemy your gear can't kill still names the drop).
+                foreach (var r in rates) if (double.IsFinite(r.PerHour) && r.PerHour >= 0) d[r.Item.Id] = d.GetValueOrDefault(r.Item.Id) + r.PerHour;
+                return d;
+            }
+        }
 
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
             Action<string, int, int>? progress, CancellationToken cancel)

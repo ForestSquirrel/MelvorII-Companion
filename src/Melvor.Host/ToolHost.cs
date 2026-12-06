@@ -73,7 +73,7 @@ public static class ToolHost
         var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
-        var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery);
+        var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null);
 

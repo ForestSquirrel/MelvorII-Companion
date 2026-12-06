@@ -1482,6 +1482,9 @@ export interface PlanStep {
   rowId?: string;
   /** The training spot a combat goal searched (enemy, loadout, XP per hour). */
   combat?: TrainSpot;
+  /** An item step that fights an enemy for its drops (current gear), and the kills that takes. */
+  enemy?: ObjectRef;
+  kills: number;
   segments: PlanSegment[];
   skills: PlanSkillChange[];
   consumed: PlanQuantity[];

@@ -50,6 +50,13 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
 /// <summary>A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by.</summary>
 public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key);
 
+/// <summary>
+/// An enemy that drops an item, fought with the current gear: kills, XP per skill, every drop and what the fight uses
+/// (food, ammo, runes) per hour.
+/// </summary>
+public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs);
+
 /// <summary>A calculator row that produces an item.</summary>
 public sealed record PlanProducer(string Skill, string RowId);
 
@@ -76,6 +83,8 @@ public interface IPlanRates
     /// XP per hour per skill at the best training spot for these combat skills, or null when none.
     /// <paramref name="progress"/> gets the search's (phase, done, total) while it runs.
     /// </summary>
+    /// <summary>Enemies (in areas you can enter) that drop the item, with their rates (0 when your gear kills none); empty when none does.</summary>
+    IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel);
     PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
         Action<string, int, int>? progress, CancellationToken cancel);
 }
@@ -100,6 +109,9 @@ public sealed class PlanStep
     public string? RowId { get; init; }
     /// <summary>The training spot a combat goal used (<see cref="PlanCombatSpot.Key"/>), when the planner searched one.</summary>
     public string? CombatSpot { get; set; }
+    /// <summary>The enemy an item step fights for its drops, and how many kills.</summary>
+    public string? Enemy { get; set; }
+    public double Kills { get; set; }
     public double Hours { get; set; }
     public bool Reached { get; set; } = true;
     public List<PlanSegment> Segments { get; } = [];

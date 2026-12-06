@@ -45,6 +45,11 @@ public class PlannerTests
 
         public double? UnitHours(string itemId) => itemId == "ore" ? 0.01 : null;
 
+        public List<PlanCombatSource> Fights { get; } = [];
+
+        public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel) =>
+            Fights.Where(f => f.Gives.ContainsKey(itemId)).ToList();
+
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
             Action<string, int, int>? progress, CancellationToken cancel)
         {
@@ -53,8 +58,10 @@ public class PlannerTests
             return new PlanCombatSpot(skills.ToDictionary(s => s, _ => 10_000.0), "spot:" + string.Join(",", skills));
         }
 
-        private static Dictionary<string, double> D(params (string K, double V)[] kv) => kv.ToDictionary(x => x.K, x => x.V, StringComparer.Ordinal);
+        internal static Dictionary<string, double> D(params (string K, double V)[] kv) => kv.ToDictionary(x => x.K, x => x.V, StringComparer.Ordinal);
     }
+
+    private static Dictionary<string, double> D(params (string K, double V)[] kv) => FakeRates.D(kv);
 
     private static Dictionary<string, double> Xp(double smith = 0, double mine = 0) => new(StringComparer.Ordinal) { [Smith] = smith, [Mine] = mine };
 
@@ -178,6 +185,44 @@ public class PlannerTests
     }
 
     [Fact]
+    public void Enemy_drop_is_a_source_when_no_skill_makes_it()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("dragon", "Dragon", 100, D(("MelvorBase:Attack", 5000)), D(("hide", 50), ("bones", 100)), D(("food", 20))));
+        var r = new Planner(rates, Xp(), D(("food", 1000))).Run([new ItemGoal("g", "hide", 100, false)]);
+        var step = r.Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal("dragon", step.Enemy);
+        Assert.Equal(2, step.Hours, 6);
+        Assert.Equal(200, step.Kills, 6);
+        Assert.Equal(200, step.Produced["bones"], 6);
+        Assert.Equal(40, step.FromBank["food"], 6);
+        Assert.Equal(10_000, step.Skills.Single(k => k.Skill == "MelvorBase:Attack").XpGained, 6);
+        Assert.Empty(r.Shopping);
+    }
+
+    [Fact]
+    public void Enemy_the_gear_cannot_kill_is_named_not_used()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("dragon", "Dragon", 0, D(), D(("hide", 0)), D()));
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "hide", 10, false)]).Steps[0];
+        Assert.False(step.Reached);
+        Assert.Null(step.Enemy);
+        Assert.Contains(step.Notes, n => n.Contains("Dragon") && n.Contains("kills none"));
+    }
+
+    [Fact]
+    public void Faster_skilling_beats_a_slow_drop()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("rock", "Rock golem", 100, D(), D(("ore", 10)), D()));
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "ore", 100, false)]);
+        Assert.Null(r.Steps[0].Enemy);
+        Assert.Equal("ore", r.Steps[0].Segments[0].RowId);
+    }
+
+    [Fact]
     public void Searched_combat_goal_names_its_spot()
     {
         var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>())
@@ -199,7 +244,7 @@ public class PlannerTests
         var combat = new CombatView(lk, enemies, watch);
         var sim = new SimView(lk, watch, combat, enemies) { Calc = calc };
         var mastery = new MasteryView(lk, watch, enemies);
-        return (new PlannerView(lk, watch, calc, view, sim, mastery), watch);
+        return (new PlannerView(lk, watch, calc, view, sim, mastery, combat), watch);
     }
 
     private static PlanResultDto Run(PlannerView planner, params PlanGoalDto[] goals)

@@ -96,7 +96,7 @@ function clamp01(v: number): number {
 /** The step is what the character is doing right now (an action of one of its segments, or its training enemy). */
 function stepIsNow(step: PlanStep, live: LiveInfo, spot?: TrainSpot): boolean {
   if (!live.action) return false;
-  if ((step.combat ?? spot)?.enemy.name === live.action) return true;
+  if ((step.combat ?? spot)?.enemy.name === live.action || step.enemy?.name === live.action) return true;
   return step.segments.some((s) => s.row.name === live.action) || step.children.some((c) => stepIsNow(c, live));
 }
 
@@ -217,7 +217,9 @@ export function PlannerScreen({
                 <JobProgress fraction={plan.status!.fraction}>
                   {plan.status!.phase === "training"
                     ? `Finding where to train… ${plan.status!.done} / ${plan.status!.total}`
-                    : `Planning… ${plan.status!.done} / ${plan.status!.total} goals`}{" "}
+                    : plan.status!.phase === "fighting"
+                      ? `Fighting every enemy for drops… ${plan.status!.done} / ${plan.status!.total}`
+                      : `Planning… ${plan.status!.done} / ${plan.status!.total} goals`}{" "}
                   <button type="button" className="btn btn--ghost btn--small" onClick={() => cancelPlan()}>
                     Cancel
                   </button>
@@ -673,6 +675,14 @@ function StepView({
   return (
     <div className={child ? "planner-step planner-step--child" : "planner-step"}>
       {combat ? <CombatSpotView spot={combat} searched={!!step.combat} /> : null}
+      {step.enemy ? (
+        <div className="planner-line" data-help="planner.fight">
+          <span className="planner-line-k">Fight</span>
+          <ObjectRefChip objectRef={step.enemy} />
+          <span>{n(step.kills)} kills</span>
+          <span className="planner-hint">{step.hours > 0 ? `${n(step.kills / step.hours)} kills/h · current gear` : "current gear"}</span>
+        </div>
+      ) : null}
       {child ? (
         <div className="planner-step-title">
           {step.item ? <ObjectRefChip objectRef={step.item} /> : null}

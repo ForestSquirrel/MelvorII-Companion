@@ -279,7 +279,7 @@ public sealed class Planner
 
     private static PlanStep Retitle(PlanStep s, string title)
     {
-        var copy = new PlanStep { GoalId = s.GoalId, Title = title, Hours = s.Hours, Reached = s.Reached, ItemId = s.ItemId, Skill = s.Skill, RowId = s.RowId, CombatSpot = s.CombatSpot };
+        var copy = new PlanStep { GoalId = s.GoalId, Title = title, Hours = s.Hours, Reached = s.Reached, ItemId = s.ItemId, Skill = s.Skill, RowId = s.RowId, CombatSpot = s.CombatSpot, Enemy = s.Enemy, Kills = s.Kills };
         copy.Segments.AddRange(s.Segments);
         copy.Skills.AddRange(s.Skills);
         foreach (var (k, v) in s.Consumed) copy.Consumed[k] = v;
@@ -313,14 +313,26 @@ public sealed class Planner
         }
         if (need <= 1e-9) return step;
 
-        var best = depth >= MaxItemDepth || visiting.Contains(itemId) ? null : BestProducer(itemId);
+        bool blocked = depth >= MaxItemDepth || visiting.Contains(itemId);
+        var best = blocked ? null : BestProducer(itemId);
+        // An enemy that drops it faster than any skilling action wins (fixed rates, current gear).
+        var fights = blocked ? [] : _rates.CombatSources(itemId, _inner, _cancel).Where(f => f.Gives.ContainsKey(itemId)).ToList();
+        var fight = fights.Where(f => f.Gives[itemId] > 0).MaxBy(f => f.Gives[itemId]);
+        if (fight is not null && fight.Gives[itemId] > (best?.Row.Gives.GetValueOrDefault(itemId) ?? 0))
+        {
+            Fight(step, fight, itemId, need);
+            return step;
+        }
         if (best is null)
         {
             step.Missing[itemId] = need;
             step.Reached = false;
             step.Notes.Add(depth >= MaxItemDepth ? "Too deep: bought or gathered outside the plan."
                 : visiting.Contains(itemId) ? "Made from itself: get it outside the plan."
-                : "No skilling action available makes this: see the acquisition tree.");
+                : fights.Count > 0
+                    ? $"Dropped by {string.Join(", ", fights.Take(3).Select(f => f.Name))}{(fights.Count > 3 ? "…" : "")}, but your current combat gear "
+                      + "kills none there (no ammo or runes?): fix it in the Combat sim."
+                    : "No skilling action or enemy you can fight gives this: see the acquisition tree.");
             return step;
         }
         var (skill, row) = best.Value;
@@ -343,6 +355,23 @@ public sealed class Planner
         }
         finally { visiting.Remove(itemId); }
         return step;
+    }
+
+    /// <summary>Fights the enemy until it has dropped <paramref name="need"/> of the item: its drops, uses and XP through the plan.</summary>
+    private void Fight(PlanStep step, PlanCombatSource f, string itemId, double need)
+    {
+        double hours = need / f.Gives[itemId];
+        step.Enemy = f.EnemyId;
+        step.Kills += f.KillsPerHour * hours;
+        Apply(step, new PlanRow("enemy:" + f.EnemyId, f.Name, true, 0, f.XpPerHour.Values.Sum(), f.KillsPerHour, f.Gives, f.Costs), hours);
+        foreach (var (skill, perHour) in f.XpPerHour)
+        {
+            if (perHour <= 0) continue;
+            double from = _xp.GetValueOrDefault(skill);
+            _xp[skill] = from + perHour * hours;
+            AddSkill(step, skill, from, _xp[skill]);
+        }
+        step.Notes.Add("Fight rates with your current gear and levels (they don't change as levels rise).");
     }
 
     /// <summary>The unlocked calculator row making the most of the item per hour at the current levels.</summary>

@@ -36,7 +36,8 @@ public sealed record CombatEnemyRowDto(
     string Id, string Name, string? Icon, string? Area, int CombatLevel, int Hp, IReadOnlyDictionary<string, double?> Values, string? Risk,
     IReadOnlyList<ItemRateDto> Drops, IReadOnlyList<StatDto2> Breakdown, IReadOnlyList<string> EnemyAttacks,
     bool Simulated, IReadOnlyList<string> Notes, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<string> EnemyEffects,
-    IReadOnlyList<UnfoundDropDto>? Unfound = null, IReadOnlyList<SlayerTaskDto>? SlayerTasks = null);
+    IReadOnlyList<UnfoundDropDto>? Unfound = null, IReadOnlyList<SlayerTaskDto>? SlayerTasks = null,
+    IReadOnlyDictionary<string, double>? XpBySkill = null);
 
 public sealed record CombatDto(
     CombatSetupDto Setup, IReadOnlyList<CombatStatLineDto> Offence, IReadOnlyList<CombatStatLineDto> Defence, IReadOnlyList<GearEffectsDto> Effects,
@@ -255,7 +256,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
                 ["gp"] = r.Drops.Where(d => d.ItemId == "MelvorBase:GoldPieces").Sum(d => d.PerHour),
             }),
             risk switch { HitRisk.Safe => "safe", HitRisk.Careful => "careful", HitRisk.Deadly => "deadly", _ => null },
-            r.Drops.Where(d => Data.Get("Item", d.ItemId) is not null && double.IsFinite(d.PerHour)).Take(12)
+            r.Drops.Where(d => Data.Get("Item", d.ItemId) is not null && double.IsFinite(d.PerHour))
                 .Select(d => new ItemRateDto(lk.Ref("Item", d.ItemId), d.PerHour, d.Chance, d.Quantity, d.When)).ToList(),
             [.. r.Breakdown.Select(StatDto), .. r.Player.Breakdown.Select(StatDto)],
             EnemyAttackLines(defs, enemy, r),
@@ -264,7 +265,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
                 .Select(kv => new ItemRateDto(lk.Ref("Item", kv.Key), kv.Value, 1, 1, "used")).ToList(),
             enemyEffects,
             save?.Current is null ? null : enemies.UnfoundLoot(enemy.Id, save.Found),
-            SlayerTaskDtos(slayerTasks, enemy.Id));
+            SlayerTaskDtos(slayerTasks, enemy.Id), r.XpBySkill);
     }
 
     /// <summary>Cached rows with the save's current slayer task kill counts.</summary>
