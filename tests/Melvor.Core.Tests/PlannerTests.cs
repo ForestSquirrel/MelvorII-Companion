@@ -26,7 +26,12 @@ public class PlannerTests
             RecipeList.Where(r => r.Gives.ContainsKey(itemId)).ToList();
         public string ItemName(string itemId) => itemId;
         public string SkillName(string s) => s;
-        public string? SkillEntity(string key) => key switch { "smithing" => Smith, "mining" => Mine, "herblore" => "MelvorBase:Herblore", _ => null };
+        public string? SkillEntity(string key) => key switch { "smithing" => Smith, "mining" => Mine, "herblore" => "MelvorBase:Herblore", "agility" => Agil, _ => null };
+
+        /// <summary>Agility rows from the XP the planner passes (skill and technique XP together).</summary>
+        public Func<IReadOnlyDictionary<string, double>, IEnumerable<PlanRow>>? AgilityRows { get; init; }
+
+        public (string Name, int Cap)? Technique(string techniqueId) => techniqueId.StartsWith("tech:", StringComparison.Ordinal) ? (techniqueId[5..], 40) : null;
 
         public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, string>? options = null)
         {
@@ -38,6 +43,7 @@ public class PlannerTests
             return skillKey switch
             {
                 "mining" => [new PlanRow("ore", "Ore", true, 1, 1000, 100, D(("ore", ore)), D()), .. extra],
+                "agility" => AgilityRows?.Invoke(xp).ToList() ?? [],
                 "smithing" =>
                 [
                     new PlanRow("bar", "Bar", true, 1, 2000, 50, D(("bar", 50)), D(("ore", 100))),
@@ -376,6 +382,51 @@ public class PlannerTests
         var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("o", "ore", 100, false)]).Steps[0];
         Assert.Equal("row:mining/ore", step.Source);
         Assert.Contains(step.Sources, o => o.Key == Planner.PassivePrefix + "farm:ore" && o.Note!.StartsWith("waits", StringComparison.Ordinal));
+    }
+
+    private const string Agil = "MelvorBase:Agility";
+
+    private static PlanRow Course(string id, double techPerHour, bool unlocked = true, string tech = "tech:Climbing") =>
+        new(id, id, unlocked, 1, 500, 100, D(), D(), Progress: D((tech, techPerHour)));
+
+    [Fact]
+    public void Technique_goal_runs_the_course_with_the_most_technique_xp_and_lands_on_the_level()
+    {
+        var rates = new FakeRates { AgilityRows = _ => [Course("slow", 100), Course("fast", 300), Course("other", 900, tech: "tech:Jumping")] };
+        var r = new Planner(rates, Xp(), D(), techniqueXp: D(("tech:Climbing", 0))).Run([new TechniqueGoal("t", "tech:Climbing", 10)]);
+        var step = r.Steps[0];
+        double want = MoreProgressReader.TechniqueXpFor(10);
+        Assert.True(step.Reached);
+        Assert.All(step.Segments, g => Assert.Equal("fast", g.RowId));
+        Assert.Equal(want / 300, step.Hours, 6);
+        var t = Assert.Single(r.Techniques!);
+        Assert.Equal(10, t.ToLevel);
+        Assert.Equal(want, t.XpGained, 3);
+        Assert.Equal(500 * want / 300, r.Skills.Single(k => k.Skill == Agil).XpGained, 3);
+    }
+
+    [Fact]
+    public void Technique_goal_picks_again_when_a_technique_level_unlocks_a_better_course()
+    {
+        var rates = new FakeRates
+        {
+            AgilityRows = xp => [Course("slow", 100), Course("late", 1000, MoreProgressReader.TechniqueLevel(xp.GetValueOrDefault("tech:Climbing"), 40) >= 5)],
+        };
+        var step = new Planner(rates, Xp(), D()).Run([new TechniqueGoal("t", "tech:Climbing", 10)]).Steps[0];
+        Assert.Equal(["slow", "late"], step.Segments.Select(g => g.RowId).Distinct().ToArray());
+        double at5 = MoreProgressReader.TechniqueXpFor(5);
+        Assert.Equal(at5 / 100 + (MoreProgressReader.TechniqueXpFor(10) - at5) / 1000, step.Hours, 6);
+    }
+
+    [Fact]
+    public void Technique_goal_already_met_takes_no_time_and_any_agility_step_levels_techniques()
+    {
+        var rates = new FakeRates { AgilityRows = _ => [Course("c", 100)] };
+        var r = new Planner(rates, Xp(), D(), techniqueXp: D(("tech:Climbing", MoreProgressReader.TechniqueXpFor(12))))
+            .Run([new TechniqueGoal("t", "tech:Climbing", 10), new ActionGoal("a", "agility", ["c"], 1000)]);
+        Assert.Equal(0, r.Steps[0].Hours, 9);
+        Assert.Contains(r.Steps[0].Notes, n => n.StartsWith("Already", StringComparison.Ordinal));
+        Assert.Equal(1000, r.Techniques!.Single().XpGained, 6);
     }
 
     [Fact]

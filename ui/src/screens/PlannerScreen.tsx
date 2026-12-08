@@ -391,12 +391,18 @@ function PlanSummary({ result, stale }: { result?: PlanResult; stale: boolean })
       <div className="planner-total">
         <span className="planner-total-label">Total time</span>
         <span className="planner-total-value">{formatHours(result.totalHours)}</span>
-        {result.skills.length ? (
+        {result.skills.length || result.techniques?.length ? (
           <span className="planner-levels">
             {result.skills.map((s) => (
               <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
                 <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
                 {s.skill.name} {s.fromLevel}→{s.toLevel}
+              </span>
+            ))}
+            {(result.techniques ?? []).map((s) => (
+              <span key={s.skill.id} className="planner-level-chip" data-help="planner.techniques" title={`${n(s.xpGained)} technique XP`}>
+                <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
+                {s.skill.name} technique {s.fromLevel}→{s.toLevel}
               </span>
             ))}
           </span>
@@ -520,7 +526,7 @@ function GoalCard({
   onOpenCalc: (skill: string, row: string) => void;
   view?: PlannerView;
 }) {
-  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", kill: "Fight", note: "Checklist" }[goal.kind];
+  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", kill: "Fight", technique: "Technique", note: "Checklist" }[goal.kind];
   const live = useContext(LiveContext);
   const fraction = step && live ? stepFraction(step, goal, live) : undefined;
   const now = !!step && !!live && stepIsNow(step, live, goal.spot);
@@ -686,9 +692,39 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           </span>
         </>
       );
+    case "technique":
+      return (
+        <>
+          <TechniqueSelect value={goal.technique} onChange={(technique) => set({ technique })} />
+          <span>technique to level</span>
+          <NumberInput value={goal.target} max={40} onChange={(target) => set({ target })} width={52} />
+          <CountBank goal={goal} set={set} title="Off: from scratch, course inputs (entry tickets…) all made (your bank is ignored). On: inputs the bank holds are used first" />
+        </>
+      );
     case "note":
       return <input className="planner-note-input" value={goal.text ?? ""} placeholder="Something to do…" onChange={(e) => set({ text: e.target.value })} />;
   }
+}
+
+/** The Agility techniques (those the courses give XP to), with their current level. */
+function TechniqueSelect({ value, onChange }: { value?: string; onChange: (id: string) => void }) {
+  const rows = useCalcRows("agility");
+  const list = useMemo(() => {
+    const seen = new Map<string, { id: string; name: string; level: number; cap: number }>();
+    for (const r of rows.value ?? []) for (const p of r.progress ?? []) if (p.target.type === "AgilityTechnique") seen.set(p.target.id, { id: p.target.id, name: p.target.name, level: p.level, cap: p.cap });
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows.value]);
+  return (
+    <select value={value ?? ""} data-help="planner.technique" onChange={(e) => e.target.value && onChange(e.target.value)}>
+      {value ? null : <option value="">{rows.loading ? "Loading…" : "Technique…"}</option>}
+      {value && !list.some((t) => t.id === value) ? <option value={value}>{value.slice(value.indexOf(":") + 1)}</option> : null}
+      {list.map((t) => (
+        <option key={t.id} value={t.id}>
+          {t.name} ({t.level} / {t.cap})
+        </option>
+      ))}
+    </select>
+  );
 }
 
 function RowSelect({ skill, value, onChange }: { skill: string; value?: string; onChange: (row: CalcRow) => void }) {
@@ -1381,7 +1417,9 @@ function AddGoalMenu({ skills }: { skills: CalcSkill[] }) {
             ? { id: newGoalId(), kind, quantity: 1, useBank: true }
             : kind === "combat"
               ? { id: newGoalId(), kind, skills: ["MelvorBase:Attack"], target: 50 }
-              : { id: newGoalId(), kind, text: "" };
+              : kind === "technique"
+                ? { id: newGoalId(), kind, target: 10, useBank: true }
+                : { id: newGoalId(), kind, text: "" };
     addGoals([goal]);
   };
   return (
@@ -1398,6 +1436,7 @@ function AddGoalMenu({ skills }: { skills: CalcSkill[] }) {
       <option value="action">Do an action N times</option>
       <option value="item">Get an item</option>
       <option value="combat">Train combat skills</option>
+      <option value="technique">Agility technique level</option>
       <option value="note">Checklist line</option>
     </select>
   );

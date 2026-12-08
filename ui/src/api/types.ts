@@ -1425,7 +1425,7 @@ export interface HelpOverride {
  */
 export interface PlanGoal {
   id: string;
-  kind: "level" | "action" | "item" | "combat" | "kill" | "note";
+  kind: "level" | "action" | "item" | "combat" | "kill" | "technique" | "note";
   skill?: string;
   target?: number;
   method?: "fastest" | "selfsufficient" | "chosen";
@@ -1454,6 +1454,8 @@ export interface PlanGoal {
   stance?: string;
   /** Kill goals: count kills (default) or damage dealt. */
   measure?: "kills" | "damage";
+  /** Technique goals: the Agility technique (id) to bring to `target`. */
+  technique?: string;
   text?: string;
   label?: string;
   group?: string;
@@ -1577,6 +1579,8 @@ export interface PlanResult {
   passive?: PlanPassive[];
   /** What the save's pastures use over the plan's hours (Food, Treats, Maintenance, Replacements): not in the steps. */
   ranchUpkeep?: PlanUpkeep[];
+  /** Agility techniques the plan levels (skill = the technique). */
+  techniques?: PlanSkillChange[];
 }
 
 export interface PlanPassive {

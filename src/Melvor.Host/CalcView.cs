@@ -482,6 +482,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 var sv2 = survival;
                 var (foodCol, foodPerHour) = FoodRate(mods, skill.Entity, foodId);
                 var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
+                // The Planner passes technique XP as it has it so far (technique ids among the skill XP).
+                foreach (var t in lk.Data.OfType("AgilityTechnique"))
+                    if (state?.Xp is { } sx && sx.TryGetValue(GameData.Qualify("MelvorBase", t.Id), out var planned)) tech[GameData.Qualify("MelvorBase", t.Id)] = planned;
                 var shortcuts = save?.Current?.ReadAgilityShortcuts();
                 bool hasSave = save?.Current is not null;
                 cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),

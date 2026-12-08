@@ -55,6 +55,16 @@ public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> R
 public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank) : PlanGoal(Id);
 
 /// <summary>
+/// Reach <see cref="Target"/> in an Agility technique (entity id, "MelvorBase:Climbing"): course runs give technique XP
+/// (<see cref="PlanRow.Progress"/>), picked by technique XP per hour of total time. <see cref="UseBank"/>: as for
+/// <see cref="SkillLevelGoal.UseBank"/>.
+/// </summary>
+public sealed record TechniqueGoal(string Id, string Technique, int Target) : PlanGoal(Id)
+{
+    public bool UseBank { get; init; } = true;
+}
+
+/// <summary>
 /// Plan-wide item lists. <see cref="Free"/> (whitelist): always available and unlimited: never made, bought or taken
 /// from the bank, and costing nothing when a row is scored. <see cref="Banned"/> (blacklist): treated as nonexistent:
 /// a row that spends one, or whose main product (its largest output) is one, is never used, and the planner never gets one.
@@ -117,9 +127,10 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 /// off); null: as set up in the save, its toolbelt consumables (potions) counted in <see cref="Costs"/>.
 /// <see cref="Lanes"/>: passive lanes (<see cref="PlanPassive.Lane"/>) the row keeps busy while it runs — a Farming or Ranching
 /// level goal's plots and pastures, so item steps can't also count on them meanwhile.
+/// <see cref="Progress"/>: XP per hour to things other than the skill — Agility techniques (technique entity id → raw XP / h).
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null,
-    IReadOnlyList<string>? Lanes = null)
+    IReadOnlyList<string>? Lanes = null, IReadOnlyDictionary<string, double>? Progress = null)
 {
     public const string NoPotion = "nopotion";
 }
@@ -201,6 +212,9 @@ public interface IPlanRates
     /// </summary>
     IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp) => [];
 
+    /// <summary>An Agility technique's name and level cap (null: unknown technique).</summary>
+    (string Name, int Cap)? Technique(string techniqueId) => null;
+
     PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
         Action<string, int, int>? progress, CancellationToken cancel);
 }
@@ -272,7 +286,7 @@ public sealed class PlanStep
 public sealed record PlanResult(IReadOnlyList<PlanStep> Steps, double TotalHours, IReadOnlyList<PlanSkillChange> Skills,
     IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes,
     IReadOnlyDictionary<string, double>? Free = null, IReadOnlyDictionary<string, double>? Currencies = null,
-    IReadOnlyList<PlanPassiveReport>? Passive = null);
+    IReadOnlyList<PlanPassiveReport>? Passive = null, IReadOnlyList<PlanSkillChange>? Techniques = null);
 
 public sealed record PlanShoppingLine(string ItemId, double Quantity, double? UnitHours);
 

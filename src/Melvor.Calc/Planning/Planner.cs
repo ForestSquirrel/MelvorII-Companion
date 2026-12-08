@@ -54,8 +54,10 @@ public sealed class Planner
     /// goal, and get their inputs in one batch up to the next switch; sources needing fewer jobs win.
     /// </param>
     public Planner(IPlanRates rates, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, double> bank, CancellationToken cancel = default,
-        PlanLists? lists = null, bool overnight = false, bool fightSupplies = true)
+        PlanLists? lists = null, bool overnight = false, bool fightSupplies = true, IReadOnlyDictionary<string, double>? techniqueXp = null)
     {
+        _tech = new(techniqueXp ?? new Dictionary<string, double>(), StringComparer.Ordinal);
+        _startTech = new(_tech, StringComparer.Ordinal);
         _rates = rates;
         _overnight = overnight;
         _fightSupplies = fightSupplies;
@@ -68,6 +70,10 @@ public sealed class Planner
     }
 
     private Action<string, int, int>? _inner;
+
+    /// <summary>Agility technique XP (technique entity id → XP), as the plan has it so far; course runs add to it.</summary>
+    private readonly Dictionary<string, double> _tech;
+    private readonly Dictionary<string, double> _startTech;
 
     /// <summary>Runs every goal in order; <paramref name="progress"/> follows the goals and any long search inside one.</summary>
     public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress = null)
@@ -116,7 +122,11 @@ public sealed class Planner
             kv.Value.Gave, kv.Value.Took, kv.Value.Xp)).ToList();
         if (passive.Count > 0)
             notes.Add("Farming and Ranching run alongside the plan: plots and pastures produce from its start, so a step that takes their output only waits when they haven't made enough yet (see the Farming & Ranching section).");
-        return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes, free, currencies, passive);
+        var techniques = _tech.Where(kv => kv.Value != _startTech.GetValueOrDefault(kv.Key))
+            .Select(kv => new PlanSkillChange(kv.Key, TechniqueLevel(kv.Key, _startTech.GetValueOrDefault(kv.Key)), TechniqueLevel(kv.Key, kv.Value),
+                kv.Value - _startTech.GetValueOrDefault(kv.Key), _startTech.GetValueOrDefault(kv.Key)))
+            .OrderBy(s => s.Skill, StringComparer.Ordinal).ToList();
+        return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes, free, currencies, passive, techniques);
 
         static void Collect(PlanStep s, Dictionary<string, double> into)
         {
@@ -145,6 +155,7 @@ public sealed class Planner
         ActionGoal g => g.UseBank ? ExpandMissing(SolveAction(g)) : FromScratch(() => ExpandMissing(SolveAction(g))),
         ItemGoal g => g.UseBank ? SolveItem(g.Id, g.ItemId, g.Quantity, true, 0, []) : FromScratch(() => SolveItem(g.Id, g.ItemId, g.Quantity, false, 0, [])),
         CombatLevelGoal g => SolveCombat(g),
+        TechniqueGoal g => g.UseBank ? ExpandMissing(SolveTechnique(g)) : FromScratch(() => ExpandMissing(SolveTechnique(g))),
         KillGoal g => SolveKill(g),
         NoteGoal g => new PlanStep { GoalId = g.Id, Title = g.Text },
         _ => throw new ArgumentException($"Unknown goal {goal.GetType().Name}"),
@@ -208,7 +219,19 @@ public sealed class Planner
     }
 
     /// <summary>Every row of the skill, the blacklisted ones too.</summary>
-    private IReadOnlyList<PlanRow> AllRows(string skillKey) => _rates.Rows(skillKey, _xp, _options?.GetValueOrDefault(skillKey));
+    private IReadOnlyList<PlanRow> AllRows(string skillKey) =>
+        _rates.Rows(skillKey, skillKey == "agility" && _tech.Count > 0 ? WithTechniques() : _xp, _options?.GetValueOrDefault(skillKey));
+
+    /// <summary>Skill XP and technique XP together: Agility's rows depend on technique levels (obstacle difficulty).</summary>
+    private Dictionary<string, double> WithTechniques()
+    {
+        var all = new Dictionary<string, double>(_xp, StringComparer.Ordinal);
+        foreach (var (k, v) in _tech) all[k] = v;
+        return all;
+    }
+
+    private int TechniqueLevel(string id, double xp) =>
+        Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(xp, _rates.Technique(id)?.Cap ?? 1);
 
     // ---- the piecewise loop -------------------------------------------------------------------------------------
 
@@ -218,6 +241,7 @@ public sealed class Planner
         public sealed record Xp(double Total) : Stop;
         public sealed record Actions(double Count) : Stop;
         public sealed record Made(string ItemId, double Quantity) : Stop;
+        public sealed record Technique(string Id, double Total) : Stop;
     }
 
     /// <summary>
@@ -244,12 +268,18 @@ public sealed class Planner
             Stop.Xp x => x.Total,
             Stop.Actions a => a.Count,
             Stop.Made m => m.Quantity,
+            Stop.Technique t => t.Total,
             _ => 0,
         };
         // Inputs sub-steps got for this step and not spent yet (they sit in the bank).
         var pending = new Dictionary<string, double>(StringComparer.Ordinal);
         PlanRow? last = null;
-        double Left() => stop is Stop.Xp ? target - _xp.GetValueOrDefault(entity) : target - done;
+        double Left() => stop switch
+        {
+            Stop.Xp => target - _xp.GetValueOrDefault(entity),
+            Stop.Technique t => target - _tech.GetValueOrDefault(t.Id),
+            _ => target - done,
+        };
         double Eps() => 1e-9 * Math.Max(1, Math.Abs(target));
         for (int guard = 0; Left() > Eps(); guard++)
         {
@@ -268,6 +298,18 @@ public sealed class Planner
                 _xp[entity] = xp = boundary;
                 level = Level(xp);
             }
+            // The same for a technique level (its rows change with it: obstacle difficulty).
+            double techNext = double.PositiveInfinity;
+            if (stop is Stop.Technique st)
+            {
+                double tx = _tech.GetValueOrDefault(st.Id);
+                int tl = TechniqueLevel(st.Id, tx);
+                if (tl < (_rates.Technique(st.Id)?.Cap ?? 1))
+                {
+                    techNext = Melvor.Core.Saves.MoreProgressReader.TechniqueXpFor(tl + 1);
+                    if (techNext - tx <= 1e-9 * techNext) { _tech[st.Id] = techNext; continue; }
+                }
+            }
             var row = pick(Rows(skillKey), last);
             last = row;
             if (row is null)
@@ -281,6 +323,7 @@ public sealed class Planner
                 Stop.Xp => row.XpPerHour,
                 Stop.Actions => row.ActionsPerHour,
                 Stop.Made m => row.Gives.GetValueOrDefault(m.ItemId),
+                Stop.Technique t => row.Progress?.GetValueOrDefault(t.Id) ?? 0,
                 _ => 0,
             };
             if (!(rate > 0) || !double.IsFinite(rate))
@@ -301,6 +344,12 @@ public sealed class Planner
                     levelUp = true;
                 }
             }
+            bool techUp = false;
+            if (stop is Stop.Technique tq && double.IsFinite(techNext))
+            {
+                double toTech = (techNext - _tech.GetValueOrDefault(tq.Id)) / rate;
+                if (toTech < hours) { hours = Math.Max(0, toTech); techUp = true; levelUp = false; }
+            }
             bool? bankInputs = null;
             var inputs = row.Costs.Where(kv => kv.Value > 0 && !_lists.Free.Contains(kv.Key)).ToList();
             if (inputsFor is not null && inputs.Count > 0)
@@ -314,7 +363,7 @@ public sealed class Planner
                 if (bankInputs is { } fromOwn)
                 {
                     double cap = fromOwn ? own : all;
-                    if (cap < hours * (1 - 1e-9)) { hours = cap; levelUp = false; }
+                    if (cap < hours * (1 - 1e-9)) { hours = cap; levelUp = false; techUp = false; }
                     if (!fromOwn)
                         foreach (var (id, perHour) in inputs)
                             if (pending.TryGetValue(id, out var p)) pending[id] = Math.Max(0, p - perHour * hours);
@@ -361,6 +410,9 @@ public sealed class Planner
             if (stop is Stop.Xp && Math.Abs(target - newXp) <= 1e-7 * Math.Max(1, target)) newXp = Math.Max(newXp, target);
             _xp[entity] = newXp;
             Apply(step, row, hours);
+            if (techUp && stop is Stop.Technique tu) _tech[tu.Id] = Math.Max(_tech.GetValueOrDefault(tu.Id), techNext);
+            if (stop is Stop.Technique tt && Math.Abs(target - _tech.GetValueOrDefault(tt.Id)) <= 1e-7 * Math.Max(1, target))
+                _tech[tt.Id] = Math.Max(_tech.GetValueOrDefault(tt.Id), target);
             AddSegment(step, new PlanSegment(skillKey, row.RowId, row.Name, level, Level(newXp), row.XpPerHour, hours, row.ActionsPerHour * hours,
                 bankInputs, row.Variant));
         }
@@ -498,6 +550,8 @@ public sealed class Planner
             foreach (var (id, perHour) in row.Gives) use.Gave[id] = use.Gave.GetValueOrDefault(id) + perHour * hours;
             foreach (var (id, perHour) in row.Costs) use.Took[id] = use.Took.GetValueOrDefault(id) + perHour * hours;
         }
+        if (row.Progress is { } progress && hours > 0)
+            foreach (var (id, perHour) in progress) _tech[id] = _tech.GetValueOrDefault(id) + perHour * hours;
         foreach (var (id, perHour) in row.Gives)
         {
             double q = perHour * hours;
@@ -635,6 +689,55 @@ public sealed class Planner
             if (entity is not null) inputXp += perHour * shortFraction * SkillXpPerUnit(id, entity, 0);
         }
         return (extra, inputXp);
+    }
+
+    /// <summary>
+    /// An Agility technique to a level: course runs (whichever gives the technique the most XP per hour of total time, its
+    /// inputs counted), re-picked at every Agility and technique level.
+    /// </summary>
+    private PlanStep SolveTechnique(TechniqueGoal g)
+    {
+        var info = _rates.Technique(g.Technique);
+        string name = info?.Name ?? g.Technique;
+        var step = new PlanStep { GoalId = g.Id, Title = $"{name} technique → level {g.Target}", Skill = "agility" };
+        if (info is not { } t)
+        {
+            step.Reached = false;
+            step.Notes.Add($"Unknown Agility technique \"{g.Technique}\".");
+            return step;
+        }
+        int target = Math.Clamp(g.Target, 1, t.Cap);
+        if (target < g.Target) step.Notes.Add($"{name} stops at level {t.Cap}.");
+        double from = _tech.GetValueOrDefault(g.Technique);
+        double want = Melvor.Core.Saves.MoreProgressReader.TechniqueXpFor(target);
+        if (from >= want - 1e-9)
+        {
+            step.Notes.Add($"Already {name} {TechniqueLevel(g.Technique, from)}.");
+            return step;
+        }
+        RunSkill(step, "agility", new Stop.Technique(g.Technique, want), (rows, last) =>
+        {
+            double Rate(PlanRow r) => r.Progress?.GetValueOrDefault(g.Technique) ?? 0;
+            var usable = rows.Where(r => r.Unlocked && Rate(r) > 0)
+                .Select(r => (Row: r, Cost: InputCost(r, 1, null).Hours)).Where(x => double.IsFinite(x.Cost)).ToList();
+            if (usable.Count == 0) return null;
+            // Technique XP per hour of total time (inputs made count); a setup with consumables must be 5 % faster to win.
+            double Score((PlanRow Row, double Cost) x) => Rate(x.Row) / (1 + x.Cost) * (x.Row.Costs.Count > 0 ? 1 / 1.05 : 1);
+            var best = usable.MaxBy(Score);
+            // Overnight friendly: keep the action while it is within the switch allowance.
+            if (_overnight && last is not null && usable.FirstOrDefault(x => x.Row.RowId == last.RowId && x.Row.Variant == last.Variant) is { Row: not null } keep
+                && Score(keep) >= Score(best) * 0.95) return keep.Row;
+            return best.Row;
+        }, g.Id);
+        double to = _tech.GetValueOrDefault(g.Technique);
+        int fromLevel = TechniqueLevel(g.Technique, from), toLevel = TechniqueLevel(g.Technique, to);
+        step.Notes.Insert(0, $"{name} technique {fromLevel} → {toLevel} ({to - from:N0} technique XP).");
+        if (step.Segments.Count == 0 && step.Reached)
+        {
+            step.Reached = false;
+            step.Notes.Add($"No unlocked course trains {name}: courses that give technique XP have obstacles of that technique.");
+        }
+        return step;
     }
 
     private PlanStep SolveAction(ActionGoal g)
