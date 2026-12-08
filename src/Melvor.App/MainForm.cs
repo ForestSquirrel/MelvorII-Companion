@@ -39,8 +39,29 @@ internal sealed class MainForm : Form
                     OpenExternal(e.Uri);
                 }
             };
+            // UI → window: the UI scale setting scales the whole page with the WebView's own zoom (like Ctrl +),
+            // so pop-ups and overlays that position themselves in pixels stay aligned.
+            _web.CoreWebView2.WebMessageReceived += (_, e) => OnWebMessage(e.WebMessageAsJson);
             _web.Source = _start;
         };
+    }
+
+    /// <summary>Handles <c>{ "type": "uiScale", "factor": 1.15 }</c> from the UI.</summary>
+    private void OnWebMessage(string json)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind == System.Text.Json.JsonValueKind.Object
+                && root.TryGetProperty("type", out var type) && type.GetString() == "uiScale"
+                && root.TryGetProperty("factor", out var factor) && factor.TryGetDouble(out var f))
+                _web.ZoomFactor = Math.Clamp(f, 0.5, 2.0);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Not a message for us.
+        }
     }
 
     private static void OpenExternal(string uri)

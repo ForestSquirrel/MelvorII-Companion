@@ -505,6 +505,14 @@ p {
   margin-bottom: 10px;
 }
 
+.ui-scale-picker {
+  margin-bottom: 10px;
+}
+
+.ui-scale-seg .seg-btn {
+  padding: 4px 8px;
+}
+
 .theme-picker-head {
   margin-bottom: 6px;
   text-transform: uppercase;
@@ -5918,6 +5926,18 @@ button.sync-badge:focus-visible,
 
 .whatsnew-section li + li {
   margin-top: 3px;
+}
+
+.whatsnew-contribute {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.whatsnew-contribute a {
+  color: var(--accent);
 }
 
 .whatsnew-actions {

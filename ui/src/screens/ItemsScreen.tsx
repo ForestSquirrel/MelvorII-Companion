@@ -65,6 +65,7 @@ const persisted = {
   selectedTags: new Set<string>() as ReadonlySet<string>,
   matchAll: false,
   grouped: true,
+  bankOnly: false,
   query: "",
   foundFilter: "all" as FoundFilter,
   columns: 4,
@@ -102,6 +103,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
     });
   const [matchAll, setMatchAll] = useState(persisted.matchAll);
   const [grouped, setGrouped] = useState(persisted.grouped);
+  const [bankOnly, setBankOnly] = useState(persisted.bankOnly);
   const [query, setQuery] = useState(persisted.query);
   const [foundFilter, setFoundFilter] = useState<FoundFilter>(persisted.foundFilter);
   const [columns, setColumns] = useState(persisted.columns);
@@ -113,8 +115,8 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
   const deferredAdv = useDeferredValue(adv);
 
   useEffect(() => {
-    Object.assign(persisted, { selectedTags, matchAll, grouped, query, foundFilter, columns, advOpen, adv, sort, sortDesc });
-  }, [selectedTags, matchAll, grouped, query, foundFilter, columns, advOpen, adv, sort, sortDesc]);
+    Object.assign(persisted, { selectedTags, matchAll, grouped, bankOnly, query, foundFilter, columns, advOpen, adv, sort, sortDesc });
+  }, [selectedTags, matchAll, grouped, bankOnly, query, foundFilter, columns, advOpen, adv, sort, sortDesc]);
 
   const options = useMemo(() => facetOptions(items, statInfo), [items, statInfo]);
   const advChips = useMemo(() => activeChips(adv, options, statInfo), [adv, options, statInfo]);
@@ -142,6 +144,9 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
     return () => observer.disconnect();
   }, []);
 
+  // `owned` is only filled in when a save is loaded; without one the bank toggle does nothing.
+  const hasSave = useMemo(() => items.some((i) => i.owned !== undefined), [items]);
+
   const filtered = useMemo(() => {
     const needle = deferredQuery.trim().toLowerCase();
     const list = items.filter((item) => {
@@ -152,12 +157,14 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
       }
       if (foundFilter === "found" && item.found !== true) return false;
       if (foundFilter === "missing" && item.found !== false) return false;
+      // Bank placeholders are stacks of 0, so they drop out here too.
+      if (bankOnly && hasSave && !((item.owned ?? 0) > 0)) return false;
       if (needle && !item.name.toLowerCase().includes(needle)) return false;
       if (!matches(item, deferredAdv, scales)) return false;
       return true;
     });
     return sortItems(list, sort, sortDesc);
-  }, [items, selectedTags, matchAll, deferredQuery, foundFilter, deferredAdv, scales, sort, sortDesc]);
+  }, [items, selectedTags, matchAll, deferredQuery, foundFilter, bankOnly, hasSave, deferredAdv, scales, sort, sortDesc]);
 
   // Rows for the virtual list: a header per source group, then that group's items in grid rows.
   // An item obtained several ways appears under each of its (shown) groups.
@@ -191,7 +198,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
 
   // Jump back to the top when the filters change — but not on mount (that would discard the
   // restored position). Compared by value so StrictMode's double effect run is harmless.
-  const filterKey = JSON.stringify([[...selectedTags].sort(), matchAll, grouped, foundFilter, deferredQuery, deferredAdv, sort, sortDesc]);
+  const filterKey = JSON.stringify([[...selectedTags].sort(), matchAll, grouped, bankOnly, foundFilter, deferredQuery, deferredAdv, sort, sortDesc]);
   const lastFilterKey = useRef(filterKey);
   useEffect(() => {
     if (lastFilterKey.current === filterKey) return;
@@ -324,6 +331,14 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
           <input type="checkbox" checked={matchAll} onChange={(e) => setMatchAll(e.target.checked)} />
           Must match all selected
         </label>
+        <label
+          className="toggle"
+          data-help="items.bankOnly"
+          title={hasSave ? "Only items you hold in the bank (placeholders don't count)" : "Needs a save"}
+        >
+          <input type="checkbox" checked={bankOnly && hasSave} disabled={!hasSave} onChange={(e) => setBankOnly(e.target.checked)} />
+          In bank only
+        </label>
         <label className="toggle" data-help="items.grouped" title="Group items by where they are obtained (items can appear in several groups)">
           <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
           Group by source
@@ -364,6 +379,7 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
                 setQuery("");
                 setSelectedTags(new Set());
                 setFoundFilter("all");
+                setBankOnly(false);
                 setAdv(EMPTY_FILTER);
               }}
             >
