@@ -23,11 +23,21 @@ public sealed class Planner
     private readonly Dictionary<string, double> _startXp;
     private readonly CancellationToken _cancel;
     private readonly PlanLists _lists;
+    private readonly bool _overnight;
 
+    /// <summary>Overnight friendly: what one more job (a switch of action, a sub-step to make) is worth when choosing.</summary>
+    public const double SwitchHours = 0.5;
+
+    /// <param name="overnight">
+    /// Overnight friendly (WIP): fewer, longer jobs. A job switch counts as <see cref="SwitchHours"/> when choosing (not
+    /// in the plan's hours): level goals keep their action unless switching saves more than that over the rest of the
+    /// goal, and get their inputs in one batch up to the next switch; sources needing fewer jobs win.
+    /// </param>
     public Planner(IPlanRates rates, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, double> bank, CancellationToken cancel = default,
-        PlanLists? lists = null)
+        PlanLists? lists = null, bool overnight = false)
     {
         _rates = rates;
+        _overnight = overnight;
         _lists = lists ?? PlanLists.None;
         _xp = new(xp, StringComparer.Ordinal);
         _bank = new(bank, StringComparer.Ordinal);
@@ -72,6 +82,8 @@ public sealed class Planner
             "Skilling toolbelt consumables (potions…) are inputs: each action is judged with them (made, or from the bank and toolbelt) and without them, and the faster in total time wins. Fights still use them as equipped.",
             "Shop purchases cost GP only (taken as free; see the total spent); purchases in other currencies aren't planned.",
         };
+        if (_overnight)
+            notes.Add($"Overnight friendly (WIP): fewer, longer jobs — each switch of action or extra sub-step counts as {SwitchHours:0.#} h when choosing, so the total can be a little longer.");
         var free = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var s in steps) CollectFree(s, free);
         var currencies = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -187,7 +199,7 @@ public sealed class Planner
     /// bank's own stock or on inputs got for it. Null (an item recipe, whose inputs were got first): what the bank
     /// lacks is Missing.
     /// </summary>
-    private void RunSkill(PlanStep step, string skillKey, Stop stop, Func<IReadOnlyList<PlanRow>, PlanRow?> pick, string? inputsFor = null)
+    private void RunSkill(PlanStep step, string skillKey, Stop stop, Func<IReadOnlyList<PlanRow>, PlanRow?, PlanRow?> pick, string? inputsFor = null)
     {
         string? entity = _rates.SkillEntity(skillKey);
         if (entity is null)
@@ -207,6 +219,7 @@ public sealed class Planner
         };
         // Inputs sub-steps got for this step and not spent yet (they sit in the bank).
         var pending = new Dictionary<string, double>(StringComparer.Ordinal);
+        PlanRow? last = null;
         double Left() => stop is Stop.Xp ? target - _xp.GetValueOrDefault(entity) : target - done;
         double Eps() => 1e-9 * Math.Max(1, Math.Abs(target));
         for (int guard = 0; Left() > Eps(); guard++)
@@ -226,7 +239,8 @@ public sealed class Planner
                 _xp[entity] = xp = boundary;
                 level = Level(xp);
             }
-            var row = pick(Rows(skillKey));
+            var row = pick(Rows(skillKey), last);
+            last = row;
             if (row is null)
             {
                 step.Reached = false;
@@ -289,10 +303,15 @@ public sealed class Planner
                         h = Math.Min(hours, (Math.Min(nextXp, target) - xp) / (row.XpPerHour + inputXp));
                     }
                     h = Math.Max(h, hours * 1e-3);
+                    // Overnight friendly: one batch for every level this action stays picked (or the whole count).
+                    var want = inputs.ToDictionary(kv => kv.Key, kv => kv.Value * h, StringComparer.Ordinal);
+                    if (_overnight)
+                        want = stop is Stop.Xp ? BatchInputs(skillKey, entity, row, pick, target)
+                            : inputs.ToDictionary(kv => kv.Key, kv => kv.Value * Left() / rate, StringComparer.Ordinal);
                     bool got = false;
                     foreach (var (id, perHour) in inputs.OrderByDescending(kv => kv.Value))
                     {
-                        double q = perHour * h - Math.Max(0, _bank.GetValueOrDefault(id));
+                        double q = Math.Max(want.GetValueOrDefault(id), perHour * h) - Math.Max(0, _bank.GetValueOrDefault(id));
                         if (q <= 1e-9) continue;
                         double before = Math.Max(0, _bank.GetValueOrDefault(id));
                         MergeChild(step, SolveItem(inputsFor, id, q, false, 1, []));
@@ -326,6 +345,36 @@ public sealed class Planner
     }
 
     /// <summary>
+    /// Overnight friendly: the inputs <paramref name="row"/> needs for every level from here on that the pick keeps it
+    /// (up to the stop), each level's stretch shortened by the XP its inputs give this skill.
+    /// </summary>
+    private Dictionary<string, double> BatchInputs(string skillKey, string entity, PlanRow row, Func<IReadOnlyList<PlanRow>, PlanRow?, PlanRow?> pick,
+        double target)
+    {
+        var totals = new Dictionary<string, double>(StringComparer.Ordinal);
+        double start = _xp.GetValueOrDefault(entity);
+        double at = start;
+        try
+        {
+            for (int guard = 0; at < target - 1e-9 * Math.Max(1, target) && guard <= LevelCap; guard++)
+            {
+                int lv = Level(at);
+                _xp[entity] = at;
+                var r = at == start ? row : pick(Rows(skillKey), row);
+                if (r is null || r.RowId != row.RowId || r.Variant != row.Variant || !(r.XpPerHour > 0)) break;
+                double end = Math.Min(target, lv < LevelCap ? ExperienceTable.XpForLevel(lv + 1) : target);
+                var costs = r.Costs.Where(kv => kv.Value > 0 && !_lists.Free.Contains(kv.Key)).ToList();
+                double inputXp = costs.Sum(kv => kv.Value * SkillXpPerUnit(kv.Key, entity, 0));
+                double hours = (end - at) / (r.XpPerHour + inputXp);
+                foreach (var (id, perHour) in costs) totals[id] = totals.GetValueOrDefault(id) + perHour * hours;
+                at = end;
+            }
+        }
+        finally { _xp[entity] = start; }
+        return totals;
+    }
+
+    /// <summary>
     /// XP to <paramref name="entity"/> from getting one of an item the way the planner would (its source and that
     /// source's inputs, a few levels deep): bars smelted for a smithing goal level Smithing too.
     /// </summary>
@@ -335,7 +384,8 @@ public sealed class Planner
         string key = itemId + "|" + entity + "|" + string.Join(",", _xp.Values.Select(v => Level(v)));
         if (_xpPerUnit.TryGetValue(key, out var known)) return known;
         _xpPerUnit[key] = 0; // a cycle counts nothing
-        var ways = Ways(itemId, 1, combat: false);
+        // Priced as a large batch: inputs made for a step are what the bank lacks (and per-job costs spread thin).
+        var ways = Ways(itemId, 1e6, combat: false);
         var pick = Pick(itemId, ways, out _);
         double xp = 0;
         if (pick is not null && ways.Rows.FirstOrDefault(r => r.Option.Key == pick.Key) is { Row: not null } w && w.Row.Gives.GetValueOrDefault(itemId) is var g and > 0)
@@ -477,13 +527,22 @@ public sealed class Planner
         }
         double goalXp = ExperienceTable.XpForLevel(target);
         Func<PlanRow, double> score = g.Method == LevelMethod.SelfSufficient ? r => SelfSufficientScore(r, entity, goalXp) : r => r.XpPerHour;
-        RunSkill(step, g.Skill, new Stop.Xp(goalXp), rows =>
+        RunSkill(step, g.Skill, new Stop.Xp(goalXp), (rows, prev) =>
         {
             // With and without the toolbelt's consumables: the setup that needs them must win clearly.
             var bare = rows.Where(r => r.Variant == PlanRow.NoPotion).Select(r => r.RowId).ToHashSet(StringComparer.Ordinal);
-            return rows.Where(r => r.Unlocked && r.XpPerHour > 0 && (g.Method != LevelMethod.Chosen || chosen.Contains(r.RowId)))
+            var scored = rows.Where(r => r.Unlocked && r.XpPerHour > 0 && (g.Method != LevelMethod.Chosen || chosen.Contains(r.RowId)))
                 .Select(r => (Row: r, Score: score(r) / (r.Variant is null && bare.Contains(r.RowId) ? ConsumableMargin : 1)))
-                .Where(x => x.Score > 0).MaxBy(x => x.Score).Row;
+                .Where(x => x.Score > 0).ToList();
+            var best = scored.Count == 0 ? default : scored.MaxBy(x => x.Score);
+            // Overnight friendly: keep the action unless switching saves more than a switch is worth over the rest of the goal.
+            if (_overnight && prev is not null && best.Row is not null && entity is not null
+                && scored.FirstOrDefault(x => x.Row.RowId == prev.RowId && x.Row.Variant == prev.Variant) is { Row: not null } keep && keep.Row != best.Row)
+            {
+                double rest = goalXp - _xp.GetValueOrDefault(entity);
+                if (rest / keep.Score - rest / best.Score < SwitchHours) return keep.Row;
+            }
+            return best.Row;
         }, g.Id);
         var variants = step.Segments.Where(x => x.Variant == PlanRow.NoPotion).Select(x => x.Name).Distinct().ToList();
         if (variants.Count > 0) step.Notes.Add($"{Names(variants)}: faster in total time without the toolbelt's consumables (potions, tools…) than with them (made or from the bank).");
@@ -504,7 +563,16 @@ public sealed class Planner
         // Judged over the whole level (not the sliver left of it), so the pick doesn't flip at every level's tail.
         double span = Math.Min(goalXp, level < LevelCap ? ExperienceTable.XpForLevel(level + 1) : goalXp) - ExperienceTable.XpForLevel(level);
         double stretch = Math.Max(1e-6, Math.Max(span, Math.Min(goalXp, xp + 1) - xp) / r.XpPerHour);
-        return InputCost(r, stretch, entity) is var (extra, inputXp) && double.IsFinite(extra) ? (r.XpPerHour + inputXp) / (1 + extra) : 0;
+        var (extra, inputXp) = InputCost(r, stretch, entity);
+        if (!double.IsFinite(extra)) return 0;
+        // Overnight friendly: each input to make is one more job, spread over the rest of the goal on this action.
+        if (_overnight && r.Costs.Any(kv => kv.Value > 0 && !_lists.Free.Contains(kv.Key) && _bank.GetValueOrDefault(kv.Key) < kv.Value * stretch))
+        {
+            double restHours = Math.Max(stretch, (goalXp - xp) / r.XpPerHour);
+            int jobs = r.Costs.Count(kv => kv.Value > 0 && !_lists.Free.Contains(kv.Key) && _bank.GetValueOrDefault(kv.Key) < kv.Value * stretch);
+            extra += jobs * SwitchHours / restHours;
+        }
+        return (r.XpPerHour + inputXp) / (1 + extra);
     }
 
     /// <summary>
@@ -532,7 +600,7 @@ public sealed class Planner
         var ids = g.Rows.ToHashSet(StringComparer.Ordinal);
         var step = new PlanStep { GoalId = g.Id, Title = $"{string.Join(" / ", g.Rows)} × {g.Count:N0}", Skill = g.Skill, RowId = g.Rows.Count == 1 ? g.Rows[0] : null };
         var names = new List<string>();
-        RunSkill(step, g.Skill, new Stop.Actions(Math.Max(0, g.Count)), rows =>
+        RunSkill(step, g.Skill, new Stop.Actions(Math.Max(0, g.Count)), (rows, _) =>
         {
             var mine = rows.Where(r => ids.Contains(r.RowId)).ToList();
             if (names.Count == 0) names.AddRange(mine.Select(r => r.Name));
@@ -586,7 +654,7 @@ public sealed class Planner
     }
 
     /// <summary>A row with the toolbelt's consumables is taken over the same row without them only when this much faster.</summary>
-    private const double ConsumableMargin = 1.02;
+    private const double ConsumableMargin = 1.05;
 
     /// <summary>Drops under this chance per open get a warning: expected values hide the variance.</summary>
     private const double RareChance = 0.01;
@@ -654,9 +722,12 @@ public sealed class Planner
     /// Hours per unit: <paramref name="own"/> plus each input per unit times its hours from scratch, for the part of
     /// <paramref name="need"/> units the bank doesn't cover (whitelisted inputs free; +∞ when one can't be got).
     /// </summary>
+    /// <remarks>Overnight friendly: the source's own job (a timed action, <paramref name="own"/> &gt; 0) and each input to get add
+    /// <see cref="SwitchHours"/> over the <paramref name="need"/> units.</remarks>
     private double UnitCost(double own, IEnumerable<(string Id, double PerUnit)> inputs, double need)
     {
         double total = own;
+        int jobs = own > 0 ? 1 : 0;
         foreach (var (id, perUnit) in inputs)
         {
             if (perUnit <= 0 || _lists.Free.Contains(id)) continue;
@@ -666,7 +737,9 @@ public sealed class Planner
             if (shortFraction <= 1e-9) continue;
             if (_rates.UnitHours(id) is not { } h || !double.IsFinite(h)) return double.PositiveInfinity;
             total += perUnit * shortFraction * h;
+            jobs++;
         }
+        if (_overnight) total += jobs * SwitchHours / Math.Max(need, 1e-9);
         return total;
     }
 
@@ -789,7 +862,7 @@ public sealed class Planner
             double perUnitHours = 1 / row.Gives[itemId];
             GetInputs(step, goalId, row.Costs.Select(kv => (kv.Key, kv.Value * perUnitHours * need)), depth, visiting);
             // The made items go to the bank (RunSkill), for the step that needed them or for later goals.
-            RunSkill(step, skill, new Stop.Made(itemId, need), rows =>
+            RunSkill(step, skill, new Stop.Made(itemId, need), (rows, _) =>
                 rows.FirstOrDefault(r => r.RowId == row.RowId && r.Variant == row.Variant && r.Unlocked) is { } r && r.Gives.GetValueOrDefault(itemId) > 0 ? r : null);
             if (row.Variant == PlanRow.NoPotion) step.Notes.Add("Faster in total time without the toolbelt's consumables (potions, tools…).");
         }

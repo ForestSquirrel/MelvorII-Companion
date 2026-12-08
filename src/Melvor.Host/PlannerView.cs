@@ -26,9 +26,10 @@ public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill,
 /// <summary>
 /// AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.
 /// Whitelist: item ids taken as free and unlimited; Blacklist: item ids treated as nonexistent (<see cref="PlanLists"/>).
+/// Overnight: fewer, longer jobs (overnight friendly mode, WIP; see <see cref="Planner"/>).
 /// </summary>
 public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false,
-    IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null);
+    IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool Overnight = false);
 
 /// <summary>The Planner's default item lists: farming produce (whitelist), pickaxes that come from geodes (blacklist).</summary>
 public sealed record PlanListsDto(IReadOnlyList<ObjectRefDto> Whitelist, IReadOnlyList<ObjectRefDto> Blacklist);
@@ -102,7 +103,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
                 req.AlwaysBestLoadout, belts);
             var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
-            var planner = new Planner(rates, state.Xp, bank, cancel, lists);
+            var planner = new Planner(rates, state.Xp, bank, cancel, lists, req.Overnight);
             var result = planner.Run(goals, p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
                     p.Phase == "planning" ? p.Goals : p.Total, p.Fraction, 0, false, null, null)));

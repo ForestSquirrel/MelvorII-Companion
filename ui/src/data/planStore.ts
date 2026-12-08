@@ -19,6 +19,8 @@ export interface PlanState {
   computedVersion?: string;
   /** Every fight uses the best loadout you own (searched per enemy): slower. */
   alwaysBestLoadout: boolean;
+  /** Overnight friendly (WIP): fewer, longer jobs over the fastest total. */
+  overnight: boolean;
   /** Item ids the planner takes as free and unlimited (default: farming produce). */
   whitelist: string[];
   /** Item ids the planner treats as nonexistent (default: the pickaxes that come from geodes). */
@@ -49,6 +51,16 @@ function loadAlwaysBest(): boolean {
   }
 }
 
+const OVERNIGHT_KEY = "planner.overnight";
+
+function loadOvernight(): boolean {
+  try {
+    return localStorage.getItem(OVERNIGHT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 const LISTS_KEY = "planner.lists";
 
 function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
@@ -68,6 +80,7 @@ const storedLists = loadLists();
 let state: PlanState = {
   goals: load(),
   alwaysBestLoadout: loadAlwaysBest(),
+  overnight: loadOvernight(),
   whitelist: storedLists?.whitelist ?? [],
   blacklist: storedLists?.blacklist ?? [],
   listsReady: !!storedLists,
@@ -121,6 +134,16 @@ export function setAlwaysBestLoadout(on: boolean) {
     /* kept for this session */
   }
   set({ alwaysBestLoadout: on });
+}
+
+/** Turns overnight friendly mode on or off (the plan recomputes: the key changes). */
+export function setOvernight(on: boolean) {
+  try {
+    localStorage.setItem(OVERNIGHT_KEY, on ? "1" : "0");
+  } catch {
+    /* kept for this session */
+  }
+  set({ overnight: on });
 }
 const listeners = new Set<() => void>();
 
@@ -260,8 +283,8 @@ function apply(s: JobStatus<PlanResult>, key: string, version: string) {
 }
 
 /** The key a result is computed for: the goals and the plan options (lists included). */
-export function planKey(goals: PlanGoal[], alwaysBestLoadout: boolean, whitelist: string[] = [], blacklist: string[] = []): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist });
+export function planKey(goals: PlanGoal[], alwaysBestLoadout: boolean, whitelist: string[] = [], blacklist: string[] = [], overnight = false): string {
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight });
 }
 
 let checking: string | undefined;
@@ -289,8 +312,8 @@ export async function computePlan(version: string) {
   await ensureLists();
   const goals = state.goals;
   const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist } = state;
-  const key = planKey(goals, always, whitelist, blacklist);
+  const { whitelist, blacklist, overnight } = state;
+  const key = planKey(goals, always, whitelist, blacklist, overnight);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -301,7 +324,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always, whitelist, blacklist);
+    const s = await api.planStart(goals, always, whitelist, blacklist, overnight);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);

@@ -582,6 +582,39 @@ public class PlannerTests
         Assert.DoesNotContain(b.Children, c => c.ItemId == "potion");
     }
 
+    [Fact]
+    public void Overnight_keeps_the_action_when_switching_barely_pays()
+    {
+        // "bar2" unlocks at level 10, a hair faster than "bar": normal mode switches, overnight friendly stays.
+        var rates = new FakeRates { Extra = (skill, lv) => skill == "smithing" ? [new PlanRow("bar2", "Bar 2", lv >= 10, 10, 2010, 50, D(("bar", 50)), D(("ore", 100)))] : [] };
+        PlanGoal goal = new SkillLevelGoal("g", "smithing", 15, LevelMethod.Chosen, ["bar", "bar2"]);
+        var normal = new Planner(rates, Xp(), D(("ore", 1e9))).Run([goal]);
+        Assert.Contains(normal.Steps[0].Segments, x => x.RowId == "bar2");
+        var overnight = new Planner(rates, Xp(), D(("ore", 1e9)), overnight: true).Run([goal]);
+        Assert.All(overnight.Steps[0].Segments, x => Assert.Equal("bar", x.RowId));
+        Assert.Contains(overnight.Notes, n => n.Contains("Overnight"));
+        Assert.Equal(15, overnight.Skills.Single(k => k.Skill == Smith).ToLevel);
+    }
+
+    [Fact]
+    public void Overnight_still_switches_when_it_saves_real_time()
+    {
+        // "fastbar" (4000 XP/h from level 10) halves the rest of the goal: worth a switch.
+        var r = new Planner(new FakeRates(), Xp(), D(("ore", 1e9)), overnight: true)
+            .Run([new SkillLevelGoal("g", "smithing", 40, LevelMethod.Chosen, ["bar", "fastbar"])]);
+        Assert.Contains(r.Steps[0].Segments, x => x.RowId == "fastbar");
+    }
+
+    [Fact]
+    public void Overnight_batches_inputs_and_reaches_the_level()
+    {
+        var r = new Planner(Plates(), Xp(), D(), overnight: true).Run([new SkillLevelGoal("g", "smithing", 30, LevelMethod.Chosen, ["plate"])]);
+        Assert.True(r.Steps[0].Reached, string.Join("; ", r.Steps[0].Notes));
+        Assert.Equal(30, r.Skills.Single(k => k.Skill == Smith).ToLevel);
+        // One batch of bars first: their XP levels Smithing before the plates start.
+        Assert.True(r.Steps[0].Segments[0].FromLevel > 1);
+    }
+
     // ---- real data and save ----------------------------------------------------------------------------------------
 
     private static (PlannerView Planner, SaveWatcher Watch) Setup()

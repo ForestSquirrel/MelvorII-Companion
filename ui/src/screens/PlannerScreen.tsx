@@ -27,6 +27,7 @@ import {
   bestLoadoutEnemies,
   setBestLoadout,
   setAlwaysBestLoadout,
+  setOvernight,
   ensureLists,
   resetLists,
   setLists,
@@ -149,7 +150,7 @@ export function PlannerScreen({
         }
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
-  const key = planKey(plan.goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist);
+  const key = planKey(plan.goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight);
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   useEffect(() => {
@@ -224,6 +225,10 @@ export function PlannerScreen({
               onChange={(e) => (e.target.checked ? setConfirmBest(true) : setAlwaysBestLoadout(false))}
             />
             Always use best loadout
+          </label>
+          <label className="planner-always" data-help="planner.overnight" title="Fewer, longer jobs: may take a little longer in total">
+            <input type="checkbox" checked={plan.overnight} onChange={(e) => setOvernight(e.target.checked)} />
+            Overnight friendly (WIP)
           </label>
           {plan.goals.length ? <PlannerViewToggle value={view} onChange={setView} /> : null}
           <button
