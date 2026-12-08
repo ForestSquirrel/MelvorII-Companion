@@ -89,14 +89,19 @@ function loadFarming(): PlanFarming {
 }
 
 const LISTS_KEY = "planner.lists";
+/** v2: logs left the whitelist (the old default, every Farming product, had the tree plots' logs). */
+const LISTS_VERSION = 2;
 
 function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
   try {
     const raw = localStorage.getItem(LISTS_KEY);
     if (!raw) return undefined;
-    const p = JSON.parse(raw) as { whitelist?: unknown; blacklist?: unknown };
+    const p = JSON.parse(raw) as { v?: unknown; whitelist?: unknown; blacklist?: unknown };
     const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-    return { whitelist: ids(p.whitelist), blacklist: ids(p.blacklist) };
+    let whitelist = ids(p.whitelist);
+    // Lists saved before v2: take the logs off (they come from Woodcutting or the tree plots now).
+    if (typeof p.v !== "number" || p.v < 2) whitelist = whitelist.filter((id) => !/^MelvorBase:\w*Log$/.test(id));
+    return { whitelist, blacklist: ids(p.blacklist) };
   } catch {
     return undefined;
   }
@@ -117,11 +122,13 @@ let state: PlanState = {
 
 function saveLists() {
   try {
-    localStorage.setItem(LISTS_KEY, JSON.stringify({ whitelist: state.whitelist, blacklist: state.blacklist }));
+    localStorage.setItem(LISTS_KEY, JSON.stringify({ v: LISTS_VERSION, whitelist: state.whitelist, blacklist: state.blacklist }));
   } catch {
     /* kept for this session */
   }
 }
+// Writes the lists back at once, so a migration (logs off the whitelist) sticks.
+if (storedLists) saveLists();
 
 /** Replaces the whitelist and/or blacklist (an item is on at most one: adding it to one takes it off the other). */
 export function setLists(patch: { whitelist?: string[]; blacklist?: string[] }) {
