@@ -74,7 +74,7 @@ internal static class ItemRecipes
         if (currencies.Keys.FirstOrDefault(k => k != Gold) is { } other)
             why = $"costs {lk.NameOf("Currency", other)} (only GP is planned)";
         else if (state is not null && kind != PlanRecipe.Open && obj is not null && !QuestPlanner.ObjectDoable(obj, state))
-            why = "requirements not met";
+            why = lk.Skills.DescribeRequirements(obj) is { Length: > 0 } req ? $"needs {req}" : "requirements not met";
         if (kind == PlanRecipe.Shop && obj is not null && obj.Json.TryGetProperty("DefaultBuyLimit", out var lim)
             && lim.ValueKind == JsonValueKind.Number && lim.GetDouble() > 0)
         {

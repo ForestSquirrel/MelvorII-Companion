@@ -86,7 +86,7 @@ public sealed record PlanLists(IReadOnlySet<string> Free, IReadOnlySet<string> B
 /// usable, or a warning (rare drop).
 /// </summary>
 public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available, double? HoursPerUnit = null,
-    string? Note = null);
+    string? Note = null, IReadOnlyDictionary<string, double>? Takes = null);
 
 /// <summary>
 /// A way to get items that takes no time of its own: a shop purchase (<see cref="Shop"/>), opening an openable

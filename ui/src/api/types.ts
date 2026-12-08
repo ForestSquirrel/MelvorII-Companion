@@ -1492,6 +1492,8 @@ export interface PlanSource {
   /** Why it isn't usable, or a warning (a rare drop from an openable). */
   note?: string;
   kind: "row" | "enemy" | "shop" | "open" | "upgrade" | "farm" | "ranch";
+  /** Shop purchases, upgrades, openables: what one item takes (items and currencies). */
+  takes?: PlanQuantity[];
 }
 
 export interface PlanSkillChange {

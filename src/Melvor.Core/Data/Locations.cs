@@ -49,6 +49,7 @@ public sealed class Locations
     /// <summary>Why the game can't give items from this source, or null if it can.</summary>
     public string? UnavailableReason(string sourceType, string sourceId) =>
         _skills.IsUnregistered(sourceType, sourceId) ? "Not available in this game version: no skill registers this recipe"
+        : _skills.IsUnsold(sourceType, sourceId) ? "Not sold in this game version: the shop doesn't list this purchase"
         : sourceType == "Enemy" && IsDungeonOnly(sourceId) ? "Only fought in dungeons, where enemies drop no loot (only the dungeon's completion reward)"
         : null;
 

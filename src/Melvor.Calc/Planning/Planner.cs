@@ -858,7 +858,9 @@ public sealed class Planner
             double h = UnitCost(0, rec.Costs.Select(kv => (kv.Key, kv.Value / per)), need);
             if (note is null && rec.Kind == PlanRecipe.Open && rec.Chances.GetValueOrDefault(itemId, 1) < RareChance)
                 note = $"{rec.Chances[itemId]:P2} per open: expected values hide the variance";
-            recipes.Add((new PlanSourceOption(rec.Key, rec.Name, null, 0, available, Finite(h), note), rec));
+            // What one item takes from it (items and currencies), for the source list.
+            var takes = rec.Costs.Concat(rec.Currencies).Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value / per, StringComparer.Ordinal);
+            recipes.Add((new PlanSourceOption(rec.Key, rec.Name, null, 0, available, Finite(h), note, takes), rec));
         }
         var passives = new List<(PlanSourceOption, PlanPassive)>();
         foreach (var p in _rates.Passives(itemId, _xp))

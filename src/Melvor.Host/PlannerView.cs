@@ -22,7 +22,7 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
 /// HoursPerUnit: hours per item with its inputs from scratch (what the planner compares); Kind: row, enemy, shop, open, upgrade;
 /// Note: why it isn't usable, or a warning (rare drop).
 public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available,
-    double? HoursPerUnit = null, string? Note = null, string Kind = "row");
+    double? HoursPerUnit = null, string? Note = null, string Kind = "row", IReadOnlyList<PlanQuantityDto>? Takes = null);
 
 /// <summary>
 /// AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.
@@ -363,7 +363,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 : o.Key.StartsWith("row:", StringComparison.Ordinal) ? o.Skill is null ? null : rates.RowRef(o.Skill, o.Key[(o.Key.IndexOf('/') + 1)..], o.Name).Icon
                 : o.Key.StartsWith(Planner.PassivePrefix, StringComparison.Ordinal) ? PassiveIcon(o.Key[Planner.PassivePrefix.Length..])
                 : ItemRecipes.Icon(lk, o.Key),
-            o.PerHour, o.Available, o.HoursPerUnit, o.Note, SourceKind(o.Key))).ToList(),
+            o.PerHour, o.Available, o.HoursPerUnit, o.Note, SourceKind(o.Key), o.Takes is { Count: > 0 } t ? Quantities(t) : null)).ToList(),
         s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions,
             x.BankInputs, x.Variant == PlanRow.NoPotion)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),

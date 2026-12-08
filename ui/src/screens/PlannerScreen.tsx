@@ -1249,6 +1249,8 @@ function SourcePicker({ step }: { step: PlanStep }) {
   const kind = (o: PlanSource) => o.kind ?? (o.key.startsWith("enemy:") ? "enemy" : "row");
   const prefix = (o: PlanSource) => (o.skill ? `${o.skill.name}: ` : kind(o) === "enemy" ? "Fight: " : "");
   // Shop, openables and upgrades take no time of their own: their cost is their inputs' time.
+  const takes = (o: PlanSource) =>
+    o.takes?.length && kind(o) !== "open" ? ` (${o.takes.map((q) => `${formatNumber(Math.round(q.quantity * 100) / 100)} ${q.item.name}`).join(" + ")} each)` : "";
   const what = (o: PlanSource) => {
     const k = kind(o);
     if (!o.available) return o.note ?? (o.perHour > 0 || o.skill || k !== "enemy" ? "locked" : "your gear kills none");
@@ -1264,7 +1266,8 @@ function SourcePicker({ step }: { step: PlanStep }) {
         {step.sources.map((o) => (
           <option key={o.key} value={o.key} disabled={!o.available && o.key !== chosen}>
             {prefix(o)}
-            {o.name} — {what(o)}
+            {o.name}
+            {takes(o)} — {what(o)}
           </option>
         ))}
         <option value="buy">Outside the plan (buy / by hand)</option>
