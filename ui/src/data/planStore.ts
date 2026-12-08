@@ -21,6 +21,8 @@ export interface PlanState {
   alwaysBestLoadout: boolean;
   /** Overnight friendly (WIP): fewer, longer jobs over the fastest total. */
   overnight: boolean;
+  /** Food, ammo, runes and potions fights use are made or bought as steps (off: the bank's, then the shopping list). */
+  fightSupplies: boolean;
   /** Item ids the planner takes as free and unlimited (default: farming produce). */
   whitelist: string[];
   /** Item ids the planner treats as nonexistent (default: the pickaxes that come from geodes). */
@@ -61,6 +63,16 @@ function loadOvernight(): boolean {
   }
 }
 
+const FIGHT_SUPPLIES_KEY = "planner.fightSupplies";
+
+function loadFightSupplies(): boolean {
+  try {
+    return localStorage.getItem(FIGHT_SUPPLIES_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 const LISTS_KEY = "planner.lists";
 
 function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
@@ -81,6 +93,7 @@ let state: PlanState = {
   goals: load(),
   alwaysBestLoadout: loadAlwaysBest(),
   overnight: loadOvernight(),
+  fightSupplies: loadFightSupplies(),
   whitelist: storedLists?.whitelist ?? [],
   blacklist: storedLists?.blacklist ?? [],
   listsReady: !!storedLists,
@@ -144,6 +157,16 @@ export function setOvernight(on: boolean) {
     /* kept for this session */
   }
   set({ overnight: on });
+}
+
+/** Turns fight supplies as steps on or off (the plan recomputes: the key changes). */
+export function setFightSupplies(on: boolean) {
+  try {
+    localStorage.setItem(FIGHT_SUPPLIES_KEY, on ? "1" : "0");
+  } catch {
+    /* kept for this session */
+  }
+  set({ fightSupplies: on });
 }
 const listeners = new Set<() => void>();
 
@@ -283,8 +306,15 @@ function apply(s: JobStatus<PlanResult>, key: string, version: string) {
 }
 
 /** The key a result is computed for: the goals and the plan options (lists included). */
-export function planKey(goals: PlanGoal[], alwaysBestLoadout: boolean, whitelist: string[] = [], blacklist: string[] = [], overnight = false): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight });
+export function planKey(
+  goals: PlanGoal[],
+  alwaysBestLoadout: boolean,
+  whitelist: string[] = [],
+  blacklist: string[] = [],
+  overnight = false,
+  fightSupplies = true,
+): string {
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies });
 }
 
 let checking: string | undefined;
@@ -312,8 +342,8 @@ export async function computePlan(version: string) {
   await ensureLists();
   const goals = state.goals;
   const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist, overnight } = state;
-  const key = planKey(goals, always, whitelist, blacklist, overnight);
+  const { whitelist, blacklist, overnight, fightSupplies } = state;
+  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -324,7 +354,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always, whitelist, blacklist, overnight);
+    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);

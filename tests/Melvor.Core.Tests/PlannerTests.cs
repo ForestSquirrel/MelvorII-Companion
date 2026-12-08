@@ -64,6 +64,9 @@ public class PlannerTests
 
         public List<PlanCombatSource> Fights { get; } = [];
 
+        public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
+            Action<string, int, int>? progress, CancellationToken cancel) => Fights.Where(f => enemies.Contains(f.EnemyId)).ToList();
+
         public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel) =>
             Fights.Where(f => f.Gives.ContainsKey(itemId)).ToList();
 
@@ -309,6 +312,89 @@ public class PlannerTests
         Assert.Equal(40, step.FromBank["food"], 6);
         Assert.Equal(10_000, step.Skills.Single(k => k.Skill == "MelvorBase:Attack").XpGained, 6);
         Assert.Empty(r.Shopping);
+    }
+
+    [Fact]
+    public void Kill_goal_fights_the_eligible_enemy_done_soonest()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("a", "A", 100, D(), D(), D()));
+        rates.Fights.Add(new PlanCombatSource("b", "B", 200, D(), D(), D()));
+        rates.Fights.Add(new PlanCombatSource("c", "C", 1000, D(), D(), D()));
+        var step = new Planner(rates, Xp(), D()).Run([new KillGoal("g", ["a", "b"], 400, null, null, false, "Kill ×400")]).Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal("b", step.Enemy);
+        Assert.Equal(2, step.Hours, 6);
+        Assert.Equal(400, step.Kills, 6);
+    }
+
+    [Fact]
+    public void Damage_goal_counts_kills_by_the_enemy_hitpoints()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("a", "A", 100, D(), D(), D(), Hitpoints: 100));
+        rates.Fights.Add(new PlanCombatSource("b", "B", 150, D(), D(), D(), Hitpoints: 50));
+        var step = new Planner(rates, Xp(), D()).Run([new KillGoal("g", ["a", "b"], 10_000, null, null, true, null)]).Steps[0];
+        Assert.Equal("a", step.Enemy);
+        Assert.Equal(1, step.Hours, 6);
+        Assert.Equal(100, step.Kills, 6);
+    }
+
+    [Fact]
+    public void Kill_goal_with_no_enemy_it_can_kill_is_not_reached()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("a", "A", 0, D(), D(), D()));
+        var step = new Planner(rates, Xp(), D()).Run([new KillGoal("g", ["a"], 10, null, null, false, null)]).Steps[0];
+        Assert.False(step.Reached);
+        Assert.Null(step.Enemy);
+    }
+
+    [Fact]
+    public void Fight_supplies_are_made_as_sub_steps_or_listed_when_off()
+    {
+        FakeRates Rates()
+        {
+            var r = new FakeRates();
+            r.Hours["bar"] = 0.02;
+            r.Fights.Add(new PlanCombatSource("golem", "Golem", 100, D(), D(("hide", 10)), D(("bar", 50))));
+            return r;
+        }
+        var on = new Planner(Rates(), Xp(), D(("ore", 1e9))).Run([new ItemGoal("g", "hide", 10, false)]);
+        Assert.Equal("golem", on.Steps[0].Enemy);
+        Assert.Contains(on.Steps[0].Children, c => c.ItemId == "bar" && c.Produced.GetValueOrDefault("bar") >= 50 - 1e-6);
+        Assert.Empty(on.Shopping);
+
+        var off = new Planner(Rates(), Xp(), D(("ore", 1e9)), fightSupplies: false).Run([new ItemGoal("g", "hide", 10, false)]);
+        Assert.Empty(off.Steps[0].Children);
+        Assert.Equal(50, off.Shopping.Single(l => l.ItemId == "bar").Quantity, 6);
+    }
+
+    [Fact]
+    public void Self_feeding_fight_covers_its_own_use_less_one_standard_deviation()
+    {
+        var rates = new FakeRates();
+        rates.Hours["arrows"] = 0.001;
+        rates.Fights.Add(new PlanCombatSource("archer", "Archer", 100, D(), D(("hide", 10), ("arrows", 100)), D(("arrows", 100))));
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "hide", 100, false)]);
+        var step = r.Steps[0];
+        Assert.Equal(10, step.Hours, 6);
+        // 1,000 used, 1,000 expected dropped: 1,000 − √1,000 covered, the rest (√1,000) got outside the plan (no way to make it).
+        Assert.Equal(Math.Sqrt(1000), r.Shopping.Single(l => l.ItemId == "arrows").Quantity, 6);
+        Assert.Contains(step.Notes, n => n.StartsWith("Self-feeding", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void No_fight_is_planned_for_a_fights_supplies()
+    {
+        var rates = new FakeRates();
+        rates.Hours["bones"] = 0.01;
+        rates.Fights.Add(new PlanCombatSource("a", "A", 100, D(), D(("hide", 10)), D(("bones", 10))));
+        rates.Fights.Add(new PlanCombatSource("b", "B", 100, D(), D(("bones", 100)), D()));
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "hide", 10, false)]);
+        Assert.Equal("a", r.Steps[0].Enemy);
+        Assert.DoesNotContain(r.Steps[0].Children, c => c.Enemy is not null);
+        Assert.Equal(10, r.Shopping.Single(l => l.ItemId == "bones").Quantity, 6);
     }
 
     [Fact]
@@ -693,7 +779,8 @@ public class PlannerTests
                 var dto = planner.MasteryTask(t.Id);
                 Assert.NotNull(dto);
                 Assert.NotEmpty(dto.Goals);
-                Assert.All(dto.Goals, g => Assert.Contains(g.Kind, new[] { "level", "action", "item", "combat", "note" }));
+                Assert.All(dto.Goals, g => Assert.Contains(g.Kind, new[] { "level", "action", "item", "combat", "kill", "note" }));
+                Assert.All(dto.Goals.Where(g => g.Kind == "kill"), g => Assert.True(g.Count > 0 && g.Enemies is { Count: > 0 }));
             }
         }
         finally { watch.Dispose(); }

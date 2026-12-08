@@ -24,6 +24,9 @@ public sealed class Planner
     private readonly CancellationToken _cancel;
     private readonly PlanLists _lists;
     private readonly bool _overnight;
+    private readonly bool _fightSupplies;
+    /// <summary>Above 0 while getting a fight's supplies: no fight is planned inside them (keeps the search from exploding).</summary>
+    private int _inFightSupplies;
 
     /// <summary>Overnight friendly: what one more job (a switch of action, a sub-step to make) is worth when choosing.</summary>
     public const double SwitchHours = 0.5;
@@ -34,10 +37,11 @@ public sealed class Planner
     /// goal, and get their inputs in one batch up to the next switch; sources needing fewer jobs win.
     /// </param>
     public Planner(IPlanRates rates, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, double> bank, CancellationToken cancel = default,
-        PlanLists? lists = null, bool overnight = false)
+        PlanLists? lists = null, bool overnight = false, bool fightSupplies = true)
     {
         _rates = rates;
         _overnight = overnight;
+        _fightSupplies = fightSupplies;
         _lists = lists ?? PlanLists.None;
         _xp = new(xp, StringComparer.Ordinal);
         _bank = new(bank, StringComparer.Ordinal);
@@ -79,7 +83,10 @@ public sealed class Planner
         var notes = new List<string>
         {
             "Expected values: rates are recomputed at every level up; modifiers that come from levels (if any) stay as in the save.",
-            "Skilling toolbelt consumables (potions…) are inputs: each action is judged with them (made, or from the bank and toolbelt) and without them, and the faster in total time wins. Fights still use them as equipped.",
+            "Skilling toolbelt consumables (potions…) are inputs: each action is judged with them (made, or from the bank and toolbelt) and without them, and the faster in total time wins.",
+            _fightSupplies
+                ? "Fight supplies (food, ammo, runes, potions) are inputs: the bank's (and what is worn or on the toolbelt) first, then made or bought; what the enemy drops of them covers its own use, less one standard deviation. No fight is planned to get a fight's supplies."
+                : "Fight supplies (food, ammo, runes, potions) the bank lacks go to the shopping list (fight supplies as steps is off); what the enemy drops of them covers its own use, less one standard deviation.",
             "Shop purchases cost GP only (taken as free; see the total spent); purchases in other currencies aren't planned.",
         };
         if (_overnight)
@@ -117,6 +124,7 @@ public sealed class Planner
         ActionGoal g => g.UseBank ? ExpandMissing(SolveAction(g)) : FromScratch(() => ExpandMissing(SolveAction(g))),
         ItemGoal g => g.UseBank ? SolveItem(g.Id, g.ItemId, g.Quantity, true, 0, []) : FromScratch(() => SolveItem(g.Id, g.ItemId, g.Quantity, false, 0, [])),
         CombatLevelGoal g => SolveCombat(g),
+        KillGoal g => SolveKill(g),
         NoteGoal g => new PlanStep { GoalId = g.Id, Title = g.Text },
         _ => throw new ArgumentException($"Unknown goal {goal.GetType().Name}"),
     });
@@ -693,7 +701,7 @@ public sealed class Planner
             foreach (var f in _rates.CombatSources(itemId, _inner, _cancel).Where(f => f.Gives.ContainsKey(itemId)))
             {
                 double rate = f.Gives[itemId];
-                double h = rate > 0 ? UnitCost(1 / rate, f.Costs.Select(kv => (kv.Key, kv.Value / rate)), need) : double.PositiveInfinity;
+                double h = rate > 0 ? UnitCost(1 / rate, FightSupplies(f, need / rate).Select(x => (x.Id, x.Need / need)), need) : double.PositiveInfinity;
                 fights.Add((new PlanSourceOption($"enemy:{f.EnemyId}", f.Name, null, rate, rate > 0, Finite(h)), f));
             }
         foreach (var rec in _rates.Recipes(itemId, _xp))
@@ -804,7 +812,7 @@ public sealed class Planner
         if (need <= 1e-9) return step;
 
         bool blocked = depth >= MaxItemDepth || visiting.Contains(itemId);
-        var ways = blocked ? new ItemWays([], [], []) : Ways(itemId, need, visiting: visiting);
+        var ways = blocked ? new ItemWays([], [], []) : Ways(itemId, need, combat: _inFightSupplies == 0, visiting: visiting);
         if (!blocked)
         {
             step.DroppedBy.AddRange(ways.Fights.Select(f => f.Fight.EnemyId));
@@ -824,7 +832,9 @@ public sealed class Planner
         if (pick is not null && ways.Fights.FirstOrDefault(f => f.Option.Key == pick.Key).Fight is { } fight)
         {
             step.Source = pick.Key;
-            Fight(step, fight, itemId, need);
+            visiting.Add(itemId);
+            try { Fight(step, fight, need / fight.Gives[itemId], goalId, depth, visiting); }
+            finally { visiting.Remove(itemId); }
             return step;
         }
         if (pick is not null && ways.Recipes.FirstOrDefault(r => r.Option.Key == pick.Key).Recipe is { } recipe)
@@ -913,13 +923,24 @@ public sealed class Planner
         });
     }
 
-    /// <summary>Fights the enemy until it has dropped <paramref name="need"/> of the item: its drops, uses and XP through the plan.</summary>
-    private void Fight(PlanStep step, PlanCombatSource f, string itemId, double need)
+    /// <summary>
+    /// Fights the enemy for <paramref name="hours"/>: its supplies first (sub-steps, unless fight supplies are off), then its
+    /// drops, uses and XP through the plan.
+    /// </summary>
+    private void Fight(PlanStep step, PlanCombatSource f, double hours, string goalId, int depth, HashSet<string> visiting)
     {
-        double hours = need / f.Gives[itemId];
         step.Enemy = f.EnemyId;
         step.FightLoadout = f.Loadout;
         step.Kills += f.KillsPerHour * hours;
+        var supplies = FightSupplies(f, hours);
+        foreach (var x in supplies.Where(x => x.SelfFed > 0.5))
+            step.Notes.Add($"Self-feeding: {f.Name} drops {_rates.ItemName(x.Id)} it uses; {x.SelfFed:N0} of the {x.Use:N0} used are counted as covered (expected drops less one standard deviation).");
+        if (_fightSupplies)
+        {
+            _inFightSupplies++;
+            try { GetInputs(step, goalId, supplies.Select(x => (x.Id, x.Need)), depth, visiting); }
+            finally { _inFightSupplies--; }
+        }
         Apply(step, new PlanRow("enemy:" + f.EnemyId, f.Name, true, 0, f.XpPerHour.Values.Sum(), f.KillsPerHour, f.Gives, f.Costs), hours);
         foreach (var (skill, perHour) in f.XpPerHour)
         {
@@ -930,6 +951,63 @@ public sealed class Planner
         }
         step.Notes.Add(f.Loadout is null ? "Fight rates with your current gear and levels (they don't change as levels rise)."
             : "Fight rates with the best loadout you own for this enemy, at your current levels (they don't change as levels rise).");
+    }
+
+    /// <summary>
+    /// What <paramref name="hours"/> of the fight use, and the part to get: an item the enemy also drops covers its own use
+    /// up to the expected drops less one standard deviation (drop counts taken as Poisson: SD = √expected).
+    /// </summary>
+    internal static List<(string Id, double Use, double SelfFed, double Need)> FightSupplies(PlanCombatSource f, double hours)
+    {
+        var list = new List<(string, double, double, double)>();
+        foreach (var (id, perHour) in f.Costs)
+        {
+            double use = perHour * hours;
+            if (!(use > 0)) continue;
+            double dropped = Math.Max(0, f.Gives.GetValueOrDefault(id)) * hours;
+            double fed = Math.Min(use, Math.Max(0, dropped - Math.Sqrt(dropped)));
+            list.Add((id, use, fed, use - fed));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// A combat mastery task's kills (or damage): the eligible enemy that gets it done in the fewest hours, its supplies
+    /// counted, with the best loadout you own for the task's style and stance.
+    /// </summary>
+    private PlanStep SolveKill(KillGoal g)
+    {
+        string what = g.Damage ? $"{g.Count:N0} damage" : $"{g.Count:N0} kills";
+        var step = new PlanStep { GoalId = g.Id, Title = g.Label is { } l ? $"{l} ({what})" : $"Fight: {what}" };
+        if (g.Count <= 0) return step;
+        var fights = g.Enemies.Count == 0 ? [] : _rates.TaskFights(g.Enemies, g.Style, g.Stance, g.Damage, _inner, _cancel);
+        PlanCombatSource? best = null;
+        double bestHours = double.PositiveInfinity, bestJudged = double.PositiveInfinity;
+        foreach (var f in fights)
+        {
+            double perKill = g.Damage ? f.Hitpoints : 1;
+            if (!(f.KillsPerHour > 0) || !(perKill > 0)) continue;
+            double kills = g.Count / perKill, hours = kills / f.KillsPerHour;
+            double judged = UnitCost(1 / f.KillsPerHour, FightSupplies(f, hours).Select(x => (x.Id, x.Need / kills)), kills) * kills;
+            if (judged < bestJudged) (best, bestHours, bestJudged) = (f, hours, judged);
+        }
+        if (best is null)
+        {
+            step.Reached = false;
+            step.Notes.Add(g.Enemies.Count == 0 ? "No enemy in an area you can enter fits this task."
+                : $"None of the eligible enemies you can reach is killed with the best loadout you own{StyleText(g)}.");
+            return step;
+        }
+        step.Title = $"{step.Title}: {best.Name}";
+        step.Notes.Add(fights.Count > 1
+            ? $"{best.Name}: the fastest of {fights.Count} likely enemies searched (of {g.Enemies.Count} eligible){StyleText(g)}."
+            : $"{best.Name}{StyleText(g)}.");
+        Fight(step, best, bestHours, g.Id, 0, []);
+        return step;
+
+        static string StyleText(KillGoal g) =>
+            g.Style is null && g.Stance is null ? "" : $" ({string.Join(", ", new[] { g.Style, g.Stance }.OfType<string>().Select(Short))} only)";
+        static string Short(string id) => id[(id.IndexOf(':') + 1)..];
     }
 
     /// <summary>

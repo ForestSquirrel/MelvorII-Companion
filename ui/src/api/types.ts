@@ -1425,7 +1425,7 @@ export interface HelpOverride {
  */
 export interface PlanGoal {
   id: string;
-  kind: "level" | "action" | "item" | "combat" | "note";
+  kind: "level" | "action" | "item" | "combat" | "kill" | "note";
   skill?: string;
   target?: number;
   method?: "fastest" | "selfsufficient" | "chosen";
@@ -1447,6 +1447,13 @@ export interface PlanGoal {
   sources?: Record<string, string>;
   /** Calculator key → its options for the goal's steps (hunting: "trap:<type>", "trapless", "bait"); others use the defaults. */
   options?: Record<string, Record<string, string>>;
+  /** Kill goals (combat mastery tasks): the eligible enemies; the planner fights the one done soonest. */
+  enemies?: string[];
+  /** Kill goals: only this combat style / attack stance (ids), when the task names them. */
+  style?: string;
+  stance?: string;
+  /** Kill goals: count kills (default) or damage dealt. */
+  measure?: "kills" | "damage";
   text?: string;
   label?: string;
   group?: string;

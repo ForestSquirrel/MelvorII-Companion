@@ -28,6 +28,7 @@ import {
   setBestLoadout,
   setAlwaysBestLoadout,
   setOvernight,
+  setFightSupplies,
   ensureLists,
   resetLists,
   setLists,
@@ -150,7 +151,7 @@ export function PlannerScreen({
         }
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
-  const key = planKey(plan.goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight);
+  const key = planKey(plan.goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies);
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   useEffect(() => {
@@ -229,6 +230,10 @@ export function PlannerScreen({
           <label className="planner-always" data-help="planner.overnight" title="Fewer, longer jobs: may take a little longer in total">
             <input type="checkbox" checked={plan.overnight} onChange={(e) => setOvernight(e.target.checked)} />
             Overnight friendly (WIP)
+          </label>
+          <label className="planner-always" data-help="planner.fightSupplies" title="Food, ammo, runes and potions a fight uses: made or bought as steps">
+            <input type="checkbox" checked={plan.fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
+            Plan fight supplies
           </label>
           {plan.goals.length ? <PlannerViewToggle value={view} onChange={setView} /> : null}
           <button
@@ -469,7 +474,7 @@ function GoalCard({
   onOpenCalc: (skill: string, row: string) => void;
   view?: PlannerView;
 }) {
-  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", note: "Checklist" }[goal.kind];
+  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", kill: "Fight", note: "Checklist" }[goal.kind];
   const live = useContext(LiveContext);
   const fraction = step && live ? stepFraction(step, goal, live) : undefined;
   const now = !!step && !!live && stepIsNow(step, live, goal.spot);
@@ -622,6 +627,17 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           ) : (
             <span className="planner-hint">best spot with items you have</span>
           )}
+        </>
+      );
+    case "kill":
+      return (
+        <>
+          <span>Fight:</span>
+          <NumberInput value={goal.count} onChange={(count) => set({ count })} width={72} />
+          <span data-help="planner.killGoal" title={goal.enemies?.length ? `${goal.enemies.length} eligible enemies` : undefined}>
+            {goal.measure === "damage" ? "damage" : "kills"} on {goal.enemies?.length === 1 ? "its enemy" : `any of ${goal.enemies?.length ?? 0} eligible enemies`}
+            {goal.style || goal.stance ? ` (${[goal.style, goal.stance].filter(Boolean).map((id) => id!.slice(id!.indexOf(":") + 1)).join(", ")} only)` : ""}
+          </span>
         </>
       );
     case "note":

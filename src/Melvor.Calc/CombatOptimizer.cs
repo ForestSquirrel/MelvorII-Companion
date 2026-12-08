@@ -444,16 +444,16 @@ public static class CombatOptimizer
             return new OptimizerResult([], screened, 0, notes, screenBest,
                 finals.Take(3).Select(f => new ScreenedLoadout(f.Gear, f.Stance, f.Spell, f.Kph)).ToList());
 
-        var sims = new ConcurrentBag<OptimizerCandidate>();
+        var sims = new ConcurrentBag<(OptimizerCandidate C, (Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) F)>();
         int finalsDone = 0;
         progress?.Invoke(new OptimizerProgress("simulating", 0, finals.Count));
         Parallel.ForEach(finals, new ParallelOptions { CancellationToken = cancel }, f =>
         {
-            try { SimulateFinal(f); }
+            try { if (SimulateFinal((f.Gear, f.Stance, f.Spell, f.Kph)) is { } c) sims.Add((c, (f.Gear, f.Stance, f.Spell, f.Kph))); }
             finally { progress?.Invoke(new OptimizerProgress("simulating", Interlocked.Increment(ref finalsDone), finals.Count)); }
         });
 
-        void SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f)
+        OptimizerCandidate? SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f)
         {
             var worn = GearOf(f.Gear);
             var tb = ToolbeltOf(f.Gear);
@@ -470,19 +470,47 @@ public static class CombatOptimizer
                     dungeon ? 20 : 150, 5);
                 double ammo = worn.Values.Where(id => info[id].AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
                 if (run.CantAttack is null)
-                    sims.Add(new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo));
+                    return new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo);
             }
             catch (Exception) { }
+            return null;
         }
 
-        var best = sims.ToList();
-        if (input.Objective is { } objective) best.Sort((a, b) => CompareXp(objective, a, b));
-        else best.Sort(Compare);
+        Comparison<OptimizerCandidate> order = input.Objective is { } objective ? (a, b) => CompareXp(objective, a, b) : Compare;
+        var simmed = sims.ToList();
+        simmed.Sort((a, b) => order(a.C, b.C));
+        // A consumable toolbelt item (a potion) that doesn't pay is dropped: the search otherwise keeps whatever it started
+        // from (the save's Ranged Potion in a melee loadout, where it does nothing but get used up).
+        var best = simmed.Take(8).Select(x => DropIdleConsumables(x.C, x.F)).ToList();
+        best.Sort(order);
         if (best.Count > 0 && best[0].Run.DeathsPerHour > 0) notes.Add("Every loadout found dies in this fight (a single hit can kill between auto-eats).");
         return new OptimizerResult(best.Take(8).ToList(), screened, finals.Count, notes, screenBest);
 
         void Place(Dictionary<string, string> g, string slot, string id) => g[slot] = id;
+
+        // Without each consumable toolbelt item the user didn't pin: kept only when it adds more than 1 % (kills, runs or the
+        // training objective's XP) or saves a death.
+        OptimizerCandidate DropIdleConsumables(OptimizerCandidate c, (Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f)
+        {
+            var gear = f.Gear;
+            foreach (var key in gear.Keys.Where(k => k.StartsWith(ToolbeltPrefix) && !input.Pinned.ContainsKey(k) && Consumable(data, gear[k])).ToList())
+            {
+                var without = new Dictionary<string, string>(gear, StringComparer.Ordinal);
+                without.Remove(key);
+                if (SimulateFinal((without, f.Stance, f.Spell, f.Kph)) is not { } bare) continue;
+                double with = Measure(c), plain = Measure(bare);
+                if (plain >= with * 0.99 && bare.Run.DeathsPerHour <= c.Run.DeathsPerHour) { c = bare; gear = without; }
+            }
+            return c;
+        }
+
+        double Measure(OptimizerCandidate c) => input.Objective is { } o ? o.Of(c.Run) : dungeon ? c.Run.DungeonsPerHour : c.Run.KillsPerHour;
     }
+
+    /// <summary>A toolbelt item that is used up (ConsumesOn triggers): potions, not belts.</summary>
+    private static bool Consumable(GameData data, string itemId) =>
+        data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
+        && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == JsonValueKind.Array && on.GetArrayLength() > 0;
 
     /// <summary>Kills (or runs) per hour first; within 1 % the lower HP lost per hour; then the lower ammo use. Deaths last.</summary>
     private static int Compare(OptimizerCandidate a, OptimizerCandidate b)

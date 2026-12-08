@@ -98,6 +98,14 @@ public sealed record PlanRecipe(string Key, string Kind, string Name, IReadOnlyD
 public sealed record CombatLevelGoal(string Id, IReadOnlyList<string> Skills, int Target, IReadOnlyDictionary<string, double>? XpPerHour,
     string? Label) : PlanGoal(Id);
 
+/// <summary>
+/// A combat mastery task's goal: <see cref="Count"/> kills (or, <see cref="Damage"/>, that much damage dealt) on any of
+/// <see cref="Enemies"/>, with the task's combat style (<see cref="Style"/>, an id like "MelvorBase:Ranged") and attack stance
+/// (<see cref="Stance"/>) when it names them. The planner fights the eligible enemy that gets it done soonest.
+/// </summary>
+public sealed record KillGoal(string Id, IReadOnlyList<string> Enemies, double Count, string? Style, string? Stance, bool Damage,
+    string? Label) : PlanGoal(Id);
+
 /// <summary>A checklist line with no time (equip X, a condition the planner can't model).</summary>
 public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 
@@ -122,8 +130,9 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 /// </summary>
 /// <see cref="Loadout"/>: a key the caller can show the loadout by when the rates come from a searched best loadout
 /// (else the current gear).
+/// <see cref="Hitpoints"/>: the enemy's max HP (the damage one kill deals), 0 when unknown.
 public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
-    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null);
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0);
 
 /// <summary>A calculator row that produces an item.</summary>
 public sealed record PlanProducer(string Skill, string RowId);
@@ -156,6 +165,13 @@ public interface IPlanRates
     /// </summary>
     /// <summary>Enemies (in areas you can enter) that drop the item, with their rates (0 when your gear kills none); empty when none does.</summary>
     IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel);
+    /// <summary>
+    /// The likeliest of these enemies (in areas you can enter) for a kill or damage task, each with the best loadout you own
+    /// for the style and stance given (null: any). Only a few are searched (each search takes seconds).
+    /// </summary>
+    IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
+        Action<string, int, int>? progress, CancellationToken cancel) => [];
+
     PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
         Action<string, int, int>? progress, CancellationToken cancel);
 }

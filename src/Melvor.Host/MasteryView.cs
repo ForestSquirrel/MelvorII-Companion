@@ -162,6 +162,40 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         return Data.OfType("Enemy").Where(e => lk.Locations.AreasOf(e.Id).Count > 0 && enemies.MatchesEnemyConditions(e, conds));
     }
 
+    /// <summary>
+    /// A combat task's kill or damage goal, as the planner can fight it: the eligible enemies (the one it names, else every
+    /// fightable enemy matching its enemy-side conditions), your combat style and stance when it names them, and its other
+    /// player-side conditions in words (a slayer task, prayers…), which the planner can't arrange. Null: not such a task.
+    /// </summary>
+    public CombatTaskGoal? CombatGoal(string taskId)
+    {
+        if (Data.Get("MasteryGuildTask", taskId) is not { } task || !task.Json.TryGetProperty("Goal", out var goal) || goal.ValueKind != JsonValueKind.Object
+            || !goal.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object
+            || !d.TryGetProperty("Component", out var comp) || Str(comp, "Entity") != "MelvorBase:Combat") return null;
+        bool damage = Str(goal, "Type") == "MelvorBase:CombatDamageEnemy";
+        if (!damage && Str(goal, "Type") != "MelvorBase:CombatKillEnemy") return null;
+        var conds = d.TryGetProperty("Conditions", out var c) && c.ValueKind == JsonValueKind.Array ? c : default;
+        IEnumerable<GameObject> eligible = Str(d, "Enemy") is { } id ? (Data.Get("Enemy", id) is { } one ? [one] : [])
+            : Data.OfType("Enemy").Where(e => lk.Locations.AreasOf(e.Id).Count > 0 && enemies.MatchesEnemyConditions(e, conds));
+        string? style = null, stance = null;
+        var other = new List<string>();
+        if (conds.ValueKind == JsonValueKind.Array)
+            foreach (var cond in conds.EnumerateArray())
+            {
+                if (EnemyView.IsEnemyCondition(cond)) continue;
+                var cd = cond.TryGetProperty("Data", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
+                switch (Str(cond, "Type"))
+                {
+                    case "MelvorBase:CharacterUsingCombatStyle" when cd.ValueKind == JsonValueKind.Object: style = Str(cd, "Style"); break;
+                    case "MelvorBase:CharacterUsingStance" when cd.ValueKind == JsonValueKind.Object: stance = Str(cd, "Stance"); break;
+                    case "MelvorBase:FightingSlayerTask": other.Add("while on a slayer task"); break;
+                    case "MelvorBase:TotalPrayerCostActive": other.Add("with prayers active"); break;
+                    case { } t: other.Add(Skills.Name(t)); break;
+                }
+            }
+        return new CombatTaskGoal(eligible.Select(e => e.Id).ToList(), style, stance, damage, other);
+    }
+
     /// <summary>The eligible-enemies table for a combat mastery task (null: no such task or not an enemy goal).</summary>
     public IReadOnlyList<EligibleEnemyDto>? TaskEnemies(string taskId)
     {
@@ -535,3 +569,6 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
     private static double Num(JsonElement e, string k) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
 }
+
+/// <summary>A combat mastery task's kill (or damage) goal: see <see cref="MasteryView.CombatGoal"/>.</summary>
+public sealed record CombatTaskGoal(IReadOnlyList<string> Enemies, string? Style, string? Stance, bool Damage, IReadOnlyList<string> Unplanned);
