@@ -505,6 +505,14 @@ p {
   margin-bottom: 10px;
 }
 
+.text-size-picker {
+  margin-bottom: 10px;
+}
+
+.text-size-seg .seg-btn {
+  padding: 4px 8px;
+}
+
 .theme-picker-head {
   margin-bottom: 6px;
   text-transform: uppercase;

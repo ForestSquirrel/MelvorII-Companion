@@ -1038,7 +1038,7 @@ function FarmingDialog({ onClose }: { onClose: () => void }) {
                 </p>
                 <label className="planner-line">
                   Compost{" "}
-                  <select value={farming.compost ?? ""} onChange={(e) => setFarming({ ...farming, compost: e.target.value || undefined })}>
+                  <select className="select" value={farming.compost ?? ""} onChange={(e) => setFarming({ ...farming, compost: e.target.value || undefined })}>
                     <option value="">No compost</option>
                     {s.composts.map((c) => (
                       <option key={c.item.id} value={c.item.id}>
