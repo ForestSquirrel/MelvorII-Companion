@@ -7,8 +7,10 @@ namespace Melvor.Calc;
 /// <summary>
 /// Care given to each animal: the first <paramref name="Treats"/> treats in the animal's list, petting
 /// (animals that want pets), and the number of the same animal in the enclosure (pack bonuses).
+/// <paramref name="Hunger"/>, <paramref name="Safety"/>, <paramref name="Satisfaction"/>: the save's own values (an animal in a
+/// pasture), used for happiness as they are instead of the care assumed (satisfaction then already holds treats, pets, pack).
 /// </summary>
-public sealed record RanchingCare(int Treats, bool Pet, int PackSize)
+public sealed record RanchingCare(int Treats, bool Pet, int PackSize, double? Hunger = null, double? Safety = null, double? Satisfaction = null)
 {
     public static readonly RanchingCare Basic = new(0, false, 1);
     public static readonly RanchingCare Full = new(int.MaxValue, true, int.MaxValue);
@@ -56,11 +58,12 @@ public static class Ranching
         double life = Interval("LifespanInterval", "LifespanInterval");
         double child = Math.Min(life, Interval("BaseVariantInterval", "BaseVariantInterval"));
 
-        double satisfaction = 0.9;
-        if (j.TryGetProperty("Treats", out var tr) && tr.ValueKind == JsonValueKind.Array)
+        double satisfaction = care.Satisfaction ?? 0.9;
+        double hunger = care.Hunger ?? 1, safety = care.Safety ?? 1;
+        if (care.Satisfaction is null && j.TryGetProperty("Treats", out var tr) && tr.ValueKind == JsonValueKind.Array)
             satisfaction += tr.EnumerateArray().Take(care.Treats).Sum(t => ActionCtx.Num(t, "Satisfaction"));
-        if (care.Pet && j.TryGetProperty("RequiresPets", out var rp) && rp.ValueKind == JsonValueKind.True) satisfaction += 0.04;
-        if (j.TryGetProperty("PackSatisfactionBonuses", out var pk) && pk.ValueKind == JsonValueKind.Array)
+        if (care.Satisfaction is null && care.Pet && j.TryGetProperty("RequiresPets", out var rp) && rp.ValueKind == JsonValueKind.True) satisfaction += 0.04;
+        if (care.Satisfaction is null && j.TryGetProperty("PackSatisfactionBonuses", out var pk) && pk.ValueKind == JsonValueKind.Array)
             satisfaction += pk.EnumerateArray().Where(x => care.PackSize >= ActionCtx.Num(x, "AnimalCount")).Sum(x => ActionCtx.Num(x, "Satisfaction"));
 
         Phase Evaluate(GameObject? variant, double weight)
@@ -74,7 +77,7 @@ public static class Ranching
             }
             var a = new ActionCtx(mods, Entity, StatsType, "Passive", ("Animal", animal.Id));
             var flatHappy = a.Q("FlatHappiness");
-            double happiness = Math.Max(0, 0.3 + 0.3 + satisfaction * 0.4 + flatHappy.Total);
+            double happiness = Math.Max(0, 0.3 * hunger + 0.3 * safety + satisfaction * 0.4 + flatHappy.Total);
             var flatQ = a.Q("FlatProductQuantity");
             var pctQ = a.Q("PercentProductQuantity");
             var products = new Dictionary<string, double>();
@@ -101,8 +104,8 @@ public static class Ranching
         // Adult (most common variant) breakdown for the stats panel.
         var a1 = new ActionCtx(baseMods, Entity, StatsType, "Passive", ("Animal", animal.Id));
         var happy = a1.Q("FlatHappiness");
-        double adultHappiness = Math.Max(0, 0.6 + satisfaction * 0.4 + happy.Total);
-        a1.Add("Happiness", adultHappiness, $"0.3 fed + 0.3 safe + 0.4 × satisfaction {satisfaction:0.##} + flat ({care})", ("FlatHappiness", happy));
+        double adultHappiness = Math.Max(0, 0.3 * hunger + 0.3 * safety + satisfaction * 0.4 + happy.Total);
+        a1.Add("Happiness", adultHappiness, $"0.3 × fed {hunger:0.##} + 0.3 × safe {safety:0.##} + 0.4 × satisfaction {satisfaction:0.##} + flat ({care})", ("FlatHappiness", happy));
         a1.Add("Life", life / HourMs, $"child {child / HourMs:0.#} h, then a weighted adult variant",
             ("FlatLifespanInterval", a1.Q("FlatLifespanInterval")), ("PercentLifespanInterval", a1.Q("PercentLifespanInterval")),
             ("FlatBaseVariantInterval", a1.Q("FlatBaseVariantInterval")), ("PercentBaseVariantInterval", a1.Q("PercentBaseVariantInterval")));

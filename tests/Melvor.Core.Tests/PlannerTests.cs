@@ -63,6 +63,10 @@ public class PlannerTests
         public double? UnitHours(string itemId) => Hours.TryGetValue(itemId, out var h) ? h : null;
 
         public List<PlanCombatSource> Fights { get; } = [];
+        public List<PlanPassive> PassiveList { get; } = [];
+
+        public IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp) =>
+            PassiveList.Where(p => p.Gives.ContainsKey(itemId)).ToList();
 
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
             Action<string, int, int>? progress, CancellationToken cancel) => Fights.Where(f => enemies.Contains(f.EnemyId)).ToList();
@@ -312,6 +316,66 @@ public class PlannerTests
         Assert.Equal(40, step.FromBank["food"], 6);
         Assert.Equal(10_000, step.Skills.Single(k => k.Skill == "MelvorBase:Attack").XpGained, 6);
         Assert.Empty(r.Shopping);
+    }
+
+    private static PlanPassive Herb(string item = "herb", string lane = "farm:herbs", Dictionary<string, double>? costs = null) =>
+        new($"farm:{item}", lane, "Herb plots", $"{item} plots", PlanPassive.Farm, "MelvorBase:Farming", true, D((item, 10)), costs ?? D(), 100);
+
+    [Fact]
+    public void Passive_lane_grows_alongside_earlier_steps()
+    {
+        var rates = new FakeRates();
+        rates.PassiveList.Add(Herb());
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("o", "ore", 1000, false), new ItemGoal("h", "herb", 50, false)]);
+        Assert.Equal(10, r.Steps[0].TotalHours, 6);
+        var herb = r.Steps[1];
+        Assert.Equal(Planner.PassivePrefix + "farm:herb", herb.Source);
+        Assert.Equal(0, herb.Hours, 6);
+        Assert.Equal(50, herb.Produced["herb"], 6);
+        Assert.Equal(500, herb.Skills.Single(k => k.Skill == "MelvorBase:Farming").XpGained, 6);
+        var lane = Assert.Single(r.Passive!);
+        Assert.Equal(5, lane.Hours, 6);
+        Assert.Equal(0, lane.Waited, 6);
+    }
+
+    [Fact]
+    public void Passive_lane_needed_at_the_start_is_waited_for_and_shared_by_its_recipes()
+    {
+        var rates = new FakeRates();
+        rates.PassiveList.Add(Herb());
+        rates.PassiveList.Add(Herb("weed"));
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("h", "herb", 50, false), new ItemGoal("w", "weed", 50, false)]);
+        Assert.Equal(5, r.Steps[0].Wait, 6);
+        Assert.Equal(5, r.Steps[0].Hours, 6);
+        // Same plots: the weed grows after the herb, hours 5–10.
+        Assert.Equal(5, r.Steps[1].Wait, 6);
+        Assert.Equal(10, r.TotalHours, 6);
+    }
+
+    [Fact]
+    public void Passive_lane_inputs_are_got_first_and_it_runs_from_then()
+    {
+        var rates = new FakeRates { Extra = (skill, _) => skill == "mining" ? [new PlanRow("seedrow", "Seeds", true, 1, 0, 100, D(("seed", 100)), D())] : [] };
+        rates.MoreProducers["seed"] = [new PlanProducer("mining", "seedrow")];
+        rates.Hours["seed"] = 0.01;
+        rates.PassiveList.Add(Herb(costs: D(("seed", 10))));
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("h", "herb", 50, false)]);
+        var step = r.Steps[0];
+        Assert.Equal(0.5, step.Children.Single(c => c.ItemId == "seed").TotalHours, 6);
+        // Seeds 0–0.5 h, growing 0.5–5.5 h: waits 5 h after the seeds.
+        Assert.Equal(5, step.Wait, 6);
+        Assert.Equal(5.5, step.TotalHours, 6);
+        Assert.Contains(step.Notes, n => n.Contains("first thing", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Faster_active_source_beats_waiting_on_a_lane()
+    {
+        var rates = new FakeRates();
+        rates.PassiveList.Add(new PlanPassive("farm:ore", "farm:x", "Ore plots", "Ore plots", PlanPassive.Farm, "MelvorBase:Farming", true, D(("ore", 1)), D(), 0));
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("o", "ore", 100, false)]).Steps[0];
+        Assert.Equal("row:mining/ore", step.Source);
+        Assert.Contains(step.Sources, o => o.Key == Planner.PassivePrefix + "farm:ore" && o.Note!.StartsWith("waits", StringComparison.Ordinal));
     }
 
     [Fact]

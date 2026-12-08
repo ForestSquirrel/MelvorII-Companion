@@ -115,11 +115,34 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 /// </summary>
 /// <see cref="Variant"/>: the same row with a different setup (<see cref="NoPotion"/>: the toolbelt's consumables — potions, tools — taken
 /// off); null: as set up in the save, its toolbelt consumables (potions) counted in <see cref="Costs"/>.
+/// <see cref="Lanes"/>: passive lanes (<see cref="PlanPassive.Lane"/>) the row keeps busy while it runs — a Farming or Ranching
+/// level goal's plots and pastures, so item steps can't also count on them meanwhile.
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
-    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null)
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null,
+    IReadOnlyList<string>? Lanes = null)
 {
     public const string NoPotion = "nopotion";
 }
+
+/// <summary>
+/// A passive producer of an item that runs alongside the plan: a Farming category's plots growing one recipe, or a
+/// pasture of the save's animals. <see cref="Lane"/>: what it occupies ("farm:category" is shared by the category's recipes;
+/// a pasture's products each have their own, since they come together). Rates are per hour of the lane with every plot
+/// or animal it has: <see cref="Gives"/>, <see cref="Costs"/> (seeds, compost, animal food) and <see cref="XpPerHour"/> to
+/// <see cref="Skill"/> (an entity). <see cref="Available"/> false: a hint only (<see cref="Note"/>: what it would take).
+/// </summary>
+public sealed record PlanPassive(string Key, string Lane, string LaneName, string Name, string Kind, string Skill, bool Available,
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, double XpPerHour, string? Note = null)
+{
+    public const string Farm = "farm", Ranch = "ranch";
+}
+
+/// <summary>
+/// What a passive lane did over the plan: hours of growing or production the plan used, the items it gave and took,
+/// XP, and the hours steps waited on it.
+/// </summary>
+public sealed record PlanPassiveReport(string Lane, string Name, string Kind, double Hours, double Waited,
+    IReadOnlyDictionary<string, double> Gave, IReadOnlyDictionary<string, double> Took, IReadOnlyDictionary<string, double> Xp);
 
 /// <summary>A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by.</summary>
 public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key);
@@ -172,6 +195,12 @@ public interface IPlanRates
     IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
         Action<string, int, int>? progress, CancellationToken cancel) => [];
 
+    /// <summary>
+    /// Passive producers of the item at the plan's levels (<paramref name="xp"/>): Farming recipes on the plots the plan may
+    /// use, the save's pastures; unavailable ones carry a hint (another animal in one pasture…).
+    /// </summary>
+    IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp) => [];
+
     PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
         Action<string, int, int>? progress, CancellationToken cancel);
 }
@@ -211,6 +240,10 @@ public sealed class PlanStep
     public string? Source { get; set; }
     public List<PlanSourceOption> Sources { get; } = [];
     public double Hours { get; set; }
+    /// <summary>Of <see cref="Hours"/>: waiting on passive lanes (plots, pastures) to produce what the step needs.</summary>
+    public double Wait { get; set; }
+    /// <summary>A passive lane the step took its item from (<see cref="PlanPassive.Lane"/>).</summary>
+    public string? Lane { get; set; }
     public bool Reached { get; set; } = true;
     public List<PlanSegment> Segments { get; } = [];
     public List<PlanSkillChange> Skills { get; } = [];
@@ -238,7 +271,8 @@ public sealed class PlanStep
 /// </summary>
 public sealed record PlanResult(IReadOnlyList<PlanStep> Steps, double TotalHours, IReadOnlyList<PlanSkillChange> Skills,
     IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes,
-    IReadOnlyDictionary<string, double>? Free = null, IReadOnlyDictionary<string, double>? Currencies = null);
+    IReadOnlyDictionary<string, double>? Free = null, IReadOnlyDictionary<string, double>? Currencies = null,
+    IReadOnlyList<PlanPassiveReport>? Passive = null);
 
 public sealed record PlanShoppingLine(string ItemId, double Quantity, double? UnitHours);
 

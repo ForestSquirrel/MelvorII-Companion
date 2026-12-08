@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
-import type { JobStatus, PlanGoal, PlanResult } from "../api/types";
+import type { JobStatus, PlanGoal, PlanResult, PlanFarming } from "../api/types";
 
 /**
  * The Planner's plan, kept outside the screen so it survives switching screens (and is saved in localStorage):
@@ -23,7 +23,9 @@ export interface PlanState {
   overnight: boolean;
   /** Food, ammo, runes and potions fights use are made or bought as steps (off: the bank's, then the shopping list). */
   fightSupplies: boolean;
-  /** Item ids the planner takes as free and unlimited (default: farming produce). */
+  /** Farming for the plan: compost (none unless chosen) and plots per category (missing: every unlocked one). */
+  farming: PlanFarming;
+  /** Item ids the planner takes as free and unlimited (default: empty; farming produce comes from the plots). */
   whitelist: string[];
   /** Item ids the planner treats as nonexistent (default: the pickaxes that come from geodes). */
   blacklist: string[];
@@ -73,6 +75,19 @@ function loadFightSupplies(): boolean {
   }
 }
 
+const FARMING_KEY = "planner.farming";
+
+function loadFarming(): PlanFarming {
+  try {
+    const raw = localStorage.getItem(FARMING_KEY);
+    if (!raw) return {};
+    const p = JSON.parse(raw) as PlanFarming;
+    return { compost: typeof p.compost === "string" ? p.compost : undefined, plots: p.plots && typeof p.plots === "object" ? p.plots : undefined };
+  } catch {
+    return {};
+  }
+}
+
 const LISTS_KEY = "planner.lists";
 
 function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
@@ -94,6 +109,7 @@ let state: PlanState = {
   alwaysBestLoadout: loadAlwaysBest(),
   overnight: loadOvernight(),
   fightSupplies: loadFightSupplies(),
+  farming: loadFarming(),
   whitelist: storedLists?.whitelist ?? [],
   blacklist: storedLists?.blacklist ?? [],
   listsReady: !!storedLists,
@@ -157,6 +173,16 @@ export function setOvernight(on: boolean) {
     /* kept for this session */
   }
   set({ overnight: on });
+}
+
+/** Sets the plan's farming (compost, plots per category); the plan recomputes. */
+export function setFarming(farming: PlanFarming) {
+  try {
+    localStorage.setItem(FARMING_KEY, JSON.stringify(farming));
+  } catch {
+    /* kept for this session */
+  }
+  set({ farming });
 }
 
 /** Turns fight supplies as steps on or off (the plan recomputes: the key changes). */
@@ -313,8 +339,9 @@ export function planKey(
   blacklist: string[] = [],
   overnight = false,
   fightSupplies = true,
+  farming: PlanFarming = {},
 ): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies });
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming });
 }
 
 let checking: string | undefined;
@@ -342,8 +369,8 @@ export async function computePlan(version: string) {
   await ensureLists();
   const goals = state.goals;
   const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist, overnight, fightSupplies } = state;
-  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies);
+  const { whitelist, blacklist, overnight, fightSupplies, farming } = state;
+  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -354,7 +381,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies);
+    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);

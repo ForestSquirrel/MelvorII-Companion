@@ -1489,7 +1489,7 @@ export interface PlanSource {
   hoursPerUnit?: number;
   /** Why it isn't usable, or a warning (a rare drop from an openable). */
   note?: string;
-  kind: "row" | "enemy" | "shop" | "open" | "upgrade";
+  kind: "row" | "enemy" | "shop" | "open" | "upgrade" | "farm" | "ranch";
 }
 
 export interface PlanSkillChange {
@@ -1511,6 +1511,10 @@ export interface PlanStep {
   goalId: string;
   title: string;
   hours: number;
+  /** Of hours: waiting on plots or pastures (passive lanes) to produce what the step takes. */
+  wait?: number;
+  /** The passive lane the step took its item from. */
+  lane?: string;
   totalHours: number;
   reached: boolean;
   item?: ObjectRef;
@@ -1569,9 +1573,42 @@ export interface PlanResult {
   free?: PlanQuantity[];
   /** Currencies the whole plan spends (shop purchases: GP, taken as free). */
   currencies?: PlanQuantity[];
+  /** Farming plots and pastures the plan used: hours, waits, what they gave and took, XP. */
+  passive?: PlanPassive[];
+  /** What the save's pastures use over the plan's hours (Food, Treats, Maintenance, Replacements): not in the steps. */
+  ranchUpkeep?: PlanUpkeep[];
 }
 
-/** The Planner's default item lists (GET /api/plan/lists/defaults): farming produce, geode pickaxes. */
+export interface PlanPassive {
+  lane: string;
+  name: string;
+  kind: "farm" | "ranch";
+  hours: number;
+  waited: number;
+  gave: PlanQuantity[];
+  took: PlanQuantity[];
+  xp: { skill: ObjectRef; xp: number }[];
+}
+
+export interface PlanUpkeep {
+  kind: string;
+  items: PlanQuantity[];
+}
+
+/** Farming for the plan: compost (none unless chosen), plots per category id (missing: every unlocked one). */
+export interface PlanFarming {
+  compost?: string;
+  plots?: Record<string, number>;
+}
+
+/** GET /api/plan/passive-setup: Farming categories (plots unlocked / all), composts (bank count), the save's pastures. */
+export interface PlanPassiveSetup {
+  categories: { id: string; name: string; icon?: string; unlocked: number; total: number }[];
+  composts: PlanQuantity[];
+  pastures: { land: string; name: string; enclosure?: string; capacity: number; animals: PlanQuantity[] }[];
+}
+
+/** The Planner's default item lists (GET /api/plan/lists/defaults): an empty whitelist, geode pickaxes. */
 export interface PlanLists {
   whitelist: ObjectRef[];
   blacklist: ObjectRef[];

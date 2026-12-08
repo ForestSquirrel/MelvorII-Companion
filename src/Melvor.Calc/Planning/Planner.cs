@@ -28,6 +28,23 @@ public sealed class Planner
     /// <summary>Above 0 while getting a fight's supplies: no fight is planned inside them (keeps the search from exploding).</summary>
     private int _inFightSupplies;
 
+    /// <summary>Hours since the plan started (timed work and waits so far): passive lanes have produced since 0.</summary>
+    private double _clock;
+    /// <summary>Passive lane → the plan hour until which it is already spoken for (what it grows or makes is promised).</summary>
+    private readonly Dictionary<string, double> _laneBusy = new(StringComparer.Ordinal);
+    /// <summary>What each passive lane (or passive level goal) did, for the report.</summary>
+    private readonly Dictionary<string, LaneUse> _laneUse = new(StringComparer.Ordinal);
+
+    private sealed class LaneUse(string name, string kind)
+    {
+        public string Name { get; } = name;
+        public string Kind { get; } = kind;
+        public double Hours, Waited;
+        public Dictionary<string, double> Gave { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> Took { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> Xp { get; } = new(StringComparer.Ordinal);
+    }
+
     /// <summary>Overnight friendly: what one more job (a switch of action, a sub-step to make) is worth when choosing.</summary>
     public const double SwitchHours = 0.5;
 
@@ -95,7 +112,11 @@ public sealed class Planner
         foreach (var s in steps) CollectFree(s, free);
         var currencies = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var s in steps) CollectCurrencies(s, currencies);
-        return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes, free, currencies);
+        var passive = _laneUse.Select(kv => new PlanPassiveReport(kv.Key, kv.Value.Name, kv.Value.Kind, kv.Value.Hours, kv.Value.Waited,
+            kv.Value.Gave, kv.Value.Took, kv.Value.Xp)).ToList();
+        if (passive.Count > 0)
+            notes.Add("Farming and Ranching run alongside the plan: plots and pastures produce from its start, so a step that takes their output only waits when they haven't made enough yet (see the Farming & Ranching section).");
+        return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes, free, currencies, passive);
 
         static void Collect(PlanStep s, Dictionary<string, double> into)
         {
@@ -463,7 +484,20 @@ public sealed class Planner
     /// <summary>Items gained and spent over <paramref name="hours"/> of a row, through the bank (untimed: a recipe's uses, no hours).</summary>
     private void Apply(PlanStep step, PlanRow row, double hours, bool timed = true)
     {
-        if (timed) step.Hours += hours;
+        if (timed)
+        {
+            step.Hours += hours;
+            _clock += hours;
+        }
+        if (row.Lanes is { Count: > 0 } lanes && timed && hours > 0)
+        {
+            // A passive level goal: its plots and pastures are busy until now; what it gives and takes goes to the report.
+            foreach (var lane in lanes) _laneBusy[lane] = Math.Max(_laneBusy.GetValueOrDefault(lane), _clock);
+            var use = Use(row.RowId, row.Name, lanes[0].StartsWith(PlanPassive.Ranch, StringComparison.Ordinal) ? PlanPassive.Ranch : PlanPassive.Farm);
+            use.Hours += hours;
+            foreach (var (id, perHour) in row.Gives) use.Gave[id] = use.Gave.GetValueOrDefault(id) + perHour * hours;
+            foreach (var (id, perHour) in row.Costs) use.Took[id] = use.Took.GetValueOrDefault(id) + perHour * hours;
+        }
         foreach (var (id, perHour) in row.Gives)
         {
             double q = perHour * hours;
@@ -655,9 +689,11 @@ public sealed class Planner
 
     /// <summary>Every way to get an item, with the option each makes (see <see cref="PlanStep.Sources"/>).</summary>
     private sealed record ItemWays(List<(PlanSourceOption Option, string Skill, PlanRow Row)> Rows,
-        List<(PlanSourceOption Option, PlanCombatSource Fight)> Fights, List<(PlanSourceOption Option, PlanRecipe Recipe)> Recipes)
+        List<(PlanSourceOption Option, PlanCombatSource Fight)> Fights, List<(PlanSourceOption Option, PlanRecipe Recipe)> Recipes,
+        List<(PlanSourceOption Option, PlanPassive Passive)> Passives)
     {
         public IEnumerable<PlanSourceOption> All => Rows.Select(r => r.Option).Concat(Fights.Select(f => f.Option)).Concat(Recipes.Select(r => r.Option))
+            .Concat(Passives.Select(p => p.Option))
             .OrderByDescending(o => o.Available).ThenBy(o => o.HoursPerUnit ?? double.PositiveInfinity).ThenByDescending(o => o.PerHour);
     }
 
@@ -721,7 +757,23 @@ public sealed class Planner
                 note = $"{rec.Chances[itemId]:P2} per open: expected values hide the variance";
             recipes.Add((new PlanSourceOption(rec.Key, rec.Name, null, 0, available, Finite(h), note), rec));
         }
-        return new ItemWays(rows, fights, recipes);
+        var passives = new List<(PlanSourceOption, PlanPassive)>();
+        foreach (var p in _rates.Passives(itemId, _xp))
+        {
+            if (_lists.Banned.Overlaps(p.Costs.Keys)) continue;
+            double rate = p.Gives.GetValueOrDefault(itemId);
+            bool usable = p.Available && rate > 0;
+            double h = double.PositiveInfinity;
+            string? note = p.Note;
+            if (usable)
+            {
+                double wait = PassiveWait(p, need / rate, need, rate);
+                h = UnitCost(wait / Math.Max(need, 1e-9), p.Costs.Select(kv => (kv.Key, kv.Value / rate)), need);
+                note ??= wait > 1e-6 ? $"waits {wait:0.#} h for it" : "ready without waiting";
+            }
+            passives.Add((new PlanSourceOption(PassivePrefix + p.Key, p.Name, null, rate, usable, Finite(h), note), p));
+        }
+        return new ItemWays(rows, fights, recipes, passives);
 
         static double? Finite(double h) => double.IsFinite(h) ? h : null;
     }
@@ -812,7 +864,7 @@ public sealed class Planner
         if (need <= 1e-9) return step;
 
         bool blocked = depth >= MaxItemDepth || visiting.Contains(itemId);
-        var ways = blocked ? new ItemWays([], [], []) : Ways(itemId, need, combat: _inFightSupplies == 0, visiting: visiting);
+        var ways = blocked ? new ItemWays([], [], [], []) : Ways(itemId, need, combat: _inFightSupplies == 0, visiting: visiting);
         if (!blocked)
         {
             step.DroppedBy.AddRange(ways.Fights.Select(f => f.Fight.EnemyId));
@@ -834,6 +886,14 @@ public sealed class Planner
             step.Source = pick.Key;
             visiting.Add(itemId);
             try { Fight(step, fight, need / fight.Gives[itemId], goalId, depth, visiting); }
+            finally { visiting.Remove(itemId); }
+            return step;
+        }
+        if (pick is not null && ways.Passives.FirstOrDefault(r => r.Option.Key == pick.Key).Passive is { } passive)
+        {
+            step.Source = pick.Key;
+            visiting.Add(itemId);
+            try { UsePassive(step, passive, itemId, need, goalId, depth, visiting); }
             finally { visiting.Remove(itemId); }
             return step;
         }
@@ -860,6 +920,7 @@ public sealed class Planner
                         : $"Dropped by {Names(fights.Select(f => f.Fight.Name))}, but your current combat gear "
                           + "kills none there (no ammo or runes?): find the best loadout, or fix it in the Combat sim."
                 : ways.Recipes.Count > 0 ? $"{Names(ways.Recipes.Select(r => r.Option.Name + (r.Option.Note is { } n ? $" ({n})" : "")))}: not usable now."
+                : ways.Passives.Count > 0 ? $"Not from your plots or pastures as they are: {Names(ways.Passives.Select(p => p.Option.Note ?? p.Option.Name))}."
                 : "No skilling action, enemy, shop purchase or openable you can use gives this: see the acquisition tree.");
             return step;
         }
@@ -921,6 +982,77 @@ public sealed class Planner
             PlanRecipe.Open => $"{r.Name}: no time; expected drops, the other items go to the bank.",
             _ => $"{r.Name}: no time.",
         });
+    }
+
+    /// <summary>Source key prefix of a passive producer (<see cref="PlanPassive.Key"/>).</summary>
+    public const string PassivePrefix = "passive:";
+
+    /// <summary>
+    /// Hours a step would wait for <paramref name="laneHours"/> of the lane: it starts where the lane is free (from the plan's
+    /// start), after the time to get the inputs the bank lacks (seeds: got first thing, so the plots run from then), and waits
+    /// for whatever isn't done by now.
+    /// </summary>
+    private double PassiveWait(PlanPassive p, double laneHours, double need, double rate)
+    {
+        double inputs = 0;
+        foreach (var (id, perHour) in p.Costs)
+        {
+            if (perHour <= 0 || _lists.Free.Contains(id)) continue;
+            double shortBy = perHour / rate * need - Math.Max(0, _bank.GetValueOrDefault(id));
+            if (shortBy > 1e-9) inputs += shortBy * (_rates.UnitHours(id) ?? 0);
+        }
+        double start = Math.Max(_laneBusy.GetValueOrDefault(p.Lane), inputs);
+        return Math.Max(0, start + laneHours - _clock);
+    }
+
+    private LaneUse Use(string key, string name, string kind)
+    {
+        if (!_laneUse.TryGetValue(key, out var u)) _laneUse[key] = u = new LaneUse(name, kind);
+        return u;
+    }
+
+    /// <summary>
+    /// Takes <paramref name="need"/> of the item from a passive lane: its inputs first (seeds, compost, animal food), then
+    /// the lane grows or makes it from where it is free (the plan's start, or now if inputs had to be got); the step waits
+    /// only for what isn't ready by now. Its XP goes to the plan; the lane is spoken for until then.
+    /// </summary>
+    private void UsePassive(PlanStep step, PlanPassive p, string itemId, double need, string goalId, int depth, HashSet<string> visiting)
+    {
+        double rate = p.Gives[itemId];
+        double laneHours = need / rate;
+        int before = step.Children.Count;
+        GetInputs(step, goalId, p.Costs.Select(kv => (kv.Key, kv.Value * laneHours)), depth, visiting);
+        // Inputs it had to get (seeds) are best got first thing in the plan: the lane then runs from when they're done.
+        double inputHours = step.Children.Skip(before).Sum(c => c.TotalHours);
+        double start = Math.Max(_laneBusy.GetValueOrDefault(p.Lane), inputHours);
+        if (inputHours > 1e-9)
+            step.Notes.Add($"Get its inputs first thing in the plan ({inputHours:0.#} h, before the first step) so {p.LaneName} runs from then.");
+        double end = start + laneHours;
+        _laneBusy[p.Lane] = end;
+        double wait = Math.Max(0, end - _clock);
+        step.Lane = p.Lane;
+        var use = Use(p.Lane, p.LaneName, p.Kind);
+        if (wait > 1e-9)
+        {
+            step.Hours += wait;
+            step.Wait += wait;
+            _clock += wait;
+            use.Waited += wait;
+            step.Notes.Add($"Waits {wait:0.#} h for {p.LaneName} to finish it (it runs alongside the plan from hour {start:0.#}).");
+        }
+        else step.Notes.Add($"{p.LaneName}: grown or made alongside the earlier steps (hours {start:0.#}–{end:0.#} of the plan), no wait.");
+        var row = new PlanRow(PassivePrefix + p.Key, p.Name, true, 0, p.XpPerHour, 0, p.Gives, p.Costs);
+        Apply(step, row, laneHours, timed: false);
+        use.Hours += laneHours;
+        foreach (var (id, perHour) in p.Gives) use.Gave[id] = use.Gave.GetValueOrDefault(id) + perHour * laneHours;
+        foreach (var (id, perHour) in p.Costs) use.Took[id] = use.Took.GetValueOrDefault(id) + perHour * laneHours;
+        if (p.XpPerHour > 0)
+        {
+            double from = _xp.GetValueOrDefault(p.Skill), gained = p.XpPerHour * laneHours;
+            _xp[p.Skill] = from + gained;
+            AddSkill(step, p.Skill, from, from + gained);
+            use.Xp[p.Skill] = use.Xp.GetValueOrDefault(p.Skill) + gained;
+        }
     }
 
     /// <summary>
@@ -1089,6 +1221,7 @@ public sealed class Planner
                 _xp[s] = xp;
             }
             step.Hours += hours;
+            _clock += hours;
         }
         foreach (var (s, xp) in _xp)
             if (xp != start.GetValueOrDefault(s)) AddSkill(step, s, start.GetValueOrDefault(s), xp);
