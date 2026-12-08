@@ -1,4 +1,4 @@
-/** Text size presets: the whole UI is scaled (WebView2 zoom in the app, CSS zoom in a plain browser). */
+/** UI scale presets: the whole UI is scaled (WebView2 zoom in the app, CSS zoom in a plain browser). */
 export interface UiScaleInfo {
   id: string;
   name: string;
@@ -22,7 +22,7 @@ function webview(): WebViewBridge | undefined {
   return (window as unknown as { chrome?: { webview?: WebViewBridge } }).chrome?.webview;
 }
 
-/** The saved text size (normal when none or unknown). */
+/** The saved UI scale (normal when none or unknown). */
 export function loadUiScale(): string {
   try {
     const id = localStorage.getItem(KEY);
@@ -32,7 +32,7 @@ export function loadUiScale(): string {
   }
 }
 
-/** Applies a text size and remembers it. */
+/** Applies a UI scale and remembers it. */
 export function applyUiScale(id: string): void {
   const factor = UI_SCALES.find((s) => s.id === id)?.factor ?? 1;
   const host = webview();

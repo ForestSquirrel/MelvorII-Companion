@@ -4,7 +4,7 @@
   "shell.help": { "text": "Click anywhere or Esc to close. F1 opens it.", "side": "left" },
   "shell.sync": { "text": "Your save, followed live and never written. Click to switch.", "side": "bottom" },
   "shell.collapse": { "text": "Sidebar to icons", "side": "top" },
-  "shell.textSize": { "text": "Scales the whole app: Normal, Big or Extra large.", "side": "right" },
+  "shell.uiScale": { "text": "Scales the whole app: Normal, Big or Extra large.", "side": "right" },
   "shell.theme": { "text": "Colour theme.", "side": "right" },
   "shell.whatsNew": { "text": "Reopen the notes on what changed in this version.", "side": "right" },
   "shell.whatsNewHide": { "text": "Stop showing these notes at start. They come back when a version brings new ones.", "side": "top" },

@@ -39,7 +39,7 @@ internal sealed class MainForm : Form
                     OpenExternal(e.Uri);
                 }
             };
-            // UI → window: the text-size setting scales the whole page with the WebView's own zoom (like Ctrl +),
+            // UI → window: the UI scale setting scales the whole page with the WebView's own zoom (like Ctrl +),
             // so pop-ups and overlays that position themselves in pixels stay aligned.
             _web.CoreWebView2.WebMessageReceived += (_, e) => OnWebMessage(e.WebMessageAsJson);
             _web.Source = _start;

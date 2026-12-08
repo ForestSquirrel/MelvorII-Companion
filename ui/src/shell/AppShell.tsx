@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HelpOverlay } from "../help/HelpOverlay";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
-import { TextSizePicker } from "./TextSizePicker";
+import { UiScalePicker } from "./UiScalePicker";
 import { ThemePicker } from "./ThemePicker";
 import { TopbarScene } from "./TopbarScene";
 import { loadCheckUpdates, saveCheckUpdates, useUpdateCheck } from "../data/updates";
@@ -156,8 +156,8 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
             })}
             <div className="sidebar-footer">
               {collapsed ? null : (
-                <span className="help-anchor" data-help="shell.textSize">
-                  <TextSizePicker />
+                <span className="help-anchor" data-help="shell.uiScale">
+                  <UiScalePicker />
                 </span>
               )}
               <span className="help-anchor" data-help="shell.theme">
