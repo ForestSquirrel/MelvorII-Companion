@@ -6525,6 +6525,21 @@ button.sync-badge:focus-visible,
   white-space: nowrap;
 }
 
+.planner-seg-tag {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 0.8em;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.planner-seg-tag--bank {
+  color: var(--accent);
+  border-color: currentColor;
+}
+
 .planner-link {
   display: inline-flex;
   align-items: center;

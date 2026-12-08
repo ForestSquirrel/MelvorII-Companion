@@ -27,14 +27,25 @@ public abstract record PlanGoal(string Id)
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? Options { get; init; }
 }
 
-/// <summary>Reach <see cref="Target"/> in the calculator skill <see cref="Skill"/> ("smithing").</summary>
-public sealed record SkillLevelGoal(string Id, string Skill, int Target, LevelMethod Method, IReadOnlyList<string> Rows) : PlanGoal(Id);
+/// <summary>
+/// Reach <see cref="Target"/> in the calculator skill <see cref="Skill"/> ("smithing"). <see cref="UseBank"/>: inputs the
+/// bank holds (as the plan left it) are used first and cost nothing when rows are scored; otherwise the goal is planned
+/// from scratch, as if the bank were empty.
+/// </summary>
+public sealed record SkillLevelGoal(string Id, string Skill, int Target, LevelMethod Method, IReadOnlyList<string> Rows) : PlanGoal(Id)
+{
+    public bool UseBank { get; init; } = true;
+}
 
 /// <summary>
 /// Do a calculator row <see cref="Count"/> times (crafts, cooks, catches… — its action count). With several
 /// <see cref="Rows"/>, any of them counts (a Mastery "craft any Copper Gear weapon"): the one done fastest at each level.
 /// </summary>
-public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> Rows, double Count) : PlanGoal(Id);
+/// <see cref="UseBank"/>: as for <see cref="SkillLevelGoal.UseBank"/>.
+public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> Rows, double Count) : PlanGoal(Id)
+{
+    public bool UseBank { get; init; } = true;
+}
 
 /// <summary>
 /// Have <see cref="Quantity"/> of an item (made ones stay in the bank). <see cref="UseBank"/>: what the bank (as the
@@ -58,8 +69,26 @@ public sealed record PlanLists(IReadOnlySet<string> Free, IReadOnlySet<string> B
             || row.Gives.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() is { } main && Banned.Contains(main));
 }
 
-/// <summary>A way to get an item: its key (see <see cref="ItemGoal.Sources"/>), name, the skill (rows), items per hour now, usable now.</summary>
-public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available);
+/// <summary>
+/// A way to get an item: its key (see <see cref="ItemGoal.Sources"/>), name, the skill (rows), items per hour now
+/// (+∞ for shop, openables and upgrades: no time of their own), usable now. <see cref="HoursPerUnit"/>: hours per item
+/// with its inputs got from scratch (what the planner compares; null when unknown); <see cref="Note"/>: why it isn't
+/// usable, or a warning (rare drop).
+/// </summary>
+public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available, double? HoursPerUnit = null,
+    string? Note = null);
+
+/// <summary>
+/// A way to get items that takes no time of its own: a shop purchase (<see cref="Shop"/>), opening an openable
+/// (<see cref="Open"/>) or an item upgrade (<see cref="Upgrade"/>). Per use: <see cref="Gives"/> (expected),
+/// <see cref="Costs"/> (items; an openable spends itself) and <see cref="Currencies"/> (only GP is planned, as free).
+/// <see cref="MaxUses"/>: uses left under a buy limit (null: no limit); <see cref="Chances"/>: chance one use gives any of an item.
+/// </summary>
+public sealed record PlanRecipe(string Key, string Kind, string Name, IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs,
+    IReadOnlyDictionary<string, double> Currencies, bool Available, string? Why, double? MaxUses, IReadOnlyDictionary<string, double> Chances)
+{
+    public const string Shop = "shop", Open = "open", Upgrade = "upgrade";
+}
 
 /// <summary>
 /// Train combat skills (entities) until each of <see cref="Skills"/> reaches <see cref="Target"/>.
@@ -76,8 +105,13 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 /// A calculator row at given levels: XP per hour to its skill, actions per hour, items gained and spent per hour
 /// (item id → per hour).
 /// </summary>
+/// <see cref="Variant"/>: the same row with a different setup (<see cref="NoPotion"/>: the toolbelt's consumables — potions, tools — taken
+/// off); null: as set up in the save, its toolbelt consumables (potions) counted in <see cref="Costs"/>.
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
-    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs);
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null)
+{
+    public const string NoPotion = "nopotion";
+}
 
 /// <summary>A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by.</summary>
 public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key);
@@ -113,6 +147,9 @@ public interface IPlanRates
     /// <summary>Hours to get one of this item from scratch by the fastest available way, or null when unknown.</summary>
     double? UnitHours(string itemId);
 
+    /// <summary>Shop purchases, openables and upgrades that give the item, checked against a player with this XP.</summary>
+    IReadOnlyList<PlanRecipe> Recipes(string itemId, IReadOnlyDictionary<string, double> xp) => [];
+
     /// <summary>
     /// XP per hour per skill at the best training spot for these combat skills, or null when none.
     /// <paramref name="progress"/> gets the search's (phase, done, total) while it runs.
@@ -123,8 +160,12 @@ public interface IPlanRates
         Action<string, int, int>? progress, CancellationToken cancel);
 }
 
-/// <summary>A stretch of one row between two levels.</summary>
-public sealed record PlanSegment(string Skill, string RowId, string Name, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
+/// <summary>
+/// A stretch of one row between two levels. <see cref="BankInputs"/>: true when its inputs all came from the bank, false
+/// when some were got for it (sub-steps), null when the row spends nothing. <see cref="Variant"/>: <see cref="PlanRow.Variant"/>.
+/// </summary>
+public sealed record PlanSegment(string Skill, string RowId, string Name, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions,
+    bool? BankInputs = null, string? Variant = null);
 
 /// <summary>A skill's level before and after a step, and its XP when the step starts.</summary>
 public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, double XpGained, double StartXp = 0);
@@ -136,7 +177,7 @@ public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, d
 public sealed class PlanStep
 {
     public required string GoalId { get; init; }
-    public required string Title { get; init; }
+    public required string Title { get; set; }
     /// <summary>What the step is about, for links: an item (item goals), a calculator row (skill + row), a skill.</summary>
     public string? ItemId { get; init; }
     public string? Skill { get; init; }
@@ -163,6 +204,10 @@ public sealed class PlanStep
     public Dictionary<string, double> FromBank { get; } = new(StringComparer.Ordinal);
     /// <summary>Whitelisted items the step used (<see cref="PlanLists.Free"/>): not in <see cref="Consumed"/>, never missing.</summary>
     public Dictionary<string, double> Free { get; } = new(StringComparer.Ordinal);
+    /// <summary>Currencies spent (shop purchases: GP), currency id → amount.</summary>
+    public Dictionary<string, double> Currencies { get; } = new(StringComparer.Ordinal);
+    /// <summary>An item step's quantity (its title's number).</summary>
+    public double Quantity { get; set; }
     public List<string> Notes { get; } = [];
     public List<PlanStep> Children { get; } = [];
 
@@ -177,7 +222,7 @@ public sealed class PlanStep
 /// </summary>
 public sealed record PlanResult(IReadOnlyList<PlanStep> Steps, double TotalHours, IReadOnlyList<PlanSkillChange> Skills,
     IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes,
-    IReadOnlyDictionary<string, double>? Free = null);
+    IReadOnlyDictionary<string, double>? Free = null, IReadOnlyDictionary<string, double>? Currencies = null);
 
 public sealed record PlanShoppingLine(string ItemId, double Quantity, double? UnitHours);
 

@@ -1435,6 +1435,7 @@ export interface PlanGoal {
   count?: number;
   item?: string;
   quantity?: number;
+  /** Item, level and action goals: count what the bank holds (default true); off: planned from scratch. */
   useBank?: boolean;
   skills?: string[];
   xpPerHour?: Record<string, number>;
@@ -1460,9 +1461,16 @@ export interface PlanSegment {
   xpPerHour: number;
   hours: number;
   actions: number;
+  /** true: the stretch ran on the bank's own inputs; false: its inputs were got for it (sub-steps); absent: it spends none. */
+  bankInputs?: boolean;
+  /** The row without the toolbelt's consumables (potions, tools). */
+  noPotion?: boolean;
 }
 
-/** A way to get a plan step's item: a calculator row or an enemy, its rate now, usable now. */
+/**
+ * A way to get a plan step's item: a calculator row, an enemy, a shop purchase, an openable or an upgrade; its rate now
+ * (0 for shop/open/upgrade: no time of their own), usable now.
+ */
 export interface PlanSource {
   key: string;
   name: string;
@@ -1470,6 +1478,11 @@ export interface PlanSource {
   icon?: IconPath;
   perHour: number;
   available: boolean;
+  /** Hours per item with its inputs got from scratch (what the planner compares). */
+  hoursPerUnit?: number;
+  /** Why it isn't usable, or a warning (a rare drop from an openable). */
+  note?: string;
+  kind: "row" | "enemy" | "shop" | "open" | "upgrade";
 }
 
 export interface PlanSkillChange {
@@ -1518,6 +1531,8 @@ export interface PlanStep {
   fromBank: PlanQuantity[];
   /** Whitelisted items the step used: free, never spent from the bank or missing. */
   free?: PlanQuantity[];
+  /** Currencies spent (shop purchases: GP). */
+  currencies?: PlanQuantity[];
   notes: string[];
   children: PlanStep[];
 }
@@ -1545,6 +1560,8 @@ export interface PlanResult {
   startBank: Record<string, number>;
   /** Whitelisted items the whole plan used (free). */
   free?: PlanQuantity[];
+  /** Currencies the whole plan spends (shop purchases: GP, taken as free). */
+  currencies?: PlanQuantity[];
 }
 
 /** The Planner's default item lists (GET /api/plan/lists/defaults): farming produce, geode pickaxes. */

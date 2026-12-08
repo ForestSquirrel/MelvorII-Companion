@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanStep, TrainSpot } from "../api/types";
+import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanSource, PlanStep, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
@@ -409,6 +409,12 @@ function PlanSummary({ result, stale }: { result?: PlanResult; stale: boolean })
           </table>
         </div>
       ) : null}
+      {result.currencies?.length ? (
+        <details className="planner-bank" data-help="planner.currencies">
+          <summary>Spent in the shop (GP taken as free)</summary>
+          <Quantities list={result.currencies} />
+        </details>
+      ) : null}
       {result.free?.length ? (
         <details className="planner-bank" data-help="planner.free">
           <summary>Free items used (whitelist)</summary>
@@ -523,6 +529,16 @@ function NumberInput({ value, min = 1, max, onChange, width = 70 }: { value?: nu
   );
 }
 
+/** "Count bank" for item, level and action goals (on by default). */
+function CountBank({ goal, set, title }: { goal: PlanGoal; set: (patch: Partial<PlanGoal>) => void; title: string }) {
+  return (
+    <label className="toggle planner-toggle" data-help="planner.useBank" title={title}>
+      <input type="checkbox" checked={goal.useBank ?? true} onChange={(e) => set({ useBank: e.target.checked })} />
+      count bank
+    </label>
+  );
+}
+
 function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
   const set = (patch: Partial<PlanGoal>) => updateGoal(goal.id, patch);
   switch (goal.kind) {
@@ -538,6 +554,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
             <option value="chosen">with chosen actions</option>
           </select>
           {goal.method === "chosen" && goal.skill ? <RowPicker skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
+          <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first and cost nothing when actions are compared" />
         </>
       );
     case "action":
@@ -554,6 +571,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           ) : null}
           <span>×</span>
           <NumberInput value={goal.count} onChange={(count) => set({ count })} />
+          <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first" />
         </>
       );
     case "item":
@@ -562,10 +580,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
-          <label className="toggle planner-toggle" data-help="planner.useBank" title="Off: from scratch, the item and its inputs all made (your bank is ignored)">
-            <input type="checkbox" checked={goal.useBank ?? true} onChange={(e) => set({ useBank: e.target.checked })} />
-            count bank
-          </label>
+          <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />
         </>
       );
     case "combat":
@@ -777,6 +792,15 @@ function StepView({
                     <ItemIcon icon={s.row.icon} name={s.row.name} size={16} />
                     {s.row.name}
                   </button>
+                  {s.bankInputs !== undefined && s.bankInputs !== null ? (
+                    <span
+                      className={`planner-seg-tag${s.bankInputs ? " planner-seg-tag--bank" : ""}`}
+                      data-help="planner.segmentInputs"
+                      title={s.bankInputs ? "Runs on what the bank already holds" : "Runs on inputs the sub-steps below get for it"}
+                    >
+                      {s.bankInputs ? "bank inputs" : "inputs made"}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="num">{n(s.actions)} actions</td>
                 <td className="num">{n(s.xpPerHour)} XP/h</td>
@@ -802,6 +826,12 @@ function StepView({
         <div className="planner-line planner-line--free" title="Whitelisted: taken as free">
           <span className="planner-line-k">Free</span>
           <Quantities list={step.free} />
+        </div>
+      ) : null}
+      {step.currencies?.length ? (
+        <div className="planner-line" data-help="planner.currencies" title="Shop purchases: GP is taken as free">
+          <span className="planner-line-k">Costs</span>
+          <Quantities list={step.currencies} />
         </div>
       ) : null}
       {step.produced.length ? (
@@ -1000,6 +1030,16 @@ function SourcePicker({ step }: { step: PlanStep }) {
     updateGoal(goal.id, { sources: Object.keys(next).length ? next : undefined });
   };
   const rate = (v: number) => (v >= 10 ? n(v) : v.toFixed(2));
+  const kind = (o: PlanSource) => o.kind ?? (o.key.startsWith("enemy:") ? "enemy" : "row");
+  const prefix = (o: PlanSource) => (o.skill ? `${o.skill.name}: ` : kind(o) === "enemy" ? "Fight: " : "");
+  // Shop, openables and upgrades take no time of their own: their cost is their inputs' time.
+  const what = (o: PlanSource) => {
+    const k = kind(o);
+    if (!o.available) return o.note ?? (o.perHour > 0 || o.skill || k !== "enemy" ? "locked" : "your gear kills none");
+    const per = o.hoursPerUnit !== undefined && o.hoursPerUnit !== null ? ` · ${formatHours(o.hoursPerUnit)} per item with inputs` : "";
+    const base = k === "row" || k === "enemy" ? `${rate(o.perHour)}/h` : "instant";
+    return base + per + (o.note ? ` · ${o.note}` : "");
+  };
   return (
     <div className="planner-line" data-help="planner.source">
       <span className="planner-line-k">Via</span>
@@ -1007,8 +1047,8 @@ function SourcePicker({ step }: { step: PlanStep }) {
         <option value="">Fastest{step.source && !chosen ? ` (${sourceName(step)})` : ""}</option>
         {step.sources.map((o) => (
           <option key={o.key} value={o.key} disabled={!o.available && o.key !== chosen}>
-            {o.skill ? `${o.skill.name}: ` : "Fight: "}
-            {o.name} — {o.available ? `${rate(o.perHour)}/h` : o.perHour > 0 ? "locked" : o.skill ? "locked" : "your gear kills none"}
+            {prefix(o)}
+            {o.name} — {what(o)}
           </option>
         ))}
         <option value="buy">Outside the plan (buy / by hand)</option>

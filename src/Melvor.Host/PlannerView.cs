@@ -2,6 +2,7 @@ using System.Globalization;
 using Melvor.Calc.Planning;
 using Melvor.Core.Data;
 using Melvor.Core.Progress;
+using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
@@ -17,7 +18,10 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
     Dictionary<string, string>? Sources = null, Dictionary<string, Dictionary<string, string>>? Options = null);
 
 /// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
-public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available);
+/// HoursPerUnit: hours per item with its inputs from scratch (what the planner compares); Kind: row, enemy, shop, open, upgrade;
+/// Note: why it isn't usable, or a warning (rare drop).
+public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available,
+    double? HoursPerUnit = null, string? Note = null, string Kind = "row");
 
 /// <summary>
 /// AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.
@@ -30,7 +34,10 @@ public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool Alway
 public sealed record PlanListsDto(IReadOnlyList<ObjectRefDto> Whitelist, IReadOnlyList<ObjectRefDto> Blacklist);
 
 /// <summary>A stretch of one calculator row (Row: its id, source type and name) between two levels of Skill (calculator key).</summary>
-public sealed record PlanSegmentDto(string Skill, ObjectRefDto Row, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
+/// BankInputs: true when the stretch ran on the bank's own inputs, false when its inputs were got for it, null when it spends none.
+/// NoPotion: the row without the toolbelt's consumables.
+public sealed record PlanSegmentDto(string Skill, ObjectRefDto Row, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions,
+    bool? BankInputs = null, bool NoPotion = false);
 
 /// <summary>A skill's levels over a step (or the plan) and its XP when that started (StartXp), for live progress.</summary>
 public sealed record PlanSkillChangeDto(ObjectRefDto Skill, int FromLevel, int ToLevel, double XpGained, double StartXp);
@@ -48,7 +55,7 @@ public sealed record PlanStepDto(string GoalId, string Title, double Hours, doub
     IReadOnlyList<ObjectRefDto> DroppedBy, string? Source, IReadOnlyList<PlanSourceDto> Sources, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
     IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children,
-    IReadOnlyList<CalcOptionDto>? Options = null, IReadOnlyList<PlanQuantityDto>? Free = null);
+    IReadOnlyList<CalcOptionDto>? Options = null, IReadOnlyList<PlanQuantityDto>? Free = null, IReadOnlyList<PlanQuantityDto>? Currencies = null);
 
 /// <summary>An item no step could make: how many, and the hours to get one (and all) from scratch when known.</summary>
 public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double? UnitHours, double? Hours);
@@ -60,7 +67,7 @@ public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double?
 public sealed record PlanResultDto(IReadOnlyList<PlanStepDto> Steps, double TotalHours, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanShoppingDto> Shopping, IReadOnlyList<PlanQuantityDto> BankChange, IReadOnlyList<string> Notes,
     IReadOnlyList<string> InputSkills, bool UsesCombat, string InputSignature, IReadOnlyDictionary<string, double> StartBank,
-    IReadOnlyList<PlanQuantityDto>? Free = null);
+    IReadOnlyList<PlanQuantityDto>? Free = null, IReadOnlyList<PlanQuantityDto>? Currencies = null);
 
 public sealed record PlanInputsDto(string Signature);
 
@@ -84,11 +91,16 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
         var goals = req.Goals.Select(ToGoal).ToList();
         var bank = save.Bank.ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
+        // Skilling consumables already on a toolbelt (potions) are owned stock too: rows spend them before more are made.
+        var belts = save.Current.ReadToolbelts();
+        foreach (var (key, entity) in CalcView.SkillKeys)
+            foreach (var (_, (item, qty)) in belts.GetValueOrDefault(entity) ?? [])
+                if (qty > 0 && Consumable(item)) bank[item] = bank.GetValueOrDefault(item) + qty;
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
             var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
-                req.AlwaysBestLoadout);
+                req.AlwaysBestLoadout, belts);
             var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
             var planner = new Planner(rates, state.Xp, bank, cancel, lists);
             var result = planner.Run(goals, p =>
@@ -118,6 +130,13 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var banned = DefaultBlacklist.Select(i => GameData.Qualify("MelvorBase", i)).Where(i => lk.Data.Get("Item", i) is not null);
         return new(produce.Select(ItemRef).ToList(), banned.Select(ItemRef).ToList());
     }
+
+    /// <summary>A toolbelt item spent as it is used (a potion): stackable with ConsumesOn triggers.</summary>
+    private bool Consumable(string itemId) =>
+        lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
+        && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.ValueKind == System.Text.Json.JsonValueKind.Object
+        && tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == System.Text.Json.JsonValueKind.True
+        && tb.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == System.Text.Json.JsonValueKind.Array && on.GetArrayLength() > 0;
 
     public JobStatusDto<PlanResultDto>? Status(string id) => _job.Get(id) is { } job ? job.Status() : null;
 
@@ -186,8 +205,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             "selfsufficient" => LevelMethod.SelfSufficient,
             "chosen" => LevelMethod.Chosen,
             _ => LevelMethod.Fastest,
-        }, g.Rows ?? []),
-        "action" => new ActionGoal(g.Id, g.Skill ?? "", g.RowId is { } one ? [one] : g.Rows ?? [], g.Count ?? 0),
+        }, g.Rows ?? []) { UseBank = g.UseBank ?? true },
+        "action" => new ActionGoal(g.Id, g.Skill ?? "", g.RowId is { } one ? [one] : g.Rows ?? [], g.Count ?? 0) { UseBank = g.UseBank ?? true },
         "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true),
         "combat" => new CombatLevelGoal(g.Id, (g.Skills ?? []).Select(s => GameData.Qualify("MelvorBase", s)).ToList(), g.Target ?? 1,
             g.XpPerHour?.ToDictionary(kv => GameData.Qualify("MelvorBase", kv.Key), kv => kv.Value, StringComparer.Ordinal), g.Label),
@@ -237,7 +256,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             r.Shopping.Select(l => new PlanShoppingDto(ItemRef(l.ItemId), l.Quantity, l.UnitHours, l.UnitHours * l.Quantity)).ToList(),
             Quantities(r.BankChange), r.Notes, list, combat, Signature(state, list, combat),
             bankItems.ToDictionary(i => i, i => (double)(save?.Bank.GetValueOrDefault(i) ?? 0), StringComparer.Ordinal),
-            Quantities(r.Free ?? new Dictionary<string, double>()));
+            Quantities(r.Free ?? new Dictionary<string, double>()), Quantities(r.Currencies ?? new Dictionary<string, double>()));
     }
 
     public PlanProgressDto Progress() => new(calc.State?.Xp ?? new Dictionary<string, double>());
@@ -250,12 +269,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         s.DroppedBy.Select(EnemyRef).ToList(), s.Source,
         s.Sources.Select(o => new PlanSourceDto(o.Key, o.Name, o.Skill is null ? null : SkillRef(o.Skill),
             o.Key.StartsWith("enemy:", StringComparison.Ordinal) ? lk.Data.Get("Enemy", o.Key[6..])?.Icon
-                : o.Skill is null ? null : rates.RowRef(o.Skill, o.Key[(o.Key.IndexOf('/') + 1)..], o.Name).Icon,
-            o.PerHour, o.Available)).ToList(),
-        s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions)).ToList(),
+                : o.Key.StartsWith("row:", StringComparison.Ordinal) ? o.Skill is null ? null : rates.RowRef(o.Skill, o.Key[(o.Key.IndexOf('/') + 1)..], o.Name).Icon
+                : ItemRecipes.Icon(lk, o.Key),
+            o.PerHour, o.Available, o.HoursPerUnit, o.Note, o.Key[..Math.Max(0, o.Key.IndexOf(':'))])).ToList(),
+        s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions,
+            x.BankInputs, x.Variant == PlanRow.NoPotion)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
         s.Notes, s.Children.Select(c => Step(c, rates, options)).ToList(), HuntingOptions(s, rates, options?.GetValueOrDefault("hunting")),
-        Quantities(s.Free));
+        Quantities(s.Free), Quantities(s.Currencies));
 
     /// <summary>
     /// A step's hunting setup: the trap option of each trap type its animals use, and trapless / bait when one of them
@@ -383,7 +404,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> combatCache, string combatSignature,
         IReadOnlySet<string> bestFor,
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
-        bool alwaysBest) : IPlanRates
+        bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -418,14 +439,42 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
             string key = skillKey + "|" + OptionsKey(options) + "|" + levels;
             if (_rows.TryGetValue(key, out var cached)) return cached;
-            var table = calc.Table(skillKey, Opts(options), state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
+            var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
+            var table = calc.Table(skillKey, Opts(options), who);
             if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
-            IReadOnlyList<PlanRow> rows = table is null ? [] : table.Rows.Select(r =>
+            var rows = table is null ? [] : table.Rows.Select(r =>
             {
                 _rowInfo[skillKey + "|" + r.Id] = (r.Icon, calc.SourceType(skillKey) ?? "CalcRow");
                 return ToRow(r);
             }).ToList();
+            // Rows that spend toolbelt consumables (potions) also come without them: the planner takes the faster in total time.
+            if (table is not null && SkillEntity(skillKey) is { } entity && belts.GetValueOrDefault(entity) is { Count: > 0 } belt)
+            {
+                var spent = table.Rows.SelectMany(r => r.Costs.Where(c => c.When.StartsWith("toolbelt", StringComparison.Ordinal)).Select(c => c.Item.Id))
+                    .ToHashSet(StringComparer.Ordinal);
+                var slots = belt.Where(kv => spent.Contains(kv.Value.Item)).Select(kv => kv.Key).ToList();
+                if (slots.Count > 0)
+                {
+                    var bare = new Dictionary<string, string>(options ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+                    foreach (var slot in slots) bare["tb:" + slot] = "none";
+                    var withTools = table.Rows.Where(r => r.Costs.Any(c => c.When.StartsWith("toolbelt", StringComparison.Ordinal))).Select(r => r.Id)
+                        .ToHashSet(StringComparer.Ordinal);
+                    if (calc.Table(skillKey, Opts(bare), who) is { } plain)
+                        rows.AddRange(plain.Rows.Where(r => withTools.Contains(r.Id))
+                            .Select(r => ToRow(r) with { Name = r.Name + " (no consumables)", Variant = PlanRow.NoPotion }));
+                }
+            }
             return _rows[key] = rows;
+        }
+
+        private readonly Dictionary<string, IReadOnlyList<PlanRecipe>> _recipes = new(StringComparer.Ordinal);
+
+        public IReadOnlyList<PlanRecipe> Recipes(string itemId, IReadOnlyDictionary<string, double> xp)
+        {
+            string key = itemId + "|" + string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+            if (_recipes.TryGetValue(key, out var cached)) return cached;
+            return _recipes[key] = ItemRecipes.For(lk, itemId, state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
         }
 
         private static PlanRow ToRow(CalcRowDto r)
@@ -436,8 +485,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             double actions = V("crafts") > 0 ? V("crafts") : V("runs") > 0 ? V("runs") : xpPer > 0 ? xp / xpPer : 0;
             var gives = r.Items.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
-            // Toolbelt consumables come out of the toolbelt, not the bank: not counted as inputs.
-            var costs = r.Costs.Where(i => i.Item.Type == "Item" && i.PerHour > 0 && !i.When.StartsWith("toolbelt", StringComparison.Ordinal)).GroupBy(i => i.Item.Id)
+            // Toolbelt consumables (potions) are inputs too: equipped ones joined the plan's bank, more get made or bought.
+            var costs = r.Costs.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs);
         }

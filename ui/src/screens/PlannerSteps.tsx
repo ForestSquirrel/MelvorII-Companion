@@ -130,20 +130,52 @@ function ownHours(s: PlanStep): number {
   return Math.max(0, s.totalHours - s.children.reduce((h, c) => h + c.totalHours, 0));
 }
 
+/** A level/action step that first runs on the bank's inputs, then on inputs its sub-steps get: its bank stretches, else null. */
+function bankPart(s: PlanStep): Segment[] | null {
+  const bank = s.segments.filter((g) => g.bankInputs === true);
+  return bank.length && s.segments.some((g) => g.bankInputs === false) ? bank : null;
+}
+
 /** Inputs-first (post-order) walk; a repeated step merges into its first row, which comes before every later use. */
 export function flattenStep(root: PlanStep): FlatRow[] {
   const rows = new Map<string, FlatRow>();
   const visit = (s: PlanStep) => {
+    // The stretch the bank's inputs cover comes first: nothing needs making for it.
+    const bank = bankPart(s);
+    if (bank) {
+      const hours = bank.reduce((h, g) => h + g.hours, 0);
+      const skill = s.skills.length === 1 ? s.skills[0].skill : undefined;
+      const key = `bank:${s.goalId}:${bank[0].row.id}`;
+      rows.set(key, {
+        key,
+        kind: "action",
+        title: `${[...new Set(bank.map((g) => g.row.name))].join(" / ")} — with bank contents (lasts ${formatHours(hours)})`,
+        firstSeg: bank[0],
+        steps: [s],
+        hours,
+        actions: bank.reduce((a, g) => a + g.actions, 0),
+        kills: 0,
+        levels: skill ? new Map([[skill.id, { skill, from: bank[0].fromLevel, to: bank[bank.length - 1].toLevel }]]) : new Map(),
+        mains: new Map(),
+        consumed: new Map(),
+        produced: new Map(),
+        missing: new Map(),
+        free: new Map(),
+        rowNames: new Set(bank.map((g) => g.row.name)),
+      });
+    }
     s.children.forEach(visit);
     const k = ownKind(s);
     if (!k) return;
+    // A split step: the bank row above has its bank stretches.
+    const rest = bank ? s.segments.filter((g) => g.bankInputs !== true) : s.segments;
     let r = rows.get(k.key);
     if (!r) {
       r = {
         key: k.key,
         kind: k.kind,
         title: k.title,
-        firstSeg: s.segments[0],
+        firstSeg: rest[0],
         enemy: k.enemy,
         steps: [],
         hours: 0,
@@ -160,8 +192,8 @@ export function flattenStep(root: PlanStep): FlatRow[] {
       rows.set(k.key, r);
     }
     r.steps.push(s);
-    r.hours += ownHours(s);
-    for (const g of s.segments) {
+    r.hours += bank ? rest.reduce((h, g) => h + g.hours, 0) : ownHours(s);
+    for (const g of rest) {
       r.actions += g.actions;
       r.rowNames.add(g.row.name);
     }

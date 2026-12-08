@@ -407,6 +407,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     private IReadOnlyDictionary<string, double?> ComputeUnitHours()
     {
         var calc = Calc;
+        var state = Unlocks?.Current?.State;
         var memo = new Dictionary<string, double?>(StringComparer.Ordinal);
         var onPath = new HashSet<string>(StringComparer.Ordinal);
 
@@ -437,6 +438,19 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                     }
                     if (unknown) continue;
                     if (best is null || total < best) best = total;
+                }
+                // Shop purchases (GP only), openables and upgrades: no time of their own, only their inputs'.
+                foreach (var r in ItemRecipes.For(lk, itemId, state))
+                {
+                    if (!r.Available || r.Gives.GetValueOrDefault(itemId) is not (var per and > 0)) continue;
+                    double total = 0;
+                    bool unknown = false;
+                    foreach (var (input, q) in r.Costs)
+                    {
+                        if (Hours(input) is not { } inputHours) { unknown = true; break; }
+                        total += q / per * inputHours;
+                    }
+                    if (!unknown && (best is null || total < best)) best = total;
                 }
             }
             finally { onPath.Remove(itemId); }

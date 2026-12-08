@@ -16,9 +16,17 @@ public class PlannerTests
     private sealed class FakeRates : IPlanRates
     {
         public int RowsCalls;
+        /// <summary>Extra rows per skill (skill key → rows at a smithing level).</summary>
+        public Func<string, int, IEnumerable<PlanRow>>? Extra { get; init; }
+        public Dictionary<string, double> Hours { get; } = new(StringComparer.Ordinal) { ["ore"] = 0.01 };
+        public List<PlanRecipe> RecipeList { get; } = [];
+        public Dictionary<string, List<PlanProducer>> MoreProducers { get; } = new(StringComparer.Ordinal);
+
+        public IReadOnlyList<PlanRecipe> Recipes(string itemId, IReadOnlyDictionary<string, double> xp) =>
+            RecipeList.Where(r => r.Gives.ContainsKey(itemId)).ToList();
         public string ItemName(string itemId) => itemId;
         public string SkillName(string s) => s;
-        public string? SkillEntity(string key) => key switch { "smithing" => Smith, "mining" => Mine, _ => null };
+        public string? SkillEntity(string key) => key switch { "smithing" => Smith, "mining" => Mine, "herblore" => "MelvorBase:Herblore", _ => null };
 
         public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, string>? options = null)
         {
@@ -26,9 +34,10 @@ public class PlannerTests
             int lv(string s) => ExperienceTable.LevelFromXp(xp.GetValueOrDefault(s));
             // Option "pick" = "on" doubles mining's ore per hour (a calculator option such as a hunting trap).
             double ore = options?.GetValueOrDefault("pick") == "on" ? 200 : 100;
+            var extra = Extra?.Invoke(skillKey, lv(Smith)).ToList() ?? [];
             return skillKey switch
             {
-                "mining" => [new PlanRow("ore", "Ore", true, 1, 1000, 100, D(("ore", ore)), D())],
+                "mining" => [new PlanRow("ore", "Ore", true, 1, 1000, 100, D(("ore", ore)), D()), .. extra],
                 "smithing" =>
                 [
                     new PlanRow("bar", "Bar", true, 1, 2000, 50, D(("bar", 50)), D(("ore", 100))),
@@ -36,12 +45,13 @@ public class PlannerTests
                     // A kit takes ore and a pick, and the pick takes ore too (a Trap's String and its Net's String).
                     new PlanRow("kit", "Kit", true, 1, 1, 50, D(("kit", 50)), D(("ore", 100), ("pick", 10))),
                     new PlanRow("pick", "Pick", true, 1, 1, 50, D(("pick", 50)), D(("ore", 100))),
+                    .. extra,
                 ],
-                _ => [],
+                _ => extra,
             };
         }
 
-        public IReadOnlyList<PlanProducer> Producers(string itemId) => itemId switch
+        public IReadOnlyList<PlanProducer> Producers(string itemId) => MoreProducers.TryGetValue(itemId, out var more) ? more : itemId switch
         {
             "ore" => [new PlanProducer("mining", "ore")],
             "bar" => [new PlanProducer("smithing", "bar"), new PlanProducer("smithing", "fastbar")],
@@ -50,7 +60,7 @@ public class PlannerTests
             _ => [],
         };
 
-        public double? UnitHours(string itemId) => itemId == "ore" ? 0.01 : null;
+        public double? UnitHours(string itemId) => Hours.TryGetValue(itemId, out var h) ? h : null;
 
         public List<PlanCombatSource> Fights { get; } = [];
 
@@ -417,6 +427,159 @@ public class PlannerTests
         var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>())
             .Run([new CombatLevelGoal("g", ["MelvorBase:Attack"], 10, null, null)]);
         Assert.Equal("spot:MelvorBase:Attack", r.Steps[0].CombatSpot);
+    }
+
+    // ---- shop, openables, upgrades -----------------------------------------------------------------------------------
+
+    private static PlanRecipe Recipe(string key, string kind, (string, double)[] gives, (string, double)[] costs, double gp = 0, bool available = true,
+        double? maxUses = null, (string, double)[]? chances = null) =>
+        new(key, kind, key, D(gives), D(costs), gp > 0 ? D(("gp", gp)) : D(), available, available ? null : "requirements not met", maxUses, D(chances ?? []));
+
+    [Fact]
+    public void Shop_purchase_beats_mining_and_counts_gold()
+    {
+        var rates = new FakeRates();
+        rates.RecipeList.Add(Recipe("shop:ore", PlanRecipe.Shop, [("ore", 1)], [], gp: 5));
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "ore", 100, false)]).Steps[0];
+        Assert.Equal("shop:ore", step.Source);
+        Assert.Equal(0, step.Hours);
+        Assert.Equal(500, step.Currencies["gp"], 6);
+        Assert.Contains(step.Sources, o => o.Key == "row:mining/ore");
+    }
+
+    [Fact]
+    public void Locked_or_limited_purchase_is_listed_not_used()
+    {
+        var rates = new FakeRates();
+        rates.RecipeList.Add(Recipe("shop:locked", PlanRecipe.Shop, [("ore", 1)], [], available: false));
+        rates.RecipeList.Add(Recipe("shop:few", PlanRecipe.Shop, [("ore", 1)], [], maxUses: 10));
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "ore", 100, false)]).Steps[0];
+        Assert.Equal("row:mining/ore", step.Source);
+        Assert.Contains(step.Sources, o => o.Key == "shop:locked" && !o.Available && o.Note == "requirements not met");
+        Assert.Contains(step.Sources, o => o.Key == "shop:few" && !o.Available && o.Note!.Contains("buy limit"));
+    }
+
+    [Fact]
+    public void Openable_is_got_then_opened_and_rare_drops_are_warned()
+    {
+        // A geode (mined, 1 per hour of ore) holds a gem at 0.5 % and stone always.
+        var rates = new FakeRates { Extra = (skill, _) => skill == "mining" ? [new PlanRow("geodes", "Geodes", true, 1, 1000, 100, D(("geode", 10)), D())] : [] };
+        rates.MoreProducers["geode"] = [new PlanProducer("mining", "geodes")];
+        rates.Hours["geode"] = 0.1;
+        rates.RecipeList.Add(Recipe("open:geode", PlanRecipe.Open, [("gem", 0.005), ("stone", 5)], [("geode", 1)], chances: [("gem", 0.005), ("stone", 1)]));
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "gem", 1, false)]).Steps[0];
+        Assert.Equal("open:geode", step.Source);
+        var child = Assert.Single(step.Children);
+        Assert.Equal("geode", child.ItemId);
+        Assert.Equal(200, child.Produced["geode"], 6);
+        Assert.Equal(1000, step.Produced["stone"], 6);
+        Assert.Contains(step.Notes, n => n.Contains("variance"));
+    }
+
+    [Fact]
+    public void Upgrade_gets_its_parts_first()
+    {
+        var rates = new FakeRates();
+        rates.RecipeList.Add(Recipe("upgrade:amulet", PlanRecipe.Upgrade, [("amulet", 1)], [("bar", 2), ("ore", 3)]));
+        rates.Hours["bar"] = 0.05;
+        var step = new Planner(rates, Xp(), D()).Run([new ItemGoal("g", "amulet", 1, false)]).Steps[0];
+        Assert.True(step.Reached, string.Join("; ", step.Notes));
+        Assert.Equal("upgrade:amulet", step.Source);
+        Assert.Contains(step.Children, c => c.ItemId == "bar");
+        Assert.Contains(step.Children, c => c.ItemId == "ore");
+        Assert.Equal(1, step.Produced["amulet"], 6);
+    }
+
+    // ---- level goals: inputs as the step goes, bank, toolbelt consumables -----------------------------------------------
+
+    /// <summary>"plate": 3000 Smithing XP/h, spends 50 bars/h; bars are smelted in Smithing (2000 XP/h, 50/h).</summary>
+    private static FakeRates Plates(Func<string, int, IEnumerable<PlanRow>>? more = null) =>
+        new()
+        {
+            Extra = (skill, lv) => (skill == "smithing" ? [new PlanRow("plate", "Plate", true, 1, 3000, 50, D(("plate", 50)), D(("bar", 50)))] : Enumerable.Empty<PlanRow>())
+                .Concat(more?.Invoke(skill, lv) ?? []),
+        };
+
+    [Fact]
+    public void Inputs_made_in_the_same_skill_count_towards_the_level()
+    {
+        var rates = Plates();
+        var r = new Planner(rates, Xp(), D()).Run([new SkillLevelGoal("g", "smithing", 30, LevelMethod.Chosen, ["plate"])]);
+        var step = r.Steps[0];
+        Assert.True(step.Reached, string.Join("; ", step.Notes));
+        var smith = r.Skills.Single(k => k.Skill == Smith);
+        // Exactly the goal: the bars' XP ends the goal sooner instead of pushing it past.
+        Assert.Equal(30, smith.ToLevel);
+        Assert.InRange(smith.StartXp + smith.XpGained, ExperienceTable.XpForLevel(30), ExperienceTable.XpForLevel(30) * 1.02);
+        var bars = Assert.Single(step.Children, c => c.ItemId == "bar");
+        Assert.True(bars.Skills.Single(k => k.Skill == Smith).XpGained > 0);
+        // Level by level, merged into one sub-step.
+        Assert.Single(step.Children, c => c.ItemId == "bar");
+        Assert.All(step.Segments, x => Assert.False(x.BankInputs));
+    }
+
+    [Fact]
+    public void Level_goal_lands_on_its_level_not_a_hair_under()
+    {
+        var r = new Planner(new FakeRates(), Xp(), D(("ore", 1e9))).Run([new SkillLevelGoal("g", "smithing", 37, LevelMethod.Fastest, [])]);
+        Assert.Equal(37, r.Skills.Single(k => k.Skill == Smith).ToLevel);
+        Assert.Equal(37, r.Steps[0].Segments[^1].ToLevel);
+    }
+
+    [Fact]
+    public void Counting_inputs_prefers_what_the_bank_covers()
+    {
+        // "slowplate" is slower raw, but the bank holds all its "scrap"; "plate" needs bars made from scratch.
+        var rates = Plates((skill, _) => skill == "smithing" ? [new PlanRow("slowplate", "Slow plate", true, 1, 2500, 50, D(("plate", 50)), D(("scrap", 50)))] : []);
+        rates.Hours["bar"] = 0.1;
+        rates.Hours["scrap"] = 0.1;
+        var bank = D(("scrap", 1e6));
+        var withBank = new Planner(rates, Xp(), bank).Run([new SkillLevelGoal("g", "smithing", 20, LevelMethod.SelfSufficient, [])]).Steps[0];
+        Assert.All(withBank.Segments, x => Assert.Equal("slowplate", x.RowId));
+        Assert.All(withBank.Segments, x => Assert.True(x.BankInputs));
+        Assert.Empty(withBank.Children);
+        // From scratch the bank is ignored: "plate"'s bars (with their XP credited) beat making scrap.
+        var scratch = new Planner(rates, Xp(), bank).Run([new SkillLevelGoal("g", "smithing", 20, LevelMethod.SelfSufficient, []) { UseBank = false }]).Steps[0];
+        Assert.Contains(scratch.Segments, x => x.RowId == "plate");
+    }
+
+    [Fact]
+    public void Bank_stretch_comes_first_then_inputs_are_made()
+    {
+        var rates = Plates();
+        var step = new Planner(rates, Xp(), D(("bar", 100))).Run([new SkillLevelGoal("g", "smithing", 30, LevelMethod.Chosen, ["plate"])]).Steps[0];
+        Assert.True(step.Segments[0].BankInputs);
+        Assert.Contains(step.Segments, x => x.BankInputs == false);
+        Assert.Contains(step.Notes, n => n.Contains("bank's inputs last"));
+    }
+
+    [Fact]
+    public void Potion_is_made_only_when_it_pays_for_itself()
+    {
+        // "fastore" with a potion: 1500 XP/h, 10 potions/h; without: 1000 XP/h. Potions come from Herblore.
+        IEnumerable<PlanRow> More(string skill, int _) => skill switch
+        {
+            "mining" =>
+            [
+                new PlanRow("fastore", "Fast ore", true, 1, 1500, 100, D(("ore", 100)), D(("potion", 10))),
+                new PlanRow("fastore", "Fast ore (no consumables)", true, 1, 1000, 100, D(("ore", 100)), D(), PlanRow.NoPotion),
+            ],
+            "herblore" => [new PlanRow("brew", "Brew", true, 1, 100, 100, D(("potion", 100)), D())],
+            _ => [],
+        };
+        var cheap = new FakeRates { Extra = More };
+        cheap.MoreProducers["potion"] = [new PlanProducer("herblore", "brew")];
+        cheap.Hours["potion"] = 0.001; // 10/h × 0.001 h: worth it
+        var a = new Planner(cheap, Xp(), D()).Run([new SkillLevelGoal("g", "mining", 20, LevelMethod.SelfSufficient, [])]).Steps[0];
+        Assert.Contains(a.Segments, x => x.RowId == "fastore" && x.Variant is null);
+        Assert.Contains(a.Children, c => c.ItemId == "potion");
+
+        var dear = new FakeRates { Extra = More };
+        dear.MoreProducers["potion"] = [new PlanProducer("herblore", "brew")];
+        dear.Hours["potion"] = 0.1; // 10/h × 0.1 h = an extra hour per hour: not worth it
+        var b = new Planner(dear, Xp(), D()).Run([new SkillLevelGoal("g", "mining", 20, LevelMethod.SelfSufficient, [])]).Steps[0];
+        Assert.All(b.Segments.Where(x => x.RowId == "fastore"), x => Assert.Equal(PlanRow.NoPotion, x.Variant));
+        Assert.DoesNotContain(b.Children, c => c.ItemId == "potion");
     }
 
     // ---- real data and save ----------------------------------------------------------------------------------------
