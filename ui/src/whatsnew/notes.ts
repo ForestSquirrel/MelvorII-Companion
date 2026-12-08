@@ -19,18 +19,19 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.4.0",
-  title: "The Planner is here",
-  intro: "A new tab to line up goals and see how long they take and what they need.",
+  version: "0.5.0",
+  title: "Planner v2",
+  intro: "The Planner now knows the shop, Farming, Ranching, Agility techniques and combat mastery tasks.",
   sections: [
     {
       heading: "Planner",
       items: [
-        "Add goals in order (an item, a skill level, an action count, a kill count) and get the time and resources for each.",
-        "Steps view: every goal is broken into the steps it needs, including making its missing inputs first.",
-        "Materials ledger and shopping list: what you have, what each step uses, what's still missing.",
-        "Combat goals pick the best loadout per enemy and show where to train; enemy drops count as item sources.",
-        "Use “+ Plan” on items in other tabs to add them straight to the plan.",
+        "More item sources: shop purchases (with their requirements and costs), chests and geodes, item upgrades.",
+        "Farming and Ranching run alongside the plan: plots and pastures produce from the start, and steps only wait when needed. Set your plots and compost under “Farming & ranching”; ranching food, treats and maintenance are listed under the plan.",
+        "Agility: plan technique levels and course completions; Agility mastery tasks become goals.",
+        "Combat mastery kill/damage tasks become fights; potions, food and ammo can be planned as steps.",
+        "Level goals use your bank and make their inputs as they go; potions are only used when they pay off.",
+        "Item lists: a whitelist (free items) and a blacklist (ignored items).",
       ],
     },
   ],

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanStep, TrainSpot } from "../api/types";
+import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanSource, PlanStep, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
@@ -27,6 +27,12 @@ import {
   bestLoadoutEnemies,
   setBestLoadout,
   setAlwaysBestLoadout,
+  setOvernight,
+  setFightSupplies,
+  setFarming,
+  ensureLists,
+  resetLists,
+  setLists,
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { FlatSteps, PlanLedger, PlannerViewToggle, usePlannerView, type PlannerView } from "./PlannerSteps";
@@ -146,8 +152,13 @@ export function PlannerScreen({
         }
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
-  const key = planKey(plan.goals, plan.alwaysBestLoadout);
+  const key = planKey(plan.goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming);
   const [confirmBest, setConfirmBest] = useState(false);
+  const [listsOpen, setListsOpen] = useState(false);
+  const [farmOpen, setFarmOpen] = useState(false);
+  useEffect(() => {
+    if (hostConnected) void ensureLists();
+  }, [hostConnected]);
   const [view, setView] = usePlannerView();
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
@@ -201,6 +212,8 @@ export function PlannerScreen({
           <p className="sim-hint">Without it, fights use your current gear, and “Find best loadout” searches only the enemies you pick.</p>
         </ConfirmDialog>
       ) : null}
+      {listsOpen ? <ListsDialog onClose={() => setListsOpen(false)} /> : null}
+      {farmOpen ? <FarmingDialog onClose={() => setFarmOpen(false)} /> : null}
       <header className="screen-header">
         <div>
           <h1 className="screen-title">Planner</h1>
@@ -217,7 +230,33 @@ export function PlannerScreen({
             />
             Always use best loadout
           </label>
+          <label className="planner-always" data-help="planner.overnight" title="Fewer, longer jobs: may take a little longer in total">
+            <input type="checkbox" checked={plan.overnight} onChange={(e) => setOvernight(e.target.checked)} />
+            Overnight friendly (WIP)
+          </label>
+          <label className="planner-always" data-help="planner.fightSupplies" title="Food, ammo, runes and potions a fight uses: made or bought as steps">
+            <input type="checkbox" checked={plan.fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
+            Plan fight supplies
+          </label>
           {plan.goals.length ? <PlannerViewToggle value={view} onChange={setView} /> : null}
+          <button
+            type="button"
+            className="btn btn--ghost"
+            data-help="planner.lists"
+            title="Items the planner takes as free, and items it ignores"
+            onClick={() => setListsOpen(true)}
+          >
+            Item lists ({plan.whitelist.length} / {plan.blacklist.length})
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            data-help="planner.farming"
+            title="Plots and compost the plan may use; your pastures as they are"
+            onClick={() => setFarmOpen(true)}
+          >
+            Farming &amp; ranching
+          </button>
           <AddGoalMenu skills={skills.value ?? []} />
           {plan.goals.length ? (
             <button type="button" className="btn btn--ghost" data-help="planner.clear" onClick={() => clearPlan()}>
@@ -352,12 +391,18 @@ function PlanSummary({ result, stale }: { result?: PlanResult; stale: boolean })
       <div className="planner-total">
         <span className="planner-total-label">Total time</span>
         <span className="planner-total-value">{formatHours(result.totalHours)}</span>
-        {result.skills.length ? (
+        {result.skills.length || result.techniques?.length ? (
           <span className="planner-levels">
             {result.skills.map((s) => (
               <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
                 <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
                 {s.skill.name} {s.fromLevel}→{s.toLevel}
+              </span>
+            ))}
+            {(result.techniques ?? []).map((s) => (
+              <span key={s.skill.id} className="planner-level-chip" data-help="planner.techniques" title={`${n(s.xpGained)} technique XP`}>
+                <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
+                {s.skill.name} technique {s.fromLevel}→{s.toLevel}
               </span>
             ))}
           </span>
@@ -391,6 +436,52 @@ function PlanSummary({ result, stale }: { result?: PlanResult; stale: boolean })
             </tbody>
           </table>
         </div>
+      ) : null}
+      {result.passive?.length ? (
+        <div className="planner-shopping" data-help="planner.passive">
+          <h3>Farming &amp; Ranching — alongside the plan</h3>
+          <table className="planner-table">
+            <tbody>
+              {result.passive.map((p) => (
+                <tr key={p.lane}>
+                  <td>{p.name}</td>
+                  <td className="num" title="Hours of growing or production the plan used">
+                    {formatHours(p.hours)}
+                  </td>
+                  <td className="num" title="Hours steps waited on it">
+                    {p.waited > 1e-6 ? `waited ${formatHours(p.waited)}` : "no wait"}
+                  </td>
+                  <td>
+                    <Quantities list={p.gave} />
+                  </td>
+                  <td>{p.took.length ? <Quantities list={p.took.map((q) => ({ ...q, quantity: -q.quantity }))} signed /> : null}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {result.ranchUpkeep?.length ? (
+        <details className="planner-bank" data-help="planner.upkeep" open>
+          <summary>Ranching upkeep over the plan ({formatHours(result.totalHours)}) — not in the steps</summary>
+          {result.ranchUpkeep.map((u) => (
+            <div key={u.kind} className="planner-line">
+              <span className="planner-hint">{u.kind}</span> <Quantities list={u.items} />
+            </div>
+          ))}
+        </details>
+      ) : null}
+      {result.currencies?.length ? (
+        <details className="planner-bank" data-help="planner.currencies">
+          <summary>Spent in the shop (GP taken as free)</summary>
+          <Quantities list={result.currencies} />
+        </details>
+      ) : null}
+      {result.free?.length ? (
+        <details className="planner-bank" data-help="planner.free">
+          <summary>Free items used (whitelist)</summary>
+          <Quantities list={result.free} />
+        </details>
       ) : null}
       {result.bankChange.length ? (
         <details className="planner-bank">
@@ -435,7 +526,7 @@ function GoalCard({
   onOpenCalc: (skill: string, row: string) => void;
   view?: PlannerView;
 }) {
-  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", note: "Checklist" }[goal.kind];
+  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", kill: "Fight", technique: "Technique", note: "Checklist" }[goal.kind];
   const live = useContext(LiveContext);
   const fraction = step && live ? stepFraction(step, goal, live) : undefined;
   const now = !!step && !!live && stepIsNow(step, live, goal.spot);
@@ -500,6 +591,16 @@ function NumberInput({ value, min = 1, max, onChange, width = 70 }: { value?: nu
   );
 }
 
+/** "Count bank" for item, level and action goals (on by default). */
+function CountBank({ goal, set, title }: { goal: PlanGoal; set: (patch: Partial<PlanGoal>) => void; title: string }) {
+  return (
+    <label className="toggle planner-toggle" data-help="planner.useBank" title={title}>
+      <input type="checkbox" checked={goal.useBank ?? true} onChange={(e) => set({ useBank: e.target.checked })} />
+      count bank
+    </label>
+  );
+}
+
 function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
   const set = (patch: Partial<PlanGoal>) => updateGoal(goal.id, patch);
   switch (goal.kind) {
@@ -515,6 +616,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
             <option value="chosen">with chosen actions</option>
           </select>
           {goal.method === "chosen" && goal.skill ? <RowPicker skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
+          <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first and cost nothing when actions are compared" />
         </>
       );
     case "action":
@@ -531,6 +633,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           ) : null}
           <span>×</span>
           <NumberInput value={goal.count} onChange={(count) => set({ count })} />
+          <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first" />
         </>
       );
     case "item":
@@ -539,10 +642,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
-          <label className="toggle planner-toggle" data-help="planner.useBank" title="Off: from scratch, the item and its inputs all made (your bank is ignored)">
-            <input type="checkbox" checked={goal.useBank ?? true} onChange={(e) => set({ useBank: e.target.checked })} />
-            count bank
-          </label>
+          <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />
         </>
       );
     case "combat":
@@ -581,9 +681,50 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           )}
         </>
       );
+    case "kill":
+      return (
+        <>
+          <span>Fight:</span>
+          <NumberInput value={goal.count} onChange={(count) => set({ count })} width={72} />
+          <span data-help="planner.killGoal" title={goal.enemies?.length ? `${goal.enemies.length} eligible enemies` : undefined}>
+            {goal.measure === "damage" ? "damage" : "kills"} on {goal.enemies?.length === 1 ? "its enemy" : `any of ${goal.enemies?.length ?? 0} eligible enemies`}
+            {goal.style || goal.stance ? ` (${[goal.style, goal.stance].filter(Boolean).map((id) => id!.slice(id!.indexOf(":") + 1)).join(", ")} only)` : ""}
+          </span>
+        </>
+      );
+    case "technique":
+      return (
+        <>
+          <TechniqueSelect value={goal.technique} onChange={(technique) => set({ technique })} />
+          <span>technique to level</span>
+          <NumberInput value={goal.target} max={40} onChange={(target) => set({ target })} width={52} />
+          <CountBank goal={goal} set={set} title="Off: from scratch, course inputs (entry tickets…) all made (your bank is ignored). On: inputs the bank holds are used first" />
+        </>
+      );
     case "note":
       return <input className="planner-note-input" value={goal.text ?? ""} placeholder="Something to do…" onChange={(e) => set({ text: e.target.value })} />;
   }
+}
+
+/** The Agility techniques (those the courses give XP to), with their current level. */
+function TechniqueSelect({ value, onChange }: { value?: string; onChange: (id: string) => void }) {
+  const rows = useCalcRows("agility");
+  const list = useMemo(() => {
+    const seen = new Map<string, { id: string; name: string; level: number; cap: number }>();
+    for (const r of rows.value ?? []) for (const p of r.progress ?? []) if (p.target.type === "AgilityTechnique") seen.set(p.target.id, { id: p.target.id, name: p.target.name, level: p.level, cap: p.cap });
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows.value]);
+  return (
+    <select value={value ?? ""} data-help="planner.technique" onChange={(e) => e.target.value && onChange(e.target.value)}>
+      {value ? null : <option value="">{rows.loading ? "Loading…" : "Technique…"}</option>}
+      {value && !list.some((t) => t.id === value) ? <option value={value}>{value.slice(value.indexOf(":") + 1)}</option> : null}
+      {list.map((t) => (
+        <option key={t.id} value={t.id}>
+          {t.name} ({t.level} / {t.cap})
+        </option>
+      ))}
+    </select>
+  );
 }
 
 function RowSelect({ skill, value, onChange }: { skill: string; value?: string; onChange: (row: CalcRow) => void }) {
@@ -728,7 +869,12 @@ function StepView({
           {step.item ? <ObjectRefChip objectRef={step.item} /> : null}
           <span>{step.title}</span>
           {childFraction !== undefined && live ? <ProgressBar fraction={childFraction} now={stepIsNow(step, live)} /> : null}
+          {step.wait ? <WaitTag hours={step.wait} /> : null}
           <span className="planner-goal-time">{formatHours(step.totalHours)}</span>
+        </div>
+      ) : step.wait ? (
+        <div className="planner-step-title">
+          <WaitTag hours={step.wait} />
         </div>
       ) : null}
       {step.item && (step.sources?.length || step.source) ? <SourcePicker step={step} /> : null}
@@ -754,6 +900,15 @@ function StepView({
                     <ItemIcon icon={s.row.icon} name={s.row.name} size={16} />
                     {s.row.name}
                   </button>
+                  {s.bankInputs !== undefined && s.bankInputs !== null ? (
+                    <span
+                      className={`planner-seg-tag${s.bankInputs ? " planner-seg-tag--bank" : ""}`}
+                      data-help="planner.segmentInputs"
+                      title={s.bankInputs ? "Runs on what the bank already holds" : "Runs on inputs the sub-steps below get for it"}
+                    >
+                      {s.bankInputs ? "bank inputs" : "inputs made"}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="num">{n(s.actions)} actions</td>
                 <td className="num">{n(s.xpPerHour)} XP/h</td>
@@ -773,6 +928,18 @@ function StepView({
         <div className="planner-line">
           <span className="planner-line-k">Spends</span>
           <Quantities list={step.consumed} />
+        </div>
+      ) : null}
+      {step.free?.length ? (
+        <div className="planner-line planner-line--free" title="Whitelisted: taken as free">
+          <span className="planner-line-k">Free</span>
+          <Quantities list={step.free} />
+        </div>
+      ) : null}
+      {step.currencies?.length ? (
+        <div className="planner-line" data-help="planner.currencies" title="Shop purchases: GP is taken as free">
+          <span className="planner-line-k">Costs</span>
+          <Quantities list={step.currencies} />
         </div>
       ) : null}
       {step.produced.length ? (
@@ -822,6 +989,196 @@ function StepSettings({ step }: { step: PlanStep }) {
       <FightView step={step} />
       {step.options?.length ? <SetupView step={step} skill="hunting" /> : null}
     </>
+  );
+}
+
+/**
+ * The whitelist (free, unlimited: empty by default) and blacklist (ignored: geode pickaxes by default). An
+ * item is on one list at most; the plan recomputes when either changes.
+ */
+/** "waits X": hours a step waits on plots or pastures to finish what it takes. */
+function WaitTag({ hours }: { hours: number }) {
+  return (
+    <span className="planner-seg-tag" data-help="planner.wait" title="Waiting on plots or pastures (they grow alongside the plan from its start)">
+      waits {formatHours(hours)}
+    </span>
+  );
+}
+
+/** The plan's farming (compost, plots per category) and the save's pastures, which the plan uses as they are. */
+function FarmingDialog({ onClose }: { onClose: () => void }) {
+  const { farming } = usePlan();
+  const { version } = useGameData();
+  const setup = useFetch(() => api.planPassiveSetup(), `passive|${version}`);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const s = setup.value;
+  const plots = (id: string, unlocked: number) => Math.min(unlocked, farming.plots?.[id] ?? unlocked);
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal planner-lists" role="dialog" aria-modal="true" aria-labelledby="planner-farm-title" onMouseDown={(e) => e.stopPropagation()}>
+        <header className="modal-head">
+          <h2 className="panel-title" id="planner-farm-title">
+            Farming &amp; ranching
+          </h2>
+        </header>
+        <div className="modal-body planner-lists-body">
+          {!s ? (
+            <p className="sim-hint">{setup.loading ? "Loading…" : "Needs a save."}</p>
+          ) : (
+            <>
+              <section className="planner-list" data-help="planner.farmPlots">
+                <h3>Farming</h3>
+                <p className="sim-hint">
+                  Plots grow alongside the plan from its start; a step only waits when they haven&apos;t grown enough yet. Seeds are inputs (got first);
+                  compost only when you pick one.
+                </p>
+                <label className="planner-line">
+                  Compost{" "}
+                  <select value={farming.compost ?? ""} onChange={(e) => setFarming({ ...farming, compost: e.target.value || undefined })}>
+                    <option value="">No compost</option>
+                    {s.composts.map((c) => (
+                      <option key={c.item.id} value={c.item.id}>
+                        {c.item.name} ({formatNumber(c.quantity)} in bank)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <table className="planner-table">
+                  <tbody>
+                    {s.categories.map((c) => (
+                      <tr key={c.id}>
+                        <td>
+                          <ItemIcon icon={c.icon} name={c.name} size={16} /> {c.name}
+                        </td>
+                        <td className="num">
+                          {c.unlocked ? (
+                            <NumberInput
+                              value={plots(c.id, c.unlocked)}
+                              min={0}
+                              max={c.unlocked}
+                              width={48}
+                              onChange={(v) => setFarming({ ...farming, plots: { ...farming.plots, [c.id]: v } })}
+                            />
+                          ) : (
+                            "0"
+                          )}{" "}
+                          / {c.unlocked} unlocked ({c.total} in all)
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+              <section className="planner-list" data-help="planner.pastures">
+                <h3>Ranching — your pastures as they are</h3>
+                <p className="sim-hint">
+                  The plan uses only these animals; it never assumes a pasture built or an animal bought (a source may hint at one change). Their food,
+                  treats and maintenance are listed under the plan, not in its steps.
+                </p>
+                {s.pastures.length === 0 ? <p className="sim-hint">No pasture bought.</p> : null}
+                {s.pastures.map((p) => (
+                  <div key={p.land} className="planner-line">
+                    <b>{p.name}</b> <span className="planner-hint">{p.enclosure ?? "no enclosure"}</span>{" "}
+                    {p.animals.length ? <Quantities list={p.animals} /> : <span className="planner-hint">empty</span>}
+                    {p.capacity ? <span className="planner-hint"> (holds {p.capacity})</span> : null}
+                  </div>
+                ))}
+              </section>
+            </>
+          )}
+        </div>
+        <footer className="update-modal-actions">
+          <button type="button" className="btn btn--ghost" onClick={() => setFarming({})}>
+            Every unlocked plot, no compost
+          </button>
+          <button type="button" className="btn btn--primary" onClick={onClose} autoFocus>
+            Done
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function ListsDialog({ onClose }: { onClose: () => void }) {
+  const { whitelist, blacklist } = usePlan();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal planner-lists" role="dialog" aria-modal="true" aria-labelledby="planner-lists-title" onMouseDown={(e) => e.stopPropagation()}>
+        <header className="modal-head">
+          <h2 className="panel-title" id="planner-lists-title">
+            Item lists
+          </h2>
+        </header>
+        <div className="modal-body planner-lists-body">
+          <div data-help="planner.whitelist">
+          <ItemList
+            title="Whitelist — free"
+            hint="Always available, as many as needed: never made, bought or taken from your bank. Default: empty (Farming produce comes from your plots, alongside the plan)."
+            ids={whitelist}
+            onChange={(ids) => setLists({ whitelist: ids })}
+          />
+          </div>
+          <div data-help="planner.blacklist">
+          <ItemList
+            title="Blacklist — ignored"
+            hint="The planner acts as if these don't exist: actions that spend one, or make one as their main product, are never used. Default: the pickaxes that come from geodes."
+            ids={blacklist}
+            onChange={(ids) => setLists({ blacklist: ids })}
+          />
+          </div>
+        </div>
+        <footer className="update-modal-actions">
+          <button type="button" className="btn btn--ghost" data-help="planner.listsReset" onClick={() => void resetLists()}>
+            Reset to defaults
+          </button>
+          <button type="button" className="btn btn--primary" onClick={onClose} autoFocus>
+            Done
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function ItemList({ title, hint, ids, onChange }: { title: string; hint: string; ids: string[]; onChange: (ids: string[]) => void }) {
+  const { lookup } = useGameData();
+  const [adding, setAdding] = useState(0);
+  const sorted = useMemo(
+    () => [...ids].sort((a, b) => (lookup(a, "Item")?.name ?? a).localeCompare(lookup(b, "Item")?.name ?? b)),
+    [ids, lookup],
+  );
+  return (
+    <section className="planner-list">
+      <h3>
+        {title} <span className="planner-hint">{ids.length}</span>
+      </h3>
+      <p className="sim-hint">{hint}</p>
+      <ItemPicker key={adding} onChange={(id) => (ids.includes(id) ? undefined : onChange([...ids, id]), setAdding((n) => n + 1))} />
+      <div className="planner-list-items">
+        {sorted.map((id) => {
+          const it = lookup(id, "Item");
+          return (
+            <span key={id} className="planner-list-item">
+              <ItemIcon icon={it?.icon} name={it?.name ?? id} size={16} />
+              {it?.name ?? id}
+              <button type="button" className="btn btn--ghost btn--small" title="Remove from the list" onClick={() => onChange(ids.filter((x) => x !== id))}>
+                ✕
+              </button>
+            </span>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -889,6 +1246,18 @@ function SourcePicker({ step }: { step: PlanStep }) {
     updateGoal(goal.id, { sources: Object.keys(next).length ? next : undefined });
   };
   const rate = (v: number) => (v >= 10 ? n(v) : v.toFixed(2));
+  const kind = (o: PlanSource) => o.kind ?? (o.key.startsWith("enemy:") ? "enemy" : "row");
+  const prefix = (o: PlanSource) => (o.skill ? `${o.skill.name}: ` : kind(o) === "enemy" ? "Fight: " : "");
+  // Shop, openables and upgrades take no time of their own: their cost is their inputs' time.
+  const takes = (o: PlanSource) =>
+    o.takes?.length && kind(o) !== "open" ? ` (${o.takes.map((q) => `${formatNumber(Math.round(q.quantity * 100) / 100)} ${q.item.name}`).join(" + ")} each)` : "";
+  const what = (o: PlanSource) => {
+    const k = kind(o);
+    if (!o.available) return o.note ?? (o.perHour > 0 || o.skill || k !== "enemy" ? "locked" : "your gear kills none");
+    const per = o.hoursPerUnit !== undefined && o.hoursPerUnit !== null ? ` · ${formatHours(o.hoursPerUnit)} per item with inputs` : "";
+    const base = k === "row" || k === "enemy" ? `${rate(o.perHour)}/h` : "instant";
+    return base + per + (o.note ? ` · ${o.note}` : "");
+  };
   return (
     <div className="planner-line" data-help="planner.source">
       <span className="planner-line-k">Via</span>
@@ -896,8 +1265,9 @@ function SourcePicker({ step }: { step: PlanStep }) {
         <option value="">Fastest{step.source && !chosen ? ` (${sourceName(step)})` : ""}</option>
         {step.sources.map((o) => (
           <option key={o.key} value={o.key} disabled={!o.available && o.key !== chosen}>
-            {o.skill ? `${o.skill.name}: ` : "Fight: "}
-            {o.name} — {o.available ? `${rate(o.perHour)}/h` : o.perHour > 0 ? "locked" : o.skill ? "locked" : "your gear kills none"}
+            {prefix(o)}
+            {o.name}
+            {takes(o)} — {what(o)}
           </option>
         ))}
         <option value="buy">Outside the plan (buy / by hand)</option>
@@ -1050,7 +1420,9 @@ function AddGoalMenu({ skills }: { skills: CalcSkill[] }) {
             ? { id: newGoalId(), kind, quantity: 1, useBank: true }
             : kind === "combat"
               ? { id: newGoalId(), kind, skills: ["MelvorBase:Attack"], target: 50 }
-              : { id: newGoalId(), kind, text: "" };
+              : kind === "technique"
+                ? { id: newGoalId(), kind, target: 10, useBank: true }
+                : { id: newGoalId(), kind, text: "" };
     addGoals([goal]);
   };
   return (
@@ -1067,6 +1439,7 @@ function AddGoalMenu({ skills }: { skills: CalcSkill[] }) {
       <option value="action">Do an action N times</option>
       <option value="item">Get an item</option>
       <option value="combat">Train combat skills</option>
+      <option value="technique">Agility technique level</option>
       <option value="note">Checklist line</option>
     </select>
   );

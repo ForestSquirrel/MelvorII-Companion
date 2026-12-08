@@ -103,6 +103,8 @@ interface FlatRow {
   consumed: Map<string, PlanQuantity>;
   produced: Map<string, PlanQuantity>;
   missing: Map<string, PlanQuantity>;
+  /** Whitelisted inputs (free). */
+  free: Map<string, PlanQuantity>;
   rowNames: Set<string>;
 }
 
@@ -128,20 +130,52 @@ function ownHours(s: PlanStep): number {
   return Math.max(0, s.totalHours - s.children.reduce((h, c) => h + c.totalHours, 0));
 }
 
+/** A level/action step that first runs on the bank's inputs, then on inputs its sub-steps get: its bank stretches, else null. */
+function bankPart(s: PlanStep): Segment[] | null {
+  const bank = s.segments.filter((g) => g.bankInputs === true);
+  return bank.length && s.segments.some((g) => g.bankInputs === false) ? bank : null;
+}
+
 /** Inputs-first (post-order) walk; a repeated step merges into its first row, which comes before every later use. */
 export function flattenStep(root: PlanStep): FlatRow[] {
   const rows = new Map<string, FlatRow>();
   const visit = (s: PlanStep) => {
+    // The stretch the bank's inputs cover comes first: nothing needs making for it.
+    const bank = bankPart(s);
+    if (bank) {
+      const hours = bank.reduce((h, g) => h + g.hours, 0);
+      const skill = s.skills.length === 1 ? s.skills[0].skill : undefined;
+      const key = `bank:${s.goalId}:${bank[0].row.id}`;
+      rows.set(key, {
+        key,
+        kind: "action",
+        title: `${[...new Set(bank.map((g) => g.row.name))].join(" / ")} — with bank contents (lasts ${formatHours(hours)})`,
+        firstSeg: bank[0],
+        steps: [s],
+        hours,
+        actions: bank.reduce((a, g) => a + g.actions, 0),
+        kills: 0,
+        levels: skill ? new Map([[skill.id, { skill, from: bank[0].fromLevel, to: bank[bank.length - 1].toLevel }]]) : new Map(),
+        mains: new Map(),
+        consumed: new Map(),
+        produced: new Map(),
+        missing: new Map(),
+        free: new Map(),
+        rowNames: new Set(bank.map((g) => g.row.name)),
+      });
+    }
     s.children.forEach(visit);
     const k = ownKind(s);
     if (!k) return;
+    // A split step: the bank row above has its bank stretches.
+    const rest = bank ? s.segments.filter((g) => g.bankInputs !== true) : s.segments;
     let r = rows.get(k.key);
     if (!r) {
       r = {
         key: k.key,
         kind: k.kind,
         title: k.title,
-        firstSeg: s.segments[0],
+        firstSeg: rest[0],
         enemy: k.enemy,
         steps: [],
         hours: 0,
@@ -152,13 +186,14 @@ export function flattenStep(root: PlanStep): FlatRow[] {
         consumed: new Map(),
         produced: new Map(),
         missing: new Map(),
+        free: new Map(),
         rowNames: new Set(),
       };
       rows.set(k.key, r);
     }
     r.steps.push(s);
-    r.hours += ownHours(s);
-    for (const g of s.segments) {
+    r.hours += bank ? rest.reduce((h, g) => h + g.hours, 0) : ownHours(s);
+    for (const g of rest) {
       r.actions += g.actions;
       r.rowNames.add(g.row.name);
     }
@@ -174,6 +209,7 @@ export function flattenStep(root: PlanStep): FlatRow[] {
     addAll(r.consumed, s.consumed);
     addAll(r.produced, s.produced);
     addAll(r.missing, s.missing);
+    addAll(r.free, s.free ?? []);
   };
   visit(root);
   return [...rows.values()];
@@ -292,6 +328,7 @@ export function FlatSteps({
           const mains = outputs.filter((q) => r.mains.has(q.item.id));
           const extras = outputs.filter((q) => !r.mains.has(q.item.id));
           const inputs = [...r.consumed.values()];
+          const free = [...r.free.values()];
           const settingsStep = r.steps.find(hasSettings);
           const levels = [...r.levels.values()].filter((l) => l.to > l.from);
           return (
@@ -336,10 +373,16 @@ export function FlatSteps({
                     {auto ? " · done by your save" : ""}
                   </span>
                 </div>
-                {inputs.length || outputs.length || r.missing.size ? (
+                {inputs.length || free.length || outputs.length || r.missing.size ? (
                   <div className="planner-flat-flow">
                     <Chips list={inputs} className="planner-flat-in" />
-                    {inputs.length && outputs.length ? (
+                    {free.length ? (
+                      <span className="planner-flat-free" title="Whitelisted: taken as free">
+                        <span className="planner-flat-free-k">free</span>
+                        <Chips list={free} className="planner-flat-in" />
+                      </span>
+                    ) : null}
+                    {(inputs.length || free.length) && outputs.length ? (
                       <span className="planner-flat-arrow" aria-label="makes">
                         →
                       </span>

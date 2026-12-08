@@ -23,3 +23,6 @@ jwt.dat
 .vs/
 .idea/
 .vscode/
+
+# Personal backlog notes (kept locally)
+NEXT.md

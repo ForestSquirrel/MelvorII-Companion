@@ -1425,7 +1425,7 @@ export interface HelpOverride {
  */
 export interface PlanGoal {
   id: string;
-  kind: "level" | "action" | "item" | "combat" | "note";
+  kind: "level" | "action" | "item" | "combat" | "kill" | "technique" | "note";
   skill?: string;
   target?: number;
   method?: "fastest" | "selfsufficient" | "chosen";
@@ -1435,6 +1435,7 @@ export interface PlanGoal {
   count?: number;
   item?: string;
   quantity?: number;
+  /** Item, level and action goals: count what the bank holds (default true); off: planned from scratch. */
   useBank?: boolean;
   skills?: string[];
   xpPerHour?: Record<string, number>;
@@ -1446,6 +1447,15 @@ export interface PlanGoal {
   sources?: Record<string, string>;
   /** Calculator key → its options for the goal's steps (hunting: "trap:<type>", "trapless", "bait"); others use the defaults. */
   options?: Record<string, Record<string, string>>;
+  /** Kill goals (combat mastery tasks): the eligible enemies; the planner fights the one done soonest. */
+  enemies?: string[];
+  /** Kill goals: only this combat style / attack stance (ids), when the task names them. */
+  style?: string;
+  stance?: string;
+  /** Kill goals: count kills (default) or damage dealt. */
+  measure?: "kills" | "damage";
+  /** Technique goals: the Agility technique (id) to bring to `target`. */
+  technique?: string;
   text?: string;
   label?: string;
   group?: string;
@@ -1460,9 +1470,16 @@ export interface PlanSegment {
   xpPerHour: number;
   hours: number;
   actions: number;
+  /** true: the stretch ran on the bank's own inputs; false: its inputs were got for it (sub-steps); absent: it spends none. */
+  bankInputs?: boolean;
+  /** The row without the toolbelt's consumables (potions, tools). */
+  noPotion?: boolean;
 }
 
-/** A way to get a plan step's item: a calculator row or an enemy, its rate now, usable now. */
+/**
+ * A way to get a plan step's item: a calculator row, an enemy, a shop purchase, an openable or an upgrade; its rate now
+ * (0 for shop/open/upgrade: no time of their own), usable now.
+ */
 export interface PlanSource {
   key: string;
   name: string;
@@ -1470,6 +1487,13 @@ export interface PlanSource {
   icon?: IconPath;
   perHour: number;
   available: boolean;
+  /** Hours per item with its inputs got from scratch (what the planner compares). */
+  hoursPerUnit?: number;
+  /** Why it isn't usable, or a warning (a rare drop from an openable). */
+  note?: string;
+  kind: "row" | "enemy" | "shop" | "open" | "upgrade" | "farm" | "ranch";
+  /** Shop purchases, upgrades, openables: what one item takes (items and currencies). */
+  takes?: PlanQuantity[];
 }
 
 export interface PlanSkillChange {
@@ -1491,6 +1515,10 @@ export interface PlanStep {
   goalId: string;
   title: string;
   hours: number;
+  /** Of hours: waiting on plots or pastures (passive lanes) to produce what the step takes. */
+  wait?: number;
+  /** The passive lane the step took its item from. */
+  lane?: string;
   totalHours: number;
   reached: boolean;
   item?: ObjectRef;
@@ -1516,6 +1544,10 @@ export interface PlanStep {
   produced: PlanQuantity[];
   missing: PlanQuantity[];
   fromBank: PlanQuantity[];
+  /** Whitelisted items the step used: free, never spent from the bank or missing. */
+  free?: PlanQuantity[];
+  /** Currencies spent (shop purchases: GP). */
+  currencies?: PlanQuantity[];
   notes: string[];
   children: PlanStep[];
 }
@@ -1541,6 +1573,51 @@ export interface PlanResult {
   inputSignature: string;
   /** Bank count of every item a step is about, when the plan was computed (for live progress). */
   startBank: Record<string, number>;
+  /** Whitelisted items the whole plan used (free). */
+  free?: PlanQuantity[];
+  /** Currencies the whole plan spends (shop purchases: GP, taken as free). */
+  currencies?: PlanQuantity[];
+  /** Farming plots and pastures the plan used: hours, waits, what they gave and took, XP. */
+  passive?: PlanPassive[];
+  /** What the save's pastures use over the plan's hours (Food, Treats, Maintenance, Replacements): not in the steps. */
+  ranchUpkeep?: PlanUpkeep[];
+  /** Agility techniques the plan levels (skill = the technique). */
+  techniques?: PlanSkillChange[];
+}
+
+export interface PlanPassive {
+  lane: string;
+  name: string;
+  kind: "farm" | "ranch";
+  hours: number;
+  waited: number;
+  gave: PlanQuantity[];
+  took: PlanQuantity[];
+  xp: { skill: ObjectRef; xp: number }[];
+}
+
+export interface PlanUpkeep {
+  kind: string;
+  items: PlanQuantity[];
+}
+
+/** Farming for the plan: compost (none unless chosen), plots per category id (missing: every unlocked one). */
+export interface PlanFarming {
+  compost?: string;
+  plots?: Record<string, number>;
+}
+
+/** GET /api/plan/passive-setup: Farming categories (plots unlocked / all), composts (bank count), the save's pastures. */
+export interface PlanPassiveSetup {
+  categories: { id: string; name: string; icon?: string; unlocked: number; total: number }[];
+  composts: PlanQuantity[];
+  pastures: { land: string; name: string; enclosure?: string; capacity: number; animals: PlanQuantity[] }[];
+}
+
+/** The Planner's default item lists (GET /api/plan/lists/defaults): an empty whitelist, geode pickaxes. */
+export interface PlanLists {
+  whitelist: ObjectRef[];
+  blacklist: ObjectRef[];
 }
 
 /** A Mastery Guild task as goals (GET /api/plan/mastery-task?task=). */

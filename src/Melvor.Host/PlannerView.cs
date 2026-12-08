@@ -2,6 +2,7 @@ using System.Globalization;
 using Melvor.Calc.Planning;
 using Melvor.Core.Data;
 using Melvor.Core.Progress;
+using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
@@ -14,16 +15,51 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
     IReadOnlyList<string>? Rows = null, string? RowId = null, string? RowName = null, double? Count = null, string? Item = null,
     double? Quantity = null, bool? UseBank = null, IReadOnlyList<string>? Skills = null, Dictionary<string, double>? XpPerHour = null,
     string? Text = null, string? Label = null, string? Group = null, string? GroupLabel = null, IReadOnlyList<string>? BestLoadout = null,
-    Dictionary<string, string>? Sources = null, Dictionary<string, Dictionary<string, string>>? Options = null);
+    Dictionary<string, string>? Sources = null, Dictionary<string, Dictionary<string, string>>? Options = null,
+    IReadOnlyList<string>? Enemies = null, string? Style = null, string? Stance = null, string? Measure = null, string? Technique = null);
 
 /// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
-public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available);
+/// HoursPerUnit: hours per item with its inputs from scratch (what the planner compares); Kind: row, enemy, shop, open, upgrade;
+/// Note: why it isn't usable, or a warning (rare drop).
+public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill, string? Icon, double PerHour, bool Available,
+    double? HoursPerUnit = null, string? Note = null, string Kind = "row", IReadOnlyList<PlanQuantityDto>? Takes = null);
 
-/// <summary>AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.</summary>
-public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false);
+/// <summary>
+/// AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.
+/// Whitelist: item ids taken as free and unlimited; Blacklist: item ids treated as nonexistent (<see cref="PlanLists"/>).
+/// Overnight: fewer, longer jobs (overnight friendly mode, WIP; see <see cref="Planner"/>). FightSupplies: food, ammo, runes and
+/// potions a fight uses are got as sub-steps (off: the bank's, then the shopping list).
+/// </summary>
+public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false,
+    IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool Overnight = false, bool FightSupplies = true,
+    PlanFarmingDto? Farming = null);
+
+/// <summary>Farming for the plan: compost on every plot that takes it (null: none); plots per category id the plan may use (missing: every unlocked one).</summary>
+public sealed record PlanFarmingDto(string? Compost = null, Dictionary<string, int>? Plots = null);
+
+/// <summary>What the passive lanes can use: Farming categories (plots unlocked in the save of all), composts, the save's pastures.</summary>
+public sealed record PlanPassiveSetupDto(IReadOnlyList<PlanFarmCategoryDto> Categories, IReadOnlyList<PlanQuantityDto> Composts,
+    IReadOnlyList<PlanPastureDto> Pastures);
+
+public sealed record PlanFarmCategoryDto(string Id, string Name, string? Icon, int Unlocked, int Total);
+
+/// <summary>A pasture the save holds: its enclosure (null: none built), how many animals it holds, the animals in it.</summary>
+public sealed record PlanPastureDto(string Land, string Name, string? Enclosure, int Capacity, IReadOnlyList<PlanQuantityDto> Animals);
+
+/// <summary>A passive lane over the plan (<see cref="PlanPassiveReport"/>).</summary>
+public sealed record PlanPassiveDto(string Lane, string Name, string Kind, double Hours, double Waited,
+    IReadOnlyList<PlanQuantityDto> Gave, IReadOnlyList<PlanQuantityDto> Took, IReadOnlyList<PlanSkillXpDto> Xp);
+
+public sealed record PlanSkillXpDto(ObjectRefDto Skill, double Xp);
+
+/// <summary>The Planner's default item lists: an empty whitelist, pickaxes that come from geodes (blacklist).</summary>
+public sealed record PlanListsDto(IReadOnlyList<ObjectRefDto> Whitelist, IReadOnlyList<ObjectRefDto> Blacklist);
 
 /// <summary>A stretch of one calculator row (Row: its id, source type and name) between two levels of Skill (calculator key).</summary>
-public sealed record PlanSegmentDto(string Skill, ObjectRefDto Row, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
+/// BankInputs: true when the stretch ran on the bank's own inputs, false when its inputs were got for it, null when it spends none.
+/// NoPotion: the row without the toolbelt's consumables.
+public sealed record PlanSegmentDto(string Skill, ObjectRefDto Row, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions,
+    bool? BankInputs = null, bool NoPotion = false);
 
 /// <summary>A skill's levels over a step (or the plan) and its XP when that started (StartXp), for live progress.</summary>
 public sealed record PlanSkillChangeDto(ObjectRefDto Skill, int FromLevel, int ToLevel, double XpGained, double StartXp);
@@ -41,7 +77,8 @@ public sealed record PlanStepDto(string GoalId, string Title, double Hours, doub
     IReadOnlyList<ObjectRefDto> DroppedBy, string? Source, IReadOnlyList<PlanSourceDto> Sources, IReadOnlyList<PlanSegmentDto> Segments, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
     IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children,
-    IReadOnlyList<CalcOptionDto>? Options = null);
+    IReadOnlyList<CalcOptionDto>? Options = null, IReadOnlyList<PlanQuantityDto>? Free = null, IReadOnlyList<PlanQuantityDto>? Currencies = null,
+    double Wait = 0, string? Lane = null);
 
 /// <summary>An item no step could make: how many, and the hours to get one (and all) from scratch when known.</summary>
 public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double? UnitHours, double? Hours);
@@ -52,7 +89,13 @@ public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double?
 /// </summary>
 public sealed record PlanResultDto(IReadOnlyList<PlanStepDto> Steps, double TotalHours, IReadOnlyList<PlanSkillChangeDto> Skills,
     IReadOnlyList<PlanShoppingDto> Shopping, IReadOnlyList<PlanQuantityDto> BankChange, IReadOnlyList<string> Notes,
-    IReadOnlyList<string> InputSkills, bool UsesCombat, string InputSignature, IReadOnlyDictionary<string, double> StartBank);
+    IReadOnlyList<string> InputSkills, bool UsesCombat, string InputSignature, IReadOnlyDictionary<string, double> StartBank,
+    IReadOnlyList<PlanQuantityDto>? Free = null, IReadOnlyList<PlanQuantityDto>? Currencies = null,
+    IReadOnlyList<PlanPassiveDto>? Passive = null, IReadOnlyList<PlanUpkeepDto>? RanchUpkeep = null,
+    IReadOnlyList<PlanSkillChangeDto>? Techniques = null);
+
+/// <summary>What the save's pastures use over the plan's hours, by kind (Food, Treats, Maintenance, Replacements): not in the plan's steps.</summary>
+public sealed record PlanUpkeepDto(string Kind, IReadOnlyList<PlanQuantityDto> Items);
 
 public sealed record PlanInputsDto(string Signature);
 
@@ -76,12 +119,23 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
         var goals = req.Goals.Select(ToGoal).ToList();
         var bank = save.Bank.ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
+        // Skilling consumables already on a toolbelt (potions) are owned stock too: rows spend them before more are made.
+        var belts = save.Current.ReadToolbelts();
+        foreach (var (key, entity) in CalcView.SkillKeys)
+            foreach (var (_, (item, qty)) in belts.GetValueOrDefault(entity) ?? [])
+                if (qty > 0 && Consumable(item)) bank[item] = bank.GetValueOrDefault(item) + qty;
+        // So are fight supplies outside the bank: potions on the combat toolbelt, worn ammo.
+        foreach (var (_, (item, qty)) in belts.GetValueOrDefault(Melvor.Calc.CombatFight.Entity) ?? [])
+            if (qty > 0 && Consumable(item)) bank[item] = bank.GetValueOrDefault(item) + qty;
+        foreach (var sl in save.Current.ReadEquipment()?.Slots ?? [])
+            if (sl.ItemId is { } worn && !sl.IsOccupied && sl.Quantity > 0 && Ammo(worn)) bank[worn] = bank.GetValueOrDefault(worn) + sl.Quantity;
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
             var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
-                req.AlwaysBestLoadout);
-            var planner = new Planner(rates, state.Xp, bank, cancel);
+                req.AlwaysBestLoadout, belts, Setup(req.Farming));
+            var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
+            var planner = new Planner(rates, state.Xp, bank, cancel, lists, req.Overnight, req.FightSupplies, save.Current.ReadAgilityTechniques());
             var result = planner.Run(goals, p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
                     p.Phase == "planning" ? p.Goals : p.Total, p.Fraction, 0, false, null, null)));
@@ -90,6 +144,36 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         });
         return Status(job.Id)!;
     }
+
+    /// <summary>The pickaxes whose damaged form only drops from geodes (Smithing repairs it): both forms are blacklisted by default.</summary>
+    private static readonly string[] DefaultBlacklist =
+    [
+        "StonersPickaxe", "StonersPickaxeDamaged", "EssenceImbuedPickaxe", "EssenceImbuedPickaxeDamaged",
+        "InfernalPickaxe", "InfernalPickaxeDamaged", "GemstonePickaxe", "GemstonePickaxeDamaged",
+    ];
+
+    /// <summary>
+    /// Default lists: an empty whitelist (Farming produce comes from the plots now, as a passive lane) and the geode
+    /// pickaxes (blacklist).
+    /// </summary>
+    public PlanListsDto DefaultLists()
+    {
+        var banned = DefaultBlacklist.Select(i => GameData.Qualify("MelvorBase", i)).Where(i => lk.Data.Get("Item", i) is not null);
+        return new([], banned.Select(ItemRef).ToList());
+    }
+
+    /// <summary>Ammo (arrows, bolts, knives…): equipment with an ammo type, spent as it is used.</summary>
+    private bool Ammo(string itemId) =>
+        lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
+        && c.TryGetProperty("MelvorBase:Equipment", out var eq) && eq.ValueKind == System.Text.Json.JsonValueKind.Object
+        && Melvor.Calc.ActionCtx.Str(eq, "AmmoType") is not null;
+
+    /// <summary>A toolbelt item spent as it is used (a potion): stackable with ConsumesOn triggers.</summary>
+    private bool Consumable(string itemId) =>
+        lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
+        && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.ValueKind == System.Text.Json.JsonValueKind.Object
+        && tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == System.Text.Json.JsonValueKind.True
+        && tb.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == System.Text.Json.JsonValueKind.Array && on.GetArrayLength() > 0;
 
     public JobStatusDto<PlanResultDto>? Status(string id) => _job.Get(id) is { } job ? job.Status() : null;
 
@@ -158,9 +242,12 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             "selfsufficient" => LevelMethod.SelfSufficient,
             "chosen" => LevelMethod.Chosen,
             _ => LevelMethod.Fastest,
-        }, g.Rows ?? []),
-        "action" => new ActionGoal(g.Id, g.Skill ?? "", g.RowId is { } one ? [one] : g.Rows ?? [], g.Count ?? 0),
+        }, g.Rows ?? []) { UseBank = g.UseBank ?? true },
+        "action" => new ActionGoal(g.Id, g.Skill ?? "", g.RowId is { } one ? [one] : g.Rows ?? [], g.Count ?? 0) { UseBank = g.UseBank ?? true },
         "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true),
+        "technique" => new TechniqueGoal(g.Id, GameData.Qualify("MelvorBase", g.Technique ?? ""), g.Target ?? 1) { UseBank = g.UseBank ?? true },
+        "kill" => new KillGoal(g.Id, (g.Enemies ?? []).Select(e => GameData.Qualify("MelvorBase", e)).ToList(), g.Count ?? 0,
+            g.Style, g.Stance, g.Measure == "damage", g.Label),
         "combat" => new CombatLevelGoal(g.Id, (g.Skills ?? []).Select(s => GameData.Qualify("MelvorBase", s)).ToList(), g.Target ?? 1,
             g.XpPerHour?.ToDictionary(kv => GameData.Qualify("MelvorBase", kv.Key), kv => kv.Value, StringComparer.Ordinal), g.Label),
         _ => new NoteGoal(g.Id, g.Text ?? g.Label ?? ""),
@@ -199,7 +286,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         }
         foreach (var s in r.Steps) Walk(s);
         foreach (var g in goals)
-            if (g switch { SkillLevelGoal l => l.Skill, ActionGoal a => a.Skill, _ => null } is { } key && rates.SkillEntity(key) is { } e) skills.Add(e);
+            if (g switch { SkillLevelGoal l => l.Skill, ActionGoal a => a.Skill, TechniqueGoal => "agility", _ => null } is { } key && rates.SkillEntity(key) is { } e) skills.Add(e);
         bool combat = goals.Any(g => g is CombatLevelGoal { XpPerHour: null });
         // Skills the plan itself levels are its progress (the live bars show it), not a reason to recompute.
         skills.ExceptWith(r.Skills.Select(k => k.Skill));
@@ -208,7 +295,59 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             r.Steps.Select(s => Step(s, rates, goals.FirstOrDefault(g => g.Id == s.GoalId)?.Options)).ToList(), r.TotalHours, r.Skills.Select(Skill).ToList(),
             r.Shopping.Select(l => new PlanShoppingDto(ItemRef(l.ItemId), l.Quantity, l.UnitHours, l.UnitHours * l.Quantity)).ToList(),
             Quantities(r.BankChange), r.Notes, list, combat, Signature(state, list, combat),
-            bankItems.ToDictionary(i => i, i => (double)(save?.Bank.GetValueOrDefault(i) ?? 0), StringComparer.Ordinal));
+            bankItems.ToDictionary(i => i, i => (double)(save?.Bank.GetValueOrDefault(i) ?? 0), StringComparer.Ordinal),
+            Quantities(r.Free ?? new Dictionary<string, double>()), Quantities(r.Currencies ?? new Dictionary<string, double>()),
+            (r.Passive ?? []).Select(p => new PlanPassiveDto(p.Lane, p.Name, p.Kind, p.Hours, p.Waited, Quantities(p.Gave), Quantities(p.Took),
+                p.Xp.Select(kv => new PlanSkillXpDto(SkillRef(kv.Key), kv.Value)).ToList())).ToList(),
+            r.TotalHours > 0
+                ? rates.RanchUpkeepPerHour(state.Xp).OrderBy(kv => Array.IndexOf(UpkeepOrder, kv.Key))
+                    .Select(kv => new PlanUpkeepDto(kv.Key, Quantities(kv.Value.ToDictionary(x => x.Key, x => x.Value * r.TotalHours)))).ToList()
+                : [],
+            (r.Techniques ?? []).Select(t => new PlanSkillChangeDto(lk.Ref("AgilityTechnique", t.Skill), t.FromLevel, t.ToLevel, t.XpGained, t.StartXp)).ToList());
+    }
+
+    private static readonly string[] UpkeepOrder = ["Food", "Treats", "Maintenance", "Replacements"];
+
+    /// <summary>
+    /// The passive lanes' setup: plots per Farming category the plan may use (those unlocked in the save, at most the
+    /// number asked for), compost (none unless asked), and the save's pastures that hold animals.
+    /// </summary>
+    private PassiveSetup Setup(PlanFarmingDto? farming)
+    {
+        var unlocked = UnlockedPlots();
+        var plots = unlocked.ToDictionary(kv => kv.Key,
+            kv => farming?.Plots?.TryGetValue(kv.Key, out var want) == true ? Math.Clamp(want, 0, kv.Value) : kv.Value, StringComparer.Ordinal);
+        string? compost = farming?.Compost is { Length: > 0 } c && lk.Data.Get("Item", c) is not null ? c : null;
+        var lands = save?.Current?.ReadRanching().Where(l => l.Enclosure is not null && l.Animals.Count > 0).ToList() ?? [];
+        return new PassiveSetup(plots, compost, lands);
+    }
+
+    /// <summary>Farming category id → plots the save has unlocked in it.</summary>
+    private Dictionary<string, int> UnlockedPlots()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var p in save?.Current?.ReadFarmingPlots() ?? [])
+            if (p.State != Melvor.Core.Saves.FarmingPlotSave.Locked && lk.Data.Get("FarmingPlot", p.Plot) is { } plot
+                && Melvor.Calc.ActionCtx.Str(plot.Json, "Category") is { } cat)
+                counts[cat] = counts.GetValueOrDefault(cat) + 1;
+        return counts;
+    }
+
+    /// <summary>The Planner's farming and ranching setup: categories with their unlocked plots, composts you own, pastures.</summary>
+    public PlanPassiveSetupDto PassiveSetupInfo()
+    {
+        var unlocked = UnlockedPlots();
+        var cats = lk.Data.OfType("FarmingCategory").Select(c => new PlanFarmCategoryDto(c.Id, c.DisplayName ?? c.Id, c.Icon, unlocked.GetValueOrDefault(c.Id),
+            lk.Data.OfType("FarmingPlot").Count(p => Melvor.Calc.ActionCtx.Str(p.Json, "Category") == c.Id))).Where(c => c.Total > 0).ToList();
+        var composts = Melvor.Calc.Farming.Composts(lk.Data).Select(i => new PlanQuantityDto(ItemRef(i.Id), save?.Bank.GetValueOrDefault(i.Id) ?? 0)).ToList();
+        var pastures = (save?.Current?.ReadRanching() ?? []).Where(l => l.Purchased).Select(l =>
+        {
+            var encl = l.Enclosure is { } e ? lk.Data.Get("RanchingEnclosure", e) : null;
+            return new PlanPastureDto(l.Land, lk.NameOf("RanchingLand", l.Land), encl?.DisplayName, encl is null ? 0 : (int)Melvor.Calc.ActionCtx.Num(encl.Json, "AnimalLimit"),
+                l.Animals.GroupBy(a => a.Animal, StringComparer.Ordinal).Select(g => new PlanQuantityDto(lk.Ref("RanchingAnimal", g.Key)
+                    with { Icon = lk.Data.Get("RanchingAnimal", g.Key)?.Icon }, g.Count())).ToList());
+        }).ToList();
+        return new PlanPassiveSetupDto(cats, composts, pastures);
     }
 
     public PlanProgressDto Progress() => new(calc.State?.Xp ?? new Dictionary<string, double>());
@@ -221,11 +360,38 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         s.DroppedBy.Select(EnemyRef).ToList(), s.Source,
         s.Sources.Select(o => new PlanSourceDto(o.Key, o.Name, o.Skill is null ? null : SkillRef(o.Skill),
             o.Key.StartsWith("enemy:", StringComparison.Ordinal) ? lk.Data.Get("Enemy", o.Key[6..])?.Icon
-                : o.Skill is null ? null : rates.RowRef(o.Skill, o.Key[(o.Key.IndexOf('/') + 1)..], o.Name).Icon,
-            o.PerHour, o.Available)).ToList(),
-        s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions)).ToList(),
+                : o.Key.StartsWith("row:", StringComparison.Ordinal) ? o.Skill is null ? null : rates.RowRef(o.Skill, o.Key[(o.Key.IndexOf('/') + 1)..], o.Name).Icon
+                : o.Key.StartsWith(Planner.PassivePrefix, StringComparison.Ordinal) ? PassiveIcon(o.Key[Planner.PassivePrefix.Length..])
+                : ItemRecipes.Icon(lk, o.Key),
+            o.PerHour, o.Available, o.HoursPerUnit, o.Note, SourceKind(o.Key), o.Takes is { Count: > 0 } t ? Quantities(t) : null)).ToList(),
+        s.Segments.Select(x => new PlanSegmentDto(x.Skill, rates.RowRef(x.Skill, x.RowId, x.Name), x.FromLevel, x.ToLevel, x.XpPerHour, x.Hours, x.Actions,
+            x.BankInputs, x.Variant == PlanRow.NoPotion)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
-        s.Notes, s.Children.Select(c => Step(c, rates, options)).ToList(), HuntingOptions(s, rates, options?.GetValueOrDefault("hunting")));
+        s.Notes, s.Children.Select(c => Step(c, rates, options)).ToList(), HuntingOptions(s, rates, options?.GetValueOrDefault("hunting")),
+        Quantities(s.Free), Quantities(s.Currencies), s.Wait, s.Lane);
+
+    /// <summary>Source kind: the key's prefix (row, enemy, shop, open, upgrade); passive producers: farm or ranch.</summary>
+    private static string SourceKind(string key)
+    {
+        if (key.StartsWith(Planner.PassivePrefix, StringComparison.Ordinal))
+            return key[Planner.PassivePrefix.Length..].StartsWith(PlanPassive.Farm, StringComparison.Ordinal) ? PlanPassive.Farm : PlanPassive.Ranch;
+        return key[..Math.Max(0, key.IndexOf(':'))];
+    }
+
+    /// <summary>A passive key's icon: "farm:recipe" → the recipe; "ranch:land/animal/item" and "hint:animal" → the animal.</summary>
+    private string? PassiveIcon(string key)
+    {
+        int colon = key.IndexOf(':');
+        if (colon < 0) return null;
+        string kind = key[..colon], rest = key[(colon + 1)..];
+        return kind switch
+        {
+            "farm" => lk.Data.Get("FarmingRecipe", rest.Split('#')[0])?.Icon,
+            "ranch" => lk.Data.Get("RanchingAnimal", rest.Split('/').ElementAtOrDefault(1) ?? "")?.Icon,
+            "hint" => lk.Data.Get("RanchingAnimal", rest)?.Icon,
+            _ => null,
+        };
+    }
 
     /// <summary>
     /// A step's hunting setup: the trap option of each trap type its animals use, and trapless / bait when one of them
@@ -252,8 +418,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     /// <summary>
     /// One goal per unfinished requirement: crafting a recipe → do it the remaining times; gaining an item → get that
-    /// many (bank not counted: the task counts gains); equipping → get one (bank counts) and a checklist line; anything
-    /// else (kills, conditions) → a checklist line with its progress.
+    /// many (bank not counted: the task counts gains); equipping → get one (bank counts) and a checklist line; killing or
+    /// damaging enemies → a kill goal on the eligible enemies; anything else (conditions) → a checklist line with its progress.
     /// </summary>
     public PlanTaskDto? MasteryTask(string taskId)
     {
@@ -265,11 +431,48 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         int n = 0;
         string Id() => $"{group}#{n++}";
         string? taskSkill = calc.SkillKey(skill);
+        var fight = mastery.CombatGoal(task.Id);
         foreach (var r in task.Requirements)
         {
             if (r.Met == true) continue;
+            if (fight is not null && r.Kind == "goal" && (r.Ref is null || r.Ref.Type == "Enemy") && r.Max is { } total)
+            {
+                double left = Math.Max(0, total - (r.Progress ?? 0));
+                if (left <= 0) continue;
+                goals.Add(new PlanGoalDto(Id(), "kill", Count: left, Label: r.Label, Group: group, GroupLabel: groupLabel,
+                    Enemies: fight.Enemies, Style: fight.Style, Stance: fight.Stance, Measure: fight.Damage ? "damage" : "kills"));
+                if (fight.Unplanned.Count > 0)
+                    goals.Add(new PlanGoalDto(Id(), "note", Text: $"{r.Label}: also {string.Join(", ", fight.Unplanned)} (not planned)", Group: group, GroupLabel: groupLabel));
+                fight = null;
+                continue;
+            }
             double? remaining = r.Max is { } max ? Math.Max(0, max - (r.Progress ?? 0)) : r.Quantity;
             string progress = r.Max is { } m ? $" ({r.Progress ?? 0:N0} / {m:N0})" : "";
+            // Agility: a technique to a level; a course completed N times (any of its paths); N techniques at a level.
+            if (r.Ref is { Type: "AgilityTechnique" } tech && r.Quantity is { } techLevel)
+            {
+                goals.Add(new PlanGoalDto(Id(), "technique", Target: (int)techLevel, Label: r.Label, Group: group, GroupLabel: groupLabel, Technique: tech.Id));
+                continue;
+            }
+            if (r.Ref is { Type: "AgilityCourse" } course && remaining is > 0 && CourseRows(course.Id) is { Count: > 0 } paths)
+            {
+                goals.Add(new PlanGoalDto(Id(), "action", Skill: "agility", Rows: paths, Count: Math.Ceiling(remaining.Value),
+                    Label: r.Label, Group: group, GroupLabel: groupLabel));
+                continue;
+            }
+            if (r.Ref is null && TechniquesCondition(r.Label) is { } nt)
+            {
+                var levels = (save?.Current?.ReadAgilityTechniques() ?? []);
+                var techs = lk.Data.OfType("AgilityTechnique").Select(t => (Id: GameData.Qualify("MelvorBase", t.Id),
+                    Xp: levels.GetValueOrDefault(GameData.Qualify("MelvorBase", t.Id)), Cap: (int)Math.Max(1, Melvor.Calc.ActionCtx.Num(t.Json, "LevelCap")))).ToList();
+                double want = Melvor.Core.Saves.MoreProgressReader.TechniqueXpFor(nt.Level);
+                int have = techs.Count(t => Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(t.Xp, t.Cap) >= nt.Level);
+                // The ones closest to the level make up the rest.
+                foreach (var t in techs.Where(t => Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(t.Xp, t.Cap) < nt.Level && t.Cap >= nt.Level)
+                    .OrderBy(t => want - t.Xp).Take(Math.Max(0, nt.Count - have)))
+                    goals.Add(new PlanGoalDto(Id(), "technique", Target: nt.Level, Label: r.Label, Group: group, GroupLabel: groupLabel, Technique: t.Id));
+                continue;
+            }
             string? rowSkill = r.Ref is { } rf && CalcSourceTypes.Contains(rf.Type) && lk.Skills.SkillOf(rf.Type, rf.Id) is { } ent ? calc.SkillKey(ent) : null;
             List<string>? matching = r.Kind == "goal" && rowSkill is null && taskSkill is not null && r.Ref is { } cat && r.Ref.Type != "Item"
                 ? MatchingRows(taskSkill, [cat.Id, .. r.Extras.Where(e => e.Ref is not null).Select(e => e.Ref!.Id)]) : null;
@@ -322,6 +525,20 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return rows;
     }
 
+    /// <summary>An Agility course's calculator rows (one per path: "course/path").</summary>
+    private List<string> CourseRows(string courseId) =>
+        lk.Data.Get("AgilityCourse", courseId) is { } c && c.Json.TryGetProperty("Paths", out var p) && p.ValueKind == System.Text.Json.JsonValueKind.Array
+            ? p.EnumerateArray().Where(x => x.ValueKind == System.Text.Json.JsonValueKind.String)
+                .Select(x => $"{GameData.Qualify("MelvorBase", c.Id)}/{GameData.Qualify("MelvorBase", x.GetString()!)}").ToList()
+            : [];
+
+    /// <summary>"5 techniques at level 25": how many techniques and the level, or null.</summary>
+    private static (int Count, int Level)? TechniquesCondition(string label)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(label, @"^(\d+) techniques at level (\d+)$");
+        return m.Success ? (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)) : null;
+    }
+
     /// <summary>"Agility 80": a skill (calculator key, or a combat skill entity) and level, or null.</summary>
     private (string Skill, int Level, bool Combat)? LevelCondition(string label)
     {
@@ -353,7 +570,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> combatCache, string combatSignature,
         IReadOnlySet<string> bestFor,
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
-        bool alwaysBest) : IPlanRates
+        bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -385,17 +602,50 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         public IReadOnlyList<PlanRow> Rows(string skillKey, IReadOnlyDictionary<string, double> xp, IReadOnlyDictionary<string, string>? options = null)
         {
             string levels = string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
-                .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+                .Select(kv => Technique(kv.Key) is { } t ? "t" + Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(kv.Value, t.Cap).ToString(CultureInfo.InvariantCulture)
+                    : Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
             string key = skillKey + "|" + OptionsKey(options) + "|" + levels;
             if (_rows.TryGetValue(key, out var cached)) return cached;
-            var table = calc.Table(skillKey, Opts(options), state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
+            // Farming and Ranching are passive: one row, every plot (or pasture) the plan may use at once.
+            if (skillKey == "farming")
+                return _rows[key] = FarmTables(xp).Select(t => FarmRow(t.Table, t.Bare)).OfType<PlanRow>().ToList();
+            if (skillKey == "ranching") return _rows[key] = RanchRow(xp) is { } rr ? [rr] : [];
+            var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
+            var table = calc.Table(skillKey, Opts(options), who);
             if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
-            IReadOnlyList<PlanRow> rows = table is null ? [] : table.Rows.Select(r =>
+            var rows = table is null ? [] : table.Rows.Select(r =>
             {
                 _rowInfo[skillKey + "|" + r.Id] = (r.Icon, calc.SourceType(skillKey) ?? "CalcRow");
                 return ToRow(r);
             }).ToList();
+            // Rows that spend toolbelt consumables (potions) also come without them: the planner takes the faster in total time.
+            if (table is not null && SkillEntity(skillKey) is { } entity && belts.GetValueOrDefault(entity) is { Count: > 0 } belt)
+            {
+                var spent = table.Rows.SelectMany(r => r.Costs.Where(c => c.When.StartsWith("toolbelt", StringComparison.Ordinal)).Select(c => c.Item.Id))
+                    .ToHashSet(StringComparer.Ordinal);
+                var slots = belt.Where(kv => spent.Contains(kv.Value.Item)).Select(kv => kv.Key).ToList();
+                if (slots.Count > 0)
+                {
+                    var bare = new Dictionary<string, string>(options ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+                    foreach (var slot in slots) bare["tb:" + slot] = "none";
+                    var withTools = table.Rows.Where(r => r.Costs.Any(c => c.When.StartsWith("toolbelt", StringComparison.Ordinal))).Select(r => r.Id)
+                        .ToHashSet(StringComparer.Ordinal);
+                    if (calc.Table(skillKey, Opts(bare), who) is { } plain)
+                        rows.AddRange(plain.Rows.Where(r => withTools.Contains(r.Id))
+                            .Select(r => ToRow(r) with { Name = r.Name + " (no consumables)", Variant = PlanRow.NoPotion }));
+                }
+            }
             return _rows[key] = rows;
+        }
+
+        private readonly Dictionary<string, IReadOnlyList<PlanRecipe>> _recipes = new(StringComparer.Ordinal);
+
+        public IReadOnlyList<PlanRecipe> Recipes(string itemId, IReadOnlyDictionary<string, double> xp)
+        {
+            string key = itemId + "|" + string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+            if (_recipes.TryGetValue(key, out var cached)) return cached;
+            return _recipes[key] = ItemRecipes.For(lk, itemId, state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
         }
 
         private static PlanRow ToRow(CalcRowDto r)
@@ -406,11 +656,19 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             double actions = V("crafts") > 0 ? V("crafts") : V("runs") > 0 ? V("runs") : xpPer > 0 ? xp / xpPer : 0;
             var gives = r.Items.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
-            // Toolbelt consumables come out of the toolbelt, not the bank: not counted as inputs.
-            var costs = r.Costs.Where(i => i.Item.Type == "Item" && i.PerHour > 0 && !i.When.StartsWith("toolbelt", StringComparison.Ordinal)).GroupBy(i => i.Item.Id)
+            // Toolbelt consumables (potions) are inputs too: equipped ones joined the plan's bank, more get made or bought.
+            var costs = r.Costs.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
-            return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs);
+            // Agility: technique XP per hour (course runs).
+            var progress = r.Progress?.Where(p => p.Target.Type == "AgilityTechnique" && p.PerHour > 0)
+                .ToDictionary(p => GameData.Qualify("MelvorBase", p.Target.Id), p => p.PerHour, StringComparer.Ordinal);
+            return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs,
+                Progress: progress is { Count: > 0 } ? progress : null);
         }
+
+        public (string Name, int Cap)? Technique(string techniqueId) =>
+            lk.Data.Get("AgilityTechnique", techniqueId) is { } t
+                ? (t.DisplayName ?? t.Id, (int)Math.Max(1, Melvor.Calc.ActionCtx.Num(t.Json, "LevelCap"))) : null;
 
         public ObjectRefDto RowRef(string skillKey, string rowId, string name) =>
             _rowInfo.TryGetValue(skillKey + "|" + rowId, out var i) ? new ObjectRefDto(rowId, i.Type, name, i.Icon) : new ObjectRefDto(rowId, "CalcRow", name, null);
@@ -428,23 +686,244 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         private CombatDto? _fights;
         private bool _fightsFailed;
 
+        // ---- passive lanes: Farming plots and the save's pastures ----------------------------------------------------
+
+        private readonly Dictionary<string, IReadOnlyList<CalcRowDto>> _passiveTables = new(StringComparer.Ordinal);
+
+        private static string Levels(IReadOnlyDictionary<string, double> xp) => string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+
+        /// <summary>A calculator's rows at the plan's levels with these options (per plot / per animal), cached.</summary>
+        private IReadOnlyList<CalcRowDto> PassiveTable(string skillKey, IReadOnlyDictionary<string, string> options, IReadOnlyDictionary<string, double> xp)
+        {
+            string key = skillKey + "|" + OptionsKey(options) + "|" + Levels(xp);
+            if (_passiveTables.TryGetValue(key, out var t)) return t;
+            var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
+            return _passiveTables[key] = calc.Table(skillKey, Opts(options), who)?.Rows ?? [];
+        }
+
+        /// <summary>Farming rows per plot; <paramref name="bare"/>: with the Farming toolbelt emptied (its consumables, e.g. Poison Pods, not used).</summary>
+        private IReadOnlyList<CalcRowDto> FarmTable(IReadOnlyDictionary<string, double> xp, bool bare = false)
+        {
+            var options = setup.Compost is { } c ? new Dictionary<string, string> { ["compost"] = c } : new Dictionary<string, string>();
+            if (bare) foreach (var slot in FarmBelt) options["tb:" + slot] = "none";
+            return PassiveTable("farming", options, xp);
+        }
+
+        /// <summary>Farming toolbelt slots holding something: a variant without them is judged too.</summary>
+        private IReadOnlyList<string> FarmBelt => belts.GetValueOrDefault("MelvorBase:Farming")?.Keys.ToList() ?? [];
+
+        /// <summary>The Farming tables to judge: as set up, and without the toolbelt when it holds anything.</summary>
+        private IEnumerable<(IReadOnlyList<CalcRowDto> Table, bool Bare)> FarmTables(IReadOnlyDictionary<string, double> xp)
+        {
+            yield return (FarmTable(xp), false);
+            if (FarmBelt.Count > 0) yield return (FarmTable(xp, true), true);
+        }
+
+        private string? FarmCategory(string recipeId) => lk.Data.Get("FarmingRecipe", recipeId) is { } r ? Melvor.Calc.ActionCtx.Str(r.Json, "Category") : null;
+
+        /// <summary>
+        /// A Farming level goal's row: on every category with plots the plan may use, the unlocked recipe with the most XP
+        /// per hour, on all of them at once (seeds and compost as inputs). Keeps those categories' lanes busy.
+        /// </summary>
+        private PlanRow? FarmRow(IReadOnlyList<CalcRowDto> table, bool bare)
+        {
+            var best = new Dictionary<string, (CalcRowDto Row, double Xp)>(StringComparer.Ordinal);
+            foreach (var r in table)
+            {
+                if (!r.Unlocked || FarmCategory(r.Id) is not { } cat || setup.Plots.GetValueOrDefault(cat) <= 0) continue;
+                double x = r.Values.GetValueOrDefault("xp") ?? 0;
+                if (x > 0 && (!best.TryGetValue(cat, out var b) || x > b.Xp)) best[cat] = (r, x);
+            }
+            if (best.Count == 0) return null;
+            var gives = new Dictionary<string, double>(StringComparer.Ordinal);
+            var costs = new Dictionary<string, double>(StringComparer.Ordinal);
+            double xpSum = 0;
+            var parts = new List<string>();
+            foreach (var (cat, (r, x)) in best.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            {
+                int plots = setup.Plots[cat];
+                var row = ToRow(r);
+                foreach (var (id, q) in row.Gives) gives[id] = gives.GetValueOrDefault(id) + q * plots;
+                foreach (var (id, q) in row.Costs) costs[id] = costs.GetValueOrDefault(id) + q * plots;
+                xpSum += x * plots;
+                parts.Add($"{r.Name} × {plots}");
+            }
+            return new PlanRow("farm:all", "Plots: " + string.Join(", ", parts) + (bare ? " (no consumables)" : ""), true, 1, xpSum, 0, gives, costs,
+                bare ? PlanRow.NoPotion : null, best.Keys.Select(c => PlanPassive.Farm + ":" + c).ToList());
+        }
+
+        /// <summary>One animal of a pasture's kind with the save's care (hunger, safety, satisfaction, treats given; averaged).</summary>
+        private PlanRow? AnimalRow(IReadOnlyList<Melvor.Core.Saves.RanchingAnimalSave> group, IReadOnlyDictionary<string, double> xp)
+        {
+            string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+            var options = new Dictionary<string, string>
+            {
+                ["treats"] = ((int)Math.Round(group.Average(a => a.TreatsGiven.Count))).ToString(CultureInfo.InvariantCulture),
+                ["hunger"] = F(group.Average(a => a.Hunger)), ["safety"] = F(group.Average(a => a.Safety)),
+                ["satisfaction"] = F(group.Average(a => a.Satisfaction)),
+            };
+            return PassiveTable("ranching", options, xp).FirstOrDefault(r => r.Id == group[0].Animal) is { } row ? ToRow(row) : null;
+        }
+
+        private static IEnumerable<IGrouping<string, Melvor.Core.Saves.RanchingAnimalSave>> Kinds(Melvor.Core.Saves.RanchingLandSave land) =>
+            land.Animals.GroupBy(a => a.Animal, StringComparer.Ordinal);
+
+        /// <summary>A Ranching level goal's row: every pasture as the save has it (its animals, their care), all at once.</summary>
+        private PlanRow? RanchRow(IReadOnlyDictionary<string, double> xp)
+        {
+            var gives = new Dictionary<string, double>(StringComparer.Ordinal);
+            var costs = new Dictionary<string, double>(StringComparer.Ordinal);
+            var lanes = new List<string>();
+            var parts = new List<string>();
+            double xpSum = 0;
+            foreach (var land in setup.Lands)
+                foreach (var kind in Kinds(land))
+                {
+                    if (AnimalRow(kind.ToList(), xp) is not { } row) continue;
+                    int n = kind.Count();
+                    // Upkeep (food, treats, maintenance) is listed under the plan, not spent by its steps.
+                    foreach (var (id, q) in row.Gives) { gives[id] = gives.GetValueOrDefault(id) + q * n; lanes.Add($"{PlanPassive.Ranch}:{land.Land}/{id}"); }
+                    xpSum += row.XpPerHour * n;
+                    parts.Add($"{n} {lk.NameOf("RanchingAnimal", kind.Key)}");
+                }
+            return xpSum > 0 ? new PlanRow("ranch:all", "Pastures: " + string.Join(", ", parts), true, 1, xpSum, 0, gives, costs, Lanes: lanes.Distinct().ToList()) : null;
+        }
+
+        public IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp)
+        {
+            var list = new List<PlanPassive>();
+            // Farming: recipes whose product it is, on the plots the plan may use in their category (with and without the
+            // toolbelt's consumables; the planner takes the one that costs less time).
+            foreach (var (table, bare) in FarmTables(xp))
+            foreach (var r in table)
+            {
+                var row = ToRow(r);
+                if (bare && FarmTable(xp).FirstOrDefault(x => x.Id == r.Id) is { } withTools
+                    && !withTools.Costs.Any(c => c.When.StartsWith("toolbelt", StringComparison.Ordinal)))
+                    continue; // the toolbelt doesn't touch this recipe: no second option
+                if (row.Gives.GetValueOrDefault(itemId) <= 0 || FarmCategory(r.Id) is not { } cat) continue;
+                int plots = setup.Plots.GetValueOrDefault(cat);
+                string catName = lk.NameOf("FarmingCategory", cat);
+                string? why = !r.Unlocked ? $"needs Farming {r.LevelRequired}" : plots <= 0 ? $"no {catName} plot unlocked or allowed" : null;
+                int n = Math.Max(plots, 1);
+                list.Add(new PlanPassive($"farm:{r.Id}" + (bare ? "#bare" : ""), $"{PlanPassive.Farm}:{cat}", $"{catName} ({n} plot{(n > 1 ? "s" : "")})",
+                    $"{r.Name} on {n} {catName} plot{(n > 1 ? "s" : "")}" + (bare ? " (no consumables)" : ""), PlanPassive.Farm, "MelvorBase:Farming", why is null,
+                    new Dictionary<string, double> { [itemId] = row.Gives[itemId] * n }, row.Costs.ToDictionary(kv => kv.Key, kv => kv.Value * n),
+                    row.XpPerHour * n, why));
+            }
+            // Ranching: the save's pastures as they are. A pasture's products come together, so each has its own lane and a
+            // share of the XP. Pastures run (and eat) whatever the plan does: their upkeep is listed under the plan, not spent here.
+            foreach (var land in setup.Lands)
+            {
+                var kinds = Kinds(land).Select(k => (Kind: k, Row: AnimalRow(k.ToList(), xp), N: k.Count())).Where(k => k.Row is not null).ToList();
+                int products = kinds.SelectMany(k => k.Row!.Gives.Where(g => g.Value > 0).Select(g => g.Key)).Distinct().Count();
+                foreach (var (kind, row, n) in kinds)
+                {
+                    if (row!.Gives.GetValueOrDefault(itemId) <= 0) continue;
+                    string landName = lk.NameOf("RanchingLand", land.Land);
+                    string animals = $"{n} {lk.NameOf("RanchingAnimal", kind.Key)}";
+                    double share = 1.0 / Math.Max(1, products);
+                    list.Add(new PlanPassive($"ranch:{land.Land}/{kind.Key}/{itemId}", $"{PlanPassive.Ranch}:{land.Land}/{itemId}", $"{landName} ({animals})",
+                        $"{landName}: {animals}", PlanPassive.Ranch, "MelvorBase:Ranching", true,
+                        new Dictionary<string, double> { [itemId] = row.Gives[itemId] * n }, new Dictionary<string, double>(),
+                        row.XpPerHour * n * share));
+                }
+            }
+            if (!list.Any(p => p.Kind == PlanPassive.Ranch) && RanchHint(itemId, xp) is { } hint) list.Add(hint);
+            return list;
+        }
+
+        /// <summary>
+        /// When no pasture gives the item but an animal does: one change that would (one pasture, one animal type) — swap the
+        /// animals of a pasture whose enclosure takes it, else build one on free land — as an unavailable source with the cost.
+        /// </summary>
+        private PlanPassive? RanchHint(string itemId, IReadOnlyDictionary<string, double> xp)
+        {
+            var table = PassiveTable("ranching", new Dictionary<string, string>(), xp);
+            var animal = table.Select(r => (Row: r, Rate: ToRow(r).Gives.GetValueOrDefault(itemId))).Where(x => x.Rate > 0)
+                .OrderByDescending(x => x.Row.Unlocked).ThenByDescending(x => x.Rate).FirstOrDefault();
+            if (animal.Row is null) return null;
+            string name = lk.NameOf("RanchingAnimal", animal.Row.Id);
+            string price = CostText(lk.Data.Get("RanchingAnimal", animal.Row.Id), "PurchaseCosts");
+            static bool Holds(GameObject e, string a) => e.Json.TryGetProperty("Animals", out var x) && x.ValueKind == System.Text.Json.JsonValueKind.Array
+                && x.EnumerateArray().Any(v => v.GetString() == a);
+            static int Limit(GameObject e) => (int)Melvor.Calc.ActionCtx.Num(e.Json, "AnimalLimit");
+            string text;
+            int count;
+            if (!animal.Row.Unlocked) { text = $"hint: {name} needs Ranching {animal.Row.LevelRequired}"; count = 1; }
+            else if (setup.Lands.Select(l => (Land: l, Encl: l.Enclosure is { } id ? lk.Data.Get("RanchingEnclosure", id) : null))
+                         .FirstOrDefault(x => x.Encl is not null && Holds(x.Encl, animal.Row.Id)) is { Encl: { } encl } swap)
+            {
+                count = Limit(encl);
+                text = $"hint: put {count} {name} in {lk.NameOf("RanchingLand", swap.Land.Land)} instead (its {encl.DisplayName} holds them; {price} each)";
+            }
+            else if (lk.Data.OfType("RanchingEnclosure").Where(e => Holds(e, animal.Row.Id) && QuestPlanner.ObjectDoable(e, state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal))))
+                         .OrderBy(Limit).FirstOrDefault() is { } build)
+            {
+                count = Limit(build);
+                text = $"hint: build {build.DisplayName} ({CostText(build, "Costs")}) on a free pasture and add {count} {name} ({price} each)";
+            }
+            else { text = $"hint: {name} gives it, but no enclosure for it is open to you yet"; count = 1; }
+            return new PlanPassive($"hint:{animal.Row.Id}", $"{PlanPassive.Ranch}:hint/{itemId}", name, $"Ranching: {count} {name}", PlanPassive.Ranch,
+                "MelvorBase:Ranching", false, new Dictionary<string, double> { [itemId] = animal.Rate * count }, new Dictionary<string, double>(), 0, text);
+        }
+
+        private string CostText(GameObject? o, string prop)
+        {
+            if (o is null || !o.Json.TryGetProperty(prop, out var c) || c.ValueKind != System.Text.Json.JsonValueKind.Object) return "free";
+            var parts = new List<string>();
+            foreach (var (arr, type, key) in new[] { ("Items", "Item", "Item"), ("Currencies", "Currency", "Currency") })
+                if (c.TryGetProperty(arr, out var xs) && xs.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var x in xs.EnumerateArray())
+                        parts.Add($"{Melvor.Calc.ActionCtx.Num(x, "Quantity"):N0} {lk.NameOf(type, Melvor.Calc.ActionCtx.Str(x, key) ?? "")}");
+            return parts.Count == 0 ? "free" : string.Join(", ", parts);
+        }
+
+        /// <summary>
+        /// The save's pastures' upkeep per hour, by kind: Food (what the animals eat), Treats (the ones given), Maintenance
+        /// (enclosure repairs: 1 % lost per hour with animals in it, repaired at 75 % for ⌈⌊build cost ÷ 1,000⌋ × 25⌉ of each
+        /// build item, at least 1; base rates, modifiers not counted) and Replacements (animals bought again when they die,
+        /// spread over a life).
+        /// </summary>
+        public Dictionary<string, Dictionary<string, double>> RanchUpkeepPerHour(IReadOnlyDictionary<string, double> xp)
+        {
+            var kinds = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
+            void Add(string kind, string id, double q)
+            {
+                if (!(q > 0)) return;
+                if (!kinds.TryGetValue(kind, out var d)) kinds[kind] = d = new Dictionary<string, double>(StringComparer.Ordinal);
+                d[id] = d.GetValueOrDefault(id) + q;
+            }
+            HashSet<string> Ids(GameObject? o, string prop, string key) => o is not null && o.Json.TryGetProperty(prop, out var a) && a.ValueKind == System.Text.Json.JsonValueKind.Array
+                ? a.EnumerateArray().Select(x => Melvor.Calc.ActionCtx.Str(x, key)).OfType<string>().ToHashSet(StringComparer.Ordinal) : [];
+            foreach (var land in setup.Lands)
+            {
+                foreach (var kind in Kinds(land))
+                {
+                    if (AnimalRow(kind.ToList(), xp) is not { } row) continue;
+                    var animal = lk.Data.Get("RanchingAnimal", kind.Key);
+                    var food = Ids(animal, "Eats", "Item");
+                    var treats = Ids(animal, "Treats", "Item");
+                    int n = kind.Count();
+                    foreach (var (id, q) in row.Costs)
+                        Add(food.Contains(id) ? "Food" : treats.Contains(id) ? "Treats" : "Replacements", id, q * n);
+                }
+                if (land.Animals.Count > 0 && land.Enclosure is { } eid && lk.Data.Get("RanchingEnclosure", eid) is { } encl
+                    && encl.Json.TryGetProperty("Costs", out var c) && c.TryGetProperty("Items", out var its) && its.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var it in its.EnumerateArray())
+                    {
+                        double perRepair = Math.Max(1, Math.Ceiling(Math.Floor(Melvor.Calc.ActionCtx.Num(it, "Quantity") / 1000) * 25));
+                        Add("Maintenance", Melvor.Calc.ActionCtx.Str(it, "Item") ?? "", perRepair / 25);
+                    }
+            }
+            return kinds;
+        }
+
         public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel)
         {
-            if (!droppedBy.TryGetValue(itemId, out var enemyIds) || _fightsFailed) return [];
-            if (_fights is null)
-                try
-                {
-                    // Every enemy with the current gear (the All enemies table; cached there across save re-reads).
-                    _fights = combat.Compute(new CombatRequest(null, null, null, null, null), cancel,
-                        progress is null ? null : (done, total) => progress("fighting", done, total));
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception)
-                {
-                    _fightsFailed = true;
-                    return [];
-                }
-            var reachable = _fights.Enemies
+            if (!droppedBy.TryGetValue(itemId, out var enemyIds) || !EnsureFights(progress, cancel)) return [];
+            var reachable = _fights!.Enemies
                 .Where(e => enemyIds.Contains(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked).ToList();
             // "Always best loadout": search the enemies that drop the most of it per kill (a common drop like bones has
             // dozens of droppers; each search takes seconds).
@@ -455,7 +934,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return reachable
                 .Select(e => bestFor.Contains(e.Id) || searched.Contains(e.Id) ? Best(e) : new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
                     e.XpBySkill ?? new Dictionary<string, double>(),
-                    Sum(e.Drops), Sum(e.Used.Where(u => !Toolbelt(u.Item.Id)))))
+                    Sum(e.Drops), Sum(e.Used), null, e.Hp))
                 .ToList();
 
             // The enemy's rates with the best loadout you own (searched once per enemy and combat setup).
@@ -464,30 +943,81 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 string key = e.Id + "|" + combatSignature;
                 if (!loadoutCache.TryGetValue(key, out var found))
                     loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing", p.Done, p.Total), cancel);
-                if (found is not { Run: var run }) return new PlanCombatSource(e.Id, e.Name, 0, new Dictionary<string, double>(), Zero(e.Drops), new Dictionary<string, double>(), key);
-                var xp = new Dictionary<string, double>(run.XpBySkill, StringComparer.Ordinal);
-                if (run.PrayerXpPerHour > 0) xp["MelvorBase:Prayer"] = xp.GetValueOrDefault("MelvorBase:Prayer") + run.PrayerXpPerHour;
-                var gives = Zero(e.Drops);
-                foreach (var (id, q) in run.DropsPerHour) if (lk.Data.Get("Item", id) is not null && double.IsFinite(q) && q >= 0) gives[id] = q;
-                var costs = run.UsedPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && !Toolbelt(kv.Key) && double.IsFinite(kv.Value) && kv.Value > 0)
-                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-                return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key);
+                return FromRun(e, found, key);
             }
+        }
 
-            // Toolbelt consumables (potions) are used as equipped, as in skilling rows: not plan inputs.
-            bool Toolbelt(string itemId) => lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c)
-                && c.ValueKind == System.Text.Json.JsonValueKind.Object && c.TryGetProperty("MelvorBase:Toolbelt", out _);
+        /// <summary>An enemy's rates from a searched loadout's run (0 kills when nothing could fight it); potions it uses are costs.</summary>
+        private PlanCombatSource FromRun(CombatEnemyRowDto e, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? found, string key)
+        {
+            if (found is not { Run: var run }) return new PlanCombatSource(e.Id, e.Name, 0, new Dictionary<string, double>(), Zero(e.Drops), new Dictionary<string, double>(), key, e.Hp);
+            var xp = new Dictionary<string, double>(run.XpBySkill, StringComparer.Ordinal);
+            if (run.PrayerXpPerHour > 0) xp["MelvorBase:Prayer"] = xp.GetValueOrDefault("MelvorBase:Prayer") + run.PrayerXpPerHour;
+            var gives = Zero(e.Drops);
+            foreach (var (id, q) in run.DropsPerHour) if (lk.Data.Get("Item", id) is not null && double.IsFinite(q) && q >= 0) gives[id] = q;
+            var costs = run.UsedPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+            return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp);
 
             static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
+        }
 
-            static Dictionary<string, double> Sum(IEnumerable<ItemRateDto> rates)
+        /// <summary>Enemies searched per kill/damage task: ranked by the All enemies table (current gear), the best few searched.</summary>
+        private const int TaskFightsSearched = 3;
+
+        public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
+            Action<string, int, int>? progress, CancellationToken cancel)
+        {
+            if (!EnsureFights(progress, cancel)) return [];
+            var wanted = enemyIds.ToHashSet(StringComparer.Ordinal);
+            // Likeliest first: most kills (damage: kills × HP) per hour with the current gear; then the weakest.
+            var picks = _fights!.Enemies
+                .Where(e => wanted.Contains(e.Id) && !lk.Locations.IsDungeonOnly(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked)
+                .OrderByDescending(e => (e.Values["kills"] ?? 0) * (damage ? e.Hp : 1)).ThenBy(e => e.Hp)
+                .Take(TaskFightsSearched).ToList();
+            var list = new List<PlanCombatSource>();
+            for (int i = 0; i < picks.Count; i++)
             {
-                var d = new Dictionary<string, double>(StringComparer.Ordinal);
-                // Zero rates stay (an enemy your gear can't kill still names the drop).
-                foreach (var r in rates) if (double.IsFinite(r.PerHour) && r.PerHour >= 0) d[r.Item.Id] = d.GetValueOrDefault(r.Item.Id) + r.PerHour;
-                return d;
+                var e = picks[i];
+                string key = $"{e.Id}|{style}|{stance}|{combatSignature}";
+                int at = i;
+                if (!loadoutCache.TryGetValue(key, out var found))
+                    loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count}", p.Done, p.Total),
+                        cancel, style, stance);
+                list.Add(FromRun(e, found, key));
             }
+            return list;
+        }
+
+        /// <summary>
+        /// Every enemy with the current gear (the All enemies table; cached there across save re-reads), once per plan run;
+        /// false when it failed.
+        /// </summary>
+        private bool EnsureFights(Action<string, int, int>? progress, CancellationToken cancel)
+        {
+            if (_fightsFailed) return false;
+            if (_fights is not null) return true;
+            try
+            {
+                _fights = combat.Compute(new CombatRequest(null, null, null, null, null), cancel,
+                    progress is null ? null : (done, total) => progress("fighting", done, total));
+                return true;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception)
+            {
+                _fightsFailed = true;
+                return false;
+            }
+        }
+
+        private static Dictionary<string, double> Sum(IEnumerable<ItemRateDto> rates)
+        {
+            var d = new Dictionary<string, double>(StringComparer.Ordinal);
+            // Zero rates stay (an enemy your gear can't kill still names the drop).
+            foreach (var r in rates) if (double.IsFinite(r.PerHour) && r.PerHour >= 0) d[r.Item.Id] = d.GetValueOrDefault(r.Item.Id) + r.PerHour;
+            return d;
         }
 
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
@@ -502,3 +1032,6 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         }
     }
 }
+
+/// <summary>The passive lanes a plan may use: plots per Farming category, compost (null: none), the save's pastures with animals.</summary>
+internal sealed record PassiveSetup(IReadOnlyDictionary<string, int> Plots, string? Compost, IReadOnlyList<Melvor.Core.Saves.RanchingLandSave> Lands);

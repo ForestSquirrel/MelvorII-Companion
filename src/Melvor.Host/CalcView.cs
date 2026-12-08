@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Calc;
@@ -481,6 +482,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 var sv2 = survival;
                 var (foodCol, foodPerHour) = FoodRate(mods, skill.Entity, foodId);
                 var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
+                // The Planner passes technique XP as it has it so far (technique ids among the skill XP).
+                foreach (var t in lk.Data.OfType("AgilityTechnique"))
+                    if (state?.Xp is { } sx && sx.TryGetValue(GameData.Qualify("MelvorBase", t.Id), out var planned)) tech[GameData.Qualify("MelvorBase", t.Id)] = planned;
                 var shortcuts = save?.Current?.ReadAgilityShortcuts();
                 bool hasSave = save?.Current is not null;
                 cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),
@@ -550,7 +554,10 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 string? treatOpt = options.GetValueOrDefault("treats"), petOpt = options.GetValueOrDefault("pet"), packOpt = options.GetValueOrDefault("pack");
                 int treats = treatOpt == "all" ? int.MaxValue : int.TryParse(treatOpt, out var tn) ? tn : 0;
                 int pack = int.TryParse(packOpt, out var pn) ? pn : 1;
-                var care = new RanchingCare(treats, petOpt == "on", pack);
+                // Hidden options (the planner, for an animal in a pasture): the save's hunger, safety and satisfaction.
+                static double? Num(string? v) => double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : null;
+                var care = new RanchingCare(treats, petOpt == "on", pack, Num(options.GetValueOrDefault("hunger")),
+                    Num(options.GetValueOrDefault("safety")), Num(options.GetValueOrDefault("satisfaction")));
                 opts.Add(new CalcOptionDto("treats", "Treats", [Choice("1", "First treat"), Choice("all", "All treats")],
                     treatOpt is "1" or "all" ? treatOpt : null, "No treats"));
                 opts.Add(new CalcOptionDto("pet", "Petted", [Choice("on", "Petted")], petOpt == "on" ? "on" : null, Toggle: true, Hint: "Off: not petted"));

@@ -27,14 +27,25 @@ public abstract record PlanGoal(string Id)
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? Options { get; init; }
 }
 
-/// <summary>Reach <see cref="Target"/> in the calculator skill <see cref="Skill"/> ("smithing").</summary>
-public sealed record SkillLevelGoal(string Id, string Skill, int Target, LevelMethod Method, IReadOnlyList<string> Rows) : PlanGoal(Id);
+/// <summary>
+/// Reach <see cref="Target"/> in the calculator skill <see cref="Skill"/> ("smithing"). <see cref="UseBank"/>: inputs the
+/// bank holds (as the plan left it) are used first and cost nothing when rows are scored; otherwise the goal is planned
+/// from scratch, as if the bank were empty.
+/// </summary>
+public sealed record SkillLevelGoal(string Id, string Skill, int Target, LevelMethod Method, IReadOnlyList<string> Rows) : PlanGoal(Id)
+{
+    public bool UseBank { get; init; } = true;
+}
 
 /// <summary>
 /// Do a calculator row <see cref="Count"/> times (crafts, cooks, catches… — its action count). With several
 /// <see cref="Rows"/>, any of them counts (a Mastery "craft any Copper Gear weapon"): the one done fastest at each level.
 /// </summary>
-public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> Rows, double Count) : PlanGoal(Id);
+/// <see cref="UseBank"/>: as for <see cref="SkillLevelGoal.UseBank"/>.
+public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> Rows, double Count) : PlanGoal(Id)
+{
+    public bool UseBank { get; init; } = true;
+}
 
 /// <summary>
 /// Have <see cref="Quantity"/> of an item (made ones stay in the bank). <see cref="UseBank"/>: what the bank (as the
@@ -43,8 +54,51 @@ public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> R
 /// </summary>
 public sealed record ItemGoal(string Id, string ItemId, double Quantity, bool UseBank) : PlanGoal(Id);
 
-/// <summary>A way to get an item: its key (see <see cref="ItemGoal.Sources"/>), name, the skill (rows), items per hour now, usable now.</summary>
-public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available);
+/// <summary>
+/// Reach <see cref="Target"/> in an Agility technique (entity id, "MelvorBase:Climbing"): course runs give technique XP
+/// (<see cref="PlanRow.Progress"/>), picked by technique XP per hour of total time. <see cref="UseBank"/>: as for
+/// <see cref="SkillLevelGoal.UseBank"/>.
+/// </summary>
+public sealed record TechniqueGoal(string Id, string Technique, int Target) : PlanGoal(Id)
+{
+    public bool UseBank { get; init; } = true;
+}
+
+/// <summary>
+/// Plan-wide item lists. <see cref="Free"/> (whitelist): always available and unlimited: never made, bought or taken
+/// from the bank, and costing nothing when a row is scored. <see cref="Banned"/> (blacklist): treated as nonexistent:
+/// a row that spends one, or whose main product (its largest output) is one, is never used, and the planner never gets one.
+/// </summary>
+public sealed record PlanLists(IReadOnlySet<string> Free, IReadOnlySet<string> Banned)
+{
+    public static readonly PlanLists None = new(new HashSet<string>(), new HashSet<string>());
+
+    /// <summary>Whether a row spends a banned item or makes one as its main product (byproducts don't count).</summary>
+    public bool Bans(PlanRow row) =>
+        Banned.Count > 0 && (row.Costs.Keys.Any(Banned.Contains)
+            || row.Gives.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() is { } main && Banned.Contains(main));
+}
+
+/// <summary>
+/// A way to get an item: its key (see <see cref="ItemGoal.Sources"/>), name, the skill (rows), items per hour now
+/// (+∞ for shop, openables and upgrades: no time of their own), usable now. <see cref="HoursPerUnit"/>: hours per item
+/// with its inputs got from scratch (what the planner compares; null when unknown); <see cref="Note"/>: why it isn't
+/// usable, or a warning (rare drop).
+/// </summary>
+public sealed record PlanSourceOption(string Key, string Name, string? Skill, double PerHour, bool Available, double? HoursPerUnit = null,
+    string? Note = null, IReadOnlyDictionary<string, double>? Takes = null);
+
+/// <summary>
+/// A way to get items that takes no time of its own: a shop purchase (<see cref="Shop"/>), opening an openable
+/// (<see cref="Open"/>) or an item upgrade (<see cref="Upgrade"/>). Per use: <see cref="Gives"/> (expected),
+/// <see cref="Costs"/> (items; an openable spends itself) and <see cref="Currencies"/> (only GP is planned, as free).
+/// <see cref="MaxUses"/>: uses left under a buy limit (null: no limit); <see cref="Chances"/>: chance one use gives any of an item.
+/// </summary>
+public sealed record PlanRecipe(string Key, string Kind, string Name, IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs,
+    IReadOnlyDictionary<string, double> Currencies, bool Available, string? Why, double? MaxUses, IReadOnlyDictionary<string, double> Chances)
+{
+    public const string Shop = "shop", Open = "open", Upgrade = "upgrade";
+}
 
 /// <summary>
 /// Train combat skills (entities) until each of <see cref="Skills"/> reaches <see cref="Target"/>.
@@ -54,6 +108,14 @@ public sealed record PlanSourceOption(string Key, string Name, string? Skill, do
 public sealed record CombatLevelGoal(string Id, IReadOnlyList<string> Skills, int Target, IReadOnlyDictionary<string, double>? XpPerHour,
     string? Label) : PlanGoal(Id);
 
+/// <summary>
+/// A combat mastery task's goal: <see cref="Count"/> kills (or, <see cref="Damage"/>, that much damage dealt) on any of
+/// <see cref="Enemies"/>, with the task's combat style (<see cref="Style"/>, an id like "MelvorBase:Ranged") and attack stance
+/// (<see cref="Stance"/>) when it names them. The planner fights the eligible enemy that gets it done soonest.
+/// </summary>
+public sealed record KillGoal(string Id, IReadOnlyList<string> Enemies, double Count, string? Style, string? Stance, bool Damage,
+    string? Label) : PlanGoal(Id);
+
 /// <summary>A checklist line with no time (equip X, a condition the planner can't model).</summary>
 public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 
@@ -61,8 +123,37 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 /// A calculator row at given levels: XP per hour to its skill, actions per hour, items gained and spent per hour
 /// (item id → per hour).
 /// </summary>
+/// <see cref="Variant"/>: the same row with a different setup (<see cref="NoPotion"/>: the toolbelt's consumables — potions, tools — taken
+/// off); null: as set up in the save, its toolbelt consumables (potions) counted in <see cref="Costs"/>.
+/// <see cref="Lanes"/>: passive lanes (<see cref="PlanPassive.Lane"/>) the row keeps busy while it runs — a Farming or Ranching
+/// level goal's plots and pastures, so item steps can't also count on them meanwhile.
+/// <see cref="Progress"/>: XP per hour to things other than the skill — Agility techniques (technique entity id → raw XP / h).
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
-    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs);
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null,
+    IReadOnlyList<string>? Lanes = null, IReadOnlyDictionary<string, double>? Progress = null)
+{
+    public const string NoPotion = "nopotion";
+}
+
+/// <summary>
+/// A passive producer of an item that runs alongside the plan: a Farming category's plots growing one recipe, or a
+/// pasture of the save's animals. <see cref="Lane"/>: what it occupies ("farm:category" is shared by the category's recipes;
+/// a pasture's products each have their own, since they come together). Rates are per hour of the lane with every plot
+/// or animal it has: <see cref="Gives"/>, <see cref="Costs"/> (seeds, compost, animal food) and <see cref="XpPerHour"/> to
+/// <see cref="Skill"/> (an entity). <see cref="Available"/> false: a hint only (<see cref="Note"/>: what it would take).
+/// </summary>
+public sealed record PlanPassive(string Key, string Lane, string LaneName, string Name, string Kind, string Skill, bool Available,
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, double XpPerHour, string? Note = null)
+{
+    public const string Farm = "farm", Ranch = "ranch";
+}
+
+/// <summary>
+/// What a passive lane did over the plan: hours of growing or production the plan used, the items it gave and took,
+/// XP, and the hours steps waited on it.
+/// </summary>
+public sealed record PlanPassiveReport(string Lane, string Name, string Kind, double Hours, double Waited,
+    IReadOnlyDictionary<string, double> Gave, IReadOnlyDictionary<string, double> Took, IReadOnlyDictionary<string, double> Xp);
 
 /// <summary>A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by.</summary>
 public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key);
@@ -73,8 +164,9 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 /// </summary>
 /// <see cref="Loadout"/>: a key the caller can show the loadout by when the rates come from a searched best loadout
 /// (else the current gear).
+/// <see cref="Hitpoints"/>: the enemy's max HP (the damage one kill deals), 0 when unknown.
 public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
-    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null);
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0);
 
 /// <summary>A calculator row that produces an item.</summary>
 public sealed record PlanProducer(string Skill, string RowId);
@@ -98,18 +190,41 @@ public interface IPlanRates
     /// <summary>Hours to get one of this item from scratch by the fastest available way, or null when unknown.</summary>
     double? UnitHours(string itemId);
 
+    /// <summary>Shop purchases, openables and upgrades that give the item, checked against a player with this XP.</summary>
+    IReadOnlyList<PlanRecipe> Recipes(string itemId, IReadOnlyDictionary<string, double> xp) => [];
+
     /// <summary>
     /// XP per hour per skill at the best training spot for these combat skills, or null when none.
     /// <paramref name="progress"/> gets the search's (phase, done, total) while it runs.
     /// </summary>
     /// <summary>Enemies (in areas you can enter) that drop the item, with their rates (0 when your gear kills none); empty when none does.</summary>
     IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel);
+    /// <summary>
+    /// The likeliest of these enemies (in areas you can enter) for a kill or damage task, each with the best loadout you own
+    /// for the style and stance given (null: any). Only a few are searched (each search takes seconds).
+    /// </summary>
+    IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
+        Action<string, int, int>? progress, CancellationToken cancel) => [];
+
+    /// <summary>
+    /// Passive producers of the item at the plan's levels (<paramref name="xp"/>): Farming recipes on the plots the plan may
+    /// use, the save's pastures; unavailable ones carry a hint (another animal in one pasture…).
+    /// </summary>
+    IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp) => [];
+
+    /// <summary>An Agility technique's name and level cap (null: unknown technique).</summary>
+    (string Name, int Cap)? Technique(string techniqueId) => null;
+
     PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
         Action<string, int, int>? progress, CancellationToken cancel);
 }
 
-/// <summary>A stretch of one row between two levels.</summary>
-public sealed record PlanSegment(string Skill, string RowId, string Name, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions);
+/// <summary>
+/// A stretch of one row between two levels. <see cref="BankInputs"/>: true when its inputs all came from the bank, false
+/// when some were got for it (sub-steps), null when the row spends nothing. <see cref="Variant"/>: <see cref="PlanRow.Variant"/>.
+/// </summary>
+public sealed record PlanSegment(string Skill, string RowId, string Name, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions,
+    bool? BankInputs = null, string? Variant = null);
 
 /// <summary>A skill's level before and after a step, and its XP when the step starts.</summary>
 public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, double XpGained, double StartXp = 0);
@@ -121,7 +236,7 @@ public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, d
 public sealed class PlanStep
 {
     public required string GoalId { get; init; }
-    public required string Title { get; init; }
+    public required string Title { get; set; }
     /// <summary>What the step is about, for links: an item (item goals), a calculator row (skill + row), a skill.</summary>
     public string? ItemId { get; init; }
     public string? Skill { get; init; }
@@ -139,6 +254,10 @@ public sealed class PlanStep
     public string? Source { get; set; }
     public List<PlanSourceOption> Sources { get; } = [];
     public double Hours { get; set; }
+    /// <summary>Of <see cref="Hours"/>: waiting on passive lanes (plots, pastures) to produce what the step needs.</summary>
+    public double Wait { get; set; }
+    /// <summary>A passive lane the step took its item from (<see cref="PlanPassive.Lane"/>).</summary>
+    public string? Lane { get; set; }
     public bool Reached { get; set; } = true;
     public List<PlanSegment> Segments { get; } = [];
     public List<PlanSkillChange> Skills { get; } = [];
@@ -146,6 +265,12 @@ public sealed class PlanStep
     public Dictionary<string, double> Produced { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, double> Missing { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, double> FromBank { get; } = new(StringComparer.Ordinal);
+    /// <summary>Whitelisted items the step used (<see cref="PlanLists.Free"/>): not in <see cref="Consumed"/>, never missing.</summary>
+    public Dictionary<string, double> Free { get; } = new(StringComparer.Ordinal);
+    /// <summary>Currencies spent (shop purchases: GP), currency id → amount.</summary>
+    public Dictionary<string, double> Currencies { get; } = new(StringComparer.Ordinal);
+    /// <summary>An item step's quantity (its title's number).</summary>
+    public double Quantity { get; set; }
     public List<string> Notes { get; } = [];
     public List<PlanStep> Children { get; } = [];
 
@@ -155,10 +280,13 @@ public sealed class PlanStep
 
 /// <summary>
 /// A whole plan: the steps in order, total hours, each skill's level change over the plan, the shopping list
-/// (inputs no step could make, with the hours to get each from scratch when known) and the bank change.
+/// (inputs no step could make, with the hours to get each from scratch when known), the bank change and the whitelisted
+/// items used (<see cref="PlanLists.Free"/>).
 /// </summary>
 public sealed record PlanResult(IReadOnlyList<PlanStep> Steps, double TotalHours, IReadOnlyList<PlanSkillChange> Skills,
-    IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes);
+    IReadOnlyList<PlanShoppingLine> Shopping, IReadOnlyDictionary<string, double> BankChange, IReadOnlyList<string> Notes,
+    IReadOnlyDictionary<string, double>? Free = null, IReadOnlyDictionary<string, double>? Currencies = null,
+    IReadOnlyList<PlanPassiveReport>? Passive = null, IReadOnlyList<PlanSkillChange>? Techniques = null);
 
 public sealed record PlanShoppingLine(string ItemId, double Quantity, double? UnitHours);
 
