@@ -34,6 +34,13 @@ export const WHATS_NEW: WhatsNew = {
         "Item lists: a whitelist (free items) and a blacklist (ignored items).",
       ],
     },
+    {
+      heading: "Also new",
+      items: [
+        "UI scale: Normal, Big or Extra large, in the sidebar above the themes.",
+        "Items: an “In bank only” toggle shows just what your save's bank holds (empty placeholders don't count).",
+      ],
+    },
   ],
 };
 
