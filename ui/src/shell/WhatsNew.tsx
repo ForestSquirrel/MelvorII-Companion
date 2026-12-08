@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
 import { WHATS_NEW, saveWhatsNewHidden, shouldShowWhatsNew } from "../whatsnew/notes";
 
+const REPO = "https://github.com/ForestSquirrel/MelvorII-Companion";
+const STEAM_GUIDE = "https://steamcommunity.com/sharedfiles/filedetails/?id=3849844049";
+
+/** External link: the app window opens target=_blank links in the default browser. */
+const Ext = ({ href, children }: { href: string; children: string }) => (
+  <a href={href} target="_blank" rel="noreferrer">
+    {children}
+  </a>
+);
+
 /** The hand-written "What's new" popup (notes in whatsnew/notes.ts). */
 export function WhatsNewDialog({ onClose }: { onClose: () => void }) {
   const [hide, setHide] = useState(() => !shouldShowWhatsNew());
@@ -46,6 +56,15 @@ export function WhatsNewDialog({ onClose }: { onClose: () => void }) {
               </ul>
             </section>
           ))}
+        </div>
+        <div className="whatsnew-contribute">
+          <p>
+            Want to contribute? Open a <Ext href={`${REPO}/pulls`}>pull request on GitHub</Ext>.
+          </p>
+          <p>
+            Have a suggestion or found a bug? Open an <Ext href={`${REPO}/issues`}>issue on GitHub</Ext> or leave a comment on the{" "}
+            <Ext href={STEAM_GUIDE}>Steam guide</Ext>.
+          </p>
         </div>
         <footer className="whatsnew-actions">
           <label className="whatsnew-hide" data-help="shell.whatsNewHide">
