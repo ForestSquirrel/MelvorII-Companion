@@ -19,26 +19,26 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.5.0",
-  title: "Planner v2",
-  intro: "The Planner now knows the shop, Farming, Ranching, Agility techniques and combat mastery tasks.",
+  version: "0.5.1",
+  title: "Planner bugfixes & smarter fights planning",
+  intro: "The Planner now counts what a fight really uses, and uses what's already in your bank.",
   sections: [
     {
       heading: "Planner",
       items: [
-        "More item sources: shop purchases (with their requirements and costs), chests and geodes, item upgrades.",
-        "Farming and Ranching run alongside the plan: plots and pastures produce from the start, and steps only wait when needed. Set your plots and compost under “Farming & ranching”; ranching food, treats and maintenance are listed under the plan.",
-        "Agility: plan technique levels and course completions; Agility mastery tasks become goals.",
-        "Combat mastery kill/damage tasks become fights; potions, food and ammo can be planned as steps.",
-        "Level goals use your bank and make their inputs as they go; potions are only used when they pay off.",
-        "Item lists: a whitelist (free items) and a blacklist (ignored items).",
+        "Combat level goals list their food, ammo, runes and potions, and bank their drops.",
+        "Food comes from your bank first (any food that lasts at least an hour of the fight); the rest is made as the food that takes the least time per HP healed. No more fishing Glowfin with a bank full of pies.",
+        "When your bank is short of a loadout's ammo, runes or potions, the Planner also tries a loadout using what you have, and keeps whichever finishes sooner.",
+        "Fallen Stars, Golden Fallen Stars and Meteorite Ore use their Sightings Logs (from your bank and Mining toolbelt) instead of looking locked.",
+        "Ranged and Magic mastery kill tasks are fought with Ranged or Magic, not melee.",
+        "New goal: Strength “deal at least X damage in a single hit” tasks.",
+        "A fight is no longer dropped because one of its supplies can't be made: that supply goes to the shopping list.",
       ],
     },
     {
       heading: "Also new",
       items: [
-        "UI scale: Normal, Big or Extra large, in the sidebar above the themes.",
-        "Items: an “In bank only” toggle shows just what your save's bank holds (empty placeholders don't count).",
+        "Theme: Heavenly flame, with jade fire, gold seals and borders that glow and move.",
       ],
     },
   ],
