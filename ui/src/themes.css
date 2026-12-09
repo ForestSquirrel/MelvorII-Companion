@@ -464,3 +464,487 @@
   :root[data-theme] .topbar-scene::before,
   :root[data-theme] .topbar-scene::after { animation: none; }
 }
+
+/*
+ * Heavenly Flame: a Battle Through the Heavens inspired theme for MelvorII Companion.
+ * Jade lotus fire, alchemist-gold seals, drifting qi mist, and borders that circulate like Dou Qi.
+ * Use <html data-theme="heavens"> (picked in the sidebar theme picker, ui/src/data/theme.ts).
+ */
+
+/* An animatable angle shared by every flame border, so they all orbit in step from one animation. */
+@property --qi-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
+
+@property --qi-pos {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+
+/* ---------- Tokens ---------- */
+
+:root[data-theme="heavens"] {
+  color-scheme: dark;
+  --bg: #060e0d;
+  --bg-elevated: #0a1615;
+  --bg-panel: #0e1c1a;
+  --bg-panel-2: #132522;
+  --bg-input: #050b0a;
+  --border: #1d3430;
+  --border-strong: #2c4c46;
+  --text: #ebf7f0;
+  --text-muted: #a2c3b6;
+  --text-faint: #6d8e83;
+  --accent: #3fe0b0;
+  --accent-strong: #22c798;
+  --accent-hover: #6bf0c8;
+  --accent-soft: rgba(63, 224, 176, 0.13);
+  --on-accent: #02160f;
+  --good: #a3e86a;
+  --warn: #f2c14e;
+  --bad: #ff5b5b;
+  --partial: #b48cff;
+  --radius: 6px;
+  --shadow: 0 14px 38px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(232, 195, 106, 0.04);
+  --topbar-bg: #071211;
+  --tooltip-bg: #040a09;
+  --scroll-thumb: #2c4c46;
+  --row-dash: rgba(44, 76, 70, 0.6);
+  --font-head: "Noto Serif SC", "Songti SC", "STSong", "Palatino Linotype", Palatino, Georgia, serif;
+  --head-tracking: 0.05em;
+
+  /* Theme-only colors */
+  --gold: #e8c36a;
+  --gold-bright: #fff0c4;
+  --flame-core: #c8fff0;
+  --crimson: #d9364a;
+  --qi-violet: #8f6bff;
+
+  /* Flame ring used by panels: mostly quiet border, one bright arc that circulates */
+  --qi-ring: conic-gradient(from var(--qi-angle),
+      var(--border) 0deg,
+      var(--border) 190deg,
+      rgba(63, 224, 176, 0.35) 250deg,
+      var(--accent) 300deg,
+      var(--flame-core) 320deg,
+      var(--gold) 338deg,
+      var(--border) 360deg);
+  /* Full heavenly-flame ring for selected/hot things: jade, bone-white, gold, crimson, violet */
+  --qi-ring-hot: conic-gradient(from var(--qi-angle),
+      var(--accent), var(--flame-core), var(--gold), var(--crimson), var(--qi-violet), var(--accent));
+
+  /* Topbar ground: mountains, a pagoda with gold roof tips, a jade lotus flame, a far snowy peak */
+  --terrain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='8' shape-rendering='crispEdges'%3E%3Crect x='0' y='7' width='96' height='1' fill='%231d3430'/%3E%3Crect x='2' y='5' width='9' height='2' fill='%23132522'/%3E%3Crect x='4' y='4' width='5' height='1' fill='%23132522'/%3E%3Crect x='5' y='3' width='3' height='1' fill='%232c4c46'/%3E%3Crect x='29' y='6' width='7' height='1' fill='%232c4c46'/%3E%3Crect x='30' y='5' width='5' height='1' fill='%23132522'/%3E%3Crect x='29' y='4' width='7' height='1' fill='%232c4c46'/%3E%3Crect x='28' y='4' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='36' y='4' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='31' y='3' width='3' height='1' fill='%232c4c46'/%3E%3Crect x='32' y='2' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='56' y='6' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='60' y='6' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='57' y='5' width='3' height='2' fill='%2322c798'/%3E%3Crect x='58' y='4' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='58' y='3' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='72' y='6' width='14' height='1' fill='%23132522'/%3E%3Crect x='75' y='5' width='8' height='1' fill='%23132522'/%3E%3Crect x='77' y='4' width='4' height='1' fill='%231d3430'/%3E%3Crect x='78' y='3' width='2' height='1' fill='%232c4c46'/%3E%3Crect x='78' y='3' width='1' height='1' fill='%23a2c3b6'/%3E%3C/svg%3E");
+  /* Rising jade flame motes (some shaped like tiny flames) */
+  --particles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='52' shape-rendering='crispEdges'%3E%3Crect x='8' y='40' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='7' y='41' width='3' height='1' fill='%233fe0b0'/%3E%3Crect x='8' y='42' width='1' height='1' fill='%2322c798'/%3E%3Crect x='30' y='18' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='46' y='34' width='1' height='1' fill='%236bf0c8'/%3E%3Crect x='45' y='35' width='3' height='1' fill='%2322c798'/%3E%3Crect x='56' y='8' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='18' y='26' width='1' height='1' fill='%23c8fff0'/%3E%3C/svg%3E");
+  --particles-anim: tb-rise 6s linear infinite, tb-twinkle 1.8s ease-in-out infinite alternate;
+  /* Gold alchemy sparks and the odd crimson ember */
+  --particles-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='52' shape-rendering='crispEdges'%3E%3Crect x='24' y='6' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='4' y='30' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='52' y='44' width='1' height='1' fill='%23d9364a'/%3E%3Crect x='38' y='24' width='2' height='1' fill='%23e8c36a'/%3E%3C/svg%3E");
+  --particles-2-anim: tb-rise 9s linear infinite, tb-flicker 0.9s steps(2) infinite;
+
+  --seal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'%3E%3Ccircle cx='200' cy='200' r='190' fill='none' stroke='%23e8c36a' stroke-width='1.5' stroke-opacity='.55'/%3E%3Ccircle cx='200' cy='200' r='176' fill='none' stroke='%23e8c36a' stroke-width='1' stroke-opacity='.35' stroke-dasharray='2 6'/%3E%3Ccircle cx='200' cy='200' r='120' fill='none' stroke='%233fe0b0' stroke-width='1' stroke-opacity='.4'/%3E%3Ccircle cx='200' cy='200' r='64' fill='none' stroke='%23e8c36a' stroke-width='1' stroke-opacity='.45'/%3E%3Cline x1='368.0' y1='200.0' x2='390.0' y2='200.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='375.8' y1='247.1' x2='383.5' y2='249.2' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='357.6' y1='291.0' x2='364.5' y2='295.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='318.8' y1='318.8' x2='334.4' y2='334.4' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='291.0' y1='357.6' x2='295.0' y2='364.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='247.1' y1='375.8' x2='249.2' y2='383.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='200.0' y1='368.0' x2='200.0' y2='390.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='152.9' y1='375.8' x2='150.8' y2='383.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='109.0' y1='357.6' x2='105.0' y2='364.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='81.2' y1='318.8' x2='65.6' y2='334.4' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='42.4' y1='291.0' x2='35.5' y2='295.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='24.2' y1='247.1' x2='16.5' y2='249.2' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='32.0' y1='200.0' x2='10.0' y2='200.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='24.2' y1='152.9' x2='16.5' y2='150.8' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='42.4' y1='109.0' x2='35.5' y2='105.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='81.2' y1='81.2' x2='65.6' y2='65.6' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='109.0' y1='42.4' x2='105.0' y2='35.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='152.9' y1='24.2' x2='150.8' y2='16.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='200.0' y1='32.0' x2='200.0' y2='10.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='247.1' y1='24.2' x2='249.2' y2='16.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='291.0' y1='42.4' x2='295.0' y2='35.5' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='318.8' y1='81.2' x2='334.4' y2='65.6' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='357.6' y1='109.0' x2='364.5' y2='105.0' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cline x1='375.8' y1='152.9' x2='383.5' y2='150.8' stroke='%23e8c36a' stroke-opacity='.5'/%3E%3Cg transform='translate%28200 200%29 rotate%280%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='28' height='4' /%3E%3Crect x='-14' y='-141' width='28' height='4' /%3E%3Crect x='-14' y='-150' width='28' height='4' /%3E%3C/g%3E%3Cg transform='translate%28200 200%29 rotate%2845%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='28' height='4' /%3E%3Crect x='-14' y='-141' width='28' height='4' /%3E%3Crect x='-14' y='-150' width='11' height='4' /%3E%3Crect x='3' y='-150' width='11' height='4' /%3E%3C/g%3E%3Cg transform='translate%28200 200%29 rotate%2890%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='28' height='4' /%3E%3Crect x='-14' y='-141' width='11' height='4' /%3E%3Crect x='3' y='-141' width='11' height='4' /%3E%3Crect x='-14' y='-150' width='28' height='4' /%3E%3C/g%3E%3Cg transform='translate%28200 200%29 rotate%28135%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='28' height='4' /%3E%3Crect x='-14' y='-141' width='11' height='4' /%3E%3Crect x='3' y='-141' width='11' height='4' /%3E%3Crect x='-14' y='-150' width='11' height='4' /%3E%3Crect x='3' y='-150' width='11' height='4' /%3E%3C/g%3E%3Cg transform='translate%28200 200%29 rotate%28180%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='11' height='4' /%3E%3Crect x='3' y='-132' width='11' height='4' /%3E%3Crect x='-14' y='-141' width='28' height='4' /%3E%3Crect x='-14' y='-150' width='28' height='4' /%3E%3C/g%3E%3Cg transform='translate%28200 200%29 rotate%28225%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='11' height='4' /%3E%3Crect x='3' y='-132' width='11' height='4' /%3E%3Crect x='-14' y='-141' width='28' height='4' /%3E%3Crect x='-14' y='-150' width='11' height='4' /%3E%3Crect x='3' y='-150' width='11' height='4' /%3E%3C/g%3E%3Cg transform='translate%28200 200%29 rotate%28270%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='11' height='4' /%3E%3Crect x='3' y='-132' width='11' height='4' /%3E%3Crect x='-14' y='-141' width='11' height='4' /%3E%3Crect x='3' y='-141' width='11' height='4' /%3E%3Crect x='-14' y='-150' width='28' height='4' /%3E%3C/g%3E%3Cg transform='translate%28200 200%29 rotate%28315%29' fill='%23e8c36a' fill-opacity='.42'%3E%3Crect x='-14' y='-132' width='11' height='4' /%3E%3Crect x='3' y='-132' width='11' height='4' /%3E%3Crect x='-14' y='-141' width='11' height='4' /%3E%3Crect x='3' y='-141' width='11' height='4' /%3E%3Crect x='-14' y='-150' width='11' height='4' /%3E%3Crect x='3' y='-150' width='11' height='4' /%3E%3C/g%3E%3Crect x='140' y='140' width='120' height='120' fill='none' stroke='%233fe0b0' stroke-opacity='.35' transform='rotate%280 200 200%29'/%3E%3Crect x='140' y='140' width='120' height='120' fill='none' stroke='%233fe0b0' stroke-opacity='.35' transform='rotate%2845 200 200%29'/%3E%3C/svg%3E");
+
+  /* Night sky with a faint jade aurora up top and warm alchemy glow low right */
+  background:
+    radial-gradient(120% 60% at 50% -12%, rgba(63, 224, 176, 0.11), transparent 62%),
+    radial-gradient(70% 55% at 105% 112%, rgba(232, 195, 106, 0.08), transparent 60%),
+    radial-gradient(60% 50% at -8% 100%, rgba(143, 107, 255, 0.06), transparent 60%),
+    var(--bg);
+  background-attachment: fixed;
+  animation: qi-orbit 9s linear infinite;
+}
+
+@keyframes qi-orbit { to { --qi-angle: 360deg; } }
+@keyframes qi-sweep { from { --qi-pos: -40%; } to { --qi-pos: 140%; } }
+@keyframes qi-shimmer { to { background-position: -220% 0; } }
+@keyframes qi-mist {
+  0% { transform: translate3d(-4%, 0, 0) scale(1); opacity: 0.55; }
+  50% { opacity: 0.9; }
+  100% { transform: translate3d(4%, -3%, 0) scale(1.08); opacity: 0.6; }
+}
+@keyframes qi-seal { to { transform: rotate(360deg); } }
+@keyframes qi-wick {
+  0%, 100% { box-shadow: inset 2px 0 0 var(--accent), inset 18px 0 22px -16px rgba(63, 224, 176, 0.55); }
+  50% { box-shadow: inset 2px 0 0 var(--flame-core), inset 22px 0 26px -16px rgba(63, 224, 176, 0.8); }
+}
+@keyframes qi-surge { to { background-position: -200% 0; } }
+@keyframes qi-breathe {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(63, 224, 176, 0.25), 0 0 18px -6px rgba(63, 224, 176, 0.35); }
+  50% { box-shadow: 0 0 0 1px rgba(232, 195, 106, 0.35), 0 0 26px -4px rgba(232, 195, 106, 0.3); }
+}
+
+/* ---------- Backdrop: qi mist and the slowly turning alchemist's seal ---------- */
+
+/* The page backdrop now lives on <html>, so body must be see-through for the mist and seal to show. */
+:root[data-theme="heavens"] body { background: transparent; }
+
+:root[data-theme="heavens"] body::before,
+:root[data-theme="heavens"] body::after {
+  position: fixed;
+  z-index: -1;
+  content: "";
+  pointer-events: none;
+}
+
+:root[data-theme="heavens"] body::before {
+  inset: -10%;
+  background:
+    radial-gradient(38% 26% at 22% 30%, rgba(63, 224, 176, 0.07), transparent 70%),
+    radial-gradient(30% 22% at 72% 62%, rgba(200, 255, 240, 0.045), transparent 70%),
+    radial-gradient(26% 18% at 50% 88%, rgba(232, 195, 106, 0.05), transparent 70%);
+  filter: blur(8px);
+  animation: qi-mist 28s ease-in-out infinite alternate;
+}
+
+:root[data-theme="heavens"] body::after {
+  right: -170px;
+  bottom: -170px;
+  width: 560px;
+  height: 560px;
+  background: var(--seal) center / contain no-repeat;
+  opacity: 0.22;
+  animation: qi-seal 180s linear infinite;
+}
+
+/* ---------- Topbar ---------- */
+
+:root[data-theme="heavens"] .topbar {
+  background:
+    linear-gradient(90deg, transparent calc(var(--qi-pos) - 18%), rgba(63, 224, 176, 0.9) var(--qi-pos), rgba(232, 195, 106, 0.9) calc(var(--qi-pos) + 6%), transparent calc(var(--qi-pos) + 22%)) left bottom / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(63, 224, 176, 0.05), transparent 70%),
+    var(--topbar-bg);
+  animation: qi-sweep 6s cubic-bezier(0.6, 0, 0.4, 1) infinite;
+}
+
+/* ---------- Flame borders ---------- */
+
+/* Panels: a single bright arc of Dou Qi circulates around each border */
+:root[data-theme="heavens"] :is(.panel, .summary, .bank-panel) {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--bg-panel), var(--bg-panel)) padding-box,
+    var(--qi-ring) border-box;
+  transition: box-shadow 0.25s ease;
+}
+
+:root[data-theme="heavens"] :is(.panel, .summary, .bank-panel):hover {
+  box-shadow: 0 0 0 1px rgba(63, 224, 176, 0.08), 0 0 28px -10px rgba(63, 224, 176, 0.45);
+}
+
+/* Selected item: the full heavenly-flame ring, fused colors and all */
+:root[data-theme="heavens"] .item-card--selected {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(color-mix(in srgb, var(--accent) 8%, var(--bg-panel)), color-mix(in srgb, var(--accent) 8%, var(--bg-panel))) padding-box,
+    var(--qi-ring-hot) border-box;
+  box-shadow: 0 0 18px -6px rgba(63, 224, 176, 0.55);
+}
+
+/* Equipment slots breathe between jade and gold */
+:root[data-theme="heavens"] .slot:hover { animation: qi-breathe 2.4s ease-in-out infinite; }
+
+/* Tooltips: a sealed scroll, gold edge with corner glints */
+:root[data-theme="heavens"] .tooltip-card {
+  border-color: color-mix(in srgb, var(--gold) 45%, transparent);
+  background:
+    linear-gradient(135deg, var(--gold) 0 6px, transparent 6px) top left / 10px 10px no-repeat,
+    linear-gradient(-45deg, var(--gold) 0 6px, transparent 6px) bottom right / 10px 10px no-repeat,
+    var(--tooltip-bg);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.7), inset 0 0 22px -12px rgba(232, 195, 106, 0.5);
+}
+
+/* ---------- Headings ---------- */
+
+/* Screen titles: gold-to-jade lettering with a slow shimmer, like a technique scroll catching light */
+:root[data-theme="heavens"] :is(.screen-title, .detail-title) {
+  background: linear-gradient(100deg, var(--gold) 0%, var(--gold-bright) 18%, var(--accent) 40%, var(--gold) 62%, var(--gold-bright) 80%, var(--gold) 100%) 0 0 / 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+  animation: qi-shimmer 9s linear infinite;
+}
+
+/* A cinnabar seal stamp before panel titles */
+:root[data-theme="heavens"] .panel-title::before {
+  display: inline-block;
+  width: 0.55em;
+  height: 0.55em;
+  margin-right: 0.5em;
+  border: 1px solid var(--crimson);
+  background: color-mix(in srgb, var(--crimson) 35%, transparent);
+  box-shadow: 0 0 8px -1px color-mix(in srgb, var(--crimson) 70%, transparent);
+  transform: rotate(45deg) translateY(-0.1em);
+  content: "";
+}
+
+/* Screen header: a gold rule with a qi pulse travelling along it */
+:root[data-theme="heavens"] .screen-header {
+  background-image:
+    linear-gradient(90deg, transparent calc(var(--qi-pos) - 14%), var(--accent) var(--qi-pos), transparent calc(var(--qi-pos) + 14%)),
+    linear-gradient(90deg, transparent, color-mix(in srgb, var(--gold) 45%, transparent) 15%, color-mix(in srgb, var(--gold) 45%, transparent) 85%, transparent);
+  background-position: left bottom, left bottom;
+  background-size: 100% 1px, 100% 1px;
+  background-repeat: no-repeat;
+  animation: qi-sweep 7s ease-in-out infinite;
+}
+
+/* ---------- Navigation ---------- */
+
+:root[data-theme="heavens"] .nav-btn--active {
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: linear-gradient(90deg, rgba(63, 224, 176, 0.14), transparent 80%);
+  animation: qi-wick 1.6s ease-in-out infinite;
+}
+
+:root[data-theme="heavens"] .nav-btn--active .nav-icon {
+  color: var(--flame-core);
+  filter: drop-shadow(0 0 5px rgba(63, 224, 176, 0.85));
+}
+
+/* ---------- Buttons and inputs ---------- */
+
+/* Primary: a jade flame with a white-hot surge that sweeps through on hover */
+:root[data-theme="heavens"] .btn--primary {
+  border-color: var(--accent-strong);
+  background: linear-gradient(110deg, var(--accent-strong) 0%, var(--accent) 35%, var(--flame-core) 50%, var(--accent) 65%, var(--accent-strong) 100%) 0 0 / 200% 100%;
+  box-shadow: 0 0 0 1px rgba(232, 195, 106, 0.0), 0 0 16px -6px rgba(63, 224, 176, 0.7);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: box-shadow 0.2s ease, transform 0.08s ease;
+}
+
+:root[data-theme="heavens"] .btn--primary:hover {
+  border-color: var(--gold);
+  background: linear-gradient(110deg, var(--accent-strong) 0%, var(--accent) 35%, var(--flame-core) 50%, var(--accent) 65%, var(--accent-strong) 100%) 0 0 / 200% 100%;
+  box-shadow: 0 0 0 1px rgba(232, 195, 106, 0.5), 0 0 24px -4px rgba(63, 224, 176, 0.85);
+  animation: qi-surge 1.1s linear infinite;
+}
+
+:root[data-theme="heavens"] .btn--primary:active { transform: translateY(1px) scale(0.98); }
+
+:root[data-theme="heavens"] .btn:not(.btn--primary):hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  box-shadow: 0 0 14px -8px rgba(63, 224, 176, 0.8);
+}
+
+:root[data-theme="heavens"] :is(input, select, textarea):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 16px -4px rgba(63, 224, 176, 0.6);
+}
+
+/* ---------- Small touches ---------- */
+
+:root[data-theme="heavens"] ::selection { background: rgba(232, 195, 106, 0.35); color: var(--gold-bright); }
+
+:root[data-theme="heavens"] ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--gold), var(--accent-strong));
+  background-clip: padding-box;
+}
+
+:root[data-theme="heavens"] .modal-backdrop {
+  background: radial-gradient(60% 60% at 50% 45%, rgba(6, 14, 13, 0.55), rgba(2, 6, 5, 0.85));
+  backdrop-filter: blur(2px);
+}
+
+:root[data-theme="heavens"] .sync-badge-dot { box-shadow: 0 0 8px currentColor; }
+
+/* ---------- Motion preference: keep the look, drop the movement ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="heavens"],
+  :root[data-theme="heavens"] body::before,
+  :root[data-theme="heavens"] body::after,
+  :root[data-theme="heavens"] :is(.topbar, .screen-header, .screen-title, .detail-title, .nav-btn--active, .btn--primary, .slot) {
+    animation: none !important;
+  }
+  :root[data-theme="heavens"] { --qi-angle: 300deg; --qi-pos: 50%; }
+}
+
+/* =====================================================================
+ * Heavenly Flame, part II: no more boxes.
+ * Panels are jade tablets, chips are talismans, buttons are seal plaques,
+ * items are octagonal pill-stones, nav items are swallowtail war banners.
+ * Real corner shapes where the browser supports corner-shape (Chrome/Edge),
+ * a clip-path fallback everywhere else.
+ * ===================================================================== */
+
+/* ---------- Cursor: a pixel jade flame (gold over anything clickable) ---------- */
+
+:root[data-theme="heavens"] body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Crect x='7' y='0' width='1' height='1' fill='%2302160f'/%3E%3Crect x='6' y='1' width='1' height='1' fill='%2302160f'/%3E%3Crect x='7' y='1' width='1' height='1' fill='%2322c798'/%3E%3Crect x='8' y='1' width='1' height='1' fill='%2302160f'/%3E%3Crect x='6' y='2' width='1' height='1' fill='%2302160f'/%3E%3Crect x='7' y='2' width='1' height='1' fill='%2322c798'/%3E%3Crect x='8' y='2' width='1' height='1' fill='%2302160f'/%3E%3Crect x='5' y='3' width='1' height='1' fill='%2302160f'/%3E%3Crect x='6' y='3' width='1' height='1' fill='%2322c798'/%3E%3Crect x='7' y='3' width='1' height='1' fill='%2322c798'/%3E%3Crect x='8' y='3' width='1' height='1' fill='%2322c798'/%3E%3Crect x='9' y='3' width='1' height='1' fill='%2302160f'/%3E%3Crect x='5' y='4' width='1' height='1' fill='%2302160f'/%3E%3Crect x='6' y='4' width='1' height='1' fill='%2322c798'/%3E%3Crect x='7' y='4' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='8' y='4' width='1' height='1' fill='%2322c798'/%3E%3Crect x='9' y='4' width='1' height='1' fill='%2302160f'/%3E%3Crect x='4' y='5' width='1' height='1' fill='%2302160f'/%3E%3Crect x='5' y='5' width='1' height='1' fill='%2322c798'/%3E%3Crect x='6' y='5' width='1' height='1' fill='%2322c798'/%3E%3Crect x='7' y='5' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='8' y='5' width='1' height='1' fill='%2322c798'/%3E%3Crect x='9' y='5' width='1' height='1' fill='%2322c798'/%3E%3Crect x='10' y='5' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='6' width='1' height='1' fill='%2302160f'/%3E%3Crect x='4' y='6' width='1' height='1' fill='%2322c798'/%3E%3Crect x='5' y='6' width='1' height='1' fill='%2322c798'/%3E%3Crect x='6' y='6' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='7' y='6' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='8' y='6' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='9' y='6' width='1' height='1' fill='%2322c798'/%3E%3Crect x='10' y='6' width='1' height='1' fill='%2322c798'/%3E%3Crect x='11' y='6' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='7' width='1' height='1' fill='%2302160f'/%3E%3Crect x='4' y='7' width='1' height='1' fill='%2322c798'/%3E%3Crect x='5' y='7' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='6' y='7' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='7' y='7' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='8' y='7' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='9' y='7' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='10' y='7' width='1' height='1' fill='%2322c798'/%3E%3Crect x='11' y='7' width='1' height='1' fill='%2302160f'/%3E%3Crect x='2' y='8' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='8' width='1' height='1' fill='%2322c798'/%3E%3Crect x='4' y='8' width='1' height='1' fill='%2322c798'/%3E%3Crect x='5' y='8' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='6' y='8' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='7' y='8' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='8' y='8' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='9' y='8' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='10' y='8' width='1' height='1' fill='%2322c798'/%3E%3Crect x='11' y='8' width='1' height='1' fill='%2322c798'/%3E%3Crect x='12' y='8' width='1' height='1' fill='%2302160f'/%3E%3Crect x='2' y='9' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='9' width='1' height='1' fill='%2322c798'/%3E%3Crect x='4' y='9' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='5' y='9' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='6' y='9' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='7' y='9' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='8' y='9' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='9' y='9' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='10' y='9' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='11' y='9' width='1' height='1' fill='%2322c798'/%3E%3Crect x='12' y='9' width='1' height='1' fill='%2302160f'/%3E%3Crect x='2' y='10' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='10' width='1' height='1' fill='%2322c798'/%3E%3Crect x='4' y='10' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='5' y='10' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='6' y='10' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='7' y='10' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='8' y='10' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='9' y='10' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='10' y='10' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='11' y='10' width='1' height='1' fill='%2322c798'/%3E%3Crect x='12' y='10' width='1' height='1' fill='%2302160f'/%3E%3Crect x='2' y='11' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='11' width='1' height='1' fill='%2322c798'/%3E%3Crect x='4' y='11' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='5' y='11' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='6' y='11' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='7' y='11' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='8' y='11' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='9' y='11' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='10' y='11' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='11' y='11' width='1' height='1' fill='%2322c798'/%3E%3Crect x='12' y='11' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='12' width='1' height='1' fill='%2302160f'/%3E%3Crect x='4' y='12' width='1' height='1' fill='%2322c798'/%3E%3Crect x='5' y='12' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='6' y='12' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='7' y='12' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='8' y='12' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='9' y='12' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='10' y='12' width='1' height='1' fill='%2322c798'/%3E%3Crect x='11' y='12' width='1' height='1' fill='%2302160f'/%3E%3Crect x='3' y='13' width='1' height='1' fill='%2302160f'/%3E%3Crect x='4' y='13' width='1' height='1' fill='%2322c798'/%3E%3Crect x='5' y='13' width='1' height='1' fill='%2322c798'/%3E%3Crect x='6' y='13' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='7' y='13' width='1' height='1' fill='%23c8fff0'/%3E%3Crect x='8' y='13' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='9' y='13' width='1' height='1' fill='%2322c798'/%3E%3Crect x='10' y='13' width='1' height='1' fill='%2322c798'/%3E%3Crect x='11' y='13' width='1' height='1' fill='%2302160f'/%3E%3Crect x='4' y='14' width='1' height='1' fill='%2302160f'/%3E%3Crect x='5' y='14' width='1' height='1' fill='%2322c798'/%3E%3Crect x='6' y='14' width='1' height='1' fill='%2322c798'/%3E%3Crect x='7' y='14' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='8' y='14' width='1' height='1' fill='%2322c798'/%3E%3Crect x='9' y='14' width='1' height='1' fill='%2322c798'/%3E%3Crect x='10' y='14' width='1' height='1' fill='%2302160f'/%3E%3Crect x='5' y='15' width='1' height='1' fill='%2302160f'/%3E%3Crect x='6' y='15' width='1' height='1' fill='%2302160f'/%3E%3Crect x='7' y='15' width='1' height='1' fill='%2302160f'/%3E%3Crect x='8' y='15' width='1' height='1' fill='%2302160f'/%3E%3Crect x='9' y='15' width='1' height='1' fill='%2302160f'/%3E%3C/svg%3E") 7 0, auto; }
+:root[data-theme="heavens"] :is(a, button, [role="button"], .btn, .nav-btn, .item-card, .slot, .chip, summary, label, select) {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Crect x='7' y='0' width='1' height='1' fill='%231b1205'/%3E%3Crect x='6' y='1' width='1' height='1' fill='%231b1205'/%3E%3Crect x='7' y='1' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='8' y='1' width='1' height='1' fill='%231b1205'/%3E%3Crect x='6' y='2' width='1' height='1' fill='%231b1205'/%3E%3Crect x='7' y='2' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='8' y='2' width='1' height='1' fill='%231b1205'/%3E%3Crect x='5' y='3' width='1' height='1' fill='%231b1205'/%3E%3Crect x='6' y='3' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='7' y='3' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='8' y='3' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='9' y='3' width='1' height='1' fill='%231b1205'/%3E%3Crect x='5' y='4' width='1' height='1' fill='%231b1205'/%3E%3Crect x='6' y='4' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='7' y='4' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='8' y='4' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='9' y='4' width='1' height='1' fill='%231b1205'/%3E%3Crect x='4' y='5' width='1' height='1' fill='%231b1205'/%3E%3Crect x='5' y='5' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='6' y='5' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='7' y='5' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='8' y='5' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='9' y='5' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='10' y='5' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='6' width='1' height='1' fill='%231b1205'/%3E%3Crect x='4' y='6' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='5' y='6' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='6' y='6' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='7' y='6' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='8' y='6' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='9' y='6' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='10' y='6' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='11' y='6' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='7' width='1' height='1' fill='%231b1205'/%3E%3Crect x='4' y='7' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='5' y='7' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='6' y='7' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='7' y='7' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='8' y='7' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='9' y='7' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='10' y='7' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='11' y='7' width='1' height='1' fill='%231b1205'/%3E%3Crect x='2' y='8' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='8' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='4' y='8' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='5' y='8' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='6' y='8' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='7' y='8' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='8' y='8' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='9' y='8' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='10' y='8' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='11' y='8' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='12' y='8' width='1' height='1' fill='%231b1205'/%3E%3Crect x='2' y='9' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='9' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='4' y='9' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='5' y='9' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='6' y='9' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='7' y='9' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='8' y='9' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='9' y='9' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='10' y='9' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='11' y='9' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='12' y='9' width='1' height='1' fill='%231b1205'/%3E%3Crect x='2' y='10' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='10' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='4' y='10' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='5' y='10' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='6' y='10' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='7' y='10' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='8' y='10' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='9' y='10' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='10' y='10' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='11' y='10' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='12' y='10' width='1' height='1' fill='%231b1205'/%3E%3Crect x='2' y='11' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='11' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='4' y='11' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='5' y='11' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='6' y='11' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='7' y='11' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='8' y='11' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='9' y='11' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='10' y='11' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='11' y='11' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='12' y='11' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='12' width='1' height='1' fill='%231b1205'/%3E%3Crect x='4' y='12' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='5' y='12' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='6' y='12' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='7' y='12' width='1' height='1' fill='%233fe0b0'/%3E%3Crect x='8' y='12' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='9' y='12' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='10' y='12' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='11' y='12' width='1' height='1' fill='%231b1205'/%3E%3Crect x='3' y='13' width='1' height='1' fill='%231b1205'/%3E%3Crect x='4' y='13' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='5' y='13' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='6' y='13' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='7' y='13' width='1' height='1' fill='%23fff0c4'/%3E%3Crect x='8' y='13' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='9' y='13' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='10' y='13' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='11' y='13' width='1' height='1' fill='%231b1205'/%3E%3Crect x='4' y='14' width='1' height='1' fill='%231b1205'/%3E%3Crect x='5' y='14' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='6' y='14' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='7' y='14' width='1' height='1' fill='%23e8c36a'/%3E%3Crect x='8' y='14' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='9' y='14' width='1' height='1' fill='%23d9a43e'/%3E%3Crect x='10' y='14' width='1' height='1' fill='%231b1205'/%3E%3Crect x='5' y='15' width='1' height='1' fill='%231b1205'/%3E%3Crect x='6' y='15' width='1' height='1' fill='%231b1205'/%3E%3Crect x='7' y='15' width='1' height='1' fill='%231b1205'/%3E%3Crect x='8' y='15' width='1' height='1' fill='%231b1205'/%3E%3Crect x='9' y='15' width='1' height='1' fill='%231b1205'/%3E%3C/svg%3E") 7 0, pointer;
+}
+:root[data-theme="heavens"] :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea) { cursor: text; }
+
+/* ---------- Jade tablets: big cuts on two corners, small on the others ---------- */
+
+:root[data-theme="heavens"] :is(.panel, .summary, .bank-panel) {
+  position: relative;
+  border-radius: 20px 5px 20px 5px;
+  corner-shape: bevel;
+  background:
+    /* gold rules running parallel to the two big cuts */
+    linear-gradient(135deg, transparent 19px, color-mix(in srgb, var(--gold) 70%, transparent) 19px 20px, transparent 20px) padding-box,
+    linear-gradient(315deg, transparent 19px, color-mix(in srgb, var(--gold) 70%, transparent) 19px 20px, transparent 20px) padding-box,
+    /* a jade aura breathing up from the bottom edge */
+    radial-gradient(70% 38px at 50% 100%, rgba(63, 224, 176, 0.09), transparent) padding-box,
+    linear-gradient(var(--bg-panel), var(--bg-panel)) padding-box,
+    var(--qi-ring) border-box;
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1), box-shadow 0.25s ease;
+}
+
+:root[data-theme="heavens"] :is(.panel, .summary, .bank-panel):hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 30px -14px rgba(0, 0, 0, 0.8), 0 0 30px -12px rgba(63, 224, 176, 0.55);
+}
+
+/* ---------- Seal stamp: a cinnabar 炎 (flame) chop before every panel title ---------- */
+
+:root[data-theme="heavens"] .panel-title::before {
+  display: inline-grid;
+  place-items: center;
+  width: 1.45em;
+  height: 1.45em;
+  margin-right: 0.55em;
+  border: 1px solid #ff8a8a;
+  border-radius: 3px;
+  corner-shape: notch;
+  background: radial-gradient(circle at 35% 30%, #e8485a, #9c1c2c);
+  box-shadow: 0 0 10px -2px rgba(217, 54, 74, 0.7), inset 0 0 0 2px rgba(255, 230, 220, 0.18);
+  color: #fff1e6;
+  font: 700 0.78em/1 "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  transform: rotate(-6deg);
+  vertical-align: 0.05em;
+  content: "炎";
+}
+
+/* Screen titles get lenticular brackets: 〖 Alchemy 〗 */
+:root[data-theme="heavens"] :is(.screen-title, .detail-title)::before { content: "〖"; margin-right: 0.15em; }
+:root[data-theme="heavens"] :is(.screen-title, .detail-title)::after { content: "〗"; margin-left: 0.15em; }
+
+/* ---------- Talismans: each tone gets its own silhouette ---------- */
+
+:root[data-theme="heavens"] :is(.chip, .risk--safe, .risk--careful, .risk--deadly, .flow-tag--best, .flow-tag--good,
+  .flow-tag--quest, .flow-tag--locked, .quest-tag--ready, .quest-tag--blocked, .astro-point--ready, .astro-point--blocked,
+  .mock-pill, .effect-chip, .sync-badge) {
+  padding-inline: 0.95em;
+  border-radius: 999px;
+  corner-shape: bevel;              /* default: a hexagonal tablet with arrow-point ends */
+  letter-spacing: 0.03em;
+}
+
+/* Warnings: concave scooped corners, like a paper charm */
+:root[data-theme="heavens"] :is(.chip--warn, .risk--careful, .flow-tag--quest, .quest-tag--blocked, .astro-point--blocked, .mock-pill) {
+  border-radius: 7px;
+  corner-shape: scoop;
+}
+
+/* Danger: notched corners, a broken seal */
+:root[data-theme="heavens"] :is(.chip--bad, .risk--deadly, .flow-tag--locked, .effect-chip:not(.effect-chip--positive)) {
+  border-radius: 5px;
+  corner-shape: notch;
+}
+
+/* ---------- Seal plaques ---------- */
+
+:root[data-theme="heavens"] .btn {
+  border-radius: 8px;
+  corner-shape: bevel;
+}
+
+:root[data-theme="heavens"] .btn--primary {
+  padding-inline: 1.3em;
+  border-radius: 11px;
+  corner-shape: scoop;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+/* Pressing a primary button releases a ring of qi */
+@keyframes qi-burst {
+  from { box-shadow: 0 0 0 0 rgba(200, 255, 240, 0.85), 0 0 24px -4px rgba(63, 224, 176, 0.9); }
+  to { box-shadow: 0 0 0 14px rgba(63, 224, 176, 0), 0 0 24px -4px rgba(63, 224, 176, 0.9); }
+}
+:root[data-theme="heavens"] .btn--primary:active { animation: qi-burst 0.45s ease-out; }
+
+:root[data-theme="heavens"] :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+  border-radius: 6px;
+  corner-shape: notch;
+}
+
+/* ---------- Pill-stones: octagonal item cards that tilt when touched ---------- */
+
+:root[data-theme="heavens"] .item-card {
+  border-radius: 30%;
+  corner-shape: bevel;
+  transition: transform 0.22s cubic-bezier(0.3, 1.8, 0.5, 1), box-shadow 0.22s ease;
+}
+
+:root[data-theme="heavens"] .item-card:hover {
+  transform: rotate(-6deg) scale(1.08);
+  box-shadow: 0 0 20px -6px rgba(63, 224, 176, 0.7);
+}
+
+:root[data-theme="heavens"] .item-card--selected { transform: scale(1.06); }
+
+/* Equipment slots: near-diamond formation nodes */
+:root[data-theme="heavens"] .slot {
+  border-radius: 36%;
+  corner-shape: bevel;
+}
+
+/* ---------- Swallowtail war banners for navigation ---------- */
+
+:root[data-theme="heavens"] .nav-btn {
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 12px) 50%, 100% 100%, 0 100%);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+:root[data-theme="heavens"] .nav-btn:hover { transform: translateX(4px); }
+:root[data-theme="heavens"] .nav-btn:hover { background: linear-gradient(90deg, rgba(63, 224, 176, 0.1), rgba(63, 224, 176, 0.04)); }
+:root[data-theme="heavens"] .nav-btn--active {
+  padding-right: 22px;
+  background: linear-gradient(90deg, rgba(63, 224, 176, 0.26), rgba(63, 224, 176, 0.1) 70%, rgba(232, 195, 106, 0.22));
+  transform: translateX(6px);
+}
+
+/* ---------- Scroll plaques for tooltips: scooped corners, double gold rule ---------- */
+
+:root[data-theme="heavens"] .tooltip-card {
+  border-radius: 12px;
+  corner-shape: scoop;
+  background: var(--tooltip-bg);
+  box-shadow:
+    inset 0 0 0 3px var(--tooltip-bg),
+    inset 0 0 0 4px color-mix(in srgb, var(--gold) 35%, transparent),
+    inset 0 0 26px -10px rgba(232, 195, 106, 0.5),
+    0 14px 34px rgba(0, 0, 0, 0.7);
+}
+
+/* ---------- Fallback for browsers without corner-shape (Firefox, Safari) ---------- */
+
+@supports not (corner-shape: bevel) {
+  :root[data-theme="heavens"] :is(.panel, .summary, .bank-panel) {
+    border-radius: 0;
+    clip-path: polygon(14px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 4px 100%, 0 calc(100% - 4px), 0 14px);
+  }
+  :root[data-theme="heavens"] :is(.chip, .risk--safe, .risk--careful, .risk--deadly, .flow-tag--best, .flow-tag--good,
+    .flow-tag--quest, .flow-tag--locked, .quest-tag--ready, .quest-tag--blocked, .astro-point--ready, .astro-point--blocked,
+    .mock-pill, .effect-chip, .sync-badge) {
+    border-radius: 0;
+    clip-path: polygon(0.6em 0, calc(100% - 0.6em) 0, 100% 50%, calc(100% - 0.6em) 100%, 0.6em 100%, 0 50%);
+  }
+  :root[data-theme="heavens"] :is(.item-card, .slot) {
+    border-radius: 0;
+    clip-path: polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
+  }
+  :root[data-theme="heavens"] .btn {
+    border-radius: 0;
+    clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
+  }
+}
