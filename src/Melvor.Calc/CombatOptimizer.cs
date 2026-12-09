@@ -16,13 +16,15 @@ public sealed record OptimizerSlot(string SlotId, string FitsType, IReadOnlyList
 /// gear and no combat toolbelt (food bonuses included). <see cref="Pinned"/>: slots fixed by the user
 /// (null = keep empty), same keys as the slots. <see cref="Start"/>: the current choices, the starting point.
 /// <see cref="SlayerTask"/>/<see cref="SlayerTargets"/>: as on <see cref="CombatLoadout"/> (slayer-task bonuses).
+/// <see cref="BigHitAt"/>: rank by hits per hour that deal at least this much damage (a Strength "single hit" task)
+/// instead of kills per hour.
 /// </summary>
 public sealed record OptimizerInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, ModifierSet BaseMods, GameObject Enemy, GameObject? Area,
     IReadOnlyList<OptimizerSlot> Slots, IReadOnlyDictionary<string, string?> Pinned, IReadOnlyDictionary<string, string> Start,
     string? Stance, string? Style, string? Food, IReadOnlyList<string> Spells,
     IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null,
-    TrainingObjective? Objective = null, bool Simulate = true);
+    TrainingObjective? Objective = null, bool Simulate = true, int? BigHitAt = null);
 
 /// <summary>
 /// Rank loadouts by the XP per hour of these skills (summed) instead of kills per hour. Only stances that train every
@@ -367,7 +369,7 @@ public static class CombatOptimizer
             var worn = GearOf(gear);
             var l = new CombatLoadout(worn, stance, spell, PrayersOf(gear), input.Food, input.SlayerTask, input.SlayerTargets);
             string? imbId = ImbOf(gear);
-            double cycle = 0, taken = 0, weightSum = 0, xp = 0;
+            double cycle = 0, taken = 0, weightSum = 0, xp = 0, bigHits = 0;
             foreach (var (enemy, count) in fights)
             {
                 string imb = CombatFight.ActiveImbuement(data, l, imbId)?.Id ?? "";
@@ -402,9 +404,17 @@ public static class CombatOptimizer
                 weightSum += count;
                 if (input.Objective is { } obj && hit > 0 && mean > 0)
                     xp += count * TrainingXpPerKill(data, obj, m, l, enemy.Id, stance, pStyle, e, hit, mean);
+                if (input.BigHitAt is { } big && hit > 0 && mean > 0 && e.MaxHitpoints >= big)
+                {
+                    // Hits of at least the threshold: the share of the damage roll that reaches it (HP left ignored).
+                    var (_, dist) = CombatModel.HitDamage(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier, e.DamageNegationChance,
+                        CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId), e.Armour);
+                    bigHits += count * (attacks - 0.5) * hit * dist.Where(x => x.Damage >= big).Sum(x => x.P);
+                }
             }
             if (cycle <= 0) return (0, 0);
             if (input.Objective is not null) return (xp / cycle * 3600, taken / cycle * 3600);
+            if (input.BigHitAt is not null) return (bigHits / cycle * 3600, taken / cycle * 3600);
             double perHour = 3600 / cycle * (dungeon ? 1 : weightSum);
             return (perHour, taken / cycle * 3600);
         }
@@ -466,7 +476,7 @@ public static class CombatOptimizer
             try
             {
                 var run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(f.Gear),
-                        Toolbelt: tb),
+                        Toolbelt: tb, BigHitAt: input.BigHitAt),
                     dungeon ? 20 : 150, 5);
                 double ammo = worn.Values.Where(id => info[id].AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
                 if (run.CantAttack is null)
@@ -476,7 +486,8 @@ public static class CombatOptimizer
             return null;
         }
 
-        Comparison<OptimizerCandidate> order = input.Objective is { } objective ? (a, b) => CompareXp(objective, a, b) : Compare;
+        Comparison<OptimizerCandidate> order = input.Objective is { } objective ? (a, b) => CompareBy(r => objective.Of(r), a, b)
+            : input.BigHitAt is not null ? (a, b) => CompareBy(r => r.BigHitsPerHour, a, b) : Compare;
         var simmed = sims.ToList();
         simmed.Sort((a, b) => order(a.C, b.C));
         // A consumable toolbelt item (a potion) that doesn't pay is dropped: the search otherwise keeps whatever it started
@@ -504,7 +515,8 @@ public static class CombatOptimizer
             return c;
         }
 
-        double Measure(OptimizerCandidate c) => input.Objective is { } o ? o.Of(c.Run) : dungeon ? c.Run.DungeonsPerHour : c.Run.KillsPerHour;
+        double Measure(OptimizerCandidate c) => input.Objective is { } o ? o.Of(c.Run) : input.BigHitAt is not null ? c.Run.BigHitsPerHour
+            : dungeon ? c.Run.DungeonsPerHour : c.Run.KillsPerHour;
     }
 
     /// <summary>A toolbelt item that is used up (ConsumesOn triggers): potions, not belts.</summary>
@@ -526,12 +538,12 @@ public static class CombatOptimizer
         return rb.CompareTo(ra);
     }
 
-    /// <summary>Training: deaths last; then the targets' XP per hour (within 1 %), HP lost per hour, ammo.</summary>
-    private static int CompareXp(TrainingObjective obj, OptimizerCandidate a, OptimizerCandidate b)
+    /// <summary>Training (the targets' XP) or big hits: deaths last; then the measure per hour (within 1 %), HP lost per hour, ammo.</summary>
+    private static int CompareBy(Func<RunSummary, double> measure, OptimizerCandidate a, OptimizerCandidate b)
     {
         int d = (a.Run.DeathsPerHour > 0).CompareTo(b.Run.DeathsPerHour > 0);
         if (d != 0) return d;
-        double ra = obj.Of(a.Run), rb = obj.Of(b.Run);
+        double ra = measure(a.Run), rb = measure(b.Run);
         if (Math.Abs(ra - rb) > 0.01 * Math.Max(ra, rb)) return rb.CompareTo(ra);
         double ta = a.Run.DamageTakenPerHour, tb = b.Run.DamageTakenPerHour;
         if (Math.Abs(ta - tb) > 0.01 * Math.Max(ta, tb) + 1) return ta.CompareTo(tb);

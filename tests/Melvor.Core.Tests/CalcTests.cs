@@ -387,6 +387,17 @@ public class SkillCalcTests
     }
 
     [GameDataFact]
+    public void Sightings_logs_are_spent_per_rock_hit_only_on_their_own_rock()
+    {
+        var belt = new Dictionary<string, (string, int)> { ["MelvorBase:MiningSightingsLog"] = ("MelvorBase:StarfallSightingsLog", 0) };
+        var star = TestEnv.Data.Get("MiningRecipe", "MelvorBase:FallenStar")!;
+        var golden = TestEnv.Data.Get("MiningRecipe", "MelvorBase:GoldenFallenStar")!;
+        var use = Assert.Single(ToolbeltUse.For(TestEnv.Data, new ModifierSet(), "MelvorBase:Mining", belt, star));
+        Assert.Equal(("MiningMineRock", 1.0), (use.Trigger, use.PerEvent));
+        Assert.Empty(ToolbeltUse.For(TestEnv.Data, new ModifierSet(), "MelvorBase:Mining", belt, golden));
+    }
+
+    [GameDataFact]
     public void Consumable_tools_follow_their_trigger_filters()
     {
         var belt = new Dictionary<string, (string, int)> { ["MelvorBase:CookingGloves"] = ("MelvorBase:RabbitOvenMitts", 500) };

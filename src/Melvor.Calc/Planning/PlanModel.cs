@@ -112,9 +112,13 @@ public sealed record CombatLevelGoal(string Id, IReadOnlyList<string> Skills, in
 /// A combat mastery task's goal: <see cref="Count"/> kills (or, <see cref="Damage"/>, that much damage dealt) on any of
 /// <see cref="Enemies"/>, with the task's combat style (<see cref="Style"/>, an id like "MelvorBase:Ranged") and attack stance
 /// (<see cref="Stance"/>) when it names them. The planner fights the eligible enemy that gets it done soonest.
+/// <see cref="MinHit"/>: <see cref="Count"/> counts hits that deal at least this much damage (a Strength "single hit" task).
 /// </summary>
 public sealed record KillGoal(string Id, IReadOnlyList<string> Enemies, double Count, string? Style, string? Stance, bool Damage,
-    string? Label) : PlanGoal(Id);
+    string? Label) : PlanGoal(Id)
+{
+    public int? MinHit { get; init; }
+}
 
 /// <summary>A checklist line with no time (equip X, a condition the planner can't model).</summary>
 public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
@@ -155,8 +159,12 @@ public sealed record PlanPassive(string Key, string Lane, string LaneName, strin
 public sealed record PlanPassiveReport(string Lane, string Name, string Kind, double Hours, double Waited,
     IReadOnlyDictionary<string, double> Gave, IReadOnlyDictionary<string, double> Took, IReadOnlyDictionary<string, double> Xp);
 
-/// <summary>A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by.</summary>
-public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key);
+/// <summary>
+/// A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by. <see cref="Gives"/>:
+/// its drops per hour; <see cref="Costs"/>: what it uses per hour (food, ammo, runes, potions); null: unknown.
+/// </summary>
+public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key,
+    IReadOnlyDictionary<string, double>? Gives = null, IReadOnlyDictionary<string, double>? Costs = null);
 
 /// <summary>
 /// An enemy that drops an item, fought with the current gear: kills, XP per skill, every drop and what the fight uses
@@ -165,8 +173,10 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 /// <see cref="Loadout"/>: a key the caller can show the loadout by when the rates come from a searched best loadout
 /// (else the current gear).
 /// <see cref="Hitpoints"/>: the enemy's max HP (the damage one kill deals), 0 when unknown.
+/// <see cref="BigHitsPerHour"/>: hits per hour of at least the task's minimum damage (single-hit tasks only).
 public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
-    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0);
+    IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0,
+    double BigHitsPerHour = 0);
 
 /// <summary>A calculator row that produces an item.</summary>
 public sealed record PlanProducer(string Skill, string RowId);
@@ -202,9 +212,10 @@ public interface IPlanRates
     /// <summary>
     /// The likeliest of these enemies (in areas you can enter) for a kill or damage task, each with the best loadout you own
     /// for the style and stance given (null: any). Only a few are searched (each search takes seconds).
+    /// <paramref name="minHit"/>: a single-hit task: loadouts ranked by hits of at least that damage per hour.
     /// </summary>
     IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
-        Action<string, int, int>? progress, CancellationToken cancel) => [];
+        Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null) => [];
 
     /// <summary>
     /// Passive producers of the item at the plan's levels (<paramref name="xp"/>): Farming recipes on the plots the plan may

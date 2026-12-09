@@ -18,7 +18,12 @@ public sealed record TrainRequest(
 
 /// <summary>A place to train: XpBySkill per hour (every skill the fight gives XP to, Prayer included), Masters (Slayer) that give the task.</summary>
 public sealed record TrainSpotDto(ObjectRefDto Enemy, string? Area, int CombatLevel, IReadOnlyList<ObjectRefDto> Masters,
-    double XpPerHour, double ScreenXpPerHour, IReadOnlyDictionary<string, double> XpBySkill, OptimizeCandidateDto Best, OptimizeCandidateDto? Alternative);
+    double XpPerHour, double ScreenXpPerHour, IReadOnlyDictionary<string, double> XpBySkill, OptimizeCandidateDto Best, OptimizeCandidateDto? Alternative)
+{
+    /// <summary>The best loadout's simulated run (the planner's supplies and drops); not sent to the UI.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Melvor.Calc.RunSummary? Run { get; init; }
+}
 
 /// <summary>Phase: "starting", "screening", "simulating", "done"; Done/Total within the phase.</summary>
 public sealed record TrainStatusDto(string JobId, string Phase, int Done, int Total, double ElapsedMs, IReadOnlyList<TrainSpotDto> Spots,
@@ -208,6 +213,6 @@ internal sealed partial class SimView
         var e = s.Target.Enemy;
         return new TrainSpotDto(lk.Ref("Enemy", e.Id) with { Icon = e.Icon }, s.Target.Area?.DisplayName ?? s.Target.Area?.Id, enemies.CombatLevel(e),
             s.Target.Masters.Select(m => lk.Ref("SlayerMaster", m)).ToList(), s.XpPerHour, s.ScreenXpPerHour, xp,
-            CandidateDto(s.Best, ctx), s.Alternative is null ? null : CandidateDto(s.Alternative, ctx));
+            CandidateDto(s.Best, ctx), s.Alternative is null ? null : CandidateDto(s.Alternative, ctx)) { Run = s.Best.Run };
     }
 }

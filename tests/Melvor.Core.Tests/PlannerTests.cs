@@ -69,13 +69,16 @@ public class PlannerTests
         public double? UnitHours(string itemId) => Hours.TryGetValue(itemId, out var h) ? h : null;
 
         public List<PlanCombatSource> Fights { get; } = [];
+        /// <summary>The training spot's drops and supplies per hour (null: none).</summary>
+        public Dictionary<string, double>? SpotGives { get; set; }
+        public Dictionary<string, double>? SpotCosts { get; set; }
         public List<PlanPassive> PassiveList { get; } = [];
 
         public IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp) =>
             PassiveList.Where(p => p.Gives.ContainsKey(itemId)).ToList();
 
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
-            Action<string, int, int>? progress, CancellationToken cancel) => Fights.Where(f => enemies.Contains(f.EnemyId)).ToList();
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null) => Fights.Where(f => enemies.Contains(f.EnemyId)).ToList();
 
         public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel) =>
             Fights.Where(f => f.Gives.ContainsKey(itemId)).ToList();
@@ -85,7 +88,7 @@ public class PlannerTests
         {
             progress?.Invoke("training", 1, 2);
             progress?.Invoke("training", 2, 2);
-            return new PlanCombatSpot(skills.ToDictionary(s => s, _ => 10_000.0), "spot:" + string.Join(",", skills));
+            return new PlanCombatSpot(skills.ToDictionary(s => s, _ => 10_000.0), "spot:" + string.Join(",", skills), SpotGives, SpotCosts);
         }
 
         internal static Dictionary<string, double> D(params (string K, double V)[] kv) => kv.ToDictionary(x => x.K, x => x.V, StringComparer.Ordinal);
@@ -453,6 +456,56 @@ public class PlannerTests
         Assert.Equal("a", step.Enemy);
         Assert.Equal(1, step.Hours, 6);
         Assert.Equal(100, step.Kills, 6);
+    }
+
+    [Fact]
+    public void Kill_goal_still_fights_when_a_supply_has_no_known_source()
+    {
+        var rates = new FakeRates();
+        // "bolts": not in the bank, no producer, no unit hours: the fight is still planned, the bolts listed to get.
+        rates.Fights.Add(new PlanCombatSource("a", "A", 100, D(), D(), D(("bolts", 50))));
+        var plan = new Planner(rates, Xp(), D()).Run([new KillGoal("g", ["a"], 200, null, null, false, null)]);
+        var step = plan.Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal("a", step.Enemy);
+        Assert.Equal(2, step.Hours, 6);
+        Assert.Equal(100, step.Consumed["bolts"], 6);
+    }
+
+    [Fact]
+    public void Single_hit_goal_counts_big_hits_per_kill()
+    {
+        var rates = new FakeRates();
+        // A: 100 kills/h, 50 big hits/h (0.5 per kill); B: 50 kills/h, 100 big hits/h (2 per kill): B lands 300 sooner.
+        rates.Fights.Add(new PlanCombatSource("a", "A", 100, D(), D(), D(), BigHitsPerHour: 50));
+        rates.Fights.Add(new PlanCombatSource("b", "B", 50, D(), D(), D(), BigHitsPerHour: 100));
+        rates.Fights.Add(new PlanCombatSource("c", "C", 500, D(), D(), D()));
+        var step = new Planner(rates, Xp(), D()).Run([new KillGoal("g", ["a", "b", "c"], 300, null, "MelvorBase:Crush", false, null) { MinHit = 70 }]).Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal("b", step.Enemy);
+        Assert.Equal(3, step.Hours, 6);
+        Assert.Equal(150, step.Kills, 6);
+        Assert.Contains("hits of ≥ 70", step.Title);
+    }
+
+    [Fact]
+    public void Combat_level_goal_spends_the_spots_supplies_and_banks_its_drops()
+    {
+        var rates = new FakeRates
+        {
+            SpotCosts = D(("food", 100), ("arrows", 1000)),
+            SpotGives = D(("bones", 10)),
+        };
+        var plan = new Planner(rates, Xp(), D(("food", 10_000), ("arrows", 100))).Run([new CombatLevelGoal("g", ["MelvorBase:Ranged"], 10, null, null)]);
+        var step = plan.Steps[0];
+        double h = step.Hours;
+        Assert.True(h > 0);
+        Assert.Equal(100 * h, step.Consumed["food"], 6);
+        Assert.Equal(1000 * h, step.Consumed["arrows"], 6);
+        Assert.Equal(100 * h, step.FromBank["food"], 6);
+        // No way to make arrows: the bank's 100 are used, the rest goes to the shopping list.
+        Assert.Equal(1000 * h - 100, plan.Shopping.Single(x => x.ItemId == "arrows").Quantity, 6);
+        Assert.Equal(10 * h, step.Produced["bones"], 6);
     }
 
     [Fact]
