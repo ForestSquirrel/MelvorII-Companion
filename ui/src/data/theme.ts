@@ -14,6 +14,7 @@ export const THEMES: ThemeInfo[] = [
   { id: "royal", name: "Royal velvet", bg: "#160b10", accent: "#e6c068" },
   { id: "runic", name: "Runic abyss", bg: "#071214", accent: "#3ee6e0" },
   { id: "terminal", name: "Terminal", bg: "#050a06", accent: "#39ff6a" },
+  { id: "heavens", name: "Heavenly flame", bg: "#060e0d", accent: "#3fe0b0" },
   { id: "frost", name: "Frostbite", bg: "#eef4f8", accent: "#0e7490" },
   { id: "sakura", name: "Sakura", bg: "#fdf6f7", accent: "#be185d" },
   { id: "blue", name: "Borring blue", bg: "#0f1319", accent: "#7aa2f7" },
