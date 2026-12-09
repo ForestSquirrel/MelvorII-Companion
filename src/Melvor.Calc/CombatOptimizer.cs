@@ -519,6 +519,29 @@ public static class CombatOptimizer
             : dungeon ? c.Run.DungeonsPerHour : c.Run.KillsPerHour;
     }
 
+    /// <summary>
+    /// The search without these items: gone from every slot's pool (ammo, toolbelt potions…) and the starting loadout, and no
+    /// spell or imbuement whose runes include one. A pin to one of them is dropped (the slot is searched instead).
+    /// </summary>
+    public static OptimizerInput Without(OptimizerInput input, IReadOnlySet<string> items)
+    {
+        if (items.Count == 0) return input;
+        var data = input.Data;
+        bool UsesRune(string type, string id) => data.Get(type, id) is { } o && o.Json.TryGetProperty("RuneCosts", out var rc)
+            && rc.ValueKind == JsonValueKind.Array && rc.EnumerateArray().Any(x => ActionCtx.Str(x, "Item") is { } r && items.Contains(r));
+        var slots = input.Slots.Select(sl => sl with
+        {
+            Pool = sl.Pool.Where(id => !items.Contains(id) && !(sl.SlotId == ImbuementKey && UsesRune("Imbuement", id))).ToList(),
+        }).ToList();
+        return input with
+        {
+            Slots = slots,
+            Start = input.Start.Where(kv => !items.Contains(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
+            Pinned = input.Pinned.Where(kv => kv.Value is null || !items.Contains(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
+            Spells = input.Spells.Where(sp => !UsesRune("MagicSpell", sp)).ToList(),
+        };
+    }
+
     /// <summary>A toolbelt item that is used up (ConsumesOn triggers): potions, not belts.</summary>
     private static bool Consumable(GameData data, string itemId) =>
         data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object

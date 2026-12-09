@@ -161,10 +161,18 @@ public sealed record PlanPassiveReport(string Lane, string Name, string Kind, do
 
 /// <summary>
 /// A training spot: XP per hour per skill, and a key the caller can show the spot (enemy, loadout) by. <see cref="Gives"/>:
-/// its drops per hour; <see cref="Costs"/>: what it uses per hour (food, ammo, runes, potions); null: unknown.
+/// its drops per hour; <see cref="Costs"/>: what it uses per hour (ammo, runes, potions); <see cref="FoodHp"/>: its food
+/// (the planner picks which); null: unknown.
 /// </summary>
 public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key,
-    IReadOnlyDictionary<string, double>? Gives = null, IReadOnlyDictionary<string, double>? Costs = null);
+    IReadOnlyDictionary<string, double>? Gives = null, IReadOnlyDictionary<string, double>? Costs = null, PlanFoodNeed? FoodHp = null)
+{
+    /// <summary>
+    /// The same spot with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when the
+    /// spot's own already are, or none was found. The planner takes the one faster in total time (supplies made counted).
+    /// </summary>
+    public PlanCombatSpot? Stocked { get; init; }
+}
 
 /// <summary>
 /// An enemy that drops an item, fought with the current gear: kills, XP per skill, every drop and what the fight uses
@@ -174,9 +182,29 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 /// (else the current gear).
 /// <see cref="Hitpoints"/>: the enemy's max HP (the damage one kill deals), 0 when unknown.
 /// <see cref="BigHitsPerHour"/>: hits per hour of at least the task's minimum damage (single-hit tasks only).
+/// <see cref="FoodHp"/>: food per hour, as HP eaten (see <see cref="PlanFoodNeed"/>); not in <see cref="Costs"/>: the planner picks the food.
 public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0,
-    double BigHitsPerHour = 0);
+    double BigHitsPerHour = 0, PlanFoodNeed? FoodHp = null)
+{
+    /// <summary>
+    /// The same enemy with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when this
+    /// one's already are, or none was found. The planner takes the one faster in total time (supplies made counted).
+    /// </summary>
+    public PlanCombatSource? Stocked { get; init; }
+
+    /// <summary>This is such a stocked variant: its loadout leaves out consumables the bank was short of.</summary>
+    public bool BankSupplies { get; init; }
+}
+
+/// <summary>
+/// A fight's food: <see cref="PerHour"/> HP a hour from food (eaten items × <see cref="PlanFood.Hp"/>), and the food it was
+/// simulated with (<see cref="Food"/>, worth <see cref="FoodItemHp"/> per item: the fallback when no other can be had).
+/// </summary>
+public sealed record PlanFoodNeed(double PerHour, string? Food, double FoodItemHp);
+
+/// <summary>A combat food: HP one eaten item is worth (heal per food ÷ (1 − preservation chance)).</summary>
+public sealed record PlanFood(string ItemId, double Hp);
 
 /// <summary>A calculator row that produces an item.</summary>
 public sealed record PlanProducer(string Skill, string RowId);
@@ -222,6 +250,9 @@ public interface IPlanRates
     /// use, the save's pastures; unavailable ones carry a hint (another animal in one pasture…).
     /// </summary>
     IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp) => [];
+
+    /// <summary>Every combat food, with the HP one eaten item is worth (for picking what a fight eats).</summary>
+    IReadOnlyList<PlanFood> Foods() => [];
 
     /// <summary>An Agility technique's name and level cap (null: unknown technique).</summary>
     (string Name, int Cap)? Technique(string techniqueId) => null;

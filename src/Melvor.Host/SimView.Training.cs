@@ -23,6 +23,10 @@ public sealed record TrainSpotDto(ObjectRefDto Enemy, string? Area, int CombatLe
     /// <summary>The best loadout's simulated run (the planner's supplies and drops); not sent to the UI.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Melvor.Calc.RunSummary? Run { get; init; }
+
+    /// <summary>The enemy (area, masters) the spot trains on, for a search again on it; not sent to the UI.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TrainingTarget? Target { get; init; }
 }
 
 /// <summary>Phase: "starting", "screening", "simulating", "done"; Done/Total within the phase.</summary>
@@ -164,6 +168,17 @@ internal sealed partial class SimView
     }
 
     /// <summary>
+    /// The planner's training spot searched again on the same enemy without some items (consumables the bank is short of);
+    /// null when nothing fights it then.
+    /// </summary>
+    internal TrainSpotDto? TrainingSpotWithout(IReadOnlyList<string> skills, TrainingTarget target, IReadOnlySet<string> exclude, CancellationToken cancel)
+    {
+        var (input, ctx, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, LockedSlotPins(), null, Simulate: 6));
+        var best = CombatTrainer.Best(input with { Template = CombatOptimizer.Without(input.Template, exclude) }, target, cancel);
+        return best is null ? null : SpotDto(new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0), ctx);
+    }
+
+    /// <summary>
     /// Pins (empty) for every equipment and combat toolbelt slot the save hasn't unlocked yet (Ring Slot 2, utility
     /// slots…), as the Combat sim pins them by default, so a search never fills a slot you can't use.
     /// </summary>
@@ -213,6 +228,6 @@ internal sealed partial class SimView
         var e = s.Target.Enemy;
         return new TrainSpotDto(lk.Ref("Enemy", e.Id) with { Icon = e.Icon }, s.Target.Area?.DisplayName ?? s.Target.Area?.Id, enemies.CombatLevel(e),
             s.Target.Masters.Select(m => lk.Ref("SlayerMaster", m)).ToList(), s.XpPerHour, s.ScreenXpPerHour, xp,
-            CandidateDto(s.Best, ctx), s.Alternative is null ? null : CandidateDto(s.Alternative, ctx)) { Run = s.Best.Run };
+            CandidateDto(s.Best, ctx), s.Alternative is null ? null : CandidateDto(s.Alternative, ctx)) { Run = s.Best.Run, Target = s.Target };
     }
 }
