@@ -1452,8 +1452,10 @@ export interface PlanGoal {
   /** Kill goals: only this combat style / attack stance (ids), when the task names them. */
   style?: string;
   stance?: string;
-  /** Kill goals: count kills (default) or damage dealt. */
-  measure?: "kills" | "damage";
+  /** Kill goals: count kills (default), damage dealt, or hits of at least `minHit` damage. */
+  measure?: "kills" | "damage" | "hits";
+  /** Kill goals measured in "hits": the least damage one hit must deal to count. */
+  minHit?: number;
   /** Technique goals: the Agility technique (id) to bring to `target`. */
   technique?: string;
   text?: string;

@@ -69,13 +69,20 @@ public class PlannerTests
         public double? UnitHours(string itemId) => Hours.TryGetValue(itemId, out var h) ? h : null;
 
         public List<PlanCombatSource> Fights { get; } = [];
+        /// <summary>The training spot's drops and supplies per hour (null: none).</summary>
+        public Dictionary<string, double>? SpotGives { get; set; }
+        public Dictionary<string, double>? SpotCosts { get; set; }
+        public PlanFoodNeed? SpotFood { get; set; }
+        public PlanCombatSpot? SpotStocked { get; set; }
+        public List<PlanFood> FoodList { get; } = [];
+        public IReadOnlyList<PlanFood> Foods() => FoodList;
         public List<PlanPassive> PassiveList { get; } = [];
 
         public IReadOnlyList<PlanPassive> Passives(string itemId, IReadOnlyDictionary<string, double> xp) =>
             PassiveList.Where(p => p.Gives.ContainsKey(itemId)).ToList();
 
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
-            Action<string, int, int>? progress, CancellationToken cancel) => Fights.Where(f => enemies.Contains(f.EnemyId)).ToList();
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null) => Fights.Where(f => enemies.Contains(f.EnemyId)).ToList();
 
         public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel) =>
             Fights.Where(f => f.Gives.ContainsKey(itemId)).ToList();
@@ -85,7 +92,10 @@ public class PlannerTests
         {
             progress?.Invoke("training", 1, 2);
             progress?.Invoke("training", 2, 2);
-            return new PlanCombatSpot(skills.ToDictionary(s => s, _ => 10_000.0), "spot:" + string.Join(",", skills));
+            return new PlanCombatSpot(skills.ToDictionary(s => s, _ => 10_000.0), "spot:" + string.Join(",", skills), SpotGives, SpotCosts, SpotFood)
+            {
+                Stocked = SpotStocked,
+            };
         }
 
         internal static Dictionary<string, double> D(params (string K, double V)[] kv) => kv.ToDictionary(x => x.K, x => x.V, StringComparer.Ordinal);
@@ -453,6 +463,140 @@ public class PlannerTests
         Assert.Equal("a", step.Enemy);
         Assert.Equal(1, step.Hours, 6);
         Assert.Equal(100, step.Kills, 6);
+    }
+
+    [Fact]
+    public void Kill_goal_still_fights_when_a_supply_has_no_known_source()
+    {
+        var rates = new FakeRates();
+        // "bolts": not in the bank, no producer, no unit hours: the fight is still planned, the bolts listed to get.
+        rates.Fights.Add(new PlanCombatSource("a", "A", 100, D(), D(), D(("bolts", 50))));
+        var plan = new Planner(rates, Xp(), D()).Run([new KillGoal("g", ["a"], 200, null, null, false, null)]);
+        var step = plan.Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal("a", step.Enemy);
+        Assert.Equal(2, step.Hours, 6);
+        Assert.Equal(100, step.Consumed["bolts"], 6);
+    }
+
+    [Fact]
+    public void Single_hit_goal_counts_big_hits_per_kill()
+    {
+        var rates = new FakeRates();
+        // A: 100 kills/h, 50 big hits/h (0.5 per kill); B: 50 kills/h, 100 big hits/h (2 per kill): B lands 300 sooner.
+        rates.Fights.Add(new PlanCombatSource("a", "A", 100, D(), D(), D(), BigHitsPerHour: 50));
+        rates.Fights.Add(new PlanCombatSource("b", "B", 50, D(), D(), D(), BigHitsPerHour: 100));
+        rates.Fights.Add(new PlanCombatSource("c", "C", 500, D(), D(), D()));
+        var step = new Planner(rates, Xp(), D()).Run([new KillGoal("g", ["a", "b", "c"], 300, null, "MelvorBase:Crush", false, null) { MinHit = 70 }]).Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal("b", step.Enemy);
+        Assert.Equal(3, step.Hours, 6);
+        Assert.Equal(150, step.Kills, 6);
+        Assert.Contains("hits of ≥ 70", step.Title);
+    }
+
+    [Fact]
+    public void Combat_level_goal_spends_the_spots_supplies_and_banks_its_drops()
+    {
+        var rates = new FakeRates
+        {
+            SpotCosts = D(("food", 100), ("arrows", 1000)),
+            SpotGives = D(("bones", 10)),
+        };
+        var plan = new Planner(rates, Xp(), D(("food", 10_000), ("arrows", 100))).Run([new CombatLevelGoal("g", ["MelvorBase:Ranged"], 10, null, null)]);
+        var step = plan.Steps[0];
+        double h = step.Hours;
+        Assert.True(h > 0);
+        Assert.Equal(100 * h, step.Consumed["food"], 6);
+        Assert.Equal(1000 * h, step.Consumed["arrows"], 6);
+        Assert.Equal(100 * h, step.FromBank["food"], 6);
+        // No way to make arrows: the bank's 100 are used, the rest goes to the shopping list.
+        Assert.Equal(1000 * h - 100, plan.Shopping.Single(x => x.ItemId == "arrows").Quantity, 6);
+        Assert.Equal(10 * h, step.Produced["bones"], 6);
+    }
+
+    /// <summary>Foods: "shrimp" 100 HP (0.001 h to make), "glowfin" 500 HP (0.01 h), "cake" 300 HP (can't be made).</summary>
+    private static FakeRates FoodRates()
+    {
+        var rates = new FakeRates();
+        rates.FoodList.AddRange([new PlanFood("shrimp", 100), new PlanFood("glowfin", 500), new PlanFood("cake", 300)]);
+        rates.Hours["shrimp"] = 0.001; // 1e-5 h per HP
+        rates.Hours["glowfin"] = 0.01; // 2e-5 h per HP
+        return rates;
+    }
+
+    [Fact]
+    public void Fight_food_comes_from_the_bank_first_then_the_food_fastest_per_hp()
+    {
+        var rates = FoodRates();
+        // 10 kills/h, 30,000 HP of food an hour (simulated with glowfin), 4 hours: 120,000 HP.
+        rates.Fights.Add(new PlanCombatSource("a", "A", 10, D(), D(), D(), FoodHp: new PlanFoodNeed(30_000, "glowfin", 500)));
+        // Cake: 300 × 300 = 90,000 HP (3 hours): used; the 30,000 HP left made as shrimp (fastest per HP), not glowfin.
+        var step = new Planner(rates, Xp(), D(("cake", 300))).Run([new KillGoal("g", ["a"], 40, null, null, false, null)]).Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal(300, step.Consumed["cake"], 6);
+        Assert.Equal(300, step.Consumed["shrimp"], 6);
+        Assert.False(step.Consumed.ContainsKey("glowfin"));
+    }
+
+    [Fact]
+    public void Fight_food_skips_bank_food_that_lasts_under_an_hour()
+    {
+        var rates = FoodRates();
+        rates.Fights.Add(new PlanCombatSource("a", "A", 10, D(), D(), D(), FoodHp: new PlanFoodNeed(30_000, "glowfin", 500)));
+        // 50 cakes = 15,000 HP: half an hour: not worth switching to; all 120,000 HP as shrimp.
+        var step = new Planner(rates, Xp(), D(("cake", 50))).Run([new KillGoal("g", ["a"], 40, null, null, false, null)]).Steps[0];
+        Assert.False(step.Consumed.ContainsKey("cake"));
+        Assert.Equal(1200, step.Consumed["shrimp"], 6);
+    }
+
+    [Fact]
+    public void Kill_goal_takes_the_stocked_loadout_when_making_supplies_is_slower()
+    {
+        var rates = new FakeRates();
+        rates.Hours["rune arrows"] = 0.01; // 36 s each to make
+        // Fastest: 200 kills/h on 1,000 rune arrows/h (none in the bank); stocked: 150 kills/h on bronze arrows the bank has.
+        rates.Fights.Add(new PlanCombatSource("a", "A", 200, D(), D(), D(("rune arrows", 1000)))
+        {
+            Stocked = new PlanCombatSource("a", "A", 150, D(), D(), D(("bronze arrows", 800))) { BankSupplies = true },
+        });
+        var step = new Planner(rates, Xp(), D(("bronze arrows", 100_000))).Run([new KillGoal("g", ["a"], 300, null, null, false, null)]).Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal(2, step.Hours, 6);
+        Assert.Equal(1600, step.Consumed["bronze arrows"], 6);
+        Assert.False(step.Consumed.ContainsKey("rune arrows"));
+        Assert.Contains(step.Notes, n => n.Contains("short of"));
+    }
+
+    [Fact]
+    public void Kill_goal_keeps_the_fastest_loadout_when_its_supplies_are_quick_to_make()
+    {
+        var rates = new FakeRates();
+        rates.Hours["rune arrows"] = 1e-6;
+        rates.Fights.Add(new PlanCombatSource("a", "A", 200, D(), D(), D(("rune arrows", 1000)))
+        {
+            Stocked = new PlanCombatSource("a", "A", 150, D(), D(), D(("bronze arrows", 800))) { BankSupplies = true },
+        });
+        var step = new Planner(rates, Xp(), D(("bronze arrows", 100_000))).Run([new KillGoal("g", ["a"], 300, null, null, false, null)]).Steps[0];
+        Assert.Equal(1.5, step.Hours, 6);
+        Assert.False(step.Consumed.ContainsKey("bronze arrows"));
+    }
+
+    [Fact]
+    public void Combat_level_goal_trains_with_bank_supplies_when_sooner()
+    {
+        var rates = new FakeRates
+        {
+            SpotCosts = D(("runes", 5000)),
+            // Half the XP, on runes the bank has plenty of.
+            SpotStocked = new PlanCombatSpot(new Dictionary<string, double> { ["MelvorBase:Magic"] = 5_000 }, "stocked", null, D(("air runes", 1000))),
+        };
+        rates.Hours["runes"] = 0.01;
+        var step = new Planner(rates, Xp(), D(("air runes", 1e7))).Run([new CombatLevelGoal("g", ["MelvorBase:Magic"], 20, null, null)]).Steps[0];
+        Assert.True(step.Reached);
+        Assert.Equal("stocked", step.CombatSpot);
+        Assert.True(step.Consumed.ContainsKey("air runes"));
+        Assert.False(step.Consumed.ContainsKey("runes"));
     }
 
     [Fact]

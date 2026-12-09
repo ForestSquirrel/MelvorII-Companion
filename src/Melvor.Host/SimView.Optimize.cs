@@ -50,16 +50,18 @@ internal sealed partial class SimView
 
     /// <summary>
     /// The planner's "find best loadout" for one enemy: items you own, slots you haven't unlocked kept empty, best by kills
-    /// per hour; <paramref name="style"/> / <paramref name="stance"/>: only that combat style or attack stance (null: any).
+    /// per hour (<paramref name="bigHitAt"/>: by hits per hour of at least that damage); <paramref name="style"/> / <paramref name="stance"/>:
+    /// only that combat style or attack stance (null: any); <paramref name="exclude"/>: items it may not use (see <see cref="CombatOptimizer.Without"/>).
     /// The loadout and its simulated run (kills, drops, uses, XP per hour); null when nothing can fight it.
     /// </summary>
     internal (OptimizeCandidateDto Loadout, RunSummary Run)? BestLoadout(string enemyId, Action<OptimizerProgress>? progress, CancellationToken cancel,
-        string? style = null, string? stance = null)
+        string? style = null, string? stance = null, int? bigHitAt = null, IReadOnlySet<string>? exclude = null)
     {
         var t = Target(enemyId);
         if (t is null) return null;
         var ctx = PrepareOptimizer(new OptimizeRequest(enemyId, null, "owned", false, LockedSlotPins(), stance, style, null), t.Value.Enemy, t.Value.Area);
-        var best = CombatOptimizer.Find(ctx.Input, cancel, progress).Best.FirstOrDefault();
+        var input = exclude is { Count: > 0 } ? CombatOptimizer.Without(ctx.Input, exclude) : ctx.Input;
+        var best = CombatOptimizer.Find(input with { BigHitAt = bigHitAt }, cancel, progress).Best.FirstOrDefault();
         return best is null ? null : (CandidateDto(best, ctx), best.Run);
     }
 

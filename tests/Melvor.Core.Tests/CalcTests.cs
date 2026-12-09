@@ -387,6 +387,32 @@ public class SkillCalcTests
     }
 
     [GameDataFact]
+    public void Optimizer_without_items_drops_them_and_spells_using_their_runes()
+    {
+        var data = TestEnv.Data;
+        var input = new OptimizerInput(data, new Dictionary<string, int>(), new ModifierSet(), data.OfType("Enemy").First(), null,
+            [new OptimizerSlot("MelvorBase:Ammo", "Ammo", ["MelvorBase:BronzeArrows", "MelvorBase:IronArrows"])],
+            new Dictionary<string, string?> { ["MelvorBase:Helmet"] = null }, new Dictionary<string, string> { ["MelvorBase:Ammo"] = "MelvorBase:BronzeArrows" },
+            null, null, null, ["MelvorBase:AirStrike", "MelvorBase:WaterStrike"]);
+        var cut = CombatOptimizer.Without(input, new HashSet<string> { "MelvorBase:BronzeArrows", "MelvorBase:AirRune" });
+        Assert.Equal(["MelvorBase:IronArrows"], cut.Slots[0].Pool);
+        Assert.Empty(cut.Start);
+        Assert.Equal(["MelvorBase:WaterStrike"], cut.Spells);
+        Assert.True(cut.Pinned.ContainsKey("MelvorBase:Helmet")); // empty pins stay
+    }
+
+    [GameDataFact]
+    public void Sightings_logs_are_spent_per_rock_hit_only_on_their_own_rock()
+    {
+        var belt = new Dictionary<string, (string, int)> { ["MelvorBase:MiningSightingsLog"] = ("MelvorBase:StarfallSightingsLog", 0) };
+        var star = TestEnv.Data.Get("MiningRecipe", "MelvorBase:FallenStar")!;
+        var golden = TestEnv.Data.Get("MiningRecipe", "MelvorBase:GoldenFallenStar")!;
+        var use = Assert.Single(ToolbeltUse.For(TestEnv.Data, new ModifierSet(), "MelvorBase:Mining", belt, star));
+        Assert.Equal(("MiningMineRock", 1.0), (use.Trigger, use.PerEvent));
+        Assert.Empty(ToolbeltUse.For(TestEnv.Data, new ModifierSet(), "MelvorBase:Mining", belt, golden));
+    }
+
+    [GameDataFact]
     public void Consumable_tools_follow_their_trigger_filters()
     {
         var belt = new Dictionary<string, (string, int)> { ["MelvorBase:CookingGloves"] = ("MelvorBase:RabbitOvenMitts", 500) };

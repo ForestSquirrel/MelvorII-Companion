@@ -22,7 +22,7 @@ public sealed record CombatSetupInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, CombatLoadout Loadout, ModifierSet PlayerMods,
     GameObject Enemy, GameObject? Area, CombatFood? Food, string? ImbuementId = null,
     IReadOnlyDictionary<string, long>? Supplies = null, IReadOnlyDictionary<string, string>? Toolbelt = null,
-    IReadOnlyDictionary<string, int>? SlayerKillsLeft = null);
+    IReadOnlyDictionary<string, int>? SlayerKillsLeft = null, int? BigHitAt = null);
 
 /// <summary>Totals of a combat run (counts, damage by cause, resources, XP, drops, effect uptime).</summary>
 public sealed class CombatTally
@@ -32,6 +32,11 @@ public sealed class CombatTally
     public double FoodEaten, FoodHealed, PrayerPoints, PrayerXp;
     /// <summary>Slayer task progress made (kills on a task, 2 on a doubling roll).</summary>
     public long SlayerTaskKills;
+    /// <summary>
+    /// Damage the player dealt in one go of at least <see cref="CombatSetupInput.BigHitAt"/> (what the enemy lost, so capped
+    /// by its HP left), as SingleHitDamageGoal counts them; 0 when no threshold is set.
+    /// </summary>
+    public long BigHits;
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> DamageTaken = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Healed = new(StringComparer.Ordinal);
@@ -1136,7 +1141,11 @@ public sealed class CombatEngine
             CombatTally.Add(Tally.DamageTaken, cause, num);
             if (cause == "Attacks" && num > Tally.MaxHitTaken) Tally.MaxHitTaken = num;
         }
-        else CombatTally.Add(Tally.DamageDealt, cause, num);
+        else
+        {
+            CombatTally.Add(Tally.DamageDealt, cause, num);
+            if (source.IsPlayer && _in.BigHitAt is { } big && num >= big) Tally.BigHits++;
+        }
         if (target.Hp != old)
         {
             if (target.IsPlayer && target.Hp != 0) AutoEat();

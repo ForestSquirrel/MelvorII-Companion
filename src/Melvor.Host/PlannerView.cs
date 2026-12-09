@@ -16,7 +16,8 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
     double? Quantity = null, bool? UseBank = null, IReadOnlyList<string>? Skills = null, Dictionary<string, double>? XpPerHour = null,
     string? Text = null, string? Label = null, string? Group = null, string? GroupLabel = null, IReadOnlyList<string>? BestLoadout = null,
     Dictionary<string, string>? Sources = null, Dictionary<string, Dictionary<string, string>>? Options = null,
-    IReadOnlyList<string>? Enemies = null, string? Style = null, string? Stance = null, string? Measure = null, string? Technique = null);
+    IReadOnlyList<string>? Enemies = null, string? Style = null, string? Stance = null, string? Measure = null, string? Technique = null,
+    int? MinHit = null);
 
 /// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
 /// HoursPerUnit: hours per item with its inputs from scratch (what the planner compares); Kind: row, enemy, shop, open, upgrade;
@@ -133,7 +134,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
             var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
-                req.AlwaysBestLoadout, belts, Setup(req.Farming));
+                req.AlwaysBestLoadout, belts, Setup(req.Farming), bank);
             var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
             var planner = new Planner(rates, state.Xp, bank, cancel, lists, req.Overnight, req.FightSupplies, save.Current.ReadAgilityTechniques());
             var result = planner.Run(goals, p =>
@@ -169,7 +170,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         && Melvor.Calc.ActionCtx.Str(eq, "AmmoType") is not null;
 
     /// <summary>A toolbelt item spent as it is used (a potion): stackable with ConsumesOn triggers.</summary>
-    private bool Consumable(string itemId) =>
+    private bool Consumable(string itemId) => Consumable(lk, itemId);
+
+    private static bool Consumable(Lookups lk, string itemId) =>
         lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
         && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.ValueKind == System.Text.Json.JsonValueKind.Object
         && tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == System.Text.Json.JsonValueKind.True
@@ -247,7 +250,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true),
         "technique" => new TechniqueGoal(g.Id, GameData.Qualify("MelvorBase", g.Technique ?? ""), g.Target ?? 1) { UseBank = g.UseBank ?? true },
         "kill" => new KillGoal(g.Id, (g.Enemies ?? []).Select(e => GameData.Qualify("MelvorBase", e)).ToList(), g.Count ?? 0,
-            g.Style, g.Stance, g.Measure == "damage", g.Label),
+            g.Style, g.Stance, g.Measure == "damage", g.Label) { MinHit = g.Measure == "hits" ? g.MinHit : null },
         "combat" => new CombatLevelGoal(g.Id, (g.Skills ?? []).Select(s => GameData.Qualify("MelvorBase", s)).ToList(), g.Target ?? 1,
             g.XpPerHour?.ToDictionary(kv => GameData.Qualify("MelvorBase", kv.Key), kv => kv.Value, StringComparer.Ordinal), g.Label),
         _ => new NoteGoal(g.Id, g.Text ?? g.Label ?? ""),
@@ -440,7 +443,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 double left = Math.Max(0, total - (r.Progress ?? 0));
                 if (left <= 0) continue;
                 goals.Add(new PlanGoalDto(Id(), "kill", Count: left, Label: r.Label, Group: group, GroupLabel: groupLabel,
-                    Enemies: fight.Enemies, Style: fight.Style, Stance: fight.Stance, Measure: fight.Damage ? "damage" : "kills"));
+                    Enemies: fight.Enemies, Style: fight.Style, Stance: fight.Stance, Measure: fight.MinHit is not null ? "hits" : fight.Damage ? "damage" : "kills",
+                    MinHit: fight.MinHit));
                 if (fight.Unplanned.Count > 0)
                     goals.Add(new PlanGoalDto(Id(), "note", Text: $"{r.Label}: also {string.Join(", ", fight.Unplanned)} (not planned)", Group: group, GroupLabel: groupLabel));
                 fight = null;
@@ -570,7 +574,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         System.Collections.Concurrent.ConcurrentDictionary<string, TrainSpotDto?> combatCache, string combatSignature,
         IReadOnlySet<string> bestFor,
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
-        bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup) : IPlanRates
+        bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
+        IReadOnlyDictionary<string, double> stock) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -610,7 +615,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (skillKey == "farming")
                 return _rows[key] = FarmTables(xp).Select(t => FarmRow(t.Table, t.Bare)).OfType<PlanRow>().ToList();
             if (skillKey == "ranching") return _rows[key] = RanchRow(xp) is { } rr ? [rr] : [];
-            var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
+            // A consumable toolbelt item a row requires (a Sightings Log for a Fallen Star) is an input like any other, not a lock.
+            var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal), canEquip: item => Consumable(lk, item));
             var table = calc.Table(skillKey, Opts(options), who);
             if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
             var rows = table is null ? [] : table.Rows.Select(r =>
@@ -618,6 +624,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 _rowInfo[skillKey + "|" + r.Id] = (r.Icon, calc.SourceType(skillKey) ?? "CalcRow");
                 return ToRow(r);
             }).ToList();
+            if (table is not null) WithRequiredTools(skillKey, options, who, table, rows);
             // Rows that spend toolbelt consumables (potions) also come without them: the planner takes the faster in total time.
             if (table is not null && SkillEntity(skillKey) is { } entity && belts.GetValueOrDefault(entity) is { Count: > 0 } belt)
             {
@@ -630,12 +637,64 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     foreach (var slot in slots) bare["tb:" + slot] = "none";
                     var withTools = table.Rows.Where(r => r.Costs.Any(c => c.When.StartsWith("toolbelt", StringComparison.Ordinal))).Select(r => r.Id)
                         .ToHashSet(StringComparer.Ordinal);
-                    if (calc.Table(skillKey, Opts(bare), who) is { } plain)
+                    // Not a row that can't be done without the item (a Fallen Star without its Sightings Log).
+                    string? type = calc.SourceType(skillKey);
+                    withTools.RemoveWhere(id => type is not null && RequiredTools(type, id, entity).Any());
+                    if (withTools.Count > 0 && calc.Table(skillKey, Opts(bare), who) is { } plain)
                         rows.AddRange(plain.Rows.Where(r => withTools.Contains(r.Id))
                             .Select(r => ToRow(r) with { Name = r.Name + " (no consumables)", Variant = PlanRow.NoPotion }));
                 }
             }
             return _rows[key] = rows;
+        }
+
+        /// <summary>
+        /// Rows that require a consumable toolbelt item not on the save's toolbelt (a Sightings Log, spent per rock mined): their
+        /// rates with it put in its slot, so it is a cost the plan takes from the bank (toolbelt stock joined it) or gets first.
+        /// </summary>
+        private void WithRequiredTools(string skillKey, IReadOnlyDictionary<string, string>? options, PlayerState who, CalcTableDto table, List<PlanRow> rows)
+        {
+            if (SkillEntity(skillKey) is not { } entity || calc.SourceType(skillKey) is not { } type) return;
+            var gated = new List<(string RowId, string Slot, string Item)>();
+            foreach (var r in table.Rows)
+                foreach (var (slot, item) in RequiredTools(type, r.Id, entity))
+                    if (!r.Costs.Any(c => c.Item.Id == item)) gated.Add((r.Id, slot, item));
+            foreach (var g in gated.GroupBy(x => (x.Slot, x.Item)))
+            {
+                var with = new Dictionary<string, string>(options ?? new Dictionary<string, string>(), StringComparer.Ordinal) { ["tb:" + g.Key.Slot] = g.Key.Item };
+                if (calc.Table(skillKey, Opts(with), who) is not { } t) continue;
+                foreach (var (rowId, _, _) in g)
+                {
+                    int at = rows.FindIndex(x => x.RowId == rowId && x.Variant is null);
+                    if (at >= 0 && t.Rows.FirstOrDefault(x => x.Id == rowId) is { } r) rows[at] = ToRow(r);
+                }
+            }
+        }
+
+        /// <summary>The consumable toolbelt items an action requires equipped (ToolbeltItemEquipped), with the skill's slot each fits.</summary>
+        private IEnumerable<(string Slot, string Item)> RequiredTools(string type, string rowId, string entity)
+        {
+            if (lk.Data.Get(type, rowId) is not { } action || !action.Json.TryGetProperty("Requirements", out var reqs)
+                || reqs.ValueKind != System.Text.Json.JsonValueKind.Array) yield break;
+            foreach (var req in reqs.EnumerateArray())
+            {
+                if (Melvor.Calc.ActionCtx.Str(req, "Type") != "MelvorBase:ToolbeltItemEquipped" || !req.TryGetProperty("Data", out var d)
+                    || Melvor.Calc.ActionCtx.Str(d, "Item") is not { } item || !Consumable(lk, item)) continue;
+                if (ToolSlot(entity, item) is { } slot) yield return (slot, item);
+            }
+        }
+
+        /// <summary>The skill's toolbelt slot an item fits (its FitsInSlot is the slot's FitsType), or null.</summary>
+        private string? ToolSlot(string entity, string itemId)
+        {
+            if (lk.Data.Get("Item", itemId) is not { } it || !it.Json.TryGetProperty("Capabilities", out var c)
+                || !c.TryGetProperty("MelvorBase:Toolbelt", out var tb) || Melvor.Calc.ActionCtx.Str(tb, "FitsInSlot") is not { } fits) return null;
+            if (lk.Data.Get(GameData.EntityConfigType, entity) is not { } cfg || !cfg.Json.TryGetProperty("ToolbeltSlots", out var ts)
+                || ts.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
+            foreach (var s in ts.EnumerateArray())
+                if (Melvor.Calc.ActionCtx.Str(s, "Id") is { } id && lk.Data.Get("ToolbeltSlot", id) is { } slot
+                    && Melvor.Calc.ActionCtx.Str(slot.Json, "FitsType") == fits) return id;
+            return null;
         }
 
         private readonly Dictionary<string, IReadOnlyList<PlanRecipe>> _recipes = new(StringComparer.Ordinal);
@@ -934,7 +993,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return reachable
                 .Select(e => bestFor.Contains(e.Id) || searched.Contains(e.Id) ? Best(e) : new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
                     e.XpBySkill ?? new Dictionary<string, double>(),
-                    Sum(e.Drops), Sum(e.Used), null, e.Hp))
+                    Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood())))
                 .ToList();
 
             // The enemy's rates with the best loadout you own (searched once per enemy and combat setup).
@@ -943,11 +1002,95 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 string key = e.Id + "|" + combatSignature;
                 if (!loadoutCache.TryGetValue(key, out var found))
                     loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing", p.Done, p.Total), cancel);
-                return FromRun(e, found, key);
+                return WithStocked(e, found, key, exclude => sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing (bank supplies)", p.Done, p.Total),
+                    cancel, exclude: exclude));
             }
         }
 
-        /// <summary>An enemy's rates from a searched loadout's run (0 kills when nothing could fight it); potions it uses are costs.</summary>
+        private string? _food;
+        private bool _foodRead;
+        private IReadOnlyList<PlanFood>? _foods;
+
+        /// <summary>The save's combat food (what the All enemies table fights with), read once per plan run.</summary>
+        private string? CurrentFood()
+        {
+            if (_foodRead) return _food;
+            _foodRead = true;
+            try { _food = combat.Resolve(new CombatRequest(null, null, null, null, null)).Food; } catch (Exception) { _food = null; }
+            return _food;
+        }
+
+        /// <summary>Every combat food with the HP one eaten item is worth in combat (heal per food with your modifiers ÷ (1 − preservation)).</summary>
+        public IReadOnlyList<PlanFood> Foods()
+        {
+            if (_foods is not null) return _foods;
+            Melvor.Core.Modifiers.ModifierSet mods;
+            try { mods = combat.Resolve(new CombatRequest(null, null, null, null, null)).WithoutFood; }
+            catch (Exception) { return _foods = []; }
+            var list = new List<PlanFood>();
+            foreach (var it in lk.Data.OfType("Item"))
+            {
+                if (!it.Json.TryGetProperty("Capabilities", out var c) || c.ValueKind != System.Text.Json.JsonValueKind.Object
+                    || !c.TryGetProperty("MelvorBase:Food", out _)) continue;
+                var (heal, _, pres) = Melvor.Calc.SurvivalInfo.FoodStats(mods, Melvor.Calc.CombatFight.Entity, it);
+                if (heal > 0) list.Add(new PlanFood(it.Id, heal / (1 - Math.Min(pres, 0.95))));
+            }
+            return _foods = list;
+        }
+
+        /// <summary>A fight's food as HP per hour: items eaten per hour × what one of its food is worth (null: none eaten).</summary>
+        private PlanFoodNeed? FoodNeed(double foodPerHour, string? food)
+        {
+            if (!(foodPerHour > 0) || !double.IsFinite(foodPerHour) || food is null) return null;
+            double hp = Foods().FirstOrDefault(f => f.ItemId == food)?.Hp ?? 0;
+            return hp > 0 ? new PlanFoodNeed(foodPerHour * hp, food, hp) : null;
+        }
+
+        /// <summary>Consumables a run uses (ammo, runes, potions) that the plan's starting stock has for under an hour of it.</summary>
+        private HashSet<string> Short(Melvor.Calc.RunSummary run) =>
+            run.UsedPerHour.Where(kv => kv.Value > 0 && double.IsFinite(kv.Value) && lk.Data.Get("Item", kv.Key) is not null
+                    && stock.GetValueOrDefault(kv.Key) < kv.Value)
+                .Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
+
+        /// <summary>
+        /// A loadout search again without the consumables the bank is short of (and those the new one is short of, a few rounds):
+        /// what the plan can fight with from stock. Null when the first already lasts, or nothing does.
+        /// </summary>
+        private T? StockedSearch<T>(Melvor.Calc.RunSummary run, Func<IReadOnlySet<string>, T?> search, Func<T, Melvor.Calc.RunSummary?> runOf) where T : class
+        {
+            var exclude = Short(run);
+            if (exclude.Count == 0) return null;
+            for (int round = 0; round < 3; round++)
+            {
+                if (search(exclude) is not { } found || runOf(found) is not { } r) return null;
+                var more = Short(r);
+                more.ExceptWith(exclude);
+                if (more.Count == 0) return found;
+                exclude.UnionWith(more);
+            }
+            return null;
+        }
+
+        /// <summary>The fight from a searched loadout, with its stocked variant (<see cref="PlanCombatSource.Stocked"/>) when the bank is short of its consumables.</summary>
+        private PlanCombatSource WithStocked(CombatEnemyRowDto e, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? found, string key,
+            Func<IReadOnlySet<string>, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> search)
+        {
+            var source = FromRun(e, found, key);
+            if (found is not { Run: var run } || !(run.KillsPerHour > 0)) return source;
+            string altKey = key + "|stocked";
+            if (!loadoutCache.TryGetValue(altKey, out var alt))
+                loadoutCache[altKey] = alt = StockedSearch(run, ex => search(ex) is { } x ? new Box(x) : null, b => b.Value.Run)?.Value;
+            return alt is { Run.KillsPerHour: > 0 } ? source with { Stocked = FromRun(e, alt, altKey) with { BankSupplies = true } } : source;
+        }
+
+        private sealed record Box((OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run) Value);
+
+        /// <summary>What a run uses per hour: ammo, runes, potions (its food: <see cref="FoodNeed"/>, the planner picks which).</summary>
+        private Dictionary<string, double> Supplies(Melvor.Calc.RunSummary run) =>
+            run.UsedPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+
+        /// <summary>An enemy's rates from a searched loadout's run (0 kills when nothing could fight it); what it uses are costs, its food a need.</summary>
         private PlanCombatSource FromRun(CombatEnemyRowDto e, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? found, string key)
         {
             if (found is not { Run: var run }) return new PlanCombatSource(e.Id, e.Name, 0, new Dictionary<string, double>(), Zero(e.Drops), new Dictionary<string, double>(), key, e.Hp);
@@ -955,9 +1098,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (run.PrayerXpPerHour > 0) xp["MelvorBase:Prayer"] = xp.GetValueOrDefault("MelvorBase:Prayer") + run.PrayerXpPerHour;
             var gives = Zero(e.Drops);
             foreach (var (id, q) in run.DropsPerHour) if (lk.Data.Get("Item", id) is not null && double.IsFinite(q) && q >= 0) gives[id] = q;
-            var costs = run.UsedPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
-                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-            return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp);
+            var costs = Supplies(run);
+            return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food));
 
             static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
@@ -967,25 +1109,28 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         private const int TaskFightsSearched = 3;
 
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
-            Action<string, int, int>? progress, CancellationToken cancel)
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null)
         {
             if (!EnsureFights(progress, cancel)) return [];
             var wanted = enemyIds.ToHashSet(StringComparer.Ordinal);
             // Likeliest first: most kills (damage: kills × HP) per hour with the current gear; then the weakest.
+            // Single hit: the enemy must have the HP for one (damage is capped by HP left); then the likeliest by kills.
             var picks = _fights!.Enemies
-                .Where(e => wanted.Contains(e.Id) && !lk.Locations.IsDungeonOnly(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked)
-                .OrderByDescending(e => (e.Values["kills"] ?? 0) * (damage ? e.Hp : 1)).ThenBy(e => e.Hp)
+                .Where(e => wanted.Contains(e.Id) && !lk.Locations.IsDungeonOnly(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked
+                    && (minHit is not { } mh || e.Hp >= mh))
+                .OrderByDescending(e => (e.Values["kills"] ?? 0) * (damage || minHit is not null ? e.Hp : 1)).ThenBy(e => e.Hp)
                 .Take(TaskFightsSearched).ToList();
             var list = new List<PlanCombatSource>();
             for (int i = 0; i < picks.Count; i++)
             {
                 var e = picks[i];
-                string key = $"{e.Id}|{style}|{stance}|{combatSignature}";
+                string key = $"{e.Id}|{style}|{stance}|{minHit}|{combatSignature}";
                 int at = i;
                 if (!loadoutCache.TryGetValue(key, out var found))
                     loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count}", p.Done, p.Total),
-                        cancel, style, stance);
-                list.Add(FromRun(e, found, key));
+                        cancel, style, stance, minHit);
+                list.Add(WithStocked(e, found, key, exclude => sim.BestLoadout(e.Id,
+                    progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count} (bank supplies)", p.Done, p.Total), cancel, style, stance, minHit, exclude)));
             }
             return list;
         }
@@ -1020,6 +1165,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return d;
         }
 
+        private PlanCombatSpot Spot(TrainSpotDto spot, string key)
+        {
+            if (spot.Run is not { } run) return new PlanCombatSpot(spot.XpBySkill, key);
+            var gives = run.DropsPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+            return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food));
+        }
+
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
             Action<string, int, int>? progress, CancellationToken cancel)
         {
@@ -1028,7 +1181,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             string key = string.Join(",", skills.Order(StringComparer.Ordinal)) + "|" + combatSignature;
             if (!combatCache.TryGetValue(key, out var spot))
                 combatCache[key] = spot = sim.TrainingSpot(skills, progress is null ? null : (phase, done, total) => progress("training", done, total), cancel);
-            return spot is null ? null : new PlanCombatSpot(spot.XpBySkill, key);
+            if (spot is null) return null;
+            var plain = Spot(spot, key);
+            if (spot.Run is not { } run || spot.Target is not { } target) return plain;
+            // The bank short of the spot's consumables: the same enemy again with what it has.
+            string altKey = key + "|stocked";
+            if (!combatCache.TryGetValue(altKey, out var alt))
+                combatCache[altKey] = alt = StockedSearch(run, ex => sim.TrainingSpotWithout(skills, target, ex, cancel), d => d.Run);
+            return alt is null ? plain : plain with { Stocked = Spot(alt, altKey) };
         }
     }
 }
