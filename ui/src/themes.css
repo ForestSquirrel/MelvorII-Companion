@@ -876,10 +876,10 @@
   corner-shape: notch;
 }
 
-/* ---------- Pill-stones: octagonal item cards that tilt when touched ---------- */
+/* ---------- Pill-stones: bevelled item cards that tilt when touched ---------- */
 
 :root[data-theme="heavens"] .item-card {
-  border-radius: 30%;
+  border-radius: 10px;
   corner-shape: bevel;
   transition: transform 0.22s cubic-bezier(0.3, 1.8, 0.5, 1), box-shadow 0.22s ease;
 }
@@ -939,7 +939,11 @@
     border-radius: 0;
     clip-path: polygon(0.6em 0, calc(100% - 0.6em) 0, 100% 50%, calc(100% - 0.6em) 100%, 0.6em 100%, 0 50%);
   }
-  :root[data-theme="heavens"] :is(.item-card, .slot) {
+  :root[data-theme="heavens"] .item-card {
+    border-radius: 0;
+    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
+  }
+  :root[data-theme="heavens"] .slot {
     border-radius: 0;
     clip-path: polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
   }
