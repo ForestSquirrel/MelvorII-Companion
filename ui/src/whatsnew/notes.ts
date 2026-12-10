@@ -29,6 +29,8 @@ export const WHATS_NEW: WhatsNew = {
         "The engine now screens potential loadouts more thoroughly (armour breaking, ward, special attacks, damage over time) before the precise simulation stage, and your current loadout always competes.",
         "It used to promise up to 10% more kills/h than you'd get on some enemies; now it's within about 1%.",
         "Loadouts are better overall: about 4.5% more kills/h on average, and up to 36% more on some enemies.",
+        "Searches are about 2.5× faster thanks to smarter caching.",
+        "Searching the same fight twice now gives the same result: a caching bug could make loadouts score slightly differently from one search to the next.",
       ],
     },
   ],
