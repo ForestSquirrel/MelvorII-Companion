@@ -296,6 +296,8 @@ public static class CombatOptimizer
             || (input.Objective is not null && e.StatsType is "MelvorBase:Experience" or "MelvorBase:SlayerTasks" or "MelvorBase:Prayer"));
         var fightBases = new ConcurrentDictionary<string, ModifierSet>(StringComparer.Ordinal);
         int screened = 0;
+        // Extra damage per landed hit (damage over time, reflect) of each item, measured in this fight (see Calibrate); null: none.
+        Dictionary<string, double>? dotPerHit = null;
         var results = new ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>();
         int combosDone = 0;
         progress?.Invoke(new OptimizerProgress("screening", 0, combos.Count));
@@ -305,10 +307,12 @@ public static class CombatOptimizer
             finally { progress?.Invoke(new OptimizerProgress("screening", Interlocked.Increment(ref combosDone), combos.Count)); }
         });
 
-        void ScreenCombo((string? Weapon, string Stance) combo)
+        // One weapon × stance: from the current loadout (or <paramref name="from"/>), the other slots improved one at a time.
+        void ScreenCombo((string? Weapon, string Stance) combo, Dictionary<string, string>? from = null,
+            ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>? into = null)
         {
             var gear = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var (slot, id) in input.Start)
+            foreach (var (slot, id) in from ?? input.Start)
                 if (slot != Weapon && pools.TryGetValue(slot, out var p) && p.Contains(id)
                     && (!IsGear(slot) || input.Copies is not { } cp || gear.Values.Count(v => v == id) < cp.GetValueOrDefault(id, long.MaxValue))) gear[slot] = id;
             foreach (var (slot, id) in input.Pinned) { if (id is null) gear.Remove(slot); else gear[slot] = id; }
@@ -370,7 +374,86 @@ public static class CombatOptimizer
                 }
                 if (!changed) break;
             }
-            results.Add((gear, combo.Stance, spell, cur.Kph, cur.Taken));
+            (into ?? results).Add((gear, combo.Stance, spell, cur.Kph, cur.Taken));
+        }
+
+        double DotOf(IEnumerable<string> worn, IEnumerable<string> toolbelt)
+        {
+            if (dotPerHit is null) return 0;
+            double sum = 0;
+            foreach (var id in worn) sum += dotPerHit.GetValueOrDefault(id);
+            foreach (var id in toolbelt) sum += dotPerHit.GetValueOrDefault(id);
+            return sum;
+        }
+
+        // Items whose damage the formulas can't see: combat effects (bleed, poison…), special attacks (their effects), reflect.
+        bool DotSource(string key, string id)
+        {
+            static bool Reflects(ModifierSet m) => m.Entries.Any(e => e.Name.Contains("Reflect", StringComparison.Ordinal));
+            if (key.StartsWith(ToolbeltPrefix)) return tbMods.TryGetValue(id, out var tm) && (tm.CombatEffects.Count > 0 || Reflects(tm));
+            return IsGear(key) && info.TryGetValue(id, out var x) && (x.Mods.CombatEffects.Count > 0 || x.SpChance > 0 || Reflects(x.Mods));
+        }
+
+        // Extra damage per landed hit of each damage-over-time / reflect item in this fight (CombatTally.DamageDealt, every
+        // cause but the attacks), from short runs: each such weapon in its best screened loadout without the other such items;
+        // every other such item added to the best screened loadout (so stripped), less that loadout's own.
+        Dictionary<string, double>? Calibrate()
+        {
+            var phaseA = results.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).ToList();
+            if (phaseA.Count == 0) return null;
+            Dictionary<string, string> Strip(Dictionary<string, string> g) => g.Where(kv => kv.Key == Weapon || !DotSource(kv.Key, kv.Value))
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+            var top = phaseA[0];
+            var refGear = Strip(top.Gear);
+            var blocked = refGear.TryGetValue(Weapon, out var w0) && info.TryGetValue(w0, out var wi0) ? wi0.Occupies : [];
+            var runs = new List<(string? Item, Dictionary<string, string> Gear, string Stance, string? Spell)> { (null, refGear, top.Stance, top.Spell) };
+            var others = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (slot, pool) in pools)
+            {
+                if (input.Pinned.ContainsKey(slot) || blocked.Contains(slot) || slot == ImbuementKey || slot.StartsWith(PrayerPrefix)) continue;
+                foreach (var id in pool.OfType<string>())
+                {
+                    if (!DotSource(slot, id) || (IsGear(slot) && info[id].AmmoType is not null) || !others.Add(id)) continue;
+                    runs.Add((id, new Dictionary<string, string>(refGear, StringComparer.Ordinal) { [slot] = id }, top.Stance, top.Spell));
+                }
+            }
+            double best = phaseA[0].Kph;
+            foreach (var g in phaseA.Where(r => r.Gear.TryGetValue(Weapon, out var w) && DotSource(Weapon, w) && r.Kph >= 0.5 * best)
+                         .GroupBy(r => r.Gear[Weapon]).Select(g => g.First()).Take(12))
+                runs.Add((g.Gear[Weapon], Strip(g.Gear), g.Stance, g.Spell));
+            if (runs.Count == 1) return null;
+            var dot = new double?[runs.Count];
+            Parallel.For(0, runs.Count, new ParallelOptions { CancellationToken = cancel }, i => dot[i] = CalibrationRun(runs[i].Gear, runs[i].Stance, runs[i].Spell));
+            if (dot[0] is not { } refDot) return null;
+            var map = new Dictionary<string, double>(StringComparer.Ordinal);
+            for (int i = 1; i < runs.Count; i++)
+                if (runs[i].Item is { } id && dot[i] is { } d)
+                    map[id] = runs[i].Gear.GetValueOrDefault(Weapon) == id && !others.Contains(id) ? d : Math.Max(0, d - refDot);
+            // The reference weapon itself, when it is such a weapon: its loadout's own.
+            if (w0 is not null && DotSource(Weapon, w0) && !map.ContainsKey(w0)) map[w0] = refDot;
+            return map.Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        }
+
+        // A short run (300 kills, within 10 h): damage dealt by every cause but the attacks, per landed hit; null if it fails.
+        double? CalibrationRun(Dictionary<string, string> g, string stance, string? spell)
+        {
+            try
+            {
+                var worn = GearOf(g);
+                var tb = ToolbeltOf(g);
+                var l = new CombatLoadout(worn, stance, spell, PrayersOf(g), input.Food, input.SlayerTask, input.SlayerTargets);
+                var mods = new ModifierSet();
+                mods.AddEntries(input.BaseMods);
+                PlayerModifiers.AddEquipment(data, mods, worn.Values.ToHashSet());
+                AddToolbelt(data, mods, tb.Values);
+                var food = input.Food is null ? null : new CombatFood(input.Food, null, mods);
+                var engine = new CombatEngine(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(g), Toolbelt: tb), 777);
+                engine.Run(e => e.Tally.Kills >= 300, (long)(10 * CombatEngine.TicksPerHour));
+                var t = engine.Tally;
+                if (t.PlayerHits == 0) return null;
+                return t.DamageDealt.Where(kv => kv.Key != "Attacks").Sum(kv => kv.Value) / t.PlayerHits;
+            }
+            catch (Exception) { return null; }
         }
 
         // Damage per attack turn vs a normal attack with the worn items' special attacks (a normal hit averages about (min+max)/2).
@@ -415,7 +498,15 @@ public static class CombatOptimizer
                 double hits = CombatModel.LandedHitsToKill(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier, e.DamageNegationChance,
                     CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId), e.Armour, e.MaxWard, e.MaxHitpoints, out double mean);
                 double perTurn = SpecialFactor(worn.Values, p.MinHit, p.MaxHit);
-                double attacks = hit > 0 && mean > 0 && !double.IsInfinity(hits) ? hits / (hit * perTurn) + 0.5 : 1e9;
+                double attacks = 1e9;
+                if (hit > 0 && mean > 0 && !double.IsInfinity(hits))
+                {
+                    double turns = hits / (hit * perTurn);
+                    // Damage over time and reflect: extra damage per landed hit, on top of the attacks' damage per turn.
+                    double dot = DotOf(worn.Values, ToolbeltOf(gear).Values);
+                    if (dot > 0) turns = e.MaxHitpoints / (e.MaxHitpoints / turns + hit * dot);
+                    attacks = turns + 0.5;
+                }
                 double killSec = attacks * p.AttackInterval / 1000;
                 double spawn = Math.Max(3000 * (1 + m.Query("MelvorBase:CombatAction", "PercentSpawnInterval", spawnCtx).Total)
                     + m.Query("MelvorBase:CombatAction", "FlatSpawnInterval", spawnCtx).Total, 250) / 1000;
@@ -442,8 +533,25 @@ public static class CombatOptimizer
             return (perHour, taken / cycle * 3600);
         }
 
+        // Damage over time and reflect: measured in this fight, then every screened loadout scored again and the best ones
+        // improved again with it (only when simulating: screening-only callers keep the plain formulas).
+        var screenedAll = results;
+        if (input.Simulate && Calibrate() is { Count: > 0 } measured)
+        {
+            dotPerHit = measured;
+            var rescored = new ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>();
+            foreach (var r in results) { var v = Score(r.Gear, r.Stance, r.Spell); rescored.Add((r.Gear, r.Stance, r.Spell, v.Kph, v.Taken)); }
+            var again = rescored.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).Take(12)
+                .Concat(rescored.Where(r => r.Kph > 0 && r.Gear.TryGetValue(Weapon, out var w) && measured.ContainsKey(w))
+                    .GroupBy(r => r.Gear[Weapon]).Select(g => g.MaxBy(r => r.Kph)))
+                .ToList();
+            Parallel.ForEach(again, new ParallelOptions { CancellationToken = cancel },
+                r => ScreenCombo((r.Gear.GetValueOrDefault(Weapon), r.Stance), r.Gear, rescored));
+            screenedAll = rescored;
+        }
+
         // Final: the best screened loadouts, plus variants with items the formulas can't value, simulated.
-        var ranked = results.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).ThenBy(r => r.Taken).ToList();
+        var ranked = screenedAll.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).ThenBy(r => r.Taken).ToList();
         var finals = new List<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         // Ring 1/ring 2 swapped is the same loadout.
@@ -472,6 +580,11 @@ public static class CombatOptimizer
             return (g, stance, spell);
         }
         foreach (var r in ranked.Take(12)) AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
+        // With damage over time measured, the plain formulas' best ones compete too: per landed hit is measured in one
+        // loadout and overrates damage over time on faster ones (it ticks with time, not hits).
+        if (!ReferenceEquals(screenedAll, results))
+            foreach (var r in results.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).ThenBy(r => r.Taken).Take(12))
+                AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
         // Weapons with effects or special attacks (the formulas value their damage, not their effects): the best screened
         // loadout of each of the best few, since swapping the weapon into another loadout is no small change (stances, ammo,
         // the off-hand).
