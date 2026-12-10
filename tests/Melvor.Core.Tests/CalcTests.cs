@@ -213,27 +213,30 @@ public class SkillCalcTests
     }
 
     [SaveFact]
-    public void Astrology_vale_has_four_points_blocked_by_level_80_requirements()
+    public void Astrology_vale_minor_nodes_follow_their_level_80_requirements()
     {
-        // Live save (25 Nov 2026): Vale has 4 free minor points (all 16 knowledge thresholds reached); the 4 untaken minor nodes need Hitpoints 80
-        // (×2) and Cooking 80 (×2), which the player hasn't reached, so the points are blocked.
+        // Live save: Vale's untaken minor nodes each need Hitpoints 80 or Cooking 80 (25 Nov 2026: all four untaken, both
+        // skills below 80; 10 Dec 2026: Cooking 80, Hitpoints 77). Checked against the save's levels, so levelling up or
+        // taking a node doesn't make it stale: a node's requirements are met exactly when the player has the level, and the
+        // constellation is ready / blocked accordingly. All 16 knowledge thresholds are reached: nothing still to come.
         var save = SaveFile.Load(TestEnv.NewestSave!);
         var state = new Melvor.Core.Progress.PlayerState(save);
         var mods = PlayerModifiers.Build(TestEnv.Data, save);
         var results = Melvor.Calc.Astrology.All(TestEnv.Data, mods, state.Level("MelvorBase:Astrology"), state);
         var vale = AstrologyNodes.All(TestEnv.Data, results, state).First(c => c.Constellation.ConstellationId == "MelvorBase:Vale");
-        Assert.Equal(4, vale.MinorPoints);
         var open = vale.Nodes.Where(n => n.Kind == "Minor" && !n.Taken).ToList();
-        Assert.Equal(4, open.Count);
-        Assert.All(open, n => Assert.False(n.RequirementsMet));
-        Assert.All(open, n => Assert.Equal(0, n.HoursToPoint));
-        var needs = open.Select(n => (Skill: n.Requirements.Single().Raw.GetProperty("Data").GetProperty("Component").GetProperty("Entity").GetString(),
-            Level: n.Requirements.Single().Target)).OrderBy(x => x.Skill).ToList();
-        Assert.Equal([("MelvorBase:Cooking", 80.0), ("MelvorBase:Cooking", 80.0), ("MelvorBase:Hitpoints", 80.0), ("MelvorBase:Hitpoints", 80.0)],
-            needs.Select(x => (x.Skill, x.Level ?? 0)).ToList());
-        Assert.False(vale.Ready);
-        Assert.True(vale.Blocked);
-        // All 16 thresholds reached (the 16th opened major point 4): nothing is still to come.
+        Assert.InRange(open.Count, 0, 4);
+        foreach (var n in open)
+        {
+            var req = n.Requirements.Single();
+            string skill = req.Raw.GetProperty("Data").GetProperty("Component").GetProperty("Entity").GetString()!;
+            Assert.Contains(skill, new[] { "MelvorBase:Cooking", "MelvorBase:Hitpoints" });
+            Assert.Equal(80.0, req.Target ?? 0);
+            Assert.Equal(state.Level(skill) >= 80, n.RequirementsMet);
+            if (vale.MinorPoints > 0) Assert.Equal(0, n.HoursToPoint);
+        }
+        Assert.Equal(vale.MinorPoints > 0 && open.Any(n => n.RequirementsMet == true), vale.Ready);
+        Assert.Equal(vale.MinorPoints > 0 && open.Count > 0 && open.All(n => n.RequirementsMet != true), vale.Blocked);
         Assert.Empty(vale.Upcoming);
     }
 
