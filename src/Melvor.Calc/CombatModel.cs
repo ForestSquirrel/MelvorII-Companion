@@ -36,15 +36,20 @@ public static class CombatModel
     private static string Ctx(string component) => ModifierSet.ComponentKey("MelvorBase:Combat", component);
 
     /// <summary>CharacterModifierContext: component, style, stance, plus level/stat/damage type/element.</summary>
+    /// <remarks>Built once per combination and shared (read-only): the loadout search asks for the same few thousands of times.</remarks>
     private static HashSet<string> Context(string component, string style, string stance, string element,
-        string? level = null, string? stat = null, string? damageType = null)
-    {
-        var c = new HashSet<string> { Ctx(component), $"CombatStyle={style}", $"AttackStance={stance}", $"Element={element}" };
-        if (level is not null) c.Add($"CombatLevel={level}");
-        if (stat is not null) c.Add($"CombatStat={stat}");
-        if (damageType is not null) c.Add($"DamageType={damageType}");
-        return c;
-    }
+        string? level = null, string? stat = null, string? damageType = null) =>
+        ContextCache.GetOrAdd((component, style, stance, element, level, stat, damageType), static k =>
+        {
+            var c = new HashSet<string>(StringComparer.Ordinal) { Ctx(k.Component), $"CombatStyle={k.Style}", $"AttackStance={k.Stance}", $"Element={k.Element}" };
+            if (k.Level is not null) c.Add($"CombatLevel={k.Level}");
+            if (k.Stat is not null) c.Add($"CombatStat={k.Stat}");
+            if (k.DamageType is not null) c.Add($"DamageType={k.DamageType}");
+            return c;
+        });
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Component, string Style, string Stance, string Element,
+        string? Level, string? Stat, string? DamageType), HashSet<string>> ContextCache = new();
 
     public static CombatantStats Compute(GameData data, CombatantSetup s)
     {
