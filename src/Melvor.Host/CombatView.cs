@@ -129,12 +129,15 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     /// <summary>The fight against every enemy as a background job (one at a time; a new one cancels the running one).</summary>
     public JobStatusDto<CombatDto> StartAll(CombatRequest req)
     {
+        // Keyed by what the fights depend on: a save re-read that changes none of it joins the running job instead of
+        // restarting it (a full run can take longer than the game takes to rewrite the save, so it would never finish).
+        string key = Signature(req, Resolve(req), save?.Current is null ? null : save.Found.Count);
         var job = _all.Start(new JobStatusDto<CombatDto>("", "starting", 0, 0, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var r = Compute(req, cancel, (done, total) =>
                 report(new JobStatusDto<CombatDto>(job.Id, "fighting", done, total, total == 0 ? 0 : (double)done / total, 0, false, null, null)));
             return new JobStatusDto<CombatDto>(job.Id, "done", r.Enemies.Count, r.Enemies.Count, 1, 0, true, null, r);
-        });
+        }, key);
         return AllStatus(job.Id)!;
     }
 
@@ -172,14 +175,16 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         // The fights run in parallel (game data is read-only); text lookups below are not thread-safe.
         int done = 0;
         progress?.Invoke(0, enemyList.Count);
-        Parallel.For(0, enemyList.Count, new ParallelOptions { CancellationToken = cancel }, i =>
+        // At most one worker per core: long fights would otherwise make the thread pool add threads, each with its own fight's memory.
+        Parallel.For(0, enemyList.Count, new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = Environment.ProcessorCount }, i =>
         {
             try
             {
                 var exact = CombatFight.Fight(Data, enemyList[i], levels, loadout, mods, areas[i], cl[i], imbuement);
                 results[i] = CombatFight.Simulate(exact, new CombatSetupInput(Data, levels, loadout, mods, enemyList[i], areas[i], combatFood, imbuement,
-                    Toolbelt: resolved.Toolbelt), SimKills, SimHours);
+                    Toolbelt: resolved.Toolbelt), SimKills, SimHours, cancel: cancel);
             }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
             catch (Exception) { }
             progress?.Invoke(Interlocked.Increment(ref done), enemyList.Count);
         });

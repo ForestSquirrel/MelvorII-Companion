@@ -491,11 +491,14 @@ public static class CombatFight
     /// kill time, XP, damage taken, food, prayer points, runes and ammo come from the run; the per-hit
     /// numbers, max hit and stat breakdowns from <paramref name="analytic"/>. Unlimited food.
     /// </summary>
-    public static FightResult Simulate(FightResult analytic, CombatSetupInput input, long minKills, double maxHours, int seed = 12345)
+    public static FightResult Simulate(FightResult analytic, CombatSetupInput input, long minKills, double maxHours, int seed = 12345,
+        CancellationToken cancel = default)
     {
         var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null }, seed);
         long maxTicks = (long)(maxHours * CombatEngine.TicksPerHour);
-        engine.Run(e => e.Tally.Kills >= minKills, maxTicks);
+        // A cancelled caller stops mid-fight: a long fight would otherwise keep a worker (and its memory) busy after the job was replaced.
+        engine.Run(e => e.Tally.Kills >= minKills || cancel.IsCancellationRequested, maxTicks);
+        cancel.ThrowIfCancellationRequested();
         var t = engine.Tally;
         double h = Math.Max(t.Hours, 1e-9);
         double kills = t.Kills / h;

@@ -45,9 +45,11 @@ public sealed record JobStatusDto<T>(string JobId, string Phase, int Done, int T
 /// </summary>
 internal sealed class JobSlot<T> where T : class
 {
-    internal sealed class Job(string id)
+    internal sealed class Job(string id, string? key = null)
     {
         public string Id { get; } = id;
+        /// <summary>What the job computes (null: no key, never shared): a start with the same key joins it.</summary>
+        public string? Key { get; } = key;
         public CancellationTokenSource Cancel { get; } = new();
         public Stopwatch Clock { get; } = Stopwatch.StartNew();
         public Task? Task { get; set; }
@@ -60,12 +62,18 @@ internal sealed class JobSlot<T> where T : class
     private readonly Lock _gate = new();
     private Job? _current;
 
-    /// <summary>Starts <paramref name="work"/> (given the token and a status reporter; it returns the final status).</summary>
-    public Job Start(T initial, Func<Job, CancellationToken, Action<T>, T> work)
+    /// <summary>
+    /// Starts <paramref name="work"/> (given the token and a status reporter; it returns the final status). With a
+    /// <paramref name="key"/>, a job still running for the same key is returned instead: a repeated start (the UI
+    /// asks again on every save re-read) must not cancel and restart a run that never gets to finish.
+    /// </summary>
+    public Job Start(T initial, Func<Job, CancellationToken, Action<T>, T> work, string? key = null)
     {
-        var job = new Job(Guid.NewGuid().ToString("N")) { Latest = initial };
+        var job = new Job(Guid.NewGuid().ToString("N"), key) { Latest = initial };
         lock (_gate)
         {
+            if (key is not null && _current is { Finished: false } running && running.Key == key && !running.Cancel.IsCancellationRequested)
+                return running;
             _current?.Cancel.Cancel();
             _current = job;
         }
