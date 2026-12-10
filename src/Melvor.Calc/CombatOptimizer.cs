@@ -296,8 +296,8 @@ public static class CombatOptimizer
             || (input.Objective is not null && e.StatsType is "MelvorBase:Experience" or "MelvorBase:SlayerTasks" or "MelvorBase:Prayer"));
         var fightBases = new ConcurrentDictionary<string, ModifierSet>(StringComparer.Ordinal);
         int screened = 0;
-        // Extra damage per landed hit (damage over time, reflect) of each item, measured in this fight (see Calibrate); null: none.
-        Dictionary<string, double>? dotPerHit = null;
+        // Extra damage per second in the fight (damage over time, reflect) of each item, measured in this fight (see Calibrate); null: none.
+        Dictionary<string, double>? dotPerSecond = null;
         var results = new ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>();
         int combosDone = 0;
         progress?.Invoke(new OptimizerProgress("screening", 0, combos.Count));
@@ -379,10 +379,10 @@ public static class CombatOptimizer
 
         double DotOf(IEnumerable<string> worn, IEnumerable<string> toolbelt)
         {
-            if (dotPerHit is null) return 0;
+            if (dotPerSecond is null) return 0;
             double sum = 0;
-            foreach (var id in worn) sum += dotPerHit.GetValueOrDefault(id);
-            foreach (var id in toolbelt) sum += dotPerHit.GetValueOrDefault(id);
+            foreach (var id in worn) sum += dotPerSecond.GetValueOrDefault(id);
+            foreach (var id in toolbelt) sum += dotPerSecond.GetValueOrDefault(id);
             return sum;
         }
 
@@ -394,7 +394,7 @@ public static class CombatOptimizer
             return IsGear(key) && info.TryGetValue(id, out var x) && (x.Mods.CombatEffects.Count > 0 || x.SpChance > 0 || Reflects(x.Mods));
         }
 
-        // Extra damage per landed hit of each damage-over-time / reflect item in this fight (CombatTally.DamageDealt, every
+        // Extra damage per second of fighting of each damage-over-time / reflect item in this fight (CombatTally.DamageDealt, every
         // cause but the attacks), from short runs: each such weapon in its best screened loadout without the other such items;
         // every other such item added to the best screened loadout (so stripped), less that loadout's own.
         Dictionary<string, double>? Calibrate()
@@ -434,7 +434,8 @@ public static class CombatOptimizer
             return map.Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         }
 
-        // A short run (300 kills, within 10 h): damage dealt by every cause but the attacks, per landed hit; null if it fails.
+        // A short run (300 kills, within 10 h): damage dealt by every cause but the attacks, per second of fighting (respawns
+        // left out: damage over time ends with the enemy); null if it fails.
         double? CalibrationRun(Dictionary<string, string> g, string stance, string? spell)
         {
             try
@@ -450,8 +451,8 @@ public static class CombatOptimizer
                 var engine = new CombatEngine(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(g), Toolbelt: tb), 777);
                 engine.Run(e => e.Tally.Kills >= 300, (long)(10 * CombatEngine.TicksPerHour));
                 var t = engine.Tally;
-                if (t.PlayerHits == 0) return null;
-                return t.DamageDealt.Where(kv => kv.Key != "Attacks").Sum(kv => kv.Value) / t.PlayerHits;
+                if (t.FightTicks == 0 || t.Kills == 0) return null;
+                return t.DamageDealt.Where(kv => kv.Key != "Attacks").Sum(kv => kv.Value) / (t.FightTicks / CombatEngine.TicksPerSecond);
             }
             catch (Exception) { return null; }
         }
@@ -502,9 +503,10 @@ public static class CombatOptimizer
                 if (hit > 0 && mean > 0 && !double.IsInfinity(hits))
                 {
                     double turns = hits / (hit * perTurn);
-                    // Damage over time and reflect: extra damage per landed hit, on top of the attacks' damage per turn.
+                    // Damage over time and reflect: extra damage per second of fighting (it ticks with time, so a slower
+                    // weapon gets more of it per turn), on top of the attacks' damage per turn.
                     double dot = DotOf(worn.Values, ToolbeltOf(gear).Values);
-                    if (dot > 0) turns = e.MaxHitpoints / (e.MaxHitpoints / turns + hit * dot);
+                    if (dot > 0) turns = e.MaxHitpoints / (e.MaxHitpoints / turns + dot * p.AttackInterval / 1000);
                     attacks = turns + 0.5;
                 }
                 double killSec = attacks * p.AttackInterval / 1000;
@@ -538,7 +540,7 @@ public static class CombatOptimizer
         var screenedAll = results;
         if (input.Simulate && Calibrate() is { Count: > 0 } measured)
         {
-            dotPerHit = measured;
+            dotPerSecond = measured;
             var rescored = new ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>();
             foreach (var r in results) { var v = Score(r.Gear, r.Stance, r.Spell); rescored.Add((r.Gear, r.Stance, r.Spell, v.Kph, v.Taken)); }
             var again = rescored.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).Take(12)
@@ -580,8 +582,8 @@ public static class CombatOptimizer
             return (g, stance, spell);
         }
         foreach (var r in ranked.Take(12)) AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
-        // With damage over time measured, the plain formulas' best ones compete too: per landed hit is measured in one
-        // loadout and overrates damage over time on faster ones (it ticks with time, not hits).
+        // With damage over time measured, the plain formulas' best ones compete too: it is measured in one loadout, and how
+        // much of it a loadout gets depends on how often it hits (stacks, refreshes) as well as on time.
         if (!ReferenceEquals(screenedAll, results))
             foreach (var r in results.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).ThenBy(r => r.Taken).Take(12))
                 AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
