@@ -101,6 +101,61 @@ public class CombatTrainingTests
         Assert.True(steps.ToList().FindLastIndex(p => p.Phase == "screening") < steps.ToList().FindIndex(p => p.Phase == "simulating"));
     }
 
+    private static string FirstStance(string? weapon) => CombatFight.Stances(TestEnv.Data,
+        new CombatLoadout(weapon is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["MelvorBase:Weapon"] = weapon }, null, null, [], null))[0];
+
+    // The current loadout always gets a long run, even when the short runs leave it out of the best few.
+    [GameDataFact]
+    public void Current_loadout_is_always_run_long()
+    {
+        var data = TestEnv.Data;
+        const string copper = "MelvorBase:CopperSword";
+        var input = Template(data.Get("Enemy", "MelvorBase:Hobgolbin")!, data.Get("CombatArea", "MelvorBase:GolbinForest")) with
+        {
+            Start = new Dictionary<string, string> { ["MelvorBase:Weapon"] = copper },
+            StartStance = FirstStance(copper),
+            FinalTop = 1,
+            FinalKills = 300,
+        };
+        var r = CombatOptimizer.Find(input);
+        Assert.Equal(2, r.Best.Count); // the best short run and the current loadout
+        Assert.Contains(r.Best, c => c.Equipment.GetValueOrDefault("MelvorBase:Weapon") == copper && c.Stance == input.StartStance);
+        // Ranked on the long runs: at least FinalKills kills each.
+        Assert.All(r.Best, c => Assert.True(c.Run.KillsPerHour * c.Run.Hours >= 299, $"{c.Run.KillsPerHour * c.Run.Hours} kills"));
+    }
+
+    [GameDataFact]
+    public void Current_loadout_that_wins_is_named()
+    {
+        var data = TestEnv.Data;
+        const string iron = "MelvorBase:IronSword";
+        string stance = FirstStance(iron);
+        var input = Template(data.Get("Enemy", "MelvorBase:Hobgolbin")!, data.Get("CombatArea", "MelvorBase:GolbinForest")) with
+        {
+            Slots = [new OptimizerSlot("MelvorBase:Weapon", "MelvorBase:Weapon", [iron])],
+            Pinned = new Dictionary<string, string?> { ["MelvorBase:Weapon"] = iron },
+            Stance = stance, Start = new Dictionary<string, string> { ["MelvorBase:Weapon"] = iron }, StartStance = stance, FinalKills = 300,
+        };
+        var r = CombatOptimizer.Find(input);
+        Assert.Single(r.Best);
+        Assert.Contains("Your current loadout is already the best one found.", r.Notes);
+    }
+
+    // A current stance the request excludes (style, stance, objective) doesn't make the current loadout a finalist.
+    [GameDataFact]
+    public void Current_loadout_outside_the_request_is_left_out()
+    {
+        var data = TestEnv.Data;
+        const string iron = "MelvorBase:IronSword";
+        var stances = CombatFight.Stances(data, new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = iron }, null, null, [], null));
+        var input = Template(data.Get("Enemy", "MelvorBase:Hobgolbin")!, data.Get("CombatArea", "MelvorBase:GolbinForest")) with
+        {
+            Stance = stances[0], Start = new Dictionary<string, string> { ["MelvorBase:Weapon"] = iron }, StartStance = stances[1], FinalKills = 300,
+        };
+        var r = CombatOptimizer.Find(input);
+        Assert.All(r.Best, c => Assert.Equal(stances[0], c.Stance));
+    }
+
     [GameDataFact]
     public void Defence_training_picks_a_defence_stance_and_ranks_by_defence_xp()
     {

@@ -74,7 +74,7 @@
   "csim.unlimited": "Never run out of food, runes or ammo.",
   "csim.stop": "When the simulation stops. A death always ends it, as in game.",
   "csim.simulate": "Fight it out tick by tick. The bar in the Simulation tab shows how far it got; Cancel stops it.",
-  "csim.best": "Searches your items for the loadout that kills this enemy fastest (or runs the dungeon fastest).",
+  "csim.best": "Searches your items for the loadout that kills this enemy fastest (or runs the dungeon fastest). Your current loadout always competes, and the best few are fought out for 1,500 kills, so the kills/h shown are close to what you will see.",
   "csim.scope": "Only items you own, or also ones you could get soon: a recipe you can make, a drop you can farm, the shop.",
   "csim.find": "Start the search. Pinned slots stay as they are.",
   "csim.tabs": { "text": "Simulation results, the best loadouts found, where to train combat skills, and every enemy at a glance.", "side": "top" },

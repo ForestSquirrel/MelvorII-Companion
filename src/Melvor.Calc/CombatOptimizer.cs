@@ -17,14 +17,18 @@ public sealed record OptimizerSlot(string SlotId, string FitsType, IReadOnlyList
 /// (null = keep empty), same keys as the slots. <see cref="Start"/>: the current choices, the starting point.
 /// <see cref="SlayerTask"/>/<see cref="SlayerTargets"/>: as on <see cref="CombatLoadout"/> (slayer-task bonuses).
 /// <see cref="BigHitAt"/>: rank by hits per hour that deal at least this much damage (a Strength "single hit" task)
-/// instead of kills per hour.
+/// instead of kills per hour. <see cref="StartStance"/>/<see cref="StartSpell"/>: the current loadout's stance and spell;
+/// with a stance, the current loadout (<see cref="Start"/> with the pins applied) is always one of the finalists, so the
+/// search never ranks what you wear below a lucky draw of something else. <see cref="FinalKills"/>: the long runs (kills;
+/// dungeons: a tenth as many runs) that rank the best <see cref="FinalTop"/> short-run finalists and the current loadout.
 /// </summary>
 public sealed record OptimizerInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, ModifierSet BaseMods, GameObject Enemy, GameObject? Area,
     IReadOnlyList<OptimizerSlot> Slots, IReadOnlyDictionary<string, string?> Pinned, IReadOnlyDictionary<string, string> Start,
     string? Stance, string? Style, string? Food, IReadOnlyList<string> Spells,
     IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null,
-    TrainingObjective? Objective = null, bool Simulate = true, int? BigHitAt = null);
+    TrainingObjective? Objective = null, bool Simulate = true, int? BigHitAt = null,
+    string? StartStance = null, string? StartSpell = null, int FinalKills = 1500, int FinalTop = 8);
 
 /// <summary>
 /// Rank loadouts by the XP per hour of these skills (summed) instead of kills per hour. Only stances that train every
@@ -73,9 +77,11 @@ public sealed record ScreenedLoadout(IReadOnlyDictionary<string, string> Slots, 
 /// <summary>
 /// "Find the best loadout": every allowed weapon × stance (× best spell), the other slots improved one at
 /// a time with the exact formulas (kills or dungeon runs per hour, then damage taken), then the best
-/// ones (and variants with effect or special-attack items, which the formulas can't value) simulated
-/// with <see cref="CombatEngine"/> and ranked: kills (dungeons) per hour, then HP lost per hour, then
-/// ammo used per hour; loadouts that die come last. Ammo, runes and food are assumed not to run out.
+/// ones (and variants with effect or special-attack items, which the formulas can't value, and the current
+/// loadout) simulated briefly with <see cref="CombatEngine"/> (150 kills: about ±5 %); the best of those and the
+/// current loadout again for <see cref="OptimizerInput.FinalKills"/>, and ranked by the long runs: kills (dungeons)
+/// per hour, then HP lost per hour, then ammo used per hour; loadouts that die come last. Ammo, runes and food are
+/// assumed not to run out.
 /// </summary>
 public static class CombatOptimizer
 {
@@ -423,10 +429,30 @@ public static class CombatOptimizer
         var ranked = results.Where(r => r.Kph > 0).OrderByDescending(r => r.Kph).ThenBy(r => r.Taken).ToList();
         var finals = new List<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        // Ring 1/ring 2 swapped is the same loadout.
+        static string FinalKey(Dictionary<string, string> g, string st, string? sp) =>
+            $"{st}|{sp}|{string.Join(",", g.Select(kv => (IsGear(kv.Key) ? "" : kv.Key[..Math.Min(3, kv.Key.Length)]) + kv.Value).Order(StringComparer.Ordinal))}";
         void AddFinal(Dictionary<string, string> g, string st, string? sp, double kph)
         {
-            string key = $"{st}|{sp}|{string.Join(",", g.Select(kv => (IsGear(kv.Key) ? "" : kv.Key[..Math.Min(3, kv.Key.Length)]) + kv.Value).Order(StringComparer.Ordinal))}"; // ring 1/ring 2 swapped is the same
-            if (seen.Add(key)) finals.Add((g, st, sp, kph));
+            if (seen.Add(FinalKey(g, st, sp))) finals.Add((g, st, sp, kph));
+        }
+
+        // Start with the pins applied, as a finalist: null when there is no stance, or it doesn't fit the request.
+        (Dictionary<string, string> Gear, string Stance, string? Spell)? CurrentLoadout()
+        {
+            if (input.StartStance is not { } stance) return null;
+            var g = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (slot, id) in input.Start)
+                if (input.Slots.FirstOrDefault(s => s.SlotId == slot) is { } sl && sl.Pool.Contains(id)) g[slot] = id;
+            foreach (var (slot, id) in input.Pinned) { if (id is null) g.Remove(slot); else g[slot] = id; }
+            g.TryGetValue(Weapon, out var w);
+            if (!combos.Contains((w, stance))) return null; // not an allowed weapon × stance (pins, style, objective, the weapon's stances)
+            if (w is not null && info.TryGetValue(w, out var wi)) foreach (var b in wi.Occupies) g.Remove(b);
+            bool magic = CombatFight.UsesSpells(data, new CombatLoadout(new Dictionary<string, string>(), stance, null, [], null));
+            if (!magic) g.Remove(ImbuementKey);
+            var spells = SpellsFor(data, w, stance, input.Spells);
+            string? spell = !magic ? null : input.StartSpell is { } sp && spells.Contains(sp) ? sp : spells.FirstOrDefault();
+            return (g, stance, spell);
         }
         foreach (var r in ranked.Take(12)) AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
         // Fight-relevant ones first (e.g. avoiding the area's effect), so the cap never crowds them out.
@@ -449,21 +475,33 @@ public static class CombatOptimizer
             }
         }
 
+        // The current loadout: always a finalist (and run long), when it fits the stance, style and objective.
+        string? currentKey = null;
+        if (input.Simulate && CurrentLoadout() is { } cur)
+        {
+            currentKey = FinalKey(cur.Gear, cur.Stance, cur.Spell);
+            AddFinal(cur.Gear, cur.Stance, cur.Spell, 0);
+        }
+
         double screenBest = ranked.Count > 0 ? ranked[0].Kph : 0;
         if (!input.Simulate)
             return new OptimizerResult([], screened, 0, notes, screenBest,
                 finals.Take(3).Select(f => new ScreenedLoadout(f.Gear, f.Stance, f.Spell, f.Kph)).ToList());
 
+        // Short runs for every finalist, then long runs for the best of them and the current loadout.
         var sims = new ConcurrentBag<(OptimizerCandidate C, (Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) F)>();
         int finalsDone = 0;
-        progress?.Invoke(new OptimizerProgress("simulating", 0, finals.Count));
-        Parallel.ForEach(finals, new ParallelOptions { CancellationToken = cancel }, f =>
+        int plannedLong = Math.Min(input.FinalTop, finals.Count) + (currentKey is null ? 0 : 1);
+        int total = finals.Count + plannedLong;
+        var po = new ParallelOptions { CancellationToken = cancel };
+        progress?.Invoke(new OptimizerProgress("simulating", 0, total));
+        Parallel.ForEach(finals, po, f =>
         {
             try { if (SimulateFinal((f.Gear, f.Stance, f.Spell, f.Kph)) is { } c) sims.Add((c, (f.Gear, f.Stance, f.Spell, f.Kph))); }
-            finally { progress?.Invoke(new OptimizerProgress("simulating", Interlocked.Increment(ref finalsDone), finals.Count)); }
+            finally { progress?.Invoke(new OptimizerProgress("simulating", Interlocked.Increment(ref finalsDone), total)); }
         });
 
-        OptimizerCandidate? SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f)
+        OptimizerCandidate? SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f, bool full = false)
         {
             var worn = GearOf(f.Gear);
             var tb = ToolbeltOf(f.Gear);
@@ -475,9 +513,11 @@ public static class CombatOptimizer
             var food = input.Food is null ? null : new CombatFood(input.Food, null, mods);
             try
             {
+                // Short: 150 kills (20 dungeon runs) within 5 h; long: FinalKills (a tenth as many runs) within as many times 5 h.
+                double scale = full ? Math.Max(1.0, input.FinalKills / 150.0) : 1;
                 var run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(f.Gear),
                         Toolbelt: tb, BigHitAt: input.BigHitAt),
-                    dungeon ? 20 : 150, 5);
+                    (long)Math.Round((dungeon ? 20 : 150) * scale), 5 * scale);
                 double ammo = worn.Values.Where(id => info[id].AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
                 if (run.CantAttack is null)
                     return new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo);
@@ -490,12 +530,34 @@ public static class CombatOptimizer
             : input.BigHitAt is not null ? (a, b) => CompareBy(r => r.BigHitsPerHour, a, b) : Compare;
         var simmed = sims.ToList();
         simmed.Sort((a, b) => order(a.C, b.C));
-        // A consumable toolbelt item (a potion) that doesn't pay is dropped: the search otherwise keeps whatever it started
-        // from (the save's Ranged Potion in a melee loadout, where it does nothing but get used up).
-        var best = simmed.Take(8).Select(x => DropIdleConsumables(x.C, x.F)).ToList();
-        best.Sort(order);
+        var longList = simmed.Take(input.FinalTop).ToList();
+        if (currentKey is not null && !longList.Any(x => FinalKey(x.F.Gear, x.F.Stance, x.F.Spell) == currentKey)
+            && simmed.FirstOrDefault(x => FinalKey(x.F.Gear, x.F.Stance, x.F.Spell) == currentKey) is { C: not null } curSim)
+            longList.Add(curSim);
+        total = finals.Count + longList.Count;
+        progress?.Invoke(new OptimizerProgress("simulating", finalsDone, total));
+        // Long runs; a consumable toolbelt item (a potion) that doesn't pay is dropped, judged on long runs too: the search
+        // otherwise keeps whatever it started from (the save's Ranged Potion in a melee loadout, where it does nothing but get used up).
+        var longSims = new (OptimizerCandidate? C, bool Current)[longList.Count];
+        Parallel.For(0, longList.Count, po, i =>
+        {
+            try
+            {
+                var f = longList[i].F;
+                if (SimulateFinal(f, full: true) is { } c)
+                {
+                    var kept = DropIdleConsumables(c, f);
+                    longSims[i] = (kept, currentKey is not null && ReferenceEquals(kept, c) && FinalKey(f.Gear, f.Stance, f.Spell) == currentKey);
+                }
+            }
+            finally { progress?.Invoke(new OptimizerProgress("simulating", Interlocked.Increment(ref finalsDone), total)); }
+        });
+        var ranked2 = longSims.Where(x => x.C is not null).ToList();
+        ranked2.Sort((a, b) => order(a.C!, b.C!));
+        var best = ranked2.Select(x => x.C!).Take(8).ToList();
         if (best.Count > 0 && best[0].Run.DeathsPerHour > 0) notes.Add("Every loadout found dies in this fight (a single hit can kill between auto-eats).");
-        return new OptimizerResult(best.Take(8).ToList(), screened, finals.Count, notes, screenBest);
+        if (ranked2.Count > 0 && ranked2[0].Current) notes.Add("Your current loadout is already the best one found.");
+        return new OptimizerResult(best, screened, finals.Count + longList.Count, notes, screenBest);
 
         void Place(Dictionary<string, string> g, string slot, string id) => g[slot] = id;
 
@@ -508,7 +570,7 @@ public static class CombatOptimizer
             {
                 var without = new Dictionary<string, string>(gear, StringComparer.Ordinal);
                 without.Remove(key);
-                if (SimulateFinal((without, f.Stance, f.Spell, f.Kph)) is not { } bare) continue;
+                if (SimulateFinal((without, f.Stance, f.Spell, f.Kph), full: true) is not { } bare) continue;
                 double with = Measure(c), plain = Measure(bare);
                 if (plain >= with * 0.99 && bare.Run.DeathsPerHour <= c.Run.DeathsPerHour) { c = bare; gear = without; }
             }
