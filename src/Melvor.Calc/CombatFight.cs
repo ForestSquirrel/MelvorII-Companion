@@ -158,11 +158,14 @@ public static class CombatFight
         foreach (var id in items)
         {
             if (data.Get("Item", id) is not { } item) continue;
-            if (Cap(item, "MelvorBase:Equipment") is { } eq && eq.TryGetProperty("Stats", out var s) && s.ValueKind == JsonValueKind.Object) AddStats(s);
-            if (Cap(item, "MelvorBase:Weapon") is { } w)
+            var g = GearStatsOf(item);
+            foreach (var (k, v) in g.Stats) stats[k] = stats.GetValueOrDefault(k) + v;
+            foreach (var (k, v) in g.Power) power[k] = power.GetValueOrDefault(k) + v;
+            foreach (var (k, v) in g.Protection) protection[k] = protection.GetValueOrDefault(k) + v;
+            if (g.Weapon)
             {
-                damageType = ActionCtx.Str(w, "DamageType") ?? damageType;
-                if (w.TryGetProperty("Elements", out var els) && els.ValueKind == JsonValueKind.Array && els.GetArrayLength() > 0) element = els[0].GetString() ?? element;
+                damageType = g.DamageType ?? damageType;
+                element = g.Element ?? element;
             }
         }
         string stance = Stance(data, l);
@@ -175,6 +178,28 @@ public static class CombatFight
         }
         return new CombatantSetup("Player", stance, levels, stats, power, protection, element, damageType, darkness, mods);
     }
+
+    /// <summary>An item's equipment stats (in data order) and weapon damage type / first element, read once per item.</summary>
+    private sealed record GearStats(List<(string, double)> Stats, List<(string, int)> Power, List<(string, int)> Protection, bool Weapon, string? DamageType, string? Element);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameObject, GearStats> GearStatsCache = new();
+
+    private static GearStats GearStatsOf(GameObject item) => GearStatsCache.GetValue(item, static it =>
+    {
+        var stats = new List<(string, double)>();
+        var power = new List<(string, int)>();
+        var protection = new List<(string, int)>();
+        if (Cap(it, "MelvorBase:Equipment") is { } eq && eq.TryGetProperty("Stats", out var s) && s.ValueKind == JsonValueKind.Object)
+        {
+            if (s.TryGetProperty("Stats", out var st) && st.ValueKind == JsonValueKind.Array)
+                foreach (var x in st.EnumerateArray()) if (ActionCtx.Str(x, "Stat") is { } id) stats.Add((id, ActionCtx.Num(x, "Value")));
+            foreach (var (key, list) in new[] { ("PowerRatings", power), ("ProtectionRatings", protection) })
+                if (s.TryGetProperty(key, out var r) && r.ValueKind == JsonValueKind.Array)
+                    foreach (var x in r.EnumerateArray()) if (ActionCtx.Str(x, "DamageType") is { } dt) list.Add((dt, (int)ActionCtx.Num(x, "Value")));
+        }
+        if (Cap(it, "MelvorBase:Weapon") is not { } w) return new GearStats(stats, power, protection, false, null, null);
+        string? element = w.TryGetProperty("Elements", out var els) && els.ValueKind == JsonValueKind.Array && els.GetArrayLength() > 0 ? els[0].GetString() : null;
+        return new GearStats(stats, power, protection, true, ActionCtx.Str(w, "DamageType"), element);
+    });
 
     /// <summary>Enemy setup for one of its stances.</summary>
     public static CombatantSetup EnemySetup(GameObject enemy, string stance, ModifierSet mods)
@@ -209,7 +234,8 @@ public static class CombatFight
     /// area's passives and the area effect (× its magnitude). The combat triangle and elemental bonuses
     /// depend on both sides' styles: <see cref="AddMatchupModifiers"/>.
     /// </summary>
-    public static ModifierSet FightModifiers(GameData data, ModifierSet playerMods, CombatLoadout l, GameObject? enemy, GameObject? area, string? imbuementId = null)
+    public static ModifierSet FightModifiers(GameData data, ModifierSet playerMods, CombatLoadout l, GameObject? enemy, GameObject? area, string? imbuementId = null,
+        bool resolveConditions = true)
     {
         var m = new ModifierSet();
         m.AddEntries(playerMods);
@@ -230,8 +256,9 @@ public static class CombatFight
                 : Math.Max(0, (int)(m.Query("MelvorBase:CombatAreas", "FlatAreaEffectMagnitude", actx).Total * 100) + (int)ActionCtx.Num(ae, "Magnitude"));
             if (mag > 0) m.Add(new ModifierSource("Area effect", area.DisplayName ?? area.Id), am, mag);
         }
-        // Conditions on the player's stance, style, equipment, slayer task, prayers, spell and area are known from the loadout and fight.
-        return m.ResolveConditions(c => PlayerCondition(data, l, c, enemy?.Id, area));
+        // Conditions on the player's stance, style, equipment, slayer task, prayers, spell and area are known from the loadout and fight
+        // (left open with resolveConditions: false, for a caller that shares this set between loadouts and settles them per loadout).
+        return resolveConditions ? m.ResolveConditions(c => PlayerCondition(data, l, c, enemy?.Id, area)) : m;
     }
 
     /// <summary>

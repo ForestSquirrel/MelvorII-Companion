@@ -258,15 +258,49 @@ public sealed class ModifierSet
     {
         var counted = new List<ModifierEntry>();
         var skipped = new List<ModifierEntry>();
-        foreach (var e in _entries)
+        // Only the entries of this stat and the global ones, in the order they were added (so the sum is the same).
+        var ix = StatIndex();
+        int[] stat = ix.ByStat.TryGetValue((statsType, name), out var found) ? found : [];
+        int[] globals = globalGroups.Length > 0 ? ix.Globals : [];
+        int a = 0, b = 0;
+        while (a < stat.Length || b < globals.Length)
         {
+            int i = b >= globals.Length || (a < stat.Length && stat[a] < globals[b]) ? stat[a++] : globals[b++];
+            var e = _entries[i];
             bool applies = e.IsGlobal
                 ? globalGroups.Contains(e.Name)
-                : e.StatsType == statsType && e.Name == name && e.Context.IsSubsetOf(context)
-                  && (e.FromContext is null || (fromContext is not null && e.FromContext.IsSubsetOf(fromContext)));
+                : Subset(e.Context, context) && (e.FromContext is null || (fromContext is not null && Subset(e.FromContext, fromContext)));
             if (!applies) continue;
             (e.Unevaluated is null ? counted : skipped).Add(e);
         }
         return new ModifierTotal(counted.Sum(e => e.Value), counted, skipped);
+    }
+
+    private static bool Subset(IReadOnlySet<string> part, IReadOnlySet<string> whole)
+    {
+        foreach (var x in part) if (!whole.Contains(x)) return false;
+        return true;
+    }
+
+    /// <summary>Entry positions by (StatsType, Name), and the global entries' positions. Entries are only ever appended: rebuilt when the count changed.</summary>
+    private sealed record EntryIndex(int Count, Dictionary<(string?, string), int[]> ByStat, int[] Globals);
+    private EntryIndex? _index;
+
+    private EntryIndex StatIndex()
+    {
+        var ix = _index;
+        if (ix is not null && ix.Count == _entries.Count) return ix;
+        var lists = new Dictionary<(string?, string), List<int>>();
+        var globals = new List<int>();
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            var e = _entries[i];
+            if (e.IsGlobal) { globals.Add(i); continue; }
+            if (!lists.TryGetValue((e.StatsType, e.Name), out var l)) lists[(e.StatsType, e.Name)] = l = [];
+            l.Add(i);
+        }
+        ix = new EntryIndex(_entries.Count, lists.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray()), globals.ToArray());
+        _index = ix;
+        return ix;
     }
 }

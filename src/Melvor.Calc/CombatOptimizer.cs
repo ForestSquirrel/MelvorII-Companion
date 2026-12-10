@@ -477,8 +477,10 @@ public static class CombatOptimizer
             foreach (var (enemy, count) in fights)
             {
                 string imb = CombatFight.ActiveImbuement(data, l, imbId)?.Id ?? "";
+                // Shared by every loadout with these prayers and imbuement: conditions stay open here and are settled for this loadout below
+                // (settling them against whichever loadout built the entry made scores depend on thread timing).
                 var fb = fightBases.GetOrAdd($"{enemy.Id}|{imb}|{string.Join(",", l.Prayers.Order())}",
-                    _ => CombatFight.FightModifiers(data, combatBase, l, enemy, input.Area, imbId));
+                    _ => CombatFight.FightModifiers(data, combatBase, l, enemy, input.Area, imbId, resolveConditions: false));
                 var m = new ModifierSet();
                 m.AddEntries(fb);
                 foreach (var id in worn.Values) m.AddEntries(info[id].Mods);
