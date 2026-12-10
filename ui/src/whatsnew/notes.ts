@@ -7,6 +7,8 @@
 export interface WhatsNewSection {
   heading?: string;
   items: string[];
+  /** "hotfix": highlighted, for a fix shipped on top of the notes of the last release. */
+  tone?: "hotfix";
 }
 
 export interface WhatsNew {
@@ -19,10 +21,17 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.5.2",
+  version: "0.5.3",
   title: "Smarter Best loadout",
   intro: "Combat sim → Best loadout finds faster loadouts, and its kills/h is now much more accurate.",
   sections: [
+    {
+      heading: "Hotfix · memory",
+      tone: "hotfix",
+      items: [
+        "Fixed the app slowly eating all your RAM while left in the background with Combat sim → All enemies open: every save the game wrote restarted the whole enemy list, and on slower PCs the abandoned runs piled up. Memory now stays flat.",
+      ],
+    },
     {
       heading: "Best loadout",
       items: [

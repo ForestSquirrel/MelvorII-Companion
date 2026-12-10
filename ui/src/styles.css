@@ -5928,6 +5928,20 @@ button.sync-badge:focus-visible,
   margin-top: 3px;
 }
 
+/* A fix shipped on top of the last release's notes. */
+.whatsnew-section--hotfix {
+  margin: 12px 0 4px;
+  padding: 2px 12px 8px;
+  border-left: 3px solid var(--warn);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+.whatsnew-section--hotfix h3 {
+  margin-top: 8px;
+  color: var(--warn);
+}
+
 .whatsnew-contribute {
   padding: 10px 16px;
   border-top: 1px solid var(--border);

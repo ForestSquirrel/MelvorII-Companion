@@ -47,7 +47,7 @@ export function WhatsNewDialog({ onClose }: { onClose: () => void }) {
         <div className="modal-body">
           {n.intro ? <p className="whatsnew-intro">{n.intro}</p> : null}
           {n.sections.map((s, i) => (
-            <section key={i} className="whatsnew-section">
+            <section key={i} className={s.tone ? `whatsnew-section whatsnew-section--${s.tone}` : "whatsnew-section"}>
               {s.heading ? <h3>{s.heading}</h3> : null}
               <ul>
                 {s.items.map((it, j) => (
