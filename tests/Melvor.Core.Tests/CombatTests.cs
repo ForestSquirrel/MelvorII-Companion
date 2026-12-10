@@ -18,6 +18,23 @@ public class CombatTests
         Assert.Equal(6, CombatFight.AttacksToKill(25, 1, half, 5), 9);
     }
 
+    [Fact]
+    public void Landed_hits_to_kill_through_ward_and_armour()
+    {
+        // Fixed 10-damage hits (min = max), no crits or negation.
+        double Hits(int armour, int ward, int hp, int dmg = 10) => CombatModel.LandedHitsToKill(dmg, dmg, 0, 1, 0, 1, armour, ward, hp, out _);
+        Assert.Equal(100, Hits(0, 0, 1000), 9);
+        // Ward 4 from full: × 0, ¼, ½, ¾ (the first clamps to 1) → 1 + 2.5 + 5 + 7.5 = 16 damage over 4 hits, 984 left.
+        Assert.Equal(4 + 98.4, Hits(0, 4, 1000), 9);
+        // Armour 3, broken by the first hit (10 − 3 ≥ 3): the breaking hit is counted at the unarmoured 10 (the model's
+        // approximation; it deals 7), then 99 more.
+        Assert.Equal(100, Hits(3, 0, 1000), 9);
+        // Armour 6 never broken (10 − 6 < 6): every hit deals 4.
+        Assert.Equal(250, Hits(6, 0, 1000), 9);
+        // Lethal within the ward: 3 HP falls to the second hit's 2.5.
+        Assert.Equal(1 + 2 / 2.5, Hits(0, 4, 3), 9);
+    }
+
     [GameDataFact]
     public void Player_stats_follow_the_game_formulas()
     {

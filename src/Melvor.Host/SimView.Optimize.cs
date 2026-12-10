@@ -205,7 +205,8 @@ internal sealed partial class SimView
         var input = new OptimizerInput(Data, r.Levels, baseMods, enemy, area, slots,
             pinned, start, req.Stance, req.Style, r.Food, spells,
             // "Items I have": as many copies as you own; items you'd still get: no limit.
-            req.Scope == "owned" && !noSave ? copies : null, r.Loadout.SlayerTask, r.Loadout.SlayerTargets);
+            req.Scope == "owned" && !noSave ? copies : null, r.Loadout.SlayerTask, r.Loadout.SlayerTargets,
+            StartStance: r.Loadout.StanceId, StartSpell: r.Loadout.SpellId);
         return new OptimizerContext(input, notes, owned, noSave);
     }
 
