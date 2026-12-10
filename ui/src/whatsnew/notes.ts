@@ -19,26 +19,16 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.5.1",
-  title: "Planner bugfixes & smarter fights planning",
-  intro: "The Planner now counts what a fight really uses, and uses what's already in your bank.",
+  version: "0.5.2",
+  title: "Smarter Best loadout",
+  intro: "Combat sim → Best loadout finds faster loadouts, and its kills/h is now much more accurate.",
   sections: [
     {
-      heading: "Planner",
+      heading: "Best loadout",
       items: [
-        "Combat level goals list their food, ammo, runes and potions, and bank their drops.",
-        "Food comes from your bank first (any food that lasts at least an hour of the fight); the rest is made as the food that takes the least time per HP healed. No more fishing Glowfin with a bank full of pies.",
-        "When your bank is short of a loadout's ammo, runes or potions, the Planner also tries a loadout using what you have, and keeps whichever finishes sooner.",
-        "Fallen Stars, Golden Fallen Stars and Meteorite Ore use their Sightings Logs (from your bank and Mining toolbelt) instead of looking locked.",
-        "Ranged and Magic mastery kill tasks are fought with Ranged or Magic, not melee.",
-        "New goal: Strength “deal at least X damage in a single hit” tasks.",
-        "A fight is no longer dropped because one of its supplies can't be made: that supply goes to the shopping list.",
-      ],
-    },
-    {
-      heading: "Also new",
-      items: [
-        "Theme: Heavenly flame, with jade fire, gold seals and borders that glow and move.",
+        "The engine got smarter: it now accounts for armour breaking, ward, special attacks and damage over time, and your current loadout always competes.",
+        "It used to promise up to 10% more kills/h than you'd get on some enemies; now it's within about 1%.",
+        "Loadouts are better overall: about 4.5% more kills/h on average, and up to 36% more on some enemies.",
       ],
     },
   ],
