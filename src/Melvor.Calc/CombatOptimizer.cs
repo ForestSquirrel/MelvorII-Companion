@@ -138,6 +138,8 @@ public static class CombatOptimizer
         public required IReadOnlyList<string> Occupies;
         public string? AmmoType, RequiredAmmo, WeaponType;
         public bool Special; // effects or attacks the formulas don't value
+        /// <summary>Its special attacks: Σ chance, Σ chance × hits × NormalDamage %, Σ chance × hits × MaxHit %.</summary>
+        public double SpChance, SpNormal, SpMax;
         public bool HasBonuses;
         public required Dictionary<string, double> Stats;
     }
@@ -164,6 +166,7 @@ public static class CombatOptimizer
                         foreach (var s in r.EnumerateArray()) stats[$"{k}:{ActionCtx.Str(s, "DamageType")}"] = ActionCtx.Num(s, "Value");
             }
             var w = c.TryGetProperty("MelvorBase:Weapon", out var wj) ? wj : default;
+            var sp = SpecialAttacks(data, eq);
             x = new ItemInfo
             {
                 Item = it, Mods = m, Stats = stats,
@@ -173,6 +176,7 @@ public static class CombatOptimizer
                 WeaponType = w.ValueKind == JsonValueKind.Object ? ActionCtx.Str(w, "Type") : null,
                 Special = m.CombatEffects.Count > 0 || (eq.TryGetProperty("Attacks", out var at) && at.ValueKind == JsonValueKind.Array && at.GetArrayLength() > 0),
                 HasBonuses = m.Entries.Count > 0,
+                SpChance = sp.Chance, SpNormal = sp.Normal, SpMax = sp.Max,
             };
             info[id] = x;
             return x;
@@ -369,6 +373,16 @@ public static class CombatOptimizer
             results.Add((gear, combo.Stance, spell, cur.Kph, cur.Taken));
         }
 
+        // Damage per attack turn vs a normal attack with the worn items' special attacks (a normal hit averages about (min+max)/2).
+        double SpecialFactor(IEnumerable<string> worn, int minHit, int maxHit)
+        {
+            double chance = 0, normal = 0, max = 0;
+            foreach (var id in worn) if (info.TryGetValue(id, out var x)) { chance += x.SpChance; normal += x.SpNormal; max += x.SpMax; }
+            if (chance <= 0) return 1;
+            double meanRoll = Math.Max(1, (minHit + maxHit) / 2.0);
+            return Math.Max(0.05, 1 - chance + normal + max * maxHit / meanRoll);
+        }
+
         (double Kph, double Taken) Score(Dictionary<string, string> gear, string stance, string? spell)
         {
             Interlocked.Increment(ref screened);
@@ -396,9 +410,12 @@ public static class CombatOptimizer
                 var p = CombatModel.Compute(data, CombatFight.PlayerSetup(data, input.Levels, l, m, darkness));
                 var e = CombatModel.Compute(data, CombatFight.EnemySetup(enemy, est, m));
                 double hit = CombatModel.Immune(p, e, m) ? 0 : CombatModel.HitChance(p, e, m);
-                var (mean, _) = CombatModel.HitDamage(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier, e.DamageNegationChance,
-                    CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId), e.Armour);
-                double attacks = hit > 0 && mean > 0 ? e.MaxHitpoints / (hit * mean) + 0.5 : 1e9;
+                // Landed hits to kill through ward and armour (which breaks), and the gear's special attacks: damage per
+                // turn vs a normal attack (NormalDamage hits scale the roll, MaxHit hits the max hit).
+                double hits = CombatModel.LandedHitsToKill(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier, e.DamageNegationChance,
+                    CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId), e.Armour, e.MaxWard, e.MaxHitpoints, out double mean);
+                double perTurn = SpecialFactor(worn.Values, p.MinHit, p.MaxHit);
+                double attacks = hit > 0 && mean > 0 && !double.IsInfinity(hits) ? hits / (hit * perTurn) + 0.5 : 1e9;
                 double killSec = attacks * p.AttackInterval / 1000;
                 double spawn = Math.Max(3000 * (1 + m.Query("MelvorBase:CombatAction", "PercentSpawnInterval", spawnCtx).Total)
                     + m.Query("MelvorBase:CombatAction", "FlatSpawnInterval", spawnCtx).Total, 250) / 1000;
@@ -455,6 +472,12 @@ public static class CombatOptimizer
             return (g, stance, spell);
         }
         foreach (var r in ranked.Take(12)) AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
+        // Weapons with effects or special attacks (the formulas value their damage, not their effects): the best screened
+        // loadout of each of the best few, since swapping the weapon into another loadout is no small change (stances, ammo,
+        // the off-hand).
+        foreach (var r in ranked.Where(r => r.Gear.TryGetValue(Weapon, out var w) && special.Contains(w))
+                     .GroupBy(r => r.Gear[Weapon]).Select(g => g.First()).Take(6))
+            AddFinal(r.Gear, r.Stance, r.Spell, r.Kph);
         // Fight-relevant ones first (e.g. avoiding the area's effect), so the cap never crowds them out.
         foreach (var firstPass in new[] { true, false })
         foreach (var r in ranked.Take(3))
@@ -682,6 +705,36 @@ public static class CombatOptimizer
             total += hits * (Math.Sqrt(3.0 + 0.2 * meanDamage * cost) + flat) * (1 + pct);
         }
         return total;
+    }
+
+    /// <summary>
+    /// Equipment special attacks (Equipment.Attacks: Attack.Hits × damage formula): Σ chance, Σ chance × hits × NormalDamage %,
+    /// Σ chance × hits × MaxHit %.
+    /// </summary>
+    private static (double Chance, double Normal, double Max) SpecialAttacks(GameData data, JsonElement equipment)
+    {
+        if (!equipment.TryGetProperty("Attacks", out var at) || at.ValueKind != JsonValueKind.Array) return (0, 0, 0);
+        double chance = 0, normal = 0, max = 0;
+        foreach (var a in at.EnumerateArray())
+        {
+            double c = ActionCtx.Num(a, "Chance");
+            if (data.Get("Attack", ActionCtx.Str(a, "Attack") ?? "") is not { } atk || !atk.Json.TryGetProperty("Hits", out var hits)
+                || hits.ValueKind != JsonValueKind.Array) continue;
+            chance += c;
+            foreach (var h in hits.EnumerateArray())
+            {
+                double count = Math.Max(1, ActionCtx.Num(h, "Count"));
+                if (!h.TryGetProperty("Damage", out var dm) || dm.ValueKind != JsonValueKind.Array) continue;
+                foreach (var d in dm.EnumerateArray())
+                    if (d.TryGetProperty("Formula", out var f) && f.TryGetProperty("Data", out var fd))
+                        switch (ActionCtx.Str(f, "Type"))
+                        {
+                            case "MelvorBase:NormalDamage": normal += c * count * ActionCtx.Num(fd, "Percent"); break;
+                            case "MelvorBase:MaxHit": max += c * count * ActionCtx.Num(fd, "Percent"); break;
+                        }
+            }
+        }
+        return (chance, normal, max);
     }
 
     private static bool Better((double Kph, double Taken) a, (double Kph, double Taken) b) =>
