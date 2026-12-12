@@ -7207,14 +7207,13 @@ button.sync-badge:focus-visible,
   background: var(--bg-elevated);
 }
 
-.planner-tabs-scroll {
+.planner-tabs-strip {
   display: flex;
   align-items: flex-end;
   gap: 4px;
   min-width: 0;
   flex: 1;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  overflow: hidden;
 }
 
 .planner-tab {
@@ -7296,11 +7295,6 @@ button.sync-badge:focus-visible,
 
 .planner-tab--overview .planner-tab-name {
   padding-bottom: 10px;
-}
-
-.planner-tab-add {
-  margin-bottom: 8px;
-  color: var(--accent);
 }
 
 .planner-tabs-end {
@@ -8187,8 +8181,10 @@ button.sync-badge:focus-visible,
 .planner-steps.is-compact .planner-step-sub { font-size: 11px; }
 .planner-steps.is-compact .planner-step-icon { transform: scale(0.85); }
 .planner-pop-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px; font-size: 13px; }
-.planner-pop-row select { max-width: 170px; }
+.planner-pop-row .select { min-width: 0; max-width: 180px; padding: 5px 8px; }
 .planner-orderbar-seg--shared {
   cursor: default;
   background: repeating-linear-gradient(45deg, var(--border), var(--border) 4px, transparent 4px, transparent 8px);
 }
+
+.planner-more-name { display: inline-flex; flex: 1; align-items: center; gap: 7px; text-align: left; white-space: nowrap; }

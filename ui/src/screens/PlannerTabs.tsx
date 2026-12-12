@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { CalcSkill } from "../api/types";
 import { useGameData } from "../data/GameDataContext";
 import {
@@ -140,7 +140,7 @@ function LayoutOptions() {
       <p className="planner-pop-hint">Layout</p>
       <label className="planner-pop-row">
         New goals open in
-        <select value={l.defaultView} onChange={(e) => setPlannerLayout({ defaultView: e.target.value as PlannerView })}>
+        <select className="select" value={l.defaultView} onChange={(e) => setPlannerLayout({ defaultView: e.target.value as PlannerView })}>
           <option value="steps">Steps</option>
           <option value="tree">Tree</option>
           <option value="materials">Materials</option>
@@ -148,7 +148,7 @@ function LayoutOptions() {
       </label>
       <label className="planner-pop-row">
         Open the Planner on
-        <select value={l.openOn} onChange={(e) => setPlannerLayout({ openOn: e.target.value === "overview" ? "overview" : "last" })}>
+        <select className="select" value={l.openOn} onChange={(e) => setPlannerLayout({ openOn: e.target.value === "overview" ? "overview" : "last" })}>
           <option value="last">the goal viewed last</option>
           <option value="overview">the Overview</option>
         </select>
@@ -232,6 +232,47 @@ export function GoalTabs({
   const [drag, setDrag] = useState<number | undefined>();
   const [over, setOver] = useState<number | undefined>();
   const done = tabs.filter((t) => t.meta.done);
+  const active = tabs.filter((t) => !t.meta.done);
+
+  // Tabs that don't fit the strip go into "More ▾": widths are measured while a tab is shown and remembered.
+  const strip = useRef<HTMLDivElement>(null);
+  const widths = useRef(new Map<string, number>());
+  const [room, setRoom] = useState(0);
+  const [fit, setFit] = useState(active.length);
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setRoom(el.clientWidth));
+    ro.observe(el);
+    setRoom(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    for (const b of el.querySelectorAll<HTMLElement>("[data-tab]")) widths.current.set(b.dataset.tab!, b.offsetWidth + 4);
+    const w = (t: PlanTab) => widths.current.get(t.id) ?? 170;
+    const list = tabs.filter((t) => !t.meta.done);
+    const activeTab = list.find((t) => t.id === tab);
+    let used = activeTab ? w(activeTab) : 0;
+    let n = 0;
+    for (const t of list) {
+      if (t === activeTab) {
+        n++;
+        continue;
+      }
+      if (used + w(t) > room) break;
+      used += w(t);
+      n++;
+    }
+    if (n !== fit) setFit(n);
+  }, [room, tab, tabs, stats, fit]);
+  // The first tabs that fit; the open goal is always shown (in the last place, when it would be hidden).
+  let shown = active.slice(0, fit);
+  const open = active.find((t) => t.id === tab);
+  if (open && !shown.includes(open)) shown = [...shown.slice(0, Math.max(0, fit - 1)), open];
+  const hidden = active.filter((t) => !shown.includes(t));
+
   return (
     <nav className="planner-tabs" data-help="planner.tabs">
       <button
@@ -241,9 +282,9 @@ export function GoalTabs({
       >
         <span className="planner-tab-name">▦ Overview</span>
       </button>
-      <div className="planner-tabs-scroll">
-        {tabs.map((t, i) => {
-          if (t.meta.done) return null;
+      <div className="planner-tabs-strip" ref={strip}>
+        {shown.map((t) => {
+          const i = tabs.indexOf(t);
           const s = stats.get(t.id);
           const name = tabName(t, skills, lookup);
           return (
@@ -251,6 +292,7 @@ export function GoalTabs({
               key={t.id}
               type="button"
               draggable
+              data-tab={t.id}
               className={`planner-tab${tab === t.id ? " is-active" : ""}${over === i && drag !== undefined && drag !== i ? (drag < i ? " is-drop-after" : " is-drop-before") : ""}${s?.stuck ? " is-stuck" : ""}`}
               title={`${name} — drag to reorder`}
               onClick={() => selectTab(t.id)}
@@ -287,12 +329,36 @@ export function GoalTabs({
             </button>
           );
         })}
-        <AddGoalMenu skills={skills} label="+ Goal" className="btn btn--ghost btn--small planner-tab-add" data-help="planner.addTab" />
       </div>
       <div className="planner-tabs-end">
+        {hidden.length ? (
+          <Popover label={`More (${hidden.length}) ▾`} className="btn btn--ghost btn--small" align="right" data-help="planner.moreTabs">
+            {(close) =>
+              hidden.map((t) => {
+                const s = stats.get(t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="planner-pop-item"
+                    onClick={() => {
+                      close();
+                      selectTab(t.id);
+                    }}
+                  >
+                    <span className="planner-more-name">
+                      <GoalDot color={t.meta.color} /> {active.indexOf(t) + 1}. {tabName(t, skills, lookup)}
+                    </span>
+                    {s?.planned ? <span className="planner-hint">{planHours(s.hours)}</span> : null}
+                  </button>
+                );
+              })
+            }
+          </Popover>
+        ) : null}
         <span className="planner-hint">Drag tabs to reorder</span>
         {done.length ? (
-          <Popover label={`Done (${done.length}) ▾`} className="btn btn--ghost btn--small" data-help="planner.done">
+          <Popover label={`Done (${done.length}) ▾`} className="btn btn--ghost btn--small" align="right" data-help="planner.done">
             {(close) =>
               done.map((t) => (
                 <div key={t.id} className="planner-pop-row">

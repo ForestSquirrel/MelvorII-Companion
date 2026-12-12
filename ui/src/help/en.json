@@ -100,7 +100,7 @@
   "planner.tabs": { "text": "Overview adds every goal up; then one tab per goal, in plan order (each starts from the levels and bank the one before leaves). Drag a tab to move the goal earlier or later. The line under a tab is how far your save has got; ▶ marks what you're doing now. Done ▾ lists goals marked done.", "side": "bottom" },
   "planner.materials": "Materials across goals: per item, how many each goal needs (what its steps spend, plus what its item targets ask for), all goals together, what your bank holds now, what is still needed, and how much of it the bank covers. Shared: items two or more goals need. Missing: items the bank doesn't cover. All: every item.",
   "planner.sharedSteps": "Steps two or more goals have (the same action, or the same fight with the same gear), added up: what it makes in all, which goals it feeds (click a dot to open that goal) and the time for all of them. The goals still run in order.",
-  "planner.addTab": "Add a goal as a new tab at the end of the plan.",
+  "planner.moreTabs": "Goals that don't fit in the tab row. Pick one to open it; the open goal always stays in the row.",
   "planner.done": "Goals marked done: left out of the plan. Open one to look at it, or Undo to put it back where it was.",
   "planner.recompute": "Plan the goals again from your save as it is now: what is done drops out (count bank on), and progress starts from the new plan. The plan also re-plans by itself when your goals or options change, or when a level it depends on but doesn't train, or your combat setup, changes — never for its own progress.",
   "planner.order": "Every goal's share of the total time, in the order they run. Click a goal to open its tab.",
