@@ -20,6 +20,8 @@ export interface FlatLive {
   bank: (itemId: string) => number;
   startBank: Record<string, number>;
   action?: string;
+  /** Tracked progress (see LiveInfo.track): when present, a row's share is its steps' tracked shares. */
+  track?: { nodes: Record<string, number>; pathOf: (s: PlanStep) => string | undefined };
 }
 
 
@@ -160,6 +162,24 @@ export function flattenSteps(roots: PlanStep[]): FlatRow[] {
 /** Share done by the save: bank gained toward what the row makes (lowest of its main items). */
 export function rowFraction(row: FlatRow, live: FlatLive | undefined): number | undefined {
   if (!live) return undefined;
+  if (live.track) {
+    // Hours-weighted over the merged steps the host could measure.
+    let h = 0;
+    let done = 0;
+    let n = 0;
+    let sum = 0;
+    for (const s of row.steps) {
+      const p = live.track.pathOf(s);
+      const f = p === undefined ? undefined : live.track.nodes[p];
+      if (f === undefined) continue;
+      const w = ownHours(s);
+      h += w;
+      done += w * f;
+      n++;
+      sum += f;
+    }
+    if (n) return h > 1e-12 ? done / h : sum / n;
+  }
   let f: number | undefined;
   for (const id of row.mains.keys()) {
     const made = row.produced.get(id)?.quantity ?? 0;

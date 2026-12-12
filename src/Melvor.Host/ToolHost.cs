@@ -197,6 +197,8 @@ public static class ToolHost
             planner.Inputs((skills ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries), combat ?? false));
         // The current save's XP per skill, for the Planner's live progress bars.
         api.MapGet("/plan/progress", () => planner.Progress());
+        // Live progress of a computed plan (its steps and baseline) against the current save: per step and per goal.
+        api.MapPost("/plan/progress", (PlanTrackRequestDto req) => planner.Track(req));
         // The Planner's default whitelist (empty) and blacklist (geode pickaxes), for a first run.
         api.MapGet("/plan/lists/defaults", () => planner.DefaultLists());
         // The farming and ranching setup the plan can use (plots per category, composts, the save's pastures).

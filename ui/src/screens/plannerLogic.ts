@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { CalcSkill, ItemSummary, PlanGoal, PlanStep, TrainSpot } from "../api/types";
+import type { CalcSkill, ItemSummary, PlanGoal, PlanStep, PlanTrackNode, TrainSpot } from "../api/types";
 import { newGoalId, type PlanTab } from "../data/planStore";
 import { formatNumber } from "../lib/format";
 
@@ -23,11 +23,55 @@ export interface LiveInfo {
   /** The save's current action name and skill name (header), e.g. "Ironsteel Bar" / "Smithing". */
   action?: string;
   skillName?: string;
+  /** Tracked progress against the plan's baseline (host-side, high-water marked): share per step and per goal. */
+  track?: { nodes: Record<string, number>; goals: Record<string, number>; pathOf: (s: PlanStep) => string | undefined };
 }
 export const LiveContext = createContext<LiveInfo | undefined>(undefined);
 
-/** Share done of a step (0–1) by what the save shows now: bank gained toward an item, else XP toward its levels. */
+/** Every step's path in the result's step trees ("0/2/1"), as POST /api/plan/progress names them. */
+const paths = new WeakMap<PlanStep[], Map<PlanStep, string>>();
+export function pathIndex(steps: PlanStep[]): Map<PlanStep, string> {
+  let m = paths.get(steps);
+  if (!m) {
+    const map = new Map<PlanStep, string>();
+    const walk = (s: PlanStep, p: string) => {
+      map.set(s, p);
+      s.children.forEach((c, i) => walk(c, `${p}/${i}`));
+    };
+    steps.forEach((s, i) => walk(s, String(i)));
+    paths.set(steps, (m = map));
+  }
+  return m;
+}
+
+/** The result's steps as tracking nodes (own hours, makes, spends, XP), for POST /api/plan/progress. */
+export function trackNodes(steps: PlanStep[]): PlanTrackNode[] {
+  const out: PlanTrackNode[] = [];
+  const rec = (list: { item: { id: string }; quantity: number }[]) => Object.fromEntries(list.map((q) => [q.item.id, q.quantity]));
+  for (const [s, path] of pathIndex(steps))
+    out.push({
+      path,
+      goalId: s.goalId,
+      item: s.item?.id,
+      hours: s.hours,
+      produced: rec(s.produced),
+      consumed: rec(s.consumed),
+      xp: s.skills.filter((k) => k.xpGained > 0).map((k) => ({ skill: k.skill.id, startXp: k.startXp, xpGained: k.xpGained })),
+    });
+  return out;
+}
+
+/**
+ * Share done of a step (0–1) by what the save shows now. With tracking: the goal's share (a target's root step) or
+ * the step's own; otherwise bank gained toward an item, else XP toward its levels.
+ */
 export function stepFraction(step: PlanStep, goal: PlanGoal | undefined, live: LiveInfo): number | undefined {
+  if (live.track) {
+    if (goal && live.track.goals[goal.id] !== undefined) return live.track.goals[goal.id];
+    const p = live.track.pathOf(step);
+    if (p !== undefined && live.track.nodes[p] !== undefined) return live.track.nodes[p];
+    if (goal) return undefined;
+  }
   if (step.item) {
     const now = live.bank(step.item.id);
     if (goal?.kind === "item" && goal.useBank !== false && goal.quantity) return Math.min(1, now / goal.quantity);

@@ -328,6 +328,55 @@ public class PlannerTests
         Assert.Empty(PlanDemand.Shared(r.Steps, _ => "A"));
     }
 
+    private static Dictionary<string, double> Bank(params (string Id, double Q)[] items) => items.ToDictionary(x => x.Id, x => x.Q, StringComparer.Ordinal);
+
+    [Fact]
+    public void Progress_stays_done_when_a_later_step_spends_an_earlier_steps_output()
+    {
+        // 50 bars from scratch: mine 100 ore (step 0/0), smelt 50 bars (step 0) — 1 h each.
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run([new ItemGoal("g", "bar", 50, UseBank: false)]);
+        var nodes = PlanTracking.Nodes(r.Steps);
+        Assert.Equal(["0/0", "0"], nodes.Select(n => n.Path));
+        var baseline = new ProgressBaseline(Xp(), Bank());
+        // All the ore mined, nothing smelted.
+        var a = PlanTracking.Compute(nodes, baseline, Xp(), Bank(("ore", 100)));
+        Assert.Equal(1, a.Nodes["0/0"], 6);
+        Assert.Equal(0, a.Nodes["0"], 6);
+        Assert.Equal(0.5, a.Goals["g"], 6);
+        // 30 bars smelted (60 ore spent): the ore step stays done.
+        var b = PlanTracking.Compute(nodes, baseline, Xp(), Bank(("ore", 40), ("bar", 30)));
+        Assert.Equal(1, b.Nodes["0/0"], 6);
+        Assert.Equal(0.6, b.Nodes["0"], 6);
+        Assert.Equal(0.8, b.Goals["g"], 6);
+    }
+
+    [Fact]
+    public void Progress_of_an_action_goal_follows_xp_since_its_start()
+    {
+        var r = new Planner(new FakeRates(), Xp(smith: 500), Bank(("ore", 1e9))).Run([new ActionGoal("g", "smithing", ["bar"], 100)]);
+        var nodes = PlanTracking.Nodes(r.Steps);
+        var node = Assert.Single(nodes);
+        var xp = Assert.Single(node.Xp);
+        Assert.Equal(500, xp.StartXp, 6);
+        var p = PlanTracking.Compute(nodes, new ProgressBaseline(Xp(smith: 500), Bank(("ore", 1e9))), Xp(smith: 500 + xp.XpGained / 4), Bank(("ore", 1e9)));
+        Assert.Equal(0.25, p.Nodes["0"], 6);
+        Assert.Equal(0.25, p.Goals["g"], 6);
+    }
+
+    [Fact]
+    public void Progress_of_an_item_made_for_two_goals_fills_them_in_plan_order()
+    {
+        var r = new Planner(new FakeRates(), Xp(), Bank(("ore", 1e9))).Run(
+        [
+            new ItemGoal("a", "bar", 50, UseBank: false),
+            new ItemGoal("b", "bar", 20, UseBank: false),
+        ]);
+        var nodes = PlanTracking.Nodes(r.Steps);
+        var p = PlanTracking.Compute(nodes, new ProgressBaseline(Xp(), Bank(("ore", 1e9))), Xp(), Bank(("ore", 1e9), ("bar", 60)));
+        Assert.Equal(1, p.Goals["a"], 6);
+        Assert.Equal(0.5, p.Goals["b"], 6);
+    }
+
     [Fact]
     public void Locked_action_is_reported_not_reached()
     {

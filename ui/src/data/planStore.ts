@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
-import type { JobStatus, PlanGoal, PlanResult, PlanFarming } from "../api/types";
+import type { JobStatus, PlanGoal, PlanResult, PlanFarming, PlanTrack } from "../api/types";
 
 /**
  * The Planner's plan, kept outside the screen so it survives switching screens (and is saved in localStorage):
@@ -15,8 +15,10 @@ export interface PlanState {
   error?: string;
   /** The goals the shown result was computed for; different goals need a recompute. */
   computedFor?: string;
-  /** The save version the result was computed from; a newer save that changes nothing the plan used only shows "Save changed". */
+  /** The save version the result was computed from. */
   computedVersion?: string;
+  /** When the shown result was computed (ms): its live progress (high-water marks) belongs to it. */
+  computedAt?: number;
   /** Every fight uses the best loadout you own (searched per enemy): slower. */
   alwaysBestLoadout: boolean;
   /** Overnight friendly (WIP): fewer, longer jobs over the fastest total. */
@@ -124,6 +126,74 @@ function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
 
 const storedLists = loadLists();
 
+const RESULT_KEY = "planner.result";
+
+interface StoredResult {
+  result: PlanResult;
+  computedFor: string;
+  computedVersion?: string;
+  computedAt?: number;
+}
+
+/** The last computed plan, kept so it (and the baseline its progress is measured from) survives a restart. */
+function loadResult(): Partial<StoredResult> {
+  try {
+    const raw = localStorage.getItem(RESULT_KEY);
+    const p = raw ? (JSON.parse(raw) as StoredResult) : undefined;
+    return p && p.result && Array.isArray(p.result.steps) && typeof p.computedFor === "string" ? p : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveResult() {
+  try {
+    if (state.result && state.computedFor)
+      localStorage.setItem(
+        RESULT_KEY,
+        JSON.stringify({ result: state.result, computedFor: state.computedFor, computedVersion: state.computedVersion, computedAt: state.computedAt }),
+      );
+    else localStorage.removeItem(RESULT_KEY);
+  } catch {
+    // Too big for storage: kept for this session only.
+    try {
+      localStorage.removeItem(RESULT_KEY);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+}
+
+const HW_KEY = "planner.highWater";
+
+/**
+ * Live progress with high-water marks: a step's or goal's share never goes down while the same plan is shown (items
+ * made and then sold or spent elsewhere stay counted). Kept per computed plan (`at`); a new plan starts afresh.
+ */
+export function withHighWater(track: PlanTrack, at: number | undefined): PlanTrack {
+  let stored: { at?: number; nodes: Record<string, number>; goals: Record<string, number> } = { nodes: {}, goals: {} };
+  try {
+    const raw = localStorage.getItem(HW_KEY);
+    const p = raw ? (JSON.parse(raw) as typeof stored) : undefined;
+    if (p && p.at === at && p.nodes && p.goals) stored = p;
+  } catch {
+    /* start afresh */
+  }
+  const merge = (now: Record<string, number>, old: Record<string, number>) => {
+    const out: Record<string, number> = { ...old };
+    for (const [k, v] of Object.entries(now)) out[k] = Math.max(v, old[k] ?? 0);
+    return out;
+  };
+  const nodes = merge(track.nodes, stored.nodes);
+  const goals = merge(track.goals, stored.goals);
+  try {
+    localStorage.setItem(HW_KEY, JSON.stringify({ at, nodes, goals }));
+  } catch {
+    /* kept for this read only */
+  }
+  return { ...track, nodes, goals };
+}
+
 const META_KEY = "planner.goalMeta";
 const TAB_KEY = "planner.tab";
 
@@ -148,7 +218,10 @@ function loadTab(): string {
 /** Goal colours, assigned in this order to new tabs (the first one no other tab has). */
 export const GOAL_COLORS = ["#7cc4ff", "#ffd166", "#a6e36d", "#ff7eb6", "#c3a6ff", "#ffab70", "#5fd4c4", "#f7768e", "#e0e0e0", "#d4b483"];
 
+const storedResult = loadResult();
+
 let state: PlanState = {
+  ...storedResult,
   goals: load(),
   alwaysBestLoadout: loadAlwaysBest(),
   overnight: loadOvernight(),
@@ -247,8 +320,10 @@ const listeners = new Set<() => void>();
 
 function set(patch: Partial<PlanState>) {
   const goalsChanged = patch.goals !== undefined && patch.goals !== state.goals;
+  const prev = state;
   state = { ...state, ...patch };
   if (goalsChanged) state = { ...state, meta: withMeta(state.goals, state.meta) };
+  if (state.result !== prev.result || state.computedFor !== prev.computedFor || state.computedAt !== prev.computedAt) saveResult();
   const metaChanged = goalsChanged || patch.meta !== undefined;
   try {
     if (goalsChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(state.goals));
@@ -329,7 +404,7 @@ export function removeGroup(group: string) {
 }
 
 export function clearPlan() {
-  set({ goals: [], tab: "overview", status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined });
+  set({ goals: [], tab: "overview", status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined, computedAt: undefined });
 }
 
 /** Blocks of the plan: an ungrouped goal alone, or the consecutive goals of one Mastery task. */
@@ -483,6 +558,7 @@ function apply(s: JobStatus<PlanResult>, key: string, version: string) {
     result: done ? s.result : state.result,
     computedFor: done ? key : state.computedFor,
     computedVersion: done ? version : state.computedVersion,
+    computedAt: done ? Date.now() : state.computedAt,
   });
 }
 
@@ -502,8 +578,9 @@ export function planKey(
 let checking: string | undefined;
 
 /**
- * A new save was read: recompute only when it changed what the plan used (levels of its skills, the combat setup);
- * otherwise the result stays and the screen offers a Refresh. Bank changes alone never recompute.
+ * A new save was read: recompute only when it changed what the plan used but doesn't level itself (levels of the
+ * skills it depends on, the combat setup). Levels the plan's own steps gain, and bank changes, never recompute: they
+ * are progress, measured live against the plan's baseline. "Re-plan from here" recomputes on demand.
  */
 export async function checkSave(version: string) {
   const r = state.result;
@@ -531,7 +608,7 @@ export async function computePlan(version: string) {
   jobId = undefined;
   if (old) void api.planCancel(old).catch(() => undefined);
   if (goals.length === 0) {
-    set({ status: undefined, error: undefined, result: undefined, computedFor: key, computedVersion: version });
+    set({ status: undefined, error: undefined, result: undefined, computedFor: key, computedVersion: version, computedAt: undefined });
     return;
   }
   set({ error: undefined });

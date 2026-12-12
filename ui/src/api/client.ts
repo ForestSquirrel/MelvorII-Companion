@@ -37,8 +37,11 @@ import type {
   UpdateInfo,
   PlanGoal,
   PlanLists,
+  PlanBaseline,
   PlanResult,
   PlanTask,
+  PlanTrack,
+  PlanTrackNode,
   PlanFarming,
   PlanPassiveSetup,
 } from "./types";
@@ -131,6 +134,8 @@ export const api = {
   planInputs: (skills: string[], combat: boolean) =>
     request<{ signature: string }>(`/api/plan/inputs?skills=${encodeURIComponent(skills.join(","))}&combat=${combat}`),
   planProgress: () => request<{ xp: Record<string, number> }>("/api/plan/progress"),
+  planTrack: (nodes: PlanTrackNode[], baseline: PlanBaseline) =>
+    request<PlanTrack>("/api/plan/progress", { method: "POST", body: JSON.stringify({ nodes, baseline }) }),
   planMasteryTask: (task: string) => request<PlanTask>(`/api/plan/mastery-task?task=${encodeURIComponent(task)}`),
   combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
   helpOverride: (lang: string) =>

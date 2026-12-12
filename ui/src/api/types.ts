@@ -1594,6 +1594,31 @@ export interface PlanResult {
   demand?: PlanDemand[];
   /** Steps two or more goals have (same calculator rows, enemy and loadout, or training spot), merged. */
   sharedSteps?: PlanSharedStep[];
+  /** What the save held when the plan was computed (XP per skill, bank of every item the plan touches): live progress is measured from it. */
+  baseline?: PlanBaseline;
+}
+
+export interface PlanBaseline {
+  xp: Record<string, number>;
+  bank: Record<string, number>;
+}
+
+/** One plan step for live progress (POST /api/plan/progress): path in the step tree ("0/2/1"), own hours, makes, spends, XP. */
+export interface PlanTrackNode {
+  path: string;
+  goalId: string;
+  item?: string;
+  hours: number;
+  produced: Record<string, number>;
+  consumed: Record<string, number>;
+  xp: { skill: string; startXp: number; xpGained: number }[];
+}
+
+/** Live progress against the current save: share done (0–1) per step path and per goal id; the save's XP per skill. */
+export interface PlanTrack {
+  nodes: Record<string, number>;
+  goals: Record<string, number>;
+  xp: Record<string, number>;
 }
 
 /** One goal's share of an item: needed (spent by its steps, plus an item target's quantity), from bank, made, missing. */

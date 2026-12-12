@@ -49,8 +49,8 @@ export function PlannerOverview({
             All {active.length} goal{active.length === 1 ? "" : "s"} together: the order they run in, where the time goes and what is left to get.
           </p>
         </div>
-        <button type="button" className="btn" data-help="planner.recompute" title="Work the plan out again from your save now" onClick={() => void computePlan(version)}>
-          Recompute
+        <button type="button" className="btn" data-help="planner.recompute" title="Plan the remaining work again from your save as it is now" onClick={() => void computePlan(version)}>
+          Re-plan from here
         </button>
       </div>
 

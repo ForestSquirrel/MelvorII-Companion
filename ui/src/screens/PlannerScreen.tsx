@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanResult, PlanSource, PlanStep, TrainSpot } from "../api/types";
+import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
@@ -23,6 +23,7 @@ import {
   setGoalMeta,
   updateGoal,
   usePlan,
+  withHighWater,
   bestLoadoutEnemies,
   setBestLoadout,
   setAlwaysBestLoadout,
@@ -35,7 +36,7 @@ import {
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { ProgressBar, Quantities } from "./PlannerCommon";
-import { goalTitle, LiveContext, n, stepFraction, stepIsNow, tabName, tabStats, type LiveInfo, type TabStats } from "./plannerLogic";
+import { goalTitle, LiveContext, n, pathIndex, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
 import { PlannerOverview } from "./PlannerOverview";
 import { indexTab, tabRoots } from "./plannerFlat";
 import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, usePlannerView, type OtherGoal } from "./PlannerSteps";
@@ -87,15 +88,30 @@ export function PlannerScreen({
 }) {
   const plan = usePlan();
   const { version, lookup, status } = useGameData();
-  const progress = useFetch(hostConnected && plan.result ? () => api.planProgress() : null, `progress|${version}|${plan.computedVersion ?? ""}`);
+  // Live progress: measured on the host against the plan's baseline (no planning) on every save read.
+  const result = plan.result;
+  const nodes = useMemo(() => (result?.baseline ? trackNodes(result.steps) : undefined), [result]);
+  const progress = useFetch(
+    hostConnected && result
+      ? () =>
+          nodes && result.baseline
+            ? api.planTrack(nodes, result.baseline).then((t): Partial<PlanTrack> & { xp: Record<string, number> } => withHighWater(t, plan.computedAt))
+            : api.planProgress().then((p): Partial<PlanTrack> & { xp: Record<string, number> } => ({ xp: p.xp }))
+      : null,
+    `progress|${version}|${plan.computedAt ?? plan.computedVersion ?? ""}`,
+  );
   const live: LiveInfo | undefined =
-    plan.result && progress.value
+    result && progress.value
       ? {
           xp: progress.value.xp,
           bank: (id) => lookup(id, "Item")?.owned ?? 0,
-          startBank: plan.result.startBank ?? {},
+          startBank: result.startBank ?? {},
           action: status.activeAction,
           skillName: status.activeSkill,
+          track:
+            progress.value.nodes && progress.value.goals
+              ? { nodes: progress.value.nodes, goals: progress.value.goals, pathOf: (st) => pathIndex(result.steps).get(st) }
+              : undefined,
         }
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
@@ -109,7 +125,7 @@ export function PlannerScreen({
   }, [hostConnected]);
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
-  const saveChanged = !stale && !!plan.result && !!plan.computedVersion && plan.computedVersion !== version;
+  const drift = !stale && result && live ? planDrift(result, live.xp) : [];
 
   // Recompute shortly after the goals change (a running job is replaced). The latest version is read when it fires.
   const versionRef = useRef(version);
@@ -180,11 +196,11 @@ export function PlannerScreen({
       </header>
       {tabs.length ? <GoalTabs tabs={tabs} stats={stats} skills={skills.value ?? []} /> : null}
       <div className="planner-scroll">
-        {saveChanged && !running ? (
+        {drift.length && !running ? (
           <div className="planner-savechanged" data-help="planner.refresh">
-            Save changed since this plan — the progress bars follow it; Refresh plans again from where you are now.
+            Your progress differs from the plan: {drift.join("; ")}.
             <button type="button" className="btn btn--ghost btn--small" onClick={() => void computePlan(version)}>
-              Refresh
+              Re-plan from here
             </button>
           </div>
         ) : null}
@@ -234,6 +250,20 @@ export function PlannerScreen({
       </div>
     </div>
   );
+}
+
+/**
+ * Ways the save has moved off the plan that may matter (shown with "Re-plan from here", never acted on alone): a skill
+ * the plan levels already past the XP the plan ends it at (levelled elsewhere, or more than planned).
+ */
+function planDrift(result: PlanResult, xp: Record<string, number>): string[] {
+  const out: string[] = [];
+  for (const k of result.skills) {
+    if (k.xpGained <= 0) continue;
+    const end = k.startXp + k.xpGained;
+    if ((xp[k.skill.id] ?? 0) > end + Math.max(1, end * 0.002)) out.push(`${k.skill.name} is past where the plan ends it (level ${k.toLevel})`);
+  }
+  return out;
 }
 
 // ---- goal tab -----------------------------------------------------------------------------------------------------
