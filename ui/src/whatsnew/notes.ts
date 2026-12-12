@@ -22,9 +22,22 @@ export interface WhatsNew {
 
 export const WHATS_NEW: WhatsNew = {
   version: "0.6.0",
-  title: "",
-  intro: "",
+  title: "A new Planner",
+  intro:
+    "The Planner is rebuilt around goals: each one gets its own tab, an Overview adds them all up, and progress now follows your save without re-planning behind your back.",
   sections: [
+    {
+      heading: "Planner",
+      items: [
+        "Goal tabs: every goal gets a tab with its own colour, name and progress line. Drag tabs to reorder, mark a goal done, or duplicate it; goals that don't fit go into More ▾. The Overview shows the total time, the order goals run in, the materials they share, the shopping list and levels gained.",
+        "Each goal has three views: Steps (a checklist in phases — Gather, Process, Make, Fight, Buy — with the step you're doing now highlighted), Tree (pick how each item is got, see which other goals need it) and Materials.",
+        "Progress is measured against the save the plan was made from: items you make stay counted even after a later step uses them up, and bars never go backwards. Levelling up from the plan's own steps no longer re-plans it; Re-plan from here does it when you want.",
+        "Combat mastery tasks that fit the same fight (enemy, style and stance) are planned as one fight, its time counted once, with a counter per task. Defence \"evade attacks\" tasks can now be planned too.",
+        "Run shared steps first (Plan options): what several goals make is made once, up front, for all of them.",
+        "Goal settings per goal (Count bank, Overnight, Fight supplies), and a Layout section in Plan options: the view goals open in, where the Planner opens, phases, side column, compact rows.",
+        "Target editing: amounts apply as you type, no Done needed; the item search list is no longer cut off.",
+      ],
+    },
     {
       heading: "UI",
       items: [
