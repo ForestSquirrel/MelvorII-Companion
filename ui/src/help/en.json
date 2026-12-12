@@ -19,6 +19,7 @@
   "nav.quests": { "text": "Quest steps and what each needs", "side": "right" },
   "nav.live": { "text": "What you're doing now; collections", "side": "right" },
   "nav.money": { "text": "Best GP per hour at your levels", "side": "right" },
+  "nav.food": { "text": "Which food heals the most per hour spent making it", "side": "right" },
   "nav.planner": { "text": "Goals in order: how long, what it takes. The badge counts goals.", "side": "right" },
 
   "items.search": null,
@@ -90,6 +91,11 @@
   "live.masteryGroup": { "text": "Click a group name to show or hide its tasks.", "target": ".mastery-group-toggle" },
   "money.tabs": "Overall, or the best ways to make money within one skill.",
   "money.fullChain": "Count the whole production chain from raw materials, not just the last step.",
+  "food.table": "Every combat food, best first: the HP one item heals (with your bonuses and food preservation) divided by the time to make it from scratch along its fastest chain at your levels (fishing, cooking, every ingredient). The top one is what to make to keep a fight going for the least time.",
+  "food.mode": "Full chain: the best food to make from scratch, fishing included. From bank: what your bank's food is worth and how much more you can cook from the ingredients you already have.",
+  "food.bank": "Each food on its own: its stock, how many more the bank's ingredients make (cooking and other processing only, nothing fished or gathered), the time that takes, and what runs out first. Click HP / h or Total HP to sort.",
+  "food.unmakeable": "Also list foods you can't make yet at your levels (no HP / h for them).",
+  "combat.upkeep": "Time spent making the best food (Food tab) to replace the HP you eat in one hour of this fight. Under 60 min: the fight can be sustained; the smaller, the better.",
   "save.refresh": "Look for saves again.",
 
   "addToPlan": "Add this to the Planner as a goal. Shift+click also opens the Planner.",

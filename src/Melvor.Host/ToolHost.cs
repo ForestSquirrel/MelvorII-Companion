@@ -71,6 +71,7 @@ public static class ToolHost
         var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
         calc.ToolbeltSlotsOf = sim.ToolbeltSlotDtos;
         var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
+        var food = new FoodView(lookups, watcher) { Calc = calc, Combat = combat, Items = view };
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
         var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
@@ -144,6 +145,7 @@ public static class ToolHost
         api.MapGet("/quests", () => quests.List());
         api.MapGet("/live", () => live.Get());
         api.MapGet("/money", () => money.Get());
+        api.MapGet("/food", () => food.Get());
         api.MapGet("/mastery", () => mastery.List());
         api.MapGet("/astrology", () => astrology.List());
         // A constellation's rare things (sightings, observations, rare events, aurora): expected rate and the save's history.

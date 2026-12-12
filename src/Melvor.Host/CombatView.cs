@@ -283,6 +283,26 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             ? ts.Select(t => new SlayerTaskDto(lk.Ref("SlayerMaster", t.MasterId), t.Progress, t.Length)).ToList()
             : null;
 
+    /// <summary>A combat food: HP one eaten item heals with the save's modifiers, the preservation chance, and Hp: what one item is worth (heal ÷ (1 − preservation)).</summary>
+    internal sealed record CombatFoodValue(string ItemId, int Heal, double Preservation, double Hp);
+
+    /// <summary>Every combat food with what one item is worth in combat (the save's modifiers, no gear changes); empty without a save.</summary>
+    internal IReadOnlyList<CombatFoodValue> Foods()
+    {
+        ModifierSet mods;
+        try { mods = Resolve(new CombatRequest(null, null, null, null, null)).WithoutFood; }
+        catch (Exception) { return []; }
+        var list = new List<CombatFoodValue>();
+        foreach (var it in Data.OfType("Item"))
+        {
+            if (!it.Json.TryGetProperty("Capabilities", out var c) || c.ValueKind != JsonValueKind.Object
+                || !c.TryGetProperty("MelvorBase:Food", out _)) continue;
+            var (heal, _, pres) = SurvivalInfo.FoodStats(mods, CombatFight.Entity, it);
+            if (heal > 0) list.Add(new CombatFoodValue(it.Id, heal, pres, heal / (1 - Math.Min(pres, 0.95))));
+        }
+        return list;
+    }
+
     /// <summary>The fight the save is in right now: its row, XP per hour per skill (prayer included) and the food eaten.</summary>
     internal sealed record LiveFight(CombatEnemyRowDto Row, IReadOnlyDictionary<string, double> XpBySkill, string? Food, double FoodPerHour);
 

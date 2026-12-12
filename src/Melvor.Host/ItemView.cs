@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.Planning;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
 using Melvor.Core.Modifiers;
@@ -388,7 +389,14 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         return ToDto(root, id, personal);
     }
 
-    private (SaveFile? Save, IReadOnlyDictionary<string, double?> Hours)? _unitHours;
+    private (SaveFile? Save, IReadOnlyDictionary<string, double?> Hours, IReadOnlyDictionary<string, UnitWay> Ways)? _unitHours;
+
+    /// <summary>
+    /// The fastest way to make one unit (see <see cref="UnitHoursFromScratch"/>): the action (SourceType, SourceId) or
+    /// recipe (Recipe: its kind and name) that gives it, its own hours for one unit (0 for recipes), and what one unit takes
+    /// of each per-action input item.
+    /// </summary>
+    public sealed record UnitWay(string SourceType, string SourceId, PlanRecipe? Recipe, double OwnHours, IReadOnlyDictionary<string, double> Inputs);
 
     /// <summary>
     /// Hours to produce one unit of each item from scratch (no bank), following its fastest available
@@ -399,16 +407,31 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     {
         var current = save?.Current;
         if (_unitHours is { } u && ReferenceEquals(u.Save, current)) return u.Hours;
-        var hours = ComputeUnitHours();
-        _unitHours = (current, hours);
+        var (hours, ways) = ComputeUnitHours();
+        _unitHours = (current, hours, ways);
         return hours;
     }
 
-    private IReadOnlyDictionary<string, double?> ComputeUnitHours()
+    /// <summary>The way each item's <see cref="UnitHoursFromScratch"/> takes (items without hours have none).</summary>
+    public IReadOnlyDictionary<string, UnitWay> UnitWaysFromScratch()
+    {
+        UnitHoursFromScratch();
+        return _unitHours?.Ways ?? new Dictionary<string, UnitWay>();
+    }
+
+    private static string RecipeSourceType(string kind) => kind switch
+    {
+        PlanRecipe.Shop => "ShopPurchase",
+        PlanRecipe.Upgrade => "ItemUpgrade",
+        _ => "Item",
+    };
+
+    private (IReadOnlyDictionary<string, double?> Hours, IReadOnlyDictionary<string, UnitWay> Ways) ComputeUnitHours()
     {
         var calc = Calc;
         var state = Unlocks?.Current?.State;
         var memo = new Dictionary<string, double?>(StringComparer.Ordinal);
+        var ways = new Dictionary<string, UnitWay>(StringComparer.Ordinal);
         var onPath = new HashSet<string>(StringComparer.Ordinal);
 
         double? Hours(string itemId)
@@ -416,6 +439,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             if (memo.TryGetValue(itemId, out var known)) return known;
             if (!onPath.Add(itemId)) return null; // cycle: can't resolve from scratch
             double? best = null;
+            UnitWay? bestWay = null;
             try
             {
                 foreach (var e in Index.SourcesOf(itemId))
@@ -429,15 +453,17 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                     if (per <= 0) continue;
                     double total = 1 / perHour; // own work for one unit
                     bool unknown = false;
+                    var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
                     foreach (var input in Index.InputsOf(e.SourceType, e.SourceId))
                     {
                         if (input.TargetType != "Item" || input.Cost != CostKind.PerAction) continue;
                         double qty = (input.Quantity ?? input.MinQuantity ?? 1) / per;
                         if (Hours(input.TargetId!) is not { } inputHours) { unknown = true; break; }
                         total += qty * inputHours;
+                        inputs[input.TargetId!] = inputs.GetValueOrDefault(input.TargetId!) + qty;
                     }
                     if (unknown) continue;
-                    if (best is null || total < best) best = total;
+                    if (best is null || total < best) { best = total; bestWay = new UnitWay(e.SourceType, e.SourceId, null, 1 / perHour, inputs); }
                 }
                 // Shop purchases (GP only), openables and upgrades: no time of their own, only their inputs'.
                 foreach (var r in ItemRecipes.For(lk, itemId, state))
@@ -445,21 +471,24 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                     if (!r.Available || r.Gives.GetValueOrDefault(itemId) is not (var per and > 0)) continue;
                     double total = 0;
                     bool unknown = false;
+                    var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
                     foreach (var (input, q) in r.Costs)
                     {
                         if (Hours(input) is not { } inputHours) { unknown = true; break; }
                         total += q / per * inputHours;
+                        inputs[input] = inputs.GetValueOrDefault(input) + q / per;
                     }
-                    if (!unknown && (best is null || total < best)) best = total;
+                    if (!unknown && (best is null || total < best)) { best = total; bestWay = new UnitWay(RecipeSourceType(r.Kind), r.Key[(r.Key.IndexOf(':') + 1)..], r, 0, inputs); }
                 }
             }
             finally { onPath.Remove(itemId); }
+            if (bestWay is not null) ways[itemId] = bestWay;
             return memo[itemId] = best;
         }
 
         var result = new Dictionary<string, double?>(StringComparer.Ordinal);
         foreach (var item in Data.OfType(ItemType)) result[item.Id] = Hours(item.Id);
-        return result;
+        return (result, ways);
     }
 
     private sealed record Totals(double? Total, bool Partial);

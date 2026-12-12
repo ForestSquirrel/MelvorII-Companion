@@ -1,0 +1,127 @@
+namespace Melvor.Host;
+
+/// <summary>
+/// The Food workspace: every combat food ranked by HP restored per hour of making it from scratch — its whole production
+/// chain at the save's levels (fish, then cook…), the same hours the Planner picks fight food by. Heal per item is
+/// combat's, with the save's modifiers and food preservation (<see cref="CombatView.Foods"/>).
+/// </summary>
+internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
+{
+    public CombatView? Combat { get; set; }
+    public CalcView? Calc { get; set; }
+    public ItemView? Items { get; set; }
+
+    public FoodListDto Get()
+    {
+        var foods = Combat?.Foods() ?? [];
+        if (foods.Count == 0 || Items is null) return new FoodListDto([]);
+        var hours = Items.UnitHoursFromScratch();
+        var ways = Items.UnitWaysFromScratch();
+        var bank = save?.Current is null ? null : save.Bank;
+        var rows = new List<FoodRowDto>();
+        foreach (var f in foods)
+        {
+            double? h = hours.GetValueOrDefault(f.ItemId) is { } x && double.IsFinite(x) && x >= 0 ? x : null;
+            var chain = h is null ? [] : Chain(f.ItemId, ways);
+            rows.Add(new FoodRowDto(lk.Ref("Item", f.ItemId), f.Heal, f.Preservation, f.Hp, h, h is > 0 ? f.Hp / h : null, chain,
+                bank is null ? null : FromBank(f, ways, bank)));
+        }
+        return new FoodListDto(rows);
+    }
+
+    /// <summary>What one plan of making <paramref name="count"/> foods takes: hours of processing, bank items used, the first item short.</summary>
+    private sealed record BankRun(bool Ok, double Hours, Dictionary<string, double> Uses, string? Short);
+
+    /// <summary>
+    /// Making <paramref name="count"/> of a food from the bank only: each item is taken from the bank first, the rest made
+    /// along its fastest way (<see cref="ItemView.UnitWaysFromScratch"/>) when that way has item inputs (cooking, opening…);
+    /// a way with none (fishing, gathering, buying) can't run, so the item is short. The food itself is always made.
+    /// </summary>
+    private static BankRun Run(string foodId, double count, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
+    {
+        var left = new Dictionary<string, double>(StringComparer.Ordinal);
+        var uses = new Dictionary<string, double>(StringComparer.Ordinal);
+        var onPath = new HashSet<string>(StringComparer.Ordinal);
+        double hours = 0;
+        string? shortOf = null;
+
+        bool Make(string id, double q, int depth)
+        {
+            if (depth > 12 || !ways.TryGetValue(id, out var way) || way.Inputs.Count == 0 || !onPath.Add(id)) { shortOf ??= id; return false; }
+            try
+            {
+                hours += q * way.OwnHours;
+                foreach (var (input, perUnit) in way.Inputs)
+                    if (!Need(input, q * perUnit, depth + 1)) return false;
+                return true;
+            }
+            finally { onPath.Remove(id); }
+        }
+
+        bool Need(string id, double q, int depth)
+        {
+            double have = left.TryGetValue(id, out var l) ? l : bank.GetValueOrDefault(id);
+            double take = Math.Min(have, q);
+            left[id] = have - take;
+            if (take > 0) uses[id] = uses.GetValueOrDefault(id) + take;
+            double rest = q - take;
+            return rest <= 1e-9 * Math.Max(1, q) || Make(id, rest, depth);
+        }
+
+        bool ok = Make(foodId, count, 0);
+        return new BankRun(ok, hours, uses, shortOf);
+    }
+
+    /// <summary>How much of a food the bank already holds and how many more it can make (see <see cref="Run"/>).</summary>
+    private FoodBankDto FromBank(CombatView.CombatFoodValue f, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
+    {
+        long inBank = bank.GetValueOrDefault(f.ItemId);
+        // The most whole foods that run: double up, then halve the gap.
+        long lo = 0, hi = 1;
+        while (hi <= 1L << 40 && Run(f.ItemId, hi, ways, bank).Ok) { lo = hi; hi *= 2; }
+        while (hi - lo > 1)
+        {
+            long mid = lo + (hi - lo) / 2;
+            if (Run(f.ItemId, mid, ways, bank).Ok) lo = mid; else hi = mid;
+        }
+        var made = lo > 0 ? Run(f.ItemId, lo, ways, bank) : null;
+        var limit = Run(f.ItemId, lo + 1, ways, bank).Short;
+        var uses = (made?.Uses ?? []).Where(kv => kv.Value > 1e-9)
+            .Select(kv => new FoodUseDto(lk.Ref("Item", kv.Key), kv.Value, bank.GetValueOrDefault(kv.Key)))
+            .OrderByDescending(u => u.Quantity).ToList();
+        double h = made?.Hours ?? 0;
+        return new FoodBankDto(inBank, lo, h, lo > 0 && h > 0 ? lo * f.Hp / h : null, uses,
+            limit is null || limit == f.ItemId || lo >= 1L << 40 ? null : lk.Ref("Item", limit));
+    }
+
+    /// <summary>The steps of the fastest way to make one item, raw materials first (an item met twice is one step).</summary>
+    private List<FoodStepDto> Chain(string itemId, IReadOnlyDictionary<string, ItemView.UnitWay> ways)
+    {
+        var order = new List<string>();
+        var qty = new Dictionary<string, double>(StringComparer.Ordinal);
+        var onPath = new HashSet<string>(StringComparer.Ordinal);
+
+        void Visit(string id, double q, int depth)
+        {
+            if (depth > 12 || !ways.TryGetValue(id, out var way) || !onPath.Add(id)) return;
+            try
+            {
+                foreach (var (input, perUnit) in way.Inputs) Visit(input, q * perUnit, depth + 1);
+            }
+            finally { onPath.Remove(id); }
+            if (!qty.ContainsKey(id)) order.Add(id);
+            qty[id] = qty.GetValueOrDefault(id) + q;
+        }
+
+        Visit(itemId, 1, 0);
+        var steps = new List<FoodStepDto>();
+        foreach (var id in order)
+        {
+            var way = ways[id];
+            var group = lk.Skills.GroupOf(way.SourceType, way.SourceId);
+            string action = way.Recipe?.Name ?? Calc?.Rate(way.SourceType, way.SourceId)?.Name ?? lk.NameOf(way.SourceType, way.SourceId);
+            steps.Add(new FoodStepDto(lk.Ref("Item", id), group?.Name ?? way.SourceType, group?.Icon, action, qty[id], way.OwnHours * qty[id]));
+        }
+        return steps;
+    }
+}

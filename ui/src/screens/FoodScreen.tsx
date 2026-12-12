@@ -1,0 +1,463 @@
+import { Fragment, useMemo, useState } from "react";
+import { api } from "../api/client";
+import type { FoodRow } from "../api/types";
+import { BusyBar } from "../components/BusyBar";
+import { ItemIcon } from "../components/ItemIcon";
+import { ObjectRefChip } from "../components/ObjectRefChip";
+import { useGameData } from "../data/GameDataContext";
+import { useFetch } from "../data/useFetch";
+import { formatNumber } from "../lib/format";
+
+const TOP_CHOICES = [5, 10, 20, 0] as const; // 0 = all
+
+/** Shown in turn while the food list is first computed. */
+const FOOD_FLAVOUR = [
+  "Weighing every fish against the clock...",
+  "Timing the chef with a very small hourglass...",
+  "Counting how many shrimp fit in one sushi...",
+  "Asking the fish politely to bite faster...",
+  "Scraping burnt bits off the numbers...",
+] as const;
+
+/** Time per food: seconds under a minute, else minutes. */
+export function formatFoodTime(hours: number): string {
+  const s = hours * 3600;
+  return s >= 60 ? `${(s / 60).toFixed(1)} min` : `${s.toFixed(1)} s`;
+}
+
+/** A step's quantity per food, rounded for its chip: whole from 10, two decimals from 1, else two significant digits. */
+function quantity(q: number): number {
+  if (q >= 10) return Math.round(q);
+  return q >= 1 ? Number(q.toFixed(2)) : Number(q.toPrecision(2));
+}
+
+type Mode = "chain" | "bank";
+type BankSort = "total" | "make" | "rate";
+
+/** Batch time: minutes under an hour, else hours. */
+function formatBatchTime(hours: number): string {
+  return hours >= 1
+    ? `${hours.toFixed(1)} h`
+    : `${Math.max(hours * 60, 0.1).toFixed(1)} min`;
+}
+
+export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
+  const { version } = useGameData();
+  const food = useFetch(hostConnected ? api.food : null, `food@${version}`);
+  const [mode, setMode] = useState<Mode>("chain");
+  const [count, setCount] = useState<number>(10);
+  const [unmakeable, setUnmakeable] = useState(false);
+  const [bankSort, setBankSort] = useState<BankSort>("total");
+
+  const made = useMemo(
+    () =>
+      (food.value?.rows ?? [])
+        .filter((r) => r.unitHours !== undefined)
+        .sort(
+          (a, b) =>
+            (b.hpPerHour ?? Infinity) - (a.hpPerHour ?? Infinity) ||
+            a.item.name.localeCompare(b.item.name),
+        ),
+    [food.value],
+  );
+  const notMade = useMemo(
+    () =>
+      (food.value?.rows ?? [])
+        .filter((r) => r.unitHours === undefined)
+        .sort((a, b) => b.hp - a.hp || a.item.name.localeCompare(b.item.name)),
+    [food.value],
+  );
+  const banked = useMemo(() => {
+    const key = (r: FoodRow) =>
+      bankSort === "make"
+        ? r.bank!.canMake * r.hp
+        : bankSort === "rate"
+          ? (r.bank!.hpPerHour ?? 0)
+          : (r.bank!.inBank + r.bank!.canMake) * r.hp;
+    return (food.value?.rows ?? [])
+      .filter((r) => r.bank && (r.bank.inBank > 0 || r.bank.canMake > 0))
+      .sort(
+        (a, b) => key(b) - key(a) || a.item.name.localeCompare(b.item.name),
+      );
+  }, [food.value, bankSort]);
+  const hasBank = (food.value?.rows ?? []).some((r) => r.bank);
+
+  if (!hostConnected) {
+    return (
+      <div className="screen">
+        <div className="empty-state">
+          <div className="empty-state-title">Food needs the tool running</div>
+          <div className="empty-state-text">
+            It uses your levels, bonuses and unlock state.
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (!food.value)
+    return (
+      <div className="screen">
+        {food.error ? (
+          <p className="empty-inline">{food.error}</p>
+        ) : (
+          <div className="busy-state">
+            <BusyBar messages={FOOD_FLAVOUR} />
+          </div>
+        )}
+      </div>
+    );
+
+  const bankMode = mode === "bank" && hasBank;
+  const list = bankMode ? banked : made;
+  const shown = count > 0 ? list.slice(0, count) : list;
+  const bankHp = banked.reduce((t, r) => t + r.bank!.inBank * r.hp, 0);
+
+  return (
+    <div className="screen money-screen">
+      <header className="screen-header">
+        <div>
+          <h1 className="screen-title">Food</h1>
+          <p className="screen-subtitle">
+            {bankMode
+              ? "What your bank holds and how much more you can cook from it: cooking and other processing only, nothing fished or gathered."
+              : "Which food heals the most per hour spent making it, counting its whole chain from scratch at your levels."}{" "}
+            HP is what one item heals in combat with your bonuses and food
+            preservation.
+          </p>
+        </div>
+      </header>
+
+      <div className="money-scroll">
+        <div className="calc-controls money-controls">
+          {hasBank ? (
+            <div className="field field--inline" data-help="food.mode">
+              <span className="field-label">Show</span>
+              <Segmented
+                value={mode}
+                options={[
+                  { value: "chain", label: "Full chain" },
+                  { value: "bank", label: "From bank" },
+                ]}
+                onChange={setMode}
+              />
+            </div>
+          ) : null}
+          <div className="field field--inline">
+            <span className="field-label">Top</span>
+            <Segmented
+              value={count}
+              options={TOP_CHOICES.map((n) => ({
+                value: n,
+                label: n === 0 ? "All" : String(n),
+              }))}
+              onChange={setCount}
+            />
+          </div>
+          {!bankMode && notMade.length > 0 ? (
+            <label className="toggle" data-help="food.unmakeable">
+              <input
+                type="checkbox"
+                checked={unmakeable}
+                onChange={(e) => setUnmakeable(e.target.checked)}
+              />
+              Can't make yet ({notMade.length})
+            </label>
+          ) : null}
+          <span className="money-showing">
+            {shown.length} of {list.length}
+          </span>
+        </div>
+
+        {bankMode ? (
+          <>
+            <p className="sim-hint">
+              Food in the bank now:{" "}
+              <strong>{formatNumber(Math.round(bankHp))} HP</strong>. Each row
+              counts its food on its own: foods that share an ingredient (raw
+              fish, bread…) compete for it.
+            </p>
+            <BankTable rows={shown} sort={bankSort} onSort={setBankSort} />
+          </>
+        ) : (
+          <table
+            className="calc-table money-table food-table"
+            data-help="food.table"
+          >
+            <colgroup>
+              <col className="money-col-rank" />
+              <col className="money-col-action" />
+              <col />
+              <col className="money-col-num" />
+              <col className="money-col-num" />
+              <col className="money-col-num" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th className="num">#</th>
+                <th>Food</th>
+                <th>Chain (per food)</th>
+                <th className="num">HP / food</th>
+                <th className="num">Time / food</th>
+                <th className="num sorted">HP / h</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r, i) => (
+                <FoodTableRow
+                  key={r.item.id}
+                  row={r}
+                  rank={i + 1}
+                  best={i === 0}
+                />
+              ))}
+              {shown.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="empty-inline">
+                    No food you can make yet.
+                  </td>
+                </tr>
+              ) : null}
+              {unmakeable && notMade.length > 0 ? (
+                <>
+                  <tr className="calc-section-row">
+                    <td colSpan={6}>Can't make at your levels</td>
+                  </tr>
+                  {notMade.map((r) => (
+                    <FoodTableRow key={r.item.id} row={r} />
+                  ))}
+                </>
+              ) : null}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Segmented<T extends string | number>(props: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="segmented" role="radiogroup">
+      {props.options.map((o) => (
+        <button
+          key={String(o.value)}
+          type="button"
+          role="radio"
+          aria-checked={props.value === o.value}
+          className={
+            props.value === o.value
+              ? "segmented-btn segmented-btn--active"
+              : "segmented-btn"
+          }
+          onClick={() => props.onChange(o.value)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** From bank: what each food has in the bank, how many more its ingredients make, and the time to cook them. */
+function BankTable({
+  rows,
+  sort,
+  onSort,
+}: {
+  rows: FoodRow[];
+  sort: BankSort;
+  onSort: (s: BankSort) => void;
+}) {
+  const th = (key: BankSort, label: string, title: string) => (
+    <th
+      className={sort === key ? "num sortable sorted" : "num sortable"}
+      title={title}
+      onClick={() => onSort(key)}
+    >
+      {label}
+    </th>
+  );
+  return (
+    <table className="calc-table money-table food-table" data-help="food.bank">
+      <colgroup>
+        <col className="money-col-rank" />
+        <col className="money-col-action" />
+        <col />
+        <col className="money-col-num" />
+        <col className="money-col-num" />
+        <col className="money-col-num" />
+        <col className="money-col-num" />
+        <col className="money-col-num" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th className="num">#</th>
+          <th>Food</th>
+          <th>Uses from bank</th>
+          <th className="num">In bank</th>
+          {th(
+            "make",
+            "Can cook",
+            "Sort by the HP of what you can cook from the bank",
+          )}
+          <th className="num">Cook time</th>
+          {th(
+            "rate",
+            "HP / h",
+            "HP of the food you can cook ÷ the time to cook it",
+          )}
+          {th(
+            "total",
+            "Total HP",
+            "HP of what's in the bank plus what you can cook",
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => {
+          const b = r.bank!;
+          return (
+            <tr
+              key={r.item.id}
+              className={i === 0 ? "calc-row--best" : undefined}
+            >
+              <td className="num money-rank">{i + 1}</td>
+              <td>
+                <span className="money-action">
+                  <ObjectRefChip objectRef={r.item} />
+                </span>
+                <span className="calc-group money-where">
+                  {formatNumber(Math.round(r.hp))} HP each
+                </span>
+              </td>
+              <td className="money-sells">
+                <div className="food-chain">
+                  {b.uses.map((u) => (
+                    <span
+                      key={u.item.id}
+                      title={`${formatNumber(Math.round(u.quantity))} of ${formatNumber(u.inBank)} in the bank`}
+                    >
+                      <ObjectRefChip
+                        objectRef={u.item}
+                        quantity={quantity(u.quantity)}
+                      />
+                    </span>
+                  ))}
+                  {b.uses.length === 0 ? (
+                    <span className="money-none">—</span>
+                  ) : null}
+                  {b.limitedBy ? (
+                    <span className="calc-group food-limit">
+                      {b.canMake > 0 ? "runs out of" : "needs"}{" "}
+                      {b.limitedBy.name}
+                    </span>
+                  ) : b.canMake === 0 ? (
+                    <span className="calc-group food-limit">
+                      can't cook at your levels
+                    </span>
+                  ) : null}
+                </div>
+              </td>
+              <td className="num">
+                {b.inBank > 0 ? formatNumber(b.inBank) : "—"}
+              </td>
+              <td className="num">
+                {b.canMake > 0 ? formatNumber(b.canMake) : "—"}
+              </td>
+              <td className="num">
+                {b.canMake > 0 ? formatBatchTime(b.hours) : "—"}
+              </td>
+              <td className="num">
+                {b.hpPerHour ? formatNumber(Math.round(b.hpPerHour)) : "—"}
+              </td>
+              <td className="num">
+                <strong>
+                  {formatNumber(Math.round((b.inBank + b.canMake) * r.hp))}
+                </strong>
+              </td>
+            </tr>
+          );
+        })}
+        {rows.length === 0 ? (
+          <tr>
+            <td colSpan={8} className="empty-inline">
+              No food or ingredients in the bank.
+            </td>
+          </tr>
+        ) : null}
+      </tbody>
+    </table>
+  );
+}
+
+function FoodTableRow({
+  row: r,
+  rank,
+  best,
+}: {
+  row: FoodRow;
+  rank?: number;
+  best?: boolean;
+}) {
+  const kept =
+    r.preservation > 0 ? ` · ${Math.round(r.preservation * 100)}% kept` : "";
+  return (
+    <tr className={best ? "calc-row--best" : undefined}>
+      <td className="num money-rank">{rank ?? ""}</td>
+      <td>
+        <span className="money-action">
+          <ObjectRefChip objectRef={r.item} />
+        </span>
+        <span className="calc-group money-where">
+          heals {formatNumber(r.heal)}
+          {kept}
+        </span>
+      </td>
+      <td className="money-sells">
+        <div className="food-chain">
+          {r.chain.length === 0 ? <span className="money-none">—</span> : null}
+          {r.chain.map((s, i) => (
+            <Fragment key={s.item.id}>
+              {i > 0 ? <span className="food-chain-arrow">→</span> : null}
+              <span
+                className="food-step"
+                title={`${s.group}: ${s.action} · ${formatFoodTime(s.hours)} per food`}
+              >
+                {s.groupIcon ? (
+                  <ItemIcon icon={s.groupIcon} name={s.group} size={14} />
+                ) : null}
+                <ObjectRefChip
+                  objectRef={s.item}
+                  quantity={
+                    s.item.id === r.item.id ? undefined : quantity(s.quantity)
+                  }
+                />
+              </span>
+            </Fragment>
+          ))}
+        </div>
+      </td>
+      <td className="num">{formatNumber(Math.round(r.hp))}</td>
+      <td className="num">
+        {r.unitHours === undefined
+          ? "—"
+          : r.unitHours === 0
+            ? "none"
+            : formatFoodTime(r.unitHours)}
+      </td>
+      <td className="num">
+        <strong>
+          {r.hpPerHour === undefined
+            ? r.unitHours === 0
+              ? "∞"
+              : "—"
+            : formatNumber(Math.round(r.hpPerHour))}
+        </strong>
+      </td>
+    </tr>
+  );
+}

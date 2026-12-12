@@ -1,5 +1,6 @@
 import { Fragment, useMemo, useState } from "react";
-import type { CalcColumn, CombatEnemyRow, CombatResult } from "../api/types";
+import { api } from "../api/client";
+import type { CalcColumn, CombatEnemyRow, CombatResult, FoodList, FoodRow } from "../api/types";
 import { EffectText } from "../components/EffectText";
 import { JobProgress } from "../components/combat/JobProgress";
 import { IconPicker } from "../components/IconPicker";
@@ -8,6 +9,7 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { formatNumber } from "../lib/format";
 import type { CombatResultState } from "../data/useCombatResult";
 import { useGameData } from "../data/GameDataContext";
+import { useFetch } from "../data/useFetch";
 import { UnfoundBang } from "../components/UnfoundLoot";
 import { SlayerTaskMark } from "../components/combat/SlayerTaskMark";
 
@@ -29,7 +31,30 @@ function fmt(v: number | null | undefined, col: CalcColumn): string {
 
 
 /** Smaller is better for these columns (sort ascending). */
-const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "prayer", "deaths"]);
+const ASCENDING = new Set(["kill", "enemyHit", "maxhit", "taken", "food", "upkeep", "prayer", "deaths"]);
+
+/**
+ * The "Food upkeep" column: time spent making the best food (most HP per hour of its chain, the Food tab) to replace the
+ * HP eaten in one hour of each fight (food eaten per hour × what one item of the fight's food is worth). Null: no food
+ * eaten, or none can be made.
+ */
+function withUpkeep(result: CombatResult, foods: FoodList | undefined): { columns: CalcColumn[]; rows: CombatEnemyRow[]; best?: FoodRow } {
+  const eaten = result.survival?.food?.id;
+  const hpOf = foods?.rows.find((f) => f.item.id === eaten)?.hp;
+  const best = foods?.rows.reduce<FoodRow | undefined>((b, f) => ((f.hpPerHour ?? 0) > (b?.hpPerHour ?? 0) ? f : b), undefined);
+  const i = result.columns.findIndex((c) => c.key === "food");
+  if (!hpOf || !best?.hpPerHour || i < 0) return { columns: result.columns, rows: result.enemies };
+  const column: CalcColumn = { key: "upkeep", label: "Food upkeep / h", format: "seconds", sortable: true, primary: false };
+  const perHour = best.hpPerHour;
+  return {
+    columns: [...result.columns.slice(0, i + 1), column, ...result.columns.slice(i + 1)],
+    rows: result.enemies.map((r) => {
+      const food = r.values.food;
+      return { ...r, values: { ...r.values, upkeep: food == null ? null : ((food * hpOf) / perHour) * 3_600_000 } };
+    }),
+    best,
+  };
+}
 
 /** Offence and defence stats, the player's combat effects and the gear's special effects. */
 export function CombatStats({ result }: { result: CombatResult }) {
@@ -86,6 +111,9 @@ export function CombatStats({ result }: { result: CombatResult }) {
 /** The auto-eat survival banner and the fight against every enemy. */
 export function CombatEnemies({ state }: { state: CombatResultState }) {
   const { result, error, loading } = state;
+  const { version } = useGameData();
+  const foods = useFetch(api.food, `food@${version}`);
+  const table = useMemo(() => (result ? withUpkeep(result, foods.value) : undefined), [result, foods.value]);
   const progress = (
     <JobProgress fraction={state.fraction}>{state.total ? `Fighting every enemy · ${state.done} of ${state.total}` : "Starting…"}</JobProgress>
   );
@@ -111,7 +139,13 @@ export function CombatEnemies({ state }: { state: CombatResultState }) {
         <p className="sim-hint">
           {result.enemies.length} enemies computed in {Math.round(result.computeMs)} ms, each fight simulated tick by tick (300 kills or 10 h, unlimited food) with every combat effect, ward, armour breaking, reflect and special attacks. Toolbelt changes on the left don't apply here (it uses the save's toolbelt). Not modelled yet: {result.notModelled.join("; ")}.
         </p>
-        <EnemyTable columns={result.columns} rows={result.enemies} />
+        {table?.best ? (
+          <p className="sim-hint" data-help="combat.upkeep">
+            Food upkeep: time spent making <ObjectRefChip objectRef={table.best.item} /> (the food with the most HP per hour of making it,
+            {" "}{formatNumber(Math.round(table.best.hpPerHour ?? 0))} HP / h — see the Food tab) to replace what one hour of the fight eats.
+          </p>
+        ) : null}
+        <EnemyTable columns={table?.columns ?? result.columns} rows={table?.rows ?? result.enemies} />
       </div>
     </div>
   );
@@ -205,7 +239,11 @@ function EnemyTable({ columns, rows }: { columns: CalcColumn[]; rows: CombatEnem
             </th>
             <th>HP</th>
             {columns.map((c) => (
-              <th key={c.key} className={[c.sortable ? "sortable" : "", sortKey === c.key ? "sorted" : ""].join(" ")} onClick={() => c.sortable && setSortKey(c.key)}>
+              <th
+                key={c.key}
+                className={[c.sortable ? "sortable" : "", sortKey === c.key ? "sorted" : ""].join(" ")}
+                onClick={() => c.sortable && setSortKey(c.key)}
+              >
                 {c.label}
               </th>
             ))}

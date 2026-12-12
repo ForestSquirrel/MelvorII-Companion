@@ -5055,6 +5055,29 @@ button.sync-badge:focus-visible,
   color: var(--text);
 }
 
+/* ---------- Food: each food's chain as item chips with the skill that makes them ---------- */
+.food-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.food-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.food-chain-arrow {
+  color: var(--text-faint);
+}
+
+.food-limit {
+  margin-left: 4px;
+  font-style: italic;
+}
+
 /* ---------- Money making ---------- */
 
 .money-screen {
