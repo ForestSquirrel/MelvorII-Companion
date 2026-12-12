@@ -26,3 +26,6 @@ jwt.dat
 
 # Personal backlog notes (kept locally)
 NEXT.md
+
+# Local backups of edited files (e.g. ui/src/shell/cat/cat.png.old)
+*.old
