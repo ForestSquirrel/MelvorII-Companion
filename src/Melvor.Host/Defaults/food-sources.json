@@ -10,6 +10,9 @@
     "or several joined by ' > ', tried in order ('Shop > Cooking': bought when the shop sells it, else cooked)."
   ],
 
+  "_cooking": "Cooking means cooking: whatever Cooking makes is cooked; another way only when Cooking can't.",
+  "@Cooking": "Cooking",
+
   "Raw*": "Fishing",
   "RawBeef": "fastest",
   "RawChicken": "fastest",

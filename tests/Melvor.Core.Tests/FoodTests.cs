@@ -116,6 +116,10 @@ public class FoodTests(ITestOutputHelper output)
         Assert.Equal("none", defaults["MelvorBase:Flour"]);
         Assert.Equal("none", defaults["MelvorBase:Sugar"]);
         Assert.Equal("none", defaults["MelvorBase:Grain"]);
+        // Whatever Cooking makes is cooked (the bases: bought first when the shop sells them).
+        Assert.Equal("MelvorBase:Cooking", defaults["MelvorBase:BeefSandwich"]);
+        Assert.Equal("MelvorBase:Cooking", defaults["MelvorBase:Shrimp"]);
+        Assert.Equal("group:Shop > MelvorBase:Cooking", defaults["MelvorBase:SweetDough"]);
         // Ranching's cooking ingredients come from Ranching; its other products aren't on the list.
         Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Egg"]);
         Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Milk"]);
