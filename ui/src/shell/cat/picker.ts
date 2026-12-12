@@ -1,4 +1,4 @@
-import { BREAK_MOVES, CHASE, IDLE_MOVES, SLEEP, WAKE, type Move } from "./moves";
+import { BREAKS, CHASE, IDLE, SLEEP, WAKE, type Pick } from "./moves";
 
 /** Idle this long (no active action) and the cat falls asleep. */
 export const SLEEP_AFTER_MS = 3 * 60_000;
@@ -7,9 +7,9 @@ export const WORK_BEFORE_BREAK: readonly [number, number] = [20_000, 40_000];
 const EASTER_EGG_CHANCE = 1 / 300;
 
 export interface PickerMemory {
-  /** Last idle move picked. */
+  /** Last move picked. */
   last?: string;
-  /** When each move was last picked (ms). */
+  /** When each idle move was last picked (ms). */
   usedAt: Record<string, number>;
   /** Woke up just now: the next pick is a stretch. */
   justWoke?: boolean;
@@ -24,54 +24,47 @@ export interface IdleContext {
   rand?: () => number;
 }
 
-function weighted(moves: Move[], rand: () => number): Move {
-  const total = moves.reduce((s, m) => s + (m.weight ?? 0), 0);
-  let r = rand() * total;
-  for (const m of moves) {
-    r -= m.weight ?? 0;
-    if (r < 0) return m;
-  }
-  return moves[moves.length - 1];
-}
-
 /** The next idle move: sleep by rule, else a weighted pick that respects cooldowns and doesn't repeat itself. */
-export function pickIdle(mem: PickerMemory, ctx: IdleContext): Move {
+export function pickIdle(mem: PickerMemory, ctx: IdleContext): Pick {
   const rand = ctx.rand ?? Math.random;
-  let move: Move;
+  let chosen: Pick;
   if (ctx.syncLost || ctx.now - ctx.idleSince >= SLEEP_AFTER_MS) {
-    move = SLEEP;
+    chosen = SLEEP;
   } else if (mem.justWoke) {
-    move = WAKE;
+    chosen = WAKE;
   } else if (rand() < EASTER_EGG_CHANCE) {
-    move = CHASE;
+    chosen = CHASE;
   } else {
-    const ready = IDLE_MOVES.filter(
-      (m) =>
-        (m.id === "roam" || m.id !== mem.last) &&
-        ctx.now - (mem.usedAt[m.id] ?? -Infinity) >= (m.cooldownMs ?? 0),
+    const ready = IDLE.filter(
+      (e) =>
+        (e.roam || e.move.id !== mem.last) &&
+        ctx.now - (mem.usedAt[e.move.id] ?? -Infinity) >= (e.cooldownMs ?? 0),
     );
-    move = weighted(ready.length ? ready : IDLE_MOVES, rand);
+    const pool = ready.length ? ready : IDLE;
+    const total = pool.reduce((s, e) => s + e.weight, 0);
+    let r = rand() * total;
+    chosen = pool.find((e) => (r -= e.weight) < 0) ?? pool[pool.length - 1];
   }
   mem.justWoke = false;
-  mem.last = move.id;
-  mem.usedAt[move.id] = ctx.now;
-  return move;
+  mem.last = chosen.move.id;
+  mem.usedAt[chosen.move.id] = ctx.now;
+  return chosen;
 }
 
 /** A short break while working. */
-export function pickBreak(mem: PickerMemory, rand: () => number = Math.random): Move {
-  const choices = BREAK_MOVES.filter((m) => m.id !== mem.last);
-  const move = choices[Math.floor(rand() * choices.length)] ?? BREAK_MOVES[0];
-  mem.last = move.id;
-  return move;
+export function pickBreak(mem: PickerMemory, rand: () => number = Math.random): Pick {
+  const choices = BREAKS.filter((b) => b.move.id !== mem.last);
+  const chosen = choices[Math.floor(rand() * choices.length)] ?? BREAKS[0];
+  mem.last = chosen.move.id;
+  return chosen;
 }
 
 export function between([min, max]: readonly [number, number], rand: () => number = Math.random): number {
   return min + rand() * (max - min);
 }
 
-/** How long a move is shown: once-moves for their cycles, loops for a random time in their hold range. */
-export function holdFor(move: Move, rand: () => number = Math.random): number {
+/** How long a pick is shown: once-moves for their cycles, loops for a random time in their hold range. */
+export function holdFor({ move, hold }: Pick, rand: () => number = Math.random): number {
   if (move.play === "once") return move.ms * (move.times ?? 1);
-  return move.hold ? between(move.hold, rand) : move.ms * 4;
+  return hold ? between(hold, rand) : move.ms * 4;
 }

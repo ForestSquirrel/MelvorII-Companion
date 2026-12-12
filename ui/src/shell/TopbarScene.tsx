@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties } from "react";
 import type { SyncStatus } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
-import { collarRects, hatRects, type Frame } from "./cat/bodies";
-import { Z_AT, Z_GLYPH } from "./cat/glyphs";
-import { ROAM, SIT, workForSkill, type Move } from "./cat/moves";
-import { OUTLINE, type Px } from "./cat/palette";
+import { SIT, SLEEP, WALK, workForSkill, type Move, type Pick } from "./cat/moves";
+import { Frames, Sprite, UNIT } from "./cat/render";
+import { useCatSheet } from "./cat/sheet";
 import {
   WORK_BEFORE_BREAK,
   between,
@@ -19,133 +18,12 @@ import {
  * Top bar scene: the orange app-icon cat on a strip of terrain. With no active action it picks idle moves (roam,
  * sit, groom, stretch, yawn, look, pounce; sleep when idle long or the save isn't synced). With one it walks to the
  * action's game icon and loops that skill's work move, taking a short break every 20–40 s before the icon moves on.
- * Sprite data lives in ./cat (see TOPBAR_CAT_REVAMP.md): pixel rects on a 16-unit grid, 2 px per unit. Frames are
+ * The art is ./cat/cat.png and the moves ./cat/cat.json (see ./cat/README.md); 2 px per sheet pixel. Frames are
  * cycled by CSS steps(), so nothing re-renders per frame; the picker only swaps which strip is mounted.
  */
 
-// ---------- Rendering ----------
-
-/** Seasonal / theme touches drawn on every frame that has an anchor for them. */
-interface Extras {
-  hat: boolean;
-  collar: boolean;
-}
-
-function rects(list: readonly Px[], keyPrefix: string, color?: string, grow = 0): ReactNode[] {
-  return list.map(([x, y, w, h, c], i) => (
-    <rect
-      key={`${keyPrefix}${i}`}
-      x={x - grow}
-      y={y - grow}
-      width={w + 2 * grow}
-      height={h + 2 * grow}
-      fill={color ?? c}
-    />
-  ));
-}
-
-function FrameArt({ frame, extras }: { frame: Frame; extras: Extras }) {
-  const sil = extras.hat && frame.hat ? [...frame.sil, ...hatRects(frame.hat)] : frame.sil;
-  const det = extras.collar && frame.collar ? [...frame.det, ...collarRects(frame.collar)] : frame.det;
-  const body = (
-    <>
-      {rects(sil, "o", OUTLINE, 1)}
-      {rects(sil, "s")}
-      {rects(det, "d")}
-      {frame.eyes.map(([x, y, w, h, c], i) => (
-        <rect key={`e${i}`} className="cat-eye" x={x} y={y} width={w} height={h} fill={c} />
-      ))}
-    </>
-  );
-  const moved = frame.dx || frame.dy ? `translate(${frame.dx ?? 0} ${frame.dy ?? 0})` : undefined;
-  return (
-    <>
-      {frame.fixed ? rects(frame.fixed, "x") : null}
-      <g transform={moved}>
-        {/* Mirrored around the cat's middle (x 0–16). */}
-        {frame.mirror ? <g transform="translate(16 0) scale(-1 1)">{body}</g> : body}
-      </g>
-    </>
-  );
-}
-
-/** A move's strip: its frames, and with `hitEvery` the plain cycle repeated with the hit cycle last. */
-function stripOf(move: Move): { frames: Frame[]; ms: number } {
-  if (!move.hitEvery || !move.hit) return { frames: move.frames, ms: move.ms };
-  const frames: Frame[] = [];
-  for (let i = 1; i < move.hitEvery; i += 1) frames.push(...move.frames);
-  frames.push(...move.hit);
-  return { frames, ms: move.ms * move.hitEvery };
-}
-
-/**
- * Cycles frames with CSS: the frames sit side by side, `stride` units apart, and the strip slides one stride per step
- * behind the sprite's viewBox, so exactly one frame is always on screen. A "once" move gets a copy of its last frame
- * appended, which the animation stops on (fill forwards).
- */
-function Frames({
-  move,
-  stride,
-  extras,
-  flipped,
-}: {
-  move: Move;
-  stride: number;
-  extras: Extras;
-  flipped: boolean;
-}) {
-  const { frames, ms } = stripOf(move);
-  const n = frames.length;
-  const once = move.play === "once";
-  const shown = once ? [...frames, frames[n - 1]] : frames;
-  const style = {
-    "--strip": `${-n * stride}px`,
-    animationDuration: `${ms}ms`,
-    animationTimingFunction: `steps(${n})`,
-    animationIterationCount: once ? (move.times ?? 1) : "infinite",
-    animationFillMode: once ? "forwards" : undefined,
-  } as CSSProperties;
-  return (
-    <>
-      <g className={n > 1 ? "cat-strip" : undefined} style={style}>
-        {shown.map((frame, i) => (
-          <g key={i} transform={i ? `translate(${i * stride} 0)` : undefined}>
-            <FrameArt frame={frame} extras={extras} />
-          </g>
-        ))}
-      </g>
-      {move.glyph === "z" ? (
-        <g transform={`translate(${Z_AT[0]} ${Z_AT[1]})`}>
-          {/* Un-mirror the z when the cat faces left. */}
-          <g transform={flipped ? "translate(3 0) scale(-1 1)" : undefined}>
-            <g className="cat-z">{rects(Z_GLYPH, "z")}</g>
-          </g>
-        </g>
-      ) : null}
-    </>
-  );
-}
-
-/** Units: the cat is 16 wide; work poses reach to x≈21 with their tool. One box for every move. */
-const UNIT = 2;
-const BOX = { w: 23, h: 17 };
-/** Width of the cat itself, px (for roaming bounds). Facing left mirrors around its middle (`.cat-flip`, 18px). */
+/** Width of the cat itself, px (roaming bounds). Facing left mirrors around its middle (`.cat-flip`, 18px). */
 const CAT_PX = 36;
-
-function Sprite({ children }: { children: ReactNode }) {
-  return (
-    <svg
-      className="cat-sprite"
-      viewBox={`-1 -1 ${BOX.w} ${BOX.h}`}
-      width={BOX.w * UNIT}
-      height={BOX.h * UNIT}
-      shapeRendering="crispEdges"
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  );
-}
 
 // ---------- Scene ----------
 
@@ -199,18 +77,19 @@ function pickRoam(from: number, max: number): number {
 type Activity =
   | { kind: "walk"; from: number; to: number; then: "work" | "idle" }
   | { kind: "work" }
-  | { kind: "break"; move: Move }
-  | { kind: "idle"; move: Move };
+  | { kind: "break"; pick: Pick }
+  | { kind: "idle"; pick: Pick };
 
 const isIdle = (a: Activity) => a.kind === "idle" || (a.kind === "walk" && a.then === "idle");
 const clamp = (x: number, max: number) => Math.min(Math.max(x, 0), Math.max(max, 0));
 
 export function TopbarScene({ status }: { status: SyncStatus }) {
+  const sheet = useCatSheet();
   const work = workForSkill(status.activeSkill, status.combatStyle);
   const syncLost = status.state !== "synced" && status.state !== "reading";
   const memory = useRef<PickerMemory>({ usedAt: {} });
   const idleSince = useRef(Date.now());
-  const [act, setAct] = useState<Activity>({ kind: "idle", move: SIT });
+  const [act, setAct] = useState<Activity>({ kind: "idle", pick: SIT });
   /** Bumped per activity so the strip remounts and its CSS animation starts over. */
   const [seq, setSeq] = useState(0);
   /** Cat's left (px) when not walking, and which way it faces. */
@@ -243,12 +122,13 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
       const max = (sceneRef.current?.clientWidth ?? 0) - CAT_PX;
       const x = clamp(from, max);
       setPos(x);
-      const move = pickIdle(memory.current, {
+      const pick = pickIdle(memory.current, {
         now: Date.now(),
         idleSince: idleSince.current,
         syncLost,
       });
-      if (move.id === ROAM.id) {
+      const { move } = pick;
+      if (pick.roam) {
         const to = pickRoam(x, max);
         setFacing(to < x ? -1 : 1);
         go({ kind: "walk", from: x, to, then: "idle" });
@@ -259,7 +139,7 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
         if (ahead < 0 || ahead > max) dir = dir > 0 ? -1 : 1;
       }
       setFacing(dir);
-      go({ kind: "idle", move });
+      go({ kind: "idle", pick });
     },
     [go, syncLost],
   );
@@ -301,7 +181,7 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
     if (wasLost.current === syncLost) return;
     wasLost.current = syncLost;
     if (act.kind !== "idle") return;
-    const asleep = act.move.glyph === "z";
+    const asleep = act.pick.move.id === SLEEP.move.id;
     if (syncLost && !asleep) goIdle(pos, facing);
     if (!syncLost && asleep) {
       idleSince.current = Date.now();
@@ -340,17 +220,17 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
     let next: () => void;
     if (act.kind === "work") {
       ms = between(WORK_BEFORE_BREAK);
-      next = () => go({ kind: "break", move: pickBreak(memory.current) });
+      next = () => go({ kind: "break", pick: pickBreak(memory.current) });
     } else if (act.kind === "break") {
       // After the break the prop moves on and the cat follows.
-      ms = holdFor(act.move);
+      ms = holdFor(act.pick);
       next = () => goWork(pos, prop);
     } else {
-      const move = act.move;
-      ms = holdFor(move);
+      const move = act.pick.move;
+      ms = holdFor(act.pick);
       next = () => {
         const x = move.advance ? pos + facing * move.advance * UNIT : pos;
-        if (move.glyph === "z") {
+        if (move.id === SLEEP.move.id) {
           idleSince.current = Date.now();
           memory.current.justWoke = true;
         }
@@ -380,16 +260,15 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
       ? status.activeSkill
       : "MelvorII Companion";
 
-  const extras: Extras = { hat: new Date().getMonth() === 11, collar: true };
   let move: Move;
   let left = pos;
   if (act.kind === "walk") {
-    move = ROAM;
+    move = WALK;
     left = act.from;
   } else if (act.kind === "work") {
-    move = work ?? ROAM;
+    move = work ?? WALK;
   } else {
-    move = act.move;
+    move = act.pick.move;
   }
   const flipped = facing < 0;
   const working = act.kind === "work";
@@ -427,9 +306,7 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
       ) : null}
       <div ref={moverRef} className="cat-mover" style={{ left }}>
         <div className={flipped ? "cat-flip cat-flip--left" : "cat-flip"}>
-          <Sprite>
-            <Frames key={seq} move={move} stride={BOX.w} extras={extras} flipped={flipped} />
-          </Sprite>
+          <Sprite>{sheet ? <Frames key={seq} sheet={sheet} move={move} flipped={flipped} /> : null}</Sprite>
         </div>
       </div>
       <span className="topbar-scene-label">{label}</span>

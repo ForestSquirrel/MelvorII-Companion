@@ -139,7 +139,7 @@ p {
 .cat-sprite {
   display: block;
   overflow: hidden;
-  /* Theme touches (collar, magic staff tip) fill with currentColor. */
+  /* Accent pixels of cat.png (collar, magic staff tip) are redrawn with currentColor. */
   color: var(--accent);
 }
 
@@ -152,14 +152,16 @@ p {
   to { transform: translateX(var(--strip)); }
 }
 
-.cat-eye {
+/* Blinking: lids (sheet.ts finds the open eyes) cover the eyes for a moment. */
+.cat-lid {
+  opacity: 0;
   animation: cat-blink 4.3s infinite;
 }
-/* Group/eye toggles use opacity: a child's visibility would override a hidden parent. */
+/* Group/lid toggles use opacity: a child's visibility would override a hidden parent. */
 @keyframes cat-blink {
-  0%, 95.9% { opacity: 1; }
-  96%, 98% { opacity: 0; }
-  98.1%, 100% { opacity: 1; }
+  0%, 95.9% { opacity: 0; }
+  96%, 98% { opacity: 1; }
+  98.1%, 100% { opacity: 0; }
 }
 
 /* Facing left mirrors around the cat's own middle (18px), the same for every move's box. */
@@ -170,11 +172,11 @@ p {
   transform: scaleX(-1);
 }
 
-/* Sleep "z": rises one unit per step and fades. */
-.cat-z {
-  animation: cat-z 2.4s steps(4) infinite;
+/* A move's glyph (sleep's "z"): rises one unit per step and fades. */
+.cat-glyph {
+  animation: cat-glyph 2.4s steps(4) infinite;
 }
-@keyframes cat-z {
+@keyframes cat-glyph {
   from { transform: translateY(0); opacity: 1; }
   to { transform: translateY(-4px); opacity: 0.15; }
 }

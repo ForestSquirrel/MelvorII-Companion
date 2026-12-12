@@ -56,7 +56,7 @@ export const WHATS_NEW: WhatsNew = {
     {
       heading: "UI",
       items: [
-        "The top bar cat has more to do: it sits, grooms, stretches, yawns and naps when you're away; each common skill gets its own pose (hammering, stirring a pot, brewing, whittling, a bow or staff in ranged/magic combat…), with a short break now and then. And a hat, this month.",
+        "The top bar cat has more to do: it sits, grooms, stretches, yawns and naps when you're away; each common skill gets its own pose (hammering, stirring a pot, brewing, whittling, a bow or staff in ranged/magic combat…),, with a short break now and then.",
         "Simulators → Spent / lost: a consumable that runs out mid-run (potions, food, runes, ammo, tools, bait) now shows when it ran out, and its per-hour rate counts only the time it lasted instead of the whole run.",
       ],
     },
