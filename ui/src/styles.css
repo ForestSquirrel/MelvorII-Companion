@@ -139,6 +139,8 @@ p {
 .cat-sprite {
   display: block;
   overflow: hidden;
+  /* Theme touches (collar, magic staff tip) fill with currentColor. */
+  color: var(--accent);
 }
 
 /* Frame strips (Frames in TopbarScene.tsx): duration, steps(n) and --strip are set inline. */
@@ -160,48 +162,21 @@ p {
   98.1%, 100% { opacity: 1; }
 }
 
-/* Roaming: walk right, sit and turn, walk back, sit and turn. */
-.cat-mover--roam {
-  animation: cat-roam 24s linear infinite;
-}
+/* Facing left mirrors around the cat's own middle (18px), the same for every move's box. */
 .cat-flip {
-  transform-origin: center;
+  transform-origin: 18px 50%;
 }
 .cat-flip--left {
   transform: scaleX(-1);
 }
-.cat-flip--roam {
-  animation: cat-roam-flip 24s infinite;
+
+/* Sleep "z": rises one unit per step and fades. */
+.cat-z {
+  animation: cat-z 2.4s steps(4) infinite;
 }
-.cat-roam-walk {
-  animation: cat-roam-walk 24s infinite;
-}
-.cat-roam-sit {
-  animation: cat-roam-sit 24s infinite;
-}
-@keyframes cat-roam {
-  0% { left: 0; }
-  42% { left: calc(100% - 36px); }
-  50% { left: calc(100% - 36px); }
-  92% { left: 0; }
-  100% { left: 0; }
-}
-@keyframes cat-roam-flip {
-  0%, 45.9% { transform: scaleX(1); }
-  46%, 95.9% { transform: scaleX(-1); }
-  96%, 100% { transform: scaleX(1); }
-}
-@keyframes cat-roam-walk {
-  0%, 41.9% { opacity: 1; }
-  42%, 49.9% { opacity: 0; }
-  50%, 91.9% { opacity: 1; }
-  92%, 100% { opacity: 0; }
-}
-@keyframes cat-roam-sit {
-  0%, 41.9% { opacity: 0; }
-  42%, 49.9% { opacity: 1; }
-  50%, 91.9% { opacity: 0; }
-  92%, 100% { opacity: 1; }
+@keyframes cat-z {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(-4px); opacity: 0.15; }
 }
 
 /* The action's game icon, next to the cat at the action spot. */
@@ -225,16 +200,16 @@ p {
   60% { opacity: 1; transform: scale(1.1, 1.15); }
   100% { opacity: 1; transform: none; }
 }
-.topbar-prop--active.topbar-prop--swing {
+.topbar-prop--active.topbar-prop--hit-late {
   animation: prop-hit-late 1s infinite;
 }
-.topbar-prop--active.topbar-prop--attack {
+.topbar-prop--active.topbar-prop--hit-mid {
   animation: prop-hit-mid 1s infinite;
 }
-.topbar-prop--active.topbar-prop--cast {
+.topbar-prop--active.topbar-prop--bob {
   animation: prop-bob 1s infinite ease-in-out;
 }
-.topbar-prop--active.topbar-prop--craft {
+.topbar-prop--active.topbar-prop--tap {
   animation: prop-tap 1s infinite;
 }
 @keyframes prop-hit-late {

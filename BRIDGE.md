@@ -88,7 +88,7 @@ How to handle it:
 
 | Method + path | Purpose |
 |---|---|
-| `GET /api/status` | Sync/version/connection status |
+| `GET /api/status` | Sync/version/connection status, plus the active skill/action and combat style (top bar cat) |
 | `GET /api/saves`, `PUT /api/saves/selected` | List save slots; select the active save |
 | `GET /api/items`, `GET /api/items/{id}`, `GET /api/items/{id}/tree` | Item list, detail, acquisition tree |
 | `GET /api/item-stats` | Equipment stats (`StatInfo[]`: id, name, category) for the Items tab's advanced search; the list's `facets` carry the values |

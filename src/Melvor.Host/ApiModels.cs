@@ -186,7 +186,8 @@ public sealed record FoodDto(double BaseHealing, int? Healing, string? EffectsIn
 
 public sealed record SyncStatusDto(
     string GameVersion, string? SaveReadAt, string? CharacterName, string State, string? Message, string? SaveId,
-    string? ActiveSkill = null, string? ActiveAction = null, string? ActiveActionIcon = null, string? AppVersion = null);
+    string? ActiveSkill = null, string? ActiveAction = null, string? ActiveActionIcon = null, string? AppVersion = null,
+    string? CombatStyle = null);
 
 /// <summary>
 /// GET /api/update: the running version against GitHub's latest release. <c>Enabled</c> is false for builds not
