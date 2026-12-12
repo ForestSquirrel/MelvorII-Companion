@@ -23,6 +23,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// <summary>Advanced-search attributes (game data only, cached).</summary>
     public ItemFacets Facets => _facets ??= new ItemFacets(lk);
     private GameData Data => lk.Data;
+    private Lookups Lk => lk;
     private ReverseIndex Index => lk.Index;
     private Skills Skills => lk.Skills;
 
@@ -389,34 +390,73 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         return ToDto(root, id, personal);
     }
 
-    private (SaveFile? Save, IReadOnlyDictionary<string, double?> Hours, IReadOnlyDictionary<string, UnitWay> Ways)? _unitHours;
+    private (SaveFile? Save, string Prefs, UnitWaySet Set)? _unitWays;
 
     /// <summary>
     /// The fastest way to make one unit (see <see cref="UnitHoursFromScratch"/>): the action (SourceType, SourceId) or
     /// recipe (Recipe: its kind and name) that gives it, its own hours for one unit (0 for recipes), and what one unit takes
     /// of each per-action input item.
     /// </summary>
-    public sealed record UnitWay(string SourceType, string SourceId, PlanRecipe? Recipe, double OwnHours, IReadOnlyDictionary<string, double> Inputs);
+    public sealed record UnitWay(string SourceType, string SourceId, PlanRecipe? Recipe, double OwnHours, IReadOnlyDictionary<string, double> Inputs)
+    {
+        /// <summary>This way as a source preference (<see cref="WayKey"/>).</summary>
+        public string Key => WayKey(SourceType, SourceId);
+    }
+
+    /// <summary>A source preference naming one action or recipe: <c>way:&lt;SourceType&gt;|&lt;SourceId&gt;</c>.</summary>
+    public static string WayKey(string sourceType, string sourceId) => $"way:{sourceType}|{sourceId}";
+
+    /// <summary>One available way to get an item: the way, its hours for one unit (own + inputs'), and its display group's id.</summary>
+    public sealed record WayOption(UnitWay Way, double Hours, string GroupId);
+
+    /// <summary>
+    /// A from-scratch pass (<see cref="UnitWays"/>): hours and way per item, the items whose preferred source had no
+    /// available way (they took the fastest instead), and every available way of an item with its hours under the pass.
+    /// </summary>
+    public sealed class UnitWaySet
+    {
+        private readonly Solver _solver;
+        internal UnitWaySet(Solver solver, IReadOnlyDictionary<string, double?> hours)
+        {
+            _solver = solver;
+            Hours = hours;
+        }
+
+        public IReadOnlyDictionary<string, double?> Hours { get; }
+        public IReadOnlyDictionary<string, UnitWay> Ways => _solver.Ways;
+        public IReadOnlySet<string> Fallbacks => _solver.Fallbacks;
+        public IReadOnlyList<WayOption> Options(string itemId) => _solver.Options(itemId);
+    }
 
     /// <summary>
     /// Hours to produce one unit of each item from scratch (no bank), following its fastest available
     /// way through the chain: own work (1 ÷ rate) plus each per-action ingredient's own hours. Mirrors
     /// the acquisition tree's fastest-path pass. Items in a cycle or with no unlocked rate are null.
     /// </summary>
-    public IReadOnlyDictionary<string, double?> UnitHoursFromScratch()
-    {
-        var current = save?.Current;
-        if (_unitHours is { } u && ReferenceEquals(u.Save, current)) return u.Hours;
-        var (hours, ways) = ComputeUnitHours();
-        _unitHours = (current, hours, ways);
-        return hours;
-    }
+    public IReadOnlyDictionary<string, double?> UnitHoursFromScratch() => UnitWays(EmptyPrefs).Hours;
 
     /// <summary>The way each item's <see cref="UnitHoursFromScratch"/> takes (items without hours have none).</summary>
-    public IReadOnlyDictionary<string, UnitWay> UnitWaysFromScratch()
+    public IReadOnlyDictionary<string, UnitWay> UnitWaysFromScratch() => UnitWays(EmptyPrefs).Ways;
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyPrefs = new Dictionary<string, string>();
+
+    /// <summary>
+    /// The from-scratch pass with source preferences: item id → a display group's id (a skill, e.g. MelvorBase:Cooking,
+    /// or group:Shop / group:Openables / group:Upgrades) or one way (<see cref="WayKey"/>). A preferred item takes its
+    /// fastest way that matches; when none is available it takes its fastest way and is listed in Fallbacks.
+    /// The last pass is kept until the save or the preferences change.
+    /// </summary>
+    public UnitWaySet UnitWays(IReadOnlyDictionary<string, string> prefs)
     {
-        UnitHoursFromScratch();
-        return _unitHours?.Ways ?? new Dictionary<string, UnitWay>();
+        var current = save?.Current;
+        string sig = string.Join("\n", prefs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
+        if (_unitWays is { } u && ReferenceEquals(u.Save, current) && u.Prefs == sig) return u.Set;
+        var solver = new Solver(this, prefs);
+        var hours = new Dictionary<string, double?>(StringComparer.Ordinal);
+        foreach (var item in Data.OfType(ItemType)) hours[item.Id] = solver.Hours(item.Id);
+        var set = new UnitWaySet(solver, hours);
+        _unitWays = (current, sig, set);
+        return set;
     }
 
     private static string RecipeSourceType(string kind) => kind switch
@@ -426,69 +466,89 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         _ => "Item",
     };
 
-    private (IReadOnlyDictionary<string, double?> Hours, IReadOnlyDictionary<string, UnitWay> Ways) ComputeUnitHours()
+    /// <summary>The fastest-way pass behind <see cref="UnitWays"/>, memoised per item.</summary>
+    internal sealed class Solver(ItemView view, IReadOnlyDictionary<string, string> prefs)
     {
-        var calc = Calc;
-        var state = Unlocks?.Current?.State;
-        var memo = new Dictionary<string, double?>(StringComparer.Ordinal);
-        var ways = new Dictionary<string, UnitWay>(StringComparer.Ordinal);
-        var onPath = new HashSet<string>(StringComparer.Ordinal);
+        private readonly CalcView? _calc = view.Calc;
+        private readonly Melvor.Core.Progress.PlayerState? _state = view.Unlocks?.Current?.State;
+        private readonly Dictionary<string, double?> _memo = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, UnitWay> _ways = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _onPath = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _fallbacks = new(StringComparer.Ordinal);
 
-        double? Hours(string itemId)
+        public IReadOnlyDictionary<string, UnitWay> Ways => _ways;
+        public IReadOnlySet<string> Fallbacks => _fallbacks;
+
+        public double? Hours(string itemId)
         {
-            if (memo.TryGetValue(itemId, out var known)) return known;
-            if (!onPath.Add(itemId)) return null; // cycle: can't resolve from scratch
-            double? best = null;
-            UnitWay? bestWay = null;
-            try
-            {
-                foreach (var e in Index.SourcesOf(itemId))
-                {
-                    if (!e.Role.IsSource()) continue;
-                    if (lk.Locations.UnavailableReason(e.SourceType, e.SourceId) is not null) continue;
-                    if (calc?.Rate(e.SourceType, e.SourceId) is not { Unlocked: true } rate) continue;
-                    double perHour = rate.Gives.GetValueOrDefault(itemId);
-                    if (perHour <= 0) continue;
-                    double per = AcquisitionTree.PerAction(e);
-                    if (per <= 0) continue;
-                    double total = 1 / perHour; // own work for one unit
-                    bool unknown = false;
-                    var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
-                    foreach (var input in Index.InputsOf(e.SourceType, e.SourceId))
-                    {
-                        if (input.TargetType != "Item" || input.Cost != CostKind.PerAction) continue;
-                        double qty = (input.Quantity ?? input.MinQuantity ?? 1) / per;
-                        if (Hours(input.TargetId!) is not { } inputHours) { unknown = true; break; }
-                        total += qty * inputHours;
-                        inputs[input.TargetId!] = inputs.GetValueOrDefault(input.TargetId!) + qty;
-                    }
-                    if (unknown) continue;
-                    if (best is null || total < best) { best = total; bestWay = new UnitWay(e.SourceType, e.SourceId, null, 1 / perHour, inputs); }
-                }
-                // Shop purchases (GP only), openables and upgrades: no time of their own, only their inputs'.
-                foreach (var r in ItemRecipes.For(lk, itemId, state))
-                {
-                    if (!r.Available || r.Gives.GetValueOrDefault(itemId) is not (var per and > 0)) continue;
-                    double total = 0;
-                    bool unknown = false;
-                    var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
-                    foreach (var (input, q) in r.Costs)
-                    {
-                        if (Hours(input) is not { } inputHours) { unknown = true; break; }
-                        total += q / per * inputHours;
-                        inputs[input] = inputs.GetValueOrDefault(input) + q / per;
-                    }
-                    if (!unknown && (best is null || total < best)) { best = total; bestWay = new UnitWay(RecipeSourceType(r.Kind), r.Key[(r.Key.IndexOf(':') + 1)..], r, 0, inputs); }
-                }
-            }
-            finally { onPath.Remove(itemId); }
-            if (bestWay is not null) ways[itemId] = bestWay;
-            return memo[itemId] = best;
+            if (_memo.TryGetValue(itemId, out var known)) return known;
+            if (!_onPath.Add(itemId)) return null; // cycle: can't resolve from scratch
+            WayOption? pick;
+            try { pick = Pick(itemId, Options(itemId)); }
+            finally { _onPath.Remove(itemId); }
+            if (pick is not null) _ways[itemId] = pick.Way;
+            return _memo[itemId] = pick?.Hours;
         }
 
-        var result = new Dictionary<string, double?>(StringComparer.Ordinal);
-        foreach (var item in Data.OfType(ItemType)) result[item.Id] = Hours(item.Id);
-        return (result, ways);
+        /// <summary>The preferred source's fastest way, else (no preference, or none of its ways available) the fastest.</summary>
+        private WayOption? Pick(string itemId, IReadOnlyList<WayOption> options)
+        {
+            if (options.Count == 0) return null;
+            if (prefs.TryGetValue(itemId, out var pref))
+            {
+                if (options.Where(o => o.GroupId == pref || o.Way.Key == pref).MinBy(o => o.Hours) is { } match) return match;
+                _fallbacks.Add(itemId);
+            }
+            return options.MinBy(o => o.Hours);
+        }
+
+        /// <summary>Every available way to get one unit of the item whose inputs all resolve, in data order.</summary>
+        public IReadOnlyList<WayOption> Options(string itemId)
+        {
+            var lk = view.Lk;
+            var options = new List<WayOption>();
+            string Group(string type, string id) => lk.Skills.GroupOf(type, id)?.Id ?? type;
+            foreach (var e in view.Index.SourcesOf(itemId))
+            {
+                if (!e.Role.IsSource()) continue;
+                if (lk.Locations.UnavailableReason(e.SourceType, e.SourceId) is not null) continue;
+                if (_calc?.Rate(e.SourceType, e.SourceId) is not { Unlocked: true } rate) continue;
+                double perHour = rate.Gives.GetValueOrDefault(itemId);
+                if (perHour <= 0) continue;
+                double per = AcquisitionTree.PerAction(e);
+                if (per <= 0) continue;
+                double total = 1 / perHour; // own work for one unit
+                bool unknown = false;
+                var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
+                foreach (var input in view.Index.InputsOf(e.SourceType, e.SourceId))
+                {
+                    if (input.TargetType != "Item" || input.Cost != CostKind.PerAction) continue;
+                    double qty = (input.Quantity ?? input.MinQuantity ?? 1) / per;
+                    if (Hours(input.TargetId!) is not { } inputHours) { unknown = true; break; }
+                    total += qty * inputHours;
+                    inputs[input.TargetId!] = inputs.GetValueOrDefault(input.TargetId!) + qty;
+                }
+                if (!unknown) options.Add(new(new UnitWay(e.SourceType, e.SourceId, null, 1 / perHour, inputs), total, Group(e.SourceType, e.SourceId)));
+            }
+            // Shop purchases (GP only), openables and upgrades: no time of their own, only their inputs'.
+            foreach (var r in ItemRecipes.For(lk, itemId, _state))
+            {
+                if (!r.Available || r.Gives.GetValueOrDefault(itemId) is not (var per and > 0)) continue;
+                double total = 0;
+                bool unknown = false;
+                var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
+                foreach (var (input, q) in r.Costs)
+                {
+                    if (Hours(input) is not { } inputHours) { unknown = true; break; }
+                    total += q / per * inputHours;
+                    inputs[input] = inputs.GetValueOrDefault(input) + q / per;
+                }
+                if (unknown) continue;
+                string type = RecipeSourceType(r.Kind), id = r.Key[(r.Key.IndexOf(':') + 1)..];
+                options.Add(new(new UnitWay(type, id, r, 0, inputs), total, Group(type, id)));
+            }
+            return options;
+        }
     }
 
     private sealed record Totals(double? Total, bool Partial);

@@ -65,4 +65,60 @@ public class FoodTests(ITestOutputHelper output)
         }
         finally { watch.Dispose(); }
     }
+
+    // Sources: a source names a skill, a place without one, or one action; "fastest" takes the preset's source off.
+    [Fact]
+    public void Source_names_qualify_to_group_ids_and_way_keys()
+    {
+        Assert.Equal("MelvorBase:Cooking", FoodSources.Qualify("Cooking"));
+        Assert.Equal("MelvorBase:Fishing", FoodSources.Qualify("MelvorBase:Fishing"));
+        Assert.Equal("group:Shop", FoodSources.Qualify("Shop"));
+        Assert.Equal("group:Openables", FoodSources.Qualify("group:Openables"));
+        Assert.Equal("way:CookingRecipe|MelvorBase:Bread", FoodSources.Qualify("way:CookingRecipe|MelvorBase:Bread"));
+    }
+
+    [GameDataFact]
+    public void User_choices_go_over_the_preset()
+    {
+        var preset = FoodSources.Defaults(TestEnv.Data);
+        Assert.Equal("MelvorBase:Cooking", preset["MelvorBase:Bread"]);
+        var map = FoodSources.Resolve(TestEnv.Data, new Dictionary<string, string>
+        {
+            ["MelvorBase:Bread"] = FoodSources.Fastest,
+            ["MelvorBase:Raw_Shrimp"] = "Shop",
+        });
+        Assert.False(map.ContainsKey("MelvorBase:Bread"));
+        Assert.Equal("group:Shop", map["MelvorBase:Raw_Shrimp"]);
+    }
+
+    // Each source an item offers, once chosen, is the way the item takes, at the hours the option showed.
+    [SaveFact]
+    public void Chosen_sources_are_the_ways_taken()
+    {
+        var (view, watch) = Setup();
+        try
+        {
+            var list = view.Get();
+            var sources = list.Sources!;
+            Assert.NotEmpty(sources);
+            foreach (var s in sources.Take(20))
+                output.WriteLine($"{s.Item.Name} (in {s.UsedBy}): preset {s.Preset ?? "fastest"}, used {s.UsedGroup}/{s.UsedName}{(s.Fallback ? " (fallback)" : "")} — "
+                    + string.Join(", ", s.Options.Select(o => $"{(o.Way ? "  " : "")}{o.Label} {(o.UnitHours is { } h ? $"{h * 3600:0.##} s" : "n/a")}")));
+            var bread = sources.FirstOrDefault(s => s.Item.Id == "MelvorBase:Bread");
+            if (bread is not null && !bread.Fallback)
+                Assert.Equal("MelvorBase:Cooking", bread.UsedGroup);
+
+            // Pick every available skill-level option of the first item that has two, and check it is taken.
+            var item = sources.First(s => s.Options.Count(o => !o.Way && o.UnitHours is not null) >= 2);
+            foreach (var o in item.Options.Where(o => !o.Way && o.UnitHours is not null))
+            {
+                var again = view.Get(new Dictionary<string, string> { [item.Item.Id] = o.Key }).Sources!.Single(s => s.Item.Id == item.Item.Id);
+                Assert.Equal(o.Key, again.Choice);
+                Assert.False(again.Fallback);
+                Assert.Equal(o.Key, again.UsedGroup);
+                Assert.Equal(again.Options.Single(x => x.Key == o.Key).UnitHours!.Value, again.UnitHours!.Value, 9);
+            }
+        }
+        finally { watch.Dispose(); }
+    }
 }

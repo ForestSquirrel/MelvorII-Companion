@@ -321,7 +321,31 @@ public sealed record FoodUseDto(ObjectRefDto Item, double Quantity, long InBank)
 /// <summary>One step of a food's chain: the item it makes, the skill (or Shop, Openables…) and action, how many one food takes, and the hours they take there.</summary>
 public sealed record FoodStepDto(ObjectRefDto Item, string Group, string? GroupIcon, string Action, double Quantity, double Hours);
 
-public sealed record FoodListDto(IReadOnlyList<FoodRowDto> Rows);
+/// <summary>The Food list and the sources its chains were worked out with.</summary>
+public sealed record FoodListDto(IReadOnlyList<FoodRowDto> Rows, IReadOnlyList<FoodSourceDto>? Sources = null);
+
+/// <summary>
+/// POST /api/food: the user's source choices (Food → Sources), item id → source key (a group id such as
+/// MelvorBase:Cooking or group:Shop, a way key way:&lt;SourceType&gt;|&lt;SourceId&gt;, or "fastest"), applied over the
+/// built-in preset.
+/// </summary>
+public sealed record FoodRequestDto(IReadOnlyDictionary<string, string>? Sources);
+
+/// <summary>
+/// An item of the foods' chains that can be got more than one way (or has a source set): UsedBy (foods whose chain has it),
+/// Options (its ways, each skill's fastest first then that skill's single actions), Preset (the built-in source, null: fastest),
+/// Choice (the source in effect, null: fastest), Used (the way taken, a way key; null: no way available), UsedGroup (its group
+/// id, an option's Key), UsedName (its action), UnitHours (one unit that way) and Fallback (the chosen source has no available
+/// way, so the fastest was taken).
+/// </summary>
+public sealed record FoodSourceDto(ObjectRefDto Item, int UsedBy, IReadOnlyList<FoodSourceOptionDto> Options, string? Preset,
+    string? Choice, string? Used, string? UsedGroup, string? UsedName, double? UnitHours, bool Fallback);
+
+/// <summary>
+/// One source of an item: Key (group id or way key), Label, Group (the skill or place) and its icon, Way (a single action,
+/// not a whole skill) and UnitHours (hours for one unit that way with every other item's source applied; null: not available).
+/// </summary>
+public sealed record FoodSourceOptionDto(string Key, string Label, string Group, string? GroupIcon, bool Way, double? UnitHours);
 
 // ---------- Money making ----------
 

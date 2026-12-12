@@ -12,6 +12,7 @@ import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { UnfoundBang } from "../components/UnfoundLoot";
 import { SlayerTaskMark } from "../components/combat/SlayerTaskMark";
+import { foodSourcesKey, useFoodSources } from "../data/foodSources";
 
 const RISK_LABEL = { safe: "Safe", careful: "Careful", deadly: "Death risk" } as const;
 
@@ -112,7 +113,9 @@ export function CombatStats({ result }: { result: CombatResult }) {
 export function CombatEnemies({ state }: { state: CombatResultState }) {
   const { result, error, loading } = state;
   const { version } = useGameData();
-  const foods = useFetch(api.food, `food@${version}`);
+  // Same sources as the Food tab, so its top food is the one this column counts.
+  const sources = useFoodSources();
+  const foods = useFetch(() => api.food({ sources }), `food@${version}@${foodSourcesKey(sources)}`);
   const table = useMemo(() => (result ? withUpkeep(result, foods.value) : undefined), [result, foods.value]);
   const progress = (
     <JobProgress fraction={state.fraction}>{state.total ? `Fighting every enemy · ${state.done} of ${state.total}` : "Starting…"}</JobProgress>

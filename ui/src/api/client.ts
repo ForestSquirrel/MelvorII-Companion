@@ -32,6 +32,7 @@ import type {
   LiveState,
   Money,
   FoodList,
+  FoodRequest,
   MasterySkill,
   EligibleEnemy,
   Mastery,
@@ -95,7 +96,7 @@ export const api = {
   quests: () => request<Quest[]>("/api/quests"),
   live: () => request<LiveState>("/api/live"),
   money: () => request<Money>("/api/money"),
-  food: () => request<FoodList>("/api/food"),
+  food: (body: FoodRequest = {}) => request<FoodList>("/api/food", { method: "POST", body: JSON.stringify(body) }),
   masterySkills: () => request<MasterySkill[]>("/api/mastery"),
   astrology: () => request<AstroConstellation[]>("/api/astrology"),
   astrologyRare: (constellation: string) =>

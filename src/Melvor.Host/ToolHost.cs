@@ -147,6 +147,8 @@ public static class ToolHost
         api.MapGet("/live", () => live.Get());
         api.MapGet("/money", () => money.Get());
         api.MapGet("/food", () => food.Get());
+        // The food list with the user's source choices (Food → Sources) over the built-in preset.
+        api.MapPost("/food", (FoodRequestDto req) => food.Get(req.Sources));
         api.MapGet("/mastery", () => mastery.List());
         api.MapGet("/astrology", () => astrology.List());
         // A constellation's rare things (sightings, observations, rare events, aurora): expected rate and the save's history.

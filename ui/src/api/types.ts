@@ -953,6 +953,51 @@ export interface FoodStep {
 
 export interface FoodList {
   rows: FoodRow[];
+  /** The Sources table: chain items with more than one way to get them, and items with a source set. */
+  sources?: FoodSource[];
+}
+
+/**
+ * A source key: a skill or place id (MelvorBase:Cooking, group:Shop), one action (way:<SourceType>|<SourceId>),
+ * or "fastest" (a user choice that takes the preset's source off).
+ */
+export type FoodSourceKey = string;
+
+/** POST /api/food: the user's source choices over the built-in preset (item id → source key). */
+export interface FoodRequest {
+  sources?: Record<string, FoodSourceKey>;
+}
+
+/** An item of the food chains and where it is got from. */
+export interface FoodSource {
+  item: ObjectRef;
+  /** Foods whose chain has it (0: only listed because a source is set). */
+  usedBy: number;
+  /** Each skill or place (its fastest way), then that skill's single actions when it has several. */
+  options: FoodSourceOption[];
+  /** The built-in preset's source (absent: fastest). */
+  preset?: FoodSourceKey;
+  /** The source in effect, the preset or the user's (absent: fastest). */
+  choice?: FoodSourceKey;
+  /** The way taken (a way key), its group (an option key), its action and the hours for one unit. */
+  used?: FoodSourceKey;
+  usedGroup?: FoodSourceKey;
+  usedName?: string;
+  unitHours?: number;
+  /** The chosen source has no available way (locked, level too low): the fastest was taken instead. */
+  fallback: boolean;
+}
+
+export interface FoodSourceOption {
+  key: FoodSourceKey;
+  label: string;
+  /** The skill or place (Cooking, Shop…) and its icon. */
+  group: string;
+  groupIcon?: string;
+  /** A single action of a skill, not the whole skill. */
+  way: boolean;
+  /** Hours for one unit this way, with every other item's source applied (absent: not available). */
+  unitHours?: number;
 }
 
 export interface Quest {

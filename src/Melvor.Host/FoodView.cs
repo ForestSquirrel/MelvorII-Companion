@@ -11,23 +11,82 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     public CalcView? Calc { get; set; }
     public ItemView? Items { get; set; }
 
-    public FoodListDto Get()
+    /// <summary>The food list with the preset sources and the user's <paramref name="choices"/> on top (<see cref="FoodSources"/>).</summary>
+    public FoodListDto Get(IReadOnlyDictionary<string, string>? choices = null)
     {
         var foods = Combat?.Foods() ?? [];
         if (foods.Count == 0 || Items is null) return new FoodListDto([]);
-        var hours = Items.UnitHoursFromScratch();
-        var ways = Items.UnitWaysFromScratch();
+        var presets = FoodSources.Defaults(lk.Data);
+        var prefs = FoodSources.Resolve(lk.Data, choices);
+        var set = Items.UnitWays(prefs);
+        var hours = set.Hours;
+        var ways = set.Ways;
         var bank = save?.Current is null ? null : save.Bank;
         var rows = new List<FoodRowDto>();
+        var usedBy = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var f in foods)
         {
             double? h = hours.GetValueOrDefault(f.ItemId) is { } x && double.IsFinite(x) && x >= 0 ? x : null;
             var chain = h is null ? [] : Chain(f.ItemId, ways);
+            foreach (var step in chain) usedBy[step.Item.Id] = usedBy.GetValueOrDefault(step.Item.Id) + 1;
             rows.Add(new FoodRowDto(lk.Ref("Item", f.ItemId), f.Heal, f.Preservation, f.Hp, h, h is > 0 ? f.Hp / h : null, chain,
                 bank is null ? null : FromBank(f, ways, bank)));
         }
-        return new FoodListDto(rows);
+        return new FoodListDto(rows, Sources(set, usedBy, presets, prefs));
     }
+
+    /// <summary>
+    /// The Sources table: every item of the chains that can be got more than one way, and every item with a source set,
+    /// most used first.
+    /// </summary>
+    private List<FoodSourceDto> Sources(ItemView.UnitWaySet set, IReadOnlyDictionary<string, int> usedBy,
+        IReadOnlyDictionary<string, string> presets, IReadOnlyDictionary<string, string> prefs)
+    {
+        var result = new List<FoodSourceDto>();
+        foreach (var id in usedBy.Keys.Concat(prefs.Keys).Distinct(StringComparer.Ordinal))
+        {
+            if (lk.Data.Get("Item", id) is null) continue;
+            var ways = set.Options(id);
+            string? choice = prefs.GetValueOrDefault(id);
+            if (ways.Count < 2 && choice is null) continue;
+            var options = new List<FoodSourceOptionDto>();
+            foreach (var g in ways.GroupBy(o => o.GroupId))
+            {
+                var w = g.First().Way;
+                var (group, icon) = lk.Skills.GroupOf(w.SourceType, w.SourceId) is { } sg ? (sg.Name, sg.Icon) : GroupName(g.Key);
+                options.Add(new FoodSourceOptionDto(g.Key, group, group, icon, false, g.Min(o => o.Hours)));
+                if (g.Count() > 1)
+                    foreach (var o in g.OrderBy(o => o.Hours))
+                        options.Add(new FoodSourceOptionDto(o.Way.Key, WayName(o.Way), group, icon, true, o.Hours));
+            }
+            foreach (var key in new[] { choice, presets.GetValueOrDefault(id) })
+                if (key is not null && options.All(o => o.Key != key)) options.Add(Missing(key));
+            var used = set.Ways.TryGetValue(id, out var u) ? ways.FirstOrDefault(o => o.Way.Key == u.Key) : null;
+            result.Add(new FoodSourceDto(lk.Ref("Item", id), usedBy.GetValueOrDefault(id), options, presets.GetValueOrDefault(id),
+                choice, used?.Way.Key, used?.GroupId, used is null ? null : WayName(used.Way), used?.Hours, set.Fallbacks.Contains(id)));
+        }
+        return result.OrderByDescending(r => r.UsedBy).ThenBy(r => r.Item.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>A source the item has no available way for (locked, or not a way to get it at all).</summary>
+    private FoodSourceOptionDto Missing(string key)
+    {
+        if (key.StartsWith("way:", StringComparison.Ordinal) && key[4..].Split('|', 2) is [var type, var id])
+        {
+            var g = lk.Skills.GroupOf(type, id);
+            return new FoodSourceOptionDto(key, lk.NameOf(type, id), g?.Name ?? type, g?.Icon, true, null);
+        }
+        var (name, icon) = GroupName(key);
+        return new FoodSourceOptionDto(key, name, name, icon, false, null);
+    }
+
+    /// <summary>A group id's name and icon: a skill (MelvorBase:Cooking) or a place without one (group:Shop).</summary>
+    private static (string Name, string? Icon) GroupName(string groupId) => groupId.StartsWith("group:", StringComparison.Ordinal)
+        ? (groupId[6..], null)
+        : groupId.Contains(':') ? (Core.Data.Skills.Name(groupId), Core.Data.Skills.Icon(groupId)) : (groupId, null);
+
+    private string WayName(ItemView.UnitWay way) =>
+        way.Recipe?.Name ?? Calc?.Rate(way.SourceType, way.SourceId)?.Name ?? lk.NameOf(way.SourceType, way.SourceId);
 
     /// <summary>What one plan of making <paramref name="count"/> foods takes: hours of processing, bank items used, the first item short.</summary>
     private sealed record BankRun(bool Ok, double Hours, Dictionary<string, double> Uses, string? Short);
@@ -119,7 +178,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         {
             var way = ways[id];
             var group = lk.Skills.GroupOf(way.SourceType, way.SourceId);
-            string action = way.Recipe?.Name ?? Calc?.Rate(way.SourceType, way.SourceId)?.Name ?? lk.NameOf(way.SourceType, way.SourceId);
+            string action = WayName(way);
             steps.Add(new FoodStepDto(lk.Ref("Item", id), group?.Name ?? way.SourceType, group?.Icon, action, qty[id], way.OwnHours * qty[id]));
         }
         return steps;
