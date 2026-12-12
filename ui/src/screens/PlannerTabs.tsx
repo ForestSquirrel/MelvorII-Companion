@@ -1,0 +1,274 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { CalcSkill } from "../api/types";
+import { useGameData } from "../data/GameDataContext";
+import {
+  addGoalTab,
+  addTargets,
+  clearPlan,
+  moveTab,
+  selectTab,
+  setAlwaysBestLoadout,
+  setFightSupplies,
+  setGoalMeta,
+  setOvernight,
+  usePlan,
+  type PlanTab,
+} from "../data/planStore";
+import { formatHours } from "../lib/format";
+import { GOAL_KINDS, newGoal, tabName, type TabStats } from "./plannerLogic";
+
+// ---- popover ------------------------------------------------------------------------------------------------------
+
+/**
+ * A button with a panel under it; a click outside or Escape closes it. `children` gets `close` for items that act.
+ */
+export function Popover({
+  label,
+  className = "btn",
+  align = "right",
+  "data-help": help,
+  title,
+  panelClass,
+  children,
+}: {
+  label: ReactNode;
+  className?: string;
+  align?: "left" | "right";
+  "data-help"?: string;
+  title?: string;
+  panelClass?: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", down);
+    window.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", down);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  return (
+    <span className="planner-pop" ref={ref}>
+      <button type="button" className={className} data-help={help} title={title} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {label}
+      </button>
+      {open ? (
+        <div className={`planner-pop-panel planner-pop-panel--${align}${panelClass ? ` ${panelClass}` : ""}`} role="menu">
+          {children(() => setOpen(false))}
+        </div>
+      ) : null}
+    </span>
+  );
+}
+
+// ---- plan options -------------------------------------------------------------------------------------------------
+
+export function PlanOptions({
+  onBest,
+  onLists,
+  onFarming,
+}: {
+  /** Turning "always best loadout" on asks first. */
+  onBest: () => void;
+  onLists: () => void;
+  onFarming: () => void;
+}) {
+  const plan = usePlan();
+  return (
+    <Popover label="Plan options ▾" data-help="planner.options" panelClass="planner-options">
+      {(close) => (
+        <>
+          <p className="planner-pop-hint">Defaults for every goal in the plan.</p>
+          <label className="planner-pop-check" data-help="planner.alwaysBest">
+            <input type="checkbox" checked={plan.alwaysBestLoadout} onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
+            Always use best loadout
+          </label>
+          <label className="planner-pop-check" data-help="planner.overnight" title="Fewer, longer jobs: may take a little longer in total">
+            <input type="checkbox" checked={plan.overnight} onChange={(e) => setOvernight(e.target.checked)} />
+            Overnight friendly (WIP)
+          </label>
+          <label className="planner-pop-check" data-help="planner.fightSupplies" title="Food, ammo, runes and potions a fight uses: made or bought as steps">
+            <input type="checkbox" checked={plan.fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
+            Plan fight supplies
+          </label>
+          <div className="planner-pop-sep" />
+          <button type="button" className="planner-pop-item" data-help="planner.lists" onClick={() => (close(), onLists())}>
+            Item lists
+            <span className="planner-hint">
+              {plan.whitelist.length} free · {plan.blacklist.length} ignored
+            </span>
+          </button>
+          <button type="button" className="planner-pop-item" data-help="planner.farming" onClick={() => (close(), onFarming())}>
+            Farming &amp; ranching
+          </button>
+          {plan.goals.length ? (
+            <button
+              type="button"
+              className="planner-pop-item planner-pop-item--bad"
+              data-help="planner.clear"
+              onClick={() => {
+                close();
+                if (window.confirm("Remove every goal from the plan?")) clearPlan();
+              }}
+            >
+              Clear all goals
+            </button>
+          ) : null}
+        </>
+      )}
+    </Popover>
+  );
+}
+
+// ---- add a goal ---------------------------------------------------------------------------------------------------
+
+/** "+ Add goal ▾": a new tab with one goal of the kind picked; with `tab`, a new target in that tab instead. */
+export function AddGoalMenu({
+  skills,
+  label = "+ Add goal ▾",
+  className = "btn btn--primary",
+  tab,
+  "data-help": help,
+}: {
+  skills: CalcSkill[];
+  label?: ReactNode;
+  className?: string;
+  tab?: string;
+  "data-help": string;
+}) {
+  return (
+    <Popover label={label} className={className} data-help={help}>
+      {(close) =>
+        GOAL_KINDS.map(([kind, text]) => (
+          <button
+            key={kind}
+            type="button"
+            className="planner-pop-item"
+            onClick={() => {
+              close();
+              const g = newGoal(kind, skills);
+              if (tab) addTargets(tab, [g]);
+              else addGoalTab([g]);
+            }}
+          >
+            {text}
+          </button>
+        ))
+      }
+    </Popover>
+  );
+}
+
+// ---- tab row ------------------------------------------------------------------------------------------------------
+
+export function GoalDot({ color, size = 9 }: { color: string; size?: number }) {
+  return <span className="planner-dot" style={{ background: color, width: size, height: size }} aria-hidden="true" />;
+}
+
+/** Overview, one tab per goal (drag to reorder), "+ Goal", and the goals marked done. */
+export function GoalTabs({
+  tabs,
+  stats,
+  skills,
+}: {
+  /** Every tab, in plan order (done ones included: they keep their place). */
+  tabs: PlanTab[];
+  stats: Map<string, TabStats>;
+  skills: CalcSkill[];
+}) {
+  const { tab } = usePlan();
+  const { lookup } = useGameData();
+  const [drag, setDrag] = useState<number | undefined>();
+  const [over, setOver] = useState<number | undefined>();
+  const done = tabs.filter((t) => t.meta.done);
+  return (
+    <nav className="planner-tabs" data-help="planner.tabs">
+      <button
+        type="button"
+        className={`planner-tab planner-tab--overview${tab === "overview" ? " is-active" : ""}`}
+        onClick={() => selectTab("overview")}
+      >
+        <span className="planner-tab-name">▦ Overview</span>
+      </button>
+      <div className="planner-tabs-scroll">
+        {tabs.map((t, i) => {
+          if (t.meta.done) return null;
+          const s = stats.get(t.id);
+          const name = tabName(t, skills, lookup);
+          return (
+            <button
+              key={t.id}
+              type="button"
+              draggable
+              className={`planner-tab${tab === t.id ? " is-active" : ""}${over === i && drag !== undefined && drag !== i ? (drag < i ? " is-drop-after" : " is-drop-before") : ""}${s?.stuck ? " is-stuck" : ""}`}
+              title={`${name} — drag to reorder`}
+              onClick={() => selectTab(t.id)}
+              onDragStart={(e) => {
+                setDrag(i);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", t.id);
+              }}
+              onDragOver={(e) => {
+                if (drag === undefined) return;
+                e.preventDefault();
+                setOver(i);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (drag !== undefined) moveTab(drag, i);
+                setDrag(undefined);
+                setOver(undefined);
+              }}
+              onDragEnd={() => {
+                setDrag(undefined);
+                setOver(undefined);
+              }}
+            >
+              <span className="planner-tab-name">
+                <GoalDot color={t.meta.color} />
+                <span className="planner-tab-label">{name}</span>
+                {s?.now ? <span className="planner-tab-now" title="You're doing this now">▶</span> : null}
+                {s?.planned ? <span className="planner-tab-time">{formatHours(s.hours)}</span> : null}
+              </span>
+              <span className="planner-tab-track" aria-hidden="true">
+                <span style={{ width: `${((s?.fraction ?? 0) * 100).toFixed(1)}%`, background: t.meta.color }} />
+              </span>
+            </button>
+          );
+        })}
+        <AddGoalMenu skills={skills} label="+ Goal" className="btn btn--ghost btn--small planner-tab-add" data-help="planner.addTab" />
+      </div>
+      <div className="planner-tabs-end">
+        <span className="planner-hint">Drag tabs to reorder</span>
+        {done.length ? (
+          <Popover label={`Done (${done.length}) ▾`} className="btn btn--ghost btn--small" data-help="planner.done">
+            {(close) =>
+              done.map((t) => (
+                <div key={t.id} className="planner-pop-row">
+                  <button
+                    type="button"
+                    className="planner-pop-item"
+                    onClick={() => {
+                      close();
+                      selectTab(t.id);
+                    }}
+                  >
+                    <GoalDot color={t.meta.color} /> {tabName(t, skills, lookup)}
+                  </button>
+                  <button type="button" className="btn btn--ghost btn--small" title="Back into the plan" onClick={() => setGoalMeta(t.id, { done: false })}>
+                    Undo
+                  </button>
+                </div>
+              ))
+            }
+          </Popover>
+        ) : null}
+      </div>
+    </nav>
+  );
+}

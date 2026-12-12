@@ -31,6 +31,21 @@ export interface PlanState {
   blacklist: string[];
   /** False until the lists are read from storage or seeded from the host's defaults. */
   listsReady: boolean;
+  /** Per goal tab (tabId): name, colour, done. */
+  meta: Record<string, GoalMeta>;
+  /** The open tab: "overview" or a tabId. */
+  tab: string;
+}
+
+/**
+ * A goal tab's own settings. A tab is a run of goals sharing `group` (a Mastery task, or targets added to a goal), or
+ * one ungrouped goal; its id is `group ?? id` (see tabId).
+ */
+export interface GoalMeta {
+  name?: string;
+  color: string;
+  /** Marked done: listed under "Done", left out of the plan. */
+  done?: boolean;
 }
 
 const STORAGE_KEY = "planner.plan";
@@ -109,6 +124,30 @@ function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
 
 const storedLists = loadLists();
 
+const META_KEY = "planner.goalMeta";
+const TAB_KEY = "planner.tab";
+
+function loadMeta(): Record<string, GoalMeta> {
+  try {
+    const raw = localStorage.getItem(META_KEY);
+    const p = raw ? (JSON.parse(raw) as unknown) : {};
+    return p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, GoalMeta>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadTab(): string {
+  try {
+    return localStorage.getItem(TAB_KEY) ?? "overview";
+  } catch {
+    return "overview";
+  }
+}
+
+/** Goal colours, assigned in this order to new tabs (the first one no other tab has). */
+export const GOAL_COLORS = ["#7cc4ff", "#ffd166", "#a6e36d", "#ff7eb6", "#c3a6ff", "#ffab70", "#5fd4c4", "#f7768e", "#e0e0e0", "#d4b483"];
+
 let state: PlanState = {
   goals: load(),
   alwaysBestLoadout: loadAlwaysBest(),
@@ -118,7 +157,10 @@ let state: PlanState = {
   whitelist: storedLists?.whitelist ?? [],
   blacklist: storedLists?.blacklist ?? [],
   listsReady: !!storedLists,
+  meta: loadMeta(),
+  tab: loadTab(),
 };
+state = { ...state, meta: withMeta(state.goals, state.meta) };
 
 function saveLists() {
   try {
@@ -206,14 +248,31 @@ const listeners = new Set<() => void>();
 function set(patch: Partial<PlanState>) {
   const goalsChanged = patch.goals !== undefined && patch.goals !== state.goals;
   state = { ...state, ...patch };
-  if (goalsChanged) {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.goals));
-    } catch {
-      /* storage unavailable: kept for this session */
-    }
+  if (goalsChanged) state = { ...state, meta: withMeta(state.goals, state.meta) };
+  const metaChanged = goalsChanged || patch.meta !== undefined;
+  try {
+    if (goalsChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(state.goals));
+    if (metaChanged) localStorage.setItem(META_KEY, JSON.stringify(state.meta));
+    if (patch.tab !== undefined) localStorage.setItem(TAB_KEY, state.tab);
+  } catch {
+    /* storage unavailable: kept for this session */
   }
   for (const l of listeners) l();
+}
+
+/** Meta for every tab of these goals: existing kept, new tabs get the first free colour, gone tabs dropped. */
+function withMeta(goals: PlanGoal[], meta: Record<string, GoalMeta>): Record<string, GoalMeta> {
+  const ids = [...new Set(goals.map(tabId))];
+  const next: Record<string, GoalMeta> = {};
+  for (const id of ids) if (meta[id]) next[id] = meta[id];
+  for (const id of ids) {
+    if (next[id]) continue;
+    const used = new Set(Object.values(next).map((m) => m.color));
+    const color = GOAL_COLORS.find((c) => !used.has(c)) ?? GOAL_COLORS[Object.keys(next).length % GOAL_COLORS.length];
+    next[id] = { color };
+  }
+  const same = ids.length === Object.keys(meta).length && ids.every((id) => meta[id] === next[id]);
+  return same ? meta : next;
 }
 
 export function usePlan(): PlanState {
@@ -261,7 +320,8 @@ export function setBestLoadout(goalId: string, enemyId: string, on: boolean) {
 }
 
 export function removeGoal(id: string) {
-  set({ goals: state.goals.filter((g) => g.id !== id) });
+  const goals = state.goals.filter((g) => g.id !== id);
+  set({ goals, tab: state.tab === "overview" || goals.some((g) => tabId(g) === state.tab) ? state.tab : "overview" });
 }
 
 export function removeGroup(group: string) {
@@ -269,7 +329,7 @@ export function removeGroup(group: string) {
 }
 
 export function clearPlan() {
-  set({ goals: [], status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined });
+  set({ goals: [], tab: "overview", status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined });
 }
 
 /** Blocks of the plan: an ungrouped goal alone, or the consecutive goals of one Mastery task. */
@@ -301,6 +361,94 @@ export function moveGoal(goalId: string, dir: -1 | 1) {
   const next = [...state.goals];
   [next[i], next[j]] = [next[j], next[i]];
   set({ goals: next });
+}
+
+// ---- goal tabs ----------------------------------------------------------------------------------------------------
+
+/** The tab a goal belongs to: its group (a Mastery task, or targets of one goal), else the goal itself. */
+export function tabId(g: PlanGoal): string {
+  return g.group ?? g.id;
+}
+
+export interface PlanTab {
+  id: string;
+  /** Its goals ("targets"), in plan order. */
+  goals: PlanGoal[];
+  meta: GoalMeta;
+}
+
+/** The plan's tabs in order: runs of consecutive goals with the same tabId. */
+export function planTabs(goals: PlanGoal[], meta: Record<string, GoalMeta>): PlanTab[] {
+  const tabs: PlanTab[] = [];
+  for (const g of goals) {
+    const id = tabId(g);
+    const last = tabs[tabs.length - 1];
+    if (last && last.id === id) last.goals.push(g);
+    else tabs.push({ id, goals: [g], meta: meta[id] ?? { color: GOAL_COLORS[0] } });
+  }
+  return tabs;
+}
+
+/** The goals the host plans: every goal of a tab not marked done. */
+export function activeGoals(goals: PlanGoal[], meta: Record<string, GoalMeta>): PlanGoal[] {
+  return goals.filter((g) => !meta[tabId(g)]?.done);
+}
+
+export function selectTab(tab: string) {
+  if (tab !== state.tab) set({ tab });
+}
+
+export function setGoalMeta(tab: string, patch: Partial<GoalMeta>) {
+  const cur = state.meta[tab];
+  if (!cur) return;
+  set({ meta: { ...state.meta, [tab]: { ...cur, ...patch } } });
+}
+
+/** Adds goals as a new tab at the end (several goals: one tab, named `name`) and opens it. */
+export function addGoalTab(goals: PlanGoal[], name?: string) {
+  if (!goals.length) return;
+  const group = goals.length > 1 ? (goals[0].group ?? newGoalId()) : goals[0].group;
+  const list = group ? goals.map((g) => ({ ...g, group, groupLabel: g.groupLabel ?? name })) : goals;
+  addGoals(list);
+  selectTab(tabId(list[0]));
+}
+
+/** Adds targets to an existing tab (after its last goal); a one-goal tab becomes a group under the same id. */
+export function addTargets(tab: string, goals: PlanGoal[]) {
+  const tabs = planTabs(state.goals, state.meta);
+  const t = tabs.find((x) => x.id === tab);
+  if (!t) return addGoalTab(goals);
+  const label = t.goals[0].groupLabel ?? state.meta[tab]?.name;
+  const mine = t.goals.map((g) => ({ ...g, group: tab, groupLabel: label }));
+  const added = goals.map((g) => ({ ...g, group: tab, groupLabel: label }));
+  set({ goals: tabs.flatMap((x) => (x.id === tab ? [...mine, ...added] : x.goals)) });
+}
+
+/** Moves the tab at index `from` to index `to` (indices over all tabs). */
+export function moveTab(from: number, to: number) {
+  const tabs = planTabs(state.goals, state.meta);
+  if (from === to || from < 0 || to < 0 || from >= tabs.length || to >= tabs.length) return;
+  const [t] = tabs.splice(from, 1);
+  tabs.splice(to, 0, t);
+  set({ goals: tabs.flatMap((x) => x.goals) });
+}
+
+export function removeTab(tab: string) {
+  set({ goals: state.goals.filter((g) => tabId(g) !== tab), tab: state.tab === tab ? "overview" : state.tab });
+}
+
+/** A copy of a tab (new ids) right after it. */
+export function duplicateTab(tab: string) {
+  const tabs = planTabs(state.goals, state.meta);
+  const i = tabs.findIndex((x) => x.id === tab);
+  if (i < 0) return;
+  const group = newGoalId();
+  const copy = tabs[i].goals.map((g) => ({ ...g, id: newGoalId(), group }));
+  const name = (state.meta[tab]?.name ?? tabs[i].goals[0].groupLabel ?? "") || undefined;
+  const goals = [...tabs.slice(0, i + 1).flatMap((x) => x.goals), ...copy, ...tabs.slice(i + 1).flatMap((x) => x.goals)];
+  set({ goals });
+  if (name) setGoalMeta(group, { name: `${name} (copy)` });
+  selectTab(group);
 }
 
 // ---- the host job (lives here, not in the screen, so it keeps going while you look at another tab) ----
@@ -374,7 +522,7 @@ export async function checkSave(version: string) {
 /** Works the plan out on the host (cancelling a run in progress). */
 export async function computePlan(version: string) {
   await ensureLists();
-  const goals = state.goals;
+  const goals = activeGoals(state.goals, state.meta);
   const always = state.alwaysBestLoadout;
   const { whitelist, blacklist, overnight, fightSupplies, farming } = state;
   const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming);

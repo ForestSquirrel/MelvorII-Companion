@@ -1,6 +1,6 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanQuantity, PlanResult, PlanSource, PlanStep, TrainSpot } from "../api/types";
+import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanResult, PlanSource, PlanStep, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
@@ -10,32 +10,36 @@ import { useGameData } from "../data/GameDataContext";
 import { useNavigation } from "../data/Navigation";
 import { useFetch } from "../data/useFetch";
 import {
-  addGoals,
+  activeGoals,
   cancelPlan,
   checkSave,
-  clearPlan,
   computePlan,
-  moveBlock,
+  duplicateTab,
   moveGoal,
-  newGoalId,
-  planBlocks,
   planKey,
+  planTabs,
   removeGoal,
-  removeGroup,
+  removeTab,
+  selectTab,
+  setGoalMeta,
   updateGoal,
   usePlan,
   bestLoadoutEnemies,
   setBestLoadout,
   setAlwaysBestLoadout,
-  setOvernight,
-  setFightSupplies,
   setFarming,
   ensureLists,
   resetLists,
   setLists,
+  GOAL_COLORS,
+  type PlanTab,
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
+import { ProgressBar, Quantities } from "./PlannerCommon";
+import { LiveContext, n, stepFraction, stepIsNow, tabName, tabStats, type LiveInfo, type TabStats } from "./plannerLogic";
+import { PlannerOverview } from "./PlannerOverview";
 import { FlatSteps, PlanLedger, PlannerViewToggle, usePlannerView, type PlannerView } from "./PlannerSteps";
+import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
 
 const COMBAT_SKILLS: [string, string][] = [
   ["MelvorBase:Attack", "Attack"],
@@ -48,14 +52,6 @@ const COMBAT_SKILLS: [string, string][] = [
   ["MelvorBase:Slayer", "Slayer"],
 ];
 const COMBAT_NAME = Object.fromEntries(COMBAT_SKILLS);
-
-function n(v: number): string {
-  return formatNumber(Math.round(v));
-}
-
-function qty(v: number): string {
-  return formatNumber(Math.ceil(v - 1e-9));
-}
 
 /** Calculator rows per skill (default options, the save's levels), fetched once per save version. */
 const rowCache = new Map<string, Promise<CalcRow[]>>();
@@ -75,60 +71,10 @@ function useCalcRows(skill: string | undefined) {
   return useFetch(skill ? () => calcRows(skill, version) : null, `${version}|${skill ?? ""}`);
 }
 
-/** What the save says now, for progress bars drawn over a computed plan without recomputing it. */
-interface LiveInfo {
-  xp: Record<string, number>;
-  bank: (itemId: string) => number;
-  startBank: Record<string, number>;
-  /** The save's current action name and skill name (header), e.g. "Ironsteel Bar" / "Smithing". */
-  action?: string;
-  skillName?: string;
-}
-const LiveContext = createContext<LiveInfo | undefined>(undefined);
-
-/** Share done of a step (0–1) by what the save shows now: bank gained toward an item, else XP toward its levels. */
-function stepFraction(step: PlanStep, goal: PlanGoal | undefined, live: LiveInfo): number | undefined {
-  if (step.item) {
-    const now = live.bank(step.item.id);
-    if (goal?.kind === "item" && goal.useBank !== false && goal.quantity) return Math.min(1, now / goal.quantity);
-    const made = step.produced.find((p) => p.item.id === step.item!.id)?.quantity ?? 0;
-    if (made <= 0) return step.reached ? 1 : undefined;
-    return clamp01((now - (live.startBank[step.item.id] ?? 0)) / made);
-  }
-  const skills = goal?.kind === "combat" ? step.skills.filter((k) => goal.skills?.includes(k.skill.id)) : [...step.skills].sort((a, b) => b.xpGained - a.xpGained).slice(0, 1);
-  const parts = skills.filter((k) => k.xpGained > 0).map((k) => clamp01(((live.xp[k.skill.id] ?? k.startXp) - k.startXp) / k.xpGained));
-  return parts.length ? Math.min(...parts) : undefined;
-}
-
-function clamp01(v: number): number {
-  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
-}
-
-/** The step is what the character is doing right now (an action of one of its segments, or its training enemy). */
-function stepIsNow(step: PlanStep, live: LiveInfo, spot?: TrainSpot): boolean {
-  if (!live.action) return false;
-  if ((step.combat ?? spot)?.enemy.name === live.action || step.enemy?.name === live.action) return true;
-  return step.segments.some((s) => s.row.name === live.action) || step.children.some((c) => stepIsNow(c, live));
-}
-
-function ProgressBar({ fraction, now }: { fraction: number; now: boolean }) {
-  const done = fraction >= 0.999;
-  return (
-    <span
-      className={`planner-bar${done ? " planner-bar--done" : ""}${now ? " planner-bar--now" : ""}`}
-      data-help="planner.progress"
-      title={done ? "Done, by your save" : `${Math.round(fraction * 100)} % done, by your save${now ? " — doing it now" : ""}`}
-    >
-      <span className="planner-bar-fill" style={{ width: `${(fraction * 100).toFixed(1)}%` }} />
-      <span className="planner-bar-label">{done ? "✓ done" : `${now ? "▶ " : ""}${Math.round(fraction * 100)} %`}</span>
-    </span>
-  );
-}
-
 /**
- * Planner: an ordered list of goals (reach a level, do an action N times, get items, train combat, checklist lines),
- * worked out on the host one after another (each starts from the levels and bank the previous left): time, the
- * actions level by level, what is spent and made, and a shopping list of what no step makes. Goals come from here or
+ * Planner: goals in tabs (each a level, an action N times, items, combat training, checklist lines — or a Mastery
+ * task's several targets), worked out on the host one after another (each starts from the levels and bank the previous
+ * left). The Overview adds them all up; each goal's tab shows its steps, tree and materials. Goals come from here or
  * from "+ Plan" on other tabs (Mastery tasks, calculator rows, items, training spots).
  */
 export function PlannerScreen({
@@ -152,14 +98,14 @@ export function PlannerScreen({
         }
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
-  const key = planKey(plan.goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming);
+  const goals = activeGoals(plan.goals, plan.meta);
+  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming);
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
   useEffect(() => {
     if (hostConnected) void ensureLists();
   }, [hostConnected]);
-  const [view, setView] = usePlannerView();
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
   const saveChanged = !stale && !!plan.result && !!plan.computedVersion && plan.computedVersion !== version;
@@ -178,6 +124,11 @@ export function PlannerScreen({
     if (hostConnected && !stale) void checkSave(version);
   }, [hostConnected, stale, version]);
 
+  const tabs = useMemo(() => planTabs(plan.goals, plan.meta), [plan.goals, plan.meta]);
+  const steps = useMemo(() => new Map((plan.result?.steps ?? []).map((s) => [s.goalId, s])), [plan.result]);
+  const shownLive = stale ? undefined : live;
+  const stats = new Map<string, TabStats>(tabs.map((t) => [t.id, tabStats(t, steps, shownLive)]));
+
   if (!hostConnected) {
     return (
       <div className="screen">
@@ -189,8 +140,8 @@ export function PlannerScreen({
     );
   }
 
-  const steps = new Map((plan.result?.steps ?? []).map((s) => [s.goalId, s]));
-  const blocks = planBlocks(plan.goals);
+  const current = tabs.find((t) => t.id === plan.tab);
+  const activeTabs = tabs.filter((t) => !t.meta.done);
 
   return (
     <div className="screen planner-screen">
@@ -214,298 +165,234 @@ export function PlannerScreen({
       ) : null}
       {listsOpen ? <ListsDialog onClose={() => setListsOpen(false)} /> : null}
       {farmOpen ? <FarmingDialog onClose={() => setFarmOpen(false)} /> : null}
-      <header className="screen-header">
+      <header className="screen-header planner-head">
         <div>
           <h1 className="screen-title">Planner</h1>
           <p className="screen-subtitle">
-            Goals in order, each from the levels and bank the previous ones leave. Add goals here or with “+ Plan” on other tabs.
+            Each goal gets its own tab; the Overview adds them all up. Goals run left to right, each from the levels and bank the previous ones
+            leave. Add goals here or with “+ Plan” on other tabs.
           </p>
         </div>
         <div className="planner-header-actions">
-          <label className="planner-always" data-help="planner.alwaysBest">
-            <input
-              type="checkbox"
-              checked={plan.alwaysBestLoadout}
-              onChange={(e) => (e.target.checked ? setConfirmBest(true) : setAlwaysBestLoadout(false))}
-            />
-            Always use best loadout
-          </label>
-          <label className="planner-always" data-help="planner.overnight" title="Fewer, longer jobs: may take a little longer in total">
-            <input type="checkbox" checked={plan.overnight} onChange={(e) => setOvernight(e.target.checked)} />
-            Overnight friendly (WIP)
-          </label>
-          <label className="planner-always" data-help="planner.fightSupplies" title="Food, ammo, runes and potions a fight uses: made or bought as steps">
-            <input type="checkbox" checked={plan.fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
-            Plan fight supplies
-          </label>
-          {plan.goals.length ? <PlannerViewToggle value={view} onChange={setView} /> : null}
-          <button
-            type="button"
-            className="btn btn--ghost"
-            data-help="planner.lists"
-            title="Items the planner takes as free, and items it ignores"
-            onClick={() => setListsOpen(true)}
-          >
-            Item lists ({plan.whitelist.length} / {plan.blacklist.length})
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost"
-            data-help="planner.farming"
-            title="Plots and compost the plan may use; your pastures as they are"
-            onClick={() => setFarmOpen(true)}
-          >
-            Farming &amp; ranching
-          </button>
-          <AddGoalMenu skills={skills.value ?? []} />
-          {plan.goals.length ? (
-            <button type="button" className="btn btn--ghost" data-help="planner.clear" onClick={() => clearPlan()}>
-              Clear plan
-            </button>
-          ) : null}
+          <PlanOptions onBest={() => setConfirmBest(true)} onLists={() => setListsOpen(true)} onFarming={() => setFarmOpen(true)} />
+          <AddGoalMenu skills={skills.value ?? []} data-help="planner.add" />
         </div>
       </header>
+      {tabs.length ? <GoalTabs tabs={tabs} stats={stats} skills={skills.value ?? []} /> : null}
       <div className="planner-scroll">
-        {plan.goals.length === 0 ? (
+        {saveChanged && !running ? (
+          <div className="planner-savechanged" data-help="planner.refresh">
+            Save changed since this plan — the progress bars follow it; Refresh plans again from where you are now.
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => void computePlan(version)}>
+              Refresh
+            </button>
+          </div>
+        ) : null}
+        {running ? (
+          <div className="planner-progress">
+            <JobProgress fraction={plan.status!.fraction}>
+              {plan.status!.phase === "training"
+                ? `Finding where to train… ${plan.status!.done} / ${plan.status!.total}`
+                : plan.status!.phase === "fighting"
+                  ? `Fighting every enemy for drops… ${plan.status!.done} / ${plan.status!.total}`
+                  : plan.status!.phase === "optimizing"
+                    ? `Finding the best loadout… ${plan.status!.done} / ${plan.status!.total}`
+                    : `Planning… ${plan.status!.done} / ${plan.status!.total} goals`}{" "}
+              <button type="button" className="btn btn--ghost btn--small" onClick={() => cancelPlan()}>
+                Cancel
+              </button>
+            </JobProgress>
+          </div>
+        ) : null}
+        {plan.error ? <p className="planner-error">{plan.error}</p> : null}
+        {tabs.length === 0 ? (
           <div className="empty-state planner-empty">
             <div className="empty-state-title">No goals yet</div>
             <div className="empty-state-text">
-              Add one above, or press “+ Plan” on a Mastery task (Live &amp; Stats → Masteries), a calculator row, an item or a
+              Add one with “+ Add goal”, or press “+ Plan” on a Mastery task (Live &amp; Stats → Masteries), a calculator row, an item or a
               training spot.
             </div>
           </div>
         ) : (
-          <>
-            <PlanSummary result={plan.result} stale={stale} />
-            {view === "steps" && plan.result && !stale ? <PlanLedger steps={plan.result.steps} startBank={plan.result.startBank} /> : null}
-            {saveChanged && !running ? (
-              <div className="planner-savechanged" data-help="planner.refresh">
-                Save changed since this plan — the progress bars follow it; Refresh plans again from where you are now.
-                <button type="button" className="btn btn--ghost btn--small" onClick={() => void computePlan(version)}>
-                  Refresh
-                </button>
-              </div>
-            ) : null}
-            {running ? (
-              <div className="planner-progress">
-                <JobProgress fraction={plan.status!.fraction}>
-                  {plan.status!.phase === "training"
-                    ? `Finding where to train… ${plan.status!.done} / ${plan.status!.total}`
-                    : plan.status!.phase === "fighting"
-                      ? `Fighting every enemy for drops… ${plan.status!.done} / ${plan.status!.total}`
-                      : plan.status!.phase === "optimizing"
-                        ? `Finding the best loadout… ${plan.status!.done} / ${plan.status!.total}`
-                      : `Planning… ${plan.status!.done} / ${plan.status!.total} goals`}{" "}
-                  <button type="button" className="btn btn--ghost btn--small" onClick={() => cancelPlan()}>
-                    Cancel
-                  </button>
-                </JobProgress>
-              </div>
-            ) : null}
-            {plan.error ? <p className="planner-error">{plan.error}</p> : null}
-            <LiveContext.Provider value={stale ? undefined : live}>
-            <ol className="planner-goals" data-help="planner.goals">
-              {blocks.map((block, bi) =>
-                block[0].group ? (
-                  <li key={block[0].group} className="planner-group">
-                    <div className="planner-group-head">
-                      <strong>{block[0].groupLabel}</strong>
-                      <span className="planner-group-time">
-                        {formatHours(block.reduce((h, g) => h + (steps.get(g.id)?.totalHours ?? 0), 0))}
-                      </span>
-                      <BlockButtons id={block[0].id} first={bi === 0} last={bi === blocks.length - 1} />
-                      <button type="button" className="btn btn--ghost btn--small" title="Remove this task's goals" onClick={() => removeGroup(block[0].group!)}>
-                        ✕
-                      </button>
-                    </div>
-                    <ol className="planner-goals planner-goals--inner">
-                      {block.map((g, gi) => (
-                        <GoalCard
-                          key={g.id}
-                          goal={g}
-                          step={steps.get(g.id)}
-                          skills={skills.value ?? []}
-                          onOpenCalc={onOpenCalc}
-                          view={view}
-                          move={
-                            <span className="planner-move">
-                              <button type="button" className="btn btn--ghost btn--small" disabled={gi === 0} title="Earlier in the task" onClick={() => moveGoal(g.id, -1)}>
-                                ↑
-                              </button>
-                              <button type="button" className="btn btn--ghost btn--small" disabled={gi === block.length - 1} title="Later in the task" onClick={() => moveGoal(g.id, 1)}>
-                                ↓
-                              </button>
-                            </span>
-                          }
-                        />
-                      ))}
-                    </ol>
-                  </li>
-                ) : (
-                  <GoalCard
-                    key={block[0].id}
-                    goal={block[0]}
-                    step={steps.get(block[0].id)}
-                    skills={skills.value ?? []}
-                    onOpenCalc={onOpenCalc}
-                    view={view}
-                    move={<BlockButtons id={block[0].id} first={bi === 0} last={bi === blocks.length - 1} />}
-                  />
-                ),
-              )}
-            </ol>
-            </LiveContext.Provider>
-            {plan.result?.notes.length ? (
-              <ul className="planner-notes">
-                {plan.result.notes.map((t) => (
-                  <li key={t}>{t}</li>
-                ))}
-              </ul>
-            ) : null}
-          </>
+          <LiveContext.Provider value={shownLive}>
+            {current ? (
+              <GoalTabView
+                key={current.id}
+                tab={current}
+                index={activeTabs.indexOf(current)}
+                count={activeTabs.length}
+                next={activeTabs[activeTabs.indexOf(current) + 1]}
+                stats={stats.get(current.id)}
+                steps={steps}
+                result={stale ? undefined : plan.result}
+                skills={skills.value ?? []}
+                onOpenCalc={onOpenCalc}
+              />
+            ) : (
+              <PlannerOverview tabs={tabs} stats={stats} skills={skills.value ?? []} result={plan.result} stale={stale} />
+            )}
+          </LiveContext.Provider>
         )}
       </div>
     </div>
   );
 }
 
-function BlockButtons({ id, first, last }: { id: string; first: boolean; last: boolean }) {
-  return (
-    <span className="planner-move" data-help="planner.move">
-      <button type="button" className="btn btn--ghost btn--small" disabled={first} title="Move earlier in the plan" onClick={() => moveBlock(id, -1)}>
-        ↑
-      </button>
-      <button type="button" className="btn btn--ghost btn--small" disabled={last} title="Move later in the plan" onClick={() => moveBlock(id, 1)}>
-        ↓
-      </button>
-    </span>
-  );
-}
+// ---- goal tab -----------------------------------------------------------------------------------------------------
 
-// ---- summary ----------------------------------------------------------------------------------------------------
-
-function PlanSummary({ result, stale }: { result?: PlanResult; stale: boolean }) {
-  if (!result) return null;
+/** One goal's tab: its name and progress, view switch (Steps / Tree / Materials) and its targets' steps. */
+function GoalTabView({
+  tab,
+  index,
+  count,
+  next,
+  stats,
+  steps,
+  result,
+  skills,
+  onOpenCalc,
+}: {
+  tab: PlanTab;
+  /** Its place among the goals in the plan (-1: done). */
+  index: number;
+  count: number;
+  next?: PlanTab;
+  stats?: TabStats;
+  steps: Map<string, PlanStep>;
+  result?: PlanResult;
+  skills: CalcSkill[];
+  onOpenCalc: (skill: string, row: string) => void;
+}) {
+  const { lookup } = useGameData();
+  const [view, setView] = usePlannerView();
+  const [renaming, setRenaming] = useState(false);
+  const name = tabName(tab, skills, lookup);
+  const done = !!tab.meta.done;
+  const mine = tab.goals.map((g) => steps.get(g.id)).filter((s): s is PlanStep => !!s);
+  const grouped = tab.goals.length > 1 || !!tab.goals[0].group;
   return (
-    <section className={`planner-summary${stale ? " planner-summary--stale" : ""}`} data-help="planner.summary">
-      <div className="planner-total">
-        <span className="planner-total-label">Total time</span>
-        <span className="planner-total-value">{formatHours(result.totalHours)}</span>
-        {result.skills.length || result.techniques?.length ? (
-          <span className="planner-levels">
-            {result.skills.map((s) => (
-              <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
-                <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
-                {s.skill.name} {s.fromLevel}→{s.toLevel}
-              </span>
-            ))}
-            {(result.techniques ?? []).map((s) => (
-              <span key={s.skill.id} className="planner-level-chip" data-help="planner.techniques" title={`${n(s.xpGained)} technique XP`}>
-                <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
-                {s.skill.name} technique {s.fromLevel}→{s.toLevel}
-              </span>
-            ))}
-          </span>
-        ) : null}
-      </div>
-      {result.shopping.length ? (
-        <div className="planner-shopping" data-help="planner.shopping">
-          <h3>Shopping list — not made by any step</h3>
-          <table className="planner-table">
-            <tbody>
-              {result.shopping.map((l) => (
-                <tr key={l.item.id}>
-                  <td>
-                    <ObjectRefChip objectRef={l.item} quantity={Math.ceil(l.quantity - 1e-9)} />
-                  </td>
-                  <td className="num">{l.hours !== undefined && l.hours !== null ? `≈ ${formatHours(l.hours)} from scratch` : "no skilling source"}</td>
-                  <td>
+    <div className="planner-goaltab">
+      <div className="planner-pane-head">
+        <div className="planner-goaltab-title">
+          <h2 className="planner-pane-title">
+            <GoalDot color={tab.meta.color} size={12} />
+            {renaming ? (
+              <input
+                className="planner-rename"
+                autoFocus
+                defaultValue={name}
+                onBlur={(e) => {
+                  setGoalMeta(tab.id, { name: e.target.value.trim() || undefined });
+                  setRenaming(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                  if (e.key === "Escape") setRenaming(false);
+                }}
+              />
+            ) : (
+              <button type="button" className="planner-name-btn" title="Rename" data-help="planner.rename" onClick={() => setRenaming(true)}>
+                {name}
+              </button>
+            )}
+          </h2>
+          <p className="screen-subtitle">
+            {done ? "Marked done — not in the plan" : `Goal ${index + 1} of ${count}`}
+            {stats?.planned && !done ? (
+              <>
+                {" · "}
+                <b>{formatHours(stats.hours)}</b>
+                {stats.fraction !== undefined ? ` · ${Math.round(stats.fraction * 100)} % done by your save` : ""}
+              </>
+            ) : null}
+          </p>
+        </div>
+        <div className="planner-header-actions">
+          {!done ? <PlannerViewToggle value={view} onChange={setView} /> : null}
+          <Popover label="⋯" className="btn" data-help="planner.goalMenu" title="Goal actions">
+            {(close) => (
+              <>
+                <button type="button" className="planner-pop-item" onClick={() => (close(), setRenaming(true))}>
+                  Rename
+                </button>
+                <div className="planner-pop-colors" role="group" aria-label="Colour">
+                  {GOAL_COLORS.map((c) => (
                     <button
+                      key={c}
                       type="button"
-                      className="btn btn--ghost btn--small"
-                      title="Add a goal to get these (its inputs first)"
-                      onClick={() =>
-                        addGoals([{ id: newGoalId(), kind: "item", item: l.item.id, quantity: Math.ceil(l.quantity - 1e-9), useBank: true }])
-                      }
-                    >
-                      + Get these
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      className={`planner-swatch${c === tab.meta.color ? " is-active" : ""}`}
+                      style={{ background: c }}
+                      title="Goal colour"
+                      onClick={() => setGoalMeta(tab.id, { color: c })}
+                    />
+                  ))}
+                </div>
+                <button type="button" className="planner-pop-item" onClick={() => (close(), duplicateTab(tab.id))}>
+                  Duplicate
+                </button>
+                <button type="button" className="planner-pop-item" onClick={() => (close(), setGoalMeta(tab.id, { done: !done }))}>
+                  {done ? "Back into the plan" : "Mark done"}
+                </button>
+                <button
+                  type="button"
+                  className="planner-pop-item planner-pop-item--bad"
+                  onClick={() => {
+                    close();
+                    removeTab(tab.id);
+                  }}
+                >
+                  Remove goal
+                </button>
+              </>
+            )}
+          </Popover>
         </div>
-      ) : null}
-      {result.passive?.length ? (
-        <div className="planner-shopping" data-help="planner.passive">
-          <h3>Farming &amp; Ranching — alongside the plan</h3>
-          <table className="planner-table">
-            <tbody>
-              {result.passive.map((p) => (
-                <tr key={p.lane}>
-                  <td>{p.name}</td>
-                  <td className="num" title="Hours of growing or production the plan used">
-                    {formatHours(p.hours)}
-                  </td>
-                  <td className="num" title="Hours steps waited on it">
-                    {p.waited > 1e-6 ? `waited ${formatHours(p.waited)}` : "no wait"}
-                  </td>
-                  <td>
-                    <Quantities list={p.gave} />
-                  </td>
-                  <td>{p.took.length ? <Quantities list={p.took.map((q) => ({ ...q, quantity: -q.quantity }))} signed /> : null}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-      {result.ranchUpkeep?.length ? (
-        <details className="planner-bank" data-help="planner.upkeep" open>
-          <summary>Ranching upkeep over the plan ({formatHours(result.totalHours)}) — not in the steps</summary>
-          {result.ranchUpkeep.map((u) => (
-            <div key={u.kind} className="planner-line">
-              <span className="planner-hint">{u.kind}</span> <Quantities list={u.items} />
-            </div>
-          ))}
-        </details>
-      ) : null}
-      {result.currencies?.length ? (
-        <details className="planner-bank" data-help="planner.currencies">
-          <summary>Spent in the shop (GP taken as free)</summary>
-          <Quantities list={result.currencies} />
-        </details>
-      ) : null}
-      {result.free?.length ? (
-        <details className="planner-bank" data-help="planner.free">
-          <summary>Free items used (whitelist)</summary>
-          <Quantities list={result.free} />
-        </details>
-      ) : null}
-      {result.bankChange.length ? (
-        <details className="planner-bank">
-          <summary>Bank change over the plan</summary>
-          <Quantities list={result.bankChange} signed />
-        </details>
-      ) : null}
-    </section>
-  );
-}
+      </div>
 
-function Quantities({ list, signed }: { list: PlanQuantity[]; signed?: boolean }) {
-  return (
-    <span className="planner-qty">
-      {list.map((q) => (
-        <span key={q.item.id} className={signed ? (q.quantity < 0 ? "planner-neg" : "planner-pos") : undefined}>
-          <ObjectRefChip objectRef={q.item} />
-          <span className="planner-qty-n">
-            {signed && q.quantity > 0 ? "+" : ""}
-            {signed && q.quantity < 0 ? "−" + qty(-q.quantity) : qty(q.quantity)}
-          </span>
-        </span>
-      ))}
-    </span>
+      {view === "materials" && !done ? (
+        mine.length ? (
+          <PlanLedger steps={mine} startBank={result?.startBank} />
+        ) : (
+          <p className="planner-hint">Nothing to list yet.</p>
+        )
+      ) : (
+        <ol className="planner-goals" data-help="planner.goals">
+          {tab.goals.map((g, gi) => (
+            <GoalCard
+              key={g.id}
+              goal={g}
+              step={done ? undefined : steps.get(g.id)}
+              skills={skills}
+              onOpenCalc={onOpenCalc}
+              view={view}
+              move={
+                tab.goals.length > 1 ? (
+                  <span className="planner-move" data-help="planner.move">
+                    <button type="button" className="btn btn--ghost btn--small" disabled={gi === 0} title="Earlier in this goal" onClick={() => moveGoal(g.id, -1)}>
+                      ↑
+                    </button>
+                    <button type="button" className="btn btn--ghost btn--small" disabled={gi === tab.goals.length - 1} title="Later in this goal" onClick={() => moveGoal(g.id, 1)}>
+                      ↓
+                    </button>
+                  </span>
+                ) : null
+              }
+            />
+          ))}
+        </ol>
+      )}
+      {!done ? (
+        <div className="planner-goaltab-foot">
+          <AddGoalMenu skills={skills} tab={tab.id} label="+ Add target" className="btn btn--ghost planner-add-target" data-help="planner.addTarget" />
+          {grouped ? null : <span className="planner-hint">A goal can hold several targets (a Mastery task does): they run in order, in this tab.</span>}
+          {next ? (
+            <button type="button" className="btn btn--ghost" onClick={() => selectTab(next.id)}>
+              Next: <GoalDot color={next.meta.color} /> {tabName(next, skills, lookup)} →
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1403,44 +1290,5 @@ function CombatSpotView({ spot, searched }: { spot: TrainSpot; searched: boolean
       </div>
       <CandidateGear c={c} />
     </div>
-  );
-}
-
-// ---- add a goal from scratch ------------------------------------------------------------------------------------
-
-function AddGoalMenu({ skills }: { skills: CalcSkill[] }) {
-  const add = (kind: PlanGoal["kind"]) => {
-    const first = skills[0];
-    const goal: PlanGoal =
-      kind === "level"
-        ? { id: newGoalId(), kind, skill: first?.key, target: Math.min(120, (first?.level ?? 1) + 1), method: "selfsufficient" }
-        : kind === "action"
-          ? { id: newGoalId(), kind, skill: first?.key, count: 100 }
-          : kind === "item"
-            ? { id: newGoalId(), kind, quantity: 1, useBank: true }
-            : kind === "combat"
-              ? { id: newGoalId(), kind, skills: ["MelvorBase:Attack"], target: 50 }
-              : kind === "technique"
-                ? { id: newGoalId(), kind, target: 10, useBank: true }
-                : { id: newGoalId(), kind, text: "" };
-    addGoals([goal]);
-  };
-  return (
-    <select
-      className="planner-add"
-      data-help="planner.add"
-      value=""
-      onChange={(e) => {
-        if (e.target.value) add(e.target.value as PlanGoal["kind"]);
-      }}
-    >
-      <option value="">+ Add goal…</option>
-      <option value="level">Reach a skill level</option>
-      <option value="action">Do an action N times</option>
-      <option value="item">Get an item</option>
-      <option value="combat">Train combat skills</option>
-      <option value="technique">Agility technique level</option>
-      <option value="note">Checklist line</option>
-    </select>
   );
 }

@@ -11,7 +11,7 @@ import { formatHours, formatNumber } from "../lib/format";
  * the tree view is the toggle's other side. This only reads PlanStep data.
  */
 
-export type PlannerView = "tree" | "steps";
+export type PlannerView = "tree" | "steps" | "materials";
 
 const VIEW_KEY = "planner.view";
 const DONE_KEY = "planner.stepsDone";
@@ -56,7 +56,10 @@ function clamp01(v: number): number {
 // ---- view toggle --------------------------------------------------------------------------------------------------
 
 export function usePlannerView(): [PlannerView, (v: PlannerView) => void] {
-  const [view, setView] = useState<PlannerView>(() => (readStore<string>(VIEW_KEY, "steps") === "tree" ? "tree" : "steps"));
+  const [view, setView] = useState<PlannerView>(() => {
+    const v = readStore<string>(VIEW_KEY, "steps");
+    return v === "tree" || v === "materials" ? v : "steps";
+  });
   const set = useCallback((v: PlannerView) => {
     setView(v);
     writeStore(VIEW_KEY, v);
@@ -80,6 +83,7 @@ export function PlannerViewToggle({ value, onChange }: { value: PlannerView; onC
     <span className="segmented planner-view-toggle" data-help="planner.view">
       {btn("steps", "Steps", "One checklist per goal, inputs first, same steps merged")}
       {btn("tree", "Tree", "Every step under the item it makes")}
+      {btn("materials", "Materials", "What this goal spends, starts with, makes and leaves")}
     </span>
   );
 }
