@@ -6212,6 +6212,47 @@ button.sync-badge:focus-visible,
   display: inline-flex;
 }
 
+.help-bubble-more {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-muted);
+}
+
+/* Hover hints (help/HoverHint.tsx): one short line beside the hovered / focused element. */
+.hover-hint {
+  position: fixed;
+  z-index: 9000;
+  max-width: 300px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+  animation: help-fade 120ms ease-out;
+}
+
+.hover-hint--measuring {
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  animation: none;
+}
+
+.hover-hint-label {
+  display: block;
+  color: var(--accent-strong, var(--accent));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hover-hint {
+    animation: none;
+  }
+}
+
 /* BusyBar: indeterminate progress for one long request that reports no share done (Money making). */
 .busy-bar {
   display: flex;

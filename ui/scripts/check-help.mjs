@@ -31,6 +31,14 @@ for (const k of keys) {
   if (!hasTarget && !hooks.has(k) && !prefixes.some((p) => k.startsWith(p)))
     errors.push(`help/en.json: "${k}" points at nothing (no data-help="${k}" in the UI and no "target")`);
 }
+for (const k of keys) {
+  const e = en[k];
+  if (!e || typeof e !== "object") continue;
+  if (typeof e.hover === "string" && (e.hover.length > 100 || e.hover.includes("\n")))
+    errors.push(`help/en.json: "${k}".hover must be one line of at most 100 characters (has ${e.hover.length})`);
+  if (typeof e.tip === "string" && e.tip.length > 160)
+    errors.push(`help/en.json: "${k}".tip has ${e.tip.length} characters (at most 160; put the rest in "more")`);
+}
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exit(1);

@@ -39,6 +39,7 @@ interface Found {
 function discover(entries: HelpEntry[], problems: string[]): Found[] {
   const out: Found[] = [];
   for (const entry of entries) {
+    if (!entry.tip) continue; // hover-only: shown on hover, not in help mode
     let els: NodeListOf<Element>;
     try {
       els = document.querySelectorAll(entry.target);
@@ -186,7 +187,8 @@ export function HelpOverlay({ onClose }: { onClose: () => void }) {
             style={p ? { left: p.box.x, top: p.box.y, animationDelay: `${Math.min(i * 30, 450)}ms`, ["--arrow" as string]: `${p.arrow}px` } : undefined}
           >
             {f.entry.title ? <strong className="help-bubble-title">{f.entry.title}</strong> : null}
-            <span className="help-bubble-text">{f.entry.text}</span>
+            <span className="help-bubble-text">{f.entry.tip}</span>
+            {f.entry.more ? <span className="help-bubble-more">{f.entry.more}</span> : null}
           </div>
         );
       })}

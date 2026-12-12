@@ -63,6 +63,13 @@ function candidates(t: LayoutTarget, view: { w: number; h: number }): { box: Rec
 }
 
 /**
+ * One bubble beside one target (nothing else to avoid): its preferred side, else the first that fits in the window.
+ */
+export function placeOne(t: LayoutTarget, view: { w: number; h: number }): Placed {
+  return layoutBubbles([t], view)[0];
+}
+
+/**
  * Places every bubble next to its target without covering other bubbles, targets or `obstacles` (the footer) where it
  * can. Smallest targets first (a nav button has few good spots, a big panel many), each trying its preferred side,
  * then the others, then inside itself; the spot covering the least (bubbles and obstacles count most) wins. Then a

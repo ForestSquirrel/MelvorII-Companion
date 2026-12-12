@@ -1,24 +1,42 @@
 import { api, ApiError } from "../api/client";
-import type { HelpEntryRaw } from "../api/types";
+import type { HelpEntryRaw, HelpScreenRaw } from "../api/types";
 
 export type HelpSide = "top" | "bottom" | "left" | "right";
+export type HelpLevel = "basic" | "advanced";
 
-/** One help bubble: the element(s) it points at (a CSS selector) and its text. */
+/**
+ * One help entry: the element(s) it points at (a CSS selector) and its text. `hover` is the one-line hint shown on
+ * hover / keyboard focus (no help mode needed); `tip` is the help-mode bubble and `more` its longer explanation. An
+ * entry with only `hover` never shows in help mode.
+ */
 export interface HelpEntry {
   key: string;
   target: string;
   title?: string;
-  text: string;
+  hover?: string;
+  tip?: string;
+  more?: string;
+  screen?: string;
+  level: HelpLevel;
   side?: HelpSide;
+}
+
+/** A screen's guide ($screens.<id> in the help files). */
+export interface HelpScreen {
+  id: string;
+  title?: string;
+  about?: string;
 }
 
 export interface HelpText {
   entries: HelpEntry[];
+  screens: Record<string, HelpScreen>;
   /** Problems an editor of the help files should see (a broken override, a bad entry). */
   problems: string[];
 }
 
 type RawFile = Record<string, HelpEntryRaw>;
+type Layered = { entries: Map<string, Partial<HelpEntry>>; screens: Map<string, HelpScreen> };
 
 // Built-in help text, one file per language (./en.json, ./de.json, …), bundled into the app.
 const BUNDLED: Record<string, RawFile> = Object.fromEntries(
@@ -29,6 +47,9 @@ const BUNDLED: Record<string, RawFile> = Object.fromEntries(
 );
 
 const SIDES = new Set<string>(["top", "bottom", "left", "right"]);
+const LEVELS = new Set<string>(["basic", "advanced"]);
+export const TIP_MAX = 160;
+export const HOVER_MAX = 100;
 
 /** The UI language: the browser's ("de-AT" → "de"). English is always the base. */
 export function helpLanguage(): string {
@@ -36,32 +57,77 @@ export function helpLanguage(): string {
 }
 
 /**
- * Layers one help file over the entries so far. Keys starting with "$" are comments. An entry may be just its text, or
- * { text, title, target, side }; fields left out keep the earlier layer's value; null removes the entry. Without a
- * target an entry points at [data-help="<key>"].
+ * The old single `text` field as tip + more: short text is all tip; longer text gives its first sentence to the tip
+ * and the rest to more.
  */
-function apply(into: Map<string, Partial<HelpEntry>>, file: RawFile, source: string, problems: string[]) {
+export function splitText(text: string): { tip: string; more?: string } {
+  if (text.length <= TIP_MAX) return { tip: text };
+  const m = /^([\s\S]+?[.!?])\s+([\s\S]+)$/.exec(text);
+  return m ? { tip: m[1], more: m[2] } : { tip: text };
+}
+
+/** Layers a file's "$screens" over the screens so far: fields left out keep the earlier value, null removes one. */
+function applyScreens(into: Map<string, HelpScreen>, raw: unknown, source: string, problems: string[]) {
+  if (raw === undefined) return;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    problems.push(`${source}: "$screens" should be { "<screen>": { "title": …, "about": … } }.`);
+    return;
+  }
+  for (const [id, s] of Object.entries(raw as Record<string, HelpScreenRaw>)) {
+    if (s === null) {
+      into.delete(id);
+      continue;
+    }
+    if (typeof s !== "object" || Array.isArray(s)) {
+      problems.push(`${source}: "$screens.${id}" should be { "title": …, "about": … }.`);
+      continue;
+    }
+    const next = { ...into.get(id), id };
+    if (typeof s.title === "string") next.title = s.title;
+    if (typeof s.about === "string") next.about = s.about;
+    into.set(id, next);
+  }
+}
+
+/**
+ * Layers one help file over the entries so far. Keys starting with "$" are comments ("$screens" holds the screen
+ * guides). An entry may be just its text, or { hover, tip, more, title, screen, level, target, side, text }; fields
+ * left out keep the earlier layer's value; null removes the entry. `text` (the old format) sets tip and more at once.
+ * Without a target an entry points at [data-help="<key>"].
+ */
+function apply(into: Layered, file: RawFile, source: string, problems: string[]) {
+  applyScreens(into.screens, (file as Record<string, unknown>).$screens, source, problems);
   for (const [key, raw] of Object.entries(file)) {
     if (key.startsWith("$")) continue;
     if (raw === null) {
-      into.delete(key);
+      into.entries.delete(key);
       continue;
     }
     if (typeof raw === "string") {
-      into.set(key, { ...into.get(key), text: raw });
+      into.entries.set(key, { ...into.entries.get(key), ...splitText(raw) });
       continue;
     }
     if (typeof raw !== "object" || Array.isArray(raw)) {
-      problems.push(`${source}: "${key}" should be text or { "text": … }.`);
+      problems.push(`${source}: "${key}" should be text or { "tip": … }.`);
       continue;
     }
     if (raw.side !== undefined && !SIDES.has(raw.side)) problems.push(`${source}: "${key}" has side "${raw.side}" (use top, bottom, left or right).`);
-    const next = { ...into.get(key) };
-    if (typeof raw.text === "string") next.text = raw.text;
+    if (raw.level !== undefined && !LEVELS.has(raw.level)) problems.push(`${source}: "${key}" has level "${raw.level}" (use basic or advanced).`);
+    const next = { ...into.entries.get(key) };
+    if (typeof raw.text === "string") {
+      const t = splitText(raw.text);
+      next.tip = t.tip;
+      next.more = t.more;
+    }
+    if (typeof raw.tip === "string") next.tip = raw.tip;
+    if (typeof raw.more === "string") next.more = raw.more;
+    if (typeof raw.hover === "string") next.hover = raw.hover;
     if (typeof raw.title === "string") next.title = raw.title;
+    if (typeof raw.screen === "string") next.screen = raw.screen;
     if (typeof raw.target === "string") next.target = raw.target;
     if (raw.side && SIDES.has(raw.side)) next.side = raw.side;
-    into.set(key, next);
+    if (raw.level && LEVELS.has(raw.level)) next.level = raw.level;
+    into.entries.set(key, next);
   }
 }
 
@@ -76,20 +142,30 @@ async function override(lang: string, problems: string[]): Promise<{ file: RawFi
   }
 }
 
-function finish(merged: Map<string, Partial<HelpEntry>>, problems: string[]): HelpText {
+function finish(merged: Layered, problems: string[]): HelpText {
   const entries: HelpEntry[] = [];
-  for (const [key, e] of merged) {
-    if (!e.text) {
-      problems.push(`"${key}" has no text.`);
+  for (const [key, e] of merged.entries) {
+    if (!e.tip && !e.hover) {
+      problems.push(`"${key}" has no text (give it a "tip" or a "hover").`);
       continue;
     }
-    entries.push({ key, target: e.target ?? `[data-help="${key}"]`, title: e.title, text: e.text, side: e.side });
+    entries.push({
+      key,
+      target: e.target ?? `[data-help="${key}"]`,
+      title: e.title,
+      hover: e.hover,
+      tip: e.tip,
+      more: e.more,
+      screen: e.screen,
+      level: e.level ?? "basic",
+      side: e.side,
+    });
   }
-  return { entries, problems };
+  return { entries, screens: Object.fromEntries(merged.screens), problems };
 }
 
-function bundledLayers(lang: string, problems: string[]) {
-  const merged = new Map<string, Partial<HelpEntry>>();
+function bundledLayers(lang: string, problems: string[]): Layered {
+  const merged: Layered = { entries: new Map(), screens: new Map() };
   for (const l of lang === "en" ? ["en"] : ["en", lang]) if (BUNDLED[l]) apply(merged, BUNDLED[l], `built-in ${l}.json`, problems);
   return merged;
 }

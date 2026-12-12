@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HelpOverlay } from "../help/HelpOverlay";
+import { HoverHint } from "../help/HoverHint";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 import { UiScalePicker } from "./UiScalePicker";
@@ -101,7 +102,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
         <header className="topbar">
           <TopbarScene status={status} />
           {mock ? <span className="mock-pill">Mock data</span> : null}
-          <button type="button" className="help-btn" data-help="shell.help" aria-pressed={help} title="Show what things do (F1)" onClick={() => setHelp(true)}>
+          <button type="button" className="help-btn" data-help="shell.help" aria-pressed={help} aria-keyshortcuts="F1" onClick={() => setHelp(true)}>
             <span className="help-btn-mark" aria-hidden="true">
               ?
             </span>
@@ -124,7 +125,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
                 className="sidebar-toggle"
                 onClick={toggle}
                 aria-expanded={!collapsed}
-                title={collapsed ? "Expand the sidebar" : "Collapse the sidebar to icons"}
+                aria-label={collapsed ? "Expand the sidebar" : "Collapse the sidebar to icons"}
               >
                 {collapsed ? "»" : "«"}
               </button>
@@ -139,7 +140,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
                   className={active ? "nav-btn nav-btn--active" : "nav-btn"}
                   aria-current={active ? "page" : undefined}
                   aria-label={collapsed ? item.label : undefined}
-                  title={collapsed ? `${item.label} · ${item.hint}` : undefined}
+                  data-help-label={collapsed ? item.label : undefined}
                   onClick={() => onNavigate(item.id)}
                 >
                   <span className="nav-icon" aria-hidden="true">
@@ -188,6 +189,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
       </div>
       {whatsNew && !help ? <WhatsNewDialog onClose={closeWhatsNew} /> : null}
       {help ? <HelpOverlay onClose={closeHelp} /> : null}
+      <HoverHint paused={help} />
     </>
   );
 }
