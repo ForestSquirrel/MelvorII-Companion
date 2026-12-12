@@ -133,16 +133,18 @@ export function AddGoalMenu({
   label = "+ Add goal ▾",
   className = "btn btn--primary",
   tab,
+  align = "right",
   "data-help": help,
 }: {
   skills: CalcSkill[];
   label?: ReactNode;
   className?: string;
   tab?: string;
+  align?: "left" | "right";
   "data-help": string;
 }) {
   return (
-    <Popover label={label} className={className} data-help={help}>
+    <Popover label={label} className={className} align={align} data-help={help}>
       {(close) =>
         GOAL_KINDS.map(([kind, text]) => (
           <button

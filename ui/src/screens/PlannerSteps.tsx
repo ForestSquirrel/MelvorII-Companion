@@ -2,31 +2,21 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import type { PlanQuantity, PlanStep } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
+import { selectTab, type PlanTab } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
+import { phases, rowFraction, rowTime, type FlatLive, type FlatRow, type Ref, type TabIndex } from "./plannerFlat";
+import { GoalDot } from "./PlannerTabs";
 
 /**
- * Steps view: an alternate way to read a computed plan. Each goal's step tree is walked inputs-first and flattened
- * into one checklist; steps doing the same thing (same calculator rows, same enemy) are merged into one row with the
- * totals added up. A plan-wide ledger shows what is needed, started with, made, and left over. It is the default;
- * the tree view is the toggle's other side. This only reads PlanStep data.
+ * A goal tab's Steps view: its targets' steps flattened (inputs first, same steps merged) and put in phases (Gather →
+ * Process → Make, Fight, Buy), with the step being done now highlighted and what other goals share each step; a side
+ * column with this goal's materials, levels and what it leaves for the next goal. Also the Materials ledger.
  */
 
 export type PlannerView = "tree" | "steps" | "materials";
 
 const VIEW_KEY = "planner.view";
 const DONE_KEY = "planner.stepsDone";
-
-type Ref = PlanQuantity["item"];
-type EnemyRef = Parameters<typeof ObjectRefChip>[0]["objectRef"];
-type Segment = PlanStep["segments"][number];
-type SkillRef = PlanStep["skills"][number]["skill"];
-
-/** What the save says now (structurally the Planner's LiveInfo). */
-export interface FlatLive {
-  bank: (itemId: string) => number;
-  startBank: Record<string, number>;
-  action?: string;
-}
 
 function readStore<T>(key: string, fallback: T): T {
   try {
@@ -47,10 +37,6 @@ function writeStore(key: string, value: unknown) {
 
 function qty(v: number): number {
   return Math.ceil(v - 1e-9);
-}
-
-function clamp01(v: number): number {
-  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
 }
 
 // ---- view toggle --------------------------------------------------------------------------------------------------
@@ -81,170 +67,22 @@ export function PlannerViewToggle({ value, onChange }: { value: PlannerView; onC
   );
   return (
     <span className="segmented planner-view-toggle" data-help="planner.view">
-      {btn("steps", "Steps", "One checklist per goal, inputs first, same steps merged")}
-      {btn("tree", "Tree", "Every step under the item it makes")}
+      {btn("steps", "Steps", "The goal as a checklist in phases, inputs first, same steps merged")}
+      {btn("tree", "Tree", "Every step under the item it makes; pick how each item is got")}
       {btn("materials", "Materials", "What this goal spends, starts with, makes and leaves")}
     </span>
   );
 }
 
-// ---- flattening ---------------------------------------------------------------------------------------------------
-
-interface FlatRow {
-  key: string;
-  kind: "action" | "fight" | "train" | "missing";
-  title: string;
-  firstSeg?: Segment;
-  enemy?: EnemyRef;
-  /** The plan steps merged into this row, in plan order. */
-  steps: PlanStep[];
-  hours: number;
-  actions: number;
-  kills: number;
-  levels: Map<string, { skill: SkillRef; from: number; to: number }>;
-  /** Items the merged steps exist to make (step.item). */
-  mains: Map<string, Ref>;
-  consumed: Map<string, PlanQuantity>;
-  produced: Map<string, PlanQuantity>;
-  missing: Map<string, PlanQuantity>;
-  /** Whitelisted inputs (free). */
-  free: Map<string, PlanQuantity>;
-  rowNames: Set<string>;
-}
-
-function addAll(map: Map<string, PlanQuantity>, list: PlanQuantity[]) {
-  for (const q of list) map.set(q.item.id, { item: q.item, quantity: (map.get(q.item.id)?.quantity ?? 0) + q.quantity });
-}
-
-/** What a step does itself (not its children); null for steps that only group their children. */
-function ownKind(s: PlanStep): { key: string; kind: FlatRow["kind"]; title: string; enemy?: EnemyRef } | null {
-  if (s.segments.length) {
-    const ids = [...new Set(s.segments.map((g) => `${g.skill}:${g.row.id}`))].sort();
-    return { key: `seg:${ids.join("+")}`, kind: "action", title: [...new Set(s.segments.map((g) => g.row.name))].join(" / ") };
-  }
-  if (s.enemy) return { key: `fight:${s.enemy.id}`, kind: "fight", title: s.enemy.name ?? s.title, enemy: s.enemy };
-  if (s.combat) return { key: `train:${s.combat.enemy.id}`, kind: "train", title: s.combat.enemy.name ?? s.title, enemy: s.combat.enemy };
-  if (s.missing.length) return { key: `missing:${s.item?.id ?? s.title}`, kind: "missing", title: s.title };
-  return null;
-}
-
-/** Hours the step takes itself: its segments, else its total minus its children's. */
-function ownHours(s: PlanStep): number {
-  if (s.segments.length) return s.segments.reduce((h, g) => h + g.hours, 0);
-  return Math.max(0, s.totalHours - s.children.reduce((h, c) => h + c.totalHours, 0));
-}
-
-/** A level/action step that first runs on the bank's inputs, then on inputs its sub-steps get: its bank stretches, else null. */
-function bankPart(s: PlanStep): Segment[] | null {
-  const bank = s.segments.filter((g) => g.bankInputs === true);
-  return bank.length && s.segments.some((g) => g.bankInputs === false) ? bank : null;
-}
-
-/** Inputs-first (post-order) walk; a repeated step merges into its first row, which comes before every later use. */
-export function flattenStep(root: PlanStep): FlatRow[] {
-  const rows = new Map<string, FlatRow>();
-  const visit = (s: PlanStep) => {
-    // The stretch the bank's inputs cover comes first: nothing needs making for it.
-    const bank = bankPart(s);
-    if (bank) {
-      const hours = bank.reduce((h, g) => h + g.hours, 0);
-      const skill = s.skills.length === 1 ? s.skills[0].skill : undefined;
-      const key = `bank:${s.goalId}:${bank[0].row.id}`;
-      rows.set(key, {
-        key,
-        kind: "action",
-        title: `${[...new Set(bank.map((g) => g.row.name))].join(" / ")} — with bank contents (lasts ${formatHours(hours)})`,
-        firstSeg: bank[0],
-        steps: [s],
-        hours,
-        actions: bank.reduce((a, g) => a + g.actions, 0),
-        kills: 0,
-        levels: skill ? new Map([[skill.id, { skill, from: bank[0].fromLevel, to: bank[bank.length - 1].toLevel }]]) : new Map(),
-        mains: new Map(),
-        consumed: new Map(),
-        produced: new Map(),
-        missing: new Map(),
-        free: new Map(),
-        rowNames: new Set(bank.map((g) => g.row.name)),
-      });
-    }
-    s.children.forEach(visit);
-    const k = ownKind(s);
-    if (!k) return;
-    // A split step: the bank row above has its bank stretches.
-    const rest = bank ? s.segments.filter((g) => g.bankInputs !== true) : s.segments;
-    let r = rows.get(k.key);
-    if (!r) {
-      r = {
-        key: k.key,
-        kind: k.kind,
-        title: k.title,
-        firstSeg: rest[0],
-        enemy: k.enemy,
-        steps: [],
-        hours: 0,
-        actions: 0,
-        kills: 0,
-        levels: new Map(),
-        mains: new Map(),
-        consumed: new Map(),
-        produced: new Map(),
-        missing: new Map(),
-        free: new Map(),
-        rowNames: new Set(),
-      };
-      rows.set(k.key, r);
-    }
-    r.steps.push(s);
-    r.hours += bank ? rest.reduce((h, g) => h + g.hours, 0) : ownHours(s);
-    for (const g of rest) {
-      r.actions += g.actions;
-      r.rowNames.add(g.row.name);
-    }
-    if (k.kind === "fight") r.kills += s.kills || 0;
-    for (const sk of s.skills) {
-      const l = r.levels.get(sk.skill.id);
-      r.levels.set(
-        sk.skill.id,
-        l ? { ...l, from: Math.min(l.from, sk.fromLevel), to: Math.max(l.to, sk.toLevel) } : { skill: sk.skill, from: sk.fromLevel, to: sk.toLevel },
-      );
-    }
-    if (s.item) r.mains.set(s.item.id, s.item);
-    addAll(r.consumed, s.consumed);
-    addAll(r.produced, s.produced);
-    addAll(r.missing, s.missing);
-    addAll(r.free, s.free ?? []);
-  };
-  visit(root);
-  return [...rows.values()];
-}
-
-/** Share done by the save: bank gained toward what the row makes (lowest of its main items). */
-function rowFraction(row: FlatRow, live: FlatLive | undefined): number | undefined {
-  if (!live) return undefined;
-  let f: number | undefined;
-  for (const id of row.mains.keys()) {
-    const made = row.produced.get(id)?.quantity ?? 0;
-    if (made <= 0) continue;
-    const share = clamp01((live.bank(id) - (live.startBank[id] ?? 0)) / made);
-    f = f === undefined ? share : Math.min(f, share);
-  }
-  return f;
-}
-
-function hasSettings(s: PlanStep): boolean {
-  return !!(s.item && (s.sources?.length || s.source)) || !!s.enemy || !!s.droppedBy?.length || !!s.options?.length;
-}
-
 // ---- ticks --------------------------------------------------------------------------------------------------------
 
-function useTicks(goalId: string) {
-  const [done, setDone] = useState<Set<string>>(() => new Set(readStore<Record<string, string[]>>(DONE_KEY, {})[goalId] ?? []));
+function useTicks(tabId: string) {
+  const [done, setDone] = useState<Set<string>>(() => new Set(readStore<Record<string, string[]>>(DONE_KEY, {})[tabId] ?? []));
   const save = (next: Set<string>) => {
     setDone(next);
     const all = readStore<Record<string, string[]>>(DONE_KEY, {});
-    if (next.size) all[goalId] = [...next];
-    else delete all[goalId];
+    if (next.size) all[tabId] = [...next];
+    else delete all[tabId];
     writeStore(DONE_KEY, all);
   };
   return {
@@ -259,63 +97,66 @@ function useTicks(goalId: string) {
   };
 }
 
-// ---- per-goal checklist -------------------------------------------------------------------------------------------
-
-function Chips({ list, className }: { list: PlanQuantity[]; className?: string }) {
-  return (
-    <>
-      {list.map((q) => (
-        <span key={q.item.id} className={className}>
-          <ObjectRefChip objectRef={q.item} quantity={qty(q.quantity)} />
-        </span>
-      ))}
-    </>
-  );
+function hasSettings(s: PlanStep): boolean {
+  return !!(s.item && (s.sources?.length || s.source)) || !!s.enemy || !!s.droppedBy?.length || !!s.options?.length;
 }
 
-export function FlatSteps({
-  step,
+/** "Iron Ore ×34, Coal ×68" */
+function listText(list: PlanQuantity[]): string {
+  return list.map((q) => `${q.item.name ?? q.item.id} ×${formatNumber(qty(q.quantity))}`).join(", ");
+}
+
+/** Another goal that has the same step or needs the same item. */
+export interface OtherGoal {
+  tab: PlanTab;
+  name: string;
+  index: TabIndex;
+}
+
+// ---- steps view ---------------------------------------------------------------------------------------------------
+
+export function GoalSteps({
+  tab,
+  index,
+  others,
   live,
   onOpenCalc,
   renderSettings,
 }: {
-  step: PlanStep;
+  tab: PlanTab;
+  index: TabIndex;
+  others: OtherGoal[];
   live?: FlatLive;
   onOpenCalc: (skill: string, row: string) => void;
   /** The tree view's source / fight / setup controls for one step, shown behind a row's gear button. */
   renderSettings: (step: PlanStep) => ReactNode;
 }) {
-  const rows = useMemo(() => flattenStep(step), [step]);
-  const ticks = useTicks(step.goalId);
+  const rows = index.rows;
+  const groups = useMemo(() => phases(rows), [rows]);
+  const ticks = useTicks(tab.id);
   const [open, setOpen] = useState<string | undefined>();
-  const notes = useMemo(() => {
-    const all = new Set<string>();
-    const walk = (s: PlanStep) => {
-      s.children.forEach(walk);
-      s.notes.forEach((t) => all.add(t));
-    };
-    walk(step);
-    return [...all];
-  }, [step]);
 
-  if (!rows.length) return null;
+  if (!rows.length) return <p className="planner-hint">Nothing to do for this goal (yet).</p>;
 
-  const state = rows.map((r) => {
-    const fraction = rowFraction(r, live);
-    const auto = fraction !== undefined && fraction >= 0.999;
-    return { fraction, auto, done: ticks.done.has(r.key) || auto };
-  });
-  const doneCount = state.filter((s) => s.done).length;
-  const hoursLeft = rows.reduce((h, r, i) => h + (state[i].done ? 0 : r.hours), 0);
+  const state = new Map(
+    rows.map((r) => {
+      const fraction = rowFraction(r, live);
+      const auto = fraction !== undefined && fraction >= 0.999;
+      return [r, { fraction, auto, done: ticks.done.has(r.key) || auto }] as const;
+    }),
+  );
+  const doneCount = rows.filter((r) => state.get(r)!.done).length;
+  const hoursLeft = rows.reduce((h, r) => h + (state.get(r)!.done ? 0 : r.hours), 0);
+  let no = 0;
 
   return (
-    <div className="planner-flat" data-help="planner.steps">
+    <div className="planner-steps" data-help="planner.steps">
       <div className="planner-flat-head">
         <span>
           {doneCount} of {rows.length} steps
         </span>
         <span className="planner-flat-track" aria-hidden="true">
-          <span style={{ width: `${((doneCount / rows.length) * 100).toFixed(1)}%` }} />
+          <span style={{ width: `${((doneCount / rows.length) * 100).toFixed(1)}%`, background: tab.meta.color }} />
         </span>
         <span>{formatHours(hoursLeft)} left</span>
         {ticks.done.size ? (
@@ -324,120 +165,324 @@ export function FlatSteps({
           </button>
         ) : null}
       </div>
-      <ol className="planner-flat-list">
-        {rows.map((r, i) => {
-          const { fraction, auto, done } = state[i];
-          const now = !!live?.action && (r.rowNames.has(live.action) || r.title === live.action);
-          const outputs = [...r.produced.values()];
-          const mains = outputs.filter((q) => r.mains.has(q.item.id));
-          const extras = outputs.filter((q) => !r.mains.has(q.item.id));
-          const inputs = [...r.consumed.values()];
-          const free = [...r.free.values()];
-          const settingsStep = r.steps.find(hasSettings);
-          const levels = [...r.levels.values()].filter((l) => l.to > l.from);
+      <div className="planner-phases">
+        {groups.map((p, pi) => {
+          const allDone = p.rows.every((r) => state.get(r)!.done);
+          const hours = p.rows.reduce((h, r) => h + r.hours, 0);
           return (
-            <li
-              key={r.key}
-              className={`planner-flat-row${done ? " is-done" : ""}${now ? " is-now" : ""}${r.kind === "missing" || r.missing.size ? " is-missing" : ""}`}
-            >
-              <input
-                type="checkbox"
-                className="planner-flat-check"
-                checked={done}
-                disabled={auto}
-                title={auto ? "Done, by your save" : "Tick when done"}
-                aria-label={`${r.title} done`}
-                onChange={() => ticks.toggle(r.key)}
-              />
-              <div className="planner-flat-main">
-                <div className="planner-flat-title">
-                  <span className="planner-flat-no">{i + 1}</span>
-                  {r.kind === "action" && r.firstSeg ? (
-                    <button type="button" className="planner-link" title="Open in Calculators" onClick={() => onOpenCalc(r.firstSeg!.skill, r.firstSeg!.row.id)}>
-                      <ItemIcon icon={r.firstSeg.row.icon} name={r.firstSeg.row.name} size={16} />
-                      {r.title}
-                    </button>
-                  ) : r.enemy ? (
-                    <>
-                      <span className="planner-flat-verb">{r.kind === "train" ? "Train at" : "Fight"}</span>
-                      <ObjectRefChip objectRef={r.enemy} />
-                    </>
-                  ) : (
-                    <span>{r.title}</span>
-                  )}
-                  {levels.map((l) => (
-                    <span key={l.skill.id} className="planner-level-chip" title={`${l.skill.name} ${l.from}→${l.to}`}>
-                      <ItemIcon icon={l.skill.icon} name={l.skill.name} size={14} />
-                      {l.from}→{l.to}
-                    </span>
-                  ))}
-                  <span className="planner-hint">
-                    {r.actions ? `${formatNumber(Math.round(r.actions))} actions` : r.kills ? `${formatNumber(Math.round(r.kills))} kills` : ""}
-                    {r.steps.length > 1 ? ` · ${r.steps.length} merged` : ""}
-                    {auto ? " · done by your save" : ""}
-                  </span>
-                </div>
-                {inputs.length || free.length || outputs.length || r.missing.size ? (
-                  <div className="planner-flat-flow">
-                    <Chips list={inputs} className="planner-flat-in" />
-                    {free.length ? (
-                      <span className="planner-flat-free" title="Whitelisted: taken as free">
-                        <span className="planner-flat-free-k">free</span>
-                        <Chips list={free} className="planner-flat-in" />
-                      </span>
-                    ) : null}
-                    {(inputs.length || free.length) && outputs.length ? (
-                      <span className="planner-flat-arrow" aria-label="makes">
-                        →
-                      </span>
-                    ) : null}
-                    <Chips list={mains} className="planner-flat-out" />
-                    <Chips list={extras} className="planner-flat-extra" />
-                    {r.missing.size ? (
-                      <>
-                        <span className="planner-flat-short-k">Missing</span>
-                        <Chips list={[...r.missing.values()]} className="planner-flat-short" />
-                      </>
-                    ) : null}
-                  </div>
-                ) : null}
-                {open === r.key && settingsStep ? <div className="planner-flat-settings">{renderSettings(settingsStep)}</div> : null}
-              </div>
-              <div className="planner-flat-side">
-                {fraction !== undefined && !done ? (
-                  <span className={`planner-flat-bar${now ? " is-now" : ""}`} title={`${Math.round(fraction * 100)} % done, by your save`}>
-                    <span style={{ width: `${(fraction * 100).toFixed(1)}%` }} />
-                  </span>
-                ) : null}
-                <span className="planner-flat-time">{r.kind === "missing" ? "—" : formatHours(r.hours)}</span>
-                {settingsStep ? (
-                  <button
-                    type="button"
-                    className={`btn btn--ghost btn--small${open === r.key ? " is-open" : ""}`}
-                    title="How this step is done (source, setup, gear)"
-                    aria-expanded={open === r.key}
-                    onClick={() => setOpen(open === r.key ? undefined : r.key)}
-                  >
-                    ⚙
-                  </button>
-                ) : null}
-              </div>
-            </li>
+            <section key={p.key} className={`planner-phase${allDone ? " is-done" : ""}`}>
+              <header className="planner-phase-head" data-help="planner.phase">
+                <span>
+                  {pi + 1} · {p.label}
+                </span>
+                <span className={allDone ? "planner-phase-done" : "planner-hint"}>
+                  {allDone ? "done · " : ""}
+                  {formatHours(hours)}
+                </span>
+              </header>
+              <ol className="planner-phase-rows">
+                {p.rows.map((r) => {
+                  no++;
+                  const { fraction, auto, done } = state.get(r)!;
+                  return (
+                    <StepRow
+                      key={r.key}
+                      no={no}
+                      row={r}
+                      fraction={fraction}
+                      auto={auto}
+                      done={done}
+                      now={!!live?.action && (r.rowNames.has(live.action) || r.title === live.action || r.enemy?.name === live.action)}
+                      shared={others.filter((o) => o.index.keys.has(r.key))}
+                      open={open === r.key}
+                      onOpen={() => setOpen(open === r.key ? undefined : r.key)}
+                      onTick={() => ticks.toggle(r.key)}
+                      onOpenCalc={onOpenCalc}
+                      renderSettings={renderSettings}
+                    />
+                  );
+                })}
+              </ol>
+            </section>
           );
         })}
-      </ol>
-      {notes.length ? (
-        <ul className="planner-step-notes">
-          {notes.map((t) => (
-            <li key={t}>{t}</li>
-          ))}
-        </ul>
-      ) : null}
+      </div>
+      <Notes rows={rows} />
     </div>
   );
 }
 
-// ---- plan-wide ledger ---------------------------------------------------------------------------------------------
+function Notes({ rows }: { rows: FlatRow[] }) {
+  const notes = useMemo(() => {
+    const all = new Set<string>();
+    for (const r of rows) for (const s of r.steps) s.notes.forEach((t) => all.add(t));
+    return [...all];
+  }, [rows]);
+  return notes.length ? (
+    <ul className="planner-step-notes">
+      {notes.map((t) => (
+        <li key={t}>{t}</li>
+      ))}
+    </ul>
+  ) : null;
+}
+
+function StepRow({
+  no,
+  row: r,
+  fraction,
+  auto,
+  done,
+  now,
+  shared,
+  open,
+  onOpen,
+  onTick,
+  onOpenCalc,
+  renderSettings,
+}: {
+  no: number;
+  row: FlatRow;
+  fraction?: number;
+  auto: boolean;
+  done: boolean;
+  now: boolean;
+  shared: OtherGoal[];
+  open: boolean;
+  onOpen: () => void;
+  onTick: () => void;
+  onOpenCalc: (skill: string, row: string) => void;
+  renderSettings: (step: PlanStep) => ReactNode;
+}) {
+  const outputs = [...r.produced.values()];
+  const mains = outputs.filter((q) => r.mains.has(q.item.id));
+  const extras = outputs.filter((q) => !r.mains.has(q.item.id));
+  const inputs = [...r.consumed.values()];
+  const free = [...r.free.values()];
+  const missing = [...r.missing.values()];
+  const settingsStep = r.steps.find(hasSettings);
+  const levels = [...r.levels.values()].filter((l) => l.to > l.from);
+  const main: Ref | undefined = mains[0]?.item ?? [...r.mains.values()][0] ?? missing[0]?.item;
+  const icon = main?.icon ?? r.firstSeg?.row.icon ?? r.enemy?.icon;
+  const sub: ReactNode[] = [];
+  for (const l of levels)
+    sub.push(
+      <span key={`l${l.skill.id}`}>
+        {l.skill.name} {l.from} → {l.to}
+      </span>,
+    );
+  if (r.actions && !mains.length) sub.push(<span key="a">{formatNumber(Math.round(r.actions))} actions</span>);
+  if (r.kills) sub.push(<span key="k">{formatNumber(Math.round(r.kills))} kills</span>);
+  if (inputs.length) sub.push(<span key="u">uses {listText(inputs)}</span>);
+  if (free.length)
+    sub.push(
+      <span key="f" className="planner-flat-free-k" title="Whitelisted: taken as free">
+        free {listText(free)}
+      </span>,
+    );
+  if (extras.length) sub.push(<span key="x">also makes {listText(extras)}</span>);
+  if (missing.length && r.kind !== "missing")
+    sub.push(
+      <span key="m" className="planner-step-missing">
+        missing {listText(missing)}
+      </span>,
+    );
+  if (r.steps.length > 1) sub.push(<span key="n">{r.steps.length} steps merged</span>);
+  return (
+    <li className={`planner-step-row${done ? " is-done" : ""}${now ? " is-now" : ""}${r.kind === "missing" || r.missing.size ? " is-missing" : ""}`}>
+      <input
+        type="checkbox"
+        className="planner-flat-check"
+        checked={done}
+        disabled={auto}
+        title={auto ? "Done, by your save" : "Tick when done"}
+        aria-label={`${r.title} done`}
+        onChange={onTick}
+      />
+      <span className="planner-step-icon" aria-hidden="true">
+        <ItemIcon icon={icon} name={main?.name ?? r.title} size={22} />
+      </span>
+      <div className="planner-step-main">
+        <div className="planner-step-titleline">
+          <span className="planner-flat-no">{no}</span>
+          {r.kind === "action" && r.firstSeg ? (
+            <button type="button" className="planner-link" title="Open in Calculators" onClick={() => onOpenCalc(r.firstSeg!.skill, r.firstSeg!.row.id)}>
+              <b>{r.title}</b>
+            </button>
+          ) : r.enemy ? (
+            <>
+              <span className="planner-flat-verb">{r.kind === "train" ? "Train at" : "Fight"}</span>
+              <ObjectRefChip objectRef={r.enemy} />
+            </>
+          ) : r.kind === "missing" && main ? (
+            <span>
+              Get <b>{main.name}</b> <span className="planner-hint">— made by no step: on the shopping list</span>
+            </span>
+          ) : (
+            <b>{r.title}</b>
+          )}
+          {mains.map((q) => (
+            <span key={q.item.id} className="planner-step-qty">
+              {r.kind === "action" && q.item.name === r.title ? "" : ` ${q.item.name ?? ""}`} ×{formatNumber(qty(q.quantity))}
+            </span>
+          ))}
+          {r.kind === "missing" && missing[0] ? <span className="planner-step-qty">×{formatNumber(qty(missing[0].quantity))}</span> : null}
+        </div>
+        {sub.length ? <div className="planner-step-sub">{sub.flatMap((x, i) => (i ? [<span key={`s${i}`}> · </span>, x] : [x]))}</div> : null}
+        {open && settingsStep ? <div className="planner-flat-settings">{renderSettings(settingsStep)}</div> : null}
+      </div>
+      <div className="planner-step-side">
+        {shared.map((o) => (
+          <button key={o.tab.id} type="button" className="planner-also" data-help="planner.also" title={`Also a step of ${o.name}`} onClick={() => selectTab(o.tab.id)}>
+            <GoalDot color={o.tab.meta.color} /> also in {o.name}
+          </button>
+        ))}
+        {fraction !== undefined && !done && (fraction > 0.005 || now) ? (
+          <span className={`planner-step-progress${now ? " is-now" : ""}`} title={`${Math.round(fraction * 100)} % done, by your save`}>
+            <span className="planner-step-progress-label">
+              {now ? "▶ now · " : ""}
+              {Math.round(fraction * 100)} %
+            </span>
+            <span className="planner-flat-bar">
+              <span style={{ width: `${(fraction * 100).toFixed(1)}%` }} />
+            </span>
+          </span>
+        ) : now && !done ? (
+          <span className="planner-step-progress is-now">
+            <span className="planner-step-progress-label">▶ now</span>
+          </span>
+        ) : null}
+        <span className="planner-flat-time">{rowTime(r)}</span>
+        {settingsStep ? (
+          <button
+            type="button"
+            className={`btn btn--ghost btn--small${open ? " is-open" : ""}`}
+            title="How this step is done (source, setup, gear)"
+            aria-expanded={open}
+            onClick={onOpen}
+          >
+            ⚙
+          </button>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+// ---- side column --------------------------------------------------------------------------------------------------
+
+/** Sums over a tab's step trees. */
+function tabTotals(roots: PlanStep[]) {
+  const bank = new Map<string, number>();
+  const make = new Map<string, number>();
+  const refs = new Map<string, Ref>();
+  const levels = new Map<string, { skill: Ref; from: number; to: number }>();
+  const walk = (s: PlanStep) => {
+    for (const q of s.fromBank) {
+      refs.set(q.item.id, q.item);
+      bank.set(q.item.id, (bank.get(q.item.id) ?? 0) + q.quantity);
+    }
+    for (const q of s.produced) {
+      refs.set(q.item.id, q.item);
+      make.set(q.item.id, (make.get(q.item.id) ?? 0) + q.quantity);
+    }
+    for (const q of s.consumed) refs.set(q.item.id, q.item);
+    if (s.item) refs.set(s.item.id, s.item);
+    for (const k of s.skills) {
+      const l = levels.get(k.skill.id);
+      levels.set(k.skill.id, l ? { ...l, from: Math.min(l.from, k.fromLevel), to: Math.max(l.to, k.toLevel) } : { skill: k.skill, from: k.fromLevel, to: k.toLevel });
+    }
+    s.children.forEach(walk);
+  };
+  roots.forEach(walk);
+  return { bank, make, refs, levels: [...levels.values()].filter((l) => l.to > l.from) };
+}
+
+export function GoalSide({
+  roots,
+  index,
+  next,
+  left,
+}: {
+  roots: PlanStep[];
+  index: TabIndex;
+  /** The goal after this one, and what of it this goal hands over. */
+  next?: OtherGoal;
+  /** Item → count left in the bank after this goal (plan start + made − spent by this and earlier goals). */
+  left: Map<string, number>;
+}) {
+  const t = useMemo(() => tabTotals(roots), [roots]);
+  const items = [...index.need.entries()].filter(([, q]) => q > 1e-9);
+  // Steps also take what earlier steps made "from the bank": only the rest came from your own bank.
+  const bankOf = (id: string) => Math.max(0, (t.bank.get(id) ?? 0) - (t.make.get(id) ?? 0));
+  const nextRoots = next ? next.index : undefined;
+  const handed = nextRoots ? [...nextRoots.need.keys()].filter((id) => t.make.has(id) || t.bank.has(id)) : [];
+  const nextLevels = next
+    ? t.levels.filter((l) => next.index.rows.some((r) => r.levels.has(l.skill.id)))
+    : [];
+  return (
+    <aside className="planner-side">
+      {items.length ? (
+        <section className="planner-card" data-help="planner.goalMaterials">
+          <h3 className="planner-side-title">Materials</h3>
+          <table className="planner-side-table">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th title="What this goal's steps spend, and what its item targets ask for">Need</th>
+                <th title="Taken from your own bank (not what this goal made)">Bank</th>
+                <th title="Made by this goal's steps">Make</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map(([id, need]) => (
+                <tr key={id}>
+                  <td>
+                    <ObjectRefChip objectRef={t.refs.get(id) ?? { id, type: "Item", name: id }} />
+                  </td>
+                  <td className="num">{formatNumber(qty(need))}</td>
+                  <td className="num">{bankOf(id) > 1e-9 ? formatNumber(qty(bankOf(id))) : "—"}</td>
+                  <td className="num planner-side-make">{t.make.get(id) ? formatNumber(qty(t.make.get(id)!)) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+      {t.levels.length ? (
+        <section className="planner-card">
+          <h3 className="planner-side-title">Levels gained</h3>
+          <span className="planner-levels">
+            {t.levels.map((l) => (
+              <span key={l.skill.id} className="planner-level-chip">
+                <ItemIcon icon={l.skill.icon} name={l.skill.name} size={14} />
+                {l.skill.name} {l.from} → {l.to}
+              </span>
+            ))}
+          </span>
+        </section>
+      ) : null}
+      {next ? (
+        <section className="planner-card" data-help="planner.leaves">
+          <h3 className="planner-side-title">Leaves for the next goal</h3>
+          <p className="planner-side-text">
+            {next.name} starts
+            {nextLevels.length ? ` at ${nextLevels.map((l) => `${l.skill.name} ${l.to}`).join(", ")}` : " from here"}
+            {handed.length
+              ? ` with ${handed.map((id) => `${formatNumber(Math.max(0, Math.floor((left.get(id) ?? 0) + 1e-9)))} ${t.refs.get(id)?.name ?? id}`).join(", ")} left`
+              : ""}
+            .
+          </p>
+          <button type="button" className="planner-link planner-side-next" onClick={() => selectTab(next.tab.id)}>
+            Go to {next.name} →
+          </button>
+        </section>
+      ) : null}
+    </aside>
+  );
+}
+
+// ---- materials ledger ---------------------------------------------------------------------------------------------
 
 export function PlanLedger({ steps, startBank }: { steps: PlanStep[]; startBank?: Record<string, number> }) {
   const data = useMemo(() => {

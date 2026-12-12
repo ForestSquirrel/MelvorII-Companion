@@ -1555,6 +1555,8 @@ export interface PlanStep {
   currencies?: PlanQuantity[];
   notes: string[];
   children: PlanStep[];
+  /** An item step's quantity (its title's number): got from the bank, made, or missing. */
+  quantity?: number;
 }
 
 /** An item no step could make: quantity, hours for one (and all) from scratch when known. */

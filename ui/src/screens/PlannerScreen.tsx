@@ -20,7 +20,6 @@ import {
   planTabs,
   removeGoal,
   removeTab,
-  selectTab,
   setGoalMeta,
   updateGoal,
   usePlan,
@@ -36,9 +35,11 @@ import {
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { ProgressBar, Quantities } from "./PlannerCommon";
-import { LiveContext, n, stepFraction, stepIsNow, tabName, tabStats, type LiveInfo, type TabStats } from "./plannerLogic";
+import { goalTitle, LiveContext, n, stepFraction, stepIsNow, tabName, tabStats, type LiveInfo, type TabStats } from "./plannerLogic";
 import { PlannerOverview } from "./PlannerOverview";
-import { FlatSteps, PlanLedger, PlannerViewToggle, usePlannerView, type PlannerView } from "./PlannerSteps";
+import { indexTab, tabRoots } from "./plannerFlat";
+import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, usePlannerView, type OtherGoal } from "./PlannerSteps";
+import { GoalTree } from "./PlannerTree";
 import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
 
 const COMBAT_SKILLS: [string, string][] = [
@@ -141,7 +142,6 @@ export function PlannerScreen({
   }
 
   const current = tabs.find((t) => t.id === plan.tab);
-  const activeTabs = tabs.filter((t) => !t.meta.done);
 
   return (
     <div className="screen planner-screen">
@@ -219,9 +219,7 @@ export function PlannerScreen({
               <GoalTabView
                 key={current.id}
                 tab={current}
-                index={activeTabs.indexOf(current)}
-                count={activeTabs.length}
-                next={activeTabs[activeTabs.indexOf(current) + 1]}
+                tabs={tabs}
                 stats={stats.get(current.id)}
                 steps={steps}
                 result={stale ? undefined : plan.result}
@@ -240,12 +238,27 @@ export function PlannerScreen({
 
 // ---- goal tab -----------------------------------------------------------------------------------------------------
 
-/** One goal's tab: its name and progress, view switch (Steps / Tree / Materials) and its targets' steps. */
+/** Item → count left in the bank after each tab (plan start + made − spent by it and every earlier goal). */
+function leftAfter(tabs: PlanTab[], steps: Map<string, PlanStep>, startBank: Record<string, number>): Map<string, Map<string, number>> {
+  const bank = new Map<string, number>(Object.entries(startBank));
+  const out = new Map<string, Map<string, number>>();
+  const walk = (s: PlanStep) => {
+    for (const q of s.produced) bank.set(q.item.id, (bank.get(q.item.id) ?? 0) + q.quantity);
+    for (const q of s.consumed) bank.set(q.item.id, (bank.get(q.item.id) ?? 0) - q.quantity);
+    s.children.forEach(walk);
+  };
+  for (const t of tabs) {
+    if (t.meta.done) continue;
+    tabRoots(t, steps).forEach(walk);
+    out.set(t.id, new Map(bank));
+  }
+  return out;
+}
+
+/** One goal's tab: its name and progress, targets, view switch (Steps / Tree / Materials) and the view. */
 function GoalTabView({
   tab,
-  index,
-  count,
-  next,
+  tabs,
   stats,
   steps,
   result,
@@ -253,10 +266,8 @@ function GoalTabView({
   onOpenCalc,
 }: {
   tab: PlanTab;
-  /** Its place among the goals in the plan (-1: done). */
-  index: number;
-  count: number;
-  next?: PlanTab;
+  /** Every tab, in plan order. */
+  tabs: PlanTab[];
   stats?: TabStats;
   steps: Map<string, PlanStep>;
   result?: PlanResult;
@@ -264,12 +275,20 @@ function GoalTabView({
   onOpenCalc: (skill: string, row: string) => void;
 }) {
   const { lookup } = useGameData();
+  const live = useContext(LiveContext);
   const [view, setView] = usePlannerView();
   const [renaming, setRenaming] = useState(false);
   const name = tabName(tab, skills, lookup);
   const done = !!tab.meta.done;
-  const mine = tab.goals.map((g) => steps.get(g.id)).filter((s): s is PlanStep => !!s);
-  const grouped = tab.goals.length > 1 || !!tab.goals[0].group;
+  const active = tabs.filter((t) => !t.meta.done);
+  const index = active.indexOf(tab);
+  const indexes = useMemo(() => new Map(tabs.map((t) => [t.id, indexTab(t, steps)])), [tabs, steps]);
+  const others: OtherGoal[] = active.filter((t) => t !== tab).map((t) => ({ tab: t, name: tabName(t, skills, lookup), index: indexes.get(t.id)! }));
+  const nextTab = index >= 0 ? active[index + 1] : undefined;
+  const next = nextTab ? others.find((o) => o.tab === nextTab) : undefined;
+  const left = useMemo(() => leftAfter(tabs, steps, result?.startBank ?? {}), [tabs, steps, result]);
+  const roots = done ? [] : tabRoots(tab, steps);
+  const mine = indexes.get(tab.id)!;
   return (
     <div className="planner-goaltab">
       <div className="planner-pane-head">
@@ -297,7 +316,7 @@ function GoalTabView({
             )}
           </h2>
           <p className="screen-subtitle">
-            {done ? "Marked done — not in the plan" : `Goal ${index + 1} of ${count}`}
+            {done ? "Marked done — not in the plan" : `Goal ${index + 1} of ${active.length}`}
             {stats?.planned && !done ? (
               <>
                 {" · "}
@@ -349,100 +368,152 @@ function GoalTabView({
         </div>
       </div>
 
-      {view === "materials" && !done ? (
-        mine.length ? (
-          <PlanLedger steps={mine} startBank={result?.startBank} />
+      <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} />
+
+      {done ? null : view === "materials" ? (
+        roots.length ? (
+          <PlanLedger steps={roots} startBank={result?.startBank} />
         ) : (
           <p className="planner-hint">Nothing to list yet.</p>
         )
+      ) : view === "tree" ? (
+        <GoalTree
+          tab={tab}
+          roots={roots}
+          index={mine}
+          others={others}
+          onOpenCalc={onOpenCalc}
+          renderDetail={(s) => <StepView step={s} onOpenCalc={onOpenCalc} spot={tab.goals.find((g) => g.id === s.goalId)?.spot} flat />}
+        />
       ) : (
-        <ol className="planner-goals" data-help="planner.goals">
-          {tab.goals.map((g, gi) => (
-            <GoalCard
-              key={g.id}
-              goal={g}
-              step={done ? undefined : steps.get(g.id)}
-              skills={skills}
-              onOpenCalc={onOpenCalc}
-              view={view}
-              move={
-                tab.goals.length > 1 ? (
-                  <span className="planner-move" data-help="planner.move">
-                    <button type="button" className="btn btn--ghost btn--small" disabled={gi === 0} title="Earlier in this goal" onClick={() => moveGoal(g.id, -1)}>
-                      ↑
-                    </button>
-                    <button type="button" className="btn btn--ghost btn--small" disabled={gi === tab.goals.length - 1} title="Later in this goal" onClick={() => moveGoal(g.id, 1)}>
-                      ↓
-                    </button>
-                  </span>
-                ) : null
-              }
-            />
-          ))}
-        </ol>
-      )}
-      {!done ? (
-        <div className="planner-goaltab-foot">
-          <AddGoalMenu skills={skills} tab={tab.id} label="+ Add target" className="btn btn--ghost planner-add-target" data-help="planner.addTarget" />
-          {grouped ? null : <span className="planner-hint">A goal can hold several targets (a Mastery task does): they run in order, in this tab.</span>}
-          {next ? (
-            <button type="button" className="btn btn--ghost" onClick={() => selectTab(next.id)}>
-              Next: <GoalDot color={next.meta.color} /> {tabName(next, skills, lookup)} →
-            </button>
-          ) : null}
+        <div className="planner-steps-wrap">
+          <GoalSteps tab={tab} index={mine} others={others} live={live} onOpenCalc={onOpenCalc} renderSettings={(s) => <StepSettings step={s} />} />
+          <GoalSide roots={roots} index={mine} next={next} left={left.get(tab.id) ?? new Map()} />
         </div>
-      ) : null}
+      )}
     </div>
   );
 }
 
-// ---- goal cards -------------------------------------------------------------------------------------------------
-
-function GoalCard({
-  goal,
-  step,
+/** The goal's targets as cards (what each asks for, how far the save is); a card opens its editor. */
+function TargetStrip({
+  tab,
+  steps,
   skills,
-  move,
-  onOpenCalc,
-  view = "tree",
+  live,
+  done,
 }: {
-  goal: PlanGoal;
-  step?: PlanStep;
+  tab: PlanTab;
+  steps: Map<string, PlanStep>;
   skills: CalcSkill[];
-  move: ReactNode;
-  onOpenCalc: (skill: string, row: string) => void;
-  view?: PlannerView;
+  live?: LiveInfo;
+  done: boolean;
 }) {
-  const kindLabel = { level: "Level", action: "Action", item: "Get item", combat: "Combat", kill: "Fight", technique: "Technique", note: "Checklist" }[goal.kind];
-  const live = useContext(LiveContext);
-  const fraction = step && live ? stepFraction(step, goal, live) : undefined;
-  const now = !!step && !!live && stepIsNow(step, live, goal.spot);
+  const { lookup } = useGameData();
   return (
-    <li className={`planner-goal${step && !step.reached ? " planner-goal--stuck" : ""}${now ? " planner-goal--now" : ""}`}>
-      <div className="planner-goal-head">
-        <span className="planner-kind">{kindLabel}</span>
-        <div className="planner-goal-edit">
-          <GoalEditor goal={goal} skills={skills} />
-        </div>
-        {fraction !== undefined ? <ProgressBar fraction={fraction} now={now} /> : null}
-        {step && goal.kind !== "note" ? <span className="planner-goal-time">{formatHours(step.totalHours)}</span> : null}
-        {move}
-        <button type="button" className="btn btn--ghost btn--small" title="Remove this goal" onClick={() => removeGoal(goal.id)}>
-          ✕
-        </button>
-      </div>
-      {goal.label && goal.kind !== "note" ? <div className="planner-goal-label">{goal.label}</div> : null}
-      {step ? (
-        // Combat goals are one training spot: the tree view already shows them flat, with the loadout.
-        view === "steps" && goal.kind !== "combat" ? (
-          <FlatSteps step={step} live={live} onOpenCalc={onOpenCalc} renderSettings={(s) => <StepSettings step={s} />} />
-        ) : (
-          <StepView step={step} onOpenCalc={onOpenCalc} spot={goal.spot} />
-        )
-      ) : null}
-    </li>
+    <div className="planner-targets" data-help="planner.targets">
+      {tab.goals.map((g, gi) => {
+        const step = steps.get(g.id);
+        const fraction = step && live ? stepFraction(step, g, live) : undefined;
+        const now = !!step && !!live && stepIsNow(step, live, g.spot);
+        const item = g.kind === "item" && g.item ? lookup(g.item, "Item") : undefined;
+        const have = item ? (live?.bank(item.id) ?? item.owned ?? 0) : undefined;
+        const level = g.kind === "level" ? skills.find((s) => s.key === g.skill)?.level : undefined;
+        const sub =
+          g.kind === "note"
+            ? "checklist"
+            : item && g.quantity
+              ? `have ${formatNumber(Math.min(have ?? 0, g.quantity))} of ${formatNumber(g.quantity)}`
+              : level !== undefined
+                ? `level ${level} of ${g.target ?? "?"}`
+                : fraction !== undefined
+                  ? `${Math.round(fraction * 100)} % done`
+                  : step && !done
+                    ? formatHours(step.totalHours)
+                    : "";
+        const stuck = !!step && !step.reached && g.kind !== "note";
+        return (
+          <Popover
+            key={g.id}
+            className={`planner-target${stuck ? " is-stuck" : ""}${now ? " is-now" : ""}`}
+            align="left"
+            panelClass="planner-target-edit"
+            title="Edit this target"
+            label={
+              <>
+                <span className="planner-step-icon" aria-hidden="true">
+                  <ItemIcon icon={item?.icon ?? step?.segments[0]?.row.icon ?? step?.combat?.enemy.icon ?? step?.enemy?.icon} name={goalTitle(g, skills, lookup)} size={22} />
+                </span>
+                <span className="planner-target-text">
+                  <span className="planner-target-title">{goalTitle(g, skills, lookup)}</span>
+                  <span className="planner-target-sub">
+                    {now ? "▶ now · " : ""}
+                    {stuck ? "not reachable · " : ""}
+                    {sub}
+                  </span>
+                </span>
+                {fraction !== undefined ? (
+                  <span className="planner-target-track" aria-hidden="true">
+                    <span style={{ width: `${(fraction * 100).toFixed(1)}%`, background: tab.meta.color }} />
+                  </span>
+                ) : null}
+              </>
+            }
+          >
+            {(close) => (
+              <div className="planner-target-editor">
+                <div className="planner-goal-head">
+                  <span className="planner-kind">{KIND_LABEL[g.kind]}</span>
+                  <div className="planner-goal-edit">
+                    <GoalEditor goal={g} skills={skills} />
+                  </div>
+                </div>
+                {g.label && g.kind !== "note" ? <div className="planner-goal-label">{g.label}</div> : null}
+                {g.kind === "combat" && (step?.combat ?? g.spot) ? <CombatSpotView spot={(step?.combat ?? g.spot)!} searched={!!step?.combat} /> : null}
+                <div className="planner-target-actions">
+                  {tab.goals.length > 1 ? (
+                    <span className="planner-move" data-help="planner.move">
+                      <button type="button" className="btn btn--ghost btn--small" disabled={gi === 0} title="Earlier in this goal" onClick={() => moveGoal(g.id, -1)}>
+                        ↑ Earlier
+                      </button>
+                      <button type="button" className="btn btn--ghost btn--small" disabled={gi === tab.goals.length - 1} title="Later in this goal" onClick={() => moveGoal(g.id, 1)}>
+                        ↓ Later
+                      </button>
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--small planner-pop-item--bad"
+                    onClick={() => {
+                      close();
+                      removeGoal(g.id);
+                    }}
+                  >
+                    Remove target
+                  </button>
+                  <button type="button" className="btn btn--small" onClick={close}>
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+          </Popover>
+        );
+      })}
+      {!done ? <AddGoalMenu skills={skills} tab={tab.id} label="+ Add target" className="planner-target planner-target--add" align="left" data-help="planner.addTarget" /> : null}
+    </div>
   );
 }
+
+const KIND_LABEL: Record<PlanGoal["kind"], string> = {
+  level: "Level",
+  action: "Action",
+  item: "Get item",
+  combat: "Combat",
+  kill: "Fight",
+  technique: "Technique",
+  note: "Checklist",
+};
 
 function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?: string; onChange: (key: string) => void }) {
   return (
@@ -737,12 +808,15 @@ function StepView({
   onOpenCalc,
   child,
   spot,
+  flat,
 }: {
   step: PlanStep;
   onOpenCalc: (skill: string, row: string) => void;
   child?: boolean;
   /** A combat goal's training spot it was added from (else the one the planner found). */
   spot?: TrainSpot;
+  /** Only this step (the Tree's detail panel): no children, no source picker (the panel has its own). */
+  flat?: boolean;
 }) {
   const nav = useNavigation();
   const live = useContext(LiveContext);
@@ -764,10 +838,10 @@ function StepView({
           <WaitTag hours={step.wait} />
         </div>
       ) : null}
-      {step.item && (step.sources?.length || step.source) ? <SourcePicker step={step} /> : null}
+      {!flat && step.item && (step.sources?.length || step.source) ? <SourcePicker step={step} /> : null}
       <FightView step={step} />
       {step.options?.length ? <SetupView step={step} skill="hunting" /> : null}
-      {step.children.length ? (
+      {!flat && step.children.length ? (
         <div className="planner-children">
           {step.children.map((c, i) => (
             <StepView key={i} step={c} onOpenCalc={onOpenCalc} child />

@@ -1,0 +1,250 @@
+import type { PlanGoal, PlanQuantity, PlanStep } from "../api/types";
+import type { PlanTab } from "../data/planStore";
+import { ObjectRefChip } from "../components/ObjectRefChip";
+import { formatHours } from "../lib/format";
+import { clamp01 } from "./plannerLogic";
+
+/**
+ * A computed goal flattened into rows: each target's step tree walked inputs-first; steps doing the same thing (same
+ * calculator rows, same enemy) merged into one row with the totals added up. Rows are then put in phases (Gather →
+ * Process → Make, Fight, Buy) by their place in the dependency chain. Only reads PlanStep data.
+ */
+
+export type Ref = PlanQuantity["item"];
+export type EnemyRef = Parameters<typeof ObjectRefChip>[0]["objectRef"];
+type Segment = PlanStep["segments"][number];
+type SkillRef = PlanStep["skills"][number]["skill"];
+
+/** What the save says now (structurally the Planner's LiveInfo). */
+export interface FlatLive {
+  bank: (itemId: string) => number;
+  startBank: Record<string, number>;
+  action?: string;
+}
+
+
+export interface FlatRow {
+  key: string;
+  kind: "action" | "fight" | "train" | "missing";
+  title: string;
+  firstSeg?: Segment;
+  enemy?: EnemyRef;
+  /** The plan steps merged into this row, in plan order. */
+  steps: PlanStep[];
+  hours: number;
+  actions: number;
+  kills: number;
+  levels: Map<string, { skill: SkillRef; from: number; to: number }>;
+  /** Items the merged steps exist to make (step.item). */
+  mains: Map<string, Ref>;
+  consumed: Map<string, PlanQuantity>;
+  produced: Map<string, PlanQuantity>;
+  missing: Map<string, PlanQuantity>;
+  /** Whitelisted inputs (free). */
+  free: Map<string, PlanQuantity>;
+  rowNames: Set<string>;
+}
+
+function addAll(map: Map<string, PlanQuantity>, list: PlanQuantity[]) {
+  for (const q of list) map.set(q.item.id, { item: q.item, quantity: (map.get(q.item.id)?.quantity ?? 0) + q.quantity });
+}
+
+/** What a step does itself (not its children); null for steps that only group their children. */
+function ownKind(s: PlanStep): { key: string; kind: FlatRow["kind"]; title: string; enemy?: EnemyRef } | null {
+  if (s.segments.length) {
+    const ids = [...new Set(s.segments.map((g) => `${g.skill}:${g.row.id}`))].sort();
+    return { key: `seg:${ids.join("+")}`, kind: "action", title: [...new Set(s.segments.map((g) => g.row.name))].join(" / ") };
+  }
+  if (s.enemy) return { key: `fight:${s.enemy.id}`, kind: "fight", title: s.enemy.name ?? s.title, enemy: s.enemy };
+  if (s.combat) return { key: `train:${s.combat.enemy.id}`, kind: "train", title: s.combat.enemy.name ?? s.title, enemy: s.combat.enemy };
+  if (s.missing.length) return { key: `missing:${s.item?.id ?? s.title}`, kind: "missing", title: s.title };
+  return null;
+}
+
+/** Hours the step takes itself: its segments, else its total minus its children's. */
+function ownHours(s: PlanStep): number {
+  if (s.segments.length) return s.segments.reduce((h, g) => h + g.hours, 0);
+  return Math.max(0, s.totalHours - s.children.reduce((h, c) => h + c.totalHours, 0));
+}
+
+/** A level/action step that first runs on the bank's inputs, then on inputs its sub-steps get: its bank stretches, else null. */
+function bankPart(s: PlanStep): Segment[] | null {
+  const bank = s.segments.filter((g) => g.bankInputs === true);
+  return bank.length && s.segments.some((g) => g.bankInputs === false) ? bank : null;
+}
+
+/** Inputs-first (post-order) walk; a repeated step merges into its first row, which comes before every later use. */
+export function flattenStep(root: PlanStep): FlatRow[] {
+  return flattenSteps([root]);
+}
+
+/** Several roots (a goal's targets, in order) into one list of rows. */
+export function flattenSteps(roots: PlanStep[]): FlatRow[] {
+  const rows = new Map<string, FlatRow>();
+  const visit = (s: PlanStep) => {
+    // The stretch the bank's inputs cover comes first: nothing needs making for it.
+    const bank = bankPart(s);
+    if (bank) {
+      const hours = bank.reduce((h, g) => h + g.hours, 0);
+      const skill = s.skills.length === 1 ? s.skills[0].skill : undefined;
+      const key = `bank:${s.goalId}:${bank[0].row.id}`;
+      rows.set(key, {
+        key,
+        kind: "action",
+        title: `${[...new Set(bank.map((g) => g.row.name))].join(" / ")} — with bank contents (lasts ${formatHours(hours)})`,
+        firstSeg: bank[0],
+        steps: [s],
+        hours,
+        actions: bank.reduce((a, g) => a + g.actions, 0),
+        kills: 0,
+        levels: skill ? new Map([[skill.id, { skill, from: bank[0].fromLevel, to: bank[bank.length - 1].toLevel }]]) : new Map(),
+        mains: new Map(),
+        consumed: new Map(),
+        produced: new Map(),
+        missing: new Map(),
+        free: new Map(),
+        rowNames: new Set(bank.map((g) => g.row.name)),
+      });
+    }
+    s.children.forEach(visit);
+    const k = ownKind(s);
+    if (!k) return;
+    // A split step: the bank row above has its bank stretches.
+    const rest = bank ? s.segments.filter((g) => g.bankInputs !== true) : s.segments;
+    let r = rows.get(k.key);
+    if (!r) {
+      r = {
+        key: k.key,
+        kind: k.kind,
+        title: k.title,
+        firstSeg: rest[0],
+        enemy: k.enemy,
+        steps: [],
+        hours: 0,
+        actions: 0,
+        kills: 0,
+        levels: new Map(),
+        mains: new Map(),
+        consumed: new Map(),
+        produced: new Map(),
+        missing: new Map(),
+        free: new Map(),
+        rowNames: new Set(),
+      };
+      rows.set(k.key, r);
+    }
+    r.steps.push(s);
+    r.hours += bank ? rest.reduce((h, g) => h + g.hours, 0) : ownHours(s);
+    for (const g of rest) {
+      r.actions += g.actions;
+      r.rowNames.add(g.row.name);
+    }
+    if (k.kind === "fight") r.kills += s.kills || 0;
+    for (const sk of s.skills) {
+      const l = r.levels.get(sk.skill.id);
+      r.levels.set(
+        sk.skill.id,
+        l ? { ...l, from: Math.min(l.from, sk.fromLevel), to: Math.max(l.to, sk.toLevel) } : { skill: sk.skill, from: sk.fromLevel, to: sk.toLevel },
+      );
+    }
+    if (s.item) r.mains.set(s.item.id, s.item);
+    addAll(r.consumed, s.consumed);
+    addAll(r.produced, s.produced);
+    addAll(r.missing, s.missing);
+    addAll(r.free, s.free ?? []);
+  };
+  roots.forEach(visit);
+  return [...rows.values()];
+}
+
+/** Share done by the save: bank gained toward what the row makes (lowest of its main items). */
+export function rowFraction(row: FlatRow, live: FlatLive | undefined): number | undefined {
+  if (!live) return undefined;
+  let f: number | undefined;
+  for (const id of row.mains.keys()) {
+    const made = row.produced.get(id)?.quantity ?? 0;
+    if (made <= 0) continue;
+    const share = clamp01((live.bank(id) - (live.startBank[id] ?? 0)) / made);
+    f = f === undefined ? share : Math.min(f, share);
+  }
+  return f;
+}
+
+
+// ---- phases -------------------------------------------------------------------------------------------------------
+
+export interface Phase {
+  key: string;
+  label: string;
+  rows: FlatRow[];
+}
+
+/**
+ * Rows in phases by their place in the dependency chain: a row that uses what no earlier row makes is "Gather"; the
+ * last level is "Make"; levels between are "Process". Combat training rows are "Fight", rows with nothing to do but a
+ * missing item are "Buy". A goal with one level is one "Steps" phase.
+ */
+export function phases(rows: FlatRow[]): Phase[] {
+  const level = new Map<FlatRow, number>();
+  const makers = new Map<string, FlatRow[]>();
+  for (const r of rows) {
+    let l = 0;
+    if (r.kind === "action" || r.kind === "fight") {
+      for (const id of r.consumed.keys()) for (const m of makers.get(id) ?? []) if (m !== r) l = Math.max(l, (level.get(m) ?? 0) + 1);
+      for (const id of r.produced.keys()) makers.set(id, [...(makers.get(id) ?? []), r]);
+    }
+    level.set(r, l);
+  }
+  const chain = rows.filter((r) => r.kind === "action" || r.kind === "fight");
+  const max = Math.max(0, ...chain.map((r) => level.get(r) ?? 0));
+  const name = (l: number) => (max === 0 ? "Steps" : l === 0 ? "Gather" : l === max ? "Make" : max > 2 ? `Process ${l}` : "Process");
+  const out: Phase[] = [];
+  for (let l = 0; l <= max; l++) {
+    const list = chain.filter((r) => level.get(r) === l);
+    if (list.length) out.push({ key: `l${l}`, label: name(l), rows: list });
+  }
+  const train = rows.filter((r) => r.kind === "train");
+  if (train.length) out.push({ key: "train", label: "Fight", rows: train });
+  const buy = rows.filter((r) => r.kind === "missing");
+  if (buy.length) out.push({ key: "buy", label: "Buy", rows: buy });
+  return out;
+}
+
+// ---- across goals -------------------------------------------------------------------------------------------------
+
+/** Per tab: its rows, which items its steps are about, and how much of each item it needs. */
+export interface TabIndex {
+  rows: FlatRow[];
+  /** Row keys (merged steps), for "also in <goal>". */
+  keys: Set<string>;
+  /** Items a step of it gets (step.item). */
+  items: Set<string>;
+  /** Item → quantity it needs: what its steps spend, plus what its item targets ask for. */
+  need: Map<string, number>;
+}
+
+/** The roots (computed target steps) of a tab, in order. */
+export function tabRoots(t: PlanTab, steps: Map<string, PlanStep>): PlanStep[] {
+  return t.goals.map((g) => steps.get(g.id)).filter((s): s is PlanStep => !!s);
+}
+
+export function indexTab(t: PlanTab, steps: Map<string, PlanStep>): TabIndex {
+  const roots = tabRoots(t, steps);
+  const rows = flattenSteps(roots);
+  const items = new Set<string>();
+  const need = new Map<string, number>();
+  const add = (id: string, q: number) => need.set(id, (need.get(id) ?? 0) + q);
+  const walk = (s: PlanStep) => {
+    if (s.item) items.add(s.item.id);
+    for (const q of s.consumed) add(q.item.id, q.quantity);
+    s.children.forEach(walk);
+  };
+  roots.forEach(walk);
+  for (const g of t.goals as PlanGoal[]) if (g.kind === "item" && g.item && g.quantity) add(g.item, g.quantity);
+  return { rows, keys: new Set(rows.filter((r) => !r.key.startsWith("bank:")).map((r) => r.key)), items, need };
+}
+
+/** Time for a merged row ("—" for rows with nothing to do but buy). */
+export function rowTime(r: FlatRow): string {
+  return r.kind === "missing" ? "—" : formatHours(r.hours);
+}
