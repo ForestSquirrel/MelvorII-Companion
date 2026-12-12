@@ -120,6 +120,8 @@ public class FoodTests(ITestOutputHelper output)
         Assert.Equal("MelvorBase:Cooking", defaults["MelvorBase:BeefSandwich"]);
         Assert.Equal("MelvorBase:Cooking", defaults["MelvorBase:Shrimp"]);
         Assert.Equal("group:Shop > MelvorBase:Cooking", defaults["MelvorBase:SweetDough"]);
+        // Crops are farmed, stolen only when they can't be.
+        Assert.Equal("MelvorBase:Farming > MelvorBase:Thieving", defaults["MelvorBase:Onion"]);
         // Ranching's cooking ingredients come from Ranching; its other products aren't on the list.
         Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Egg"]);
         Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Milk"]);
@@ -157,6 +159,9 @@ public class FoodTests(ITestOutputHelper output)
             foreach (var s in sources)
                 output.WriteLine($"{s.Item.Name} (in {s.UsedBy}): preset {s.Preset ?? "fastest"}, used {s.UsedGroup}/{s.UsedName}{(s.Fallback ? " (fallback)" : "")} — "
                     + string.Join(", ", s.Options.Select(o => $"{(o.Way ? "  " : "")}{o.Label} {(o.UnitHours is { } h ? $"{h * 3600:0.##} s" : "n/a")}")));
+            // Onion: farmed (Farming 5 on any save that can steal it).
+            if (sources.FirstOrDefault(s => s.Item.Id == "MelvorBase:Onion") is { } onion && onion.Options.Any(o => o.Key == "MelvorBase:Farming" && o.UnitHours is not null))
+                Assert.Equal("MelvorBase:Farming", onion.UsedGroup);
             // The bases: bought or cooked whenever either has a way (Flour, Sugar, Grain come from the bank); else their
             // fastest way, flagged as a fallback.
             foreach (var id in new[] { "MelvorBase:Bread", "MelvorBase:SweetDough", "MelvorBase:CakeBase", "MelvorBase:SushiBase" })

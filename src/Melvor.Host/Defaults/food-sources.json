@@ -27,6 +27,13 @@
   "SweetDough": "Shop > Cooking",
   "SoupBase": "Shop > Cooking",
 
+  "_crops": "Crops are farmed; stolen from the Farmer only when they can't be farmed.",
+  "Corn": "Farming > Thieving",
+  "Garlic": "Farming > Thieving",
+  "Lettuce": "Farming > Thieving",
+  "Onion": "Farming > Thieving",
+  "Potato": "Farming > Thieving",
+
   "BucketofWater": "free",
   "Wine": "free",
 
