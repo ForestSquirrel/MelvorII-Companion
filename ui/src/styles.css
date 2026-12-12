@@ -6218,21 +6218,29 @@ button.sync-badge:focus-visible,
   color: var(--text-muted);
 }
 
-/* Hover hints (help/HoverHint.tsx): one short line beside the hovered / focused element. */
+/* Hover hints (help/HoverHint.tsx): help lines and every title="…" in the app, drawn as a .tooltip-card (so themes
+   style all hovers alike), beside the hovered / focused element. */
 .hover-hint {
   position: fixed;
-  z-index: 9000;
   max-width: 300px;
   padding: 6px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
   color: var(--text);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-  font-size: 12px;
   line-height: 1.4;
-  pointer-events: none;
+  white-space: pre-line;
   animation: help-fade 120ms ease-out;
+}
+
+.hover-hint-data,
+.hover-hint-help {
+  display: block;
+}
+
+/* Both: the element's own data first, the help line under it, quieter. */
+.hover-hint-data + .hover-hint-help {
+  color: var(--text-muted);
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
 }
 
 .hover-hint--measuring {

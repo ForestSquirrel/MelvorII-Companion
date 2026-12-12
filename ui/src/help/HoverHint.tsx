@@ -8,34 +8,47 @@ const DELAY = 400; // ms of hover before the hint shows
 interface Shown {
   key: string;
   label?: string;
-  text: string;
+  /** The element's own title="…" (data: a status, a full name, a breakdown). */
+  data?: string;
+  /** The help file's hover line. */
+  help?: string;
   rect: Rect;
-  side?: Placed["side"];
 }
 
-/** The nearest element (from `el` up) with a data-help hook whose entry has a hover line. */
-function hookOf(el: Element | null, hovers: Map<string, string>): HTMLElement | undefined {
-  for (let p = el; p; p = p.parentElement) {
-    if (p.closest(".help-overlay, .hover-hint")) return undefined;
+/** What hovering `from` explains: the nearest data-help hook with a hover line, and the nearest title="…". */
+interface Target {
+  anchor: HTMLElement;
+  hook?: HTMLElement;
+  titled?: HTMLElement;
+}
+
+function targetOf(from: Element | null, hovers: Map<string, string>): Target | undefined {
+  if (!from || from.closest(".help-overlay, .hover-hint")) return undefined;
+  let hook: HTMLElement | undefined;
+  let titled: HTMLElement | undefined;
+  let anchor: HTMLElement | undefined;
+  for (let p: Element | null = from; p && p !== document.body; p = p.parentElement) {
+    if (!(p instanceof HTMLElement)) continue; // SVG keeps its own <title> handling
+    if (!titled && (p.getAttribute("title") || p.hasAttribute("data-hint-title"))) {
+      titled = p;
+      anchor ??= p;
+    }
     const key = p.getAttribute("data-help");
-    if (key && hovers.has(key)) return p as HTMLElement;
+    if (!hook && key && hovers.has(key)) {
+      hook = p;
+      anchor ??= p;
+    }
+    if (hook && titled) break;
   }
-  return undefined;
-}
-
-/** Something between the pointer and the hook already has its own tooltip (a `title`): don't stack a second one. */
-function hasOwnTitle(from: Element, hook: Element): boolean {
-  for (let p: Element | null = from; p; p = p.parentElement) {
-    if (p.getAttribute("title")) return true;
-    if (p === hook) break;
-  }
-  return false;
+  return anchor ? { anchor, hook, titled } : undefined;
 }
 
 /**
- * Layer 1 of help: a one-line hint card for any element with data-help="<key>" whose entry has a `hover` line, after a
- * short hover or on keyboard focus. One at a time; leaving, blur, a click or Esc hides it. Off while help mode is open
- * (`paused`); the text is reloaded when help mode closes, so edits to an override file show then.
+ * Hover hints: one card for anything with a hint, after a short hover or on keyboard focus. Sources: the help files'
+ * `hover` line for data-help="<key>" elements (layer 1 of help), and every title="…" in the app, whose native browser
+ * tooltip is replaced (the title is lifted off while hovered and put back after). One at a time; leaving, blur, a
+ * click, scrolling or Esc hides it. Off while help mode is open (`paused`); the help text is reloaded when help mode
+ * closes, so edits to an override file show then.
  */
 export function HoverHint({ paused }: { paused: boolean }) {
   const [hovers, setHovers] = useState(() => hoverMap(bundledHelp().entries));
@@ -60,36 +73,69 @@ export function HoverHint({ paused }: { paused: boolean }) {
       return;
     }
     let timer: number | undefined;
-    let current: HTMLElement | undefined;
+    let current: Target | undefined;
+    // The title lifted off the hovered element (so the browser doesn't show its own tooltip too).
+    let lifted: { el: HTMLElement; title: string } | undefined;
+    const lift = (el: HTMLElement) => {
+      const title = el.getAttribute("title");
+      if (!title) return;
+      el.removeAttribute("title");
+      el.setAttribute("data-hint-title", title);
+      // An icon-only control named only by its title keeps that name while hovered.
+      if (!el.hasAttribute("aria-label") && !el.textContent?.trim()) el.setAttribute("aria-label", title);
+      lifted = { el, title };
+    };
+    const putBack = () => {
+      if (!lifted) return;
+      const { el, title } = lifted;
+      // React may have set a new title meanwhile: that one wins.
+      if (!el.hasAttribute("title") && el.getAttribute("data-hint-title") === title) el.setAttribute("title", title);
+      el.removeAttribute("data-hint-title");
+      if (el.getAttribute("aria-label") === title) el.removeAttribute("aria-label");
+      lifted = undefined;
+    };
     const hide = () => {
       window.clearTimeout(timer);
       timer = undefined;
       current = undefined;
+      putBack();
       setShown(undefined);
     };
-    const show = (hook: HTMLElement) => {
-      const key = hook.getAttribute("data-help")!;
-      const r = hook.getBoundingClientRect();
+    const show = (t: Target) => {
+      const key = t.hook?.getAttribute("data-help") ?? undefined;
+      const data = t.titled ? (t.titled.getAttribute("title") ?? t.titled.getAttribute("data-hint-title") ?? undefined) : undefined;
+      const help = key ? hovers.get(key) : undefined;
+      if (!data && !help) return;
+      const r = t.anchor.getBoundingClientRect();
       setPlaced(undefined);
-      setShown({ key, label: hook.getAttribute("data-help-label") ?? undefined, text: hovers.get(key)!, rect: { x: r.left, y: r.top, w: r.width, h: r.height } });
+      setShown({
+        key: key ?? "title",
+        label: t.hook?.getAttribute("data-help-label") ?? undefined,
+        data,
+        help,
+        rect: { x: r.left, y: r.top, w: r.width, h: r.height },
+      });
     };
+    const begin = (t: Target, wait: number) => {
+      hide();
+      current = t;
+      if (t.titled) lift(t.titled);
+      if (wait) timer = window.setTimeout(() => show(t), wait);
+      else show(t);
+    };
+    const same = (a: Target | undefined, b: Target | undefined) => a?.anchor === b?.anchor && a?.hook === b?.hook && a?.titled === b?.titled;
     const onOver = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
-      const from = e.target as Element;
-      const hook = hookOf(from, hovers);
-      if (hook === current) return;
-      hide();
-      if (!hook || hasOwnTitle(from, hook)) return;
-      current = hook;
-      timer = window.setTimeout(() => show(hook), DELAY);
+      const t = targetOf(e.target as Element, hovers);
+      if (same(t, current)) return;
+      if (t) begin(t, DELAY);
+      else hide();
     };
     const onFocus = (e: FocusEvent) => {
       const from = e.target as Element;
-      const hook = hookOf(from, hovers);
-      if (!hook || !from.matches(":focus-visible")) return;
-      hide();
-      current = hook;
-      show(hook);
+      if (!(from instanceof HTMLElement) || !from.matches(":focus-visible")) return;
+      const t = targetOf(from, hovers);
+      if (t) begin(t, 0);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && current) hide();
@@ -102,7 +148,7 @@ export function HoverHint({ paused }: { paused: boolean }) {
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", hide);
     return () => {
-      window.clearTimeout(timer);
+      hide();
       document.removeEventListener("pointerover", onOver);
       document.removeEventListener("pointerdown", hide, true);
       document.removeEventListener("focusin", onFocus);
@@ -124,12 +170,13 @@ export function HoverHint({ paused }: { paused: boolean }) {
   return createPortal(
     <div
       ref={card}
-      className={placed ? `hover-hint hover-hint--${placed.side}` : "hover-hint hover-hint--measuring"}
+      className={placed ? "tooltip-card hover-hint" : "tooltip-card hover-hint hover-hint--measuring"}
       role="tooltip"
       style={placed ? { left: placed.box.x, top: placed.box.y } : undefined}
     >
       {shown.label ? <strong className="hover-hint-label">{shown.label}</strong> : null}
-      {shown.text}
+      {shown.data ? <span className="hover-hint-data">{shown.data}</span> : null}
+      {shown.help ? <span className="hover-hint-help">{shown.help}</span> : null}
     </div>,
     document.body,
   );
