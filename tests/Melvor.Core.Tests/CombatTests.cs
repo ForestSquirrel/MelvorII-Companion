@@ -335,6 +335,14 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(20, limited.Tally.Used[potion]);
         Assert.Contains(limited.Log, x => x.Kind == "supplies" && x.Id == potion);
         Assert.Equal(0, limited.SuppliesLeft![potion]);
+        // The run keeps going after: when they ran out is recorded (as logged), so their rate is over that time only.
+        double at = limited.Tally.RanOut[potion];
+        Assert.Equal(limited.Log.First(x => x.Kind == "supplies" && x.Id == potion).Hours, at);
+        Assert.True(at < limited.Tally.Hours / 10, $"ran out at {at} h of {limited.Tally.Hours} h");
+        Assert.Empty(plain.RanOut);
+        var row = Melvor.Host.SimAmountDto.Spent(new Melvor.Host.ObjectRefDto(potion, "Item", "", null), 20, limited.Tally.Hours, null, limited.Tally.RanOut);
+        Assert.Equal(at, row.RanOutAt);
+        Assert.Equal(20 / at, row.PerHour, 9);
     }
 
     /// <summary>A run with one toolbelt item (slot → item) and/or worn gear, unlimited supplies, 200 kills.</summary>

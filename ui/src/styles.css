@@ -3545,6 +3545,24 @@ button.sync-badge:focus-visible,
   white-space: normal;
 }
 
+/* A consumable that ran out mid-run (Spent / lost): when, and that its rate is over the time it lasted. */
+.sim-ranout {
+  display: block;
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.sim-ranout-note {
+  display: block;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.sim-ranout-foot {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .sim-log ol {
   display: grid;
   gap: 3px;

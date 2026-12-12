@@ -367,6 +367,9 @@ export function StopRow({ kind, current, onPick, children }: { kind: SimStopKind
 export function Results({ result: r }: { result: SimResult }) {
   const count = (name: string) => r.counters.find((c) => c.name === name);
   const deaths = count("Deaths")?.total ?? 0;
+  // Food that ran out: its rate over the time it lasted (the Spent row), not the whole run.
+  const foodRow = r.food ? r.spent.find((x) => x.item.id === r.food!.id) : undefined;
+  const foodRate = foodRow?.perHour ?? count("Food eaten")?.perHour ?? 0;
   const xpDiff = r.expectedXpPerHour ? (r.xpPerHour / r.expectedXpPerHour - 1) * 100 : undefined;
   return (
     <div className="sim-result">
@@ -385,7 +388,8 @@ export function Results({ result: r }: { result: SimResult }) {
           <Card
             label="Food eaten"
             value={formatNumber(count("Food eaten")?.total ?? 0)}
-            sub={`${num(count("Food eaten")?.perHour ?? 0)}/h${r.foodAtStart !== undefined ? ` of ${formatNumber(r.foodAtStart)}` : ""}${r.food ? ` · ${r.food.name}` : ""}`}
+            sub={`${num(foodRate)}/h${r.foodAtStart !== undefined ? ` of ${formatNumber(r.foodAtStart)}` : ""}${r.food ? ` · ${r.food.name}` : ""}${foodRow?.ranOutAt !== undefined ? ` · ran out at ${formatDuration(foodRow.ranOutAt)}` : ""}`}
+            warn={foodRow?.ranOutAt !== undefined}
           />
         ) : null}
         {count("Damage taken") ? (
@@ -462,13 +466,26 @@ function AmountTable({ title, rows, hours, expected }: { title: string; rows: Si
           <tr key={x.item.id} className={x.total === 0 ? "calc-row--locked" : ""}>
             <td className="sim-text">
               <ObjectRefChip objectRef={x.item} />
+              {x.ranOutAt !== undefined ? <span className="sim-ranout">ran out at {formatDuration(x.ranOutAt)}</span> : null}
             </td>
             <td>{num(x.total)}</td>
-            <td>{hours > 0 ? num(x.perHour) : "—"}</td>
+            <td title={x.ranOutAt !== undefined ? `Per hour over the ${formatDuration(x.ranOutAt)} it lasted (not the whole ${formatDuration(hours)})` : undefined}>
+              {hours > 0 ? num(x.perHour) : "—"}
+              {x.ranOutAt !== undefined ? <span className="sim-ranout-note">for {formatDuration(x.ranOutAt)}</span> : null}
+            </td>
             {expected ? <td>{x.expected !== undefined ? num(x.expected) : "—"}</td> : null}
           </tr>
         ))}
       </tbody>
+      {rows.some((x) => x.ranOutAt !== undefined) ? (
+        <tfoot>
+          <tr>
+            <td colSpan={expected ? 4 : 3} className="sim-text sim-ranout-foot">
+              Ran out mid-run: per hour counts only the time it lasted; its bonuses ended there.
+            </td>
+          </tr>
+        </tfoot>
+      ) : null}
     </table>
   );
 }

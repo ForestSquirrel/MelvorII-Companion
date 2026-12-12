@@ -1033,8 +1033,11 @@ export interface SimRequest {
 export interface SimAmount {
   item: ObjectRef;
   total: number;
+  /** Per hour of the run; for a consumable that ran out, per hour of the time it lasted. */
   perHour: number;
   expected?: number;
+  /** Spent rows: the hour the last one was used (it ran out mid-run). */
+  ranOutAt?: number;
 }
 
 export interface SimResult {

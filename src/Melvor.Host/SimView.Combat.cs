@@ -238,9 +238,9 @@ internal sealed partial class SimView
             if (!tally.Drops.ContainsKey(id) && e > 0) gained.Add(new SimAmountDto(RefOf(id), 0, 0, e));
 
         var spent = new List<SimAmountDto>();
-        if (r.Food is not null && tally.FoodEaten > 0) spent.Add(new SimAmountDto(Item(r.Food), tally.FoodEaten, tally.FoodEaten / h, expected?.FoodPerHour));
+        if (r.Food is not null && tally.FoodEaten > 0) spent.Add(SimAmountDto.Spent(Item(r.Food), tally.FoodEaten, h, expected?.FoodPerHour, tally.RanOut));
         foreach (var (id, q) in tally.Used.OrderByDescending(kv => kv.Value))
-            spent.Add(new SimAmountDto(RefOf(id), q, q / h, expected?.UsedPerHour.GetValueOrDefault(id)));
+            spent.Add(SimAmountDto.Spent(RefOf(id), q, h, expected?.UsedPerHour.GetValueOrDefault(id), tally.RanOut));
         if (tally.PrayerPoints > 0) spent.Add(new SimAmountDto(lk.Ref("Currency", "MelvorBase:PrayerPoints"), tally.PrayerPoints, tally.PrayerPoints / h, expected?.PrayerPointsPerHour));
 
         var counters = new List<SimCounterDto>();

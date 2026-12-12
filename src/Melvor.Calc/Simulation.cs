@@ -16,7 +16,8 @@ public sealed record SimLogEntry(double Hours, string Kind, string Id, string Te
 public sealed record SimResult(
     double Hours, long Actions, double XpGained, int StartLevel, int EndLevel, string StopReason, bool HitCap,
     IReadOnlyDictionary<string, double> Gained, IReadOnlyDictionary<string, double> Spent,
-    IReadOnlyDictionary<string, double> Counters, IReadOnlyDictionary<string, int> Occurrences, IReadOnlyList<SimLogEntry> Log);
+    IReadOnlyDictionary<string, double> Counters, IReadOnlyDictionary<string, int> Occurrences, IReadOnlyList<SimLogEntry> Log,
+    IReadOnlyDictionary<string, double>? RanOut = null);
 
 /// <summary>Food for auto-eat: how many there are and what one does.</summary>
 public sealed record SimFood(string ItemId, long Count, int HealPerFood, double Limit, double Preservation);
@@ -59,6 +60,8 @@ public abstract class SkillSim
     protected readonly Dictionary<string, double> Counters = new(StringComparer.Ordinal);
     protected readonly Dictionary<string, int> Occurrences = new(StringComparer.Ordinal);
     protected readonly List<SimLogEntry> Log = [];
+    /// <summary>When (hours) each spent item ran out mid-run (tools, food, bait, traps).</summary>
+    protected readonly Dictionary<string, double> RanOutAt = new(StringComparer.Ordinal);
     protected string? StopNow;
 
     private SimAurora? _aurora;
@@ -96,6 +99,7 @@ public abstract class SkillSim
             Spend(t.ItemId, 1);
             if (--_toolLeft[t.SlotId] == 0)
             {
+                RanOut(t.ItemId);
                 Occur(t.ItemId, "tool", $"Ran out of {_toolName(t.ItemId)}: its bonuses end", log: true);
                 _toolDepleted?.Invoke(t.SlotId);
                 OnStatsChanged();
@@ -157,6 +161,8 @@ public abstract class SkillSim
     protected void Count(string key, double by = 1) => Counters[key] = Counters.GetValueOrDefault(key) + by;
     protected void Gain(string item, double qty) { if (qty > 0) GainedItems[item] = GainedItems.GetValueOrDefault(item) + qty; }
     protected void Spend(string item, double qty) { if (qty > 0) SpentItems[item] = SpentItems.GetValueOrDefault(item) + qty; }
+    /// <summary>The last of <paramref name="item"/> was just spent (first time only counts).</summary>
+    protected void RanOut(string item) => RanOutAt.TryAdd(item, Hours);
 
     /// <summary>Something that can be a stop target happened (an item drop, a species, an event).</summary>
     protected void Occur(string id, string kind, string text, bool log)
@@ -211,7 +217,7 @@ public abstract class SkillSim
             }
         }
         return new SimResult(Hours, ActionCount, Xp - _startXp, _startLevel, Level, reason, cap,
-            GainedItems, SpentItems, Counters, Occurrences, Log);
+            GainedItems, SpentItems, Counters, Occurrences, Log, RanOutAt);
     }
 
     private string? Done() => _stop.Kind switch
@@ -390,6 +396,7 @@ public sealed class ThievingSim : SkillSim
         {
             _foodLeft -= n;
             Spend(_food.ItemId, n);
+            if (_foodLeft <= 0) RanOut(_food.ItemId);
             Count("Food eaten", n);
         }
         else Count("Meals preserved");
@@ -548,12 +555,14 @@ public sealed class HuntingSim : SkillSim
         {
             _traps--;
             Spend(_s.TrapItem!, 1);
+            if (_traps <= 0) RanOut(_s.TrapItem!);
         }
         bool hadBait = false;
         if (_s.BaitItem is not null && _bait > 0)
         {
             _bait--;
             Spend(_s.BaitItem, 1);
+            if (_bait <= 0) RanOut(_s.BaitItem);
             hadBait = true;
         }
         double p = Math.Clamp(_s.TrapBase + _s.TrapFlat + k * _s.FailFlat + _s.TrapBase * (_s.TrapIncreased + k * _s.FailIncreased), 0, 1);
