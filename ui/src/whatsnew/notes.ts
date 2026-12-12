@@ -46,6 +46,14 @@ export const WHATS_NEW: WhatsNew = {
       ],
     },
     {
+      heading: "Help",
+      items: [
+        "Help (F1) is rebuilt: instead of a bubble on everything at once, each control gets a small numbered marker; hover or click one to read its tip, with More › for the details.",
+        "A help panel on the right explains the screen you're on (what it's for, the ideas behind it) and lists every tip, including ones for things scrolled out of view. Show advanced adds the in-depth ones.",
+        "Every hover hint in the app now uses the same card, styled by your theme, and appears on keyboard focus too.",
+      ],
+    },
+    {
       heading: "UI",
       items: [
         "Simulators → Spent / lost: a consumable that runs out mid-run (potions, food, runes, ammo, tools, bait) now shows when it ran out, and its per-hour rate counts only the time it lasted instead of the whole run.",
