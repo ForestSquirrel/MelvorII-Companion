@@ -122,10 +122,11 @@ export const api = {
     overnight = false,
     fightSupplies = true,
     farming: PlanFarming = {},
+    mergeShared = false,
   ) =>
     request<JobStatus<PlanResult>>("/api/plan", {
       method: "POST",
-      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming }),
+      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared }),
     }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),
   planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),

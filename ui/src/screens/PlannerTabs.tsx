@@ -10,10 +10,12 @@ import {
   setAlwaysBestLoadout,
   setFightSupplies,
   setGoalMeta,
+  setMergeShared,
   setOvernight,
   usePlan,
   type PlanTab,
 } from "../data/planStore";
+import { setPlannerLayout, usePlannerLayout, type PlannerView } from "../data/plannerLayout";
 import { GOAL_KINDS, newGoal, planHours, tabName, type TabStats } from "./plannerLogic";
 
 // ---- popover ------------------------------------------------------------------------------------------------------
@@ -95,6 +97,12 @@ export function PlanOptions({
             <input type="checkbox" checked={plan.fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
             Plan fight supplies
           </label>
+          <label className="planner-pop-check" data-help="planner.mergeShared" title="Items several goals make: planned once, up front, for all of them">
+            <input type="checkbox" checked={plan.mergeShared} onChange={(e) => setMergeShared(e.target.checked)} />
+            Run shared steps first
+          </label>
+          <div className="planner-pop-sep" />
+          <LayoutOptions />
           <div className="planner-pop-sep" />
           <button type="button" className="planner-pop-item" data-help="planner.lists" onClick={() => (close(), onLists())}>
             Item lists
@@ -121,6 +129,43 @@ export function PlanOptions({
         </>
       )}
     </Popover>
+  );
+}
+
+/** How the Planner looks (saved for you): default view, the tab it opens on, phases, side column, compact rows. */
+function LayoutOptions() {
+  const l = usePlannerLayout();
+  return (
+    <div className="planner-layout-opts" data-help="planner.layout">
+      <p className="planner-pop-hint">Layout</p>
+      <label className="planner-pop-row">
+        New goals open in
+        <select value={l.defaultView} onChange={(e) => setPlannerLayout({ defaultView: e.target.value as PlannerView })}>
+          <option value="steps">Steps</option>
+          <option value="tree">Tree</option>
+          <option value="materials">Materials</option>
+        </select>
+      </label>
+      <label className="planner-pop-row">
+        Open the Planner on
+        <select value={l.openOn} onChange={(e) => setPlannerLayout({ openOn: e.target.value === "overview" ? "overview" : "last" })}>
+          <option value="last">the goal viewed last</option>
+          <option value="overview">the Overview</option>
+        </select>
+      </label>
+      <label className="planner-pop-check">
+        <input type="checkbox" checked={l.phases} onChange={(e) => setPlannerLayout({ phases: e.target.checked })} />
+        Group steps in phases
+      </label>
+      <label className="planner-pop-check">
+        <input type="checkbox" checked={l.side} onChange={(e) => setPlannerLayout({ side: e.target.checked })} />
+        Side column in Steps
+      </label>
+      <label className="planner-pop-check">
+        <input type="checkbox" checked={l.compact} onChange={(e) => setPlannerLayout({ compact: e.target.checked })} />
+        Compact rows
+      </label>
+    </div>
   );
 }
 

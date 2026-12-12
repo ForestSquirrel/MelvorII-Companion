@@ -1459,6 +1459,9 @@ export interface PlanGoal {
   measure?: "kills" | "damage" | "hits" | "evades";
   /** Kill goals measured in "hits": the least damage one hit must deal to count. */
   minHit?: number;
+  /** This goal's own Overnight friendly / fight supplies (its tab's Goal settings); missing: the plan's. */
+  overnight?: boolean;
+  fightSupplies?: boolean;
   /** Technique goals: the Agility technique (id) to bring to `target`. */
   technique?: string;
   text?: string;
@@ -1598,6 +1601,8 @@ export interface PlanResult {
   sharedSteps?: PlanSharedStep[];
   /** What the save held when the plan was computed (XP per skill, bank of every item the plan touches): live progress is measured from it. */
   baseline?: PlanBaseline;
+  /** Merged mode: the plan's total without the shared steps run first (set when merging changed the plan). Steps of goal ids "shared:<item>" are those run first. */
+  unmergedHours?: number;
 }
 
 export interface PlanBaseline {

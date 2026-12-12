@@ -25,6 +25,10 @@ public abstract record PlanGoal(string Id)
     /// skills not named use the calculator defaults.
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? Options { get; init; }
+
+    /// <summary>This goal's own Overnight friendly / fight supplies as steps (a goal tab's override); null: the plan's.</summary>
+    public bool? Overnight { get; init; }
+    public bool? FightSupplies { get; init; }
 }
 
 /// <summary>

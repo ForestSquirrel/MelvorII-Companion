@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { PlanQuantity, PlanStep } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { planTabs, selectTab, usePlan, type PlanTab } from "../data/planStore";
+import { usePlannerLayout, type PlannerView } from "../data/plannerLayout";
 import { formatHours, formatNumber } from "../lib/format";
 import { phases, rowFraction, rowTime, type FlatLive, type FlatRow, type Ref, type TabIndex } from "./plannerFlat";
 import { GoalDot } from "./PlannerTabs";
@@ -13,9 +14,6 @@ import { GoalDot } from "./PlannerTabs";
  * column with this goal's materials, levels and what it leaves for the next goal. Also the Materials ledger.
  */
 
-export type PlannerView = "tree" | "steps" | "materials";
-
-const VIEW_KEY = "planner.view";
 const DONE_KEY = "planner.stepsDone";
 
 function readStore<T>(key: string, fallback: T): T {
@@ -40,18 +38,6 @@ function qty(v: number): number {
 }
 
 // ---- view toggle --------------------------------------------------------------------------------------------------
-
-export function usePlannerView(): [PlannerView, (v: PlannerView) => void] {
-  const [view, setView] = useState<PlannerView>(() => {
-    const v = readStore<string>(VIEW_KEY, "steps");
-    return v === "tree" || v === "materials" ? v : "steps";
-  });
-  const set = useCallback((v: PlannerView) => {
-    setView(v);
-    writeStore(VIEW_KEY, v);
-  }, []);
-  return [view, set];
-}
 
 export function PlannerViewToggle({ value, onChange }: { value: PlannerView; onChange: (v: PlannerView) => void }) {
   const btn = (v: PlannerView, label: string, title: string) => (
@@ -132,7 +118,8 @@ export function GoalSteps({
   renderSettings: (step: PlanStep) => ReactNode;
 }) {
   const rows = index.rows;
-  const groups = useMemo(() => phases(rows), [rows]);
+  const layout = usePlannerLayout();
+  const groups = useMemo(() => (layout.phases ? phases(rows) : [{ key: "all", label: "Steps", rows }]), [rows, layout.phases]);
   const ticks = useTicks(tab.id);
   const [open, setOpen] = useState<string | undefined>();
 
@@ -150,7 +137,7 @@ export function GoalSteps({
   let no = 0;
 
   return (
-    <div className="planner-steps" data-help="planner.steps">
+    <div className={`planner-steps${layout.compact ? " is-compact" : ""}`} data-help="planner.steps">
       <div className="planner-flat-head">
         <span>
           {doneCount} of {rows.length} steps

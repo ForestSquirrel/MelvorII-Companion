@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { JobStatus, PlanGoal, PlanResult, PlanFarming, PlanTrack } from "../api/types";
+import { plannerLayout } from "./plannerLayout";
 
 /**
  * The Planner's plan, kept outside the screen so it survives switching screens (and is saved in localStorage):
@@ -23,6 +24,8 @@ export interface PlanState {
   alwaysBestLoadout: boolean;
   /** Overnight friendly (WIP): fewer, longer jobs over the fastest total. */
   overnight: boolean;
+  /** Merged mode: items two or more goals make are planned first, sized for all of them. */
+  mergeShared: boolean;
   /** Food, ammo, runes and potions fights use are made or bought as steps (off: the bank's, then the shopping list). */
   fightSupplies: boolean;
   /** Farming for the plan: compost (none unless chosen) and plots per category (missing: every unlocked one). */
@@ -48,6 +51,9 @@ export interface GoalMeta {
   color: string;
   /** Marked done: listed under "Done", left out of the plan. */
   done?: boolean;
+  /** This goal's own Overnight friendly / fight supplies (Goal settings); missing: the plan's. */
+  overnight?: boolean;
+  fightSupplies?: boolean;
 }
 
 const STORAGE_KEY = "planner.plan";
@@ -70,6 +76,26 @@ function loadAlwaysBest(): boolean {
   } catch {
     return false;
   }
+}
+
+const MERGE_KEY = "planner.mergeShared";
+
+function loadMerge(): boolean {
+  try {
+    return localStorage.getItem(MERGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Turns merged mode ("Run shared steps first") on or off (the plan recomputes: the key changes). */
+export function setMergeShared(on: boolean) {
+  try {
+    localStorage.setItem(MERGE_KEY, on ? "1" : "0");
+  } catch {
+    /* kept for this session */
+  }
+  set({ mergeShared: on });
 }
 
 const OVERNIGHT_KEY = "planner.overnight";
@@ -207,8 +233,10 @@ function loadMeta(): Record<string, GoalMeta> {
   }
 }
 
+/** The tab the Planner opens on: the goal viewed last, or the Overview when the layout says so. */
 function loadTab(): string {
   try {
+    if (plannerLayout().openOn === "overview") return "overview";
     return localStorage.getItem(TAB_KEY) ?? "overview";
   } catch {
     return "overview";
@@ -225,6 +253,7 @@ let state: PlanState = {
   goals: load(),
   alwaysBestLoadout: loadAlwaysBest(),
   overnight: loadOvernight(),
+  mergeShared: loadMerge(),
   fightSupplies: loadFightSupplies(),
   farming: loadFarming(),
   whitelist: storedLists?.whitelist ?? [],
@@ -465,8 +494,15 @@ export function planTabs(goals: PlanGoal[], meta: Record<string, GoalMeta>): Pla
 }
 
 /** The goals the host plans: every goal of a tab not marked done. */
+/** The goals the host plans: those of tabs not marked done, each with its tab's Goal settings overrides. */
 export function activeGoals(goals: PlanGoal[], meta: Record<string, GoalMeta>): PlanGoal[] {
-  return goals.filter((g) => !meta[tabId(g)]?.done);
+  return goals
+    .filter((g) => !meta[tabId(g)]?.done)
+    .map((g) => {
+      const m = meta[tabId(g)];
+      if (m?.overnight === undefined && m?.fightSupplies === undefined) return g;
+      return { ...g, overnight: m.overnight, fightSupplies: m.fightSupplies };
+    });
 }
 
 export function selectTab(tab: string) {
@@ -571,8 +607,9 @@ export function planKey(
   overnight = false,
   fightSupplies = true,
   farming: PlanFarming = {},
+  mergeShared = false,
 ): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming });
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared });
 }
 
 let checking: string | undefined;
@@ -601,8 +638,8 @@ export async function computePlan(version: string) {
   await ensureLists();
   const goals = activeGoals(state.goals, state.meta);
   const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist, overnight, fightSupplies, farming } = state;
-  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming);
+  const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared } = state;
+  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -613,7 +650,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming);
+    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);

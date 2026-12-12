@@ -23,8 +23,11 @@ public sealed class Planner
     private readonly Dictionary<string, double> _startXp;
     private readonly CancellationToken _cancel;
     private readonly PlanLists _lists;
-    private readonly bool _overnight;
-    private readonly bool _fightSupplies;
+    // The goal being solved's settings (its override, else the plan's: _planOvernight, _planFightSupplies).
+    private bool _overnight;
+    private bool _fightSupplies;
+    private readonly bool _planOvernight;
+    private readonly bool _planFightSupplies;
     /// <summary>Above 0 while getting a fight's supplies: no fight is planned inside them (keeps the search from exploding).</summary>
     private int _inFightSupplies;
 
@@ -59,8 +62,8 @@ public sealed class Planner
         _tech = new(techniqueXp ?? new Dictionary<string, double>(), StringComparer.Ordinal);
         _startTech = new(_tech, StringComparer.Ordinal);
         _rates = rates;
-        _overnight = overnight;
-        _fightSupplies = fightSupplies;
+        _overnight = _planOvernight = overnight;
+        _fightSupplies = _planFightSupplies = fightSupplies;
         _lists = lists ?? PlanLists.None;
         _xp = new(xp, StringComparer.Ordinal);
         _bank = new(bank, StringComparer.Ordinal);
@@ -85,10 +88,14 @@ public sealed class Planner
             _cancel.ThrowIfCancellationRequested();
             int at = i;
             _inner = progress is null ? null : (phase, done, total) => progress(new PlanProgress(at, goals.Count, phase, done, total));
+            _overnight = goals[i].Overnight ?? _planOvernight;
+            _fightSupplies = goals[i].FightSupplies ?? _planFightSupplies;
             steps.Add(Solve(goals[i]));
             progress?.Invoke(new PlanProgress(i + 1, goals.Count, "planning", 0, 0));
         }
         _inner = null;
+        _overnight = _planOvernight;
+        _fightSupplies = _planFightSupplies;
 
         var skills = _xp.Where(kv => kv.Value != _startXp.GetValueOrDefault(kv.Key))
             .Select(kv => new PlanSkillChange(kv.Key, Level(_startXp.GetValueOrDefault(kv.Key)), Level(kv.Value), kv.Value - _startXp.GetValueOrDefault(kv.Key),

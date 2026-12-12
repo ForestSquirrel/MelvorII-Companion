@@ -39,7 +39,8 @@ import { ProgressBar, Quantities } from "./PlannerCommon";
 import { goalTitle, LiveContext, n, pathIndex, planHours, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
 import { PlannerOverview } from "./PlannerOverview";
 import { indexTab, tabRoots } from "./plannerFlat";
-import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, usePlannerView, type OtherGoal } from "./PlannerSteps";
+import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, type OtherGoal } from "./PlannerSteps";
+import { usePlannerLayout, usePlannerView } from "../data/plannerLayout";
 import { GoalTree } from "./PlannerTree";
 import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
 
@@ -116,7 +117,7 @@ export function PlannerScreen({
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
   const goals = activeGoals(plan.goals, plan.meta);
-  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming);
+  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming, plan.mergeShared);
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
@@ -306,7 +307,8 @@ function GoalTabView({
 }) {
   const { lookup } = useGameData();
   const live = useContext(LiveContext);
-  const [view, setView] = usePlannerView();
+  const [view, setView] = usePlannerView(tab.id);
+  const layout = usePlannerLayout();
   const [renaming, setRenaming] = useState(false);
   const name = tabName(tab, skills, lookup);
   const done = !!tab.meta.done;
@@ -399,6 +401,7 @@ function GoalTabView({
       </div>
 
       <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} />
+      {done ? null : <GoalSettings tab={tab} />}
 
       {done ? null : view === "materials" ? (
         roots.length ? (
@@ -416,11 +419,60 @@ function GoalTabView({
           renderDetail={(s) => <StepView step={s} onOpenCalc={onOpenCalc} spot={tab.goals.find((g) => g.id === s.goalId)?.spot} flat />}
         />
       ) : (
-        <div className="planner-steps-wrap">
+        <div className={`planner-steps-wrap${layout.side ? "" : " is-single"}`}>
           <GoalSteps tab={tab} index={mine} others={others} live={live} onOpenCalc={onOpenCalc} renderSettings={(s) => <StepSettings step={s} />} />
-          <GoalSide roots={roots} index={mine} next={next} left={left.get(tab.id) ?? new Map()} />
+          {layout.side ? <GoalSide roots={roots} index={mine} next={next} left={left.get(tab.id) ?? new Map()} /> : null}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Goal kinds whose "Count bank" can be set. */
+const BANK_KINDS = new Set(["item", "level", "action", "technique"]);
+
+/**
+ * Goal settings: Count bank for the goal's targets, and Overnight friendly / fight supplies for this goal, each
+ * following the Plan options until set here (a click cycles plan → on → off → plan).
+ */
+function GoalSettings({ tab }: { tab: PlanTab }) {
+  const plan = usePlan();
+  const banked = tab.goals.filter((g) => BANK_KINDS.has(g.kind));
+  const on = banked.filter((g) => g.useBank !== false).length;
+  const cycle = (v: boolean | undefined): boolean | undefined => (v === undefined ? true : v ? false : undefined);
+  const chip = (label: string, own: boolean | undefined, planValue: boolean, key: "overnight" | "fightSupplies") => (
+    <button
+      type="button"
+      className={`planner-chip${own === undefined ? " is-inherited" : own ? " is-on" : " is-off"}`}
+      title={own === undefined ? `As the Plan options (${planValue ? "on" : "off"}); click to set it for this goal` : "Set for this goal; click to change"}
+      onClick={() => setGoalMeta(tab.id, { [key]: cycle(own) })}
+    >
+      {label}: {own === undefined ? `plan (${planValue ? "on" : "off"})` : own ? "on" : "off"}
+    </button>
+  );
+  return (
+    <div className="planner-goal-settings">
+      <span className="planner-hint">Goal settings</span>
+      {banked.length ? (
+        <button
+          type="button"
+          className={`planner-chip${on === banked.length ? " is-on" : on === 0 ? " is-off" : ""}`}
+          data-help="planner.goalBank"
+          title="Use what the bank holds for this goal's targets (click to switch every target)"
+          onClick={() => {
+            const next = on !== banked.length;
+            for (const g of banked) updateGoal(g.id, { useBank: next });
+          }}
+        >
+          Count bank: {on === banked.length ? "on" : on === 0 ? "off" : `${on} of ${banked.length}`}
+        </button>
+      ) : null}
+      <span className="planner-chip-wrap" data-help="planner.goalOvernight">
+        {chip("Overnight", tab.meta.overnight, plan.overnight, "overnight")}
+      </span>
+      <span className="planner-chip-wrap" data-help="planner.goalSupplies">
+        {chip("Fight supplies", tab.meta.fightSupplies, plan.fightSupplies, "fightSupplies")}
+      </span>
     </div>
   );
 }

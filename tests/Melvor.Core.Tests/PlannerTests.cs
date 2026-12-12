@@ -1008,6 +1008,61 @@ public class PlannerTests
         Assert.Equal(1, step.Produced["amulet"], 6);
     }
 
+    private static FakeRates Jewellery()
+    {
+        var rates = new FakeRates();
+        rates.RecipeList.Add(Recipe("upgrade:amulet", PlanRecipe.Upgrade, [("amulet", 1)], [("bar", 2), ("ore", 3)]));
+        rates.RecipeList.Add(Recipe("upgrade:ring", PlanRecipe.Upgrade, [("ring", 1)], [("bar", 3)]));
+        rates.Hours["bar"] = 0.05;
+        return rates;
+    }
+
+    [Fact]
+    public void Merged_mode_runs_the_items_two_goals_make_first_sized_for_both()
+    {
+        PlanGoal[] goals = [new ItemGoal("a", "amulet", 5, true), new ItemGoal("r", "ring", 4, true)];
+        var plain = new Planner(Jewellery(), Xp(), D()).Run(goals);
+        var first = PlanMerge.SharedFirst(goals, plain, id => id, D());
+        // Ore (inputs first): 5 × 3 for amulets + 2 per bar × (10 + 12) bars; then the 22 bars.
+        Assert.Equal(["shared:ore", "shared:bar"], first.Select(g => g.Id));
+        Assert.Equal(59, ((ItemGoal)first[0]).Quantity, 6);
+        Assert.Equal(22, ((ItemGoal)first[1]).Quantity, 6);
+
+        var merged = new Planner(Jewellery(), Xp(), D()).Run([.. first, .. goals]);
+        // Same work in another order: no saving claimed.
+        Assert.Equal(plain.TotalHours, merged.TotalHours, 6);
+        // The goals take the shared items from the bank instead of making them.
+        Assert.DoesNotContain(merged.Steps[2].Children, c => c.ItemId == "bar" && c.Produced.GetValueOrDefault("bar") > 1e-9);
+        Assert.DoesNotContain(merged.Steps[3].Children, c => c.ItemId == "bar" && c.Produced.GetValueOrDefault("bar") > 1e-9);
+        Assert.Empty(merged.Shopping);
+    }
+
+    [Fact]
+    public void Merged_mode_leaves_a_plan_alone_when_nothing_is_shared()
+    {
+        PlanGoal[] goals = [new ItemGoal("a", "amulet", 5, true)];
+        Assert.Empty(PlanMerge.SharedFirst(goals, new Planner(Jewellery(), Xp(), D()).Run(goals), id => id, D()));
+        // Count bank off: planned as if the bank were empty, so nothing made first can feed it.
+        goals = [new ItemGoal("a", "amulet", 5, true), new ItemGoal("r", "ring", 4, false)];
+        Assert.Empty(PlanMerge.SharedFirst(goals, new Planner(Jewellery(), Xp(), D()).Run(goals), id => id, D()));
+    }
+
+    [Fact]
+    public void A_goal_can_override_the_plans_fight_supplies()
+    {
+        var rates = new FakeRates();
+        rates.Hours["bar"] = 0.02;
+        rates.Fights.Add(new PlanCombatSource("golem", "Golem", 100, D(), D(("hide", 10)), D(("bar", 50))));
+        var r = new Planner(rates, Xp(), D(("ore", 1e9))).Run(
+        [
+            new ItemGoal("on", "hide", 10, false),
+            new ItemGoal("off", "hide", 10, false) { FightSupplies = false },
+        ]);
+        Assert.Contains(r.Steps[0].Children, c => c.ItemId == "bar");
+        Assert.Empty(r.Steps[1].Children);
+        Assert.Equal(50, r.Shopping.Single(l => l.ItemId == "bar").Quantity, 6);
+    }
+
     // ---- level goals: inputs as the step goes, bank, toolbelt consumables -----------------------------------------------
 
     /// <summary>"plate": 3000 Smithing XP/h, spends 50 bars/h; bars are smelted in Smithing (2000 XP/h, 50/h).</summary>

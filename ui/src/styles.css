@@ -8166,3 +8166,29 @@ button.sync-badge:focus-visible,
 /* Planner: fight blocks shared by several combat goals */
 .planner-fight-block { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 4px; font-size: 12px; }
 .planner-fight-counter { display: inline-flex; white-space: nowrap; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2, rgba(255,255,255,0.05)); }
+
+/* Planner: goal settings chips, layout options, compact rows, merged mode */
+.planner-goal-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 2px 0 12px; }
+.planner-chip-wrap { display: inline-flex; }
+.planner-chip {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.planner-chip.is-inherited { color: var(--text-muted, var(--muted)); border-style: dashed; }
+.planner-chip.is-on { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.planner-chip.is-off { opacity: 0.85; }
+.planner-steps-wrap.is-single { grid-template-columns: minmax(0, 1fr); }
+.planner-steps.is-compact .planner-step-row { padding: 5px 12px; gap: 8px; }
+.planner-steps.is-compact .planner-step-sub { font-size: 11px; }
+.planner-steps.is-compact .planner-step-icon { transform: scale(0.85); }
+.planner-pop-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px; font-size: 13px; }
+.planner-pop-row select { max-width: 170px; }
+.planner-orderbar-seg--shared {
+  cursor: default;
+  background: repeating-linear-gradient(45deg, var(--border), var(--border) 4px, transparent 4px, transparent 8px);
+}

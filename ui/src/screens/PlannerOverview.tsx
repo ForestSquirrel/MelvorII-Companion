@@ -1,13 +1,16 @@
 import { useState } from "react";
-import type { CalcSkill, PlanDemand, PlanResult, PlanSharedStep } from "../api/types";
+import type { CalcSkill, PlanDemand, PlanResult, PlanSharedStep, PlanStep } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
-import { addGoalTab, computePlan, newGoalId, selectTab, type PlanTab } from "../data/planStore";
+import { addGoalTab, computePlan, newGoalId, selectTab, setMergeShared, usePlan, type PlanTab } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { Quantities } from "./PlannerCommon";
 import { n, planHours, tabName, type TabStats } from "./plannerLogic";
 import { GoalDot } from "./PlannerTabs";
+
+/** Goal id prefix of merged mode's shared-item steps (host: PlanMerge.Prefix). */
+const SHARED_PREFIX = "shared:";
 
 /**
  * The Overview tab: every goal together — KPIs, the order and time of each goal, the materials goals share (one
@@ -40,6 +43,12 @@ export function PlannerOverview({
   const demand = (result?.demand ?? []).filter((d) => Object.keys(d.perGoal).some((g) => ids.has(g)));
   const shared = demand.filter((d) => Object.entries(d.perGoal).filter(([g, v]) => ids.has(g) && v.need > 1e-9).length >= 2);
   const name = (t: PlanTab) => tabName(t, skills, lookup);
+  const plan = usePlan();
+  // Merged mode: the shared items' steps run first, outside every goal tab.
+  const first = (result?.steps ?? []).filter((s) => s.goalId.startsWith(SHARED_PREFIX));
+  const firstHours = first.reduce((a, s) => a + s.totalHours, 0);
+  const unmerged = result?.unmergedHours;
+  const differs = unmerged !== undefined && unmerged !== null && Math.abs(unmerged - total) > Math.max(1 / 60, total * 0.005);
   return (
     <div className={`planner-overview${stale ? " is-stale" : ""}`}>
       <div className="planner-pane-head">
@@ -58,7 +67,13 @@ export function PlannerOverview({
         <div className="planner-kpi">
           <span className="planner-kpi-k">Total time</span>
           <span className="planner-kpi-v">{result ? formatHours(total) : "—"}</span>
-          <span className="planner-kpi-sub">goals run one after another</span>
+          <span className="planner-kpi-sub">
+            {first.length
+              ? differs
+                ? `with shared steps first · ≈ ${formatHours(unmerged!)} without`
+                : "shared steps first · same total as without"
+              : "goals run one after another"}
+          </span>
         </div>
         <div className="planner-kpi">
           <span className="planner-kpi-k">Goals</span>
@@ -86,6 +101,13 @@ export function PlannerOverview({
             <span className="planner-hint">each goal starts from the levels and bank the one before leaves</span>
           </div>
           <div className="planner-orderbar">
+            {first.length ? (
+              <span
+                className="planner-orderbar-seg planner-orderbar-seg--shared"
+                style={{ flexGrow: total > 0 ? Math.max(firstHours / total, 0.012) * 100 : 1 }}
+                title={`Shared steps, run first — ${formatHours(firstHours)}`}
+              />
+            ) : null}
             {active.map((t) => {
               const h = stats.get(t.id)?.hours ?? 0;
               return (
@@ -101,6 +123,13 @@ export function PlannerOverview({
             })}
           </div>
           <div className="planner-orderbar-legend">
+            {first.length ? (
+              <span className="planner-legend-item">
+                <GoalDot color="var(--muted, #8b93a7)" />
+                Shared steps first
+                <span className="planner-hint">{formatHours(firstHours)}</span>
+              </span>
+            ) : null}
             {active.map((t, i) => (
               <button key={t.id} type="button" className="planner-legend-item" onClick={() => selectTab(t.id)}>
                 <GoalDot color={t.meta.color} />
@@ -113,7 +142,8 @@ export function PlannerOverview({
       ) : null}
 
       {demand.length && active.length > 1 ? <MaterialsAcross demand={demand} tabs={active} name={name} /> : null}
-      {result?.sharedSteps?.length ? <SharedSteps steps={result.sharedSteps} tabs={active} /> : null}
+      {first.length ? <RunFirst steps={first} /> : null}
+      {result?.sharedSteps?.length || plan.mergeShared ? <SharedSteps steps={result?.sharedSteps ?? []} tabs={active} merged={plan.mergeShared} /> : null}
 
       {result ? <PlanSummary result={result} tabs={active} /> : null}
 
@@ -353,10 +383,39 @@ function MaterialsAcross({ demand, tabs, name }: { demand: PlanDemand[]; tabs: P
 }
 
 /** Steps two or more goals have, merged: what they do, who they feed and the combined time. */
-function SharedSteps({ steps, tabs }: { steps: PlanSharedStep[]; tabs: PlanTab[] }) {
+/** Merged mode's shared items, made first for every goal that uses them (they belong to no goal tab). */
+function RunFirst({ steps }: { steps: PlanStep[] }) {
+  return (
+    <section className="planner-card" data-help="planner.runFirst">
+      <div className="planner-card-head">
+        <div>
+          <h3>Run first — shared steps for every goal</h3>
+          <span className="planner-hint">What two or more goals make, made once up front; the goals then take it from the bank.</span>
+        </div>
+      </div>
+      <ul className="planner-shared">
+        {steps.map((s) => (
+          <li key={s.goalId} className="planner-shared-row">
+            <span className="planner-step-icon" aria-hidden="true">
+              <ItemIcon icon={s.item?.icon} name={s.item?.name ?? s.title} size={22} />
+            </span>
+            <span className="planner-shared-title">
+              <b>{s.item?.name ?? s.title}</b>{" "}
+              <span className="planner-step-qty">×{formatNumber(qty(s.produced.find((p) => p.item.id === s.item?.id)?.quantity ?? 0))}</span>
+              {s.children.length ? <span className="planner-hint"> · {s.children.length} sub-steps</span> : null}
+            </span>
+            <span className="planner-flat-time">{formatHours(s.totalHours)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function SharedSteps({ steps, tabs, merged }: { steps: PlanSharedStep[]; tabs: PlanTab[]; merged: boolean }) {
   const ids = new Set(tabs.map((t) => t.id));
   const list = steps.filter((s) => Object.keys(s.perGoal).filter((g) => ids.has(g)).length >= 2);
-  if (!list.length) return null;
+  if (!list.length && !merged) return null;
   return (
     <section className="planner-card" data-help="planner.sharedSteps">
       <div className="planner-card-head">
@@ -364,7 +423,12 @@ function SharedSteps({ steps, tabs }: { steps: PlanSharedStep[]; tabs: PlanTab[]
           <h3>Shared steps — done for several goals</h3>
           <span className="planner-hint">The same action (or fight) in more than one goal, added up. Goals still run in order.</span>
         </div>
+        <label className="planner-pop-check" data-help="planner.mergeShared" title="Items several goals make: planned once, up front, for all of them">
+          <input type="checkbox" checked={merged} onChange={(e) => setMergeShared(e.target.checked)} />
+          Run these first
+        </label>
       </div>
+      {!list.length ? <p className="planner-hint">Nothing else is shared between goals.</p> : null}
       <ul className="planner-shared">
         {list.map((s) => {
           const parts = tabs.filter((t) => s.perGoal[t.id]);
