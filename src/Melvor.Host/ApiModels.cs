@@ -303,10 +303,11 @@ public sealed record AstroPointEtaDto(int Point, double Start, double Knowledge,
 /// A combat food: Heal (HP one eaten item heals with the save's modifiers), Preservation (chance an eaten item is kept), Hp
 /// (what one item is worth: Heal ÷ (1 − Preservation)), UnitHours (hours to make one from scratch along its fastest chain;
 /// null: can't be made at the save's levels; 0: takes no time, e.g. bought with GP), HpPerHour (Hp ÷ UnitHours) and Chain
-/// (that chain's steps, raw materials first).
+/// (that chain's steps, raw materials first). Bank: from the bank; BankCraft: the same with nothing planted, grown or ranched
+/// (Farming and Ranching left out: crops and animal goods are the bank's stock only).
 /// </summary>
 public sealed record FoodRowDto(ObjectRefDto Item, int Heal, double Preservation, double Hp, double? UnitHours, double? HpPerHour,
-    IReadOnlyList<FoodStepDto> Chain, FoodBankDto? Bank = null);
+    IReadOnlyList<FoodStepDto> Chain, FoodBankDto? Bank = null, FoodBankDto? BankCraft = null);
 
 /// <summary>
 /// A food from the bank (null without a save): InBank (already cooked), CanMake (more that the bank's ingredients make —

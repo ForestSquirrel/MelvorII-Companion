@@ -923,6 +923,8 @@ export interface FoodRow {
   chain: FoodStep[];
   /** From the bank (absent without a save). */
   bank?: FoodBank;
+  /** From the bank, crafting only: nothing planted, grown or ranched (crops and animal goods are the bank's stock only). */
+  bankCraft?: FoodBank;
 }
 
 /** A food from the bank: cooked already, and how many more its ingredients make (processing only, nothing gathered). */
