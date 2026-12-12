@@ -623,4 +623,40 @@ public class OptimizerEffectItemTests
         var without = best.FirstOrDefault(c => !c.Toolbelt.ContainsKey("MelvorBase:CombatUtility1"));
         if (without is not null) Assert.True(best[0].Run.KillsPerHour > without.Run.KillsPerHour);
     }
+    [GameDataFact]
+    public void In_a_dark_area_the_search_gathers_enough_light_to_hit_and_never_offers_a_loadout_that_cannot_kill()
+    {
+        // Dreary Barrens: 76 darkness. Accuracy is gone from 20 on, so no single light source here changes anything (lantern 42,
+        // each ring 10, the jar 10): only together (72) do they leave 4. Starting from nothing, the old climb stayed blind and
+        // its 0-kill loadouts (which can't die either) ranked first.
+        var data = TestEnv.Data;
+        var area = data.Get("CombatArea", "MelvorBase:DrearyBarrens")!;
+        Assert.Equal(76, (int)ActionCtx.Num(area.Json, "Darkness"));
+        var enemy = data.Get("Enemy", "MelvorBase:ElderVampire")!;
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+        var input = new OptimizerInput(data, levels, new ModifierSet(), enemy, area,
+            [
+                new OptimizerSlot("MelvorBase:Offhand", "MelvorBase:Offhand", ["MelvorBase:RuneDefender", "MelvorBase:RuneLanternLit"]),
+                new OptimizerSlot("MelvorBase:RingSlot1", "MelvorBase:Ring", ["MelvorBase:GlowstoneRing"]),
+                new OptimizerSlot("MelvorBase:RingSlot2", "MelvorBase:Ring", ["MelvorBase:GlowstoneRing"]),
+                new OptimizerSlot(CombatOptimizer.ToolbeltPrefix + "MelvorBase:CombatUtility1", "MelvorBase:CombatUtility", ["MelvorBase:GhostlyButterflyinaJar"]),
+            ],
+            new Dictionary<string, string?>
+            {
+                ["MelvorBase:Weapon"] = "MelvorBase:PhantasmSword", ["MelvorBase:Helmet"] = "MelvorBase:SeaDrakeHelmet",
+                ["MelvorBase:Torso"] = "MelvorBase:BlackstonePlatebody", ["MelvorBase:Gloves"] = "MelvorBase:BlackstoneGauntlet",
+                ["MelvorBase:Cape"] = "MelvorBase:MurkwoodCape", ["MelvorBase:Amulet"] = "MelvorBase:EliteAmuletOfMelee",
+            },
+            new Dictionary<string, string> { ["MelvorBase:Offhand"] = "MelvorBase:RuneDefender" },
+            "MelvorBase:Block", null, "MelvorBase:Shark", []);
+        var res = CombatOptimizer.Find(input);
+        var best = res.Best;
+        Assert.True(best.Count > 0, $"screen best {res.ScreenBest:0.##}/h, {res.Screened} screened, {res.Simulated} simulated; {string.Join(" ", res.Notes)}");
+        Assert.All(best, c => Assert.True(c.Run.KillsPerHour > 0, "a loadout that never wins a fight was offered"));
+        var top = best[0];
+        Assert.Equal("MelvorBase:RuneLanternLit", top.Equipment.GetValueOrDefault("MelvorBase:Offhand"));
+        Assert.Equal("MelvorBase:GlowstoneRing", top.Equipment.GetValueOrDefault("MelvorBase:RingSlot1"));
+        Assert.Equal("MelvorBase:GlowstoneRing", top.Equipment.GetValueOrDefault("MelvorBase:RingSlot2"));
+        Assert.Equal("MelvorBase:GhostlyButterflyinaJar", top.Toolbelt.GetValueOrDefault("MelvorBase:CombatUtility1"));
+    }
 }
