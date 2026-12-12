@@ -21,7 +21,7 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.6.0",
+  version: "0.6.1",
   title: "A new Planner",
   intro:
     "The Planner is rebuilt around goals: each one gets its own tab, an Overview adds them all up, and progress now follows your save without re-planning behind your back.",
@@ -65,6 +65,16 @@ export const WHATS_NEW: WhatsNew = {
       tone: "hotfix",
       items: [
         "Fixed Best loadout offering 0 kills/h loadouts in dark areas such as Dreary Barrens: it now combines enough light sources (lanterns, Glowstone Rings, jars) to hit, and a loadout that can't get a kill is never suggested.",
+      ],
+    },
+    {
+      heading: "0.6.1 · Food sources",
+      tone: "hotfix",
+      items: [
+        "The Food tab no longer takes every ingredient its fastest way (bread stolen instead of baked): a new Sources view says where each one comes from. Cooking cooks what it can, fish are fished, crops farmed (stolen only when you can't farm them), Egg, Milk and Honey come from Ranching, Flour, Sugar and Grain from your bank.",
+        "Every row is yours to change: a skill, one action, Free (taken as given) or Not available (from the bank only). Reset to default brings back the default list.",
+        "Quick toggles switch everything from Farming or Ranching to fastest, free or not available at once, for the Full chain; From bank always keeps your list.",
+        "Ranching now counts your pastures as they are (their animals and care, as the Planner does) instead of a single animal, so dishes with eggs, milk or honey come out far quicker.",
       ],
     },
   ],

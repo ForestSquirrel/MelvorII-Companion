@@ -1,10 +1,21 @@
 import { Fragment, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { FoodRow } from "../api/types";
+import type { FoodRow, FoodSource } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
+import {
+  FASTEST,
+  foodSourcesKey,
+  resetFoodSources,
+  setFoodGroupToggle,
+  setFoodSource,
+  TOGGLE_GROUPS,
+  useFoodGroupToggles,
+  useFoodSources,
+  type FoodGroupMode,
+} from "../data/foodSources";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 
@@ -31,7 +42,7 @@ function quantity(q: number): number {
   return q >= 1 ? Number(q.toFixed(2)) : Number(q.toPrecision(2));
 }
 
-type Mode = "chain" | "bank";
+type Mode = "chain" | "bank" | "sources";
 type BankSort = "total" | "make" | "rate";
 
 /** Batch time: minutes under an hour, else hours. */
@@ -43,7 +54,12 @@ function formatBatchTime(hours: number): string {
 
 export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
-  const food = useFetch(hostConnected ? api.food : null, `food@${version}`);
+  const sources = useFoodSources(hostConnected);
+  const groups = useFoodGroupToggles();
+  const food = useFetch(
+    hostConnected ? () => api.food({ sources, groups }) : null,
+    `food@${version}@${foodSourcesKey(sources, groups)}`,
+  );
   const [mode, setMode] = useState<Mode>("chain");
   const [count, setCount] = useState<number>(10);
   const [unmakeable, setUnmakeable] = useState(false);
@@ -108,6 +124,10 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
     );
 
   const bankMode = mode === "bank" && hasBank;
+  const sourcesMode = mode === "sources";
+  const changed = (food.value.sources ?? []).filter(
+    (s) => s.choice !== s.preset,
+  ).length;
   const list = bankMode ? banked : made;
   const shown = count > 0 ? list.slice(0, count) : list;
   const bankHp = banked.reduce((t, r) => t + r.bank!.inBank * r.hp, 0);
@@ -118,9 +138,11 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
         <div>
           <h1 className="screen-title">Food</h1>
           <p className="screen-subtitle">
-            {bankMode
-              ? "What your bank holds and how much more you can cook from it: cooking and other processing only, nothing fished or gathered."
-              : "Which food heals the most per hour spent making it, counting its whole chain from scratch at your levels."}{" "}
+            {sourcesMode
+              ? "Where each ingredient of the food chains comes from: your list, seeded from the default one. Pick a skill (its fastest action), one action, or Free; the Food list and the Combat sim's Food upkeep follow it."
+              : bankMode
+                ? "What your bank holds and how much more you can cook from it: cooking and other processing only, nothing fished or gathered."
+                : "Which food heals the most per hour spent making it, counting its whole chain from scratch at your levels."}{" "}
             HP is what one item heals in combat with your bonuses and food
             preservation.
           </p>
@@ -129,46 +151,74 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
 
       <div className="money-scroll">
         <div className="calc-controls money-controls">
-          {hasBank ? (
-            <div className="field field--inline" data-help="food.mode">
-              <span className="field-label">Show</span>
-              <Segmented
-                value={mode}
-                options={[
-                  { value: "chain", label: "Full chain" },
-                  { value: "bank", label: "From bank" },
-                ]}
-                onChange={setMode}
-              />
-            </div>
-          ) : null}
-          <div className="field field--inline">
-            <span className="field-label">Top</span>
+          <div className="field field--inline" data-help="food.mode">
+            <span className="field-label">Show</span>
             <Segmented
-              value={count}
-              options={TOP_CHOICES.map((n) => ({
-                value: n,
-                label: n === 0 ? "All" : String(n),
-              }))}
-              onChange={setCount}
+              value={mode}
+              options={[
+                { value: "chain" as Mode, label: "Full chain" },
+                ...(hasBank
+                  ? [{ value: "bank" as Mode, label: "From bank" }]
+                  : []),
+                { value: "sources" as Mode, label: "Sources" },
+              ]}
+              onChange={setMode}
             />
           </div>
-          {!bankMode && notMade.length > 0 ? (
-            <label className="toggle" data-help="food.unmakeable">
-              <input
-                type="checkbox"
-                checked={unmakeable}
-                onChange={(e) => setUnmakeable(e.target.checked)}
-              />
-              Can't make yet ({notMade.length})
-            </label>
-          ) : null}
-          <span className="money-showing">
-            {shown.length} of {list.length}
-          </span>
+          {sourcesMode ? (
+            <>
+              <button
+                type="button"
+                className="btn btn--small"
+                data-help="food.sources.reset"
+                disabled={changed === 0}
+                onClick={() => void resetFoodSources()}
+              >
+                Reset to default
+              </button>
+              <span className="money-showing">
+                {changed === 0
+                  ? "default list"
+                  : `${changed} changed from the default list`}
+              </span>
+            </>
+          ) : (
+            <>
+              <div className="field field--inline">
+                <span className="field-label">Top</span>
+                <Segmented
+                  value={count}
+                  options={TOP_CHOICES.map((n) => ({
+                    value: n,
+                    label: n === 0 ? "All" : String(n),
+                  }))}
+                  onChange={setCount}
+                />
+              </div>
+              {!bankMode && notMade.length > 0 ? (
+                <label className="toggle" data-help="food.unmakeable">
+                  <input
+                    type="checkbox"
+                    checked={unmakeable}
+                    onChange={(e) => setUnmakeable(e.target.checked)}
+                  />
+                  Can't make yet ({notMade.length})
+                </label>
+              ) : null}
+              <span className="money-showing">
+                {shown.length} of {list.length}
+              </span>
+            </>
+          )}
         </div>
+        {!bankMode ? <GroupToggles /> : null}
 
-        {bankMode ? (
+        {sourcesMode ? (
+          <SourcesTable
+            rows={food.value.sources ?? []}
+            loading={food.loading}
+          />
+        ) : bankMode ? (
           <>
             <p className="sim-hint">
               Food in the bank now:{" "}
@@ -457,6 +507,232 @@ function FoodTableRow({
               : "—"
             : formatNumber(Math.round(r.hpPerHour))}
         </strong>
+      </td>
+    </tr>
+  );
+}
+
+const GROUP_MODES: { value: FoodGroupMode | "list"; label: string }[] = [
+  { value: "list", label: "As listed" },
+  { value: "fastest", label: "Fastest" },
+  { value: "free", label: "Free" },
+  { value: "none", label: "Not available" },
+];
+
+/** Quick toggles: every cooking ingredient from Farming / Ranching at once, Full chain only. */
+function GroupToggles() {
+  const toggles = useFoodGroupToggles();
+  return (
+    <div className="calc-controls money-controls" data-help="food.toggles">
+      <span className="field-label">Full chain:</span>
+      {TOGGLE_GROUPS.map((g) => (
+        <div key={g.id} className="field field--inline">
+          <span className="field-label">{g.name}</span>
+          <Segmented
+            value={toggles[g.id] ?? "list"}
+            options={GROUP_MODES}
+            onChange={(v) =>
+              setFoodGroupToggle(g.id, v === "list" ? undefined : v)
+            }
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One option's text in the source picker: label and its time for one unit. */
+/** The "Not available" source: always selectable, it has no time of its own. */
+const NOT_AVAILABLE = "none";
+
+function optionText(
+  label: string,
+  hours: number | undefined,
+  way: boolean,
+): string {
+  const time =
+    hours === undefined
+      ? "not available"
+      : hours === 0
+        ? "no time"
+        : formatFoodTime(hours);
+  return `${way ? "\u00a0\u00a0\u00a0· " : ""}${label} — ${time}`;
+}
+
+/** Sources: each item of the chains and on the list, the source it is got from and the way that gives. */
+function SourcesTable({
+  rows,
+  loading,
+}: {
+  rows: FoodSource[];
+  loading: boolean;
+}) {
+  const inChains = rows.filter((s) => s.usedBy > 0);
+  const elsewhere = rows.filter((s) => s.usedBy === 0);
+  const [showElsewhere, setShowElsewhere] = useState(false);
+  return (
+    <table
+      className={
+        loading
+          ? "calc-table money-table food-sources combat-panel--loading"
+          : "calc-table money-table food-sources"
+      }
+      data-help="food.sources"
+    >
+      <colgroup>
+        <col className="money-col-action" />
+        <col />
+        <col />
+        <col className="money-col-num" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th>Item</th>
+          <th>Source</th>
+          <th>Taken from</th>
+          <th className="num">Time / item</th>
+        </tr>
+      </thead>
+      <tbody>
+        {inChains.map((s) => (
+          <SourceRow key={s.item.id} source={s} />
+        ))}
+        {rows.length === 0 ? (
+          <tr>
+            <td colSpan={4} className="empty-inline">
+              Every ingredient has only one way to get it.
+            </td>
+          </tr>
+        ) : null}
+        {elsewhere.length > 0 ? (
+          <>
+            <tr className="calc-section-row">
+              <td colSpan={4}>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  data-help="food.sources.elsewhere"
+                  onClick={() => setShowElsewhere((v) => !v)}
+                >
+                  {showElsewhere ? "▾" : "▸"} On the list, in no food's chain
+                  now ({elsewhere.length})
+                </button>
+              </td>
+            </tr>
+            {showElsewhere
+              ? elsewhere.map((s) => <SourceRow key={s.item.id} source={s} />)
+              : null}
+          </>
+        ) : null}
+      </tbody>
+    </table>
+  );
+}
+
+function SourceRow({ source: s }: { source: FoodSource }) {
+  const value = s.choice ?? FASTEST;
+  const changed = s.choice !== s.preset;
+  const best = Math.min(
+    ...s.options
+      .filter((o) => !o.way && o.key !== "free" && o.unitHours !== undefined)
+      .map((o) => o.unitHours!),
+  );
+  const used = s.options.find((o) => o.key === s.usedGroup);
+  return (
+    <tr>
+      <td>
+        <span className="money-action">
+          <ObjectRefChip objectRef={s.item} />
+        </span>
+        {s.usedBy > 0 ? (
+          <span className="calc-group money-where">
+            in {s.usedBy} food{s.usedBy === 1 ? "" : "s"}
+          </span>
+        ) : null}
+      </td>
+      <td>
+        <div className="food-source-pick">
+          <select
+            className="select"
+            value={value}
+            onChange={(e) => setFoodSource(s.item.id, e.target.value)}
+          >
+            <option value={FASTEST}>
+              {optionText(
+                "Fastest",
+                Number.isFinite(best) ? best : undefined,
+                false,
+              )}
+            </option>
+            {s.options.map((o) => (
+              <option
+                key={o.key}
+                value={o.key}
+                disabled={
+                  o.unitHours === undefined &&
+                  o.key !== value &&
+                  o.key !== NOT_AVAILABLE
+                }
+              >
+                {o.key === NOT_AVAILABLE
+                  ? o.label
+                  : optionText(o.label, o.unitHours, o.way)}
+              </option>
+            ))}
+          </select>
+          {changed ? (
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              title="Back to the default list's source"
+              onClick={() => setFoodSource(s.item.id, s.preset ?? FASTEST)}
+            >
+              ↺
+            </button>
+          ) : null}
+          <span className={changed ? "flow-tag flow-tag--good" : "flow-tag"}>
+            {changed ? "changed" : "default"}
+          </span>
+          {s.toggled ? (
+            <span
+              className="flow-tag food-source-toggled"
+              title={`The ${s.toggled} quick toggle overrides this row in the Full chain (From bank keeps the list).`}
+            >
+              {s.toggled} toggle
+            </span>
+          ) : null}
+        </div>
+      </td>
+      <td>
+        {s.choice === NOT_AVAILABLE ? (
+          <span className="money-none">not available: from the bank only</span>
+        ) : s.usedGroup === "free" ? (
+          <span>Free</span>
+        ) : s.usedName ? (
+          <span className="food-step">
+            {used?.groupIcon ? (
+              <ItemIcon icon={used.groupIcon} name={used.group} size={14} />
+            ) : null}
+            <span>
+              {used ? `${used.group}: ` : ""}
+              {s.usedName}
+            </span>
+          </span>
+        ) : (
+          <span className="money-none">can't get it at your levels</span>
+        )}
+        {s.fallback ? (
+          <span className="calc-group food-limit food-source-fallback">
+            chosen source not available: fastest taken
+          </span>
+        ) : null}
+      </td>
+      <td className="num">
+        {s.unitHours === undefined
+          ? "—"
+          : s.unitHours === 0
+            ? "none"
+            : formatFoodTime(s.unitHours)}
       </td>
     </tr>
   );

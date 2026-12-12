@@ -5062,6 +5062,30 @@ button.sync-badge:focus-visible,
   font-style: italic;
 }
 
+.food-source-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.food-source-pick .select {
+  max-width: 320px;
+}
+
+.food-source-pick .flow-tag {
+  margin-left: 0;
+}
+
+.food-source-toggled {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.food-source-fallback {
+  display: block;
+  color: var(--warn);
+}
+
 /* ---------- Money making ---------- */
 
 .money-screen {

@@ -400,7 +400,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var plots = unlocked.ToDictionary(kv => kv.Key,
             kv => farming?.Plots?.TryGetValue(kv.Key, out var want) == true ? Math.Clamp(want, 0, kv.Value) : kv.Value, StringComparer.Ordinal);
         string? compost = farming?.Compost is { Length: > 0 } c && lk.Data.Get("Item", c) is not null ? c : null;
-        var lands = save?.Current?.ReadRanching().Where(l => l.Enclosure is not null && l.Animals.Count > 0).ToList() ?? [];
+        var lands = RanchPastures.Lands(save?.Current);
         return new PassiveSetup(plots, compost, lands);
     }
 
@@ -908,14 +908,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         /// <summary>One animal of a pasture's kind with the save's care (hunger, safety, satisfaction, treats given; averaged).</summary>
         private PlanRow? AnimalRow(IReadOnlyList<Melvor.Core.Saves.RanchingAnimalSave> group, IReadOnlyDictionary<string, double> xp)
         {
-            string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
-            var options = new Dictionary<string, string>
-            {
-                ["treats"] = ((int)Math.Round(group.Average(a => a.TreatsGiven.Count))).ToString(CultureInfo.InvariantCulture),
-                ["hunger"] = F(group.Average(a => a.Hunger)), ["safety"] = F(group.Average(a => a.Safety)),
-                ["satisfaction"] = F(group.Average(a => a.Satisfaction)),
-            };
-            return PassiveTable("ranching", options, xp).FirstOrDefault(r => r.Id == group[0].Animal) is { } row ? ToRow(row) : null;
+            return PassiveTable("ranching", RanchPastures.AnimalOptions(group), xp).FirstOrDefault(r => r.Id == group[0].Animal) is { } row ? ToRow(row) : null;
         }
 
         private static IEnumerable<IGrouping<string, Melvor.Core.Saves.RanchingAnimalSave>> Kinds(Melvor.Core.Saves.RanchingLandSave land) =>

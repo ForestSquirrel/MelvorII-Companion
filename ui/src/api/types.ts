@@ -953,6 +953,56 @@ export interface FoodStep {
 
 export interface FoodList {
   rows: FoodRow[];
+  /** The Sources table: chain items with more than one way to get them, and every item on the list. */
+  sources?: FoodSource[];
+}
+
+/**
+ * A source key: a skill or place id (MelvorBase:Cooking, group:Shop), one action (way:<SourceType>|<SourceId>),
+ * "free" (taken as given), "none" (not available: bank only), or several joined by " > " (tried in order).
+ * "fastest": not on the list.
+ */
+export type FoodSourceKey = string;
+
+/** POST /api/food: the player's source list (item id → source key); absent: the default list. */
+export interface FoodRequest {
+  sources?: Record<string, FoodSourceKey>;
+  /** Quick toggles, Full chain only: skill id → "fastest" | "free" | "none" for every cooking ingredient from it. */
+  groups?: Record<string, string>;
+}
+
+/** An item of the food chains and where it is got from. */
+export interface FoodSource {
+  item: ObjectRef;
+  /** Foods whose chain has it (0: on the list but in no chain now). */
+  usedBy: number;
+  /** Each skill or place (its fastest way), then that skill's single actions when it has several. */
+  options: FoodSourceOption[];
+  /** Its source on the default list (absent: fastest). */
+  preset?: FoodSourceKey;
+  /** Its source on the list in effect (absent: fastest). */
+  choice?: FoodSourceKey;
+  /** The way taken (a way key), its group (an option key), its action and the hours for one unit. */
+  used?: FoodSourceKey;
+  usedGroup?: FoodSourceKey;
+  usedName?: string;
+  unitHours?: number;
+  /** The chosen source has no available way (locked, level too low): the fastest was taken instead. */
+  fallback: boolean;
+  /** The skill whose quick toggle overrides the list for this item (Full chain only). */
+  toggled?: string;
+}
+
+export interface FoodSourceOption {
+  key: FoodSourceKey;
+  label: string;
+  /** The skill or place (Cooking, Shop…) and its icon. */
+  group: string;
+  groupIcon?: string;
+  /** A single action of a skill, not the whole skill. */
+  way: boolean;
+  /** Hours for one unit this way, with every other item's source applied (absent: not available). */
+  unitHours?: number;
 }
 
 export interface Quest {
