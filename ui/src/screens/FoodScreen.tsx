@@ -652,7 +652,9 @@ function SourceRow({ source: s }: { source: FoodSource }) {
         </div>
       </td>
       <td>
-        {s.usedGroup === "free" ? (
+        {s.choice === "none" ? (
+          <span className="money-none">not available: from the bank only</span>
+        ) : s.usedGroup === "free" ? (
           <span>Free</span>
         ) : s.usedName ? (
           <span className="food-step">

@@ -60,6 +60,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
                         options.Add(new FoodSourceOptionDto(o.Way.Key, WayName(o.Way), group, icon, true, o.Hours));
             }
             options.Add(new FoodSourceOptionDto(ItemView.FreeSource, "Free (taken as given)", "Free", null, false, 0));
+            options.Add(new FoodSourceOptionDto(ItemView.NoneSource, "Not available (bank only)", "Not available", null, false, null));
             foreach (var key in new[] { choice, presets.GetValueOrDefault(id) })
                 if (key is not null && options.All(o => o.Key != key)) options.Add(Combined(key, ways));
             var used = !set.Ways.TryGetValue(id, out var u) ? null
@@ -79,11 +80,12 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     {
         var parts = key.Split(ItemView.SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length < 2) return Missing(key);
-        var named = parts.Select(p => p == ItemView.FreeSource ? "Free" : Missing(p).Label).ToList();
+        var named = parts.Select(p => p == ItemView.FreeSource ? "Free" : p == ItemView.NoneSource ? "not available" : Missing(p).Label).ToList();
         double? hours = null;
         foreach (var p in parts)
         {
             if (p == ItemView.FreeSource) { hours = 0; break; }
+            if (p == ItemView.NoneSource) break;
             if (ways.Where(o => o.GroupId == p || o.Way.Key == p).Select(o => (double?)o.Hours).Min() is { } h) { hours = h; break; }
         }
         var first = Missing(parts[0]);

@@ -5,7 +5,8 @@
     "or '@Skill' (every item that skill or place gives: '@Ranching', '@Shop'). Rules apply in file order;",
     "an exact item always wins over a rule.",
     "Value: a skill ('Cooking'), a place ('Shop', 'Openables', 'Upgrades'), one action ('way:<SourceType>|<SourceId>'),",
-    "'free' (taken as given: no time, unlimited), 'fastest' (no source: takes an item off a wildcard),",
+    "'free' (taken as given: no time, unlimited), 'none' (not available: only what the bank holds),",
+    "'fastest' (no source: takes an item off a rule),",
     "or several joined by ' > ', tried in order ('Shop > Cooking': bought when the shop sells it, else cooked)."
   ],
 
@@ -31,6 +32,8 @@
   "Sugar": "free",
   "Grain": "free",
 
-  "_ranching": "Ranching's products are taken as given (Raw Beef and Raw Chicken above stay on their fastest way).",
-  "@Ranching": "free"
+  "_ranching": "Ranching's cooking ingredients (Raw Beef, Raw Chicken and Raw Meat above stay on their fastest way).",
+  "Egg": "Ranching",
+  "Milk": "Ranching",
+  "Honey": "Ranching"
 }

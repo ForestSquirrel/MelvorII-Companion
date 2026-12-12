@@ -116,8 +116,12 @@ public class FoodTests(ITestOutputHelper output)
         Assert.Equal("free", defaults["MelvorBase:Flour"]);
         Assert.Equal("free", defaults["MelvorBase:Sugar"]);
         Assert.Equal("free", defaults["MelvorBase:Grain"]);
-        Assert.Equal("free", defaults["MelvorBase:Egg"]);
-        Assert.Equal("free", defaults["MelvorBase:Milk"]);
+        // Ranching's cooking ingredients come from Ranching; its other products aren't on the list.
+        Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Egg"]);
+        Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Milk"]);
+        Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Honey"]);
+        Assert.False(defaults.ContainsKey("MelvorBase:Wool"));
+        Assert.False(defaults.ContainsKey("MelvorBase:UncutRuby"));
     }
 
     // A player's list replaces the default one: items off it take their fastest way; no wildcards there.
@@ -160,6 +164,14 @@ public class FoodTests(ITestOutputHelper output)
             foreach (var id in new[] { "MelvorBase:SweetDough", "MelvorBase:CakeBase" })
                 if (sources.FirstOrDefault(s => s.Item.Id == id) is { } b && b.Options.Any(o => o.Key == "MelvorBase:Cooking" && o.UnitHours is not null))
                     Assert.Contains(b.UsedGroup, new[] { "group:Shop", "MelvorBase:Cooking" });
+            // "none": the item is never got, so no way for it is taken and no chain from scratch needs it.
+            var milk = view.Get(new Dictionary<string, string> { ["MelvorBase:Milk"] = "none" });
+            var milkRow = milk.Sources!.Single(s => s.Item.Id == "MelvorBase:Milk");
+            Assert.Null(milkRow.Used);
+            Assert.False(milkRow.Fallback);
+            Assert.All(milk.Rows.Where(r => r.UnitHours is not null), r => Assert.DoesNotContain(r.Chain, c => c.Item.Id == "MelvorBase:Milk"));
+            Assert.All(milk.Rows.Where(r => r.Bank is { CanMake: > 0 }), r =>
+                Assert.All(r.Bank!.Uses.Where(u => u.Item.Id == "MelvorBase:Milk"), u => Assert.True(u.Quantity <= u.InBank + 1e-6)));
             // Free items take no time and are never taken from the bank.
             foreach (var free in sources.Where(s => s.Choice == "free"))
             {

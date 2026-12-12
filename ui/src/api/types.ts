@@ -959,7 +959,8 @@ export interface FoodList {
 
 /**
  * A source key: a skill or place id (MelvorBase:Cooking, group:Shop), one action (way:<SourceType>|<SourceId>),
- * "free" (taken as given), or several joined by " > " (tried in order). "fastest": not on the list.
+ * "free" (taken as given), "none" (not available: bank only), or several joined by " > " (tried in order).
+ * "fastest": not on the list.
  */
 export type FoodSourceKey = string;
 

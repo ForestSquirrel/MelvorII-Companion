@@ -409,6 +409,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// <summary>A source preference: the item is taken as given, no time and no inputs (like the Planner's whitelist).</summary>
     public const string FreeSource = "free";
 
+    /// <summary>A source preference: the item is never made or got (only what the bank holds); ways that need it can't run.</summary>
+    public const string NoneSource = "none";
+
     /// <summary>Separates alternatives in one preference, tried in order: "group:Shop &gt; MelvorBase:Cooking".</summary>
     public const string SourceOr = " > ";
 
@@ -451,7 +454,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
     /// <summary>
     /// The from-scratch pass with source preferences: item id → a display group's id (a skill, e.g. MelvorBase:Cooking,
-    /// or group:Shop / group:Openables / group:Upgrades), one way (<see cref="WayKey"/>) or <see cref="FreeSource"/>;
+    /// or group:Shop / group:Openables / group:Upgrades), one way (<see cref="WayKey"/>), <see cref="FreeSource"/> or <see cref="NoneSource"/>;
     /// several joined by <see cref="SourceOr"/> are tried in order. A preferred item takes its fastest way that matches
     /// the first source that has one; when none has, it takes its fastest way and is listed in Fallbacks.
     /// The last pass is kept until the save or the preferences change.
@@ -508,6 +511,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                 foreach (var source in pref.Split(SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     if (source == FreeSource) return new WayOption(FreeWay, 0, FreeSource);
+                    if (source == NoneSource) return null;
                     if (options.Where(o => o.GroupId == source || o.Way.Key == source).MinBy(o => o.Hours) is { } match) return match;
                 }
                 if (options.Count > 0) _fallbacks.Add(itemId);

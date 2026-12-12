@@ -326,7 +326,7 @@ public sealed record FoodListDto(IReadOnlyList<FoodRowDto> Rows, IReadOnlyList<F
 
 /// <summary>
 /// POST /api/food: the player's source list (Food → Sources), item id → source key (a group id such as
-/// MelvorBase:Cooking or group:Shop, a way key way:&lt;SourceType&gt;|&lt;SourceId&gt;, "free", or several joined by " &gt; ");
+/// MelvorBase:Cooking or group:Shop, a way key way:&lt;SourceType&gt;|&lt;SourceId&gt;, "free", "none", or several joined by " &gt; ");
 /// items not on it take their fastest way. Null: the default list (GET /api/food/sources/defaults).
 /// </summary>
 public sealed record FoodRequestDto(IReadOnlyDictionary<string, string>? Sources);

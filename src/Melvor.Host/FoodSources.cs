@@ -42,7 +42,7 @@ internal static class FoodSources
         string.Join(ItemView.SourceOr, source.Split('>', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(QualifyOne));
 
     private static string QualifyOne(string source) =>
-        source is ItemView.FreeSource or Fastest || source.StartsWith("way:", StringComparison.Ordinal) || source.StartsWith("group:", StringComparison.Ordinal) ? source
+        source is ItemView.FreeSource or ItemView.NoneSource or Fastest || source.StartsWith("way:", StringComparison.Ordinal) || source.StartsWith("group:", StringComparison.Ordinal) ? source
         : SkilllessGroups.Contains(source) ? "group:" + source
         : GameData.Qualify("MelvorBase", source);
 
