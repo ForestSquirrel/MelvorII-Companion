@@ -14,8 +14,9 @@ name of each row. Save `cat.png` or `cat.json` and the page reloads.
 - **Where the cat stands:** its feet are on the cell's bottom row but one (y = 15). The body spans x ≈ 1–16 and tools
   reach to x ≈ 22. Facing left mirrors the cell around x = 9, so keep the body where the other cells have it, or the
   cat will shift when it turns.
-- **Eyes** (`#14100c`, set in `cat.json` as `eyeColour`): an eye that is **2 px tall** blinks on its own. The app
-  covers it with the colour just left of it. A closed eye (a 1-px dot or a flat line) never blinks.
+- **Eyes** (`#14100c`, set in `cat.json` as `eyeColour`): every pixel in this exact colour is an open eye and blinks
+  on its own. The app covers it with the colour just left of it. Paint closed eyes (sleeping, grooming, yawning) in
+  any other colour, the outline for example, so they don't blink.
 - **Theme colour** (`#ff00ff` magenta, `accentColour`): these pixels are redrawn in the current theme's accent. The
   collar and the magic staff's flare use it.
 - **Glyphs:** the sleep "z" is a cell of its own (`glyphs.z`). It is drawn where it sits in its cell, rises and fades

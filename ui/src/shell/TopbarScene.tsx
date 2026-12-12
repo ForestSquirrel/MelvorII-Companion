@@ -89,7 +89,7 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
   const syncLost = status.state !== "synced" && status.state !== "reading";
   const memory = useRef<PickerMemory>({ usedAt: {} });
   const idleSince = useRef(Date.now());
-  const [act, setAct] = useState<Activity>({ kind: "idle", pick: SIT });
+  const [act, setAct] = useState<Activity>(() => ({ kind: "idle", pick: syncLost ? SLEEP : SIT }));
   /** Bumped per activity so the strip remounts and its CSS animation starts over. */
   const [seq, setSeq] = useState(0);
   /** Cat's left (px) when not walking, and which way it faces. */

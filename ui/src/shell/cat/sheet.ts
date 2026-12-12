@@ -1,7 +1,7 @@
 /**
  * Loads cat.png once and reads what the renderer needs from its pixels, per cell:
- * - lids: open eyes (eye-colour pixels with another eye pixel directly above or below, i.e. the 1×2 eyes) — a
- *   blink covers them with the colour just left of the eye; closed eyes (1-tall lines, single pixels) don't blink;
+ * - lids: open eyes (every eye-colour pixel) — a blink covers them with the colour just left of the eye; closed eyes
+ *   are painted in another colour, so they never blink;
  * - accents: accent-colour pixels (magenta), redrawn in the theme's accent;
  * - bounds: the box of non-transparent pixels (glyphs are drawn and un-mirrored by it).
  */
@@ -62,7 +62,7 @@ function analyse(data: ImageData): CellInfo[][] {
           x1 = Math.max(x1, x);
           y1 = Math.max(y1, y);
           if (is(sx, sy, accent)) info.accents.push([x, y]);
-          if (is(sx, sy, eye) && (is(sx, sy - 1, eye) || is(sx, sy + 1, eye))) {
+          if (is(sx, sy, eye)) {
             const lid =
               (x > 0 && !is(sx - 1, sy, eye) && colourAt(sx - 1, sy)) ||
               (x < W - 1 && !is(sx + 1, sy, eye) && colourAt(sx + 1, sy)) ||
