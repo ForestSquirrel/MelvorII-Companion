@@ -209,4 +209,35 @@ public class FoodTests(ITestOutputHelper output)
         }
         finally { watch.Dispose(); }
     }
+
+    // Quick toggles: Ranching free / Farming not available change the Full chain for what comes from those skills only,
+    // and From bank not at all.
+    [SaveFact]
+    public void Quick_toggles_change_the_full_chain_only()
+    {
+        var (view, watch) = Setup();
+        try
+        {
+            var plain = view.Get();
+            var toggled = view.Get(null, new Dictionary<string, string> { ["Ranching"] = "free", ["MelvorBase:Farming"] = "none" });
+            var src = toggled.Sources!.ToDictionary(s => s.Item.Id);
+            foreach (var s in toggled.Sources!.Where(s => s.Toggled is not null))
+                output.WriteLine($"{s.Item.Name}: {s.Toggled} → {s.UsedGroup}");
+            foreach (var id in new[] { "MelvorBase:Egg", "MelvorBase:Milk" })
+                if (src.TryGetValue(id, out var r)) { Assert.Equal("Ranching", r.Toggled); Assert.Equal("free", r.UsedGroup); }
+            if (src.TryGetValue("MelvorBase:Onion", out var onion)) { Assert.Equal("Farming", onion.Toggled); Assert.Equal("none", onion.UsedGroup); }
+            // Not from those skills on the list: untouched.
+            foreach (var id in new[] { "MelvorBase:RawBeef", "MelvorBase:OakLog", "MelvorBase:Flour" })
+                if (src.TryGetValue(id, out var r)) Assert.Null(r.Toggled);
+            // From bank is the list's.
+            var bankBefore = plain.Rows.ToDictionary(r => r.Item.Id, r => r.Bank);
+            Assert.All(toggled.Rows, r => Assert.Equal(bankBefore[r.Item.Id]?.CanMake, r.Bank?.CanMake));
+            // Free Ranching only makes chains quicker.
+            var before = plain.Rows.Where(r => r.UnitHours is not null).ToDictionary(r => r.Item.Id, r => r.UnitHours!.Value);
+            var onlyRanch = view.Get(null, new Dictionary<string, string> { ["Ranching"] = "free" });
+            Assert.All(onlyRanch.Rows.Where(r => r.UnitHours is not null && before.ContainsKey(r.Item.Id)),
+                r => Assert.True(r.UnitHours!.Value <= before[r.Item.Id] + 1e-9, r.Item.Name));
+        }
+        finally { watch.Dispose(); }
+    }
 }

@@ -967,6 +967,8 @@ export type FoodSourceKey = string;
 /** POST /api/food: the player's source list (item id → source key); absent: the default list. */
 export interface FoodRequest {
   sources?: Record<string, FoodSourceKey>;
+  /** Quick toggles, Full chain only: skill id → "fastest" | "free" | "none" for every cooking ingredient from it. */
+  groups?: Record<string, string>;
 }
 
 /** An item of the food chains and where it is got from. */
@@ -987,6 +989,8 @@ export interface FoodSource {
   unitHours?: number;
   /** The chosen source has no available way (locked, level too low): the fastest was taken instead. */
   fallback: boolean;
+  /** The skill whose quick toggle overrides the list for this item (Full chain only). */
+  toggled?: string;
 }
 
 export interface FoodSourceOption {

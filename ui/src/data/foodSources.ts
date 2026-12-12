@@ -85,11 +85,76 @@ export function useFoodSources(
   );
 }
 
-/** A stable cache key for a fetch made with this list. */
-export function foodSourcesKey(l: FoodSourceList | undefined): string {
-  if (!l) return "defaults";
-  return Object.keys(l)
-    .sort()
-    .map((k) => `${k}=${l[k]}`)
-    .join(",");
+/** A stable cache key for a fetch made with this list (and quick toggles). */
+export function foodSourcesKey(
+  l: FoodSourceList | undefined,
+  t: Record<string, string> = {},
+): string {
+  const keyOf = (m: Record<string, string>) =>
+    Object.keys(m)
+      .sort()
+      .map((k) => `${k}=${m[k]}`)
+      .join(",");
+  return `${l ? keyOf(l) : "defaults"}|${keyOf(t)}`;
+}
+
+/** Quick toggle modes: for every cooking ingredient from a skill, in the Full chain only (From bank keeps the list). */
+export type FoodGroupMode = "fastest" | "free" | "none";
+
+/** Skill id → mode; a skill not in it follows the list. */
+export type FoodGroupToggles = Record<string, FoodGroupMode>;
+
+/** The skills with a quick toggle. */
+export const TOGGLE_GROUPS = [
+  { id: "MelvorBase:Farming", name: "Farming" },
+  { id: "MelvorBase:Ranching", name: "Ranching" },
+] as const;
+
+const TOGGLES_KEY = "food.sourceToggles";
+
+function loadToggles(): FoodGroupToggles {
+  try {
+    const p = JSON.parse(localStorage.getItem(TOGGLES_KEY) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    return Object.fromEntries(
+      Object.entries(p).filter(
+        (e): e is [string, FoodGroupMode] =>
+          e[1] === "fastest" || e[1] === "free" || e[1] === "none",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+let toggles = loadToggles();
+const toggleListeners = new Set<() => void>();
+
+/** Sets a skill's quick toggle; undefined: back to the list. */
+export function setFoodGroupToggle(
+  groupId: string,
+  mode: FoodGroupMode | undefined,
+) {
+  const next = { ...toggles };
+  if (mode === undefined) delete next[groupId];
+  else next[groupId] = mode;
+  toggles = next;
+  try {
+    localStorage.setItem(TOGGLES_KEY, JSON.stringify(toggles));
+  } catch {
+    /* kept for this session */
+  }
+  toggleListeners.forEach((l) => l());
+}
+
+export function useFoodGroupToggles(): FoodGroupToggles {
+  return useSyncExternalStore(
+    (l) => {
+      toggleListeners.add(l);
+      return () => toggleListeners.delete(l);
+    },
+    () => toggles,
+  );
 }

@@ -18,7 +18,11 @@ import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { UnfoundBang } from "../components/UnfoundLoot";
 import { SlayerTaskMark } from "../components/combat/SlayerTaskMark";
-import { foodSourcesKey, useFoodSources } from "../data/foodSources";
+import {
+  foodSourcesKey,
+  useFoodGroupToggles,
+  useFoodSources,
+} from "../data/foodSources";
 
 const RISK_LABEL = {
   safe: "Safe",
@@ -175,9 +179,10 @@ export function CombatEnemies({ state }: { state: CombatResultState }) {
   const { version } = useGameData();
   // Same sources as the Food tab, so its top food is the one this column counts.
   const sources = useFoodSources();
+  const groups = useFoodGroupToggles();
   const foods = useFetch(
-    () => api.food({ sources }),
-    `food@${version}@${foodSourcesKey(sources)}`,
+    () => api.food({ sources, groups }),
+    `food@${version}@${foodSourcesKey(sources, groups)}`,
   );
   const table = useMemo(
     () => (result ? withUpkeep(result, foods.value) : undefined),

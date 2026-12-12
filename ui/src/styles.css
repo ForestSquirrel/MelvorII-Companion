@@ -5076,6 +5076,11 @@ button.sync-badge:focus-visible,
   margin-left: 0;
 }
 
+.food-source-toggled {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
 .food-source-fallback {
   display: block;
   color: var(--warn);

@@ -11,14 +11,32 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     public CalcView? Calc { get; set; }
     public ItemView? Items { get; set; }
 
-    /// <summary>The food list with the player's source <paramref name="list"/>, or the default list when null (<see cref="FoodSources"/>).</summary>
-    public FoodListDto Get(IReadOnlyDictionary<string, string>? list = null)
+    /// <summary>Quick toggle modes (<see cref="FoodRequestDto.Groups"/>).</summary>
+    public static readonly IReadOnlySet<string> GroupModes = new HashSet<string>(StringComparer.Ordinal)
+        { FoodSources.Fastest, ItemView.FreeSource, ItemView.NoneSource };
+
+    private HashSet<string>? _cookingInputs;
+
+    /// <summary>Every item a Cooking recipe takes per action.</summary>
+    private HashSet<string> CookingInputs() => _cookingInputs ??= lk.Data.OfType("CookingRecipe")
+        .SelectMany(r => lk.Index.InputsOf("CookingRecipe", r.Id))
+        .Where(i => i.TargetType == "Item" && i.Cost == Core.Index.CostKind.PerAction).Select(i => i.TargetId!)
+        .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The food list with the player's source <paramref name="list"/> (the default list when null, <see cref="FoodSources"/>).
+    /// <paramref name="groups"/>: quick toggles for the Full chain (not From bank): skill → fastest / free / none, for every
+    /// cooking ingredient that comes from that skill on the list, or that only that skill gives and can't be got yet.
+    /// </summary>
+    public FoodListDto Get(IReadOnlyDictionary<string, string>? list = null, IReadOnlyDictionary<string, string>? groups = null)
     {
         var foods = Combat?.Foods() ?? [];
         if (foods.Count == 0 || Items is null) return new FoodListDto([]);
         var presets = FoodSources.Defaults(lk);
         var prefs = FoodSources.Resolve(lk, list);
-        var set = Items.UnitWays(prefs);
+        var bankSet = Items.UnitWays(prefs);
+        var (chainPrefs, toggled) = Toggle(prefs, bankSet, groups);
+        var set = toggled.Count == 0 ? bankSet : Items.UnitWays(chainPrefs);
         var hours = set.Hours;
         var ways = set.Ways;
         var bank = save?.Current is null ? null : save.Bank;
@@ -30,25 +48,53 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             var chain = h is null ? [] : Chain(f.ItemId, ways);
             foreach (var step in chain) usedBy[step.Item.Id] = usedBy.GetValueOrDefault(step.Item.Id) + 1;
             rows.Add(new FoodRowDto(lk.Ref("Item", f.ItemId), f.Heal, f.Preservation, f.Hp, h, h is > 0 ? f.Hp / h : null, chain,
-                bank is null ? null : FromBank(f, ways, bank)));
+                bank is null ? null : FromBank(f, bankSet.Ways, bank)));
         }
-        return new FoodListDto(rows, Sources(set, usedBy, presets, prefs));
+        return new FoodListDto(rows, Sources(set, usedBy, presets, prefs, toggled));
     }
 
     /// <summary>
-    /// The Sources table: every item of the chains that can be got more than one way, and every item on the list (in a
-    /// chain or not); most used first.
+    /// The list with the quick toggles applied, and the items each toggle took (item → skill id). A toggle covers the
+    /// cooking ingredients whose way on the list is in that skill, or that have no way and only that skill gives.
+    /// </summary>
+    private (Dictionary<string, string> Prefs, Dictionary<string, string> Toggled) Toggle(IReadOnlyDictionary<string, string> prefs,
+        ItemView.UnitWaySet set, IReadOnlyDictionary<string, string>? groups)
+    {
+        var result = new Dictionary<string, string>(prefs, StringComparer.Ordinal);
+        var toggled = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (groups is null) return (result, toggled);
+        foreach (var (group, mode) in groups)
+        {
+            if (!GroupModes.Contains(mode)) continue;
+            string g = FoodSources.Qualify(group);
+            foreach (var id in CookingInputs())
+            {
+                bool inGroup = set.Ways.TryGetValue(id, out var w)
+                    ? lk.Skills.GroupOf(w.SourceType, w.SourceId)?.Id == g
+                    : lk.Index.SourcesOf(id).Select(e => lk.Skills.GroupOf(e.SourceType, e.SourceId)?.Id).Distinct().SequenceEqual([g]);
+                if (!inGroup) continue;
+                toggled[id] = g;
+                if (mode == FoodSources.Fastest) result.Remove(id);
+                else result[id] = mode;
+            }
+        }
+        return (result, toggled);
+    }
+
+    /// <summary>
+    /// The Sources table: every item of the chains that can be got more than one way, every item on the list (in a chain
+    /// or not) and every item a quick toggle covers; most used first.
     /// </summary>
     private List<FoodSourceDto> Sources(ItemView.UnitWaySet set, IReadOnlyDictionary<string, int> usedBy,
-        IReadOnlyDictionary<string, string> presets, IReadOnlyDictionary<string, string> prefs)
+        IReadOnlyDictionary<string, string> presets, IReadOnlyDictionary<string, string> prefs, IReadOnlyDictionary<string, string> toggled)
     {
         var result = new List<FoodSourceDto>();
-        foreach (var id in usedBy.Keys.Concat(prefs.Keys).Distinct(StringComparer.Ordinal))
+        foreach (var id in usedBy.Keys.Concat(prefs.Keys).Concat(toggled.Keys).Distinct(StringComparer.Ordinal))
         {
             if (lk.Data.Get("Item", id) is null) continue;
             var ways = set.Options(id);
             string? choice = prefs.GetValueOrDefault(id);
-            if (ways.Count < 2 && choice is null) continue;
+            if (ways.Count < 2 && choice is null && !toggled.ContainsKey(id)) continue;
             var options = new List<FoodSourceOptionDto>();
             foreach (var g in ways.GroupBy(o => o.GroupId))
             {
@@ -68,7 +114,8 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
                 : ReferenceEquals(u, ItemView.BankWay) ? new ItemView.WayOption(u, 0, ItemView.NoneSource)
                 : ways.FirstOrDefault(o => o.Way.Key == u.Key);
             result.Add(new FoodSourceDto(lk.Ref("Item", id), usedBy.GetValueOrDefault(id), options, presets.GetValueOrDefault(id),
-                choice, used?.Way.Key, used?.GroupId, used is null ? null : WayName(used.Way), used?.Hours, set.Fallbacks.Contains(id)));
+                choice, used?.Way.Key, used?.GroupId, used is null ? null : WayName(used.Way), used?.Hours, set.Fallbacks.Contains(id),
+                toggled.TryGetValue(id, out var t) ? GroupName(t).Name : null));
         }
         return result.OrderByDescending(r => r.UsedBy).ThenBy(r => r.Item.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }

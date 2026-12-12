@@ -329,17 +329,19 @@ public sealed record FoodListDto(IReadOnlyList<FoodRowDto> Rows, IReadOnlyList<F
 /// MelvorBase:Cooking or group:Shop, a way key way:&lt;SourceType&gt;|&lt;SourceId&gt;, "free", "none", or several joined by " &gt; ");
 /// items not on it take their fastest way. Null: the default list (GET /api/food/sources/defaults).
 /// </summary>
-public sealed record FoodRequestDto(IReadOnlyDictionary<string, string>? Sources);
+/// Groups: quick toggles for the Full chain only (From bank keeps the list): skill (MelvorBase:Farming, MelvorBase:Ranching)
+/// → "fastest" / "free" / "none", over every cooking ingredient that comes from that skill.
+public sealed record FoodRequestDto(IReadOnlyDictionary<string, string>? Sources, IReadOnlyDictionary<string, string>? Groups = null);
 
 /// <summary>
 /// An item of the foods' chains that can be got more than one way, or on the source list: UsedBy (foods whose chain has
 /// it), Options (its ways, each skill's fastest first then that skill's single actions, then Free), Preset (its source on
 /// the default list, null: fastest), Choice (its source on the list in effect, null: fastest), Used (the way taken, a way key; null: no way available), UsedGroup (its group
 /// id, an option's Key), UsedName (its action), UnitHours (one unit that way) and Fallback (the chosen source has no available
-/// way, so the fastest was taken).
+/// way, so the fastest was taken). Used… are the Full chain's; Toggled: the skill whose quick toggle overrides the list here.
 /// </summary>
 public sealed record FoodSourceDto(ObjectRefDto Item, int UsedBy, IReadOnlyList<FoodSourceOptionDto> Options, string? Preset,
-    string? Choice, string? Used, string? UsedGroup, string? UsedName, double? UnitHours, bool Fallback);
+    string? Choice, string? Used, string? UsedGroup, string? UsedName, double? UnitHours, bool Fallback, string? Toggled = null);
 
 /// <summary>
 /// One source of an item: Key (group id or way key), Label, Group (the skill or place) and its icon, Way (a single action,

@@ -9,8 +9,12 @@ import {
   FASTEST,
   foodSourcesKey,
   resetFoodSources,
+  setFoodGroupToggle,
   setFoodSource,
+  TOGGLE_GROUPS,
+  useFoodGroupToggles,
   useFoodSources,
+  type FoodGroupMode,
 } from "../data/foodSources";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
@@ -51,9 +55,10 @@ function formatBatchTime(hours: number): string {
 export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
   const sources = useFoodSources(hostConnected);
+  const groups = useFoodGroupToggles();
   const food = useFetch(
-    hostConnected ? () => api.food({ sources }) : null,
-    `food@${version}@${foodSourcesKey(sources)}`,
+    hostConnected ? () => api.food({ sources, groups }) : null,
+    `food@${version}@${foodSourcesKey(sources, groups)}`,
   );
   const [mode, setMode] = useState<Mode>("chain");
   const [count, setCount] = useState<number>(10);
@@ -169,7 +174,7 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
                 disabled={changed === 0}
                 onClick={() => void resetFoodSources()}
               >
-                Reset to preset
+                Reset to default
               </button>
               <span className="money-showing">
                 {changed === 0
@@ -206,6 +211,7 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
             </>
           )}
         </div>
+        {!bankMode ? <GroupToggles /> : null}
 
         {sourcesMode ? (
           <SourcesTable
@@ -506,6 +512,35 @@ function FoodTableRow({
   );
 }
 
+const GROUP_MODES: { value: FoodGroupMode | "list"; label: string }[] = [
+  { value: "list", label: "As listed" },
+  { value: "fastest", label: "Fastest" },
+  { value: "free", label: "Free" },
+  { value: "none", label: "Not available" },
+];
+
+/** Quick toggles: every cooking ingredient from Farming / Ranching at once, Full chain only. */
+function GroupToggles() {
+  const toggles = useFoodGroupToggles();
+  return (
+    <div className="calc-controls money-controls" data-help="food.toggles">
+      <span className="field-label">Full chain:</span>
+      {TOGGLE_GROUPS.map((g) => (
+        <div key={g.id} className="field field--inline">
+          <span className="field-label">{g.name}</span>
+          <Segmented
+            value={toggles[g.id] ?? "list"}
+            options={GROUP_MODES}
+            onChange={(v) =>
+              setFoodGroupToggle(g.id, v === "list" ? undefined : v)
+            }
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** One option's text in the source picker: label and its time for one unit. */
 /** The "Not available" source: always selectable, it has no time of its own. */
 const NOT_AVAILABLE = "none";
@@ -658,6 +693,14 @@ function SourceRow({ source: s }: { source: FoodSource }) {
           <span className={changed ? "flow-tag flow-tag--good" : "flow-tag"}>
             {changed ? "changed" : "default"}
           </span>
+          {s.toggled ? (
+            <span
+              className="flow-tag food-source-toggled"
+              title={`The ${s.toggled} quick toggle overrides this row in the Full chain (From bank keeps the list).`}
+            >
+              {s.toggled} toggle
+            </span>
+          ) : null}
         </div>
       </td>
       <td>

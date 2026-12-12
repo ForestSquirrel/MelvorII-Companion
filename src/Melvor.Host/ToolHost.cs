@@ -148,7 +148,7 @@ public static class ToolHost
         api.MapGet("/money", () => money.Get());
         api.MapGet("/food", () => food.Get());
         // The food list with the player's source list (Food → Sources); without one, the default list.
-        api.MapPost("/food", (FoodRequestDto req) => food.Get(req.Sources));
+        api.MapPost("/food", (FoodRequestDto req) => food.Get(req.Sources, req.Groups));
         // The default source list (Defaults/food-sources.json expanded to items): seeds the player's list and resets it.
         api.MapGet("/food/sources/defaults", () => FoodSources.Defaults(lookups));
         api.MapGet("/mastery", () => mastery.List());
