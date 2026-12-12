@@ -8162,3 +8162,7 @@ button.sync-badge:focus-visible,
   display: inline-flex;
   gap: 4px;
 }
+
+/* Planner: fight blocks shared by several combat goals */
+.planner-fight-block { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 4px; font-size: 12px; }
+.planner-fight-counter { display: inline-flex; white-space: nowrap; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2, rgba(255,255,255,0.05)); }

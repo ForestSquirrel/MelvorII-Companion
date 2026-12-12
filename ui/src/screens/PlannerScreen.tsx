@@ -36,7 +36,7 @@ import {
 } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { ProgressBar, Quantities } from "./PlannerCommon";
-import { goalTitle, LiveContext, n, pathIndex, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
+import { goalTitle, LiveContext, n, pathIndex, planHours, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
 import { PlannerOverview } from "./PlannerOverview";
 import { indexTab, tabRoots } from "./plannerFlat";
 import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, usePlannerView, type OtherGoal } from "./PlannerSteps";
@@ -350,7 +350,7 @@ function GoalTabView({
             {stats?.planned && !done ? (
               <>
                 {" · "}
-                <b>{formatHours(stats.hours)}</b>
+                <b>{planHours(stats.hours)}</b>
                 {stats.fraction !== undefined ? ` · ${Math.round(stats.fraction * 100)} % done by your save` : ""}
               </>
             ) : null}
@@ -675,7 +675,7 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           <span>Fight:</span>
           <NumberInput value={goal.count} onChange={(count) => set({ count })} width={72} />
           <span data-help="planner.killGoal" title={goal.enemies?.length ? `${goal.enemies.length} eligible enemies` : undefined}>
-            {goal.measure === "damage" ? "damage" : goal.measure === "hits" ? `hits of ≥ ${goal.minHit ?? 0} damage` : "kills"} on {goal.enemies?.length === 1 ? "its enemy" : `any of ${goal.enemies?.length ?? 0} eligible enemies`}
+            {goal.measure === "damage" ? "damage" : goal.measure === "hits" ? `hits of ≥ ${goal.minHit ?? 0} damage` : goal.measure === "evades" ? "enemy attacks evaded" : "kills"} on {goal.enemies?.length === 1 ? "its enemy" : `any of ${goal.enemies?.length ?? 0} eligible enemies`}
             {goal.style || goal.stance ? ` (${[goal.style, goal.stance].filter(Boolean).map((id) => id!.slice(id!.indexOf(":") + 1)).join(", ")} only)` : ""}
           </span>
         </>

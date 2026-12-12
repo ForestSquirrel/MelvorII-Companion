@@ -1455,8 +1455,8 @@ export interface PlanGoal {
   /** Kill goals: only this combat style / attack stance (ids), when the task names them. */
   style?: string;
   stance?: string;
-  /** Kill goals: count kills (default), damage dealt, or hits of at least `minHit` damage. */
-  measure?: "kills" | "damage" | "hits";
+  /** Kill goals: count kills (default), damage dealt, hits of at least `minHit` damage, or enemy hits evaded. */
+  measure?: "kills" | "damage" | "hits" | "evades";
   /** Kill goals measured in "hits": the least damage one hit must deal to count. */
   minHit?: number;
   /** Technique goals: the Agility technique (id) to bring to `target`. */
@@ -1557,6 +1557,8 @@ export interface PlanStep {
   children: PlanStep[];
   /** An item step's quantity (its title's number): got from the bank, made, or missing. */
   quantity?: number;
+  /** A fight shared by several combat goals: goal id → what it advances of that goal (in its measure). Its hours are on the first of them in plan order. */
+  advances?: Record<string, number>;
 }
 
 /** An item no step could make: quantity, hours for one (and all) from scratch when known. */

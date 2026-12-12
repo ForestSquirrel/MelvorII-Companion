@@ -79,6 +79,7 @@ public sealed class Planner
     public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress = null)
     {
         var steps = new List<PlanStep>();
+        _killGoals = goals.OfType<KillGoal>().ToList();
         for (int i = 0; i < goals.Count; i++)
         {
             _cancel.ThrowIfCancellationRequested();
@@ -1280,18 +1281,24 @@ public sealed class Planner
     /// A combat mastery task's kills (or damage): the eligible enemy that gets it done in the fewest hours, its supplies
     /// counted, with the best loadout you own for the task's style and stance.
     /// </summary>
+    private static string KillWhat(KillGoal g) =>
+        g.Evades ? $"{g.Count:N0} evades" : g.MinHit is { } mh ? $"{g.Count:N0} hits of ≥ {mh:N0}" : g.Damage ? $"{g.Count:N0} damage" : $"{g.Count:N0} kills";
+
+    private static string KillTitle(KillGoal g) => g.Label is { } l ? $"{l} ({KillWhat(g)})" : $"Fight: {KillWhat(g)}";
+
     private PlanStep SolveKill(KillGoal g)
     {
-        string what = g.MinHit is { } mh ? $"{g.Count:N0} hits of ≥ {mh:N0}" : g.Damage ? $"{g.Count:N0} damage" : $"{g.Count:N0} kills";
-        var step = new PlanStep { GoalId = g.Id, Title = g.Label is { } l ? $"{l} ({what})" : $"Fight: {what}" };
+        var step = new PlanStep { GoalId = g.Id, Title = KillTitle(g) };
         if (g.Count <= 0) return step;
+        if (SharedFight(g, step)) return step;
         var fights = g.Enemies.Count == 0 ? [] : _rates.TaskFights(g.Enemies, g.Style, g.Stance, g.Damage, _inner, _cancel, g.MinHit);
         PlanCombatSource? best = null;
         double bestHours = double.PositiveInfinity, bestJudged = double.PositiveInfinity;
         foreach (var f in fights.SelectMany(Variants))
         {
-            // Per kill: 1 kill, its HP of damage, or (single hit) the big hits a kill brings on average.
-            double perKill = g.MinHit is not null ? (f.KillsPerHour > 0 ? f.BigHitsPerHour / f.KillsPerHour : 0) : g.Damage ? f.Hitpoints : 1;
+            // Per kill: 1 kill, its HP of damage, or (single hit / evades) the big hits or misses a kill brings on average.
+            double perKill = g.Evades ? (f.KillsPerHour > 0 ? f.EvadesPerHour / f.KillsPerHour : 0)
+                : g.MinHit is not null ? (f.KillsPerHour > 0 ? f.BigHitsPerHour / f.KillsPerHour : 0) : g.Damage ? f.Hitpoints : 1;
             if (!(f.KillsPerHour > 0) || !(perKill > 0)) continue;
             double kills = g.Count / perKill, hours = kills / f.KillsPerHour;
             double judged = UnitCost(1 / f.KillsPerHour, FightSupplies(Fed(f, hours), hours).Select(x => (x.Id, x.Need / kills)), kills) * kills;
@@ -1304,6 +1311,7 @@ public sealed class Planner
             step.Reached = false;
             step.Notes.Add(g.Enemies.Count == 0 ? "No enemy in an area you can enter fits this task."
                 : g.MinHit is { } need ? $"No loadout you own hits any eligible enemy you can reach for {need:N0}+ damage{StyleText(g)}."
+                : g.Evades ? $"No eligible enemy you can reach attacks you and misses with the best loadout you own{StyleText(g)}."
                 : $"None of the eligible enemies you can reach is killed with the best loadout you own{StyleText(g)}.");
             return step;
         }
@@ -1314,9 +1322,155 @@ public sealed class Planner
         Fight(step, best, bestHours, g.Id, 0, []);
         return step;
 
-        static string StyleText(KillGoal g) =>
-            g.Style is null && g.Stance is null ? "" : $" ({string.Join(", ", new[] { g.Style, g.Stance }.OfType<string>().Select(Short))} only)";
-        static string Short(string id) => id[(id.IndexOf(':') + 1)..];
+    }
+
+    private static string StyleText(KillGoal g) => StyleText(g.Style, g.Stance);
+
+    private static string StyleText(string? style, string? stance) =>
+        style is null && stance is null ? "" : $" ({string.Join(", ", new[] { style, stance }.OfType<string>().Select(Short))} only)";
+
+    private static string Short(string id) => id[(id.IndexOf(':') + 1)..];
+
+    // ---- concurrent combat goals ----
+
+    private IReadOnlyList<KillGoal> _killGoals = [];
+    private CombatPlan? _combat;
+    private bool _combatTried;
+    /// <summary>Why the plan's combat goals were not planned together (they were searched together, separate fights won).</summary>
+    private string? _combatNote;
+    private readonly Dictionary<string, PlanCombatSource> _combatFights = new(StringComparer.Ordinal);
+
+    /// <summary>Most compatible-goal searches (beyond one per goal) when several combat goals are planned together.</summary>
+    private const int JointSearches = 6;
+
+    /// <summary>
+    /// A kill goal that shares fights with the plan's other combat goals: its step gets the fight blocks of the joint
+    /// schedule (<see cref="CombatSchedule"/>) that advance it; a block's hours go to the first goal in plan order it
+    /// advances, the others list it without hours. False: planned on its own (fewer than two combat goals, or no fight
+    /// advances two of them).
+    /// </summary>
+    private bool SharedFight(KillGoal g, PlanStep step)
+    {
+        if (!_combatTried)
+        {
+            _combatTried = true;
+            _combat = ScheduleCombat();
+        }
+        if (_combat is null)
+        {
+            if (_combatNote is { } note) step.Notes.Add(note);
+            return false;
+        }
+        var blocks = _combat.Blocks.Where(b => b.Advances.ContainsKey(g.Id)).ToList();
+        if (blocks.Count == 0) return false;
+        var order = _killGoals.Select((k, i) => (k.Id, i)).ToDictionary(x => x.Id, x => x.i, StringComparer.Ordinal);
+        var byId = _killGoals.ToDictionary(k => k.Id, StringComparer.Ordinal);
+        foreach (var b in blocks)
+        {
+            var f = _combatFights[b.Config.Key];
+            string owner = b.Advances.Keys.OrderBy(id => order.GetValueOrDefault(id, int.MaxValue)).First();
+            var target = blocks.Count == 1 ? step : new PlanStep { GoalId = g.Id, Title = $"Fight {f.Name}{StyleText(b.Config.Style, b.Config.Stance)}" };
+            if (owner == g.Id) Fight(target, f, b.Hours, g.Id, 0, []);
+            else
+            {
+                target.Enemy = f.EnemyId;
+                target.FightLoadout = f.Loadout;
+                target.Kills += f.KillsPerHour * b.Hours;
+                target.Notes.Add($"Fought once, as part of \"{KillTitle(byId[owner])}\": this goal advances in the same fight, so it adds no time here.");
+            }
+            foreach (var (id, amount) in b.Advances) target.Advances[id] = amount;
+            if (b.Advances.Count > 1)
+                target.Notes.Add("One fight for several goals: " + string.Join("; ", b.Advances.Select(kv =>
+                    $"{(byId.TryGetValue(kv.Key, out var k) ? k.Label ?? KillWhat(k) : kv.Key)}: {kv.Value:N0} {(byId.TryGetValue(kv.Key, out var m) ? m.Measure : "")}")) + ".");
+            if (blocks.Count == 1) step.Title = $"{step.Title}: {f.Name}";
+            else step.Children.Add(target);
+        }
+        step.Notes.Add($"Planned together with the plan's other combat goals{StyleText(g)}: the fights chosen meet every goal's count in the least total time.");
+        return true;
+    }
+
+    private CombatTarget Target(KillGoal k) =>
+        new(k.Id, k.Count, k.Measure, k.Enemies.ToHashSet(StringComparer.Ordinal), k.Style, k.Stance, k.MinHit);
+
+    private static bool Compatible(KillGoal a, KillGoal b) =>
+        (a.Style is null || b.Style is null || a.Style == b.Style)
+        && (a.Stance is null || b.Stance is null || a.Stance == b.Stance)
+        && (a.MinHit is null || b.MinHit is null || a.MinHit == b.MinHit);
+
+    /// <summary>
+    /// The joint schedule of the plan's kill goals: fights searched per goal and per largest set of compatible goals
+    /// (style, stance and single-hit threshold agree, an enemy in common), then <see cref="CombatSchedule.Solve"/>. Null
+    /// when fewer than two goals or no fight advances two of them.
+    /// </summary>
+    private CombatPlan? ScheduleCombat()
+    {
+        var kills = _killGoals.Where(k => k.Count > 0 && k.Enemies.Count > 0).ToList();
+        if (kills.Count < 2) return null;
+        var searches = kills.Select(k => (Enemies: (IReadOnlyList<string>)k.Enemies, k.Style, k.Stance, k.MinHit, k.Damage)).ToList();
+        foreach (var group in CompatibleGroups(kills).Take(JointSearches))
+        {
+            var enemies = group.Select(k => (IEnumerable<string>)k.Enemies).Aggregate((a, b) => a.Intersect(b, StringComparer.Ordinal)).ToList();
+            searches.Add((enemies, group.Select(k => k.Style).FirstOrDefault(s => s is not null), group.Select(k => k.Stance).FirstOrDefault(s => s is not null),
+                group.Select(k => k.MinHit).FirstOrDefault(m => m is not null), group.Any(k => k.Damage)));
+        }
+        var configs = new Dictionary<string, CombatConfig>(StringComparer.Ordinal);
+        foreach (var s in searches)
+            foreach (var f in _rates.TaskFights(s.Enemies, s.Style, s.Stance, s.Damage, _inner, _cancel, s.MinHit))
+            {
+                if (BestVariant(f) is not var (v, factor)) continue;
+                string key = $"{v.EnemyId}|{s.Style}|{s.Stance}|{s.MinHit}|{v.Loadout}";
+                if (configs.ContainsKey(key)) continue;
+                configs[key] = new CombatConfig(key, v.EnemyId, s.Style, s.Stance, s.MinHit, v.KillsPerHour, v.KillsPerHour * v.Hitpoints,
+                    v.BigHitsPerHour, v.EvadesPerHour, factor);
+                _combatFights[key] = v;
+            }
+        var targets = kills.Select(Target).ToList();
+        var plan = CombatSchedule.Solve(targets, configs.Values.ToList());
+        if (plan.Blocks.Any(b => b.Advances.Count > 1)) return plan;
+        int joint = configs.Values.Count(c => targets.Count(t => CombatSchedule.Rate(c, t) > 0) > 1);
+        _combatNote = joint > 0
+            ? $"Fights that count for several of the plan's combat goals at once were searched too ({joint} found): separate fights are sooner here."
+            : "No fight you can do counts for two of the plan's combat goals at once (enemy, style and stance don't overlap), so each has its own.";
+        return null;
+    }
+
+    /// <summary>Largest sets (2+) of pairwise compatible kill goals with an enemy in common, largest first.</summary>
+    private static List<List<KillGoal>> CompatibleGroups(List<KillGoal> kills)
+    {
+        int n = Math.Min(kills.Count, 10);
+        var sets = new List<int>();
+        for (int mask = 1; mask < 1 << n; mask++)
+        {
+            if (int.PopCount(mask) < 2) continue;
+            var members = Enumerable.Range(0, n).Where(i => (mask & 1 << i) != 0).Select(i => kills[i]).ToList();
+            bool ok = true;
+            for (int i = 0; i < members.Count && ok; i++)
+                for (int j = i + 1; j < members.Count && ok; j++)
+                    ok = Compatible(members[i], members[j]);
+            if (!ok || !members.Select(k => (IEnumerable<string>)k.Enemies).Aggregate((a, b) => a.Intersect(b, StringComparer.Ordinal)).Any()) continue;
+            sets.Add(mask);
+        }
+        return sets.Where(m => !sets.Any(o => o != m && (o & m) == m)).OrderByDescending(int.PopCount)
+            .Select(m => Enumerable.Range(0, n).Where(i => (m & 1 << i) != 0).Select(i => kills[i]).ToList()).ToList();
+    }
+
+    /// <summary>
+    /// A fight's variant (<see cref="Variants"/>) with the fewest hours a kill counting its supplies made, and its raw
+    /// rate over that (the scheduler's <see cref="CombatConfig.Factor"/>); null when it kills nothing.
+    /// </summary>
+    private (PlanCombatSource Fight, double Factor)? BestVariant(PlanCombatSource f)
+    {
+        (PlanCombatSource, double)? best = null;
+        double bestJudged = double.PositiveInfinity;
+        foreach (var v in Variants(f))
+        {
+            if (!(v.KillsPerHour > 0)) continue;
+            double perKill = 1 / v.KillsPerHour;
+            double judged = UnitCost(perKill, FightSupplies(Fed(v, 1), 1).Select(x => (x.Id, x.Need / v.KillsPerHour)), v.KillsPerHour);
+            double factor = double.IsFinite(judged) && judged > 0 ? Math.Min(1, perKill / judged) : 1e-3;
+            if (best is null || judged < bestJudged) (best, bestJudged) = ((v, factor), judged);
+        }
+        return best;
     }
 
     /// <summary>

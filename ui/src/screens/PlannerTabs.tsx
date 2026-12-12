@@ -14,8 +14,7 @@ import {
   usePlan,
   type PlanTab,
 } from "../data/planStore";
-import { formatHours } from "../lib/format";
-import { GOAL_KINDS, newGoal, tabName, type TabStats } from "./plannerLogic";
+import { GOAL_KINDS, newGoal, planHours, tabName, type TabStats } from "./plannerLogic";
 
 // ---- popover ------------------------------------------------------------------------------------------------------
 
@@ -235,7 +234,7 @@ export function GoalTabs({
                 <GoalDot color={t.meta.color} />
                 <span className="planner-tab-label">{name}</span>
                 {s?.now ? <span className="planner-tab-now" title="You're doing this now">▶</span> : null}
-                {s?.planned ? <span className="planner-tab-time">{formatHours(s.hours)}</span> : null}
+                {s?.planned ? <span className="planner-tab-time">{planHours(s.hours)}</span> : null}
               </span>
               <span className="planner-tab-track" aria-hidden="true">
                 <span style={{ width: `${((s?.fraction ?? 0) * 100).toFixed(1)}%`, background: t.meta.color }} />

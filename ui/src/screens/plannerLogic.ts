@@ -1,7 +1,7 @@
 import { createContext } from "react";
 import type { CalcSkill, ItemSummary, PlanGoal, PlanStep, PlanTrackNode, TrainSpot } from "../api/types";
 import { newGoalId, type PlanTab } from "../data/planStore";
-import { formatNumber } from "../lib/format";
+import { formatHours, formatNumber } from "../lib/format";
 
 type Lookup = (id: string, type?: "Item" | "Pet") => ItemSummary | undefined;
 
@@ -199,4 +199,9 @@ export function newGoal(kind: PlanGoal["kind"], skills: CalcSkill[]): PlanGoal {
     default:
       return { id: newGoalId(), kind: "note", text: "" };
   }
+}
+
+/** A goal's time; exactly none (its fights are counted on another goal) reads "0 min", not formatHours' 1 min floor. */
+export function planHours(h: number): string {
+  return h <= 1e-9 ? "0 min" : formatHours(h);
 }

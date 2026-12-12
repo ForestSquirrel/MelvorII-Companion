@@ -6,7 +6,7 @@ import { useGameData } from "../data/GameDataContext";
 import { addGoalTab, computePlan, newGoalId, selectTab, type PlanTab } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { Quantities } from "./PlannerCommon";
-import { n, tabName, type TabStats } from "./plannerLogic";
+import { n, planHours, tabName, type TabStats } from "./plannerLogic";
 import { GoalDot } from "./PlannerTabs";
 
 /**
@@ -105,7 +105,7 @@ export function PlannerOverview({
               <button key={t.id} type="button" className="planner-legend-item" onClick={() => selectTab(t.id)}>
                 <GoalDot color={t.meta.color} />
                 {i + 1}. {tabName(t, skills, lookup)}
-                <span className="planner-hint">{stats.get(t.id)?.planned ? formatHours(stats.get(t.id)!.hours) : "—"}</span>
+                <span className="planner-hint">{stats.get(t.id)?.planned ? planHours(stats.get(t.id)!.hours) : "—"}</span>
               </button>
             ))}
           </div>

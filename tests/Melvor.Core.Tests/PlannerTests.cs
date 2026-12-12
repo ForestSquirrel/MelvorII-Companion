@@ -377,6 +377,81 @@ public class PlannerTests
         Assert.Equal(0.5, p.Goals["b"], 6);
     }
 
+    private const string Def = "MelvorBase:Defensive", Foc = "MelvorBase:Focused", Mag = "MelvorBase:Magic";
+
+    private static CombatTarget T(string id, double need, string measure, string? style = null, string? stance = null, params string[] enemies) =>
+        new(id, need, measure, (enemies.Length == 0 ? ["golem"] : enemies).ToHashSet(StringComparer.Ordinal), style, stance);
+
+    [Fact]
+    public void Combat_schedule_runs_one_block_when_one_configuration_covers_every_target()
+    {
+        // Defence: evade 1,000 attacks (any style); Defence: 200 kills with Focused stance; Magic: 300 kills with Magic.
+        var targets = new[] { T("evade", 1000, "evades"), T("focused", 200, "kills", stance: Foc), T("magic", 300, "kills", style: Mag) };
+        var configs = new[]
+        {
+            new CombatConfig("golem|magic|focused", "golem", Mag, Foc, null, 100, 0, 0, 400),
+            new CombatConfig("golem|any", "golem", null, null, null, 150, 0, 0, 500),
+            new CombatConfig("golem|magic", "golem", Mag, null, null, 90, 0, 0, 300),
+        };
+        var plan = CombatSchedule.Solve(targets, configs);
+        var block = Assert.Single(plan.Blocks);
+        Assert.Equal("golem|magic|focused", block.Config.Key);
+        Assert.Equal(3, block.Hours, 6); // Magic's 300 kills at 100/h; the evades and Focused kills are done before.
+        Assert.Equal(1000, block.Advances["evade"], 6);
+        Assert.Equal(200, block.Advances["focused"], 6);
+        Assert.Equal(300, block.Advances["magic"], 6);
+        Assert.Empty(plan.Unreachable);
+    }
+
+    [Fact]
+    public void Combat_schedule_keeps_separate_blocks_when_no_configuration_covers_two_targets()
+    {
+        var targets = new[] { T("a", 100, "kills", enemies: "golem"), T("b", 100, "kills", enemies: "dragon"), T("c", 5, "kills", enemies: "nowhere") };
+        var configs = new[]
+        {
+            new CombatConfig("golem", "golem", null, null, null, 50, 0, 0, 0),
+            new CombatConfig("dragon", "dragon", null, null, null, 10, 0, 0, 0),
+        };
+        var plan = CombatSchedule.Solve(targets, configs);
+        Assert.Equal(2, plan.Blocks.Count);
+        Assert.All(plan.Blocks, b => Assert.Single(b.Advances));
+        Assert.Equal(12, plan.Blocks.Sum(b => b.Hours), 6);
+        Assert.Equal(["c"], plan.Unreachable);
+    }
+
+    [Fact]
+    public void Combat_schedule_puts_incompatible_stances_in_different_blocks()
+    {
+        var targets = new[] { T("focused", 100, "kills", stance: Foc), T("defensive", 100, "kills", stance: Def) };
+        var configs = new[]
+        {
+            new CombatConfig("f", "golem", null, Foc, null, 50, 0, 0, 0),
+            new CombatConfig("d", "golem", null, Def, null, 25, 0, 0, 0),
+            new CombatConfig("any", "golem", null, null, null, 1000, 0, 0, 0),
+        };
+        var plan = CombatSchedule.Solve(targets, configs);
+        Assert.Equal(["f", "d"], plan.Blocks.Select(b => b.Config.Key));
+        Assert.Equal(6, plan.Blocks.Sum(b => b.Hours), 6);
+    }
+
+    [Fact]
+    public void Two_compatible_kill_goals_share_one_fight_counted_once()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("golem", "Golem", 100, D(), D(), D()) { EvadesPerHour = 400 });
+        var plan = new Planner(rates, Xp(), D()).Run(
+        [
+            new KillGoal("kills", ["golem"], 300, null, null, false, "Kill"),
+            new KillGoal("evades", ["golem"], 800, null, null, false, "Evade") { Evades = true },
+        ]);
+        Assert.Equal(3, plan.TotalHours, 6);
+        Assert.Equal(3, plan.Steps[0].TotalHours, 6);
+        Assert.Equal(0, plan.Steps[1].TotalHours, 6);
+        Assert.Equal("golem", plan.Steps[1].Enemy);
+        Assert.Equal(300, plan.Steps[0].Advances["kills"], 6);
+        Assert.Equal(800, plan.Steps[1].Advances["evades"], 6);
+    }
+
     [Fact]
     public void Locked_action_is_reported_not_reached()
     {

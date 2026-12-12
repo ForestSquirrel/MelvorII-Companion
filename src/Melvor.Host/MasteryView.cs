@@ -173,8 +173,9 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             || !goal.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object
             || !d.TryGetProperty("Component", out var comp) || Str(comp, "Entity") != "MelvorBase:Combat") return null;
         bool damage = Str(goal, "Type") == "MelvorBase:CombatDamageEnemy";
+        bool evades = Str(goal, "Type") == "MelvorBase:CombatEvadeAttacks";
         int? minHit = Str(goal, "Type") == "MelvorBase:CombatSingleHitDamage" && Num(d, "MinDamage") is > 0 and var md ? (int)md : null;
-        if (!damage && minHit is null && Str(goal, "Type") != "MelvorBase:CombatKillEnemy") return null;
+        if (!damage && !evades && minHit is null && Str(goal, "Type") != "MelvorBase:CombatKillEnemy") return null;
         var conds = d.TryGetProperty("Conditions", out var c) && c.ValueKind == JsonValueKind.Array ? c : default;
         IEnumerable<GameObject> eligible = Str(d, "Enemy") is { } id ? (Data.Get("Enemy", id) is { } one ? [one] : [])
             : Data.OfType("Enemy").Where(e => lk.Locations.AreasOf(e.Id).Count > 0 && enemies.MatchesEnemyConditions(e, conds));
@@ -195,7 +196,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
                     case { } t: other.Add(Skills.Name(t)); break;
                 }
             }
-        return new CombatTaskGoal(eligible.Select(e => e.Id).ToList(), style, stance, damage, other) { MinHit = minHit };
+        return new CombatTaskGoal(eligible.Select(e => e.Id).ToList(), style, stance, damage, other) { MinHit = minHit, Evades = evades };
     }
 
     /// <summary>The eligible-enemies table for a combat mastery task (null: no such task or not an enemy goal).</summary>
@@ -579,4 +580,5 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
 public sealed record CombatTaskGoal(IReadOnlyList<string> Enemies, string? Style, string? Stance, bool Damage, IReadOnlyList<string> Unplanned)
 {
     public int? MinHit { get; init; }
+    public bool Evades { get; init; }
 }

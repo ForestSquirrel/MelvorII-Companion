@@ -266,5 +266,7 @@ export function indexTab(t: PlanTab, steps: Map<string, PlanStep>): TabIndex {
 
 /** Time for a merged row ("—" for rows with nothing to do but buy). */
 export function rowTime(r: FlatRow): string {
+  // A fight another goal's step counts the time of (concurrent combat goals).
+  if (r.hours <= 1e-9 && r.steps.some((s) => s.advances)) return "shared";
   return r.kind === "missing" ? "—" : formatHours(r.hours);
 }

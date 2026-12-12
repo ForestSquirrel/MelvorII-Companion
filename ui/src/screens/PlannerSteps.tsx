@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import type { PlanQuantity, PlanStep } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
-import { selectTab, type PlanTab } from "../data/planStore";
+import { planTabs, selectTab, usePlan, type PlanTab } from "../data/planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { phases, rowFraction, rowTime, type FlatLive, type FlatRow, type Ref, type TabIndex } from "./plannerFlat";
 import { GoalDot } from "./PlannerTabs";
@@ -227,6 +227,31 @@ function Notes({ rows }: { rows: FlatRow[] }) {
   ) : null;
 }
 
+const MEASURE: Record<string, string> = { kills: "kills", damage: "damage", hits: "big hits", evades: "evades" };
+
+/** A fight shared by several combat goals: what it advances of each (one counter per goal, ticking together). */
+function FightBlock({ row }: { row: FlatRow }) {
+  const plan = usePlan();
+  const adv = new Map<string, number>();
+  for (const s of row.steps) for (const [id, v] of Object.entries(s.advances ?? {})) adv.set(id, (adv.get(id) ?? 0) + v);
+  if (adv.size < 2) return null;
+  const tabs = planTabs(plan.goals, plan.meta);
+  return (
+    <div className="planner-fight-block" data-help="planner.fightBlock">
+      <span className="planner-hint">One fight for {adv.size} goals:</span>
+      {[...adv].map(([id, v]) => {
+        const goal = plan.goals.find((g) => g.id === id);
+        const tab = tabs.find((t) => t.goals.some((g) => g.id === id));
+        return (
+          <span key={id} className="planner-fight-counter">
+            {tab ? <GoalDot color={tab.meta.color} /> : null} {goal?.label ?? "Fight"} <b>{formatNumber(Math.round(v))}</b> {MEASURE[goal?.measure ?? "kills"]}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 function StepRow({
   no,
   row: r,
@@ -329,6 +354,7 @@ function StepRow({
           {r.kind === "missing" && missing[0] ? <span className="planner-step-qty">×{formatNumber(qty(missing[0].quantity))}</span> : null}
         </div>
         {sub.length ? <div className="planner-step-sub">{sub.flatMap((x, i) => (i ? [<span key={`s${i}`}> · </span>, x] : [x]))}</div> : null}
+        <FightBlock row={r} />
         {open && settingsStep ? <div className="planner-flat-settings">{renderSettings(settingsStep)}</div> : null}
       </div>
       <div className="planner-step-side">
