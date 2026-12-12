@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { bundledHelp, loadHelp } from "./helpText";
+import { bundledHelp, loadHelp, type HelpEntry, type HelpSide } from "./helpText";
 import { placeOne, type Placed, type Rect } from "./layout";
 
 const DELAY = 400; // ms of hover before the hint shows
@@ -12,6 +12,7 @@ interface Shown {
   data?: string;
   /** The help file's hover line. */
   help?: string;
+  side?: HelpSide;
   rect: Rect;
 }
 
@@ -22,7 +23,7 @@ interface Target {
   titled?: HTMLElement;
 }
 
-function targetOf(from: Element | null, hovers: Map<string, string>): Target | undefined {
+function targetOf(from: Element | null, hovers: Map<string, unknown>): Target | undefined {
   if (!from || from.closest(".help-overlay, .hover-hint")) return undefined;
   let hook: HTMLElement | undefined;
   let titled: HTMLElement | undefined;
@@ -104,7 +105,7 @@ export function HoverHint({ paused }: { paused: boolean }) {
     const show = (t: Target) => {
       const key = t.hook?.getAttribute("data-help") ?? undefined;
       const data = t.titled ? (t.titled.getAttribute("title") ?? t.titled.getAttribute("data-hint-title") ?? undefined) : undefined;
-      const help = key ? hovers.get(key) : undefined;
+      const help = key ? hovers.get(key)?.text : undefined;
       if (!data && !help) return;
       const r = t.anchor.getBoundingClientRect();
       setPlaced(undefined);
@@ -113,6 +114,7 @@ export function HoverHint({ paused }: { paused: boolean }) {
         label: t.hook?.getAttribute("data-help-label") ?? undefined,
         data,
         help,
+        side: key ? hovers.get(key)?.side : undefined,
         rect: { x: r.left, y: r.top, w: r.width, h: r.height },
       });
     };
@@ -163,7 +165,7 @@ export function HoverHint({ paused }: { paused: boolean }) {
   useLayoutEffect(() => {
     if (!shown || placed || !card.current) return;
     const size = { w: card.current.offsetWidth, h: card.current.offsetHeight };
-    setPlaced(placeOne({ key: shown.key, rect: shown.rect, side: "bottom", size }, { w: window.innerWidth, h: window.innerHeight }));
+    setPlaced(placeOne({ key: shown.key, rect: shown.rect, side: shown.side ?? "bottom", size }, { w: window.innerWidth, h: window.innerHeight }));
   }, [shown, placed]);
 
   if (!shown) return null;
@@ -182,6 +184,6 @@ export function HoverHint({ paused }: { paused: boolean }) {
   );
 }
 
-function hoverMap(entries: { key: string; hover?: string }[]): Map<string, string> {
-  return new Map(entries.filter((e) => e.hover).map((e) => [e.key, e.hover!]));
+function hoverMap(entries: HelpEntry[]): Map<string, { text: string; side?: HelpSide }> {
+  return new Map(entries.filter((e) => e.hover).map((e) => [e.key, { text: e.hover!, side: e.side }]));
 }

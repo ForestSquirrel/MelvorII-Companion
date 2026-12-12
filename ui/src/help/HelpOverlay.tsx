@@ -1,12 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { HelpPanel, type PanelRow } from "./HelpPanel";
 import { bundledHelp, loadHelp, type HelpEntry, type HelpText } from "./helpText";
-import { layoutBubbles, type Placed, type Rect } from "./layout";
+import { overlaps, placeOne, type Placed, type Rect } from "./layout";
 
 const PAD = 4; // spotlight around the target
+const MARKER = 18; // marker size (px)
+const PANEL_W = 360;
+const PANEL_TAB_W = 40; // the collapsed panel's tab
+const ADVANCED_KEY = "help.advanced";
 
-/** The part of an element you can see: inside the window and every scrolling ancestor; undefined when hidden. */
-function visibleRect(el: Element): Rect | undefined {
+/**
+ * The part of an element you can see: inside the window (left of the help panel) and every scrolling ancestor;
+ * undefined when hidden.
+ */
+function visibleRect(el: Element, right: number): Rect | undefined {
   if (el.closest(".help-overlay")) return undefined;
   if (typeof el.checkVisibility === "function" && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return undefined;
   const r = el.getBoundingClientRect();
@@ -25,19 +33,20 @@ function visibleRect(el: Element): Rect | undefined {
   }
   l = Math.max(l, 0);
   t = Math.max(t, 0);
-  rt = Math.min(rt, window.innerWidth);
+  rt = Math.min(rt, right);
   b = Math.min(b, window.innerHeight);
   return rt - l >= 4 && b - t >= 4 ? { x: l, y: t, w: rt - l, h: b - t } : undefined;
 }
 
-interface Found {
+/** A tip and where its element is: the first visible match (rect), else the first match at all (el only). */
+interface Spot {
   entry: HelpEntry;
-  rect: Rect;
+  el?: Element;
+  rect?: Rect;
 }
 
-/** Entries whose target is on screen: the first visible match of each (a bad selector is reported). */
-function discover(entries: HelpEntry[], problems: string[]): Found[] {
-  const out: Found[] = [];
+function discover(entries: HelpEntry[], right: number, problems: string[]): Spot[] {
+  const out: Spot[] = [];
   for (const entry of entries) {
     if (!entry.tip) continue; // hover-only: shown on hover, not in help mode
     let els: NodeListOf<Element>;
@@ -47,35 +56,96 @@ function discover(entries: HelpEntry[], problems: string[]): Found[] {
       problems.push(`"${entry.key}": "${entry.target}" isn't a valid CSS selector.`);
       continue;
     }
+    let spot: Spot = { entry, el: [...els].find((e) => !e.closest(".help-overlay")) };
     for (const el of els) {
-      const rect = visibleRect(el);
+      const rect = visibleRect(el, right);
       if (rect) {
-        out.push({ entry, rect });
+        spot = { entry, el, rect };
         break;
       }
     }
+    out.push(spot);
   }
   return out;
 }
 
+/** Visible tips in document order of their elements, then the rest (by element, then file order). */
+function inDocumentOrder(spots: Spot[]): Spot[] {
+  const byEl = (a: Spot, b: Spot) => {
+    if (!a.el || !b.el) return a.el ? -1 : b.el ? 1 : 0;
+    if (a.el === b.el) return 0;
+    return a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+  };
+  return [...spots.filter((s) => s.rect).sort(byEl), ...spots.filter((s) => !s.rect).sort(byEl)];
+}
+
+/** Marker boxes: each on its target's top-right corner; one that would cover an earlier marker moves left (then down). */
+function markerBoxes(rects: Rect[], right: number): Rect[] {
+  const out: Rect[] = [];
+  for (const r of rects) {
+    let x = Math.min(Math.max(r.x + r.w - MARKER / 2, 2), right - MARKER - 2);
+    let y = Math.min(Math.max(r.y - MARKER / 2, 2), window.innerHeight - MARKER - 2);
+    for (let i = 0; i < 24 && out.some((o) => overlaps(o, { x, y, w: MARKER, h: MARKER })); i++) {
+      x -= MARKER + 2;
+      if (x < 2) {
+        x = Math.min(Math.max(r.x + r.w - MARKER / 2, 2), right - MARKER - 2);
+        y += MARKER + 2;
+      }
+    }
+    out.push({ x, y, w: MARKER, h: MARKER });
+  }
+  return out;
+}
+
+function loadAdvanced(): boolean {
+  try {
+    return localStorage.getItem(ADVANCED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export interface HelpOverlayProps {
+  /** The active screen (the shell's route id) and its name, for the panel. */
+  screen: string;
+  screenLabel: string;
+  /** Opened from a link (data-help-open="<screen>#<key>"): a tip to open, or "about". */
+  initialFocus?: string;
+  onClose: () => void;
+}
+
 /**
- * Help mode: the app dimmed and unresponsive, every element with help text that is on screen lit up with a bubble
- * pointing at it. Any click, Esc (or F1, handled by the shell) closes it.
+ * Help mode: the app dimmed and unresponsive; every element with a tip on screen outlined with a small numbered
+ * marker. Hovering, focusing or clicking a marker opens its bubble (one at a time). A panel on the right explains the
+ * screen and lists all its tips. Clicking the dimmed background or Esc (or F1, handled by the shell) closes it.
  */
-export function HelpOverlay({ onClose }: { onClose: () => void }) {
+export function HelpOverlay({ screen, screenLabel, initialFocus, onClose }: HelpOverlayProps) {
   // The built-in text at once; the user's override files replace it when they arrive (usually before the first paint).
   const [text, setText] = useState<HelpText>(bundledHelp);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
-  const [found, setFound] = useState<{ items: Found[]; problems: string[] }>();
-  const [placed, setPlaced] = useState<Placed[]>();
-  const bubbles = useRef(new Map<string, HTMLDivElement>());
-  const footer = useRef<HTMLDivElement>(null);
+  const [advanced, setAdvancedState] = useState(loadAdvanced);
+  const [collapsed, setCollapsed] = useState(false);
+  const [spots, setSpots] = useState<{ items: Spot[]; problems: string[] }>({ items: [], problems: [] });
+  const [open, setOpen] = useState<string | undefined>(initialFocus && initialFocus !== "about" ? initialFocus : undefined);
+  const [hot, setHot] = useState<string>(); // spotlighted from the panel
+  const [focus, setFocus] = useState<{ key: string; seq: number }>();
+  const [placed, setPlaced] = useState<Placed>();
+  const bubble = useRef<HTMLDivElement>(null);
+  const right = view.w - (collapsed ? PANEL_TAB_W : PANEL_W);
+
+  const setAdvanced = (on: boolean) => {
+    setAdvancedState(on);
+    try {
+      localStorage.setItem(ADVANCED_KEY, on ? "1" : "0");
+    } catch {
+      /* storage unavailable: still applies for this session */
+    }
+  };
 
   useEffect(() => {
     let live = true;
     void loadHelp().then((t) => {
-      // Only re-lay out when the overrides changed something.
-      if (live && (t.problems.length > 0 || JSON.stringify(t.entries) !== JSON.stringify(bundledHelp().entries))) setText(t);
+      if (live && (t.problems.length > 0 || JSON.stringify(t) !== JSON.stringify(bundledHelp()))) setText(t);
     });
     return () => {
       live = false;
@@ -99,62 +169,100 @@ export function HelpOverlay({ onClose }: { onClose: () => void }) {
     };
   }, [onClose]);
 
-  // Find the targets on screen, then measure the bubbles and lay them out, before the first paint.
+  // Find the targets, before the first paint; again when the app changes or scrolls (nothing re-renders unless a
+  // target moved).
   const signature = useRef("");
   const rescan = useCallback(
     (force: boolean) => {
       const problems = [...text.problems];
-      const items = discover(text.entries, problems);
-      const sig = items.map((f) => `${f.entry.key}@${Math.round(f.rect.x)},${Math.round(f.rect.y)},${Math.round(f.rect.w)},${Math.round(f.rect.h)}`).join("|");
+      const items = discover(text.entries, right, problems);
+      const sig = items.map((s) => (s.rect ? `${s.entry.key}@${Math.round(s.rect.x)},${Math.round(s.rect.y)},${Math.round(s.rect.w)},${Math.round(s.rect.h)}` : s.entry.key)).join("|");
       if (!force && sig === signature.current) return;
       signature.current = sig;
-      setFound({ items, problems });
-      setPlaced(undefined);
+      setSpots({ items, problems });
     },
-    [text],
+    [text, right],
   );
   useLayoutEffect(() => rescan(true), [rescan, view]);
 
-  // A screen still loading when Help opened: look again (at most every 200 ms; nothing moves unless the targets
-  // did) when the app's content changes.
   useEffect(() => {
     const root = document.querySelector(".app-shell");
-    if (!root) return;
     let t: number | undefined;
-    const obs = new MutationObserver(() => {
+    let frame: number | undefined;
+    const later = () => {
       t ??= window.setTimeout(() => {
         t = undefined;
         rescan(false);
       }, 200);
-    });
-    obs.observe(root, { childList: true, subtree: true });
+    };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".help-overlay")) return;
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        rescan(false);
+      });
+    };
+    const obs = new MutationObserver(later);
+    if (root) obs.observe(root, { childList: true, subtree: true });
+    document.addEventListener("scroll", onScroll, true);
     return () => {
       obs.disconnect();
+      document.removeEventListener("scroll", onScroll, true);
       window.clearTimeout(t);
+      if (frame) cancelAnimationFrame(frame);
     };
   }, [rescan]);
 
-  useLayoutEffect(() => {
-    if (!found || placed) return;
-    const targets = found.items.map((f) => {
-      const el = bubbles.current.get(f.entry.key);
-      return { key: f.entry.key, rect: f.rect, side: f.entry.side, size: { w: el?.offsetWidth ?? 240, h: el?.offsetHeight ?? 60 } };
-    });
-    const f = footer.current?.getBoundingClientRect();
-    setPlaced(layoutBubbles(targets, view, f ? [{ x: f.x - 6, y: f.y - 6, w: f.width + 12, h: f.height + 12 }] : []));
-  }, [found, placed, view]);
+  // The tips this screen lists: its own, plus any other on screen (shared controls); advanced ones only when asked.
+  const { rows, counts, shown } = useMemo(() => {
+    const mine = inDocumentOrder(spots.items.filter((s) => s.entry.screen === screen || !!s.rect));
+    const counts = { basic: mine.filter((s) => s.entry.level !== "advanced").length, advanced: mine.filter((s) => s.entry.level === "advanced").length };
+    const listed = mine.filter((s) => advanced || s.entry.level !== "advanced");
+    let n = 0;
+    const rows: (PanelRow & { spot: Spot })[] = listed.map((s) => ({ entry: s.entry, visible: !!s.rect, n: s.rect ? ++n : 0, spot: s }));
+    return { rows, counts, shown: rows.filter((r) => r.visible) };
+  }, [spots, screen, advanced]);
+  const markers = useMemo(() => markerBoxes(shown.map((r) => r.spot.rect!), right), [shown, right]);
+  const openRow = shown.find((r) => r.entry.key === open);
+  const openRect = openRow?.spot.rect;
 
-  const at = new Map(placed?.map((p) => [p.key, p]));
-  const items = found?.items ?? [];
+  // Measure the open bubble, then place it beside its target (left of the panel), before the first paint.
+  const openSig = openRow && openRect ? `${openRow.entry.key}@${openRect.x},${openRect.y},${openRect.w},${openRect.h},${right}` : "";
+  useLayoutEffect(() => setPlaced(undefined), [openSig]);
+  useLayoutEffect(() => {
+    if (placed || !openRow || !openRect || !bubble.current) return;
+    const size = { w: bubble.current.offsetWidth, h: bubble.current.offsetHeight };
+    setPlaced(placeOne({ key: openRow.entry.key, rect: openRect, side: openRow.entry.side, size }, { w: right, h: view.h }));
+  }, [placed, openRow, openRect, right, view.h]);
+
+  // Opened from a link: bring its tip (or the guide) into view once the panel is there.
+  useEffect(() => {
+    if (initialFocus && initialFocus !== "about") setFocus({ key: initialFocus, seq: 0 });
+  }, [initialFocus]);
+
+  const showMore = (key: string) => {
+    setCollapsed(false);
+    setFocus((f) => ({ key, seq: (f?.seq ?? 0) + 1 }));
+  };
+  const goTo = (key: string) => {
+    const row = rows.find((r) => r.entry.key === key);
+    if (!row?.spot.el) return;
+    if (!row.visible) row.spot.el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    setOpen(key);
+  };
+
+  const holes = shown.map((r) => r.spot.rect!);
+  const label = (e: HelpEntry) => `Help: ${e.title ?? (e.tip!.length > 60 ? `${e.tip!.slice(0, 57)}…` : e.tip)}`;
 
   return createPortal(
     <div
       className="help-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Help: click anywhere to close"
-      onClick={onClose}
+      role="presentation"
+      onClick={(e) => {
+        if (!(e.target as Element).closest(".help-marker, .help-bubble, .help-panel, .help-panel-tab")) onClose();
+      }}
       onContextMenu={(e) => {
+        if ((e.target as Element).closest(".help-panel")) return;
         e.preventDefault();
         onClose();
       }}
@@ -163,53 +271,69 @@ export function HelpOverlay({ onClose }: { onClose: () => void }) {
         <defs>
           <mask id="help-holes">
             <rect width="100%" height="100%" fill="white" />
-            {items.map((f) => (
-              <rect key={f.entry.key} x={f.rect.x - PAD} y={f.rect.y - PAD} width={f.rect.w + 2 * PAD} height={f.rect.h + 2 * PAD} rx={6} fill="black" />
+            {holes.map((r, i) => (
+              <rect key={i} x={r.x - PAD} y={r.y - PAD} width={r.w + 2 * PAD} height={r.h + 2 * PAD} rx={6} fill="black" />
             ))}
           </mask>
         </defs>
         <rect className="help-dim-fill" width="100%" height="100%" mask="url(#help-holes)" />
-        {items.map((f) => (
-          <rect key={f.entry.key} className="help-ring" x={f.rect.x - PAD} y={f.rect.y - PAD} width={f.rect.w + 2 * PAD} height={f.rect.h + 2 * PAD} rx={6} />
-        ))}
+        {shown.map((r) => {
+          const x = r.spot.rect!;
+          const cls = r.entry.key === hot ? "help-ring help-ring--hot" : r.entry.key === open ? "help-ring help-ring--open" : "help-ring";
+          return <rect key={r.entry.key} className={cls} x={x.x - PAD} y={x.y - PAD} width={x.w + 2 * PAD} height={x.h + 2 * PAD} rx={6} />;
+        })}
       </svg>
 
-      {items.map((f, i) => {
-        const p = at.get(f.entry.key);
-        return (
-          <div
-            key={f.entry.key}
-            ref={(el) => {
-              if (el) bubbles.current.set(f.entry.key, el);
-              else bubbles.current.delete(f.entry.key);
-            }}
-            className={p ? `help-bubble help-bubble--${p.side}` : "help-bubble help-bubble--measuring"}
-            style={p ? { left: p.box.x, top: p.box.y, animationDelay: `${Math.min(i * 30, 450)}ms`, ["--arrow" as string]: `${p.arrow}px` } : undefined}
-          >
-            {f.entry.title ? <strong className="help-bubble-title">{f.entry.title}</strong> : null}
-            <span className="help-bubble-text">{f.entry.tip}</span>
-            {f.entry.more ? <span className="help-bubble-more">{f.entry.more}</span> : null}
-          </div>
-        );
-      })}
+      {shown.map((r, i) => (
+        <button
+          key={r.entry.key}
+          type="button"
+          className={r.entry.key === open ? "help-marker help-marker--open" : r.entry.level === "advanced" ? "help-marker help-marker--adv" : "help-marker"}
+          style={{ left: markers[i].x, top: markers[i].y }}
+          aria-label={label(r.entry)}
+          aria-describedby={r.entry.key === open ? "help-bubble" : undefined}
+          aria-expanded={r.entry.key === open}
+          onPointerEnter={() => setOpen(r.entry.key)}
+          onFocus={() => setOpen(r.entry.key)}
+          onClick={() => setOpen(r.entry.key)}
+        >
+          {r.n}
+        </button>
+      ))}
 
-      <div className="help-footer" ref={footer}>
-        {items.length === 0 ? (
-          "No help for what's on screen here yet."
-        ) : (
-          <>
-            {items.length} {items.length === 1 ? "tip" : "tips"} on this screen
-          </>
-        )}{" "}
-        · click anywhere or press Esc to close
-        {found?.problems.length ? (
-          <ul className="help-problems" title="Problems in the help files">
-            {found.problems.map((p) => (
-              <li key={p}>{p}</li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
+      {openRow ? (
+        <div
+          ref={bubble}
+          id="help-bubble"
+          role="tooltip"
+          className={placed ? `help-bubble help-bubble--${placed.side}` : "help-bubble help-bubble--measuring"}
+          style={placed ? { left: placed.box.x, top: placed.box.y, ["--arrow" as string]: `${placed.arrow}px` } : undefined}
+        >
+          {openRow.entry.title ? <strong className="help-bubble-title">{openRow.entry.title}</strong> : null}
+          <span className="help-bubble-text">{openRow.entry.tip}</span>
+          {openRow.entry.more ? (
+            <button type="button" className="help-bubble-more-link" onClick={() => showMore(openRow.entry.key)}>
+              More ›
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <HelpPanel
+        title={text.screens[screen]?.title ?? screenLabel}
+        about={text.screens[screen]?.about}
+        rows={rows}
+        counts={counts}
+        advanced={advanced}
+        onAdvanced={setAdvanced}
+        problems={spots.problems}
+        focus={focus}
+        collapsed={collapsed}
+        onCollapsed={setCollapsed}
+        onRowHover={setHot}
+        onRowClick={goTo}
+        onClose={onClose}
+      />
     </div>,
     document.body,
   );
