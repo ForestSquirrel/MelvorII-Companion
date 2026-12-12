@@ -17,7 +17,7 @@ public sealed record PlanGoalDto(string Id, string Kind, string? Skill = null, i
     string? Text = null, string? Label = null, string? Group = null, string? GroupLabel = null, IReadOnlyList<string>? BestLoadout = null,
     Dictionary<string, string>? Sources = null, Dictionary<string, Dictionary<string, string>>? Options = null,
     IReadOnlyList<string>? Enemies = null, string? Style = null, string? Stance = null, string? Measure = null, string? Technique = null,
-    int? MinHit = null);
+    int? MinHit = null, bool? Overnight = null, bool? FightSupplies = null);
 
 /// <summary>A way to get a step's item: key (goal "sources" value), name, skill (rows), its icon, items per hour now, usable now.</summary>
 /// HoursPerUnit: hours per item with its inputs from scratch (what the planner compares); Kind: row, enemy, shop, open, upgrade;
@@ -33,7 +33,7 @@ public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill,
 /// </summary>
 public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false,
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool Overnight = false, bool FightSupplies = true,
-    PlanFarmingDto? Farming = null);
+    PlanFarmingDto? Farming = null, bool MergeShared = false);
 
 /// <summary>Farming for the plan: compost on every plot that takes it (null: none); plots per category id the plan may use (missing: every unlocked one).</summary>
 public sealed record PlanFarmingDto(string? Compost = null, Dictionary<string, int>? Plots = null);
@@ -79,7 +79,7 @@ public sealed record PlanStepDto(string GoalId, string Title, double Hours, doub
     IReadOnlyList<PlanQuantityDto> Consumed, IReadOnlyList<PlanQuantityDto> Produced, IReadOnlyList<PlanQuantityDto> Missing,
     IReadOnlyList<PlanQuantityDto> FromBank, IReadOnlyList<string> Notes, IReadOnlyList<PlanStepDto> Children,
     IReadOnlyList<CalcOptionDto>? Options = null, IReadOnlyList<PlanQuantityDto>? Free = null, IReadOnlyList<PlanQuantityDto>? Currencies = null,
-    double Wait = 0, string? Lane = null);
+    double Wait = 0, string? Lane = null, double Quantity = 0, IReadOnlyDictionary<string, double>? Advances = null);
 
 /// <summary>An item no step could make: how many, and the hours to get one (and all) from scratch when known.</summary>
 public sealed record PlanShoppingDto(ObjectRefDto Item, double Quantity, double? UnitHours, double? Hours);
@@ -93,7 +93,52 @@ public sealed record PlanResultDto(IReadOnlyList<PlanStepDto> Steps, double Tota
     IReadOnlyList<string> InputSkills, bool UsesCombat, string InputSignature, IReadOnlyDictionary<string, double> StartBank,
     IReadOnlyList<PlanQuantityDto>? Free = null, IReadOnlyList<PlanQuantityDto>? Currencies = null,
     IReadOnlyList<PlanPassiveDto>? Passive = null, IReadOnlyList<PlanUpkeepDto>? RanchUpkeep = null,
-    IReadOnlyList<PlanSkillChangeDto>? Techniques = null);
+    IReadOnlyList<PlanSkillChangeDto>? Techniques = null, IReadOnlyList<PlanDemandDto>? Demand = null,
+    IReadOnlyList<PlanSharedStepDto>? SharedSteps = null, PlanBaselineDto? Baseline = null, double? UnmergedHours = null);
+
+/// <summary>
+/// What the save held when the plan was computed: XP per skill (entity id) and the bank count of every item a step
+/// makes, spends or is about. Live progress (POST /api/plan/progress) is measured against it.
+/// </summary>
+public sealed record PlanBaselineDto(IReadOnlyDictionary<string, double> Xp, IReadOnlyDictionary<string, double> Bank);
+
+/// <summary>XP one plan step gains in a skill (entity id), from the XP it starts at in the plan.</summary>
+public sealed record PlanTrackXpDto(string Skill, double StartXp, double XpGained);
+
+/// <summary>
+/// One plan step for live progress: its path in the step tree ("0/2/1"), goal id, the item it is about, its own hours,
+/// and what it makes and spends itself (item id → quantity) and the XP it gains.
+/// </summary>
+public sealed record PlanTrackNodeDto(string Path, string GoalId, string? Item, double Hours, IReadOnlyDictionary<string, double> Produced,
+    IReadOnlyDictionary<string, double> Consumed, IReadOnlyList<PlanTrackXpDto> Xp);
+
+/// <summary>POST /api/plan/progress: a computed plan's steps and the baseline it was computed from.</summary>
+public sealed record PlanTrackRequestDto(IReadOnlyList<PlanTrackNodeDto> Nodes, PlanBaselineDto Baseline);
+
+/// <summary>
+/// Live progress against the current save: share done (0–1) per step path that can be measured and per goal id, and
+/// the save's XP per skill.
+/// </summary>
+public sealed record PlanTrackDto(IReadOnlyDictionary<string, double> Nodes, IReadOnlyDictionary<string, double> Goals, IReadOnlyDictionary<string, double> Xp);
+
+/// <summary>One goal's share of an item (see <see cref="PlanDemandShare"/>).</summary>
+public sealed record PlanDemandShareDto(double Need, double Bank, double Make, double Buy);
+
+/// <summary>
+/// An item across the plan's goals: goal key (the UI's goal tab: Group, else the goal's Id) → its need, bank, make and
+/// buy. In order of first appearance.
+/// </summary>
+public sealed record PlanDemandDto(ObjectRefDto Item, IReadOnlyDictionary<string, PlanDemandShareDto> PerGoal);
+
+/// <summary>One goal's part of a shared step: hours, actions, kills, and how many of its main item it makes.</summary>
+public sealed record PlanSharedShareDto(double Hours, double Actions, double Kills, double Quantity);
+
+/// <summary>
+/// A step two or more goals have (same calculator rows, enemy and loadout, or training spot), merged: what it does and
+/// each goal's part (goal key as in <see cref="PlanDemandDto"/>). Hours: all goals' together.
+/// </summary>
+public sealed record PlanSharedStepDto(string Key, string Title, ObjectRefDto? Item, ObjectRefDto? Row, string? SkillName, ObjectRefDto? Enemy,
+    IReadOnlyDictionary<string, PlanSharedShareDto> PerGoal, double Hours);
 
 /// <summary>What the save's pastures use over the plan's hours, by kind (Food, Treats, Maintenance, Replacements): not in the plan's steps.</summary>
 public sealed record PlanUpkeepDto(string Kind, IReadOnlyList<PlanQuantityDto> Items);
@@ -113,6 +158,9 @@ public sealed record PlanTaskDto(string TaskId, string Name, ObjectRefDto Skill,
 internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, ItemView items, SimView sim, MasteryView mastery, CombatView combat)
 {
     private readonly JobSlot<JobStatusDto<PlanResultDto>> _job = new();
+
+    /// <summary>Goal key of merged mode's shared-item goals (<see cref="PlanMerge"/>): they belong to no goal tab.</summary>
+    public const string SharedTab = "shared";
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
     {
@@ -136,11 +184,23 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
                 req.AlwaysBestLoadout, belts, Setup(req.Farming), bank);
             var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
-            var planner = new Planner(rates, state.Xp, bank, cancel, lists, req.Overnight, req.FightSupplies, save.Current.ReadAgilityTechniques());
-            var result = planner.Run(goals, p =>
+            var techniques = save.Current.ReadAgilityTechniques();
+            Action<PlanProgress> progress = p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
-                    p.Phase == "planning" ? p.Goals : p.Total, p.Fraction, 0, false, null, null)));
-            var dto = Dto(result, rates, goals, state);
+                    p.Phase == "planning" ? p.Goals : p.Total, p.Fraction, 0, false, null, null));
+            var result = new Planner(rates, state.Xp, bank, cancel, lists, req.Overnight, req.FightSupplies, techniques).Run(goals, progress);
+            var tabs = req.Goals.ToDictionary(g => g.Id, g => g.Group ?? g.Id, StringComparer.Ordinal);
+            string Key(string id) => id.StartsWith(PlanMerge.Prefix, StringComparison.Ordinal) ? SharedTab : tabs.GetValueOrDefault(id, id);
+            // Merged mode: plan again with the items two or more goals make run first, sized for all of them.
+            double? plain = null;
+            var planned = goals;
+            if (req.MergeShared && PlanMerge.SharedFirst(goals, result, Key, bank) is { Count: > 0 } first)
+            {
+                plain = result.TotalHours;
+                planned = [.. first, .. goals];
+                result = new Planner(rates, state.Xp, bank, cancel, lists, req.Overnight, req.FightSupplies, techniques).Run(planned, progress);
+            }
+            var dto = Dto(result, rates, planned, state, Key) with { UnmergedHours = plain };
             return new JobStatusDto<PlanResultDto>(job.Id, "done", goals.Count, goals.Count, 1, 0, true, null, dto);
         });
         return Status(job.Id)!;
@@ -236,6 +296,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     {
         Sources = g.Sources,
         Options = g.Options?.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.Ordinal),
+        Overnight = g.Overnight,
+        FightSupplies = g.FightSupplies,
     };
 
     private static PlanGoal ToGoalKind(PlanGoalDto g) => g.Kind switch
@@ -250,7 +312,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         "item" => new ItemGoal(g.Id, g.Item ?? "", g.Quantity ?? 0, g.UseBank ?? true),
         "technique" => new TechniqueGoal(g.Id, GameData.Qualify("MelvorBase", g.Technique ?? ""), g.Target ?? 1) { UseBank = g.UseBank ?? true },
         "kill" => new KillGoal(g.Id, (g.Enemies ?? []).Select(e => GameData.Qualify("MelvorBase", e)).ToList(), g.Count ?? 0,
-            g.Style, g.Stance, g.Measure == "damage", g.Label) { MinHit = g.Measure == "hits" ? g.MinHit : null },
+            g.Style, g.Stance, g.Measure == "damage", g.Label) { MinHit = g.Measure == "hits" ? g.MinHit : null, Evades = g.Measure == "evades" },
         "combat" => new CombatLevelGoal(g.Id, (g.Skills ?? []).Select(s => GameData.Qualify("MelvorBase", s)).ToList(), g.Target ?? 1,
             g.XpPerHour?.ToDictionary(kv => GameData.Qualify("MelvorBase", kv.Key), kv => kv.Value, StringComparer.Ordinal), g.Label),
         _ => new NoteGoal(g.Id, g.Text ?? g.Label ?? ""),
@@ -275,7 +337,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     private PlanSkillChangeDto Skill(PlanSkillChange s) => new(SkillRef(s.Skill), s.FromLevel, s.ToLevel, s.XpGained, s.StartXp);
 
-    private PlanResultDto Dto(PlanResult r, Rates rates, IReadOnlyList<PlanGoal> goals, PlayerState state)
+    private PlanResultDto Dto(PlanResult r, Rates rates, IReadOnlyList<PlanGoal> goals, PlayerState state, Func<string, string> goalKey)
     {
         // Skills whose level shaped the plan: every skill a step levelled or used (their start level sets the rates).
         var skills = new HashSet<string>(StringComparer.Ordinal);
@@ -288,6 +350,15 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             foreach (var c in s.Children) Walk(c);
         }
         foreach (var s in r.Steps) Walk(s);
+        var touched = new HashSet<string>(bankItems, StringComparer.Ordinal);
+        void Touch(PlanStep s)
+        {
+            touched.UnionWith(s.Produced.Keys);
+            touched.UnionWith(s.Consumed.Keys);
+            touched.UnionWith(s.FromBank.Keys);
+            foreach (var c in s.Children) Touch(c);
+        }
+        foreach (var s in r.Steps) Touch(s);
         foreach (var g in goals)
             if (g switch { SkillLevelGoal l => l.Skill, ActionGoal a => a.Skill, TechniqueGoal => "agility", _ => null } is { } key && rates.SkillEntity(key) is { } e) skills.Add(e);
         bool combat = goals.Any(g => g is CombatLevelGoal { XpPerHour: null });
@@ -306,7 +377,15 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 ? rates.RanchUpkeepPerHour(state.Xp).OrderBy(kv => Array.IndexOf(UpkeepOrder, kv.Key))
                     .Select(kv => new PlanUpkeepDto(kv.Key, Quantities(kv.Value.ToDictionary(x => x.Key, x => x.Value * r.TotalHours)))).ToList()
                 : [],
-            (r.Techniques ?? []).Select(t => new PlanSkillChangeDto(lk.Ref("AgilityTechnique", t.Skill), t.FromLevel, t.ToLevel, t.XpGained, t.StartXp)).ToList());
+            (r.Techniques ?? []).Select(t => new PlanSkillChangeDto(lk.Ref("AgilityTechnique", t.Skill), t.FromLevel, t.ToLevel, t.XpGained, t.StartXp)).ToList(),
+            PlanDemand.Demand(r.Steps, goalKey).Select(l => new PlanDemandDto(ItemRef(l.ItemId),
+                l.PerGoal.ToDictionary(kv => kv.Key, kv => new PlanDemandShareDto(kv.Value.Need, kv.Value.Bank, kv.Value.Make, kv.Value.Buy)))).ToList(),
+            PlanDemand.Shared(r.Steps, goalKey).Select(x => new PlanSharedStepDto(x.Key, x.Title, x.ItemId is null ? null : ItemRef(x.ItemId),
+                x.Skill is not null && x.RowId is not null ? rates.RowRef(x.Skill, x.RowId, x.Title) : null,
+                x.Skill is null ? null : SkillRef(x.Skill).Name, x.Enemy is null ? x.CombatSpot is null ? null : _combatCache.GetValueOrDefault(x.CombatSpot)?.Enemy : EnemyRef(x.Enemy),
+                x.PerGoal.ToDictionary(kv => kv.Key, kv => new PlanSharedShareDto(kv.Value.Hours, kv.Value.Actions, kv.Value.Kills, kv.Value.Quantity)), x.Hours)).ToList(),
+            new PlanBaselineDto(new Dictionary<string, double>(state.Xp, StringComparer.Ordinal),
+                touched.ToDictionary(i => i, i => (double)(save?.Bank.GetValueOrDefault(i) ?? 0), StringComparer.Ordinal)));
     }
 
     private static readonly string[] UpkeepOrder = ["Food", "Treats", "Maintenance", "Replacements"];
@@ -355,6 +434,20 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     public PlanProgressDto Progress() => new(calc.State?.Xp ?? new Dictionary<string, double>());
 
+    /// <summary>
+    /// Live progress of a computed plan (<see cref="PlanTracking"/>) against the current save's XP and bank, measured
+    /// from the plan's baseline; no planning.
+    /// </summary>
+    public PlanTrackDto Track(PlanTrackRequestDto req)
+    {
+        var xp = calc.State?.Xp ?? new Dictionary<string, double>();
+        var bank = (save?.Bank ?? []).ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
+        var nodes = req.Nodes.Select(n => new ProgressNode(n.Path, n.GoalId, n.Item, n.Hours, n.Produced, n.Consumed,
+            n.Xp.Select(x => new ProgressXp(x.Skill, x.StartXp, x.XpGained)).ToList())).ToList();
+        var r = PlanTracking.Compute(nodes, new ProgressBaseline(req.Baseline.Xp, req.Baseline.Bank), xp, bank);
+        return new PlanTrackDto(r.Nodes, r.Goals, xp);
+    }
+
     private PlanStepDto Step(PlanStep s, Rates rates, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options) => new(
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
         s.CombatSpot is null ? null : _combatCache.GetValueOrDefault(s.CombatSpot),
@@ -371,7 +464,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             x.BankInputs, x.Variant == PlanRow.NoPotion)).ToList(),
         s.Skills.Select(Skill).ToList(), Quantities(s.Consumed), Quantities(s.Produced), Quantities(s.Missing), Quantities(s.FromBank),
         s.Notes, s.Children.Select(c => Step(c, rates, options)).ToList(), HuntingOptions(s, rates, options?.GetValueOrDefault("hunting")),
-        Quantities(s.Free), Quantities(s.Currencies), s.Wait, s.Lane);
+        Quantities(s.Free), Quantities(s.Currencies), s.Wait, s.Lane, s.Quantity, s.Advances.Count > 0 ? s.Advances : null);
 
     /// <summary>Source kind: the key's prefix (row, enemy, shop, open, upgrade); passive producers: farm or ranch.</summary>
     private static string SourceKind(string key)
@@ -443,7 +536,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 double left = Math.Max(0, total - (r.Progress ?? 0));
                 if (left <= 0) continue;
                 goals.Add(new PlanGoalDto(Id(), "kill", Count: left, Label: r.Label, Group: group, GroupLabel: groupLabel,
-                    Enemies: fight.Enemies, Style: fight.Style, Stance: fight.Stance, Measure: fight.MinHit is not null ? "hits" : fight.Damage ? "damage" : "kills",
+                    Enemies: fight.Enemies, Style: fight.Style, Stance: fight.Stance, Measure: fight.Evades ? "evades" : fight.MinHit is not null ? "hits" : fight.Damage ? "damage" : "kills",
                     MinHit: fight.MinHit));
                 if (fight.Unplanned.Count > 0)
                     goals.Add(new PlanGoalDto(Id(), "note", Text: $"{r.Label}: also {string.Join(", ", fight.Unplanned)} (not planned)", Group: group, GroupLabel: groupLabel));
@@ -1099,7 +1192,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var gives = Zero(e.Drops);
             foreach (var (id, q) in run.DropsPerHour) if (lk.Data.Get("Item", id) is not null && double.IsFinite(q) && q >= 0) gives[id] = q;
             var costs = Supplies(run);
-            return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food));
+            return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food))
+                { EvadesPerHour = run.EvadesPerHour };
 
             static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);

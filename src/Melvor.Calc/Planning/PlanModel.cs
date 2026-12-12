@@ -25,6 +25,10 @@ public abstract record PlanGoal(string Id)
     /// skills not named use the calculator defaults.
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? Options { get; init; }
+
+    /// <summary>This goal's own Overnight friendly / fight supplies as steps (a goal tab's override); null: the plan's.</summary>
+    public bool? Overnight { get; init; }
+    public bool? FightSupplies { get; init; }
 }
 
 /// <summary>
@@ -113,11 +117,17 @@ public sealed record CombatLevelGoal(string Id, IReadOnlyList<string> Skills, in
 /// <see cref="Enemies"/>, with the task's combat style (<see cref="Style"/>, an id like "MelvorBase:Ranged") and attack stance
 /// (<see cref="Stance"/>) when it names them. The planner fights the eligible enemy that gets it done soonest.
 /// <see cref="MinHit"/>: <see cref="Count"/> counts hits that deal at least this much damage (a Strength "single hit" task).
+/// <see cref="Evades"/>: <see cref="Count"/> counts enemy hits that miss the player (a Defence "evade attacks" task).
+/// Several of these run as shared fights when one enemy, style and stance advances them together (<see cref="CombatSchedule"/>).
 /// </summary>
 public sealed record KillGoal(string Id, IReadOnlyList<string> Enemies, double Count, string? Style, string? Stance, bool Damage,
     string? Label) : PlanGoal(Id)
 {
     public int? MinHit { get; init; }
+    public bool Evades { get; init; }
+
+    /// <summary>"kills", "damage", "hits" (≥ <see cref="MinHit"/>) or "evades".</summary>
+    public string Measure => Evades ? "evades" : MinHit is not null ? "hits" : Damage ? "damage" : "kills";
 }
 
 /// <summary>A checklist line with no time (equip X, a condition the planner can't model).</summary>
@@ -187,6 +197,9 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0,
     double BigHitsPerHour = 0, PlanFoodNeed? FoodHp = null)
 {
+    /// <summary>Enemy hits that missed the player per hour (an "evade attacks" task's measure).</summary>
+    public double EvadesPerHour { get; init; }
+
     /// <summary>
     /// The same enemy with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when this
     /// one's already are, or none was found. The planner takes the one faster in total time (supplies made counted).
@@ -313,6 +326,11 @@ public sealed class PlanStep
     public Dictionary<string, double> Currencies { get; } = new(StringComparer.Ordinal);
     /// <summary>An item step's quantity (its title's number).</summary>
     public double Quantity { get; set; }
+    /// <summary>
+    /// A fight shared by several combat goals (<see cref="CombatSchedule"/>): goal id → what this fight advances of it, in
+    /// that goal's measure. Its hours are on the first of those goals in plan order; the others' steps have none.
+    /// </summary>
+    public Dictionary<string, double> Advances { get; } = new(StringComparer.Ordinal);
     public List<string> Notes { get; } = [];
     public List<PlanStep> Children { get; } = [];
 

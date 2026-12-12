@@ -9,7 +9,7 @@ import { loadCheckUpdates, saveCheckUpdates, useUpdateCheck } from "../data/upda
 import { UpdateBanner, UpdateSettings } from "./Updates";
 import { WhatsNewDialog } from "./WhatsNew";
 import { shouldShowWhatsNew } from "../whatsnew/notes";
-import { usePlan } from "../data/planStore";
+import { planTabs, usePlan } from "../data/planStore";
 import { jobPercent } from "../data/usePolledJob";
 
 export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "planner";
@@ -59,8 +59,8 @@ function loadCollapsed(): boolean {
 export function AppShell({ screen, onNavigate, status, mock, onStatusClick, children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const plan = usePlan();
-  const planBadge =
-    plan.status && !plan.status.finished ? jobPercent(plan.status.fraction) : plan.goals.length ? String(plan.goals.length) : undefined;
+  const planGoals = planTabs(plan.goals, plan.meta).filter((t) => !t.meta.done).length;
+  const planBadge = plan.status && !plan.status.finished ? jobPercent(plan.status.fraction) : planGoals ? String(planGoals) : undefined;
   const toggle = () =>
     setCollapsed((c) => {
       try {

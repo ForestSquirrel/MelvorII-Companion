@@ -32,12 +32,13 @@ public sealed record CombatLoadout(
 /// <summary>
 /// Rates per hour from an engine run (see <see cref="CombatFight.Summarize"/>). <see cref="UsedPerHour"/>: ammo, runes, potions…
 /// (not food: <see cref="FoodPerHour"/> of the item <see cref="Food"/>). <see cref="BigHitsPerHour"/>: see <see cref="CombatTally.BigHits"/>.
+/// <see cref="EvadesPerHour"/>: enemy hits that missed the player (EvadeAttacksGoal counts each missed hit of an attack).
 /// </summary>
 public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, double XpPerHour, IReadOnlyDictionary<string, double> XpBySkill,
     double DamageTakenPerHour, double FoodPerHour, double DeathsPerHour, double PrayerPointsPerHour,
     IReadOnlyDictionary<string, double> UsedPerHour, IReadOnlyDictionary<string, double> DropsPerHour,
     IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack, double PrayerXpPerHour = 0,
-    double BigHitsPerHour = 0, string? Food = null);
+    double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0);
 
 /// <summary>One enemy attack choice: chance, and per hit (count, damage range or fixed share).</summary>
 public sealed record EnemyAttackInfo(string Id, string Name, double Chance, int Hits, bool Avoidable, double MeanPerHit, int MaxPerHit,
@@ -478,7 +479,7 @@ public static class CombatFight
             t.DamageTaken.Values.Sum() / h, t.FoodEaten / h, t.Deaths / h, t.PrayerPoints / h,
             t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Drops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
-            t.BigHits / h, input.Food?.ItemId);
+            t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h);
     }
 
     /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>

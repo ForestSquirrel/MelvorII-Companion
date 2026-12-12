@@ -1455,10 +1455,13 @@ export interface PlanGoal {
   /** Kill goals: only this combat style / attack stance (ids), when the task names them. */
   style?: string;
   stance?: string;
-  /** Kill goals: count kills (default), damage dealt, or hits of at least `minHit` damage. */
-  measure?: "kills" | "damage" | "hits";
+  /** Kill goals: count kills (default), damage dealt, hits of at least `minHit` damage, or enemy hits evaded. */
+  measure?: "kills" | "damage" | "hits" | "evades";
   /** Kill goals measured in "hits": the least damage one hit must deal to count. */
   minHit?: number;
+  /** This goal's own Overnight friendly / fight supplies (its tab's Goal settings); missing: the plan's. */
+  overnight?: boolean;
+  fightSupplies?: boolean;
   /** Technique goals: the Agility technique (id) to bring to `target`. */
   technique?: string;
   text?: string;
@@ -1555,6 +1558,10 @@ export interface PlanStep {
   currencies?: PlanQuantity[];
   notes: string[];
   children: PlanStep[];
+  /** An item step's quantity (its title's number): got from the bank, made, or missing. */
+  quantity?: number;
+  /** A fight shared by several combat goals: goal id → what it advances of that goal (in its measure). Its hours are on the first of them in plan order. */
+  advances?: Record<string, number>;
 }
 
 /** An item no step could make: quantity, hours for one (and all) from scratch when known. */
@@ -1588,6 +1595,71 @@ export interface PlanResult {
   ranchUpkeep?: PlanUpkeep[];
   /** Agility techniques the plan levels (skill = the technique). */
   techniques?: PlanSkillChange[];
+  /** Every item across the goals: goal key (tabId: group, else the goal's id) → its need, bank, make and buy. */
+  demand?: PlanDemand[];
+  /** Steps two or more goals have (same calculator rows, enemy and loadout, or training spot), merged. */
+  sharedSteps?: PlanSharedStep[];
+  /** What the save held when the plan was computed (XP per skill, bank of every item the plan touches): live progress is measured from it. */
+  baseline?: PlanBaseline;
+  /** Merged mode: the plan's total without the shared steps run first (set when merging changed the plan). Steps of goal ids "shared:<item>" are those run first. */
+  unmergedHours?: number;
+}
+
+export interface PlanBaseline {
+  xp: Record<string, number>;
+  bank: Record<string, number>;
+}
+
+/** One plan step for live progress (POST /api/plan/progress): path in the step tree ("0/2/1"), own hours, makes, spends, XP. */
+export interface PlanTrackNode {
+  path: string;
+  goalId: string;
+  item?: string;
+  hours: number;
+  produced: Record<string, number>;
+  consumed: Record<string, number>;
+  xp: { skill: string; startXp: number; xpGained: number }[];
+}
+
+/** Live progress against the current save: share done (0–1) per step path and per goal id; the save's XP per skill. */
+export interface PlanTrack {
+  nodes: Record<string, number>;
+  goals: Record<string, number>;
+  xp: Record<string, number>;
+}
+
+/** One goal's share of an item: needed (spent by its steps, plus an item target's quantity), from bank, made, missing. */
+export interface PlanDemandShare {
+  need: number;
+  bank: number;
+  make: number;
+  buy: number;
+}
+
+export interface PlanDemand {
+  item: ObjectRef;
+  perGoal: Record<string, PlanDemandShare>;
+}
+
+/** One goal's part of a shared step: hours, actions, kills, and how many of its main item it makes. */
+export interface PlanSharedShare {
+  hours: number;
+  actions: number;
+  kills: number;
+  quantity: number;
+}
+
+export interface PlanSharedStep {
+  key: string;
+  title: string;
+  item?: ObjectRef;
+  /** The calculator row (icon), when it is one. */
+  row?: ObjectRef;
+  skillName?: string;
+  enemy?: ObjectRef;
+  perGoal: Record<string, PlanSharedShare>;
+  /** All goals' hours together. */
+  hours: number;
 }
 
 export interface PlanPassive {

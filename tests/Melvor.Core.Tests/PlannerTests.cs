@@ -280,6 +280,179 @@ public class PlannerTests
     }
 
     [Fact]
+    public void Demand_table_sums_per_goal_and_counts_an_item_target_once()
+    {
+        // Goal A: 50 bars with 30 in the bank (20 made, 40 ore mined). Goal B: 20 more bars, from scratch (40 ore).
+        var bank = new Dictionary<string, double> { ["bar"] = 30 };
+        var r = new Planner(new FakeRates(), Xp(), bank).Run(
+        [
+            new ItemGoal("a", "bar", 50, UseBank: true),
+            new ItemGoal("b", "bar", 20, UseBank: false),
+        ]);
+        var demand = PlanDemand.Demand(r.Steps, id => id).ToDictionary(l => l.ItemId);
+        var bar = demand["bar"].PerGoal;
+        Assert.Equal(50, bar["a"].Need, 6);
+        Assert.Equal(30, bar["a"].Bank, 6);
+        Assert.Equal(20, bar["a"].Make, 6);
+        Assert.Equal(20, bar["b"].Need, 6);
+        Assert.Equal(20, bar["b"].Make, 6);
+        Assert.Equal(0, bar["b"].Bank, 6);
+        var ore = demand["ore"].PerGoal;
+        Assert.Equal(40, ore["a"].Need, 6);
+        Assert.Equal(40, ore["a"].Make, 6);
+        // The ore step's own bank line repeats what the bar step took: counted once, at the bar step.
+        Assert.Equal(40, ore["a"].Bank, 6);
+        Assert.Equal(40, ore["b"].Need, 6);
+        Assert.Equal(70, demand["bar"].Need, 6);
+    }
+
+    [Fact]
+    public void Shared_steps_merge_the_same_rows_across_goals_only()
+    {
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run(
+        [
+            new ActionGoal("a1", "smithing", ["bar"], 100),
+            new ActionGoal("a2", "smithing", ["bar"], 10),
+            new ActionGoal("b", "smithing", ["bar"], 50),
+        ]);
+        // a1 and a2 are one goal (a Mastery task's targets): only b makes the bar row shared.
+        string Tab(string id) => id.StartsWith('a') ? "A" : "B";
+        var shared = PlanDemand.Shared(r.Steps, Tab);
+        var bar = Assert.Single(shared, x => x.Key == "row:smithing/bar");
+        Assert.Equal(["A", "B"], bar.PerGoal.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(110, bar.PerGoal["A"].Actions, 6);
+        Assert.Equal(50, bar.PerGoal["B"].Actions, 6);
+        Assert.Equal(110.0 / 50 + 1, bar.Hours, 6);
+        Assert.Contains(shared, x => x.Key.StartsWith("row:mining/", StringComparison.Ordinal));
+        // One goal alone shares nothing.
+        Assert.Empty(PlanDemand.Shared(r.Steps, _ => "A"));
+    }
+
+    private static Dictionary<string, double> Bank(params (string Id, double Q)[] items) => items.ToDictionary(x => x.Id, x => x.Q, StringComparer.Ordinal);
+
+    [Fact]
+    public void Progress_stays_done_when_a_later_step_spends_an_earlier_steps_output()
+    {
+        // 50 bars from scratch: mine 100 ore (step 0/0), smelt 50 bars (step 0) — 1 h each.
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run([new ItemGoal("g", "bar", 50, UseBank: false)]);
+        var nodes = PlanTracking.Nodes(r.Steps);
+        Assert.Equal(["0/0", "0"], nodes.Select(n => n.Path));
+        var baseline = new ProgressBaseline(Xp(), Bank());
+        // All the ore mined, nothing smelted.
+        var a = PlanTracking.Compute(nodes, baseline, Xp(), Bank(("ore", 100)));
+        Assert.Equal(1, a.Nodes["0/0"], 6);
+        Assert.Equal(0, a.Nodes["0"], 6);
+        Assert.Equal(0.5, a.Goals["g"], 6);
+        // 30 bars smelted (60 ore spent): the ore step stays done.
+        var b = PlanTracking.Compute(nodes, baseline, Xp(), Bank(("ore", 40), ("bar", 30)));
+        Assert.Equal(1, b.Nodes["0/0"], 6);
+        Assert.Equal(0.6, b.Nodes["0"], 6);
+        Assert.Equal(0.8, b.Goals["g"], 6);
+    }
+
+    [Fact]
+    public void Progress_of_an_action_goal_follows_xp_since_its_start()
+    {
+        var r = new Planner(new FakeRates(), Xp(smith: 500), Bank(("ore", 1e9))).Run([new ActionGoal("g", "smithing", ["bar"], 100)]);
+        var nodes = PlanTracking.Nodes(r.Steps);
+        var node = Assert.Single(nodes);
+        var xp = Assert.Single(node.Xp);
+        Assert.Equal(500, xp.StartXp, 6);
+        var p = PlanTracking.Compute(nodes, new ProgressBaseline(Xp(smith: 500), Bank(("ore", 1e9))), Xp(smith: 500 + xp.XpGained / 4), Bank(("ore", 1e9)));
+        Assert.Equal(0.25, p.Nodes["0"], 6);
+        Assert.Equal(0.25, p.Goals["g"], 6);
+    }
+
+    [Fact]
+    public void Progress_of_an_item_made_for_two_goals_fills_them_in_plan_order()
+    {
+        var r = new Planner(new FakeRates(), Xp(), Bank(("ore", 1e9))).Run(
+        [
+            new ItemGoal("a", "bar", 50, UseBank: false),
+            new ItemGoal("b", "bar", 20, UseBank: false),
+        ]);
+        var nodes = PlanTracking.Nodes(r.Steps);
+        var p = PlanTracking.Compute(nodes, new ProgressBaseline(Xp(), Bank(("ore", 1e9))), Xp(), Bank(("ore", 1e9), ("bar", 60)));
+        Assert.Equal(1, p.Goals["a"], 6);
+        Assert.Equal(0.5, p.Goals["b"], 6);
+    }
+
+    private const string Def = "MelvorBase:Defensive", Foc = "MelvorBase:Focused", Mag = "MelvorBase:Magic";
+
+    private static CombatTarget T(string id, double need, string measure, string? style = null, string? stance = null, params string[] enemies) =>
+        new(id, need, measure, (enemies.Length == 0 ? ["golem"] : enemies).ToHashSet(StringComparer.Ordinal), style, stance);
+
+    [Fact]
+    public void Combat_schedule_runs_one_block_when_one_configuration_covers_every_target()
+    {
+        // Defence: evade 1,000 attacks (any style); Defence: 200 kills with Focused stance; Magic: 300 kills with Magic.
+        var targets = new[] { T("evade", 1000, "evades"), T("focused", 200, "kills", stance: Foc), T("magic", 300, "kills", style: Mag) };
+        var configs = new[]
+        {
+            new CombatConfig("golem|magic|focused", "golem", Mag, Foc, null, 100, 0, 0, 400),
+            new CombatConfig("golem|any", "golem", null, null, null, 150, 0, 0, 500),
+            new CombatConfig("golem|magic", "golem", Mag, null, null, 90, 0, 0, 300),
+        };
+        var plan = CombatSchedule.Solve(targets, configs);
+        var block = Assert.Single(plan.Blocks);
+        Assert.Equal("golem|magic|focused", block.Config.Key);
+        Assert.Equal(3, block.Hours, 6); // Magic's 300 kills at 100/h; the evades and Focused kills are done before.
+        Assert.Equal(1000, block.Advances["evade"], 6);
+        Assert.Equal(200, block.Advances["focused"], 6);
+        Assert.Equal(300, block.Advances["magic"], 6);
+        Assert.Empty(plan.Unreachable);
+    }
+
+    [Fact]
+    public void Combat_schedule_keeps_separate_blocks_when_no_configuration_covers_two_targets()
+    {
+        var targets = new[] { T("a", 100, "kills", enemies: "golem"), T("b", 100, "kills", enemies: "dragon"), T("c", 5, "kills", enemies: "nowhere") };
+        var configs = new[]
+        {
+            new CombatConfig("golem", "golem", null, null, null, 50, 0, 0, 0),
+            new CombatConfig("dragon", "dragon", null, null, null, 10, 0, 0, 0),
+        };
+        var plan = CombatSchedule.Solve(targets, configs);
+        Assert.Equal(2, plan.Blocks.Count);
+        Assert.All(plan.Blocks, b => Assert.Single(b.Advances));
+        Assert.Equal(12, plan.Blocks.Sum(b => b.Hours), 6);
+        Assert.Equal(["c"], plan.Unreachable);
+    }
+
+    [Fact]
+    public void Combat_schedule_puts_incompatible_stances_in_different_blocks()
+    {
+        var targets = new[] { T("focused", 100, "kills", stance: Foc), T("defensive", 100, "kills", stance: Def) };
+        var configs = new[]
+        {
+            new CombatConfig("f", "golem", null, Foc, null, 50, 0, 0, 0),
+            new CombatConfig("d", "golem", null, Def, null, 25, 0, 0, 0),
+            new CombatConfig("any", "golem", null, null, null, 1000, 0, 0, 0),
+        };
+        var plan = CombatSchedule.Solve(targets, configs);
+        Assert.Equal(["f", "d"], plan.Blocks.Select(b => b.Config.Key));
+        Assert.Equal(6, plan.Blocks.Sum(b => b.Hours), 6);
+    }
+
+    [Fact]
+    public void Two_compatible_kill_goals_share_one_fight_counted_once()
+    {
+        var rates = new FakeRates();
+        rates.Fights.Add(new PlanCombatSource("golem", "Golem", 100, D(), D(), D()) { EvadesPerHour = 400 });
+        var plan = new Planner(rates, Xp(), D()).Run(
+        [
+            new KillGoal("kills", ["golem"], 300, null, null, false, "Kill"),
+            new KillGoal("evades", ["golem"], 800, null, null, false, "Evade") { Evades = true },
+        ]);
+        Assert.Equal(3, plan.TotalHours, 6);
+        Assert.Equal(3, plan.Steps[0].TotalHours, 6);
+        Assert.Equal(0, plan.Steps[1].TotalHours, 6);
+        Assert.Equal("golem", plan.Steps[1].Enemy);
+        Assert.Equal(300, plan.Steps[0].Advances["kills"], 6);
+        Assert.Equal(800, plan.Steps[1].Advances["evades"], 6);
+    }
+
+    [Fact]
     public void Locked_action_is_reported_not_reached()
     {
         var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run([new ActionGoal("g", "smithing", ["fastbar"], 10)]);
@@ -833,6 +1006,61 @@ public class PlannerTests
         Assert.Contains(step.Children, c => c.ItemId == "bar");
         Assert.Contains(step.Children, c => c.ItemId == "ore");
         Assert.Equal(1, step.Produced["amulet"], 6);
+    }
+
+    private static FakeRates Jewellery()
+    {
+        var rates = new FakeRates();
+        rates.RecipeList.Add(Recipe("upgrade:amulet", PlanRecipe.Upgrade, [("amulet", 1)], [("bar", 2), ("ore", 3)]));
+        rates.RecipeList.Add(Recipe("upgrade:ring", PlanRecipe.Upgrade, [("ring", 1)], [("bar", 3)]));
+        rates.Hours["bar"] = 0.05;
+        return rates;
+    }
+
+    [Fact]
+    public void Merged_mode_runs_the_items_two_goals_make_first_sized_for_both()
+    {
+        PlanGoal[] goals = [new ItemGoal("a", "amulet", 5, true), new ItemGoal("r", "ring", 4, true)];
+        var plain = new Planner(Jewellery(), Xp(), D()).Run(goals);
+        var first = PlanMerge.SharedFirst(goals, plain, id => id, D());
+        // Ore (inputs first): 5 × 3 for amulets + 2 per bar × (10 + 12) bars; then the 22 bars.
+        Assert.Equal(["shared:ore", "shared:bar"], first.Select(g => g.Id));
+        Assert.Equal(59, ((ItemGoal)first[0]).Quantity, 6);
+        Assert.Equal(22, ((ItemGoal)first[1]).Quantity, 6);
+
+        var merged = new Planner(Jewellery(), Xp(), D()).Run([.. first, .. goals]);
+        // Same work in another order: no saving claimed.
+        Assert.Equal(plain.TotalHours, merged.TotalHours, 6);
+        // The goals take the shared items from the bank instead of making them.
+        Assert.DoesNotContain(merged.Steps[2].Children, c => c.ItemId == "bar" && c.Produced.GetValueOrDefault("bar") > 1e-9);
+        Assert.DoesNotContain(merged.Steps[3].Children, c => c.ItemId == "bar" && c.Produced.GetValueOrDefault("bar") > 1e-9);
+        Assert.Empty(merged.Shopping);
+    }
+
+    [Fact]
+    public void Merged_mode_leaves_a_plan_alone_when_nothing_is_shared()
+    {
+        PlanGoal[] goals = [new ItemGoal("a", "amulet", 5, true)];
+        Assert.Empty(PlanMerge.SharedFirst(goals, new Planner(Jewellery(), Xp(), D()).Run(goals), id => id, D()));
+        // Count bank off: planned as if the bank were empty, so nothing made first can feed it.
+        goals = [new ItemGoal("a", "amulet", 5, true), new ItemGoal("r", "ring", 4, false)];
+        Assert.Empty(PlanMerge.SharedFirst(goals, new Planner(Jewellery(), Xp(), D()).Run(goals), id => id, D()));
+    }
+
+    [Fact]
+    public void A_goal_can_override_the_plans_fight_supplies()
+    {
+        var rates = new FakeRates();
+        rates.Hours["bar"] = 0.02;
+        rates.Fights.Add(new PlanCombatSource("golem", "Golem", 100, D(), D(("hide", 10)), D(("bar", 50))));
+        var r = new Planner(rates, Xp(), D(("ore", 1e9))).Run(
+        [
+            new ItemGoal("on", "hide", 10, false),
+            new ItemGoal("off", "hide", 10, false) { FightSupplies = false },
+        ]);
+        Assert.Contains(r.Steps[0].Children, c => c.ItemId == "bar");
+        Assert.Empty(r.Steps[1].Children);
+        Assert.Equal(50, r.Shopping.Single(l => l.ItemId == "bar").Quantity, 6);
     }
 
     // ---- level goals: inputs as the step goes, bank, toolbelt consumables -----------------------------------------------

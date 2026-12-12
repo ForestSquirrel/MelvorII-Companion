@@ -37,8 +37,11 @@ import type {
   UpdateInfo,
   PlanGoal,
   PlanLists,
+  PlanBaseline,
   PlanResult,
   PlanTask,
+  PlanTrack,
+  PlanTrackNode,
   PlanFarming,
   PlanPassiveSetup,
 } from "./types";
@@ -119,10 +122,11 @@ export const api = {
     overnight = false,
     fightSupplies = true,
     farming: PlanFarming = {},
+    mergeShared = false,
   ) =>
     request<JobStatus<PlanResult>>("/api/plan", {
       method: "POST",
-      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming }),
+      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared }),
     }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),
   planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),
@@ -131,6 +135,8 @@ export const api = {
   planInputs: (skills: string[], combat: boolean) =>
     request<{ signature: string }>(`/api/plan/inputs?skills=${encodeURIComponent(skills.join(","))}&combat=${combat}`),
   planProgress: () => request<{ xp: Record<string, number> }>("/api/plan/progress"),
+  planTrack: (nodes: PlanTrackNode[], baseline: PlanBaseline) =>
+    request<PlanTrack>("/api/plan/progress", { method: "POST", body: JSON.stringify({ nodes, baseline }) }),
   planMasteryTask: (task: string) => request<PlanTask>(`/api/plan/mastery-task?task=${encodeURIComponent(task)}`),
   combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
   helpOverride: (lang: string) =>

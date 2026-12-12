@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
-import type { JobStatus, PlanGoal, PlanResult, PlanFarming } from "../api/types";
+import type { JobStatus, PlanGoal, PlanResult, PlanFarming, PlanTrack } from "../api/types";
+import { plannerLayout } from "./plannerLayout";
 
 /**
  * The Planner's plan, kept outside the screen so it survives switching screens (and is saved in localStorage):
@@ -15,12 +16,16 @@ export interface PlanState {
   error?: string;
   /** The goals the shown result was computed for; different goals need a recompute. */
   computedFor?: string;
-  /** The save version the result was computed from; a newer save that changes nothing the plan used only shows "Save changed". */
+  /** The save version the result was computed from. */
   computedVersion?: string;
+  /** When the shown result was computed (ms): its live progress (high-water marks) belongs to it. */
+  computedAt?: number;
   /** Every fight uses the best loadout you own (searched per enemy): slower. */
   alwaysBestLoadout: boolean;
   /** Overnight friendly (WIP): fewer, longer jobs over the fastest total. */
   overnight: boolean;
+  /** Merged mode: items two or more goals make are planned first, sized for all of them. */
+  mergeShared: boolean;
   /** Food, ammo, runes and potions fights use are made or bought as steps (off: the bank's, then the shopping list). */
   fightSupplies: boolean;
   /** Farming for the plan: compost (none unless chosen) and plots per category (missing: every unlocked one). */
@@ -31,6 +36,24 @@ export interface PlanState {
   blacklist: string[];
   /** False until the lists are read from storage or seeded from the host's defaults. */
   listsReady: boolean;
+  /** Per goal tab (tabId): name, colour, done. */
+  meta: Record<string, GoalMeta>;
+  /** The open tab: "overview" or a tabId. */
+  tab: string;
+}
+
+/**
+ * A goal tab's own settings. A tab is a run of goals sharing `group` (a Mastery task, or targets added to a goal), or
+ * one ungrouped goal; its id is `group ?? id` (see tabId).
+ */
+export interface GoalMeta {
+  name?: string;
+  color: string;
+  /** Marked done: listed under "Done", left out of the plan. */
+  done?: boolean;
+  /** This goal's own Overnight friendly / fight supplies (Goal settings); missing: the plan's. */
+  overnight?: boolean;
+  fightSupplies?: boolean;
 }
 
 const STORAGE_KEY = "planner.plan";
@@ -53,6 +76,26 @@ function loadAlwaysBest(): boolean {
   } catch {
     return false;
   }
+}
+
+const MERGE_KEY = "planner.mergeShared";
+
+function loadMerge(): boolean {
+  try {
+    return localStorage.getItem(MERGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Turns merged mode ("Run shared steps first") on or off (the plan recomputes: the key changes). */
+export function setMergeShared(on: boolean) {
+  try {
+    localStorage.setItem(MERGE_KEY, on ? "1" : "0");
+  } catch {
+    /* kept for this session */
+  }
+  set({ mergeShared: on });
 }
 
 const OVERNIGHT_KEY = "planner.overnight";
@@ -109,16 +152,117 @@ function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
 
 const storedLists = loadLists();
 
+const RESULT_KEY = "planner.result";
+
+interface StoredResult {
+  result: PlanResult;
+  computedFor: string;
+  computedVersion?: string;
+  computedAt?: number;
+}
+
+/** The last computed plan, kept so it (and the baseline its progress is measured from) survives a restart. */
+function loadResult(): Partial<StoredResult> {
+  try {
+    const raw = localStorage.getItem(RESULT_KEY);
+    const p = raw ? (JSON.parse(raw) as StoredResult) : undefined;
+    return p && p.result && Array.isArray(p.result.steps) && typeof p.computedFor === "string" ? p : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveResult() {
+  try {
+    if (state.result && state.computedFor)
+      localStorage.setItem(
+        RESULT_KEY,
+        JSON.stringify({ result: state.result, computedFor: state.computedFor, computedVersion: state.computedVersion, computedAt: state.computedAt }),
+      );
+    else localStorage.removeItem(RESULT_KEY);
+  } catch {
+    // Too big for storage: kept for this session only.
+    try {
+      localStorage.removeItem(RESULT_KEY);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+}
+
+const HW_KEY = "planner.highWater";
+
+/**
+ * Live progress with high-water marks: a step's or goal's share never goes down while the same plan is shown (items
+ * made and then sold or spent elsewhere stay counted). Kept per computed plan (`at`); a new plan starts afresh.
+ */
+export function withHighWater(track: PlanTrack, at: number | undefined): PlanTrack {
+  let stored: { at?: number; nodes: Record<string, number>; goals: Record<string, number> } = { nodes: {}, goals: {} };
+  try {
+    const raw = localStorage.getItem(HW_KEY);
+    const p = raw ? (JSON.parse(raw) as typeof stored) : undefined;
+    if (p && p.at === at && p.nodes && p.goals) stored = p;
+  } catch {
+    /* start afresh */
+  }
+  const merge = (now: Record<string, number>, old: Record<string, number>) => {
+    const out: Record<string, number> = { ...old };
+    for (const [k, v] of Object.entries(now)) out[k] = Math.max(v, old[k] ?? 0);
+    return out;
+  };
+  const nodes = merge(track.nodes, stored.nodes);
+  const goals = merge(track.goals, stored.goals);
+  try {
+    localStorage.setItem(HW_KEY, JSON.stringify({ at, nodes, goals }));
+  } catch {
+    /* kept for this read only */
+  }
+  return { ...track, nodes, goals };
+}
+
+const META_KEY = "planner.goalMeta";
+const TAB_KEY = "planner.tab";
+
+function loadMeta(): Record<string, GoalMeta> {
+  try {
+    const raw = localStorage.getItem(META_KEY);
+    const p = raw ? (JSON.parse(raw) as unknown) : {};
+    return p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, GoalMeta>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The tab the Planner opens on: the goal viewed last, or the Overview when the layout says so. */
+function loadTab(): string {
+  try {
+    if (plannerLayout().openOn === "overview") return "overview";
+    return localStorage.getItem(TAB_KEY) ?? "overview";
+  } catch {
+    return "overview";
+  }
+}
+
+/** Goal colours, assigned in this order to new tabs (the first one no other tab has). */
+export const GOAL_COLORS = ["#7cc4ff", "#ffd166", "#a6e36d", "#ff7eb6", "#c3a6ff", "#ffab70", "#5fd4c4", "#f7768e", "#e0e0e0", "#d4b483"];
+
+const storedResult = loadResult();
+
 let state: PlanState = {
+  ...storedResult,
   goals: load(),
   alwaysBestLoadout: loadAlwaysBest(),
   overnight: loadOvernight(),
+  mergeShared: loadMerge(),
   fightSupplies: loadFightSupplies(),
   farming: loadFarming(),
   whitelist: storedLists?.whitelist ?? [],
   blacklist: storedLists?.blacklist ?? [],
   listsReady: !!storedLists,
+  meta: loadMeta(),
+  tab: loadTab(),
 };
+state = { ...state, meta: withMeta(state.goals, state.meta) };
 
 function saveLists() {
   try {
@@ -205,15 +349,34 @@ const listeners = new Set<() => void>();
 
 function set(patch: Partial<PlanState>) {
   const goalsChanged = patch.goals !== undefined && patch.goals !== state.goals;
+  const prev = state;
   state = { ...state, ...patch };
-  if (goalsChanged) {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.goals));
-    } catch {
-      /* storage unavailable: kept for this session */
-    }
+  if (goalsChanged) state = { ...state, meta: withMeta(state.goals, state.meta) };
+  if (state.result !== prev.result || state.computedFor !== prev.computedFor || state.computedAt !== prev.computedAt) saveResult();
+  const metaChanged = goalsChanged || patch.meta !== undefined;
+  try {
+    if (goalsChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(state.goals));
+    if (metaChanged) localStorage.setItem(META_KEY, JSON.stringify(state.meta));
+    if (patch.tab !== undefined) localStorage.setItem(TAB_KEY, state.tab);
+  } catch {
+    /* storage unavailable: kept for this session */
   }
   for (const l of listeners) l();
+}
+
+/** Meta for every tab of these goals: existing kept, new tabs get the first free colour, gone tabs dropped. */
+function withMeta(goals: PlanGoal[], meta: Record<string, GoalMeta>): Record<string, GoalMeta> {
+  const ids = [...new Set(goals.map(tabId))];
+  const next: Record<string, GoalMeta> = {};
+  for (const id of ids) if (meta[id]) next[id] = meta[id];
+  for (const id of ids) {
+    if (next[id]) continue;
+    const used = new Set(Object.values(next).map((m) => m.color));
+    const color = GOAL_COLORS.find((c) => !used.has(c)) ?? GOAL_COLORS[Object.keys(next).length % GOAL_COLORS.length];
+    next[id] = { color };
+  }
+  const same = ids.length === Object.keys(meta).length && ids.every((id) => meta[id] === next[id]);
+  return same ? meta : next;
 }
 
 export function usePlan(): PlanState {
@@ -261,7 +424,8 @@ export function setBestLoadout(goalId: string, enemyId: string, on: boolean) {
 }
 
 export function removeGoal(id: string) {
-  set({ goals: state.goals.filter((g) => g.id !== id) });
+  const goals = state.goals.filter((g) => g.id !== id);
+  set({ goals, tab: state.tab === "overview" || goals.some((g) => tabId(g) === state.tab) ? state.tab : "overview" });
 }
 
 export function removeGroup(group: string) {
@@ -269,7 +433,7 @@ export function removeGroup(group: string) {
 }
 
 export function clearPlan() {
-  set({ goals: [], status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined });
+  set({ goals: [], tab: "overview", status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined, computedAt: undefined });
 }
 
 /** Blocks of the plan: an ungrouped goal alone, or the consecutive goals of one Mastery task. */
@@ -301,6 +465,101 @@ export function moveGoal(goalId: string, dir: -1 | 1) {
   const next = [...state.goals];
   [next[i], next[j]] = [next[j], next[i]];
   set({ goals: next });
+}
+
+// ---- goal tabs ----------------------------------------------------------------------------------------------------
+
+/** The tab a goal belongs to: its group (a Mastery task, or targets of one goal), else the goal itself. */
+export function tabId(g: PlanGoal): string {
+  return g.group ?? g.id;
+}
+
+export interface PlanTab {
+  id: string;
+  /** Its goals ("targets"), in plan order. */
+  goals: PlanGoal[];
+  meta: GoalMeta;
+}
+
+/** The plan's tabs in order: runs of consecutive goals with the same tabId. */
+export function planTabs(goals: PlanGoal[], meta: Record<string, GoalMeta>): PlanTab[] {
+  const tabs: PlanTab[] = [];
+  for (const g of goals) {
+    const id = tabId(g);
+    const last = tabs[tabs.length - 1];
+    if (last && last.id === id) last.goals.push(g);
+    else tabs.push({ id, goals: [g], meta: meta[id] ?? { color: GOAL_COLORS[0] } });
+  }
+  return tabs;
+}
+
+/** The goals the host plans: every goal of a tab not marked done. */
+/** The goals the host plans: those of tabs not marked done, each with its tab's Goal settings overrides. */
+export function activeGoals(goals: PlanGoal[], meta: Record<string, GoalMeta>): PlanGoal[] {
+  return goals
+    .filter((g) => !meta[tabId(g)]?.done)
+    .map((g) => {
+      const m = meta[tabId(g)];
+      if (m?.overnight === undefined && m?.fightSupplies === undefined) return g;
+      return { ...g, overnight: m.overnight, fightSupplies: m.fightSupplies };
+    });
+}
+
+export function selectTab(tab: string) {
+  if (tab !== state.tab) set({ tab });
+}
+
+export function setGoalMeta(tab: string, patch: Partial<GoalMeta>) {
+  const cur = state.meta[tab];
+  if (!cur) return;
+  set({ meta: { ...state.meta, [tab]: { ...cur, ...patch } } });
+}
+
+/** Adds goals as a new tab at the end (several goals: one tab, named `name`) and opens it. */
+export function addGoalTab(goals: PlanGoal[], name?: string) {
+  if (!goals.length) return;
+  const group = goals.length > 1 ? (goals[0].group ?? newGoalId()) : goals[0].group;
+  const list = group ? goals.map((g) => ({ ...g, group, groupLabel: g.groupLabel ?? name })) : goals;
+  addGoals(list);
+  selectTab(tabId(list[0]));
+}
+
+/** Adds targets to an existing tab (after its last goal); a one-goal tab becomes a group under the same id. */
+export function addTargets(tab: string, goals: PlanGoal[]) {
+  const tabs = planTabs(state.goals, state.meta);
+  const t = tabs.find((x) => x.id === tab);
+  if (!t) return addGoalTab(goals);
+  const label = t.goals[0].groupLabel ?? state.meta[tab]?.name;
+  const mine = t.goals.map((g) => ({ ...g, group: tab, groupLabel: label }));
+  const added = goals.map((g) => ({ ...g, group: tab, groupLabel: label }));
+  set({ goals: tabs.flatMap((x) => (x.id === tab ? [...mine, ...added] : x.goals)) });
+}
+
+/** Moves the tab at index `from` to index `to` (indices over all tabs). */
+export function moveTab(from: number, to: number) {
+  const tabs = planTabs(state.goals, state.meta);
+  if (from === to || from < 0 || to < 0 || from >= tabs.length || to >= tabs.length) return;
+  const [t] = tabs.splice(from, 1);
+  tabs.splice(to, 0, t);
+  set({ goals: tabs.flatMap((x) => x.goals) });
+}
+
+export function removeTab(tab: string) {
+  set({ goals: state.goals.filter((g) => tabId(g) !== tab), tab: state.tab === tab ? "overview" : state.tab });
+}
+
+/** A copy of a tab (new ids) right after it. */
+export function duplicateTab(tab: string) {
+  const tabs = planTabs(state.goals, state.meta);
+  const i = tabs.findIndex((x) => x.id === tab);
+  if (i < 0) return;
+  const group = newGoalId();
+  const copy = tabs[i].goals.map((g) => ({ ...g, id: newGoalId(), group }));
+  const name = (state.meta[tab]?.name ?? tabs[i].goals[0].groupLabel ?? "") || undefined;
+  const goals = [...tabs.slice(0, i + 1).flatMap((x) => x.goals), ...copy, ...tabs.slice(i + 1).flatMap((x) => x.goals)];
+  set({ goals });
+  if (name) setGoalMeta(group, { name: `${name} (copy)` });
+  selectTab(group);
 }
 
 // ---- the host job (lives here, not in the screen, so it keeps going while you look at another tab) ----
@@ -335,6 +594,7 @@ function apply(s: JobStatus<PlanResult>, key: string, version: string) {
     result: done ? s.result : state.result,
     computedFor: done ? key : state.computedFor,
     computedVersion: done ? version : state.computedVersion,
+    computedAt: done ? Date.now() : state.computedAt,
   });
 }
 
@@ -347,15 +607,17 @@ export function planKey(
   overnight = false,
   fightSupplies = true,
   farming: PlanFarming = {},
+  mergeShared = false,
 ): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming });
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared });
 }
 
 let checking: string | undefined;
 
 /**
- * A new save was read: recompute only when it changed what the plan used (levels of its skills, the combat setup);
- * otherwise the result stays and the screen offers a Refresh. Bank changes alone never recompute.
+ * A new save was read: recompute only when it changed what the plan used but doesn't level itself (levels of the
+ * skills it depends on, the combat setup). Levels the plan's own steps gain, and bank changes, never recompute: they
+ * are progress, measured live against the plan's baseline. "Re-plan from here" recomputes on demand.
  */
 export async function checkSave(version: string) {
   const r = state.result;
@@ -374,21 +636,21 @@ export async function checkSave(version: string) {
 /** Works the plan out on the host (cancelling a run in progress). */
 export async function computePlan(version: string) {
   await ensureLists();
-  const goals = state.goals;
+  const goals = activeGoals(state.goals, state.meta);
   const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist, overnight, fightSupplies, farming } = state;
-  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming);
+  const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared } = state;
+  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared);
   stop();
   const old = jobId;
   jobId = undefined;
   if (old) void api.planCancel(old).catch(() => undefined);
   if (goals.length === 0) {
-    set({ status: undefined, error: undefined, result: undefined, computedFor: key, computedVersion: version });
+    set({ status: undefined, error: undefined, result: undefined, computedFor: key, computedVersion: version, computedAt: undefined });
     return;
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming);
+    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);
