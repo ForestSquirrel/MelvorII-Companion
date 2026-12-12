@@ -38,6 +38,14 @@ export const WHATS_NEW: WhatsNew = {
       ],
     },
     {
+      heading: "Food",
+      items: [
+        "New Food tab: every combat food ranked by HP per hour spent making it, counting the whole chain from scratch at your levels (fishing, cooking, every ingredient). HP includes your healing bonuses and food preservation.",
+        "From bank: what the food in your bank is worth, how much more you can cook from the ingredients you already have (nothing fished or gathered), how long that takes and which ingredient runs out first.",
+        "Combat sim → All enemies has a Food upkeep / h column: the time spent making the best food to replace what one hour of the fight eats.",
+      ],
+    },
+    {
       heading: "UI",
       items: [
         "Simulators → Spent / lost: a consumable that runs out mid-run (potions, food, runes, ammo, tools, bait) now shows when it ran out, and its per-hour rate counts only the time it lasted instead of the whole run.",
