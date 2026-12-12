@@ -35,7 +35,6 @@ export const WHATS_NEW: WhatsNew = {
         "Combat mastery tasks that fit the same fight (enemy, style and stance) are planned as one fight, its time counted once, with a counter per task. Defence \"evade attacks\" tasks can now be planned too.",
         "Run shared steps first (Plan options): what several goals make is made once, up front, for all of them.",
         "Goal settings per goal (Count bank, Overnight, Fight supplies), and a Layout section in Plan options: the view goals open in, where the Planner opens, phases, side column, compact rows.",
-        "Target editing: amounts apply as you type, no Done needed; the item search list is no longer cut off.",
       ],
     },
     {
