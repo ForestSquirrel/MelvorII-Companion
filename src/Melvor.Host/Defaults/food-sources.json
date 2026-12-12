@@ -23,5 +23,10 @@
   "SoupBase": "Shop > Cooking",
 
   "BucketofWater": "free",
-  "Wine": "free"
+  "Wine": "free",
+
+  "_grainMill": "The Grain Mill isn't modelled (FINDINGS.md: out of scope), so its products are taken as given.",
+  "Flour": "free",
+  "Sugar": "free",
+  "Grain": "free"
 }

@@ -104,6 +104,10 @@ public class FoodTests(ITestOutputHelper output)
         Assert.False(defaults.ContainsKey("MelvorBase:RawChicken"));
         Assert.Equal("free", defaults["MelvorBase:BucketofWater"]);
         Assert.Equal("free", defaults["MelvorBase:Wine"]);
+        // The Grain Mill isn't modelled: its products are free.
+        Assert.Equal("free", defaults["MelvorBase:Flour"]);
+        Assert.Equal("free", defaults["MelvorBase:Sugar"]);
+        Assert.Equal("free", defaults["MelvorBase:Grain"]);
     }
 
     // A player's list replaces the default one: items off it take their fastest way; no wildcards there.
@@ -142,6 +146,10 @@ public class FoodTests(ITestOutputHelper output)
                 Assert.False(bread.Fallback);
                 Assert.Contains(bread.UsedGroup, new[] { "group:Shop", "MelvorBase:Cooking" });
             }
+            // With Sugar free, Sweet Dough and Cake Base are cooked (Cooking is unlocked on this save) or bought, never stolen.
+            foreach (var id in new[] { "MelvorBase:SweetDough", "MelvorBase:CakeBase" })
+                if (sources.FirstOrDefault(s => s.Item.Id == id) is { } b && b.Options.Any(o => o.Key == "MelvorBase:Cooking" && o.UnitHours is not null))
+                    Assert.Contains(b.UsedGroup, new[] { "group:Shop", "MelvorBase:Cooking" });
             // Free items take no time and are never taken from the bank.
             foreach (var free in sources.Where(s => s.Choice == "free"))
             {
