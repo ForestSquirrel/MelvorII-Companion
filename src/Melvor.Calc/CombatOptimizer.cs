@@ -300,10 +300,53 @@ public static class CombatOptimizer
         Dictionary<string, double>? dotPerSecond = null;
         var results = new ConcurrentBag<(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken)>();
         int combosDone = 0;
+
+        // A dark area (accuracy −5 % per point of darkness past light, gone at 20): one light source alone rarely changes a
+        // thing (Dreary Barrens, 76: lantern + ring + jar before anything hits), so a climb from the current loadout stays in
+        // the dark or settles for the first light it scrapes together. Each combo also climbs from the brightest item of every
+        // slot, shedding the light it doesn't need while kills improve.
+        static double LightOf(ModifierSet m) => m.Entries.Sum(e => e.Name == "FlatLight" ? e.Value : e.Name == "FlatDarkness" ? -e.Value : 0);
+        Dictionary<string, string>? lightSeed = null;
+        if (darkness > 0)
+        {
+            var seed = new Dictionary<string, string>(input.Start, StringComparer.Ordinal);
+            var seedTb = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (slot, pool) in pools)
+            {
+                if (slot == Weapon || input.Pinned.ContainsKey(slot) || !(IsGear(slot) || slot.StartsWith(ToolbeltPrefix))) continue;
+                string? brightest = null;
+                double most = 0;
+                foreach (var id in pool.OfType<string>())
+                {
+                    double light;
+                    if (IsGear(slot))
+                    {
+                        var x = info[id];
+                        if (x.AmmoType is not null || x.Occupies.Contains(Weapon)) continue;
+                        light = LightOf(x.Mods);
+                    }
+                    else
+                    {
+                        if (seedTb.Contains(id) || !tbMods.TryGetValue(id, out var tm)) continue;
+                        light = LightOf(tm);
+                    }
+                    if (light > most) { most = light; brightest = id; }
+                }
+                if (brightest is null) continue;
+                seed[slot] = brightest;
+                if (!IsGear(slot)) seedTb.Add(brightest);
+            }
+            if (!seed.OrderBy(kv => kv.Key).SequenceEqual(input.Start.OrderBy(kv => kv.Key))) lightSeed = seed;
+        }
+
         progress?.Invoke(new OptimizerProgress("screening", 0, combos.Count));
         Parallel.ForEach(combos, new ParallelOptions { CancellationToken = cancel }, combo =>
         {
-            try { ScreenCombo(combo); }
+            try
+            {
+                ScreenCombo(combo);
+                if (lightSeed is not null) ScreenCombo(combo, lightSeed);
+            }
             finally { progress?.Invoke(new OptimizerProgress("screening", Interlocked.Increment(ref combosDone), combos.Count)); }
         });
 
@@ -467,9 +510,14 @@ public static class CombatOptimizer
             return Math.Max(0.05, 1 - chance + normal + max * maxHit / meanRoll);
         }
 
-        (double Kph, double Taken) Score(Dictionary<string, string> gear, string stance, string? spell)
+        // Kph 0: some fight can't be won (no hit chance, full darkness, or no damage through the enemy's defences). Dark: the
+        // darkness left from the point where accuracy is gone (20) on, summed over those fights; it lets the search climb out of a dark area
+        // one light source at a time (Dreary Barrens: 76 darkness takes a lantern, a ring and a jar before anything hits).
+        (double Kph, double Taken, double Dark) Score(Dictionary<string, string> gear, string stance, string? spell)
         {
             Interlocked.Increment(ref screened);
+            bool hopeless = false;
+            double dark = 0;
             var worn = GearOf(gear);
             var l = new CombatLoadout(worn, stance, spell, PrayersOf(gear), input.Food, input.SlayerTask, input.SlayerTargets);
             string? imbId = ImbOf(gear);
@@ -502,7 +550,9 @@ public static class CombatOptimizer
                     CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId), e.Armour, e.MaxWard, e.MaxHitpoints, out double mean);
                 double perTurn = SpecialFactor(worn.Values, p.MinHit, p.MaxHit);
                 double attacks = 1e9;
-                if (hit > 0 && mean > 0 && !double.IsInfinity(hits))
+                // At full darkness accuracy is floored at 1: a hit chance in name only (the runs never win a fight).
+                bool blind = p.DarknessPenalty >= CombatModel.MaxDarkness;
+                if (hit > 0 && mean > 0 && !double.IsInfinity(hits) && !blind)
                 {
                     double turns = hits / (hit * perTurn);
                     // Damage over time and reflect: extra damage per second of fighting (it ticks with time, so a slower
@@ -510,6 +560,11 @@ public static class CombatOptimizer
                     double dot = DotOf(worn.Values, ToolbeltOf(gear).Values);
                     if (dot > 0) turns = e.MaxHitpoints / (e.MaxHitpoints / turns + dot * p.AttackInterval / 1000);
                     attacks = turns + 0.5;
+                }
+                else
+                {
+                    hopeless = true;
+                    dark += Math.Max(0, p.DarknessPenalty - (CombatModel.MaxDarkness - 1));
                 }
                 double killSec = attacks * p.AttackInterval / 1000;
                 double spawn = Math.Max(3000 * (1 + m.Query("MelvorBase:CombatAction", "PercentSpawnInterval", spawnCtx).Total)
@@ -530,11 +585,11 @@ public static class CombatOptimizer
                     bigHits += count * (attacks - 0.5) * hit * dist.Where(x => x.Damage >= big).Sum(x => x.P);
                 }
             }
-            if (cycle <= 0) return (0, 0);
-            if (input.Objective is not null) return (xp / cycle * 3600, taken / cycle * 3600);
-            if (input.BigHitAt is not null) return (bigHits / cycle * 3600, taken / cycle * 3600);
+            if (hopeless || cycle <= 0) return (0, 0, dark);
+            if (input.Objective is not null) return (xp / cycle * 3600, taken / cycle * 3600, 0);
+            if (input.BigHitAt is not null) return (bigHits / cycle * 3600, taken / cycle * 3600, 0);
             double perHour = 3600 / cycle * (dungeon ? 1 : weightSum);
-            return (perHour, taken / cycle * 3600);
+            return (perHour, taken / cycle * 3600, 0);
         }
 
         // Damage over time and reflect: measured in this fight, then every screened loadout scored again and the best ones
@@ -694,7 +749,12 @@ public static class CombatOptimizer
         });
         var ranked2 = longSims.Where(x => x.C is not null).ToList();
         ranked2.Sort((a, b) => order(a.C!, b.C!));
-        var best = ranked2.Select(x => x.C!).Take(8).ToList();
+        // Loadouts that never win a fight (0 kills: no hit chance, e.g. in the dark) are left out.
+        var best = ranked2.Select(x => x.C!).Where(c => Measure(c) > 0).Take(8).ToList();
+        if (best.Count == 0 && ranked2.Count > 0)
+            notes.Add(ranked.Count == 0 && darkness > 0
+                ? $"No loadout found can hit here: the area's darkness ({darkness}) leaves no accuracy without enough light."
+                : "No loadout found wins a fight here: every one simulated died or got no kills.");
         if (best.Count > 0 && best[0].Run.DeathsPerHour > 0) notes.Add("Every loadout found dies in this fight (a single hit can kill between auto-eats).");
         if (ranked2.Count > 0 && ranked2[0].Current) notes.Add("Your current loadout is already the best one found.");
         return new OptimizerResult(best, screened, finals.Count + longList.Count, notes, screenBest);
@@ -749,13 +809,16 @@ public static class CombatOptimizer
         data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
         && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == JsonValueKind.Array && on.GetArrayLength() > 0;
 
-    /// <summary>Kills (or runs) per hour first; within 1 % the lower HP lost per hour; then the lower ammo use. Deaths last.</summary>
+    /// <summary>No kills (never wins a fight) last, then deaths; kills (or runs) per hour first; within 1 % the lower HP lost per hour; then the lower ammo use.</summary>
     private static int Compare(OptimizerCandidate a, OptimizerCandidate b)
     {
-        int d = (a.Run.DeathsPerHour > 0).CompareTo(b.Run.DeathsPerHour > 0);
-        if (d != 0) return d;
         double ra = a.Run.DungeonsPerHour > 0 || b.Run.DungeonsPerHour > 0 ? a.Run.DungeonsPerHour : a.Run.KillsPerHour;
         double rb = a.Run.DungeonsPerHour > 0 || b.Run.DungeonsPerHour > 0 ? b.Run.DungeonsPerHour : b.Run.KillsPerHour;
+        // One that never wins a fight is no loadout: it can't die either (the fight never ends), so it would rank first.
+        int z = (rb > 0).CompareTo(ra > 0);
+        if (z != 0) return z;
+        int d = (a.Run.DeathsPerHour > 0).CompareTo(b.Run.DeathsPerHour > 0);
+        if (d != 0) return d;
         if (Math.Abs(ra - rb) > 0.01 * Math.Max(ra, rb)) return rb.CompareTo(ra);
         double ta = a.Run.DamageTakenPerHour, tb = b.Run.DamageTakenPerHour;
         if (Math.Abs(ta - tb) > 0.01 * Math.Max(ta, tb) + 1) return ta.CompareTo(tb);
@@ -763,12 +826,17 @@ public static class CombatOptimizer
         return rb.CompareTo(ra);
     }
 
-    /// <summary>Training (the targets' XP) or big hits: deaths last; then the measure per hour (within 1 %), HP lost per hour, ammo.</summary>
+    /// <summary>
+    /// Training (the targets' XP) or big hits: none of the measure (never wins a fight) last, then deaths; then the measure
+    /// per hour (within 1 %), HP lost per hour, ammo.
+    /// </summary>
     private static int CompareBy(Func<RunSummary, double> measure, OptimizerCandidate a, OptimizerCandidate b)
     {
+        double ra = measure(a.Run), rb = measure(b.Run);
+        int z = (rb > 0).CompareTo(ra > 0);
+        if (z != 0) return z;
         int d = (a.Run.DeathsPerHour > 0).CompareTo(b.Run.DeathsPerHour > 0);
         if (d != 0) return d;
-        double ra = measure(a.Run), rb = measure(b.Run);
         if (Math.Abs(ra - rb) > 0.01 * Math.Max(ra, rb)) return rb.CompareTo(ra);
         double ta = a.Run.DamageTakenPerHour, tb = b.Run.DamageTakenPerHour;
         if (Math.Abs(ta - tb) > 0.01 * Math.Max(ta, tb) + 1) return ta.CompareTo(tb);
@@ -854,8 +922,13 @@ public static class CombatOptimizer
         return (chance, normal, max);
     }
 
-    private static bool Better((double Kph, double Taken) a, (double Kph, double Taken) b) =>
-        a.Kph > b.Kph * 1.001 || (a.Kph >= b.Kph * 0.999 && a.Taken < b.Taken - 1e-6);
+    /// <summary>
+    /// More kills (0.1 %), then less damage taken; between two loadouts that can't win, less darkness left (more light
+    /// gets closer to hitting at all).
+    /// </summary>
+    private static bool Better((double Kph, double Taken, double Dark) a, (double Kph, double Taken, double Dark) b) =>
+        a.Kph <= 0 && b.Kph <= 0 ? a.Dark < b.Dark
+        : a.Kph > b.Kph * 1.001 || (a.Kph >= b.Kph * 0.999 && a.Taken < b.Taken - 1e-6);
 
     /// <summary>b at least as good as a on every stat (attack interval: lower is better).</summary>
     private static bool Dominates(ItemInfo b, ItemInfo a)

@@ -31,6 +31,8 @@ public sealed record CombatantStats(
 public static class CombatModel
 {
     public const string CharacterStats = "MelvorBase:Character";
+    /// <summary>Darkness past light at which accuracy is gone: −5 % per point, at most 20 points.</summary>
+    public const int MaxDarkness = 20;
     public const string TargetStats = "MelvorBase:Target";
 
     private static string Ctx(string component) => ModifierSet.ComponentKey("MelvorBase:Combat", component);
@@ -83,7 +85,7 @@ public static class CombatModel
 
         var all = Base();
         int darkness = (int)(s.AreaDarkness * (1 + Q("PercentDarkness", all).Total) + Q("FlatDarkness", all).Total - Q("FlatLight", all).Total);
-        double darkFactor = 1 - 0.05 * Math.Clamp(darkness, 0, 20);
+        double darkFactor = 1 - 0.05 * Math.Clamp(darkness, 0, MaxDarkness);
 
         // Accuracy with this stance.
         double accLevel = L(styleObj.Json.TryGetProperty("AccuracyRatingLevels", out var al) ? al : default);
@@ -92,7 +94,7 @@ public static class CombatModel
         var pctAcc = Q("PercentAccuracyRating", all);
         int accuracy = Math.Max((int)(Math.Floor(baseAcc * (1 + pctAcc.Total)) * darkFactor), 1);
         breakdown.Add(new StatBreakdown("Accuracy rating", accuracy,
-            $"⌊({accLevel:0.#} level + 9) × ({stats.GetValueOrDefault(accStat):0} {Short(data, accStat)} + 64)⌋ = {baseAcc}, × (1 + %){(darkness > 0 ? $", darkness −{5 * Math.Clamp(darkness, 0, 20)} %" : "")}",
+            $"⌊({accLevel:0.#} level + 9) × ({stats.GetValueOrDefault(accStat):0} {Short(data, accStat)} + 64)⌋ = {baseAcc}, × (1 + %){(darkness > 0 ? $", darkness −{5 * Math.Clamp(darkness, 0, MaxDarkness)} %" : "")}",
             [ModifierPart.From("PercentAccuracyRating", pctAcc)]));
 
         // Evasion against every attacker stance: that stance's evasion stat and its style's evasion levels.
