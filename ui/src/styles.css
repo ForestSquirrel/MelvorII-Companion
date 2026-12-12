@@ -875,6 +875,13 @@ p {
   margin-top: 6px;
 }
 
+/* A link from an empty state into the help panel (data-help-open). */
+.empty-state-link {
+  margin-top: 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+
 .empty-inline {
   padding: 10px 0;
   color: var(--text-faint);
@@ -6158,22 +6165,8 @@ button.sync-badge:focus-visible,
   display: none;
 }
 
-.help-footer {
-  position: fixed;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
-  max-width: min(720px, calc(100vw - 32px));
-  padding: 7px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  font-size: 12px;
-  text-align: center;
-}
-
 .help-problems {
+  flex-basis: 100%;
   margin: 6px 0 0;
   padding: 0;
   list-style: none;
@@ -6181,6 +6174,336 @@ button.sync-badge:focus-visible,
   text-align: left;
   font-family: var(--mono);
   font-size: 11px;
+}
+
+.help-ring--open {
+  stroke-dasharray: none;
+  stroke-width: 2;
+}
+
+.help-ring--hot {
+  stroke-dasharray: none;
+  stroke-width: 2.5;
+  animation: help-pulse 900ms ease-in-out infinite alternate;
+}
+
+@keyframes help-pulse {
+  to {
+    stroke-opacity: 0.35;
+  }
+}
+
+/* A tip's marker, on its element's top-right corner: hover / focus / click opens its bubble. */
+.help-marker {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--bg);
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--bg);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  animation: help-pop 200ms ease-out both;
+}
+
+.help-marker--adv {
+  background: var(--bg-elevated);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.help-marker--open,
+.help-marker:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.help-bubble {
+  cursor: default;
+}
+
+.help-bubble-more-link {
+  display: block;
+  margin-top: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.help-bubble-more-link:hover {
+  text-decoration: underline;
+}
+
+/* The help panel (help/HelpPanel.tsx): the screen's guide and its tips, on the right, over the dimmed app. */
+.help-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  max-width: 100vw;
+  border-left: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  cursor: default;
+  font-size: 12.5px;
+  line-height: 1.5;
+  animation: help-slide 180ms ease-out;
+}
+
+.help-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.help-panel-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+  outline: none;
+}
+
+.help-panel-icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.help-panel-icon:hover,
+.help-panel-icon:focus-visible {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.help-panel-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 16px 12px;
+}
+
+.help-panel h3 {
+  margin: 14px 0 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.help-about p,
+.help-row-more p {
+  margin: 0 0 8px;
+}
+
+.help-about ul,
+.help-row-more ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.help-muted {
+  color: var(--text-muted);
+}
+
+.help-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.help-row {
+  border-radius: 8px;
+}
+
+.help-row + .help-row {
+  margin-top: 2px;
+}
+
+.help-row-btn {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 6px 4px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.help-row-btn:hover,
+.help-row-btn:focus-visible {
+  background: var(--bg-elevated);
+}
+
+.help-row-n {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.help-row-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.help-row-title {
+  color: var(--accent-strong, var(--accent));
+}
+
+.help-row-level {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.help-row-more {
+  padding: 0 6px 6px 32px;
+  color: var(--text-muted);
+  white-space: pre-line;
+}
+
+.help-row--off {
+  opacity: 0.6;
+}
+
+.help-row--off .help-row-n {
+  background: var(--border-strong);
+}
+
+.help-row--flash {
+  animation: help-flash 1.2s ease-out;
+}
+
+@keyframes help-flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+}
+
+.help-rows-sep {
+  margin: 12px 0 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-style: italic;
+}
+
+.help-panel-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.help-adv {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+/* The collapsed panel: a tab on the right edge. */
+.help-panel-tab {
+  position: fixed;
+  top: 50%;
+  right: 0;
+  width: 40px;
+  padding: 12px 0;
+  border: 1px solid var(--border-strong);
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+@keyframes help-slide {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+/* First visit to a screen: a one-line pointer to F1 (AppShell). */
+.help-first {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 22px 0;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.help-first kbd {
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.help-first-close {
+  margin-left: auto;
+  padding: 0 6px;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
 }
 
 @keyframes help-fade {
@@ -6198,18 +6521,68 @@ button.sync-badge:focus-visible,
 
 @media (prefers-reduced-motion: reduce) {
   .help-overlay,
-  .help-bubble {
+  .help-bubble,
+  .help-marker,
+  .help-panel,
+  .help-row--flash,
+  .help-ring--hot {
     animation: none;
   }
 }
 
-.help-footer:has(.help-problems) {
-  border-radius: 12px;
-}
 
 /* A wrapper that only carries a data-help hook: takes its child's box. */
 .help-anchor {
   display: inline-flex;
+}
+
+.help-bubble-more {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-muted);
+}
+
+/* Hover hints (help/HoverHint.tsx): help lines and every title="…" in the app, drawn as a .tooltip-card (so themes
+   style all hovers alike), beside the hovered / focused element. */
+.hover-hint {
+  position: fixed;
+  max-width: 300px;
+  padding: 6px 10px;
+  color: var(--text);
+  line-height: 1.4;
+  white-space: pre-line;
+  animation: help-fade 120ms ease-out;
+}
+
+.hover-hint-data,
+.hover-hint-help {
+  display: block;
+}
+
+/* Both: the element's own data first, the help line under it, quieter. */
+.hover-hint-data + .hover-hint-help {
+  color: var(--text-muted);
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+}
+
+.hover-hint--measuring {
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  animation: none;
+}
+
+.hover-hint-label {
+  display: block;
+  color: var(--accent-strong, var(--accent));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hover-hint {
+    animation: none;
+  }
 }
 
 /* BusyBar: indeterminate progress for one long request that reports no share done (Money making). */

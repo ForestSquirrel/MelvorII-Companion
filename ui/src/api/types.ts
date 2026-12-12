@@ -1461,11 +1461,33 @@ export interface Mastery {
 // ---------- Help ----------
 
 /** A help entry as written in a help file: just the text, or the text with its target, title and side. null removes it. */
-export type HelpEntryRaw = string | { text?: string; title?: string; target?: string; side?: "top" | "bottom" | "left" | "right" } | null;
+/**
+ * One entry of a help file (ui/src/help/en.json or a user's help.<lang>.json). hover: a one-line hint shown on hover /
+ * focus; tip: the help-mode bubble (≤ 160 chars), more: its longer explanation; screen: the screen it belongs to (a
+ * key of $screens); text: the old single field, split into tip + more. A string is { text }; null removes the entry.
+ */
+export type HelpEntryRaw =
+  | string
+  | {
+      text?: string;
+      title?: string;
+      target?: string;
+      side?: "top" | "bottom" | "left" | "right";
+      hover?: string;
+      tip?: string;
+      more?: string;
+      screen?: string;
+      level?: "basic" | "advanced";
+    }
+  | null;
+
+/** A help file's "$screens" entry: the per-screen guide (layered like entries; null removes it). */
+export type HelpScreenRaw = { title?: string; about?: string } | null;
 
 /** GET /api/help/{lang}: the user's help.<lang>.json, where it was found and its entries (404 when there is none). */
 export interface HelpOverride {
   path: string;
+  /** Keys starting with "$" are comments, except "$screens" (a Record<string, HelpScreenRaw>). */
   entries: Record<string, HelpEntryRaw>;
 }
 

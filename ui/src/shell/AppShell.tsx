@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HelpOverlay } from "../help/HelpOverlay";
+import { HoverHint } from "../help/HoverHint";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 import { UiScalePicker } from "./UiScalePicker";
@@ -57,6 +58,25 @@ function loadCollapsed(): boolean {
 }
 
 /** App chrome: top bar with sync badge, left navigation (collapsible to icons, remembered), screen slot. */
+const SEEN_KEY = "help.seen.";
+
+/** Whether the first-visit help note for a screen was dismissed (or help was opened there). */
+function seenHelp(screen: string): boolean {
+  try {
+    return localStorage.getItem(SEEN_KEY + screen) === "1";
+  } catch {
+    return true;
+  }
+}
+
+function markHelpSeen(screen: string) {
+  try {
+    localStorage.setItem(SEEN_KEY + screen, "1");
+  } catch {
+    /* storage unavailable: the note comes back next time */
+  }
+}
+
 export function AppShell({ screen, onNavigate, status, mock, onStatusClick, children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const plan = usePlan();
@@ -80,28 +100,54 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
   const version = mock ? undefined : status.appVersion;
   const releaseBuild = !!version && !version.endsWith("-dev") && !version.startsWith("0.0.0");
   const update = useUpdateCheck(checkUpdates && releaseBuild);
-  // Help mode: the app goes inert under the overlay; F1 toggles it too.
-  const [help, setHelp] = useState(false);
+  // Help mode: the app goes inert under the overlay; F1 toggles it too. A string: opened from a help link
+  // (data-help-open="<screen>#<tip key | about>"), what to show first.
+  const [help, setHelp] = useState<false | true | string>(false);
+  const [, rerender] = useState(0);
+  const seen = !!help || seenHelp(screen);
+  const dismissSeen = () => {
+    markHelpSeen(screen);
+    rerender((n) => n + 1);
+  };
   // Hand-written release notes: at start until "Don't show again" for this version; the sidebar link reopens them.
   const [whatsNew, setWhatsNew] = useState(shouldShowWhatsNew);
   const closeWhatsNew = useCallback(() => setWhatsNew(false), []);
-  const closeHelp = useCallback(() => setHelp(false), []);
+  const closeHelp = useCallback(() => {
+    setHelp(false);
+    // Back to the Help button once the app is interactive again.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".help-btn")?.focus({ preventScroll: true }));
+  }, []);
+  useEffect(() => {
+    if (help) markHelpSeen(screen);
+  }, [help, screen]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "F1") return;
       e.preventDefault();
       setHelp((h) => !h);
     };
+    // A link into the help panel anywhere in the app: <a data-help-open="planner#about">.
+    const onClick = (e: MouseEvent) => {
+      const link = (e.target as Element).closest?.("[data-help-open]");
+      if (!link) return;
+      e.preventDefault();
+      setHelp(link.getAttribute("data-help-open")!.split("#")[1] || true);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("click", onClick);
+    };
   }, []);
+  const screenLabel = NAV_ITEMS.find((n) => n.id === screen)?.label ?? screen;
   return (
     <>
-      <div className="app-shell" inert={help}>
+      <div className="app-shell" inert={!!help}>
         <header className="topbar">
           <TopbarScene status={status} />
           {mock ? <span className="mock-pill">Mock data</span> : null}
-          <button type="button" className="help-btn" data-help="shell.help" aria-pressed={help} title="Show what things do (F1)" onClick={() => setHelp(true)}>
+          <button type="button" className="help-btn" data-help="shell.help" aria-pressed={!!help} aria-keyshortcuts="F1" onClick={() => setHelp(true)}>
             <span className="help-btn-mark" aria-hidden="true">
               ?
             </span>
@@ -124,7 +170,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
                 className="sidebar-toggle"
                 onClick={toggle}
                 aria-expanded={!collapsed}
-                title={collapsed ? "Expand the sidebar" : "Collapse the sidebar to icons"}
+                aria-label={collapsed ? "Expand the sidebar" : "Collapse the sidebar to icons"}
               >
                 {collapsed ? "»" : "«"}
               </button>
@@ -139,7 +185,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
                   className={active ? "nav-btn nav-btn--active" : "nav-btn"}
                   aria-current={active ? "page" : undefined}
                   aria-label={collapsed ? item.label : undefined}
-                  title={collapsed ? `${item.label} · ${item.hint}` : undefined}
+                  data-help-label={collapsed ? item.label : undefined}
                   onClick={() => onNavigate(item.id)}
                 >
                   <span className="nav-icon" aria-hidden="true">
@@ -183,11 +229,22 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
             </div>
           </nav>
 
-          <main className="main">{children}</main>
+          <main className="main">
+            {seen ? null : (
+              <div className="help-first" role="note">
+                New here? Press <kbd>F1</kbd> (or <strong>Help</strong> at the top) for help on this screen.
+                <button type="button" className="help-first-close" onClick={dismissSeen} aria-label="Dismiss">
+                  ×
+                </button>
+              </div>
+            )}
+            {children}
+          </main>
         </div>
       </div>
       {whatsNew && !help ? <WhatsNewDialog onClose={closeWhatsNew} /> : null}
-      {help ? <HelpOverlay onClose={closeHelp} /> : null}
+      {help ? <HelpOverlay screen={screen} screenLabel={screenLabel} initialFocus={typeof help === "string" ? help : undefined} onClose={closeHelp} /> : null}
+      <HoverHint paused={!!help} />
     </>
   );
 }
