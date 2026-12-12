@@ -44,6 +44,8 @@ function quantity(q: number): number {
 
 type Mode = "chain" | "bank" | "sources";
 type BankSort = "total" | "make" | "rate";
+/** From bank's ingredients: every way on the list, or crafting only (nothing planted, grown or ranched). */
+type BankWays = "all" | "craft";
 
 /** Batch time: minutes under an hour, else hours. */
 function formatBatchTime(hours: number): string {
@@ -64,6 +66,7 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
   const [count, setCount] = useState<number>(10);
   const [unmakeable, setUnmakeable] = useState(false);
   const [bankSort, setBankSort] = useState<BankSort>("total");
+  const [bankWays, setBankWays] = useState<BankWays>("all");
 
   const made = useMemo(
     () =>
@@ -84,18 +87,20 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
     [food.value],
   );
   const banked = useMemo(() => {
+    const rows = (food.value?.rows ?? []).flatMap((r) => {
+      const b = bankWays === "craft" ? r.bankCraft : r.bank;
+      return b && (b.inBank > 0 || b.canMake > 0) ? [{ ...r, bank: b }] : [];
+    });
     const key = (r: FoodRow) =>
       bankSort === "make"
         ? r.bank!.canMake * r.hp
         : bankSort === "rate"
           ? (r.bank!.hpPerHour ?? 0)
           : (r.bank!.inBank + r.bank!.canMake) * r.hp;
-    return (food.value?.rows ?? [])
-      .filter((r) => r.bank && (r.bank.inBank > 0 || r.bank.canMake > 0))
-      .sort(
-        (a, b) => key(b) - key(a) || a.item.name.localeCompare(b.item.name),
-      );
-  }, [food.value, bankSort]);
+    return rows.sort(
+      (a, b) => key(b) - key(a) || a.item.name.localeCompare(b.item.name),
+    );
+  }, [food.value, bankSort, bankWays]);
   const hasBank = (food.value?.rows ?? []).some((r) => r.bank);
 
   if (!hostConnected) {
@@ -141,7 +146,9 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
             {sourcesMode
               ? "Where each ingredient of the food chains comes from: your list, seeded from the default one. Pick a skill (its fastest action), one action, or Free; the Food list and the Combat sim's Food upkeep follow it."
               : bankMode
-                ? "What your bank holds and how much more you can cook from it: cooking and other processing only, nothing fished or gathered."
+                ? bankWays === "craft"
+                  ? "What your bank holds and how much more you can cook from it, crafting only: nothing fished or gathered, and nothing planted, grown or ranched (crops and animal goods count only as the bank holds them)."
+                  : "What your bank holds and how much more you can cook from it: cooking and other processing only, nothing fished or gathered."
                 : "Which food heals the most per hour spent making it, counting its whole chain from scratch at your levels."}{" "}
             HP is what one item heals in combat with your bonuses and food
             preservation.
@@ -195,6 +202,19 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
                   onChange={setCount}
                 />
               </div>
+              {bankMode ? (
+                <div className="field field--inline" data-help="food.bank.ways">
+                  <span className="field-label">Ingredients</span>
+                  <Segmented
+                    value={bankWays}
+                    options={[
+                      { value: "all" as BankWays, label: "Grow & ranch" },
+                      { value: "craft" as BankWays, label: "Crafting only" },
+                    ]}
+                    onChange={setBankWays}
+                  />
+                </div>
+              ) : null}
               {!bankMode && notMade.length > 0 ? (
                 <label className="toggle" data-help="food.unmakeable">
                   <input

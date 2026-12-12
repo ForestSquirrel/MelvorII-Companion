@@ -42,6 +42,8 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         var hours = set.Hours;
         var ways = set.Ways;
         var bank = save?.Current is null ? null : save.Bank;
+        // Crafting only: the bank's ways without Farming and Ranching (nothing planted, grown or ranched).
+        var craftWays = bank is null ? null : CraftOnly(bankSet.Ways);
         var rows = new List<FoodRowDto>();
         var usedBy = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var f in foods)
@@ -50,9 +52,27 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             var chain = h is null ? [] : Chain(f.ItemId, ways);
             foreach (var step in chain) usedBy[step.Item.Id] = usedBy.GetValueOrDefault(step.Item.Id) + 1;
             rows.Add(new FoodRowDto(lk.Ref("Item", f.ItemId), f.Heal, f.Preservation, f.Hp, h, h is > 0 ? f.Hp / h : null, chain,
-                bank is null ? null : FromBank(f, bankSet.Ways, bank)));
+                bank is null ? null : FromBank(f, bankSet.Ways, bank),
+                bank is null ? null : FromBank(f, craftWays!, bank)));
         }
         return new FoodListDto(rows, Sources(set, usedBy, presets, prefs, toggled));
+    }
+
+    /// <summary>Skills whose ways From bank's crafting only leaves out: what is planted and grown, or ranched.</summary>
+    private static readonly IReadOnlySet<string> GrownSkills = new HashSet<string>(StringComparer.Ordinal)
+        { "MelvorBase:Farming", "MelvorBase:Ranching" };
+
+    /// <summary>
+    /// <paramref name="ways"/> without the Farming and Ranching ones (pastures included): an item they made is the bank's
+    /// stock only, the rest of the bank still crafted and cooked as usual.
+    /// </summary>
+    private Dictionary<string, ItemView.UnitWay> CraftOnly(IReadOnlyDictionary<string, ItemView.UnitWay> ways)
+    {
+        var result = new Dictionary<string, ItemView.UnitWay>(StringComparer.Ordinal);
+        foreach (var (id, w) in ways)
+            if (ReferenceEquals(w, ItemView.FreeWay) || ReferenceEquals(w, ItemView.BankWay) || WayGroup(w) is not { } g || !GrownSkills.Contains(g.Id))
+                result[id] = w;
+        return result;
     }
 
     /// <summary>

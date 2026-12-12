@@ -68,6 +68,30 @@ public class FoodTests(ITestOutputHelper output)
         finally { watch.Dispose(); }
     }
 
+    // From bank, crafting only: nothing planted or ranched, so never more than with them, no seeds used, and it fits the bank.
+    [SaveFact]
+    public void Bank_crafting_only_plants_nothing()
+    {
+        var (view, watch) = Setup();
+        try
+        {
+            var rows = view.Get().Rows;
+            Assert.All(rows, r => Assert.NotNull(r.BankCraft));
+            foreach (var r in rows)
+            {
+                var all = r.Bank!;
+                var craft = r.BankCraft!;
+                Assert.Equal(all.InBank, craft.InBank);
+                Assert.True(craft.CanMake <= all.CanMake, $"{r.Item.Name}: {craft.CanMake} > {all.CanMake}");
+                Assert.All(craft.Uses, u => Assert.True(u.Quantity <= u.InBank + 1e-6, $"{u.Item.Name}: {u.Quantity} > {u.InBank}"));
+                Assert.All(craft.Uses, u => Assert.DoesNotContain("Seed", u.Item.Id, StringComparison.Ordinal));
+                if (craft.CanMake < all.CanMake)
+                    output.WriteLine($"{r.Item.Name}: crafting only {craft.CanMake} (limited by {craft.LimitedBy?.Name}), with farming/ranching {all.CanMake}");
+            }
+        }
+        finally { watch.Dispose(); }
+    }
+
     // Sources: a source names a skill, a place without one, or one action; "fastest" takes the preset's source off.
     [Fact]
     public void Source_names_qualify_to_group_ids_and_way_keys()
