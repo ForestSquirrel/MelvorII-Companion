@@ -1590,6 +1590,44 @@ export interface PlanResult {
   ranchUpkeep?: PlanUpkeep[];
   /** Agility techniques the plan levels (skill = the technique). */
   techniques?: PlanSkillChange[];
+  /** Every item across the goals: goal key (tabId: group, else the goal's id) → its need, bank, make and buy. */
+  demand?: PlanDemand[];
+  /** Steps two or more goals have (same calculator rows, enemy and loadout, or training spot), merged. */
+  sharedSteps?: PlanSharedStep[];
+}
+
+/** One goal's share of an item: needed (spent by its steps, plus an item target's quantity), from bank, made, missing. */
+export interface PlanDemandShare {
+  need: number;
+  bank: number;
+  make: number;
+  buy: number;
+}
+
+export interface PlanDemand {
+  item: ObjectRef;
+  perGoal: Record<string, PlanDemandShare>;
+}
+
+/** One goal's part of a shared step: hours, actions, kills, and how many of its main item it makes. */
+export interface PlanSharedShare {
+  hours: number;
+  actions: number;
+  kills: number;
+  quantity: number;
+}
+
+export interface PlanSharedStep {
+  key: string;
+  title: string;
+  item?: ObjectRef;
+  /** The calculator row (icon), when it is one. */
+  row?: ObjectRef;
+  skillName?: string;
+  enemy?: ObjectRef;
+  perGoal: Record<string, PlanSharedShare>;
+  /** All goals' hours together. */
+  hours: number;
 }
 
 export interface PlanPassive {

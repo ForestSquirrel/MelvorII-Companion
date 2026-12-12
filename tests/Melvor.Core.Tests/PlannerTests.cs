@@ -280,6 +280,55 @@ public class PlannerTests
     }
 
     [Fact]
+    public void Demand_table_sums_per_goal_and_counts_an_item_target_once()
+    {
+        // Goal A: 50 bars with 30 in the bank (20 made, 40 ore mined). Goal B: 20 more bars, from scratch (40 ore).
+        var bank = new Dictionary<string, double> { ["bar"] = 30 };
+        var r = new Planner(new FakeRates(), Xp(), bank).Run(
+        [
+            new ItemGoal("a", "bar", 50, UseBank: true),
+            new ItemGoal("b", "bar", 20, UseBank: false),
+        ]);
+        var demand = PlanDemand.Demand(r.Steps, id => id).ToDictionary(l => l.ItemId);
+        var bar = demand["bar"].PerGoal;
+        Assert.Equal(50, bar["a"].Need, 6);
+        Assert.Equal(30, bar["a"].Bank, 6);
+        Assert.Equal(20, bar["a"].Make, 6);
+        Assert.Equal(20, bar["b"].Need, 6);
+        Assert.Equal(20, bar["b"].Make, 6);
+        Assert.Equal(0, bar["b"].Bank, 6);
+        var ore = demand["ore"].PerGoal;
+        Assert.Equal(40, ore["a"].Need, 6);
+        Assert.Equal(40, ore["a"].Make, 6);
+        // The ore step's own bank line repeats what the bar step took: counted once, at the bar step.
+        Assert.Equal(40, ore["a"].Bank, 6);
+        Assert.Equal(40, ore["b"].Need, 6);
+        Assert.Equal(70, demand["bar"].Need, 6);
+    }
+
+    [Fact]
+    public void Shared_steps_merge_the_same_rows_across_goals_only()
+    {
+        var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run(
+        [
+            new ActionGoal("a1", "smithing", ["bar"], 100),
+            new ActionGoal("a2", "smithing", ["bar"], 10),
+            new ActionGoal("b", "smithing", ["bar"], 50),
+        ]);
+        // a1 and a2 are one goal (a Mastery task's targets): only b makes the bar row shared.
+        string Tab(string id) => id.StartsWith('a') ? "A" : "B";
+        var shared = PlanDemand.Shared(r.Steps, Tab);
+        var bar = Assert.Single(shared, x => x.Key == "row:smithing/bar");
+        Assert.Equal(["A", "B"], bar.PerGoal.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(110, bar.PerGoal["A"].Actions, 6);
+        Assert.Equal(50, bar.PerGoal["B"].Actions, 6);
+        Assert.Equal(110.0 / 50 + 1, bar.Hours, 6);
+        Assert.Contains(shared, x => x.Key.StartsWith("row:mining/", StringComparison.Ordinal));
+        // One goal alone shares nothing.
+        Assert.Empty(PlanDemand.Shared(r.Steps, _ => "A"));
+    }
+
+    [Fact]
     public void Locked_action_is_reported_not_reached()
     {
         var r = new Planner(new FakeRates(), Xp(), new Dictionary<string, double>()).Run([new ActionGoal("g", "smithing", ["fastbar"], 10)]);

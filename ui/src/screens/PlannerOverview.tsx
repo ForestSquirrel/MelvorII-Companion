@@ -1,16 +1,18 @@
-import type { CalcSkill, PlanResult } from "../api/types";
+import { useState } from "react";
+import type { CalcSkill, PlanDemand, PlanResult, PlanSharedStep } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { addGoalTab, computePlan, newGoalId, selectTab, type PlanTab } from "../data/planStore";
-import { formatHours } from "../lib/format";
+import { formatHours, formatNumber } from "../lib/format";
 import { Quantities } from "./PlannerCommon";
 import { n, tabName, type TabStats } from "./plannerLogic";
 import { GoalDot } from "./PlannerTabs";
 
 /**
- * The Overview tab: every goal together — KPIs, the order and time of each goal, levels gained, the shopping list and
- * what the plan does to the bank, farming and ranching.
+ * The Overview tab: every goal together — KPIs, the order and time of each goal, the materials goals share (one
+ * column per goal), steps several goals have, levels gained, the shopping list, and what the plan does to the bank,
+ * farming and ranching.
  */
 export function PlannerOverview({
   tabs,
@@ -19,7 +21,7 @@ export function PlannerOverview({
   result,
   stale,
 }: {
-  /** Tabs in the plan (not done), in order. */
+  /** Every tab, in plan order (done ones included). */
   tabs: PlanTab[];
   stats: Map<string, TabStats>;
   skills: CalcSkill[];
@@ -34,7 +36,10 @@ export function PlannerOverview({
     return f !== undefined && f > 0.001 && f < 0.999;
   }).length;
   const total = result?.totalHours ?? 0;
-  const levels = (result?.skills ?? []).filter((s) => s.toLevel > s.fromLevel);
+  const ids = new Set(active.map((t) => t.id));
+  const demand = (result?.demand ?? []).filter((d) => Object.keys(d.perGoal).some((g) => ids.has(g)));
+  const shared = demand.filter((d) => Object.entries(d.perGoal).filter(([g, v]) => ids.has(g) && v.need > 1e-9).length >= 2);
+  const name = (t: PlanTab) => tabName(t, skills, lookup);
   return (
     <div className={`planner-overview${stale ? " is-stale" : ""}`}>
       <div className="planner-pane-head">
@@ -63,11 +68,9 @@ export function PlannerOverview({
           </span>
         </div>
         <div className="planner-kpi">
-          <span className="planner-kpi-k">Levels gained</span>
-          <span className="planner-kpi-v">{levels.reduce((a, s) => a + s.toLevel - s.fromLevel, 0)}</span>
-          <span className="planner-kpi-sub">
-            in {levels.length} skill{levels.length === 1 ? "" : "s"}
-          </span>
+          <span className="planner-kpi-k">Shared materials</span>
+          <span className="planner-kpi-v">{shared.length} items</span>
+          <span className="planner-kpi-sub">used by 2 or more goals</span>
         </div>
         <div className={`planner-kpi${result?.shopping.length ? " planner-kpi--warn" : ""}`}>
           <span className="planner-kpi-k">To buy</span>
@@ -109,7 +112,10 @@ export function PlannerOverview({
         </section>
       ) : null}
 
-      {result ? <PlanSummary result={result} /> : null}
+      {demand.length && active.length > 1 ? <MaterialsAcross demand={demand} tabs={active} name={name} /> : null}
+      {result?.sharedSteps?.length ? <SharedSteps steps={result.sharedSteps} tabs={active} /> : null}
+
+      {result ? <PlanSummary result={result} tabs={active} /> : null}
 
       {result?.notes.length ? (
         <ul className="planner-notes">
@@ -122,22 +128,28 @@ export function PlannerOverview({
   );
 }
 
-function PlanSummary({ result }: { result: PlanResult }) {
+function PlanSummary({ result, tabs }: { result: PlanResult; tabs: PlanTab[] }) {
+  const gained = result.skills.filter((s) => s.toLevel > s.fromLevel);
+  const techniques = (result.techniques ?? []).filter((s) => s.toLevel > s.fromLevel);
+  const buyers = (itemId: string) => {
+    const d = result.demand?.find((x) => x.item.id === itemId);
+    return d ? tabs.filter((t) => (d.perGoal[t.id]?.buy ?? 0) > 1e-9) : [];
+  };
   return (
     <>
-      {result.skills.length || result.techniques?.length ? (
+      {gained.length || techniques.length ? (
         <section className="planner-card" data-help="planner.levels">
           <div className="planner-card-head">
             <h3>Levels gained</h3>
           </div>
           <span className="planner-levels">
-            {result.skills.map((s) => (
+            {gained.map((s) => (
               <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
                 <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
                 {s.skill.name} {s.fromLevel}→{s.toLevel}
               </span>
             ))}
-            {(result.techniques ?? []).map((s) => (
+            {techniques.map((s) => (
               <span key={s.skill.id} className="planner-level-chip" data-help="planner.techniques" title={`${n(s.xpGained)} technique XP`}>
                 <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
                 {s.skill.name} technique {s.fromLevel}→{s.toLevel}
@@ -158,6 +170,13 @@ function PlanSummary({ result }: { result: PlanResult }) {
                 <tr key={l.item.id}>
                   <td>
                     <ObjectRefChip objectRef={l.item} quantity={Math.ceil(l.quantity - 1e-9)} />
+                  </td>
+                  <td className="planner-buyers">
+                    {buyers(l.item.id).map((t) => (
+                      <button key={t.id} type="button" className="planner-legend-item" title="Needed by this goal" onClick={() => selectTab(t.id)}>
+                        <GoalDot color={t.meta.color} />
+                      </button>
+                    ))}
                   </td>
                   <td className="num">{l.hours !== undefined && l.hours !== null ? `≈ ${formatHours(l.hours)} from scratch` : "no skilling source"}</td>
                   <td>
@@ -235,5 +254,153 @@ function PlanSummary({ result }: { result: PlanResult }) {
         </details>
       ) : null}
     </>
+  );
+}
+
+const qty = (v: number) => Math.ceil(v - 1e-9);
+
+type MaterialsFilter = "shared" | "missing" | "all";
+
+/**
+ * Materials across goals: one row per item, one column per goal (what it needs), then the total, what your bank holds,
+ * what is still needed and how much the bank covers. Shared (needed by two or more goals) by default.
+ */
+function MaterialsAcross({ demand, tabs, name }: { demand: PlanDemand[]; tabs: PlanTab[]; name: (t: PlanTab) => string }) {
+  const { lookup } = useGameData();
+  const [filter, setFilter] = useState<MaterialsFilter>("shared");
+  const rows = demand
+    .map((d) => {
+      const per = tabs.map((t) => d.perGoal[t.id]?.need ?? 0);
+      const total = per.reduce((a, b) => a + b, 0);
+      const bank = lookup(d.item.id, "Item")?.owned ?? 0;
+      return { d, per, total, bank, still: Math.max(0, total - bank), users: per.filter((x) => x > 1e-9).length };
+    })
+    .filter((r) => r.total > 1e-9);
+  const lists: Record<MaterialsFilter, typeof rows> = {
+    shared: rows.filter((r) => r.users >= 2),
+    missing: rows.filter((r) => r.still > 1e-9),
+    all: rows,
+  };
+  const shown = lists[filter];
+  const btn = (f: MaterialsFilter, label: string) => (
+    <button type="button" className={`segmented-btn${filter === f ? " segmented-btn--active" : ""}`} aria-pressed={filter === f} onClick={() => setFilter(f)}>
+      {label} ({lists[f].length})
+    </button>
+  );
+  return (
+    <section className="planner-card" data-help="planner.materials">
+      <div className="planner-card-head">
+        <div>
+          <h3>Materials across goals</h3>
+          <span className="planner-hint">One row per item, one column per goal — the total is what all goals need together.</span>
+        </div>
+        <span className="segmented">
+          {btn("shared", "Shared")}
+          {btn("missing", "Missing")}
+          {btn("all", "All")}
+        </span>
+      </div>
+      {shown.length ? (
+        <div className="planner-matrix-wrap">
+          <table className="planner-matrix">
+            <thead>
+              <tr>
+                <th>Item</th>
+                {tabs.map((t) => (
+                  <th key={t.id} className="num" title={name(t)}>
+                    <GoalDot color={t.meta.color} /> <span className="planner-matrix-goal">{name(t)}</span>
+                  </th>
+                ))}
+                <th className="num">Total</th>
+                <th className="num" title="In your bank now">
+                  In bank
+                </th>
+                <th className="num" title="Total less what the bank holds">
+                  Still need
+                </th>
+                <th>Covered by bank</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r) => (
+                <tr key={r.d.item.id}>
+                  <td>
+                    <ObjectRefChip objectRef={r.d.item} />
+                  </td>
+                  {r.per.map((v, i) => (
+                    <td key={tabs[i].id} className={`num${v > 1e-9 ? "" : " planner-matrix-none"}`}>
+                      {v > 1e-9 ? formatNumber(qty(v)) : "—"}
+                    </td>
+                  ))}
+                  <td className="num planner-matrix-total">{formatNumber(qty(r.total))}</td>
+                  <td className="num">{formatNumber(r.bank)}</td>
+                  <td className={`num${r.still > 1e-9 ? " planner-matrix-still" : ""}`}>{r.still > 1e-9 ? formatNumber(qty(r.still)) : "—"}</td>
+                  <td>
+                    <span className="planner-cover" title={`${Math.round(Math.min(1, r.bank / r.total) * 100)} % covered by your bank`}>
+                      <span style={{ width: `${(Math.min(1, r.bank / r.total) * 100).toFixed(1)}%` }} />
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="planner-hint">{filter === "shared" ? "No item is needed by two goals." : filter === "missing" ? "Your bank covers everything." : "Nothing."}</p>
+      )}
+    </section>
+  );
+}
+
+/** Steps two or more goals have, merged: what they do, who they feed and the combined time. */
+function SharedSteps({ steps, tabs }: { steps: PlanSharedStep[]; tabs: PlanTab[] }) {
+  const ids = new Set(tabs.map((t) => t.id));
+  const list = steps.filter((s) => Object.keys(s.perGoal).filter((g) => ids.has(g)).length >= 2);
+  if (!list.length) return null;
+  return (
+    <section className="planner-card" data-help="planner.sharedSteps">
+      <div className="planner-card-head">
+        <div>
+          <h3>Shared steps — done for several goals</h3>
+          <span className="planner-hint">The same action (or fight) in more than one goal, added up. Goals still run in order.</span>
+        </div>
+      </div>
+      <ul className="planner-shared">
+        {list.map((s) => {
+          const parts = tabs.filter((t) => s.perGoal[t.id]);
+          const total = parts.reduce((a, t) => a + s.perGoal[t.id].quantity, 0);
+          const kills = parts.reduce((a, t) => a + s.perGoal[t.id].kills, 0);
+          const icon = s.item?.icon ?? s.row?.icon ?? s.enemy?.icon;
+          return (
+            <li key={s.key} className="planner-shared-row">
+              <span className="planner-step-icon" aria-hidden="true">
+                <ItemIcon icon={icon} name={s.title} size={22} />
+              </span>
+              <span className="planner-shared-title">
+                {s.enemy ? "Fight " : s.skillName ? `${s.skillName}: ` : ""}
+                <b>{s.enemy?.name ?? s.title}</b>{" "}
+                <span className="planner-step-qty">
+                  {kills > 0 ? `×${formatNumber(qty(kills))} kills` : total > 0 ? `×${formatNumber(qty(total))}` : ""}
+                </span>
+              </span>
+              <span className="planner-shared-goals">
+                {parts.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="planner-legend-item"
+                    title={`${formatHours(s.perGoal[t.id].hours)} for this goal`}
+                    onClick={() => selectTab(t.id)}
+                  >
+                    <GoalDot color={t.meta.color} />
+                  </button>
+                ))}
+              </span>
+              <span className="planner-flat-time">{formatHours(parts.reduce((a, t) => a + s.perGoal[t.id].hours, 0))}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

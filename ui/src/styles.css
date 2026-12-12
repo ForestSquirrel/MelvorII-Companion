@@ -8058,3 +8058,107 @@ button.sync-badge:focus-visible,
 .planner-detail-body:empty {
   display: none;
 }
+
+/* ---------- Planner: Overview intersections (revamp) ---------- */
+
+.planner-matrix-wrap {
+  overflow-x: auto;
+}
+
+.planner-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.planner-matrix th {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.planner-matrix th.num {
+  text-align: right;
+}
+
+.planner-matrix-goal {
+  display: inline-block;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.planner-matrix td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.planner-matrix tr:last-child td {
+  border-bottom: 0;
+}
+
+.planner-matrix td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-matrix-none {
+  color: var(--text-faint);
+}
+
+.planner-matrix-total {
+  font-weight: 700;
+}
+
+.planner-matrix-still {
+  color: var(--warn);
+  font-weight: 650;
+}
+
+.planner-cover {
+  display: block;
+  width: 140px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.planner-cover > span {
+  display: block;
+  height: 100%;
+  background: var(--good);
+}
+
+.planner-shared {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.planner-shared-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.planner-shared-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.planner-shared-goals,
+.planner-buyers {
+  display: inline-flex;
+  gap: 4px;
+}
