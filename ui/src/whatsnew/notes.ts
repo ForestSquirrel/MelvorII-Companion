@@ -21,25 +21,21 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.5.3",
-  title: "Smarter Best loadout",
-  intro: "Combat sim → Best loadout finds faster loadouts, and its kills/h is now much more accurate.",
+  version: "0.6.0",
+  title: "",
+  intro: "",
   sections: [
     {
-      heading: "Hotfix · memory",
-      tone: "hotfix",
+      heading: "UI",
       items: [
-        "Fixed the app slowly eating all your RAM while left in the background with Combat sim → All enemies open: every save the game wrote restarted the whole enemy list, and on slower PCs the abandoned runs piled up. Memory now stays flat.",
+        "Simulators → Spent / lost: a consumable that runs out mid-run (potions, food, runes, ammo, tools, bait) now shows when it ran out, and its per-hour rate counts only the time it lasted instead of the whole run.",
       ],
     },
     {
-      heading: "Best loadout",
+      heading: "Hotfix · Dark areas",
+      tone: "hotfix",
       items: [
-        "The engine now screens potential loadouts more thoroughly (armour breaking, ward, special attacks, damage over time) before the precise simulation stage, and your current loadout always competes.",
-        "It used to promise up to 10% more kills/h than you'd get on some enemies; now it's within about 1%.",
-        "Loadouts are better overall: about 4.5% more kills/h on average, and up to 36% more on some enemies.",
-        "Searches are about 2.5× faster thanks to smarter caching.",
-        "Searching the same fight twice now gives the same result: a caching bug could make loadouts score slightly differently from one search to the next.",
+        "Fixed Best loadout offering 0 kills/h loadouts in dark areas such as Dreary Barrens: it now combines enough light sources (lanterns, Glowstone Rings, jars) to hit, and a loadout that can't get a kill is never suggested.",
       ],
     },
   ],
