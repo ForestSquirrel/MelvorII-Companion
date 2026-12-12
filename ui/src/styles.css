@@ -8188,3 +8188,6 @@ button.sync-badge:focus-visible,
 }
 
 .planner-more-name { display: inline-flex; flex: 1; align-items: center; gap: 7px; text-align: left; white-space: nowrap; }
+
+/* Item picker results float in a portal (not clipped by the popover or panel around the picker) */
+.planner-itempicker-pop--floating { z-index: 1000; }

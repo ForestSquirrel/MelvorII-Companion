@@ -44,7 +44,9 @@ export function Popover({
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
-    const down = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    // Floating lists rendered elsewhere (an item picker's results) mark themselves data-popover-keep: still "inside".
+    const down = (e: MouseEvent) =>
+      ref.current && !ref.current.contains(e.target as Node) && !(e.target as Element).closest?.("[data-popover-keep]") && setOpen(false);
     const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     document.addEventListener("mousedown", down);
     window.addEventListener("keydown", key);

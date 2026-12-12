@@ -1,3 +1,4 @@
+import { FloatingPortal, autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
@@ -825,6 +826,23 @@ function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(!value);
   const matches = useMemo(() => rankItems(items, q), [items, q]);
+  // The results float above everything (a portal), so a popover or panel around the picker doesn't clip them.
+  const { refs, floatingStyles } = useFloating({
+    placement: "bottom-start",
+    strategy: "fixed",
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(4),
+      flip({ padding: 8 }),
+      shift({ padding: 8 }),
+      size({
+        padding: 8,
+        apply({ availableHeight, elements }) {
+          elements.floating.style.maxHeight = `${Math.max(160, Math.min(320, availableHeight))}px`;
+        },
+      }),
+    ],
+  });
   if (!open && current)
     return (
       <button type="button" className="btn btn--small planner-item-current" title="Change the item" onClick={() => setOpen(true)}>
@@ -834,28 +852,37 @@ function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string
     );
   return (
     <span className="planner-itempicker">
-      <input autoFocus placeholder="Item…" value={q} onChange={(e) => setQ(e.target.value)} onBlur={() => window.setTimeout(() => current && setOpen(false), 150)} />
+      <input
+        ref={refs.setReference}
+        autoFocus
+        placeholder="Item…"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        onBlur={() => window.setTimeout(() => current && setOpen(false), 150)}
+      />
       {matches.list.length ? (
-        <div className="planner-itempicker-pop">
-          {matches.list.map((i) => (
-            <button
-              key={i.id}
-              type="button"
-              className="planner-itempicker-row"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                onChange(i.id);
-                setQ("");
-                setOpen(false);
-              }}
-            >
-              <ItemIcon icon={i.icon} name={i.name} size={16} />
-              {i.name}
-              {i.owned ? <span className="planner-hint">{formatNumber(i.owned)} owned</span> : null}
-            </button>
-          ))}
-          {matches.more > 0 ? <div className="planner-hint planner-itempicker-more">{matches.more} more — keep typing</div> : null}
-        </div>
+        <FloatingPortal>
+          <div className="planner-itempicker-pop planner-itempicker-pop--floating" ref={refs.setFloating} style={floatingStyles} data-popover-keep>
+            {matches.list.map((i) => (
+              <button
+                key={i.id}
+                type="button"
+                className="planner-itempicker-row"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onChange(i.id);
+                  setQ("");
+                  setOpen(false);
+                }}
+              >
+                <ItemIcon icon={i.icon} name={i.name} size={16} />
+                {i.name}
+                {i.owned ? <span className="planner-hint">{formatNumber(i.owned)} owned</span> : null}
+              </button>
+            ))}
+            {matches.more > 0 ? <div className="planner-hint planner-itempicker-more">{matches.more} more — keep typing</div> : null}
+          </div>
+        </FloatingPortal>
       ) : null}
     </span>
   );
