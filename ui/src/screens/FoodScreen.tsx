@@ -531,6 +531,7 @@ function SourcesTable({
 }) {
   const inChains = rows.filter((s) => s.usedBy > 0);
   const elsewhere = rows.filter((s) => s.usedBy === 0);
+  const [showElsewhere, setShowElsewhere] = useState(false);
   return (
     <table
       className={
@@ -568,11 +569,21 @@ function SourcesTable({
         {elsewhere.length > 0 ? (
           <>
             <tr className="calc-section-row">
-              <td colSpan={4}>On the list, in no food's chain now</td>
+              <td colSpan={4}>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  data-help="food.sources.elsewhere"
+                  onClick={() => setShowElsewhere((v) => !v)}
+                >
+                  {showElsewhere ? "▾" : "▸"} On the list, in no food's chain
+                  now ({elsewhere.length})
+                </button>
+              </td>
             </tr>
-            {elsewhere.map((s) => (
-              <SourceRow key={s.item.id} source={s} />
-            ))}
+            {showElsewhere
+              ? elsewhere.map((s) => <SourceRow key={s.item.id} source={s} />)
+              : null}
           </>
         ) : null}
       </tbody>

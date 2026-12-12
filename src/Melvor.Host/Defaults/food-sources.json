@@ -1,8 +1,9 @@
 {
   "_about": [
     "Default Food sources (Food -> Sources). The player's list is seeded from this and reset to it.",
-    "Key: an item id ('MelvorBase:' may be left out) or a prefix ending in '*' (every item whose id starts with it).",
-    "An exact item always wins over a wildcard.",
+    "Key: an item id ('MelvorBase:' may be left out), a prefix ending in '*' (every item whose id starts with it),",
+    "or '@Skill' (every item that skill or place gives: '@Ranching', '@Shop'). Rules apply in file order;",
+    "an exact item always wins over a rule.",
     "Value: a skill ('Cooking'), a place ('Shop', 'Openables', 'Upgrades'), one action ('way:<SourceType>|<SourceId>'),",
     "'free' (taken as given: no time, unlimited), 'fastest' (no source: takes an item off a wildcard),",
     "or several joined by ' > ', tried in order ('Shop > Cooking': bought when the shop sells it, else cooked)."
@@ -28,5 +29,8 @@
   "_grainMill": "The Grain Mill isn't modelled (FINDINGS.md: out of scope), so its products are taken as given.",
   "Flour": "free",
   "Sugar": "free",
-  "Grain": "free"
+  "Grain": "free",
+
+  "_ranching": "Ranching's products are taken as given (Raw Beef and Raw Chicken above stay on their fastest way).",
+  "@Ranching": "free"
 }

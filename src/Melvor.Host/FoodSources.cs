@@ -47,21 +47,29 @@ internal static class FoodSources
         : GameData.Qualify("MelvorBase", source);
 
     /// <summary>The default list: the embedded config expanded to the game's items (qualified ids, no "fastest").</summary>
-    public static Dictionary<string, string> Defaults(GameData data) => Expand(data, Config.Value);
+    public static Dictionary<string, string> Defaults(Lookups lk) => Expand(lk, Config.Value);
 
     /// <summary>
-    /// Expands config entries to items: a key ending in "*" covers every item whose id starts with it; an exact item
-    /// always wins over a wildcard. "fastest" leaves the item off.
+    /// Expands config entries to items. Rules, applied in file order: a key ending in "*" covers every item whose id
+    /// starts with it; "@Skill" covers every item that skill (or place: "@Shop") gives. An exact item always wins over a
+    /// rule. "fastest" leaves the item off.
     /// </summary>
-    internal static Dictionary<string, string> Expand(GameData data, IEnumerable<(string Item, string Source)> entries)
+    internal static Dictionary<string, string> Expand(Lookups lk, IEnumerable<(string Item, string Source)> entries)
     {
+        var data = lk.Data;
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        var list = entries.Select(e => (Key: GameData.Qualify("MelvorBase", e.Item), e.Source)).ToList();
-        foreach (var (key, source) in list.Where(e => e.Key.EndsWith('*')))
-            foreach (var item in data.OfType("Item").Where(i => i.Id.StartsWith(key[..^1], StringComparison.Ordinal)))
-                Set(item.Id, source);
-        foreach (var (key, source) in list.Where(e => !e.Key.EndsWith('*') && data.Get("Item", e.Key) is not null))
-            Set(key, source);
+        bool IsRule(string key) => key.StartsWith('@') || key.EndsWith('*');
+        foreach (var (key, source) in entries.Where(e => IsRule(e.Item)))
+        {
+            var items = key.StartsWith('@') ? GivenBy(lk, Qualify(key[1..]))
+                : data.OfType("Item").Select(i => i.Id).Where(id => id.StartsWith(GameData.Qualify("MelvorBase", key[..^1]), StringComparison.Ordinal));
+            foreach (var id in items) Set(id, source);
+        }
+        foreach (var (item, source) in entries.Where(e => !IsRule(e.Item)))
+        {
+            string id = GameData.Qualify("MelvorBase", item);
+            if (data.Get("Item", id) is not null) Set(id, source);
+        }
         return map;
 
         void Set(string id, string source)
@@ -71,16 +79,21 @@ internal static class FoodSources
         }
     }
 
+    /// <summary>Every item a skill or place (a group id: MelvorBase:Ranching, group:Shop) gives, in item order.</summary>
+    private static IEnumerable<string> GivenBy(Lookups lk, string groupId) =>
+        lk.Data.OfType("Item").Select(i => i.Id)
+            .Where(id => lk.Index.SourcesOf(id).Any(e => lk.Skills.GroupOf(e.SourceType, e.SourceId)?.Id == groupId));
+
     /// <summary>
     /// The list a request works with: the player's own when given (exact items only, sources qualified, "fastest" left
     /// off), else the default list.
     /// </summary>
-    public static Dictionary<string, string> Resolve(GameData data, IReadOnlyDictionary<string, string>? list)
+    public static Dictionary<string, string> Resolve(Lookups lk, IReadOnlyDictionary<string, string>? list)
     {
-        if (list is null) return Defaults(data);
+        if (list is null) return Defaults(lk);
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (item, source) in list)
-            if (!string.IsNullOrWhiteSpace(item) && !item.EndsWith('*') && !string.IsNullOrWhiteSpace(source) && source != Fastest)
+            if (!string.IsNullOrWhiteSpace(item) && !item.EndsWith('*') && !item.StartsWith('@') && !string.IsNullOrWhiteSpace(source) && source != Fastest)
                 map[GameData.Qualify("MelvorBase", item)] = Qualify(source);
         return map;
     }

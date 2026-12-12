@@ -16,8 +16,8 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     {
         var foods = Combat?.Foods() ?? [];
         if (foods.Count == 0 || Items is null) return new FoodListDto([]);
-        var presets = FoodSources.Defaults(lk.Data);
-        var prefs = FoodSources.Resolve(lk.Data, list);
+        var presets = FoodSources.Defaults(lk);
+        var prefs = FoodSources.Resolve(lk, list);
         var set = Items.UnitWays(prefs);
         var hours = set.Hours;
         var ways = set.Ways;

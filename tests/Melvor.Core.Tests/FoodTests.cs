@@ -5,6 +5,8 @@ namespace Melvor.Core.Tests;
 
 public class FoodTests(ITestOutputHelper output)
 {
+    private static Lookups Lk => new(TestEnv.Data, TestEnv.Index);
+
     private static (FoodView View, SaveWatcher Watch) Setup()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
@@ -91,13 +93,19 @@ public class FoodTests(ITestOutputHelper output)
     [GameDataFact]
     public void Default_list_expands_wildcards_and_exact_items_win()
     {
-        var map = FoodSources.Expand(TestEnv.Data, [("RawBeef", "fastest"), ("Raw*", "Fishing"), ("RawShrimp", "Shop")]);
+        var map = FoodSources.Expand(Lk, [("RawBeef", "fastest"), ("Raw*", "Fishing"), ("RawShrimp", "Shop")]);
         Assert.Equal("MelvorBase:Fishing", map["MelvorBase:RawSardine"]);
         Assert.Equal("group:Shop", map["MelvorBase:RawShrimp"]);
         Assert.False(map.ContainsKey("MelvorBase:RawBeef"));
         Assert.DoesNotContain(map.Keys, k => k.EndsWith('*'));
 
-        var defaults = FoodSources.Defaults(TestEnv.Data);
+        // "@Ranching": every item Ranching gives; an exact item still wins.
+        var ranch = FoodSources.Expand(Lk, [("@Ranching", "free"), ("Milk", "Thieving")]);
+        Assert.Equal("free", ranch["MelvorBase:Egg"]);
+        Assert.Equal("MelvorBase:Thieving", ranch["MelvorBase:Milk"]);
+        Assert.DoesNotContain("MelvorBase:RawShrimp", ranch.Keys);
+
+        var defaults = FoodSources.Defaults(Lk);
         Assert.Equal("group:Shop > MelvorBase:Cooking", defaults["MelvorBase:Bread"]);
         Assert.Equal("MelvorBase:Fishing", defaults["MelvorBase:RawShrimp"]);
         Assert.False(defaults.ContainsKey("MelvorBase:RawBeef"));
@@ -108,14 +116,16 @@ public class FoodTests(ITestOutputHelper output)
         Assert.Equal("free", defaults["MelvorBase:Flour"]);
         Assert.Equal("free", defaults["MelvorBase:Sugar"]);
         Assert.Equal("free", defaults["MelvorBase:Grain"]);
+        Assert.Equal("free", defaults["MelvorBase:Egg"]);
+        Assert.Equal("free", defaults["MelvorBase:Milk"]);
     }
 
     // A player's list replaces the default one: items off it take their fastest way; no wildcards there.
     [GameDataFact]
     public void Player_list_replaces_the_defaults()
     {
-        Assert.Equal(FoodSources.Defaults(TestEnv.Data), FoodSources.Resolve(TestEnv.Data, null));
-        var map = FoodSources.Resolve(TestEnv.Data, new Dictionary<string, string>
+        Assert.Equal(FoodSources.Defaults(Lk), FoodSources.Resolve(Lk, null));
+        var map = FoodSources.Resolve(Lk, new Dictionary<string, string>
         {
             ["MelvorBase:RawShrimp"] = "Shop",
             ["Bread"] = FoodSources.Fastest,
@@ -135,7 +145,7 @@ public class FoodTests(ITestOutputHelper output)
             var sources = list.Sources!;
             Assert.NotEmpty(sources);
             // Every item on the default list is a row, in a food's chain or not.
-            Assert.All(FoodSources.Defaults(TestEnv.Data).Keys, id => Assert.Contains(sources, s => s.Item.Id == id));
+            Assert.All(FoodSources.Defaults(Lk).Keys, id => Assert.Contains(sources, s => s.Item.Id == id));
             foreach (var s in sources)
                 output.WriteLine($"{s.Item.Name} (in {s.UsedBy}): preset {s.Preset ?? "fastest"}, used {s.UsedGroup}/{s.UsedName}{(s.Fallback ? " (fallback)" : "")} — "
                     + string.Join(", ", s.Options.Select(o => $"{(o.Way ? "  " : "")}{o.Label} {(o.UnitHours is { } h ? $"{h * 3600:0.##} s" : "n/a")}")));
