@@ -81,6 +81,33 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         public IReadOnlyDictionary<string, List<SlayerTask>> SlayerTasks { get; init; } = new Dictionary<string, List<SlayerTask>>();
     }
 
+    private (SaveFile? Save, string? Style) styleCache;
+
+    /// <summary>
+    /// The combat style the save fights with ("Melee", "Ranged" or "Magic"): the equipped weapon's type and the stance
+    /// selected for it, as <see cref="Resolve"/> picks them. Null without a save. Cached per save read (status polls it).
+    /// </summary>
+    internal string? CurrentStyle()
+    {
+        var current = save?.Current;
+        if (current is null) return null;
+        var cached = styleCache;
+        if (ReferenceEquals(cached.Save, current)) return cached.Style;
+        var gear = current.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied)
+            .ToDictionary(s => s.SlotId, s => s.ItemId!) ?? new Dictionary<string, string>();
+        var probe = new CombatLoadout(gear, null, null, [], null);
+        var stanceIds = CombatFight.Stances(Data, probe);
+        var weaponTypes = Data.OfType("WeaponType").Select(o => o.Id).ToHashSet();
+        var allStances = Data.OfType("AttackStance").Select(o => o.Id).ToHashSet();
+        var savedStances = current.ReadSelectedStances(weaponTypes, allStances);
+        string? wt = CombatFight.WeaponType(Data, probe)?.Id;
+        string stance = wt is not null && savedStances.TryGetValue(wt, out var saved) && stanceIds.Contains(saved) ? saved : stanceIds[0];
+        string? styleId = Data.Get("AttackStance", stance) is { } st ? ActionCtx.Str(st.Json, "CombatStyle") : null;
+        string? style = styleId is null ? null : styleId[(styleId.IndexOf(':') + 1)..];
+        styleCache = (current, style);
+        return style;
+    }
+
     internal Resolved Resolve(CombatRequest req, IReadOnlyDictionary<string, string?>? combatToolbelt = null)
     {
         var current = save?.Current;

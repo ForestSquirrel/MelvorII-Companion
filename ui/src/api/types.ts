@@ -490,6 +490,8 @@ export interface SyncStatus {
   activeActionIcon?: IconPath;
   /** The app's version ("0.2.0"; "0.0.0-dev" for builds not made from a release tag). Missing from the CLI host. */
   appVersion?: string;
+  /** The save's combat style from its weapon and selected stance: "Melee", "Ranged" or "Magic" (top bar cat). */
+  combatStyle?: string;
 }
 
 /**

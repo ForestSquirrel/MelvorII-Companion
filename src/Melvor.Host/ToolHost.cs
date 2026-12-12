@@ -106,7 +106,8 @@ public static class ToolHost
             NullIfEmpty(watcher?.Current?.Header.ActiveEntityName),
             NullIfEmpty(watcher?.Current?.Header.ActiveActionName),
             NullIfEmpty(LiveView.StripRes(watcher?.Current?.Header.ActiveActionIcon)),
-            o.AppVersion));
+            o.AppVersion,
+            CombatStyleOrNull(combat)));
         // Update check against GitHub's latest release (cached; ?force=true asks again). The UI calls it only while
         // the "Check for updates" setting is on, so with it off the app makes no request to GitHub.
         api.MapGet("/update", (bool? force, CancellationToken ct) => updates.CheckAsync(force ?? false, ct));
@@ -252,6 +253,16 @@ public static class ToolHost
     }
 
     private static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+
+    /// <summary>The save's combat style for the top bar cat; a save the readers can't follow just gives none.</summary>
+    private static string? CombatStyleOrNull(CombatView combat)
+    {
+        try { return combat.CurrentStyle(); }
+        catch (Exception e) when (e is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
 
     private static string StatusState(SaveSelection? selection, SaveWatcher? watcher)
     {
