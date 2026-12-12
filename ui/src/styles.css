@@ -875,6 +875,13 @@ p {
   margin-top: 6px;
 }
 
+/* A link from an empty state into the help panel (data-help-open). */
+.empty-state-link {
+  margin-top: 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+
 .empty-inline {
   padding: 10px 0;
   color: var(--text-faint);

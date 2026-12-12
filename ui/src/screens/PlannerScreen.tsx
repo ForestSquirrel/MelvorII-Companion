@@ -230,6 +230,9 @@ export function PlannerScreen({
               Add one with “+ Add goal”, or press “+ Plan” on a Mastery task (Live &amp; Stats → Masteries), a calculator row, an item or a
               training spot.
             </div>
+            <a href="#help" className="empty-state-link" data-help-open="planner#about">
+              How the Planner works
+            </a>
           </div>
         ) : (
           <LiveContext.Provider value={shownLive}>
