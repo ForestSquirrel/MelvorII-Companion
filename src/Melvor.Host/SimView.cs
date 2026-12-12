@@ -36,7 +36,20 @@ public sealed record SimRequest(
     string Action, Dictionary<string, string?>? Toolbelt, string? Food, long? FoodCount, string? Trap, bool Trapless, bool Bait,
     bool Unlimited, string StopKind, double StopValue, string? StopTarget, int? Seed, CombatRequest? Combat = null);
 
-public sealed record SimAmountDto(ObjectRefDto Item, double Total, double PerHour, double? Expected);
+/// <summary>
+/// One gained or spent thing. <paramref name="RanOutAt"/>: the hour the run used the last one (consumables that ran
+/// out); <paramref name="PerHour"/> is then over the hours it lasted, not the whole run.
+/// </summary>
+public sealed record SimAmountDto(ObjectRefDto Item, double Total, double PerHour, double? Expected, double? RanOutAt = null)
+{
+    /// <summary>A spent row: per hour over the time it lasted when it ran out.</summary>
+    public static SimAmountDto Spent(ObjectRefDto item, double total, double runHours, double? expected, IReadOnlyDictionary<string, double>? ranOut)
+    {
+        double? at = ranOut is not null && ranOut.TryGetValue(item.Id, out var t) ? t : null;
+        double over = Math.Max(at is { } a && a < runHours ? a : runHours, 1e-9);
+        return new SimAmountDto(item, total, total / over, expected, at);
+    }
+}
 
 public sealed record SimCounterDto(string Name, double Total, double PerHour);
 
@@ -460,7 +473,7 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
         foreach (var (id, e) in expected)
             if (!result.Gained.ContainsKey(id) && Data.Get("Item", id) is not null && e > 0)
                 gained.Add(new SimAmountDto(RefOf(id), 0, 0, e));
-        var spent = result.Spent.Select(kv => new SimAmountDto(RefOf(kv.Key), kv.Value, kv.Value / h, null)).OrderByDescending(x => x.Total).ToList();
+        var spent = result.Spent.Select(kv => SimAmountDto.Spent(RefOf(kv.Key), kv.Value, h, null, result.RanOut)).OrderByDescending(x => x.Total).ToList();
         var counters = result.Counters.Select(kv => new SimCounterDto(kv.Key, kv.Value, kv.Value / h)).ToList();
         var log = result.Log.Select(l => new SimLogDto(l.Hours, l.Kind, l.Text, Data.Get("Item", l.Id) is not null ? Item(l.Id) : null)).ToList();
         var targets = Targets(key, req.Action, expected).Select(t => t with { InRun = result.Occurrences.GetValueOrDefault(t.Id) }).ToList();

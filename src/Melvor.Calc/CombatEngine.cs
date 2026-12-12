@@ -45,6 +45,8 @@ public sealed class CombatTally
     /// <summary>How many kills dropped each item (not the quantity).</summary>
     public readonly Dictionary<string, long> DropEvents = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Used = new(StringComparer.Ordinal);
+    /// <summary>When (hours) each limited item ran out: food, potions, runes, ammo. Their rates are per hour they lasted.</summary>
+    public readonly Dictionary<string, double> RanOut = new(StringComparer.Ordinal);
     /// <summary>Effect applications: "player:MelvorBase:Bleed" = on the player.</summary>
     public readonly Dictionary<string, long> Applied = new(StringComparer.Ordinal);
     /// <summary>Ticks each effect was active, same keys.</summary>
@@ -1085,7 +1087,9 @@ public sealed class CombatEngine
     private void Use(string item, int qty)
     {
         CombatTally.Add(Tally.Used, item, qty);
-        if (_supply is not null) _supply[item] = _supply.GetValueOrDefault(item) - qty;
+        if (_supply is null) return;
+        _supply[item] = _supply.GetValueOrDefault(item) - qty;
+        if (_supply[item] <= 0) Tally.RanOut.TryAdd(item, Tally.Hours);
     }
 
     private void NoSupplies(string why)
@@ -1205,6 +1209,7 @@ public sealed class CombatEngine
             {
                 // The food's own bonuses end with the last one (FoodComponent.InventoryItemQuantityChangedHandler).
                 Log.Add(new SimLogEntry(Tally.Hours, "food", f.ItemId, "Ran out of food"));
+                Tally.RanOut.TryAdd(f.ItemId, Tally.Hours);
                 _foodGone = true;
                 RebuildContexts();
             }
