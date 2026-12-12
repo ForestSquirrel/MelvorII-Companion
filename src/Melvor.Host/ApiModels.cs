@@ -325,16 +325,16 @@ public sealed record FoodStepDto(ObjectRefDto Item, string Group, string? GroupI
 public sealed record FoodListDto(IReadOnlyList<FoodRowDto> Rows, IReadOnlyList<FoodSourceDto>? Sources = null);
 
 /// <summary>
-/// POST /api/food: the user's source choices (Food → Sources), item id → source key (a group id such as
-/// MelvorBase:Cooking or group:Shop, a way key way:&lt;SourceType&gt;|&lt;SourceId&gt;, or "fastest"), applied over the
-/// built-in preset.
+/// POST /api/food: the player's source list (Food → Sources), item id → source key (a group id such as
+/// MelvorBase:Cooking or group:Shop, a way key way:&lt;SourceType&gt;|&lt;SourceId&gt;, "free", or several joined by " &gt; ");
+/// items not on it take their fastest way. Null: the default list (GET /api/food/sources/defaults).
 /// </summary>
 public sealed record FoodRequestDto(IReadOnlyDictionary<string, string>? Sources);
 
 /// <summary>
-/// An item of the foods' chains that can be got more than one way (or has a source set): UsedBy (foods whose chain has it),
-/// Options (its ways, each skill's fastest first then that skill's single actions), Preset (the built-in source, null: fastest),
-/// Choice (the source in effect, null: fastest), Used (the way taken, a way key; null: no way available), UsedGroup (its group
+/// An item of the foods' chains that can be got more than one way, or on the source list: UsedBy (foods whose chain has
+/// it), Options (its ways, each skill's fastest first then that skill's single actions, then Free), Preset (its source on
+/// the default list, null: fastest), Choice (its source on the list in effect, null: fastest), Used (the way taken, a way key; null: no way available), UsedGroup (its group
 /// id, an option's Key), UsedName (its action), UnitHours (one unit that way) and Fallback (the chosen source has no available
 /// way, so the fastest was taken).
 /// </summary>

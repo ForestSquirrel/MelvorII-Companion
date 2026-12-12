@@ -50,7 +50,7 @@ function formatBatchTime(hours: number): string {
 
 export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
   const { version } = useGameData();
-  const sources = useFoodSources();
+  const sources = useFoodSources(hostConnected);
   const food = useFetch(
     hostConnected ? () => api.food({ sources }) : null,
     `food@${version}@${foodSourcesKey(sources)}`,
@@ -120,7 +120,9 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
 
   const bankMode = mode === "bank" && hasBank;
   const sourcesMode = mode === "sources";
-  const changed = Object.keys(sources).length;
+  const changed = (food.value.sources ?? []).filter(
+    (s) => s.choice !== s.preset,
+  ).length;
   const list = bankMode ? banked : made;
   const shown = count > 0 ? list.slice(0, count) : list;
   const bankHp = banked.reduce((t, r) => t + r.bank!.inBank * r.hp, 0);
@@ -132,7 +134,7 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
           <h1 className="screen-title">Food</h1>
           <p className="screen-subtitle">
             {sourcesMode
-              ? "Where each ingredient of the food chains comes from. Pick a skill (its fastest action) or one action; the Food list and the Combat sim's Food upkeep follow your choices."
+              ? "Where each ingredient of the food chains comes from: your list, seeded from the default one. Pick a skill (its fastest action), one action, or Free; the Food list and the Combat sim's Food upkeep follow it."
               : bankMode
                 ? "What your bank holds and how much more you can cook from it: cooking and other processing only, nothing fished or gathered."
                 : "Which food heals the most per hour spent making it, counting its whole chain from scratch at your levels."}{" "}
@@ -165,14 +167,14 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
                 className="btn btn--small"
                 data-help="food.sources.reset"
                 disabled={changed === 0}
-                onClick={resetFoodSources}
+                onClick={() => void resetFoodSources()}
               >
                 Reset to preset
               </button>
               <span className="money-showing">
                 {changed === 0
-                  ? "preset sources"
-                  : `${changed} changed from the preset`}
+                  ? "default list"
+                  : `${changed} changed from the default list`}
               </span>
             </>
           ) : (
@@ -208,7 +210,6 @@ export function FoodScreen({ hostConnected }: { hostConnected: boolean }) {
         {sourcesMode ? (
           <SourcesTable
             rows={food.value.sources ?? []}
-            choices={sources}
             loading={food.loading}
           />
         ) : bankMode ? (
@@ -520,22 +521,16 @@ function optionText(
   return `${way ? "\u00a0\u00a0\u00a0· " : ""}${label} — ${time}`;
 }
 
-/** Sources: each chain item, the source it is got from (preset or the user's) and the way that gives. */
+/** Sources: each item of the chains and on the list, the source it is got from and the way that gives. */
 function SourcesTable({
   rows,
-  choices,
   loading,
 }: {
   rows: FoodSource[];
-  choices: Record<string, string>;
   loading: boolean;
 }) {
-  const fastest = (s: FoodSource) =>
-    Math.min(
-      ...s.options
-        .filter((o) => !o.way && o.unitHours !== undefined)
-        .map((o) => o.unitHours!),
-    );
+  const inChains = rows.filter((s) => s.usedBy > 0);
+  const elsewhere = rows.filter((s) => s.usedBy === 0);
   return (
     <table
       className={
@@ -560,105 +555,9 @@ function SourcesTable({
         </tr>
       </thead>
       <tbody>
-        {rows.map((s) => {
-          const mine = choices[s.item.id] !== undefined;
-          const value = s.choice ?? FASTEST;
-          const best = fastest(s);
-          const used = s.options.find((o) => o.key === s.usedGroup);
-          return (
-            <tr key={s.item.id}>
-              <td>
-                <span className="money-action">
-                  <ObjectRefChip objectRef={s.item} />
-                </span>
-                <span className="calc-group money-where">
-                  {s.usedBy === 0
-                    ? "in no food's chain now"
-                    : `in ${s.usedBy} food${s.usedBy === 1 ? "" : "s"}`}
-                </span>
-              </td>
-              <td>
-                <div className="food-source-pick">
-                  <select
-                    className="select"
-                    value={value}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      // Back on the preset's source: drop the choice, so a changed preset reaches this item.
-                      setFoodSource(
-                        s.item.id,
-                        v === (s.preset ?? FASTEST) ? undefined : v,
-                      );
-                    }}
-                  >
-                    <option value={FASTEST}>
-                      {optionText(
-                        "Fastest",
-                        Number.isFinite(best) ? best : undefined,
-                        false,
-                      )}
-                    </option>
-                    {s.options.map((o) => (
-                      <option
-                        key={o.key}
-                        value={o.key}
-                        disabled={o.unitHours === undefined && o.key !== value}
-                      >
-                        {optionText(o.label, o.unitHours, o.way)}
-                      </option>
-                    ))}
-                  </select>
-                  {mine ? (
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--small"
-                      title="Back to the preset's source"
-                      onClick={() => setFoodSource(s.item.id, undefined)}
-                    >
-                      ↺
-                    </button>
-                  ) : null}
-                  <span
-                    className={mine ? "flow-tag flow-tag--good" : "flow-tag"}
-                  >
-                    {mine ? "yours" : s.preset ? "preset" : "fastest"}
-                  </span>
-                </div>
-              </td>
-              <td>
-                {s.usedName ? (
-                  <span className="food-step">
-                    {used?.groupIcon ? (
-                      <ItemIcon
-                        icon={used.groupIcon}
-                        name={used.group}
-                        size={14}
-                      />
-                    ) : null}
-                    <span>
-                      {used ? `${used.group}: ` : ""}
-                      {s.usedName}
-                    </span>
-                  </span>
-                ) : (
-                  <span className="money-none">—</span>
-                )}
-                {s.fallback ? (
-                  <span className="calc-group food-limit food-source-fallback">
-                    chosen source not available: fastest taken
-                  </span>
-                ) : null}
-              </td>
-              <td className="num">
-                {s.unitHours === undefined
-                  ? "—"
-                  : s.unitHours === 0
-                    ? "none"
-                    : formatFoodTime(s.unitHours)}
-              </td>
-            </tr>
-          );
-        })}
+        {inChains.map((s) => (
+          <SourceRow key={s.item.id} source={s} />
+        ))}
         {rows.length === 0 ? (
           <tr>
             <td colSpan={4} className="empty-inline">
@@ -666,7 +565,110 @@ function SourcesTable({
             </td>
           </tr>
         ) : null}
+        {elsewhere.length > 0 ? (
+          <>
+            <tr className="calc-section-row">
+              <td colSpan={4}>On the list, in no food's chain now</td>
+            </tr>
+            {elsewhere.map((s) => (
+              <SourceRow key={s.item.id} source={s} />
+            ))}
+          </>
+        ) : null}
       </tbody>
     </table>
+  );
+}
+
+function SourceRow({ source: s }: { source: FoodSource }) {
+  const value = s.choice ?? FASTEST;
+  const changed = s.choice !== s.preset;
+  const best = Math.min(
+    ...s.options
+      .filter((o) => !o.way && o.key !== "free" && o.unitHours !== undefined)
+      .map((o) => o.unitHours!),
+  );
+  const used = s.options.find((o) => o.key === s.usedGroup);
+  return (
+    <tr>
+      <td>
+        <span className="money-action">
+          <ObjectRefChip objectRef={s.item} />
+        </span>
+        {s.usedBy > 0 ? (
+          <span className="calc-group money-where">
+            in {s.usedBy} food{s.usedBy === 1 ? "" : "s"}
+          </span>
+        ) : null}
+      </td>
+      <td>
+        <div className="food-source-pick">
+          <select
+            className="select"
+            value={value}
+            onChange={(e) => setFoodSource(s.item.id, e.target.value)}
+          >
+            <option value={FASTEST}>
+              {optionText(
+                "Fastest",
+                Number.isFinite(best) ? best : undefined,
+                false,
+              )}
+            </option>
+            {s.options.map((o) => (
+              <option
+                key={o.key}
+                value={o.key}
+                disabled={o.unitHours === undefined && o.key !== value}
+              >
+                {optionText(o.label, o.unitHours, o.way)}
+              </option>
+            ))}
+          </select>
+          {changed ? (
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              title="Back to the default list's source"
+              onClick={() => setFoodSource(s.item.id, s.preset ?? FASTEST)}
+            >
+              ↺
+            </button>
+          ) : null}
+          <span className={changed ? "flow-tag flow-tag--good" : "flow-tag"}>
+            {changed ? "changed" : "default"}
+          </span>
+        </div>
+      </td>
+      <td>
+        {s.usedGroup === "free" ? (
+          <span>Free</span>
+        ) : s.usedName ? (
+          <span className="food-step">
+            {used?.groupIcon ? (
+              <ItemIcon icon={used.groupIcon} name={used.group} size={14} />
+            ) : null}
+            <span>
+              {used ? `${used.group}: ` : ""}
+              {s.usedName}
+            </span>
+          </span>
+        ) : (
+          <span className="money-none">can't get it at your levels</span>
+        )}
+        {s.fallback ? (
+          <span className="calc-group food-limit food-source-fallback">
+            chosen source not available: fastest taken
+          </span>
+        ) : null}
+      </td>
+      <td className="num">
+        {s.unitHours === undefined
+          ? "—"
+          : s.unitHours === 0
+            ? "none"
+            : formatFoodTime(s.unitHours)}
+      </td>
+    </tr>
   );
 }

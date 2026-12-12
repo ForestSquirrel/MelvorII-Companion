@@ -75,20 +75,49 @@ public class FoodTests(ITestOutputHelper output)
         Assert.Equal("group:Shop", FoodSources.Qualify("Shop"));
         Assert.Equal("group:Openables", FoodSources.Qualify("group:Openables"));
         Assert.Equal("way:CookingRecipe|MelvorBase:Bread", FoodSources.Qualify("way:CookingRecipe|MelvorBase:Bread"));
+        Assert.Equal("free", FoodSources.Qualify("free"));
+        Assert.Equal("group:Shop > MelvorBase:Cooking", FoodSources.Qualify("Shop > Cooking"));
     }
 
-    [GameDataFact]
-    public void User_choices_go_over_the_preset()
+    // The default config: "_" keys are comments, entries keep file order.
+    [Fact]
+    public void Default_config_parses_in_order_without_comments()
     {
-        var preset = FoodSources.Defaults(TestEnv.Data);
-        Assert.Equal("MelvorBase:Cooking", preset["MelvorBase:Bread"]);
+        var entries = FoodSources.Parse("""{ "_about": ["x"], "Raw*": "Fishing", "RawBeef": "fastest", "Bread": "Shop > Cooking" }""");
+        Assert.Equal([("Raw*", "Fishing"), ("RawBeef", "fastest"), ("Bread", "Shop > Cooking")], entries);
+    }
+
+    // Wildcards cover every item with the prefix; an exact item wins over one wherever it stands; "fastest" leaves it off.
+    [GameDataFact]
+    public void Default_list_expands_wildcards_and_exact_items_win()
+    {
+        var map = FoodSources.Expand(TestEnv.Data, [("RawBeef", "fastest"), ("Raw*", "Fishing"), ("RawShrimp", "Shop")]);
+        Assert.Equal("MelvorBase:Fishing", map["MelvorBase:RawSardine"]);
+        Assert.Equal("group:Shop", map["MelvorBase:RawShrimp"]);
+        Assert.False(map.ContainsKey("MelvorBase:RawBeef"));
+        Assert.DoesNotContain(map.Keys, k => k.EndsWith('*'));
+
+        var defaults = FoodSources.Defaults(TestEnv.Data);
+        Assert.Equal("group:Shop > MelvorBase:Cooking", defaults["MelvorBase:Bread"]);
+        Assert.Equal("MelvorBase:Fishing", defaults["MelvorBase:RawShrimp"]);
+        Assert.False(defaults.ContainsKey("MelvorBase:RawBeef"));
+        Assert.False(defaults.ContainsKey("MelvorBase:RawChicken"));
+        Assert.Equal("free", defaults["MelvorBase:BucketofWater"]);
+        Assert.Equal("free", defaults["MelvorBase:Wine"]);
+    }
+
+    // A player's list replaces the default one: items off it take their fastest way; no wildcards there.
+    [GameDataFact]
+    public void Player_list_replaces_the_defaults()
+    {
+        Assert.Equal(FoodSources.Defaults(TestEnv.Data), FoodSources.Resolve(TestEnv.Data, null));
         var map = FoodSources.Resolve(TestEnv.Data, new Dictionary<string, string>
         {
-            ["MelvorBase:Bread"] = FoodSources.Fastest,
-            ["MelvorBase:Raw_Shrimp"] = "Shop",
+            ["MelvorBase:RawShrimp"] = "Shop",
+            ["Bread"] = FoodSources.Fastest,
+            ["Raw*"] = "Fishing",
         });
-        Assert.False(map.ContainsKey("MelvorBase:Bread"));
-        Assert.Equal("group:Shop", map["MelvorBase:Raw_Shrimp"]);
+        Assert.Equal(new Dictionary<string, string> { ["MelvorBase:RawShrimp"] = "group:Shop" }, map);
     }
 
     // Each source an item offers, once chosen, is the way the item takes, at the hours the option showed.
@@ -101,15 +130,31 @@ public class FoodTests(ITestOutputHelper output)
             var list = view.Get();
             var sources = list.Sources!;
             Assert.NotEmpty(sources);
-            foreach (var s in sources.Take(20))
+            // Every item on the default list is a row, in a food's chain or not.
+            Assert.All(FoodSources.Defaults(TestEnv.Data).Keys, id => Assert.Contains(sources, s => s.Item.Id == id));
+            foreach (var s in sources)
                 output.WriteLine($"{s.Item.Name} (in {s.UsedBy}): preset {s.Preset ?? "fastest"}, used {s.UsedGroup}/{s.UsedName}{(s.Fallback ? " (fallback)" : "")} — "
                     + string.Join(", ", s.Options.Select(o => $"{(o.Way ? "  " : "")}{o.Label} {(o.UnitHours is { } h ? $"{h * 3600:0.##} s" : "n/a")}")));
+            // Bread: bought when the shop sells it, else baked; never stolen.
             var bread = sources.FirstOrDefault(s => s.Item.Id == "MelvorBase:Bread");
-            if (bread is not null && !bread.Fallback)
-                Assert.Equal("MelvorBase:Cooking", bread.UsedGroup);
+            if (bread is not null)
+            {
+                Assert.False(bread.Fallback);
+                Assert.Contains(bread.UsedGroup, new[] { "group:Shop", "MelvorBase:Cooking" });
+            }
+            // Free items take no time and are never taken from the bank.
+            foreach (var free in sources.Where(s => s.Choice == "free"))
+            {
+                Assert.Equal("free", free.UsedGroup);
+                Assert.Equal(0, free.UnitHours);
+            }
+            Assert.Contains(sources, s => s.Item.Id == "MelvorBase:BucketofWater" && s.UsedGroup == "free");
+            Assert.All(list.Rows.Where(r => r.Bank is not null).SelectMany(r => r.Bank!.Uses), u => Assert.NotEqual("MelvorBase:BucketofWater", u.Item.Id));
+            // Fish come from Fishing (or their fastest way when Fishing doesn't give them at this save's levels).
+            Assert.All(sources.Where(s => s.Choice == "MelvorBase:Fishing" && s.Used is not null && !s.Fallback), s => Assert.Equal("MelvorBase:Fishing", s.UsedGroup));
 
             // Pick every available skill-level option of the first item that has two, and check it is taken.
-            var item = sources.First(s => s.Options.Count(o => !o.Way && o.UnitHours is not null) >= 2);
+            var item = sources.First(s => s.Options.Count(o => !o.Way && o.Key != "free" && o.UnitHours is not null) >= 2);
             foreach (var o in item.Options.Where(o => !o.Way && o.UnitHours is not null))
             {
                 var again = view.Get(new Dictionary<string, string> { [item.Item.Id] = o.Key }).Sources!.Single(s => s.Item.Id == item.Item.Id);

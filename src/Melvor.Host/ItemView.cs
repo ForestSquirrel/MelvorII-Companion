@@ -406,6 +406,15 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// <summary>A source preference naming one action or recipe: <c>way:&lt;SourceType&gt;|&lt;SourceId&gt;</c>.</summary>
     public static string WayKey(string sourceType, string sourceId) => $"way:{sourceType}|{sourceId}";
 
+    /// <summary>A source preference: the item is taken as given, no time and no inputs (like the Planner's whitelist).</summary>
+    public const string FreeSource = "free";
+
+    /// <summary>Separates alternatives in one preference, tried in order: "group:Shop &gt; MelvorBase:Cooking".</summary>
+    public const string SourceOr = " > ";
+
+    /// <summary>The way of a <see cref="FreeSource"/> item.</summary>
+    public static readonly UnitWay FreeWay = new("Free", "", null, 0, new Dictionary<string, double>());
+
     /// <summary>One available way to get an item: the way, its hours for one unit (own + inputs'), and its display group's id.</summary>
     public sealed record WayOption(UnitWay Way, double Hours, string GroupId);
 
@@ -442,8 +451,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
     /// <summary>
     /// The from-scratch pass with source preferences: item id → a display group's id (a skill, e.g. MelvorBase:Cooking,
-    /// or group:Shop / group:Openables / group:Upgrades) or one way (<see cref="WayKey"/>). A preferred item takes its
-    /// fastest way that matches; when none is available it takes its fastest way and is listed in Fallbacks.
+    /// or group:Shop / group:Openables / group:Upgrades), one way (<see cref="WayKey"/>) or <see cref="FreeSource"/>;
+    /// several joined by <see cref="SourceOr"/> are tried in order. A preferred item takes its fastest way that matches
+    /// the first source that has one; when none has, it takes its fastest way and is listed in Fallbacks.
     /// The last pass is kept until the save or the preferences change.
     /// </summary>
     public UnitWaySet UnitWays(IReadOnlyDictionary<string, string> prefs)
@@ -493,11 +503,14 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         /// <summary>The preferred source's fastest way, else (no preference, or none of its ways available) the fastest.</summary>
         private WayOption? Pick(string itemId, IReadOnlyList<WayOption> options)
         {
-            if (options.Count == 0) return null;
             if (prefs.TryGetValue(itemId, out var pref))
             {
-                if (options.Where(o => o.GroupId == pref || o.Way.Key == pref).MinBy(o => o.Hours) is { } match) return match;
-                _fallbacks.Add(itemId);
+                foreach (var source in pref.Split(SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (source == FreeSource) return new WayOption(FreeWay, 0, FreeSource);
+                    if (options.Where(o => o.GroupId == source || o.Way.Key == source).MinBy(o => o.Hours) is { } match) return match;
+                }
+                if (options.Count > 0) _fallbacks.Add(itemId);
             }
             return options.MinBy(o => o.Hours);
         }

@@ -953,17 +953,17 @@ export interface FoodStep {
 
 export interface FoodList {
   rows: FoodRow[];
-  /** The Sources table: chain items with more than one way to get them, and items with a source set. */
+  /** The Sources table: chain items with more than one way to get them, and every item on the list. */
   sources?: FoodSource[];
 }
 
 /**
  * A source key: a skill or place id (MelvorBase:Cooking, group:Shop), one action (way:<SourceType>|<SourceId>),
- * or "fastest" (a user choice that takes the preset's source off).
+ * "free" (taken as given), or several joined by " > " (tried in order). "fastest": not on the list.
  */
 export type FoodSourceKey = string;
 
-/** POST /api/food: the user's source choices over the built-in preset (item id → source key). */
+/** POST /api/food: the player's source list (item id → source key); absent: the default list. */
 export interface FoodRequest {
   sources?: Record<string, FoodSourceKey>;
 }
@@ -971,13 +971,13 @@ export interface FoodRequest {
 /** An item of the food chains and where it is got from. */
 export interface FoodSource {
   item: ObjectRef;
-  /** Foods whose chain has it (0: only listed because a source is set). */
+  /** Foods whose chain has it (0: on the list but in no chain now). */
   usedBy: number;
   /** Each skill or place (its fastest way), then that skill's single actions when it has several. */
   options: FoodSourceOption[];
-  /** The built-in preset's source (absent: fastest). */
+  /** Its source on the default list (absent: fastest). */
   preset?: FoodSourceKey;
-  /** The source in effect, the preset or the user's (absent: fastest). */
+  /** Its source on the list in effect (absent: fastest). */
   choice?: FoodSourceKey;
   /** The way taken (a way key), its group (an option key), its action and the hours for one unit. */
   used?: FoodSourceKey;

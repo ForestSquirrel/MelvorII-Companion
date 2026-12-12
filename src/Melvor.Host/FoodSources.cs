@@ -1,60 +1,87 @@
+using System.Text.Json;
 using Melvor.Core.Data;
 
 namespace Melvor.Host;
 
 /// <summary>
-/// Where the Food tab gets each item of a food's chain: the built-in preset, with the user's own choices
-/// (Food → Sources) on top. An item with no source takes its fastest way (<see cref="ItemView.UnitWays"/>).
+/// Where the Food tab gets each item of a food's chain. The player's list (Food → Sources, kept by the UI) is seeded from
+/// the default config <c>Defaults/food-sources.json</c> and reset to it. An item not on the list takes its fastest way
+/// (<see cref="ItemView.UnitWays"/>).
 /// </summary>
 internal static class FoodSources
 {
-    /// <summary>A user choice that drops the preset's source for an item: take its fastest way.</summary>
+    /// <summary>No source: the item takes its fastest way (in the default config: takes an item off a wildcard).</summary>
     public const string Fastest = "fastest";
-
-    /// <summary>
-    /// The built-in preset: item → source. Item: its id, "MelvorBase:" may be left out. Source, one of:
-    /// <list type="bullet">
-    /// <item>a skill's name or id: "Cooking", "MelvorBase:Fishing" (its fastest way in that skill);</item>
-    /// <item>a place without a skill: "Shop", "Openables", "Upgrades" (or "group:Shop"…);</item>
-    /// <item>one action or recipe: "way:&lt;SourceType&gt;|&lt;SourceId&gt;", e.g. "way:CookingRecipe|MelvorBase:Bread".</item>
-    /// </list>
-    /// When none of the source's ways is available (locked, too low a level) the item takes its fastest way.
-    /// </summary>
-    private static readonly (string Item, string Source)[] Preset =
-    [
-        ("Bread", "Cooking"),
-    ];
 
     private static readonly HashSet<string> SkilllessGroups = new(StringComparer.Ordinal) { "Shop", "Openables", "Upgrades", "Quests" };
 
-    /// <summary>A source as <see cref="ItemView.UnitWays"/> takes it: a group id or a way key.</summary>
+    private static readonly Lazy<IReadOnlyList<(string Item, string Source)>> Config = new(() => Parse(ReadConfig()));
+
+    private static string ReadConfig()
+    {
+        using var stream = typeof(FoodSources).Assembly.GetManifestResourceStream("Melvor.Host.food-sources.json")
+            ?? throw new InvalidOperationException("Embedded food-sources.json is missing.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>The config's entries in file order; keys starting with "_" are comments.</summary>
+    internal static IReadOnlyList<(string Item, string Source)> Parse(string json)
+    {
+        using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        return doc.RootElement.EnumerateObject()
+            .Where(p => !p.Name.StartsWith('_') && p.Value.ValueKind == JsonValueKind.String)
+            .Select(p => (p.Name, p.Value.GetString()!)).ToList();
+    }
+
+    /// <summary>
+    /// A source as <see cref="ItemView.UnitWays"/> takes it: a skill name ("Cooking") or id, a place ("Shop" →
+    /// group:Shop), a way key, "free", or several joined by "&gt;".
+    /// </summary>
     public static string Qualify(string source) =>
-        source.StartsWith("way:", StringComparison.Ordinal) || source.StartsWith("group:", StringComparison.Ordinal) ? source
+        string.Join(ItemView.SourceOr, source.Split('>', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(QualifyOne));
+
+    private static string QualifyOne(string source) =>
+        source is ItemView.FreeSource or Fastest || source.StartsWith("way:", StringComparison.Ordinal) || source.StartsWith("group:", StringComparison.Ordinal) ? source
         : SkilllessGroups.Contains(source) ? "group:" + source
         : GameData.Qualify("MelvorBase", source);
 
-    /// <summary>The preset, items in the game data only (qualified ids).</summary>
-    public static Dictionary<string, string> Defaults(GameData data)
+    /// <summary>The default list: the embedded config expanded to the game's items (qualified ids, no "fastest").</summary>
+    public static Dictionary<string, string> Defaults(GameData data) => Expand(data, Config.Value);
+
+    /// <summary>
+    /// Expands config entries to items: a key ending in "*" covers every item whose id starts with it; an exact item
+    /// always wins over a wildcard. "fastest" leaves the item off.
+    /// </summary>
+    internal static Dictionary<string, string> Expand(GameData data, IEnumerable<(string Item, string Source)> entries)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (item, source) in Preset)
-        {
-            string id = GameData.Qualify("MelvorBase", item);
-            if (data.Get("Item", id) is not null) map[id] = Qualify(source);
-        }
+        var list = entries.Select(e => (Key: GameData.Qualify("MelvorBase", e.Item), e.Source)).ToList();
+        foreach (var (key, source) in list.Where(e => e.Key.EndsWith('*')))
+            foreach (var item in data.OfType("Item").Where(i => i.Id.StartsWith(key[..^1], StringComparison.Ordinal)))
+                Set(item.Id, source);
+        foreach (var (key, source) in list.Where(e => !e.Key.EndsWith('*') && data.Get("Item", e.Key) is not null))
+            Set(key, source);
         return map;
+
+        void Set(string id, string source)
+        {
+            if (string.IsNullOrWhiteSpace(source) || source.Trim() == Fastest) map.Remove(id);
+            else map[id] = Qualify(source);
+        }
     }
 
-    /// <summary>The preset with the user's choices on top (<see cref="Fastest"/> takes an item off).</summary>
-    public static Dictionary<string, string> Resolve(GameData data, IReadOnlyDictionary<string, string>? choices)
+    /// <summary>
+    /// The list a request works with: the player's own when given (exact items only, sources qualified, "fastest" left
+    /// off), else the default list.
+    /// </summary>
+    public static Dictionary<string, string> Resolve(GameData data, IReadOnlyDictionary<string, string>? list)
     {
-        var map = Defaults(data);
-        foreach (var (item, source) in choices ?? new Dictionary<string, string>())
-        {
-            if (string.IsNullOrWhiteSpace(item) || string.IsNullOrWhiteSpace(source)) continue;
-            if (source == Fastest) map.Remove(item);
-            else map[item] = Qualify(source);
-        }
+        if (list is null) return Defaults(data);
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (item, source) in list)
+            if (!string.IsNullOrWhiteSpace(item) && !item.EndsWith('*') && !string.IsNullOrWhiteSpace(source) && source != Fastest)
+                map[GameData.Qualify("MelvorBase", item)] = Qualify(source);
         return map;
     }
 }

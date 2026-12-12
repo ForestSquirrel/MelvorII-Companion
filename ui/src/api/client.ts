@@ -97,6 +97,7 @@ export const api = {
   live: () => request<LiveState>("/api/live"),
   money: () => request<Money>("/api/money"),
   food: (body: FoodRequest = {}) => request<FoodList>("/api/food", { method: "POST", body: JSON.stringify(body) }),
+  foodSourceDefaults: () => request<Record<string, string>>("/api/food/sources/defaults"),
   masterySkills: () => request<MasterySkill[]>("/api/mastery"),
   astrology: () => request<AstroConstellation[]>("/api/astrology"),
   astrologyRare: (constellation: string) =>

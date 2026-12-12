@@ -5,6 +5,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Default Food sources (Food → Sources): the player's list is seeded from it and reset to it. -->
+    <EmbeddedResource Include="Defaults\food-sources.json" LogicalName="Melvor.Host.food-sources.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
