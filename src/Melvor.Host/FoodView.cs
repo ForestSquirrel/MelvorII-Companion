@@ -22,12 +22,6 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         var hours = set.Hours;
         var ways = set.Ways;
         var bank = save?.Current is null ? null : save.Bank;
-        // From the bank, a "none" item is there up to the bank's stock: the ways are picked as if it were free (Bread is
-        // baked from the bank's flour), and a batch is short once the stock runs out.
-        var bankOnly = prefs.Where(kv => !ways.ContainsKey(kv.Key) && Parts(kv.Value).Contains(ItemView.NoneSource))
-            .Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
-        var bankWays = bank is null || bankOnly.Count == 0 ? ways
-            : Items.UnitWays(prefs.ToDictionary(kv => kv.Key, kv => bankOnly.Contains(kv.Key) ? ItemView.FreeSource : kv.Value, StringComparer.Ordinal)).Ways;
         var rows = new List<FoodRowDto>();
         var usedBy = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var f in foods)
@@ -36,7 +30,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             var chain = h is null ? [] : Chain(f.ItemId, ways);
             foreach (var step in chain) usedBy[step.Item.Id] = usedBy.GetValueOrDefault(step.Item.Id) + 1;
             rows.Add(new FoodRowDto(lk.Ref("Item", f.ItemId), f.Heal, f.Preservation, f.Hp, h, h is > 0 ? f.Hp / h : null, chain,
-                bank is null ? null : FromBank(f, bankWays, bankOnly, bank)));
+                bank is null ? null : FromBank(f, ways, bank)));
         }
         return new FoodListDto(rows, Sources(set, usedBy, presets, prefs));
     }
@@ -66,11 +60,12 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
                         options.Add(new FoodSourceOptionDto(o.Way.Key, WayName(o.Way), group, icon, true, o.Hours));
             }
             options.Add(new FoodSourceOptionDto(ItemView.FreeSource, "Free (taken as given)", "Free", null, false, 0));
-            options.Add(new FoodSourceOptionDto(ItemView.NoneSource, "Not available (bank only)", "Not available", null, false, null));
+            options.Add(new FoodSourceOptionDto(ItemView.NoneSource, "Not available (from the bank)", "Bank", "Assets/Icons/Bank.png", false, 0));
             foreach (var key in new[] { choice, presets.GetValueOrDefault(id) })
                 if (key is not null && options.All(o => o.Key != key)) options.Add(Combined(key, ways));
             var used = !set.Ways.TryGetValue(id, out var u) ? null
                 : ReferenceEquals(u, ItemView.FreeWay) ? new ItemView.WayOption(u, 0, ItemView.FreeSource)
+                : ReferenceEquals(u, ItemView.BankWay) ? new ItemView.WayOption(u, 0, ItemView.NoneSource)
                 : ways.FirstOrDefault(o => o.Way.Key == u.Key);
             result.Add(new FoodSourceDto(lk.Ref("Item", id), usedBy.GetValueOrDefault(id), options, presets.GetValueOrDefault(id),
                 choice, used?.Way.Key, used?.GroupId, used is null ? null : WayName(used.Way), used?.Hours, set.Fallbacks.Contains(id)));
@@ -91,15 +86,12 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         foreach (var p in parts)
         {
             if (p == ItemView.FreeSource) { hours = 0; break; }
-            if (p == ItemView.NoneSource) break;
+            if (p == ItemView.NoneSource) { hours = 0; break; }
             if (ways.Where(o => o.GroupId == p || o.Way.Key == p).Select(o => (double?)o.Hours).Min() is { } h) { hours = h; break; }
         }
         var first = Missing(parts[0]);
         return new FoodSourceOptionDto(key, string.Join(", else ", named), first.Group, first.GroupIcon, false, hours);
     }
-
-    private static string[] Parts(string key) =>
-        key.Split(ItemView.SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>A source the item has no available way for (locked, or not a way to get it at all).</summary>
     private FoodSourceOptionDto Missing(string key)
@@ -118,7 +110,8 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         ? (groupId[6..], null)
         : groupId.Contains(':') ? (Core.Data.Skills.Name(groupId), Core.Data.Skills.Icon(groupId)) : (groupId, null);
 
-    private string WayName(ItemView.UnitWay way) => ReferenceEquals(way, ItemView.FreeWay) ? "free" :
+    private string WayName(ItemView.UnitWay way) => ReferenceEquals(way, ItemView.FreeWay) ? "free"
+        : ReferenceEquals(way, ItemView.BankWay) ? "from the bank" :
         way.Recipe?.Name ?? Calc?.Rate(way.SourceType, way.SourceId)?.Name ?? lk.NameOf(way.SourceType, way.SourceId);
 
     /// <summary>What one plan of making <paramref name="count"/> foods takes: hours of processing, bank items used, the first item short.</summary>
@@ -128,10 +121,9 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     /// Making <paramref name="count"/> of a food from the bank only: each item is taken from the bank first, the rest made
     /// along its way (the Sources list's) when that way has item inputs (cooking, opening…); a way with none (fishing,
     /// gathering, buying) can't run, so the item is short. Free items are unlimited and leave the bank alone; Not available
-    /// ones (<paramref name="bankOnly"/>) are the bank's stock only. The food itself is always made.
+    /// ones (<see cref="ItemView.BankWay"/>) are the bank's stock only. The food itself is always made.
     /// </summary>
-    private static BankRun Run(string foodId, double count, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlySet<string> bankOnly,
-        IReadOnlyDictionary<string, long> bank)
+    private static BankRun Run(string foodId, double count, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
     {
         var left = new Dictionary<string, double>(StringComparer.Ordinal);
         var uses = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -154,8 +146,9 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
 
         bool Need(string id, double q, int depth)
         {
-            bool only = bankOnly.Contains(id);
-            if (!only && ways.TryGetValue(id, out var w) && ReferenceEquals(w, ItemView.FreeWay)) return true; // free: unlimited, the bank keeps its own
+            var w = ways.GetValueOrDefault(id);
+            if (ReferenceEquals(w, ItemView.FreeWay)) return true; // free: unlimited, the bank keeps its own
+            bool only = ReferenceEquals(w, ItemView.BankWay);
             double have = left.TryGetValue(id, out var l) ? l : bank.GetValueOrDefault(id);
             double take = Math.Min(have, q);
             left[id] = have - take;
@@ -171,20 +164,19 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     }
 
     /// <summary>How much of a food the bank already holds and how many more it can make (see <see cref="Run"/>).</summary>
-    private FoodBankDto FromBank(CombatView.CombatFoodValue f, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlySet<string> bankOnly,
-        IReadOnlyDictionary<string, long> bank)
+    private FoodBankDto FromBank(CombatView.CombatFoodValue f, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
     {
         long inBank = bank.GetValueOrDefault(f.ItemId);
         // The most whole foods that run: double up, then halve the gap.
         long lo = 0, hi = 1;
-        while (hi <= 1L << 40 && Run(f.ItemId, hi, ways, bankOnly, bank).Ok) { lo = hi; hi *= 2; }
+        while (hi <= 1L << 40 && Run(f.ItemId, hi, ways, bank).Ok) { lo = hi; hi *= 2; }
         while (hi - lo > 1)
         {
             long mid = lo + (hi - lo) / 2;
-            if (Run(f.ItemId, mid, ways, bankOnly, bank).Ok) lo = mid; else hi = mid;
+            if (Run(f.ItemId, mid, ways, bank).Ok) lo = mid; else hi = mid;
         }
-        var made = lo > 0 ? Run(f.ItemId, lo, ways, bankOnly, bank) : null;
-        var limit = Run(f.ItemId, lo + 1, ways, bankOnly, bank).Short;
+        var made = lo > 0 ? Run(f.ItemId, lo, ways, bank) : null;
+        var limit = Run(f.ItemId, lo + 1, ways, bank).Short;
         var uses = (made?.Uses ?? []).Where(kv => kv.Value > 1e-9)
             .Select(kv => new FoodUseDto(lk.Ref("Item", kv.Key), kv.Value, bank.GetValueOrDefault(kv.Key)))
             .OrderByDescending(u => u.Quantity).ToList();
@@ -219,7 +211,8 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             var way = ways[id];
             var group = lk.Skills.GroupOf(way.SourceType, way.SourceId);
             string action = WayName(way);
-            steps.Add(new FoodStepDto(lk.Ref("Item", id), group?.Name ?? way.SourceType, group?.Icon, action, qty[id], way.OwnHours * qty[id]));
+            string? icon = group?.Icon ?? (ReferenceEquals(way, ItemView.BankWay) ? "Assets/Icons/Bank.png" : null);
+            steps.Add(new FoodStepDto(lk.Ref("Item", id), group?.Name ?? way.SourceType, icon, action, qty[id], way.OwnHours * qty[id]));
         }
         return steps;
     }

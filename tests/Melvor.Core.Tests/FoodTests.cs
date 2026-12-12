@@ -153,8 +153,8 @@ public class FoodTests(ITestOutputHelper output)
             foreach (var s in sources)
                 output.WriteLine($"{s.Item.Name} (in {s.UsedBy}): preset {s.Preset ?? "fastest"}, used {s.UsedGroup}/{s.UsedName}{(s.Fallback ? " (fallback)" : "")} — "
                     + string.Join(", ", s.Options.Select(o => $"{(o.Way ? "  " : "")}{o.Label} {(o.UnitHours is { } h ? $"{h * 3600:0.##} s" : "n/a")}")));
-            // The bases: bought or cooked whenever either has a way; else (Flour, Sugar, Grain not available from scratch)
-            // their fastest way, flagged as a fallback.
+            // The bases: bought or cooked whenever either has a way (Flour, Sugar, Grain come from the bank); else their
+            // fastest way, flagged as a fallback.
             foreach (var id in new[] { "MelvorBase:Bread", "MelvorBase:SweetDough", "MelvorBase:CakeBase", "MelvorBase:SushiBase" })
                 if (sources.FirstOrDefault(s => s.Item.Id == id) is { } b)
                 {
@@ -167,12 +167,13 @@ public class FoodTests(ITestOutputHelper output)
             if (watch.Bank.GetValueOrDefault("MelvorBase:Flour") > 0 && bankRows.Any(r => r.Bank!.LimitedBy?.Id != "MelvorBase:Bread"))
                 Assert.Contains(bankRows, r => r.Bank!.Uses.Any(u => u.Item.Id == "MelvorBase:Flour"));
             Assert.All(bankRows.SelectMany(r => r.Bank!.Uses), u => Assert.True(u.Quantity <= u.InBank + 1e-6, u.Item.Name));
-            // "none": the item is never got, so no way for it is taken and no chain from scratch needs it.
+            // "none": the item comes from the bank: no time in a chain, and From bank never takes more than the stock.
             var milk = view.Get(new Dictionary<string, string> { ["MelvorBase:Milk"] = "none" });
             var milkRow = milk.Sources!.Single(s => s.Item.Id == "MelvorBase:Milk");
-            Assert.Null(milkRow.Used);
+            Assert.Equal("none", milkRow.UsedGroup);
+            Assert.Equal(0, milkRow.UnitHours);
             Assert.False(milkRow.Fallback);
-            Assert.All(milk.Rows.Where(r => r.UnitHours is not null), r => Assert.DoesNotContain(r.Chain, c => c.Item.Id == "MelvorBase:Milk"));
+            Assert.All(milk.Rows.SelectMany(r => r.Chain).Where(c => c.Item.Id == "MelvorBase:Milk"), c => Assert.Equal(0, c.Hours));
             Assert.All(milk.Rows.Where(r => r.Bank is { CanMake: > 0 }), r =>
                 Assert.All(r.Bank!.Uses.Where(u => u.Item.Id == "MelvorBase:Milk"), u => Assert.True(u.Quantity <= u.InBank + 1e-6)));
             // Free items take no time and are never taken from the bank.

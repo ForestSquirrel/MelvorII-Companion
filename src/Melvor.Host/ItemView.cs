@@ -410,7 +410,10 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// <summary>A source preference: the item is taken as given, no time and no inputs (like the Planner's whitelist).</summary>
     public const string FreeSource = "free";
 
-    /// <summary>A source preference: the item is never made or got (only what the bank holds); ways that need it can't run.</summary>
+    /// <summary>
+    /// A source preference: the item is never made or got, it comes from the bank (<see cref="BankWay"/>): no time of its
+    /// own, so the ways that need it still run; the Food tab's From bank caps it at the bank's stock.
+    /// </summary>
     public const string NoneSource = "none";
 
     /// <summary>Separates alternatives in one preference, tried in order: "group:Shop &gt; MelvorBase:Cooking".</summary>
@@ -418,6 +421,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
     /// <summary>The way of a <see cref="FreeSource"/> item.</summary>
     public static readonly UnitWay FreeWay = new("Free", "", null, 0, new Dictionary<string, double>());
+
+    /// <summary>The way of a <see cref="NoneSource"/> item: from the bank.</summary>
+    public static readonly UnitWay BankWay = new("Bank", "", null, 0, new Dictionary<string, double>());
 
     /// <summary>One available way to get an item: the way, its hours for one unit (own + inputs'), and its display group's id.</summary>
     public sealed record WayOption(UnitWay Way, double Hours, string GroupId);
@@ -520,7 +526,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                 foreach (var source in pref.Split(SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     if (source == FreeSource) return new WayOption(FreeWay, 0, FreeSource);
-                    if (source == NoneSource) return null;
+                    if (source == NoneSource) return new WayOption(BankWay, 0, NoneSource);
                     if (options.Where(o => o.GroupId == source || o.Way.Key == source).MinBy(o => o.Hours) is { } match) return match;
                 }
                 if (options.Count > 0) _fallbacks.Add(itemId);
