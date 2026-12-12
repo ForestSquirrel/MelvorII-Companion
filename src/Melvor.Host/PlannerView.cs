@@ -1117,18 +1117,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         public IReadOnlyList<PlanFood> Foods()
         {
             if (_foods is not null) return _foods;
-            Melvor.Core.Modifiers.ModifierSet mods;
-            try { mods = combat.Resolve(new CombatRequest(null, null, null, null, null)).WithoutFood; }
-            catch (Exception) { return _foods = []; }
-            var list = new List<PlanFood>();
-            foreach (var it in lk.Data.OfType("Item"))
-            {
-                if (!it.Json.TryGetProperty("Capabilities", out var c) || c.ValueKind != System.Text.Json.JsonValueKind.Object
-                    || !c.TryGetProperty("MelvorBase:Food", out _)) continue;
-                var (heal, _, pres) = Melvor.Calc.SurvivalInfo.FoodStats(mods, Melvor.Calc.CombatFight.Entity, it);
-                if (heal > 0) list.Add(new PlanFood(it.Id, heal / (1 - Math.Min(pres, 0.95))));
-            }
-            return _foods = list;
+            return _foods = combat.Foods().Select(f => new PlanFood(f.ItemId, f.Hp)).ToList();
         }
 
         /// <summary>A fight's food as HP per hour: items eaten per hour × what one of its food is worth (null: none eaten).</summary>

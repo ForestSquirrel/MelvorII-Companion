@@ -902,6 +902,41 @@ export interface Money {
   rows: MoneyRow[];
 }
 
+// ---------- Food ----------
+
+/** A combat food ranked by HP restored per hour of making it from scratch (its whole chain at your levels). */
+export interface FoodRow {
+  item: ObjectRef;
+  /** HP one eaten item heals in combat, with your modifiers. */
+  heal: number;
+  /** Chance an eaten item is kept (0–1). */
+  preservation: number;
+  /** What one item is worth: heal ÷ (1 − preservation). */
+  hp: number;
+  /** Hours to make one along its fastest chain; absent: can't be made at your levels; 0: takes no time (bought). */
+  unitHours?: number;
+  /** hp ÷ unitHours. */
+  hpPerHour?: number;
+  /** The chain's steps, raw materials first, the food last. */
+  chain: FoodStep[];
+}
+
+export interface FoodStep {
+  item: ObjectRef;
+  /** Skill name, or Shop / Openables / Upgrades. */
+  group: string;
+  groupIcon?: IconPath;
+  action: string;
+  /** How many of this item one food takes. */
+  quantity: number;
+  /** Hours this step takes for one food. */
+  hours: number;
+}
+
+export interface FoodList {
+  rows: FoodRow[];
+}
+
 export interface Quest {
   id: string;
   name: string;

@@ -296,6 +296,22 @@ public sealed record AstroConstellationDto(
 /// <summary>A node point still to come: the Point-th knowledge threshold; MajorPoint when it also opens a major point.</summary>
 public sealed record AstroPointEtaDto(int Point, double Start, double Knowledge, double Remaining, double? Hours, int? MajorPoint);
 
+// ---------- Food ----------
+
+/// <summary>
+/// A combat food: Heal (HP one eaten item heals with the save's modifiers), Preservation (chance an eaten item is kept), Hp
+/// (what one item is worth: Heal ÷ (1 − Preservation)), UnitHours (hours to make one from scratch along its fastest chain;
+/// null: can't be made at the save's levels; 0: takes no time, e.g. bought with GP), HpPerHour (Hp ÷ UnitHours) and Chain
+/// (that chain's steps, raw materials first).
+/// </summary>
+public sealed record FoodRowDto(ObjectRefDto Item, int Heal, double Preservation, double Hp, double? UnitHours, double? HpPerHour,
+    IReadOnlyList<FoodStepDto> Chain);
+
+/// <summary>One step of a food's chain: the item it makes, the skill (or Shop, Openables…) and action, how many one food takes, and the hours they take there.</summary>
+public sealed record FoodStepDto(ObjectRefDto Item, string Group, string? GroupIcon, string Action, double Quantity, double Hours);
+
+public sealed record FoodListDto(IReadOnlyList<FoodRowDto> Rows);
+
 // ---------- Money making ----------
 
 /// <param name="Target">What the row is: the enemy for combat, else the main item it sells (for the jump chip).</param>

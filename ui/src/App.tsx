@@ -10,6 +10,7 @@ import { CombatSimScreen } from "./screens/CombatSimScreen";
 import { QuestsScreen } from "./screens/QuestsScreen";
 import { LiveScreen } from "./screens/LiveScreen";
 import { MoneyScreen } from "./screens/MoneyScreen";
+import { FoodScreen } from "./screens/FoodScreen";
 import { PlannerScreen } from "./screens/PlannerScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
@@ -131,6 +132,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && screen === "quests" ? <QuestsScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && screen === "food" ? <FoodScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && screen === "planner" ? <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : null}
     </AppShell>
     </NavigationContext.Provider>
