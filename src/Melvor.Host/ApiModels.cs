@@ -305,7 +305,17 @@ public sealed record AstroPointEtaDto(int Point, double Start, double Knowledge,
 /// (that chain's steps, raw materials first).
 /// </summary>
 public sealed record FoodRowDto(ObjectRefDto Item, int Heal, double Preservation, double Hp, double? UnitHours, double? HpPerHour,
-    IReadOnlyList<FoodStepDto> Chain);
+    IReadOnlyList<FoodStepDto> Chain, FoodBankDto? Bank = null);
+
+/// <summary>
+/// A food from the bank (null without a save): InBank (already cooked), CanMake (more that the bank's ingredients make —
+/// processing only, nothing gathered), Hours (processing time for those), HpPerHour (their HP ÷ Hours), Uses (bank items they
+/// take) and LimitedBy (the item that runs out first, or can't be got from the bank at all; null when the food itself can't be made).
+/// </summary>
+public sealed record FoodBankDto(long InBank, long CanMake, double Hours, double? HpPerHour, IReadOnlyList<FoodUseDto> Uses, ObjectRefDto? LimitedBy);
+
+/// <summary>A bank item a food's batch takes: how many, and how many the bank has.</summary>
+public sealed record FoodUseDto(ObjectRefDto Item, double Quantity, long InBank);
 
 /// <summary>One step of a food's chain: the item it makes, the skill (or Shop, Openables…) and action, how many one food takes, and the hours they take there.</summary>
 public sealed record FoodStepDto(ObjectRefDto Item, string Group, string? GroupIcon, string Action, double Quantity, double Hours);

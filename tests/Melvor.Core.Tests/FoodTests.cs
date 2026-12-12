@@ -14,7 +14,7 @@ public class FoodTests(ITestOutputHelper output)
         var items = new ItemView(lk, watch) { Calc = calc };
         items.Unlocks = new Unlocks(lk, watch);
         var combat = new CombatView(lk, new EnemyView(lk, items), watch);
-        return (new FoodView(lk) { Calc = calc, Combat = combat, Items = items }, watch);
+        return (new FoodView(lk, watch) { Calc = calc, Combat = combat, Items = items }, watch);
     }
 
     // Each food's HP/h is its HP over its chain hours, and its chain (raw materials first, the food last) adds up to
@@ -41,6 +41,27 @@ public class FoodTests(ITestOutputHelper output)
             }
             // Cooking needs its raw ingredient first: some food's chain has more than one step.
             Assert.Contains(made, r => r.Chain.Count > 1);
+        }
+        finally { watch.Dispose(); }
+    }
+
+    // From the bank: a batch never takes more of an item than the bank holds, and its HP/h is its HP over its processing time.
+    [SaveFact]
+    public void Bank_batches_fit_in_the_bank()
+    {
+        var (view, watch) = Setup();
+        try
+        {
+            var rows = view.Get().Rows;
+            Assert.All(rows, r => Assert.NotNull(r.Bank));
+            foreach (var r in rows.Where(r => r.Bank!.CanMake > 0 || r.Bank.InBank > 0).OrderByDescending(r => r.Bank!.CanMake * r.Hp))
+                output.WriteLine($"{r.Item.Name}: in bank {r.Bank!.InBank}, can make {r.Bank.CanMake} in {r.Bank.Hours:0.##} h ({r.Bank.HpPerHour:0} HP/h), "
+                    + $"limited by {r.Bank.LimitedBy?.Name}; uses {string.Join(", ", r.Bank.Uses.Select(u => $"{u.Quantity:0.#}/{u.InBank} {u.Item.Name}"))}");
+            foreach (var r in rows.Select(r => r.Bank!).Where(b => b.CanMake > 0))
+            {
+                Assert.All(r.Uses, u => Assert.True(u.Quantity <= u.InBank + 1e-6, $"{u.Item.Name}: {u.Quantity} > {u.InBank}"));
+                Assert.NotEmpty(r.Uses);
+            }
         }
         finally { watch.Dispose(); }
     }

@@ -919,6 +919,22 @@ export interface FoodRow {
   hpPerHour?: number;
   /** The chain's steps, raw materials first, the food last. */
   chain: FoodStep[];
+  /** From the bank (absent without a save). */
+  bank?: FoodBank;
+}
+
+/** A food from the bank: cooked already, and how many more its ingredients make (processing only, nothing gathered). */
+export interface FoodBank {
+  inBank: number;
+  canMake: number;
+  /** Processing time for canMake. */
+  hours: number;
+  /** HP of canMake ÷ hours. */
+  hpPerHour?: number;
+  /** Bank items those take. */
+  uses: { item: ObjectRef; quantity: number; inBank: number }[];
+  /** The item that runs out first (or can't be got from the bank); absent when the food itself can't be made. */
+  limitedBy?: ObjectRef;
 }
 
 export interface FoodStep {

@@ -5073,6 +5073,11 @@ button.sync-badge:focus-visible,
   color: var(--text-faint);
 }
 
+.food-limit {
+  margin-left: 4px;
+  font-style: italic;
+}
+
 /* ---------- Money making ---------- */
 
 .money-screen {
