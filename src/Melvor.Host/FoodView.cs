@@ -34,9 +34,11 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         if (foods.Count == 0 || Items is null) return new FoodListDto([]);
         var presets = FoodSources.Defaults(lk);
         var prefs = FoodSources.Resolve(lk, list);
-        var bankSet = Items.UnitWays(prefs);
+        // Ranching as the Planner has it: the save's pastures, not one animal.
+        var pastures = Calc is null ? null : RanchPastures.GivesPerHour(Calc, save?.Current, Calc.State);
+        var bankSet = Items.UnitWays(prefs, pastures);
         var (chainPrefs, toggled) = Toggle(prefs, bankSet, groups);
-        var set = toggled.Count == 0 ? bankSet : Items.UnitWays(chainPrefs);
+        var set = toggled.Count == 0 ? bankSet : Items.UnitWays(chainPrefs, pastures);
         var hours = set.Hours;
         var ways = set.Ways;
         var bank = save?.Current is null ? null : save.Bank;
@@ -70,7 +72,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             foreach (var id in CookingInputs())
             {
                 bool inGroup = set.Ways.TryGetValue(id, out var w)
-                    ? lk.Skills.GroupOf(w.SourceType, w.SourceId)?.Id == g
+                    ? WayGroup(w)?.Id == g
                     : lk.Index.SourcesOf(id).Select(e => lk.Skills.GroupOf(e.SourceType, e.SourceId)?.Id).Distinct().SequenceEqual([g]);
                 if (!inGroup) continue;
                 toggled[id] = g;
@@ -99,7 +101,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             foreach (var g in ways.GroupBy(o => o.GroupId))
             {
                 var w = g.First().Way;
-                var (group, icon) = lk.Skills.GroupOf(w.SourceType, w.SourceId) is { } sg ? (sg.Name, sg.Icon) : GroupName(g.Key);
+                var (group, icon) = WayGroup(w) is { } sg ? (sg.Name, sg.Icon) : GroupName(g.Key);
                 options.Add(new FoodSourceOptionDto(g.Key, group, group, icon, false, g.Min(o => o.Hours)));
                 if (g.Count() > 1)
                     foreach (var o in g.OrderBy(o => o.Hours))
@@ -157,8 +159,14 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         ? (groupId[6..], null)
         : groupId.Contains(':') ? (Core.Data.Skills.Name(groupId), Core.Data.Skills.Icon(groupId)) : (groupId, null);
 
+    /// <summary>A way's skill or place (the pastures' way is Ranching's).</summary>
+    private (string Id, string Name, string Icon)? WayGroup(ItemView.UnitWay way) => way.SourceType == ItemView.PasturesWay
+        ? ("MelvorBase:Ranching", "Ranching", Core.Data.Skills.Icon("MelvorBase:Ranching"))
+        : lk.Skills.GroupOf(way.SourceType, way.SourceId);
+
     private string WayName(ItemView.UnitWay way) => ReferenceEquals(way, ItemView.FreeWay) ? "free"
-        : ReferenceEquals(way, ItemView.BankWay) ? "from the bank" :
+        : ReferenceEquals(way, ItemView.BankWay) ? "from the bank"
+        : way.SourceType == ItemView.PasturesWay ? "your pastures" :
         way.Recipe?.Name ?? Calc?.Rate(way.SourceType, way.SourceId)?.Name ?? lk.NameOf(way.SourceType, way.SourceId);
 
     /// <summary>What one plan of making <paramref name="count"/> foods takes: hours of processing, bank items used, the first item short.</summary>
@@ -256,7 +264,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         foreach (var id in order)
         {
             var way = ways[id];
-            var group = lk.Skills.GroupOf(way.SourceType, way.SourceId);
+            var group = WayGroup(way);
             string action = WayName(way);
             string? icon = group?.Icon ?? (ReferenceEquals(way, ItemView.BankWay) ? "Assets/Icons/Bank.png" : null);
             steps.Add(new FoodStepDto(lk.Ref("Item", id), group?.Name ?? way.SourceType, icon, action, qty[id], way.OwnHours * qty[id]));

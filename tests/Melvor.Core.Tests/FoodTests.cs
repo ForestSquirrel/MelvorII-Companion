@@ -240,4 +240,34 @@ public class FoodTests(ITestOutputHelper output)
         }
         finally { watch.Dispose(); }
     }
+
+    // Ranching is rated as the Planner has it: the save's pastures together (each kind with its care, times its count),
+    // so an Egg takes 1 / (eggs per hour from every pasture), not one chicken's time.
+    [SaveFact]
+    public void Ranching_items_come_from_the_save_pastures()
+    {
+        var (view, watch) = Setup();
+        try
+        {
+            var lk = Lk;
+            var calc = new CalcView(lk, watch);
+            var pastures = RanchPastures.GivesPerHour(calc, watch.Current, calc.State);
+            foreach (var (id, ph) in pastures.OrderBy(kv => kv.Key))
+                output.WriteLine($"{lk.NameOf("Item", id)}: {ph:0.##}/h from the pastures → {3600 / ph:0.#} s each");
+            var sources = view.Get().Sources!.ToDictionary(s => s.Item.Id);
+            foreach (var id in new[] { "MelvorBase:Egg", "MelvorBase:Milk", "MelvorBase:Honey" })
+            {
+                if (!sources.TryGetValue(id, out var s)) continue;
+                output.WriteLine($"{s.Item.Name}: {s.UsedGroup}/{s.UsedName} {s.UnitHours * 3600:0.#} s");
+                if (pastures.GetValueOrDefault(id) is > 0 and var ph)
+                {
+                    Assert.Equal("MelvorBase:Ranching", s.UsedGroup);
+                    Assert.Equal("your pastures", s.UsedName);
+                    Assert.Equal(1 / ph, s.UnitHours!.Value, 9);
+                }
+                else Assert.NotEqual("MelvorBase:Ranching", s.UsedGroup); // no pasture gives it: no Ranching way
+            }
+        }
+        finally { watch.Dispose(); }
+    }
 }

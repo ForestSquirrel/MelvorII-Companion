@@ -422,6 +422,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// <summary>The way of a <see cref="FreeSource"/> item.</summary>
     public static readonly UnitWay FreeWay = new("Free", "", null, 0, new Dictionary<string, double>());
 
+    /// <summary>Source type and id of the way "the save's pastures" (<see cref="UnitWays"/>'s pastures).</summary>
+    public const string PasturesWay = "Pastures";
+
     /// <summary>The way of a <see cref="NoneSource"/> item: from the bank.</summary>
     public static readonly UnitWay BankWay = new("Bank", "", null, 0, new Dictionary<string, double>());
 
@@ -466,16 +469,22 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// the first source that has one; when none has, it takes its fastest way and is listed in Fallbacks.
     /// The last few passes are kept until the save changes.
     /// </summary>
-    public UnitWaySet UnitWays(IReadOnlyDictionary<string, string> prefs)
+    /// <param name="pastures">
+    /// Ranching from the save's pastures (<see cref="RanchPastures.GivesPerHour"/>, item → per hour, all pastures together)
+    /// in place of one animal's rate: one way per item (<see cref="PasturesWay"/>), none for what no pasture gives.
+    /// </param>
+    public UnitWaySet UnitWays(IReadOnlyDictionary<string, string> prefs, IReadOnlyDictionary<string, double>? pastures = null)
     {
         var current = save?.Current;
-        string sig = string.Join("\n", prefs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
+        string sig = string.Join("\n", prefs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value))
+            + (pastures is null ? "" : "\npastures:" + string.Join(",", pastures.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => kv.Key + "=" + kv.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
         lock (_unitWays)
         {
             _unitWays.RemoveAll(u => !ReferenceEquals(u.Save, current));
             if (_unitWays.FirstOrDefault(u => u.Prefs == sig) is { Set: { } cached }) return cached;
         }
-        var solver = new Solver(this, prefs);
+        var solver = new Solver(this, prefs, pastures);
         var hours = new Dictionary<string, double?>(StringComparer.Ordinal);
         foreach (var item in Data.OfType(ItemType)) hours[item.Id] = solver.Hours(item.Id);
         var set = new UnitWaySet(solver, hours);
@@ -495,7 +504,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     };
 
     /// <summary>The fastest-way pass behind <see cref="UnitWays"/>, memoised per item.</summary>
-    internal sealed class Solver(ItemView view, IReadOnlyDictionary<string, string> prefs)
+    internal sealed class Solver(ItemView view, IReadOnlyDictionary<string, string> prefs, IReadOnlyDictionary<string, double>? pastures)
     {
         private readonly CalcView? _calc = view.Calc;
         private readonly Melvor.Core.Progress.PlayerState? _state = view.Unlocks?.Current?.State;
@@ -543,6 +552,7 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
             foreach (var e in view.Index.SourcesOf(itemId))
             {
                 if (!e.Role.IsSource()) continue;
+                if (pastures is not null && e.SourceType == "RanchingAnimal") continue; // the pastures' way below
                 if (lk.Locations.UnavailableReason(e.SourceType, e.SourceId) is not null) continue;
                 if (_calc?.Rate(e.SourceType, e.SourceId) is not { Unlocked: true } rate) continue;
                 double perHour = rate.Gives.GetValueOrDefault(itemId);
@@ -562,6 +572,8 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                 }
                 if (!unknown) options.Add(new(new UnitWay(e.SourceType, e.SourceId, null, 1 / perHour, inputs), total, Group(e.SourceType, e.SourceId)));
             }
+            if (pastures?.GetValueOrDefault(itemId) is > 0 and var ph)
+                options.Add(new(new UnitWay(PasturesWay, PasturesWay, null, 1 / ph, new Dictionary<string, double>()), 1 / ph, "MelvorBase:Ranching"));
             // Shop purchases (GP only), openables and upgrades: no time of their own, only their inputs'.
             foreach (var r in ItemRecipes.For(lk, itemId, _state))
             {
