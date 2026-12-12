@@ -22,6 +22,12 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         var hours = set.Hours;
         var ways = set.Ways;
         var bank = save?.Current is null ? null : save.Bank;
+        // From the bank, a "none" item is there up to the bank's stock: the ways are picked as if it were free (Bread is
+        // baked from the bank's flour), and a batch is short once the stock runs out.
+        var bankOnly = prefs.Where(kv => !ways.ContainsKey(kv.Key) && Parts(kv.Value).Contains(ItemView.NoneSource))
+            .Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
+        var bankWays = bank is null || bankOnly.Count == 0 ? ways
+            : Items.UnitWays(prefs.ToDictionary(kv => kv.Key, kv => bankOnly.Contains(kv.Key) ? ItemView.FreeSource : kv.Value, StringComparer.Ordinal)).Ways;
         var rows = new List<FoodRowDto>();
         var usedBy = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var f in foods)
@@ -30,7 +36,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             var chain = h is null ? [] : Chain(f.ItemId, ways);
             foreach (var step in chain) usedBy[step.Item.Id] = usedBy.GetValueOrDefault(step.Item.Id) + 1;
             rows.Add(new FoodRowDto(lk.Ref("Item", f.ItemId), f.Heal, f.Preservation, f.Hp, h, h is > 0 ? f.Hp / h : null, chain,
-                bank is null ? null : FromBank(f, ways, bank)));
+                bank is null ? null : FromBank(f, bankWays, bankOnly, bank)));
         }
         return new FoodListDto(rows, Sources(set, usedBy, presets, prefs));
     }
@@ -92,6 +98,9 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         return new FoodSourceOptionDto(key, string.Join(", else ", named), first.Group, first.GroupIcon, false, hours);
     }
 
+    private static string[] Parts(string key) =>
+        key.Split(ItemView.SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     /// <summary>A source the item has no available way for (locked, or not a way to get it at all).</summary>
     private FoodSourceOptionDto Missing(string key)
     {
@@ -117,10 +126,12 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
 
     /// <summary>
     /// Making <paramref name="count"/> of a food from the bank only: each item is taken from the bank first, the rest made
-    /// along its fastest way (<see cref="ItemView.UnitWaysFromScratch"/>) when that way has item inputs (cooking, opening…);
-    /// a way with none (fishing, gathering, buying) can't run, so the item is short. The food itself is always made.
+    /// along its way (the Sources list's) when that way has item inputs (cooking, opening…); a way with none (fishing,
+    /// gathering, buying) can't run, so the item is short. Free items are unlimited and leave the bank alone; Not available
+    /// ones (<paramref name="bankOnly"/>) are the bank's stock only. The food itself is always made.
     /// </summary>
-    private static BankRun Run(string foodId, double count, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
+    private static BankRun Run(string foodId, double count, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlySet<string> bankOnly,
+        IReadOnlyDictionary<string, long> bank)
     {
         var left = new Dictionary<string, double>(StringComparer.Ordinal);
         var uses = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -143,13 +154,16 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
 
         bool Need(string id, double q, int depth)
         {
-            if (ways.TryGetValue(id, out var w) && ReferenceEquals(w, ItemView.FreeWay)) return true; // free: unlimited, the bank keeps its own
+            bool only = bankOnly.Contains(id);
+            if (!only && ways.TryGetValue(id, out var w) && ReferenceEquals(w, ItemView.FreeWay)) return true; // free: unlimited, the bank keeps its own
             double have = left.TryGetValue(id, out var l) ? l : bank.GetValueOrDefault(id);
             double take = Math.Min(have, q);
             left[id] = have - take;
             if (take > 0) uses[id] = uses.GetValueOrDefault(id) + take;
             double rest = q - take;
-            return rest <= 1e-9 * Math.Max(1, q) || Make(id, rest, depth);
+            if (rest <= 1e-9 * Math.Max(1, q)) return true;
+            if (only) { shortOf ??= id; return false; } // not available: the bank's stock is all there is
+            return Make(id, rest, depth);
         }
 
         bool ok = Make(foodId, count, 0);
@@ -157,19 +171,20 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     }
 
     /// <summary>How much of a food the bank already holds and how many more it can make (see <see cref="Run"/>).</summary>
-    private FoodBankDto FromBank(CombatView.CombatFoodValue f, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
+    private FoodBankDto FromBank(CombatView.CombatFoodValue f, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlySet<string> bankOnly,
+        IReadOnlyDictionary<string, long> bank)
     {
         long inBank = bank.GetValueOrDefault(f.ItemId);
         // The most whole foods that run: double up, then halve the gap.
         long lo = 0, hi = 1;
-        while (hi <= 1L << 40 && Run(f.ItemId, hi, ways, bank).Ok) { lo = hi; hi *= 2; }
+        while (hi <= 1L << 40 && Run(f.ItemId, hi, ways, bankOnly, bank).Ok) { lo = hi; hi *= 2; }
         while (hi - lo > 1)
         {
             long mid = lo + (hi - lo) / 2;
-            if (Run(f.ItemId, mid, ways, bank).Ok) lo = mid; else hi = mid;
+            if (Run(f.ItemId, mid, ways, bankOnly, bank).Ok) lo = mid; else hi = mid;
         }
-        var made = lo > 0 ? Run(f.ItemId, lo, ways, bank) : null;
-        var limit = Run(f.ItemId, lo + 1, ways, bank).Short;
+        var made = lo > 0 ? Run(f.ItemId, lo, ways, bankOnly, bank) : null;
+        var limit = Run(f.ItemId, lo + 1, ways, bankOnly, bank).Short;
         var uses = (made?.Uses ?? []).Where(kv => kv.Value > 1e-9)
             .Select(kv => new FoodUseDto(lk.Ref("Item", kv.Key), kv.Value, bank.GetValueOrDefault(kv.Key)))
             .OrderByDescending(u => u.Quantity).ToList();

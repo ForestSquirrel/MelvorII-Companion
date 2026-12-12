@@ -112,10 +112,10 @@ public class FoodTests(ITestOutputHelper output)
         Assert.False(defaults.ContainsKey("MelvorBase:RawChicken"));
         Assert.Equal("free", defaults["MelvorBase:BucketofWater"]);
         Assert.Equal("free", defaults["MelvorBase:Wine"]);
-        // The Grain Mill isn't modelled: its products are free.
-        Assert.Equal("free", defaults["MelvorBase:Flour"]);
-        Assert.Equal("free", defaults["MelvorBase:Sugar"]);
-        Assert.Equal("free", defaults["MelvorBase:Grain"]);
+        // The Grain Mill isn't modelled: its products come from the bank only.
+        Assert.Equal("none", defaults["MelvorBase:Flour"]);
+        Assert.Equal("none", defaults["MelvorBase:Sugar"]);
+        Assert.Equal("none", defaults["MelvorBase:Grain"]);
         // Ranching's cooking ingredients come from Ranching; its other products aren't on the list.
         Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Egg"]);
         Assert.Equal("MelvorBase:Ranching", defaults["MelvorBase:Milk"]);
@@ -153,17 +153,20 @@ public class FoodTests(ITestOutputHelper output)
             foreach (var s in sources)
                 output.WriteLine($"{s.Item.Name} (in {s.UsedBy}): preset {s.Preset ?? "fastest"}, used {s.UsedGroup}/{s.UsedName}{(s.Fallback ? " (fallback)" : "")} — "
                     + string.Join(", ", s.Options.Select(o => $"{(o.Way ? "  " : "")}{o.Label} {(o.UnitHours is { } h ? $"{h * 3600:0.##} s" : "n/a")}")));
-            // Bread: bought when the shop sells it, else baked; never stolen.
-            var bread = sources.FirstOrDefault(s => s.Item.Id == "MelvorBase:Bread");
-            if (bread is not null)
-            {
-                Assert.False(bread.Fallback);
-                Assert.Contains(bread.UsedGroup, new[] { "group:Shop", "MelvorBase:Cooking" });
-            }
-            // With Sugar free, Sweet Dough and Cake Base are cooked (Cooking is unlocked on this save) or bought, never stolen.
-            foreach (var id in new[] { "MelvorBase:SweetDough", "MelvorBase:CakeBase" })
-                if (sources.FirstOrDefault(s => s.Item.Id == id) is { } b && b.Options.Any(o => o.Key == "MelvorBase:Cooking" && o.UnitHours is not null))
-                    Assert.Contains(b.UsedGroup, new[] { "group:Shop", "MelvorBase:Cooking" });
+            // The bases: bought or cooked whenever either has a way; else (Flour, Sugar, Grain not available from scratch)
+            // their fastest way, flagged as a fallback.
+            foreach (var id in new[] { "MelvorBase:Bread", "MelvorBase:SweetDough", "MelvorBase:CakeBase", "MelvorBase:SushiBase" })
+                if (sources.FirstOrDefault(s => s.Item.Id == id) is { } b)
+                {
+                    bool can = b.Options.Any(o => o.Key is "MelvorBase:Cooking" or "group:Shop" && o.UnitHours is not null);
+                    Assert.Equal(!can, b.Fallback);
+                    if (can) Assert.Contains(b.UsedGroup, new[] { "group:Shop", "MelvorBase:Cooking" });
+                }
+            // From the bank, "none" items are the bank's stock: the bank's flour is baked into bread, and never overspent.
+            var bankRows = list.Rows.Where(r => r.Bank is { CanMake: > 0 }).ToList();
+            if (watch.Bank.GetValueOrDefault("MelvorBase:Flour") > 0 && bankRows.Any(r => r.Bank!.LimitedBy?.Id != "MelvorBase:Bread"))
+                Assert.Contains(bankRows, r => r.Bank!.Uses.Any(u => u.Item.Id == "MelvorBase:Flour"));
+            Assert.All(bankRows.SelectMany(r => r.Bank!.Uses), u => Assert.True(u.Quantity <= u.InBank + 1e-6, u.Item.Name));
             // "none": the item is never got, so no way for it is taken and no chain from scratch needs it.
             var milk = view.Get(new Dictionary<string, string> { ["MelvorBase:Milk"] = "none" });
             var milkRow = milk.Sources!.Single(s => s.Item.Id == "MelvorBase:Milk");

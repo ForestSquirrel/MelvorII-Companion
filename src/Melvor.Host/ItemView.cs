@@ -390,7 +390,8 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         return ToDto(root, id, personal);
     }
 
-    private (SaveFile? Save, string Prefs, UnitWaySet Set)? _unitWays;
+    /// <summary>The last few passes (the Food tab asks for two per request: from scratch and from the bank).</summary>
+    private readonly List<(SaveFile? Save, string Prefs, UnitWaySet Set)> _unitWays = [];
 
     /// <summary>
     /// The fastest way to make one unit (see <see cref="UnitHoursFromScratch"/>): the action (SourceType, SourceId) or
@@ -457,18 +458,26 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// or group:Shop / group:Openables / group:Upgrades), one way (<see cref="WayKey"/>), <see cref="FreeSource"/> or <see cref="NoneSource"/>;
     /// several joined by <see cref="SourceOr"/> are tried in order. A preferred item takes its fastest way that matches
     /// the first source that has one; when none has, it takes its fastest way and is listed in Fallbacks.
-    /// The last pass is kept until the save or the preferences change.
+    /// The last few passes are kept until the save changes.
     /// </summary>
     public UnitWaySet UnitWays(IReadOnlyDictionary<string, string> prefs)
     {
         var current = save?.Current;
         string sig = string.Join("\n", prefs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
-        if (_unitWays is { } u && ReferenceEquals(u.Save, current) && u.Prefs == sig) return u.Set;
+        lock (_unitWays)
+        {
+            _unitWays.RemoveAll(u => !ReferenceEquals(u.Save, current));
+            if (_unitWays.FirstOrDefault(u => u.Prefs == sig) is { Set: { } cached }) return cached;
+        }
         var solver = new Solver(this, prefs);
         var hours = new Dictionary<string, double?>(StringComparer.Ordinal);
         foreach (var item in Data.OfType(ItemType)) hours[item.Id] = solver.Hours(item.Id);
         var set = new UnitWaySet(solver, hours);
-        _unitWays = (current, sig, set);
+        lock (_unitWays)
+        {
+            _unitWays.Add((current, sig, set));
+            if (_unitWays.Count > 4) _unitWays.RemoveAt(0);
+        }
         return set;
     }
 

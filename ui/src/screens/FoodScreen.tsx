@@ -507,6 +507,9 @@ function FoodTableRow({
 }
 
 /** One option's text in the source picker: label and its time for one unit. */
+/** The "Not available" source: always selectable, it has no time of its own. */
+const NOT_AVAILABLE = "none";
+
 function optionText(
   label: string,
   hours: number | undefined,
@@ -630,9 +633,15 @@ function SourceRow({ source: s }: { source: FoodSource }) {
               <option
                 key={o.key}
                 value={o.key}
-                disabled={o.unitHours === undefined && o.key !== value}
+                disabled={
+                  o.unitHours === undefined &&
+                  o.key !== value &&
+                  o.key !== NOT_AVAILABLE
+                }
               >
-                {optionText(o.label, o.unitHours, o.way)}
+                {o.key === NOT_AVAILABLE
+                  ? o.label
+                  : optionText(o.label, o.unitHours, o.way)}
               </option>
             ))}
           </select>
@@ -652,7 +661,7 @@ function SourceRow({ source: s }: { source: FoodSource }) {
         </div>
       </td>
       <td>
-        {s.choice === "none" ? (
+        {s.choice === NOT_AVAILABLE ? (
           <span className="money-none">not available: from the bank only</span>
         ) : s.usedGroup === "free" ? (
           <span>Free</span>
