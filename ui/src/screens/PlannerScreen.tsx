@@ -611,13 +611,44 @@ function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?:
   );
 }
 
+/** Delay before a typed number applies (each change re-plans, so not on every keystroke). */
+const NUMBER_APPLY_MS = 700;
+
+/**
+ * A whole-number field that applies itself: a valid number shortly after typing stops, on Enter or leaving the field,
+ * and when its editor closes; an invalid one goes back to the value on leaving.
+ */
 function NumberInput({ value, min = 1, max, onChange, width = 70 }: { value?: number; min?: number; max?: number; onChange: (v: number) => void; width?: number }) {
   const [text, setText] = useState(String(value ?? ""));
   useEffect(() => setText(String(value ?? "")), [value]);
+  const parse = (t: string) => {
+    const v = Math.round(Number(t));
+    return t.trim() !== "" && Number.isFinite(v) && v >= min && (max === undefined || v <= max) ? v : undefined;
+  };
+  // The latest text and callback, for the apply on unmount.
+  const latest = useRef({ text, value, onChange, parse });
+  latest.current = { text, value, onChange, parse };
+  useEffect(() => {
+    const v = parse(text);
+    if (v === undefined || v === value) return;
+    const t = window.setTimeout(() => onChange(v), NUMBER_APPLY_MS);
+    return () => window.clearTimeout(t);
+    // Re-armed by typing only; value / onChange changes come with a re-render that re-reads them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text]);
+  useEffect(
+    () => () => {
+      const { text: t, value: cur, onChange: apply, parse: p } = latest.current;
+      const v = p(t);
+      if (v !== undefined && v !== cur) apply(v);
+    },
+    [],
+  );
   const commit = () => {
-    const v = Math.round(Number(text));
-    if (Number.isFinite(v) && v >= min && (max === undefined || v <= max)) onChange(v);
-    else setText(String(value ?? ""));
+    const v = parse(text);
+    if (v !== undefined) {
+      if (v !== value) onChange(v);
+    } else setText(String(value ?? ""));
   };
   return (
     <input
