@@ -21,7 +21,7 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.6.2",
+  version: "0.6.3",
   title: "A new Planner",
   intro:
     "The Planner is rebuilt around goals: each one gets its own tab, an Overview adds them all up, and progress now follows your save without re-planning behind your back.",
@@ -76,6 +76,15 @@ export const WHATS_NEW: WhatsNew = {
         "Quick toggles switch everything from Farming or Ranching to fastest, free or not available at once, for the Full chain; From bank always keeps your list.",
         "Ranching now counts your pastures as they are (their animals and care, as the Planner does) instead of a single animal, so dishes with eggs, milk or honey come out far quicker.",
         "From bank has a Crafting only mode: what you can cook from the bank as it is, with nothing planted, grown or ranched. 10 apples in the bank count as 10 apples; apple seeds aren't planted.",
+      ],
+    },
+    {
+      heading: "0.6.3 · Game & save folders",
+      tone: "hotfix",
+      items: [
+        "The game is found in more places: wherever Steam itself is installed (not only Program Files), and in SteamLibrary or Steam folders at the root of any drive.",
+        "New Game & save folders (sidebar, and Save folder… in the save picker): see where the game and your saves are read from, or set your own folders with Browse…. Leave a field empty to find it automatically.",
+        "If the game still can't be found, the tool now opens on that screen and asks for the folders instead of a bare folder dialog, then restarts itself with them.",
       ],
     },
   ],
