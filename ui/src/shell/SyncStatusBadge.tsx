@@ -6,6 +6,7 @@ const LABELS: Record<SyncStatus["state"], string> = {
   synced: "Synced",
   reading: "Reading",
   error: "Error",
+  setup: "Setup",
 };
 
 function badgeTitle(status: SyncStatus): string {

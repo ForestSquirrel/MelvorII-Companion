@@ -19,6 +19,7 @@
   "shell.collapse": {"hover": "Collapse the sidebar to icons, or expand it again", "side": "right"},
   "shell.uiScale": {"hover": "Scales the whole app: Normal, Big or Extra large", "side": "right"},
   "shell.theme": {"hover": "Colour theme", "side": "right"},
+  "shell.folders": {"hover": "Where the tool finds the game and your saves; set them yourself if it can't", "side": "right"},
   "shell.whatsNew": {"hover": "Reopen the notes on what changed in this version", "side": "right"},
   "shell.whatsNewHide": {"hover": "Stop showing these notes at start; they come back when a version brings new ones"},
 
@@ -119,6 +120,13 @@
 
   "combat.upkeep": {"screen": "combatsim", "level": "advanced", "tip": "Time spent making the best food (Food tab) to replace the HP you eat in one hour of this fight.", "more": "Under 60 min: the fight can be sustained; the smaller, the better."},
 
+  "save.folders": {"hover": "Saves not listed? Point the tool at the folder they're in."},
+  "paths.game": {"hover": "The install folder with Melvor2.exe (a new one needs a restart). Empty: found via Steam."},
+  "paths.saves": {"hover": "Where your save_….sav files are (only ever read). Empty: the game's folder in %APPDATA%."},
+  "paths.browse": {"hover": "Pick the folder in a Windows folder dialog"},
+  "paths.auto": {"hover": "Clear your own folder and find it automatically again"},
+  "paths.apply": {"hover": "Check and keep these folders (remembered for next time)"},
+  "paths.restart": {"hover": "Close the tool and open it again with the new game folder"},
   "save.refresh": {"hover": "Look for saves again."},
 
   "addToPlan": {"screen": "calc", "tip": "Add this to the Planner as a goal. Shift+click also opens the Planner."},

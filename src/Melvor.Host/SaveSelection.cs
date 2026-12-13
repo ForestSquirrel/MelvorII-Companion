@@ -9,18 +9,18 @@ namespace Melvor.Host;
 public sealed class SaveSelection
 {
     private readonly Func<IReadOnlyList<FileInfo>> _listFiles;
-    private readonly string _settingsPath;
-    private readonly ToolSettings _settings;
-    private readonly Lock _lock = new();
+    private readonly SettingsFile _settings;
 
     public SaveSelection(Func<IReadOnlyList<FileInfo>> listFiles, string settingsPath)
+        : this(listFiles, new SettingsFile(settingsPath)) { }
+
+    public SaveSelection(Func<IReadOnlyList<FileInfo>> listFiles, SettingsFile settings)
     {
         _listFiles = listFiles;
-        _settingsPath = settingsPath;
-        _settings = ToolSettings.Load(settingsPath);
+        _settings = settings;
 
         var files = listFiles();
-        if (_settings.SelectedSaveId is { } id && files.Any(f => SaveCatalog.IdFromPath(f.FullName) == id))
+        if (settings.Read(s => s.SelectedSaveId) is { } id && files.Any(f => SaveCatalog.IdFromPath(f.FullName) == id))
             SelectedId = id;
         else if (files.Count == 1)
             Select(SaveCatalog.IdFromPath(files[0].FullName));
@@ -56,12 +56,8 @@ public sealed class SaveSelection
     public bool Select(string id)
     {
         if (!_listFiles().Any(f => SaveCatalog.IdFromPath(f.FullName) == id)) return false;
-        lock (_lock)
-        {
-            SelectedId = id;
-            _settings.SelectedSaveId = id;
-            _settings.Save(_settingsPath);
-        }
+        SelectedId = id;
+        _settings.Update(s => s.SelectedSaveId = id);
         return true;
     }
 }
