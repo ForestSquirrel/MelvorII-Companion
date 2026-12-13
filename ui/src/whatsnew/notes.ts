@@ -82,8 +82,8 @@ export const WHATS_NEW: WhatsNew = {
       heading: "0.6.3 · Game & save folders",
       tone: "hotfix",
       items: [
-        "The game is found in more places: wherever Steam itself is installed (not only Program Files), and in SteamLibrary or Steam folders at the root of any drive.",
-        "New Game & save folders (sidebar, and Save folder… in the save picker): see where the game and your saves are read from, or set your own folders with Browse…. Leave a field empty to find it automatically.",
+        "Tool now should be less picky in finding local game install & save files.",
+        "Exposed folders tool uses in the UI, so that if anything these can be manually remapped.",
         "If the game still can't be found, the tool now opens on that screen and asks for the folders instead of a bare folder dialog, then restarts itself with them.",
       ],
     },
