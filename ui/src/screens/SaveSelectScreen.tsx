@@ -8,10 +8,12 @@ export interface SaveSelectScreenProps {
   onSelect: (id: string) => Promise<void>;
   /** Present when switching from inside the app; absent on the startup screen (a choice is required). */
   onCancel?: () => void;
+  /** Opens Game & save folders (absent without a host). */
+  onOpenFolders?: () => void;
 }
 
 /** Pick which save (character) the tool syncs with. Shown at startup when it can't decide alone. */
-export function SaveSelectScreen({ loadSaves, onSelect, onCancel }: SaveSelectScreenProps) {
+export function SaveSelectScreen({ loadSaves, onSelect, onCancel, onOpenFolders }: SaveSelectScreenProps) {
   const [list, setList] = useState<SaveList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -52,6 +54,11 @@ export function SaveSelectScreen({ loadSaves, onSelect, onCancel }: SaveSelectSc
           </p>
         </div>
         <div className="save-select-actions">
+          {onOpenFolders ? (
+            <button type="button" className="btn btn--ghost" data-help="save.folders" onClick={onOpenFolders}>
+              Save folder…
+            </button>
+          ) : null}
           <button type="button" className="btn btn--ghost" data-help="save.refresh" onClick={reload}>
             Refresh
           </button>
@@ -69,7 +76,15 @@ export function SaveSelectScreen({ loadSaves, onSelect, onCancel }: SaveSelectSc
       {list === null && !loadError ? <div className="save-select-empty">Looking for saves…</div> : null}
       {list !== null && saves.length === 0 ? (
         <div className="save-select-empty">
-          No save files found. Start Melvor Idle 2 once and create a character, then press Refresh.
+          <p>No save files found. Start Melvor Idle 2 once and create a character, then press Refresh.</p>
+          {onOpenFolders ? (
+            <p>
+              Saves somewhere else?{" "}
+              <button type="button" className="btn btn--small" onClick={onOpenFolders}>
+                Set the save folder
+              </button>
+            </p>
+          ) : null}
         </div>
       ) : null}
 

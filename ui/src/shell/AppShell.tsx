@@ -44,6 +44,8 @@ export interface AppShellProps {
   /** True when no host is connected and screens show mock data. */
   mock: boolean;
   onStatusClick?: () => void;
+  /** Opens Game & save folders. */
+  onOpenFolders?: () => void;
   children: ReactNode;
 }
 
@@ -77,7 +79,7 @@ function markHelpSeen(screen: string) {
   }
 }
 
-export function AppShell({ screen, onNavigate, status, mock, onStatusClick, children }: AppShellProps) {
+export function AppShell({ screen, onNavigate, status, mock, onStatusClick, onOpenFolders, children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const plan = usePlan();
   const planGoals = planTabs(plan.goals, plan.meta).filter((t) => !t.meta.done).length;
@@ -212,6 +214,11 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, chil
               </span>
               {collapsed || mock ? null : (
                 <UpdateSettings version={version} checkUpdates={checkUpdates} onChange={changeCheckUpdates} info={update} />
+              )}
+              {collapsed || mock || !onOpenFolders ? null : (
+                <button type="button" className="whatsnew-link" data-help="shell.folders" onClick={onOpenFolders}>
+                  Game &amp; save folders
+                </button>
               )}
               {collapsed ? null : (
                 <button type="button" className="whatsnew-link" data-help="shell.whatsNew" onClick={() => setWhatsNew(true)}>

@@ -207,6 +207,25 @@ public sealed record SaveListDto(string? SelectedId, IReadOnlyList<SaveSummaryDt
 
 public sealed record SelectSaveRequest(string Id);
 
+/// <summary>
+/// GET/PUT /api/paths: the game and save folders in use. *Custom: the player's own (null: automatic).
+/// GameDirInUse: the folder the running app loaded its data from (null in setup mode); RestartNeeded when the
+/// effective game folder differs from it. SaveCount: saves found in SaveDir.
+/// </summary>
+public sealed record GamePathsDto(
+    string? GameDir, string? GameDirCustom, string? GameDirDetected, string? GameDirInUse, bool GameDirFound,
+    string SaveDir, string? SaveDirCustom, string SaveDirDefault, int SaveCount,
+    bool RestartNeeded, bool CanRestart, bool CanBrowse, string? Problem);
+
+/// <summary>PUT /api/paths: null or blank means "find it automatically".</summary>
+public sealed record GamePathsRequest(string? GameDir, string? SaveDir);
+
+/// <summary>POST /api/paths/browse: which folder to ask for, and where the dialog starts.</summary>
+public sealed record BrowseFolderRequest(string Kind, string? Start);
+
+/// <summary>The picked folder; null when the dialog was cancelled.</summary>
+public sealed record BrowseFolderDto(string? Path);
+
 // ---------- Quests ----------
 
 /// <summary>

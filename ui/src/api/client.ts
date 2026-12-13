@@ -10,6 +10,8 @@ import type {
   ItemSummary,
   StatInfo,
   SaveList,
+  GamePaths,
+  GamePathsRequest,
   CalcSkill,
   CalcTable,
   SyncStatus,
@@ -72,7 +74,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       .catch(() => undefined);
     throw new ApiError(res.status, detail ?? `${init?.method ?? "GET"} ${path}: ${res.status}`);
   }
-  if (res.status === 204) return undefined as T;
+  if (res.status === 204 || res.status === 202) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -160,6 +162,13 @@ export const api = {
   update: (force = false) => request<UpdateInfo>(`/api/update${force ? "?force=true" : ""}`),
   updateApply: () => request<void>("/api/update/apply", { method: "POST" }),
   saves: () => request<SaveList>("/api/saves"),
+  paths: () => request<GamePaths>("/api/paths"),
+  setPaths: (req: GamePathsRequest) =>
+    request<GamePaths>("/api/paths", { method: "PUT", body: JSON.stringify(req) }),
+  /** The Windows folder picker; path is undefined when cancelled. */
+  browseFolder: (kind: "game" | "saves", start?: string) =>
+    request<{ path?: string }>("/api/paths/browse", { method: "POST", body: JSON.stringify({ kind, start }) }),
+  restart: () => request<void>("/api/restart", { method: "POST" }),
   selectSave: (id: string) =>
     request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),
 };

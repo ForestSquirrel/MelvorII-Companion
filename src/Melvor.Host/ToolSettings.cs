@@ -9,6 +9,10 @@ namespace Melvor.Host;
 public sealed class ToolSettings
 {
     public string? SelectedSaveId { get; set; }
+    /// <summary>The player's own game folder (Settings → Game &amp; save folders); null: found automatically.</summary>
+    public string? GameDir { get; set; }
+    /// <summary>The player's own save folder; null: the game's default user-data folder.</summary>
+    public string? SaveDir { get; set; }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -31,5 +35,31 @@ public sealed class ToolSettings
         string tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
         File.Move(tmp, path, overwrite: true);
+    }
+}
+
+/// <summary>
+/// One settings.json shared by everything that writes to it (save choice, folders), so one writer never saves a
+/// stale copy over another's change.
+/// </summary>
+public sealed class SettingsFile(string path)
+{
+    private readonly Lock _lock = new();
+    private readonly ToolSettings _settings = ToolSettings.Load(path);
+
+    public string Path { get; } = path;
+
+    public T Read<T>(Func<ToolSettings, T> read)
+    {
+        lock (_lock) return read(_settings);
+    }
+
+    public void Update(Action<ToolSettings> change)
+    {
+        lock (_lock)
+        {
+            change(_settings);
+            _settings.Save(Path);
+        }
     }
 }

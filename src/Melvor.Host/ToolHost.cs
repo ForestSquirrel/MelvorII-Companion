@@ -7,6 +7,7 @@ using Melvor.Host.Updates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
@@ -16,8 +17,18 @@ namespace Melvor.Host;
 
 public sealed class ToolHostOptions
 {
-    public required string GameDir { get; init; }
+    /// <summary>The game install to load data from. Null starts the setup mode (only the folder settings).</summary>
+    public string? GameDir { get; init; }
     public required string CacheRoot { get; init; }
+    /// <summary>
+    /// The player's game/save folders (Settings → Game &amp; save folders). Null (the CLI): no folder settings, and
+    /// a game folder that can't be read throws instead of starting the setup mode.
+    /// </summary>
+    public GamePaths? Paths { get; init; }
+    /// <summary>Restarts the app (a new game folder is loaded at startup). Null when this host can't.</summary>
+    public Action? Restart { get; init; }
+    /// <summary>A native folder picker: (kind "game"/"saves", start folder) → the folder, or null if cancelled.</summary>
+    public Func<string, string?, string?>? PickFolder { get; init; }
     /// <summary>All save files the user can pick from. Null disables save sync.</summary>
     public Func<IReadOnlyList<FileInfo>>? ListSaves { get; init; }
     /// <summary>settings.json (selected save, …). Defaults to next to the cache folder.</summary>
@@ -45,17 +56,32 @@ public static class ToolHost
 {
     public const string MissingArtwork = "Assets/Icons/missing_artwork.png";
 
+    /// <summary>settings.json next to the cache folder (not inside it: the cache is replaced on every rebuild).</summary>
+    public static string DefaultSettingsPath(string cacheRoot) =>
+        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(cacheRoot))!, "settings.json");
+
     public static WebApplication Build(ToolHostOptions o)
     {
+        var settings = o.Paths?.Settings ?? new SettingsFile(o.SettingsPath ?? DefaultSettingsPath(o.CacheRoot));
+        if (o.GameDir is null)
+            return BuildSetup(o, settings, o.Paths?.GameDirProblem() ?? "No game folder was given.");
         var cache = new GameCache(o.CacheRoot);
-        var (_, versionLock) = cache.EnsureUpToDate(o.GameDir);
-        var data = GameData.LoadDirectory(cache.DataDir);
+        VersionLock versionLock;
+        GameData data;
+        try
+        {
+            (_, versionLock) = cache.EnsureUpToDate(o.GameDir);
+            data = GameData.LoadDirectory(cache.DataDir);
+        }
+        catch (Exception e) when (o.Paths is not null
+                                  && e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            return BuildSetup(o, settings, $"Could not read the game data from {o.GameDir}: {e.Message}");
+        }
         var index = ReverseIndex.Build(data);
-        string settingsPath = o.SettingsPath ?? Path.Combine(Path.GetDirectoryName(cache.Root)!, "settings.json");
-        var selection = o.ListSaves is null ? null : new SaveSelection(o.ListSaves, settingsPath);
+        var selection = o.ListSaves is null ? null : new SaveSelection(o.ListSaves, settings);
         var watcher = selection is null ? null : new SaveWatcher(selection.SelectedPath, o.SavePollInterval);
-        var help = new HelpOverrides(new[] { Path.GetDirectoryName(Path.GetFullPath(settingsPath)), Path.GetDirectoryName(Environment.ProcessPath) }
-            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+        var help = Help(settings);
         var lookups = new Lookups(data, index);
         var view = new ItemView(lookups, watcher);
         var enemies = new EnemyView(lookups, view);
@@ -78,24 +104,12 @@ public static class ToolHost
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null);
 
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.Services.ConfigureHttpJsonOptions(j =>
-        {
-            j.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
-            j.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
-        });
-        var app = builder.Build();
+        var app = CreateApp(o);
         app.Lifetime.ApplicationStopping.Register(() => { watcher?.Dispose(); data.Dispose(); });
 
         var api = app.MapGroup("/api");
-        // A user's help.<lang>.json (overrides the Help mode's built-in text); 404 when there is none.
-        api.MapGet("/help/{lang}", (string lang) =>
-        {
-            try { return help.Find(lang) is { } h ? Results.Ok(h) : Results.NotFound(); }
-            catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException) { return Results.BadRequest(new { error = e.Message }); }
-        });
+        MapHelp(api, help);
+        MapPaths(api, o, o.GameDir);
         api.MapGet("/status", () => new SyncStatusDto(
             versionLock.GameVersion,
             watcher?.ReadAtUtc?.ToString("o"),
@@ -240,6 +254,90 @@ public static class ToolHost
         });
         app.UseStaticFiles(new StaticFileOptions { FileProvider = icons, RequestPath = "/icons" });
 
+        ServeUi(app, o);
+        return app;
+    }
+
+    /// <summary>
+    /// Setup mode: the game folder is unknown or unreadable. Serves the UI with only the status (state "setup" and
+    /// the problem) and the folder settings, so the player can point the app at the game and restart it.
+    /// </summary>
+    private static WebApplication BuildSetup(ToolHostOptions o, SettingsFile settings, string problem)
+    {
+        var app = CreateApp(o);
+        var api = app.MapGroup("/api");
+        MapHelp(api, Help(settings));
+        MapPaths(api, o, null);
+        api.MapGet("/status", () => new SyncStatusDto("", null, null, "setup", problem, null, AppVersion: o.AppVersion));
+        ServeUi(app, o);
+        return app;
+    }
+
+    private static WebApplication CreateApp(ToolHostOptions o)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls($"http://127.0.0.1:{o.Port}");
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.Services.ConfigureHttpJsonOptions(j =>
+        {
+            j.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+            j.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
+        });
+        return builder.Build();
+    }
+
+    private static HelpOverrides Help(SettingsFile settings) =>
+        new(new[] { Path.GetDirectoryName(Path.GetFullPath(settings.Path)), Path.GetDirectoryName(Environment.ProcessPath) }
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+
+    private static void MapHelp(RouteGroupBuilder api, HelpOverrides help) =>
+        // A user's help.<lang>.json (overrides the Help mode's built-in text); 404 when there is none.
+        api.MapGet("/help/{lang}", (string lang) =>
+        {
+            try { return help.Find(lang) is { } h ? Results.Ok(h) : Results.NotFound(); }
+            catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException) { return Results.BadRequest(new { error = e.Message }); }
+        });
+
+    /// <summary>
+    /// The game and save folders (404 without <see cref="ToolHostOptions.Paths"/>, i.e. in the CLI). A new save folder
+    /// applies at once; a new game folder after POST /api/restart.
+    /// </summary>
+    private static void MapPaths(RouteGroupBuilder api, ToolHostOptions o, string? gameDirInUse)
+    {
+        api.MapGet("/paths", () => o.Paths is { } p ? Results.Ok(PathsDto(p, o, gameDirInUse)) : Results.NotFound());
+        api.MapPut("/paths", (GamePathsRequest req) =>
+        {
+            if (o.Paths is not { } p) return Results.NotFound();
+            return p.Set(req.GameDir, req.SaveDir) is { } error
+                ? Results.BadRequest(new { error })
+                : Results.Ok(PathsDto(p, o, gameDirInUse));
+        });
+        api.MapPost("/paths/browse", (BrowseFolderRequest req) =>
+        {
+            if (o.PickFolder is null) return Results.NotFound();
+            if (req.Kind is not ("game" or "saves")) return Results.BadRequest(new { error = $"Unknown folder kind '{req.Kind}'." });
+            return Results.Ok(new BrowseFolderDto(o.PickFolder(req.Kind, req.Start)));
+        });
+        api.MapPost("/restart", () =>
+        {
+            if (o.Restart is null) return Results.BadRequest(new { error = "This build can't restart itself: close it and start it again." });
+            o.Restart();
+            return Results.Accepted();
+        });
+    }
+
+    private static GamePathsDto PathsDto(GamePaths p, ToolHostOptions o, string? gameDirInUse)
+    {
+        string? game = p.GameDir;
+        bool restart = game is not null && !string.Equals(
+            gameDirInUse is null ? null : Path.GetFullPath(gameDirInUse), Path.GetFullPath(game), StringComparison.OrdinalIgnoreCase);
+        return new GamePathsDto(game, p.CustomGameDir, p.DetectedGameDir, gameDirInUse, game is not null,
+            p.SaveDir, p.CustomSaveDir, p.DefaultSaveDir, p.ListSaves().Count,
+            restart, o.Restart is not null, o.PickFolder is not null, p.GameDirProblem());
+    }
+
+    private static void ServeUi(WebApplication app, ToolHostOptions o)
+    {
         if (o.UiFiles is not null)
         {
             app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = o.UiFiles });
@@ -253,7 +351,6 @@ public static class ToolHost
                 "or use the Vite dev server. The API is up: <a href=\"/api/status\">/api/status</a>.</p>",
                 "text/html"));
         }
-        return app;
     }
 
     private static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
@@ -283,7 +380,4 @@ public static class ToolHost
         string.IsNullOrEmpty(s.Header?.ActiveActionName) ? null : s.Header!.ActiveActionName,
         string.IsNullOrEmpty(s.Header?.ActiveEntityName) ? null : s.Header!.ActiveEntityName,
         s.Error);
-
-    /// <summary>Game dir from Steam, or null (caller asks the user).</summary>
-    public static string? LocateGame() => GameLocator.FindGameDir();
 }

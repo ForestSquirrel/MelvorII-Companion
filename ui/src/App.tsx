@@ -16,6 +16,7 @@ import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
 import { NavigationContext } from "./data/Navigation";
 import { SaveSelectScreen } from "./screens/SaveSelectScreen";
+import { GamePathsScreen } from "./screens/GamePathsScreen";
 import { AppShell } from "./shell/AppShell";
 import type { ScreenId } from "./shell/AppShell";
 
@@ -23,6 +24,10 @@ export default function App() {
   const host = useHost();
   if (host.mode === "connecting") {
     return <div className="boot">Connecting to the tool…</div>;
+  }
+  // The game wasn't found (or its data can't be read): only the folder settings until the tool restarts.
+  if (host.mode === "host" && host.status.state === "setup") {
+    return <GamePathsScreen problem={host.status.message ?? "The game data could not be loaded."} />;
   }
   return (
     <GameDataProvider mode={host.mode} status={host.status}>
@@ -36,6 +41,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
   const [screen, setScreen] = useState<ScreenId>("items");
   const [selected, setSelected] = useState<{ id: string; type: "Item" | "Pet" } | undefined>();
   const [pickingSave, setPickingSave] = useState(false);
+  const [pickingFolders, setPickingFolders] = useState(false);
   const [enemyFocus, setEnemyFocus] = useState<{ kind: "enemy" | "area"; id: string; seq: number } | undefined>();
   const [calcTarget, setCalcTarget] = useState<{ skill: string; row: string; seq: number } | undefined>();
   // Stable: the tree re-lays out when its callbacks change.
@@ -58,18 +64,28 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
 
   // Startup: several saves and none chosen yet. A choice is required before anything else.
   if (host.status.state === "selectSave") {
-    return <SaveSelectScreen loadSaves={host.loadSaves} onSelect={selectSave} />;
+    return pickingFolders ? (
+      <GamePathsScreen onClose={() => setPickingFolders(false)} />
+    ) : (
+      <SaveSelectScreen
+        loadSaves={host.loadSaves}
+        onSelect={selectSave}
+        onOpenFolders={host.mode === "host" ? () => setPickingFolders(true) : undefined}
+      />
+    );
   }
 
   const openItem = (id: string) => {
     setSelected({ id, type: "Item" });
     setScreen("detail");
     setPickingSave(false);
+    setPickingFolders(false);
   };
   const openEnemies = (kind: "enemy" | "area", id: string) => {
     setEnemyFocus({ kind, id, seq: Date.now() });
     setScreen("enemies");
     setPickingSave(false);
+    setPickingFolders(false);
   };
 
   return (
@@ -81,34 +97,50 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
         openPlanner: () => {
           setScreen("planner");
           setPickingSave(false);
+          setPickingFolders(false);
         },
       }}
     >
     <AppShell
       screen={screen}
-      onNavigate={setScreen}
+      onNavigate={(id) => {
+        setScreen(id);
+        setPickingFolders(false);
+      }}
       status={host.status}
       mock={host.mode === "mock"}
-      onStatusClick={() => setPickingSave(true)}
+      onStatusClick={() => {
+        setPickingSave(true);
+        setPickingFolders(false);
+      }}
+      onOpenFolders={() => {
+        setPickingFolders(true);
+        setPickingSave(false);
+      }}
     >
-      {pickingSave ? (
+      {pickingFolders ? <GamePathsScreen onClose={() => setPickingFolders(false)} /> : null}
+      {pickingSave && !pickingFolders ? (
         <SaveSelectScreen
           loadSaves={host.loadSaves}
           onSelect={selectSave}
           onCancel={() => setPickingSave(false)}
+          onOpenFolders={host.mode === "host" ? () => {
+            setPickingFolders(true);
+            setPickingSave(false);
+          } : undefined}
         />
       ) : null}
-      {!pickingSave && screen === "items" ? (
+      {!pickingSave && !pickingFolders && screen === "items" ? (
         <ItemsScreen selectedId={selected?.id} onSelect={handleSelect} />
       ) : null}
-      {!pickingSave && screen === "detail" && selectedItem ? (
+      {!pickingSave && !pickingFolders && screen === "detail" && selectedItem ? (
         <ItemDetailScreen
           item={selectedItem}
           onShowTree={() => setScreen("tree")}
           onBack={() => setScreen("items")}
         />
       ) : null}
-      {!pickingSave && screen === "tree" && selectedItem ? (
+      {!pickingSave && !pickingFolders && screen === "tree" && selectedItem ? (
         <AcquisitionTreeScreen
           item={selectedItem}
           onBack={() => setScreen("detail")}
@@ -116,7 +148,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           onOpenCalc={openCalc}
         />
       ) : null}
-      {!pickingSave && screen === "enemies" ? (
+      {!pickingSave && !pickingFolders && screen === "enemies" ? (
         <EnemiesScreen
           hostConnected={host.mode === "host"}
           focus={enemyFocus}
@@ -126,14 +158,14 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           }}
         />
       ) : null}
-      {!pickingSave && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} target={calcTarget} /> : null}
-      {!pickingSave && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && screen === "combatsim" ? <CombatSimScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && screen === "quests" ? <QuestsScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && screen === "food" ? <FoodScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && screen === "planner" ? <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : null}
+      {!pickingSave && !pickingFolders && screen === "calc" ? <CalculatorsScreen hostConnected={host.mode === "host"} target={calcTarget} /> : null}
+      {!pickingSave && !pickingFolders && screen === "sim" ? <SimulatorsScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && !pickingFolders && screen === "combatsim" ? <CombatSimScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && !pickingFolders && screen === "quests" ? <QuestsScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && !pickingFolders && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && !pickingFolders && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && !pickingFolders && screen === "food" ? <FoodScreen hostConnected={host.mode === "host"} /> : null}
+      {!pickingSave && !pickingFolders && screen === "planner" ? <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : null}
     </AppShell>
     </NavigationContext.Provider>
   );

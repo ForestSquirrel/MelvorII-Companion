@@ -37,12 +37,15 @@ internal static class Program
         bool portable = args.Contains("--portable") || File.Exists(Path.Combine(exeDir, "portable.txt"));
         string cacheRoot = GameCache.DefaultRoot(portable, exeDir);
 
-        string? gameDir = GameLocator.FindGameDir() ?? AskForGameDir();
-        if (gameDir is null) return 2;
+        // The player's folders (settings.json) first, else Steam. No game folder found starts the app in its setup
+        // mode, which asks for the folders.
+        var paths = new GamePaths(new SettingsFile(ToolHost.DefaultSettingsPath(cacheRoot)),
+            () => GameLocator.FindGameDir(SteamRoots()), GameLocator.DefaultUserDataSteamDir());
 
-        // Just updated: the previous process has exited, but give its port a moment so the UI keeps its origin
-        // (and with it localStorage: theme, settings).
-        int port = AppPort(args.Contains(Updater.AfterUpdateFlag) ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
+        // Just updated or restarted: the previous process is exiting, but give its port a moment so the UI keeps its
+        // origin (and with it localStorage: theme, settings).
+        bool relaunched = args.Contains(Updater.AfterUpdateFlag) || args.Contains(RestartFlag);
+        int port = AppPort(relaunched ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
         string appVersion = AppVersion.Of(typeof(Program).Assembly);
         MainForm? form = null;
         var relaunchArgs = args.Where(a => a == "--portable").ToList();
@@ -51,10 +54,13 @@ internal static class Program
         {
             host = ToolHost.Build(new ToolHostOptions
             {
-                GameDir = gameDir,
+                GameDir = paths.GameDir,
                 CacheRoot = cacheRoot,
+                Paths = paths,
                 Port = port,
-                ListSaves = () => GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()),
+                ListSaves = paths.ListSaves,
+                Restart = () => Restart(relaunchArgs, () => form),
+                PickFolder = (kind, start) => PickFolder(form, kind, start),
                 UiFiles = EmbeddedUi(),
                 AppVersion = appVersion,
                 StartUpdate = plan => Updater.Launch(plan, appVersion, relaunchArgs, () =>
@@ -66,9 +72,10 @@ internal static class Program
                     })),
             });
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show($"Could not read game data from\n{gameDir}\n\n{e.Message}", "MelvorII Companion",
+            // Unreadable game data starts the setup mode; this is the host itself failing (settings, cache folder).
+            MessageBox.Show($"MelvorII Companion could not start.\n\n{e.Message}", "MelvorII Companion",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 3;
         }
@@ -93,19 +100,62 @@ internal static class Program
         return provider.GetFileInfo("index.html").Exists ? provider : null;
     }
 
-    private static string? AskForGameDir()
+    /// <summary>Passed to the new process by <see cref="Restart"/>: wait for the port like after an update.</summary>
+    private const string RestartFlag = "--restart";
+
+    /// <summary>Steam's folder from the registry (any drive), then Program Files.</summary>
+    private static IEnumerable<string?> SteamRoots()
     {
-        using var dlg = new FolderBrowserDialog
+        yield return RegistryString(Microsoft.Win32.Registry.CurrentUser, @"Software\Valve\Steam", "SteamPath")?.Replace('/', '\\');
+        yield return RegistryString(Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath");
+        yield return RegistryString(Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\Valve\Steam", "InstallPath");
+        foreach (string root in GameLocator.CandidateSteamRoots()) yield return root;
+    }
+
+    private static string? RegistryString(Microsoft.Win32.RegistryKey hive, string key, string name)
+    {
+        try
         {
-            Description = "Select the Melvor Idle 2 install folder (the one containing Melvor2.exe)",
-            UseDescriptionForTitle = true,
-        };
-        while (dlg.ShowDialog() == DialogResult.OK)
-        {
-            if (File.Exists(Path.Combine(dlg.SelectedPath, GameExtractor.ExeName))) return dlg.SelectedPath;
-            MessageBox.Show($"{GameExtractor.ExeName} was not found in that folder.", "MelvorII Companion");
+            using var k = hive.OpenSubKey(key);
+            return k?.GetValue(name) as string;
         }
-        return null;
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Starts a new copy of the app (it waits for this one's port) and closes this one.</summary>
+    private static void Restart(IReadOnlyList<string> relaunchArgs, Func<MainForm?> form)
+    {
+        string exe = Environment.ProcessPath ?? throw new InvalidOperationException("The app's own path is unknown.");
+        var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! };
+        foreach (var a in relaunchArgs.Append(RestartFlag)) psi.ArgumentList.Add(a);
+        System.Diagnostics.Process.Start(psi)?.Dispose();
+        // Let the API answer the request before the window (and the host with it) goes away.
+        form()?.BeginInvoke(async () =>
+        {
+            await Task.Delay(400);
+            form()?.Close();
+        });
+    }
+
+    /// <summary>The Windows folder picker, on the window's thread; null when cancelled or there is no window.</summary>
+    private static string? PickFolder(MainForm? form, string kind, string? start)
+    {
+        if (form is null || form.IsDisposed) return null;
+        return (string?)form.Invoke(() =>
+        {
+            using var dlg = new FolderBrowserDialog
+            {
+                Description = kind == "game"
+                    ? $"Select the Melvor Idle 2 install folder (the one containing {GameExtractor.ExeName})"
+                    : "Select the Melvor Idle 2 save folder",
+                UseDescriptionForTitle = true,
+                InitialDirectory = start is not null && Directory.Exists(start) ? start : "",
+            };
+            return dlg.ShowDialog(form) == DialogResult.OK ? dlg.SelectedPath : null;
+        });
     }
 
     /// <summary>

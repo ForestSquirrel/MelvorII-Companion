@@ -470,6 +470,33 @@ export interface Loadout {
   equipped: EquippedItem[];
 }
 
+/**
+ * GET/PUT /api/paths: the game and save folders in use. *Custom: the player's own (undefined: automatic).
+ * gameDirInUse: the folder the running app loaded its data from (undefined in setup mode); restartNeeded when the
+ * folder to use differs from it. saveCount: saves found in saveDir. 404 from the CLI host (no folder settings).
+ */
+export interface GamePaths {
+  gameDir?: string;
+  gameDirCustom?: string;
+  gameDirDetected?: string;
+  gameDirInUse?: string;
+  gameDirFound: boolean;
+  saveDir: string;
+  saveDirCustom?: string;
+  saveDirDefault: string;
+  saveCount: number;
+  restartNeeded: boolean;
+  canRestart: boolean;
+  canBrowse: boolean;
+  problem?: string;
+}
+
+/** PUT /api/paths: null or blank means "find it automatically". */
+export interface GamePathsRequest {
+  gameDir: string | null;
+  saveDir: string | null;
+}
+
 export interface SyncStatus {
   gameVersion: string;
   /** ISO timestamp of the last save read, or undefined if no save is loaded. */
@@ -478,8 +505,9 @@ export interface SyncStatus {
   /**
    * noSave: no save files at all. selectSave: several saves and none chosen yet (show the picker).
    * reading: chosen save not loaded yet. synced / error: last read ok / failed.
+   * setup: the game wasn't found or its data can't be read; only GET/PUT /api/paths work (message says why).
    */
-  state: "noSave" | "selectSave" | "synced" | "reading" | "error";
+  state: "noSave" | "selectSave" | "synced" | "reading" | "error" | "setup";
   message?: string;
   /** Id of the selected save (uuid from save_<uuid>.sav). */
   saveId?: string;

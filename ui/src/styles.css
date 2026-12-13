@@ -8588,3 +8588,71 @@ button.sync-badge:focus-visible,
 
 /* Item picker results float in a portal (not clipped by the popover or panel around the picker) */
 .planner-itempicker-pop--floating { z-index: 1000; }
+
+/* Game & save folders (GamePathsScreen): reuses the save picker's layout. */
+.paths-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+}
+
+.paths-field-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.paths-field-label {
+  font-weight: 600;
+}
+
+.paths-field-status {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.paths-field-row {
+  display: flex;
+  gap: 8px;
+}
+
+.paths-input {
+  flex: 1;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.paths-field-hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.paths-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.paths-note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.paths-restart {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
