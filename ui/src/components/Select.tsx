@@ -156,7 +156,8 @@ export function Select({ value, onChange, children, className, disabled, title, 
       {open ? (
         <FloatingPortal>
           <FloatingFocusManager context={context} modal={false} initialFocus={-1}>
-            <div ref={refs.setFloating} className="ui-select-menu" style={floatingStyles} {...getFloatingProps()}>
+            {/* data-popover-keep: a click in this portal is still "inside" a planner popover around the select. */}
+            <div ref={refs.setFloating} className="ui-select-menu" style={floatingStyles} data-popover-keep {...getFloatingProps()}>
               {options.map((o, i) => (
                 <div
                   key={`${i}-${o.value}`}

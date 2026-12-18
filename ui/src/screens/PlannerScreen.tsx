@@ -1,9 +1,10 @@
 import { FloatingPortal, autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react";
-import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
+import { enemyPickerOptions } from "../components/combat/enemyOptions";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { JobProgress } from "../components/combat/JobProgress";
@@ -806,39 +807,23 @@ const KILL_STYLES: [string, string][] = [
   ["MelvorBase:Magic", "Magic only"],
 ];
 
-/** The enemies you can fight outside a dungeon (the Combat sim's list), by area. */
+/** The enemies you can fight outside a dungeon: the Combat sim's picker, by area. */
 function EnemySelect({ value, onChange }: { value?: string; onChange: (id: string, name: string) => void }) {
   const setup = useFetch(() => api.simSetup("combat"), "combat-enemies");
-  const groups = useMemo(() => {
-    const by = new Map<string, { id: string; name: string; unlocked: boolean }[]>();
-    for (const a of setup.value?.actions ?? []) {
-      if (a.group?.startsWith("Dungeons")) continue;
-      const g = a.group ?? "Enemies";
-      if (!by.has(g)) by.set(g, []);
-      by.get(g)!.push({ id: a.id, name: a.name, unlocked: a.unlocked });
-    }
-    return [...by.entries()];
-  }, [setup.value]);
+  const options = useMemo(() => enemyPickerOptions(setup.value?.actions ?? [], { dungeons: false }), [setup.value]);
   return (
-    <Select value={value ?? ""} data-help="planner.killEnemy" onChange={(v) => {
-      const e = groups.flatMap(([, list]) => list).find((x) => x.id === v);
-      if (e) onChange(e.id, e.name);
-    }}>
-      {value ? null : <option value="">{setup.loading ? "Loading…" : "Enemy…"}</option>}
-      {groups.map(([g, list]) => (
-        <Fragment key={g}>
-          <option value={`group:${g}`} disabled>
-            — {g} —
-          </option>
-          {list.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.name}
-              {e.unlocked ? "" : " (locked)"}
-            </option>
-          ))}
-        </Fragment>
-      ))}
-    </Select>
+    <span data-help="planner.killEnemy">
+      <IconPicker
+        value={value}
+        options={options}
+        placeholder={setup.loading ? "Loading…" : "Enemy…"}
+        title="Pick an enemy (by area)"
+        onChange={(id) => {
+          const e = id ? options.find((o) => o.id === id) : undefined;
+          if (e) onChange(e.id, e.name);
+        }}
+      />
+    </span>
   );
 }
 

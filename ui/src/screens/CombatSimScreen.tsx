@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { CombatSetup, EquipmentState, JobStatus, SimAction, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
+import type { CombatSetup, EquipmentState, JobStatus, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { JobProgress } from "../components/combat/JobProgress";
 import { FightSetup } from "../components/combat/FightSetup";
 import { SlayerTaskMark, slayerTaskText } from "../components/combat/SlayerTaskMark";
+import { enemyPickerOptions } from "../components/combat/enemyOptions";
 import { GearEditor } from "../components/combat/GearEditor";
 import type { PinProps } from "../components/combat/PinButton";
 import { IconPicker } from "../components/IconPicker";
-import type { IconOption } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout } from "../data/combatLoadout";
 import type { CombatLoadoutState } from "../data/combatLoadout";
@@ -43,19 +43,6 @@ const STYLES: [string, string][] = [
 ];
 
 /** Enemies grouped by area (lowest level first), dungeons first. */
-function pickerOptions(actions: SimAction[]): IconOption[] {
-  const groups = new Map<string, SimAction[]>();
-  for (const a of actions) groups.set(a.group ?? "", [...(groups.get(a.group ?? "") ?? []), a]);
-  const ordered = [...groups.entries()].sort(
-    (x, y) => Number(!x[0].startsWith("Dungeons")) - Number(!y[0].startsWith("Dungeons")) || Math.min(...x[1].map((a) => a.levelRequired)) - Math.min(...y[1].map((a) => a.levelRequired)),
-  );
-  return ordered.flatMap(([g, list]) =>
-    [...list]
-      .sort((a, b) => a.levelRequired - b.levelRequired)
-      .map((a) => ({ id: a.id, name: a.name, icon: a.icon, group: g, sub: `combat lvl ${a.levelRequired}${a.unlocked ? "" : " · locked"}${a.slayerTasks?.length ? ` · Slayer task (${slayerTaskText(a.slayerTasks)})` : ""}`, dim: !a.unlocked })),
-  );
-}
-
 const SIM_JOB: JobEndpoints<SimRequest, JobStatus<SimResult>> = { start: api.combatSimStart, status: api.combatSimStatus, cancel: api.combatSimCancel };
 const BEST_JOB: JobEndpoints<OptimizeRequest, JobStatus<OptimizeResult>> = {
   start: api.combatOptimizeStart,
@@ -294,7 +281,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                   </h4>
                   <IconPicker
                     value={actionId}
-                    options={pickerOptions(setup.actions)}
+                    options={enemyPickerOptions(setup.actions)}
                     onChange={(id) => id && setActionId(id)}
                     title="Pick an enemy (by area) or a dungeon (shown with its boss)"
                   />
