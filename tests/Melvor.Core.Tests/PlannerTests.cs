@@ -490,6 +490,63 @@ public class PlannerTests
         Assert.Equal(1, seen[^1].Fraction, 6);
     }
 
+    /// <summary>Fire and Water at 100 an hour each, or a pack making 75 of both an hour (a Steam Rune Pack).</summary>
+    private static FakeRates PackRates()
+    {
+        var rates = new FakeRates
+        {
+            Extra = (skill, _) => skill == "mining"
+                ?
+                [
+                    new PlanRow("fire", "Fire", true, 1, 1, 100, D(("fire", 100)), D()),
+                    new PlanRow("water", "Water", true, 1, 1, 100, D(("water", 100)), D()),
+                    new PlanRow("pack", "Pack", true, 1, 1, 75, D(("fire", 75), ("water", 75)), D()),
+                ]
+                : [],
+        };
+        rates.Hours["fire"] = 0.01;
+        rates.Hours["water"] = 0.01;
+        rates.MoreProducers["fire"] = [new PlanProducer("mining", "fire"), new PlanProducer("mining", "pack")];
+        rates.MoreProducers["water"] = [new PlanProducer("mining", "water"), new PlanProducer("mining", "pack")];
+        return rates;
+    }
+
+    [Theory]
+    [InlineData("fire", "water")]
+    [InlineData("water", "fire")]
+    public void A_row_making_two_wanted_items_is_credited_for_both(string first, string second)
+    {
+        // Separately: 3 h + 3 h. The pack: 4 h for 300 of each, the second goal from the bank.
+        var r = new Planner(PackRates(), Xp(), D()).Run([new ItemGoal("a", first, 300, true), new ItemGoal("b", second, 300, true)]);
+        Assert.Equal("row:mining/pack", r.Steps[0].Source);
+        Assert.Equal(4, r.Steps[0].Hours, 6);
+        Assert.Equal(0, r.Steps[1].TotalHours, 6);
+        Assert.Equal(300, r.Steps[1].FromBank[second], 6);
+        Assert.Contains(r.Steps[0].Notes, n => n.Contains("Also makes about 300 " + second, StringComparison.Ordinal));
+        Assert.Equal(4, r.TotalHours, 6);
+    }
+
+    [Fact]
+    public void A_row_making_two_items_is_not_credited_for_one_nobody_wants()
+    {
+        var r = new Planner(PackRates(), Xp(), D()).Run([new ItemGoal("a", "fire", 300, true)]);
+        Assert.Equal("row:mining/fire", r.Steps[0].Source);
+        Assert.Equal(3, r.TotalHours, 6);
+    }
+
+    [Fact]
+    public void Inputs_of_one_step_credit_a_row_that_makes_several_of_them()
+    {
+        // A spell's runes: 300 Fire and 300 Water for one recipe; the pack makes both.
+        var rates = PackRates();
+        rates.RecipeList.Add(new PlanRecipe("shop:spell", PlanRecipe.Shop, "Spell", D(("spell", 1)), D(("fire", 300), ("water", 300)),
+            D(), true, null, null, D()));
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("a", "spell", 1, true)]);
+        var fire = r.Steps[0].Children.First(c => c.ItemId == "fire");
+        Assert.Equal("row:mining/pack", fire.Source);
+        Assert.Equal(4, r.TotalHours, 6);
+    }
+
     [Fact]
     public void Enemy_drop_is_a_source_when_no_skill_makes_it()
     {
