@@ -3847,6 +3847,15 @@ button.sync-badge:focus-visible,
   box-shadow: var(--shadow);
 }
 
+/* Portal mode: placed by floating-ui (inline position / width); the list scrolls in the room left below the search box. */
+.icon-picker-menu--floating {
+  z-index: 1000;
+}
+
+.icon-picker-menu--floating .icon-picker-list {
+  max-height: min(320px, calc(var(--icon-picker-room, 320px) - 64px));
+}
+
 .icon-picker-menu--up {
   top: auto;
   bottom: calc(100% + 4px);

@@ -818,6 +818,7 @@ function EnemySelect({ value, onChange }: { value?: string; onChange: (id: strin
         options={options}
         placeholder={setup.loading ? "Loading…" : "Enemy…"}
         title="Pick an enemy (by area)"
+        portal
         onChange={(id) => {
           const e = id ? options.find((o) => o.id === id) : undefined;
           if (e) onChange(e.id, e.name);
@@ -1522,6 +1523,7 @@ function SetupView({ step, skill }: { step: PlanStep; skill: string }) {
               options={o.choices.map(itemChoice)}
               noneLabel={o.noneLabel ?? "None"}
               disabled={!goal}
+              portal
               onChange={(id) => set(o.key, id)}
             />
           </span>
