@@ -4,8 +4,8 @@ import type { UpdateInfo, UpdateProgress } from "../api/types";
 
 /**
  * "A new version is available" strip under the top bar: dismiss (this session), open the releases page, or update
- * automatically after a confirmation (the app closes, a terminal window downloads and verifies the new exe, then
- * reopens it).
+ * automatically after a confirmation (the app downloads and verifies the new version, with its progress in the dialog,
+ * swaps it in and restarts).
  */
 export function UpdateBanner({ info }: { info: UpdateInfo }) {
   const [dismissed, setDismissed] = useState<string>();
@@ -60,10 +60,9 @@ function ConfirmUpdate({ info, onClose }: { info: UpdateInfo; onClose: () => voi
   const [state, setState] = useState<"idle" | "starting" | "started">("idle");
   const [error, setError] = useState<string>();
   const [progress, setProgress] = useState<UpdateProgress>();
-  const inApp = info.installMode === "inApp";
-  // In-app update: follow it until it restarts the app or fails (then the dialog offers to try again).
+  // Follow the update until it restarts the app or fails (then the dialog offers to try again).
   useEffect(() => {
-    if (!inApp || state !== "started") return;
+    if (state !== "started") return;
     let stop = false;
     const tick = async () => {
       try {
@@ -85,7 +84,7 @@ function ConfirmUpdate({ info, onClose }: { info: UpdateInfo; onClose: () => voi
       stop = true;
       window.clearTimeout(timer);
     };
-  }, [inApp, state]);
+  }, [state]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && state === "idle" && onClose();
     window.addEventListener("keydown", onKey);
@@ -117,37 +116,17 @@ function ConfirmUpdate({ info, onClose }: { info: UpdateInfo; onClose: () => voi
           </h2>
         </header>
         <div className="modal-body">
-          {state === "started" && inApp ? (
+          {state === "started" ? (
             <InAppProgress progress={progress} />
-          ) : state === "started" ? (
-            <p>Closing for the update. The updater window shows its progress and reopens the app when it's done.</p>
-          ) : inApp ? (
-            <>
-              <p>
-                <strong>MelvorII Companion will download {info.latest} from GitHub</strong>, check its SHA-256, replace this AppImage and
-                restart.
-              </p>
-              <p className="sim-hint">
-                The current AppImage is kept next to it as <code>.old</code> until the new version starts, and put back if it doesn't. Your
-                game save is never touched.
-              </p>
-              {info.notes ? (
-                <details className="update-notes">
-                  <summary>What's new</summary>
-                  <pre>{info.notes}</pre>
-                </details>
-              ) : null}
-              {error ? <p className="update-error">{error}</p> : null}
-            </>
           ) : (
             <>
               <p>
-                <strong>MelvorII Companion will close and restart.</strong> A terminal window will download {info.latest} from GitHub,
-                check its SHA-256, replace this exe and open the new version.
+                <strong>MelvorII Companion will download {info.latest} from GitHub</strong>, check its SHA-256, replace this copy of the
+                app and restart.
               </p>
               <p className="sim-hint">
-                The current exe is kept as <code>MelvorIICompanion.exe.old</code> until the new version starts, and put back if anything
-                fails. Your game save is never touched.
+                The current copy is kept next to it as <code>.old</code> until the new version starts, and put back if it doesn't. Your
+                game save is never touched.
               </p>
               {info.notes ? (
                 <details className="update-notes">

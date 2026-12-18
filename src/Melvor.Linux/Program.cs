@@ -87,8 +87,9 @@ internal static class Program
             return 3;
         }
         host.StartAsync().GetAwaiter().GetResult();
-        // This AppImage started fine: drop the previous one kept by an update (the watcher below takes that as success).
-        if (appImage is not null) UpdateInstaller.CleanupAfterStart(appImage, []);
+        // This AppImage started fine: drop the previous one kept by an update (the old version, waiting in
+        // StartUpdated, takes that as the sign this one is up).
+        if (appImage is not null) _ = UpdateInstaller.CleanupAfterStartAsync(appImage, []);
         var url = new Uri($"http://127.0.0.1:{port}/");
         try
         {
@@ -124,55 +125,15 @@ internal static class Program
     }
 
     /// <summary>
-    /// After an update swapped the AppImage (window closed, host stopped so the port is free): starts the new
-    /// version and stays until it has started, which it shows by removing the previous AppImage (.old). If it
-    /// fails (won't start, or exits with an error first), the previous AppImage is put back and started again.
+    /// After an update swapped the AppImage (window closed, host stopped): starts the new version and waits until it
+    /// is up, which it shows by removing the previous AppImage (.old); puts the old one back if it fails first.
     /// </summary>
     private static int StartUpdated(string appImage, IReadOnlyList<string> relaunchArgs)
     {
         string old = UpdateInstaller.OldPath(appImage);
-        Process started;
-        try
-        {
-            started = StartProcess(appImage, relaunchArgs.Append(AppStartup.AfterUpdateFlag));
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
-        {
-            Console.Error.WriteLine($"The new version would not start: {e.Message}");
-            return RestorePrevious(appImage, relaunchArgs);
-        }
-        using (started)
-        {
-            var clock = Stopwatch.StartNew();
-            while (clock.Elapsed < TimeSpan.FromSeconds(90))
-            {
-                if (!File.Exists(old)) return 0;
-                // Exit code 0 before removing .old: a launcher that handed off (the AppImage runtime normally stays as
-                // the app's process); keep waiting for .old to go.
-                if (started.HasExited && started.ExitCode != 0)
-                {
-                    Console.Error.WriteLine($"The new version closed with exit code {started.ExitCode} before it started.");
-                    return RestorePrevious(appImage, relaunchArgs);
-                }
-                Thread.Sleep(250);
-            }
-        }
-        // Still starting (first start extracts the game data): .old stays until it has, then it removes it itself.
-        return 0;
-    }
-
-    private static int RestorePrevious(string appImage, IReadOnlyList<string> relaunchArgs)
-    {
-        try
-        {
-            UpdateInstaller.Rollback(appImage);
-            StartProcess(appImage, relaunchArgs).Dispose();
-            Console.Error.WriteLine("Restored and restarted the previous version.");
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            Console.Error.WriteLine($"Could not restore the previous version ({e.Message}): rename {Path.GetFileName(UpdateInstaller.OldPath(appImage))} back to {Path.GetFileName(appImage)}.");
-        }
+        string? error = UpdateRelaunch.Run(appImage, relaunchArgs, _ => !File.Exists(old), StartProcess);
+        if (error is null) return 0;
+        Console.Error.WriteLine(error);
         return 1;
     }
 

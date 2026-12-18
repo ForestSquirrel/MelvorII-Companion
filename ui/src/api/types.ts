@@ -540,10 +540,10 @@ export interface UpdateInfo {
   canAutoUpdate: boolean;
   error?: string;
   /**
-   * How this app installs an update: "updater" (Windows: a console window does it after the app closes), "inApp"
-   * (Linux AppImage: the app downloads it, progress via /api/update/progress, then restarts). Absent: it can't.
+   * How this app installs an update: "inApp" (it downloads the new version, progress via /api/update/progress, then
+   * restarts). Absent: this copy can't update itself (the releases page only).
    */
-  installMode?: "updater" | "inApp";
+  installMode?: "inApp";
 }
 
 /** A running in-app update (Linux). */

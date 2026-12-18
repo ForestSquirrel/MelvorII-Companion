@@ -16,9 +16,7 @@ public sealed class UpdateChecker
     public const string AssetName = "MelvorIICompanion.exe";
     /// <summary>The Linux app's release asset.</summary>
     public const string LinuxAssetName = "MelvorIICompanion-x86_64.AppImage";
-    /// <summary>A separate updater process with its own console window (the Windows app).</summary>
-    public const string ModeUpdater = "updater";
-    /// <summary>Downloaded and installed by the running app, progress in its UI (the Linux AppImage).</summary>
+    /// <summary>Downloaded and installed by the running app, progress in its UI (<see cref="InAppUpdate"/>).</summary>
     public const string ModeInApp = "inApp";
     /// <summary>The only place an update may be downloaded from; the updater checks it again.</summary>
     public const string DownloadPrefix = $"https://github.com/{Repo}/releases/download/";
@@ -41,12 +39,12 @@ public sealed class UpdateChecker
     /// <param name="currentVersion">The running app's version; null (the CLI) or a dev build disables checks.</param>
     /// <param name="canInstall">Whether this host can update itself (the apps can, the CLI can't).</param>
     /// <param name="assetName">The release file this host installs: the exe, or the AppImage on Linux.</param>
-    /// <param name="installMode">How it installs (<see cref="ModeUpdater"/>, <see cref="ModeInApp"/>); the UI words its dialog by it.</param>
+    /// <param name="installMode">How it installs (<see cref="ModeInApp"/>); the UI words its dialog by it.</param>
     public UpdateChecker(HttpClient http, string? currentVersion, bool canInstall, Func<DateTimeOffset>? now = null,
         string assetName = AssetName, string? installMode = null)
     {
         _asset = assetName;
-        _installMode = canInstall ? installMode ?? ModeUpdater : null;
+        _installMode = canInstall ? installMode ?? ModeInApp : null;
         _http = http;
         _current = currentVersion ?? "0.0.0-" + AppVersion.DevTag;
         _currentVersion = AppVersion.Parse(currentVersion);

@@ -40,7 +40,8 @@ public sealed class ToolHostOptions
     /// <summary>The app's version (stamped from the release tag). Null (the CLI) turns update checks off.</summary>
     public string? AppVersion { get; init; }
     /// <summary>
-    /// Hands an update to the updater and closes the app; returns an error to show instead, or null once started.
+    /// Starts installing an update (<see cref="InAppUpdate"/>), which closes and restarts the app once done; returns an
+    /// error to show instead, or null once started.
     /// Null when this host can't update itself (the CLI): the UI then only links to the releases page.
     /// </summary>
     public Func<UpdatePlan, string?>? StartUpdate { get; init; }
@@ -49,8 +50,7 @@ public sealed class ToolHostOptions
     /// <summary>The release file this host installs (the exe by default; the AppImage on Linux).</summary>
     public string UpdateAsset { get; init; } = UpdateChecker.AssetName;
     /// <summary>
-    /// Set when the app installs updates itself rather than through a separate updater (Linux): the progress of the
-    /// running update, for the UI to show.
+    /// The progress of the running update (<see cref="InAppUpdate.Progress"/>), for the UI to show.
     /// </summary>
     public Func<UpdateProgressDto>? UpdateProgress { get; init; }
 }
@@ -110,7 +110,7 @@ public static class ToolHost
         var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null, assetName: o.UpdateAsset,
-            installMode: o.UpdateProgress is not null ? UpdateChecker.ModeInApp : UpdateChecker.ModeUpdater);
+            installMode: UpdateChecker.ModeInApp);
 
         var app = CreateApp(o);
         app.Lifetime.ApplicationStopping.Register(() => { watcher?.Dispose(); data.Dispose(); });

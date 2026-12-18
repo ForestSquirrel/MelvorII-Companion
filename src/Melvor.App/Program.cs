@@ -13,9 +13,6 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        // The updater copy (see Updater): a console window, no UI, no game data.
-        if (args.Contains(Updater.Flag)) return Updater.Run(args);
-
         ApplicationConfiguration.Initialize();
 
         // WebView2 ships with Windows 11 and comes with Edge updates on Windows 10; explain if missing.
@@ -41,11 +38,14 @@ internal static class Program
 
         // Just updated or restarted: the previous process is exiting, but give its port a moment so the UI keeps its
         // origin (and with it localStorage: theme, settings).
-        bool relaunched = args.Contains(Updater.AfterUpdateFlag) || args.Contains(AppStartup.RestartFlag);
+        bool relaunched = args.Contains(AppStartup.AfterUpdateFlag) || args.Contains(AppStartup.RestartFlag);
         int port = AppStartup.AppPort(relaunched ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
         string appVersion = AppVersion.Of(typeof(Program).Assembly);
         MainForm? form = null;
         var relaunchArgs = args.Where(a => a == "--portable").ToList();
+        string? exe = Environment.ProcessPath;
+        var update = exe is null ? null : new InAppUpdate(exe, () => DownloadClient(appVersion));
+        bool updateInstalled = false;
         Microsoft.AspNetCore.Builder.WebApplication host;
         try
         {
@@ -60,13 +60,17 @@ internal static class Program
                 PickFolder = (kind, start) => PickFolder(form, kind, start),
                 UiFiles = AppStartup.EmbeddedUi(typeof(Program).Assembly),
                 AppVersion = appVersion,
-                StartUpdate = plan => Updater.Launch(plan, appVersion, relaunchArgs, () =>
-                    // Let the API answer the request before the window (and the host with it) goes away.
+                UpdateProgress = update is null ? null : () => update.Progress,
+                StartUpdate = update is null ? null : plan => update.Start(plan, () =>
+                {
+                    updateInstalled = true;
+                    // Give the UI a moment to show "Restarting…", then close; Main starts the new version.
                     form?.BeginInvoke(async () =>
                     {
-                        await Task.Delay(400);
+                        await Task.Delay(1500);
                         form.Close();
-                    })),
+                    });
+                }),
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -77,8 +81,9 @@ internal static class Program
             return 3;
         }
         host.StartAsync().GetAwaiter().GetResult();
-        // This exe started fine: drop the previous one kept by an update, and old updater copies.
-        if (Environment.ProcessPath is { } self) UpdateInstaller.CleanupAfterStart(self, Updater.Leftovers());
+        // This exe started fine: drop the previous one kept by an update (retried: the old version runs until it has
+        // seen this window), and the updater copies older versions left in %TEMP%.
+        if (exe is not null) _ = UpdateInstaller.CleanupAfterStartAsync(exe, UpdaterLeftovers());
         try
         {
             form = new MainForm(new Uri($"http://127.0.0.1:{port}/"));
@@ -88,7 +93,50 @@ internal static class Program
         {
             host.StopAsync().GetAwaiter().GetResult();
         }
-        return 0;
+        return updateInstalled && exe is not null ? StartUpdated(exe, relaunchArgs) : 0;
+    }
+
+    private static HttpClient DownloadClient(string appVersion)
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"MelvorIICompanion/{appVersion}");
+        return http;
+    }
+
+    /// <summary>
+    /// After an update swapped the exe (window closed, host stopped): starts the new version and waits for its
+    /// window; puts the old exe back and restarts it if the new one fails first.
+    /// </summary>
+    private static int StartUpdated(string exe, IReadOnlyList<string> relaunchArgs)
+    {
+        string? error = UpdateRelaunch.Run(exe, relaunchArgs, p =>
+        {
+            p.Refresh();
+            return !p.HasExited && p.MainWindowHandle != IntPtr.Zero;
+        }, StartProcess);
+        if (error is null) return 0;
+        MessageBox.Show($"The update to the new version failed.\n\n{error}", "MelvorII Companion", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        return 1;
+    }
+
+    private static System.Diagnostics.Process StartProcess(string file, IEnumerable<string> args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file)! };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        return System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("no process was started");
+    }
+
+    /// <summary>Copies of the console updater (versions up to 0.7.0) left in %TEMP% by earlier updates.</summary>
+    private static List<string> UpdaterLeftovers()
+    {
+        try
+        {
+            return Directory.EnumerateFiles(Path.GetTempPath(), "MelvorIICompanionUpdater*.exe").ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     /// <summary>Steam's folder from the registry (any drive), then Program Files.</summary>
