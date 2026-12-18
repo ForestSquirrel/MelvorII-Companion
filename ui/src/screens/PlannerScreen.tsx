@@ -1,5 +1,5 @@
 import { FloatingPortal, autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react";
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
@@ -758,6 +758,23 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
         </>
       );
     case "kill":
+      // Added by hand (not from a Mastery task): pick the enemy and, optionally, the style.
+      if (!goal.group && (goal.enemies?.length ?? 0) <= 1)
+        return (
+          <>
+            <span>Kill</span>
+            <EnemySelect value={goal.enemies?.[0]} onChange={(id, name) => set({ enemies: [id], label: name })} />
+            <span>×</span>
+            <NumberInput value={goal.count} onChange={(count) => set({ count })} width={72} />
+            <Select value={goal.style ?? ""} data-help="planner.killStyle" onChange={(v) => set({ style: v || undefined, stance: undefined })}>
+              {KILL_STYLES.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </Select>
+          </>
+        );
       return (
         <>
           <span>Fight:</span>
@@ -780,6 +797,49 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
     case "note":
       return <input className="planner-note-input" value={goal.text ?? ""} placeholder="Something to do…" onChange={(e) => set({ text: e.target.value })} />;
   }
+}
+
+const KILL_STYLES: [string, string][] = [
+  ["", "any style"],
+  ["MelvorBase:Melee", "Melee only"],
+  ["MelvorBase:Ranged", "Ranged only"],
+  ["MelvorBase:Magic", "Magic only"],
+];
+
+/** The enemies you can fight outside a dungeon (the Combat sim's list), by area. */
+function EnemySelect({ value, onChange }: { value?: string; onChange: (id: string, name: string) => void }) {
+  const setup = useFetch(() => api.simSetup("combat"), "combat-enemies");
+  const groups = useMemo(() => {
+    const by = new Map<string, { id: string; name: string; unlocked: boolean }[]>();
+    for (const a of setup.value?.actions ?? []) {
+      if (a.group?.startsWith("Dungeons")) continue;
+      const g = a.group ?? "Enemies";
+      if (!by.has(g)) by.set(g, []);
+      by.get(g)!.push({ id: a.id, name: a.name, unlocked: a.unlocked });
+    }
+    return [...by.entries()];
+  }, [setup.value]);
+  return (
+    <Select value={value ?? ""} data-help="planner.killEnemy" onChange={(v) => {
+      const e = groups.flatMap(([, list]) => list).find((x) => x.id === v);
+      if (e) onChange(e.id, e.name);
+    }}>
+      {value ? null : <option value="">{setup.loading ? "Loading…" : "Enemy…"}</option>}
+      {groups.map(([g, list]) => (
+        <Fragment key={g}>
+          <option value={`group:${g}`} disabled>
+            — {g} —
+          </option>
+          {list.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.name}
+              {e.unlocked ? "" : " (locked)"}
+            </option>
+          ))}
+        </Fragment>
+      ))}
+    </Select>
+  );
 }
 
 /** The Agility techniques (those the courses give XP to), with their current level. */

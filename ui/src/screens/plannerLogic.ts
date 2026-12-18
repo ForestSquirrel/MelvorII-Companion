@@ -126,7 +126,7 @@ export function goalTitle(g: PlanGoal, skills: CalcSkill[], lookup: Lookup): str
     case "combat":
       return `${(g.skills ?? []).map((s) => COMBAT_SHORT[s] ?? idName(s)).join(" / ") || "Combat"} ${g.target ?? ""}`.trim();
     case "kill":
-      return `Fight ×${formatNumber(g.count ?? 0)}`;
+      return g.label && !g.group ? `${g.label} ×${formatNumber(g.count ?? 0)}` : `Fight ×${formatNumber(g.count ?? 0)}`;
     case "technique":
       return `${g.technique ? idName(g.technique) : "Technique"} ${g.target ?? ""}`.trim();
     case "note":
@@ -178,6 +178,7 @@ export const GOAL_KINDS: [PlanGoal["kind"], string][] = [
   ["action", "Do an action N times"],
   ["item", "Get an item"],
   ["combat", "Train combat skills"],
+  ["kill", "Kill an enemy N times"],
   ["technique", "Agility technique level"],
   ["note", "Checklist line"],
 ];
@@ -194,6 +195,8 @@ export function newGoal(kind: PlanGoal["kind"], skills: CalcSkill[]): PlanGoal {
       return { id: newGoalId(), kind, quantity: 1, useBank: true };
     case "combat":
       return { id: newGoalId(), kind, skills: ["MelvorBase:Attack"], target: 50 };
+    case "kill":
+      return { id: newGoalId(), kind, enemies: [], count: 100 };
     case "technique":
       return { id: newGoalId(), kind, target: 10, useBank: true };
     default:
