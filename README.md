@@ -52,10 +52,13 @@ Extracted data goes to `%LOCALAPPDATA%\MelvorIICompanion\cache`. For a portable 
 ## Download and run (Linux)
 
 1. Get `MelvorIICompanion-x86_64.AppImage` from the [Releases](../../releases) page.
-2. Make it executable (`chmod +x MelvorIICompanion-x86_64.AppImage`, or *Properties → Allow executing*)
-   and run it. No install, no .NET and no FUSE needed.
+2. Double-click it. No install, no .NET and no FUSE needed.
 3. On first start it adds itself to your app menu (with its icon) and finds the game and saves the
    same way as on Windows. Run it with `--remove-menu-entry` to take the menu entry away again.
+
+If double-clicking does nothing, your file manager may not let downloads run: open the AppImage's
+*Properties → Permissions* and tick *Allow executing file as program* (KDE: *Is executable*), or run
+`chmod +x MelvorIICompanion-x86_64.AppImage`.
 
 Requirements:
 - x86_64 Linux with a desktop (X11 or Wayland) and **WebKitGTK 4.1** (`libwebkit2gtk-4.1`), which
@@ -66,8 +69,9 @@ Requirements:
   `~/.local/share/Games By Malcs/Melvor Idle 2` or the Flatpak's sandbox.
 
 Extracted data goes to `~/.local/share/MelvorIICompanion/cache`. `--portable` (or a `portable.txt`
-next to the AppImage) works as on Windows and writes no menu entry. Updates are not automatic on
-Linux yet: download the new AppImage from Releases.
+next to the AppImage) works as on Windows and writes no menu entry. The AppImage updates itself like
+the Windows exe: when a new release is out, *Update automatically* downloads it, checks its SHA-256
+and restarts into it, keeping the previous version as `.old` until the new one starts.
 
 ## Building from source
 
