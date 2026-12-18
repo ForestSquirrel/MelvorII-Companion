@@ -1060,6 +1060,7 @@ function StepView({
                       {s.bankInputs ? "bank inputs" : "inputs made"}
                     </span>
                   ) : null}
+                  {s.reason ? <div className="planner-stretch-why">{s.reason}</div> : null}
                 </td>
                 <td className="num">{n(s.actions)} actions</td>
                 <td className="num">{n(s.xpPerHour)} XP/h</td>

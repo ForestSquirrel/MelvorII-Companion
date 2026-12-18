@@ -1637,6 +1637,11 @@ export interface PlanSegment {
   bankInputs?: boolean;
   /** The row without the toolbelt's consumables (potions, tools). */
   noPotion?: boolean;
+  /** What this stretch makes and spends. */
+  makes?: PlanQuantity[];
+  uses?: PlanQuantity[];
+  /** Why the plan switched to this stretch from the one before ("Thug unlocks at level 44"); absent for the first. */
+  reason?: string;
 }
 
 /**

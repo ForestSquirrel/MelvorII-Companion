@@ -277,9 +277,23 @@ public interface IPlanRates
 /// <summary>
 /// A stretch of one row between two levels. <see cref="BankInputs"/>: true when its inputs all came from the bank, false
 /// when some were got for it (sub-steps), null when the row spends nothing. <see cref="Variant"/>: <see cref="PlanRow.Variant"/>.
+/// <see cref="Gives"/> / <see cref="Costs"/>: what the stretch makes and spends (item id → quantity). <see cref="Reason"/>: why
+/// the plan switched to it from the stretch before (null for the first, or when unknown).
 /// </summary>
 public sealed record PlanSegment(string Skill, string RowId, string Name, int FromLevel, int ToLevel, double XpPerHour, double Hours, double Actions,
-    bool? BankInputs = null, string? Variant = null);
+    bool? BankInputs = null, string? Variant = null, IReadOnlyDictionary<string, double>? Gives = null, IReadOnlyDictionary<string, double>? Costs = null,
+    string? Reason = null)
+{
+    /// <summary>Two quantity maps added up (null: none).</summary>
+    public static IReadOnlyDictionary<string, double>? Plus(IReadOnlyDictionary<string, double>? a, IReadOnlyDictionary<string, double>? b)
+    {
+        if (a is null) return b;
+        if (b is null) return a;
+        var sum = new Dictionary<string, double>(a, StringComparer.Ordinal);
+        foreach (var (k, v) in b) sum[k] = sum.GetValueOrDefault(k) + v;
+        return sum;
+    }
+}
 
 /// <summary>A skill's level before and after a step, and its XP when the step starts.</summary>
 public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, double XpGained, double StartXp = 0);

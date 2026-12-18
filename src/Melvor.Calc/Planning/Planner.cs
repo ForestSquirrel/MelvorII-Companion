@@ -425,7 +425,7 @@ public sealed class Planner
             if (stop is Stop.Technique tt && Math.Abs(target - _tech.GetValueOrDefault(tt.Id)) <= 1e-7 * Math.Max(1, target))
                 _tech[tt.Id] = Math.Max(_tech.GetValueOrDefault(tt.Id), target);
             AddSegment(step, new PlanSegment(skillKey, row.RowId, row.Name, level, Level(newXp), row.XpPerHour, hours, row.ActionsPerHour * hours,
-                bankInputs, row.Variant));
+                bankInputs, row.Variant, Times(row.Gives, hours), Times(row.Costs, hours), SwitchReason(step, skillKey, row, level, xp, bankInputs)));
         }
         double endXp = _xp.GetValueOrDefault(entity);
         if (endXp != startXp) AddSkill(step, entity, startXp, endXp);
@@ -520,6 +520,7 @@ public sealed class Planner
             into.Segments[i] = a with
             {
                 FromLevel = Math.Min(a.FromLevel, seg.FromLevel), ToLevel = Math.Max(a.ToLevel, seg.ToLevel), Hours = hours, Actions = a.Actions + seg.Actions,
+                Gives = PlanSegment.Plus(a.Gives, seg.Gives), Costs = PlanSegment.Plus(a.Costs, seg.Costs),
                 XpPerHour = hours > 0 ? (a.XpPerHour * a.Hours + seg.XpPerHour * seg.Hours) / hours : seg.XpPerHour,
             };
         }
@@ -589,6 +590,42 @@ public sealed class Planner
     }
 
     /// <summary>Adds a segment, merged into the previous one when it is the same row and setup (levels just extend).</summary>
+    /// <summary>A row's rates per hour over <paramref name="hours"/> (positive quantities only).</summary>
+    private static Dictionary<string, double> Times(IReadOnlyDictionary<string, double> perHour, double hours) =>
+        perHour.Where(kv => kv.Value > 0 && kv.Value * hours > 0).ToDictionary(kv => kv.Key, kv => kv.Value * hours, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Why a stretch of <paramref name="row"/> at <paramref name="level"/> follows the step's last one of the same skill (null:
+    /// the first, or the same setup going on): it unlocks at this level, the bank's inputs ran out, the toolbelt's
+    /// consumables pay (or not) from here, the bank stock the last stretch ran on won't take it another level, or it is simply faster in total
+    /// time from here.
+    /// </summary>
+    private string? SwitchReason(PlanStep step, string skillKey, PlanRow row, int level, double xp, bool? bankInputs)
+    {
+        if (step.Segments.Count == 0 || step.Segments[^1] is not { } prev || prev.Skill != skillKey) return null;
+        // The last stretch ran on the bank's stock, and what is left of it won't take that action to the next level: that,
+        // not speed, ends it.
+        var gone = new List<string>();
+        if (prev.BankInputs == true && prev.RowId != row.RowId && prev.Hours > 0 && prev.XpPerHour > 0 && level < LevelCap)
+        {
+            double hoursToNext = Math.Max(0, ExperienceTable.XpForLevel(level + 1) - xp) / prev.XpPerHour;
+            foreach (var (id, q) in prev.Costs ?? new Dictionary<string, double>())
+                if (!_lists.Free.Contains(id) && _bank.GetValueOrDefault(id) < Math.Max(1, q / prev.Hours * hoursToNext * (1 - 1e-9)))
+                    gone.Add(_rates.ItemName(id));
+        }
+        bool unlocks = prev.RowId != row.RowId && row.LevelRequired == level && level > prev.FromLevel;
+        if (gone.Count > 0 && !unlocks) return $"The bank's {string.Join(", ", gone)} runs short for another level";
+        if (prev.RowId == row.RowId)
+        {
+            if (prev.Variant != row.Variant)
+                return row.Variant == PlanRow.NoPotion ? $"Without the toolbelt's consumables from level {level}: faster in total time"
+                    : $"With the toolbelt's consumables from level {level}: faster in total time";
+            return prev.BankInputs == true && bankInputs == false ? "The bank's inputs ran out: the rest are got first" : null;
+        }
+        return unlocks ? $"{row.Name} unlocks at level {level}"
+            : $"Faster in total time from level {level}";
+    }
+
     private static void AddSegment(PlanStep step, PlanSegment seg)
     {
         // A sliver (under one action) joins its neighbour of the same row whatever its inputs came from.
@@ -601,6 +638,7 @@ public sealed class Planner
             {
                 ToLevel = seg.ToLevel, Hours = hours, XpPerHour = xpRate, Actions = last.Actions + seg.Actions,
                 BankInputs = last.Actions >= seg.Actions ? last.BankInputs : seg.BankInputs,
+                Gives = PlanSegment.Plus(last.Gives, seg.Gives), Costs = PlanSegment.Plus(last.Costs, seg.Costs),
             };
         }
         else step.Segments.Add(seg);

@@ -106,6 +106,37 @@ public class PlannerTests
     private static Dictionary<string, double> Xp(double smith = 0, double mine = 0) => new(StringComparer.Ordinal) { [Smith] = smith, [Mine] = mine };
 
     [Fact]
+    public void Stretches_say_why_they_switch_and_what_each_makes_and_uses()
+    {
+        var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9 });
+        var step = Assert.Single(planner.Run([new SkillLevelGoal("g", "smithing", 15, LevelMethod.Fastest, [])]).Steps);
+        Assert.Null(step.Segments[0].Reason);
+        Assert.Equal("Fast bar unlocks at level 10", step.Segments[1].Reason);
+        foreach (var seg in step.Segments)
+        {
+            // Bar: 50 bars and 100 ore an hour.
+            Assert.Equal(50 * seg.Hours, seg.Gives!["bar"], 6);
+            Assert.Equal(100 * seg.Hours, seg.Costs!["ore"], 6);
+        }
+        Assert.Equal(step.Produced["bar"], step.Segments.Sum(x => x.Gives!["bar"]), 6);
+    }
+
+    [Fact]
+    public void A_stretch_after_the_bank_stock_ran_out_says_so()
+    {
+        // Bar runs on the bank's 6 ore (2,000 XP/h, free; at level 2 too little is left for another level); after that, mining ore for it makes it slower than Slow bar
+        // (1,500 XP/h, no inputs): the switch is the stock running short, not Slow bar being faster.
+        var rates = new FakeRates
+        {
+            Extra = (skill, lv) => skill == "smithing" ? [new PlanRow("slowbar", "Slow bar", true, 1, 1500, 50, D(("bar", 50)), D())] : [],
+        };
+        var step = Assert.Single(new Planner(rates, Xp(), D(("ore", 6))).Run([new SkillLevelGoal("g", "smithing", 5, LevelMethod.SelfSufficient, [])]).Steps);
+        Assert.Equal(["bar", "slowbar"], step.Segments.Select(x => x.RowId));
+        Assert.True(step.Segments[0].BankInputs);
+        Assert.Equal("The bank's ore runs short for another level", step.Segments[1].Reason);
+    }
+
+    [Fact]
     public void Level_goal_sums_hours_and_switches_to_the_faster_row_once_unlocked()
     {
         var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9 });
