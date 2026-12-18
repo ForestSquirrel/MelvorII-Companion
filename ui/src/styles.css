@@ -6076,6 +6076,19 @@ button.sync-badge:focus-visible,
   white-space: pre-wrap;
 }
 
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.update-progress-label {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .update-error {
   color: var(--bad);
 }

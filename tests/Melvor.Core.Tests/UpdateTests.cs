@@ -287,6 +287,92 @@ public class UpdateTests
         }
     }
 
+    // ---- Linux: the AppImage, installed by the running app ----
+
+    [Fact]
+    public async Task LinuxPicksTheAppImageAndInstallsInApp()
+    {
+        string json = $$"""
+            {
+              "tag_name": "v0.2.0", "assets": [
+                { "name": "{{UpdateChecker.AssetName}}", "size": 1, "digest": "sha256:{{new string('a', 64)}}",
+                  "browser_download_url": "{{UpdateChecker.DownloadPrefix}}v0.2.0/{{UpdateChecker.AssetName}}" },
+                { "name": "{{UpdateChecker.LinuxAssetName}}", "size": 2, "digest": "sha256:{{Sha}}",
+                  "browser_download_url": "{{UpdateChecker.DownloadPrefix}}v0.2.0/{{UpdateChecker.LinuxAssetName}}" }]
+            }
+            """;
+        var fake = new FakeGitHub(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+        var c = new UpdateChecker(new HttpClient(fake) { BaseAddress = new Uri("https://api.github.com/") }, "0.1.0", canInstall: true,
+            assetName: UpdateChecker.LinuxAssetName, installMode: UpdateChecker.ModeInApp);
+        var info = await c.CheckAsync(false);
+        Assert.True(info.CanAutoUpdate);
+        Assert.Equal(UpdateChecker.ModeInApp, info.InstallMode);
+        Assert.Equal(new UpdatePlan("0.2.0", $"{UpdateChecker.DownloadPrefix}v0.2.0/{UpdateChecker.LinuxAssetName}", Sha, 2), c.Pending);
+
+        // The Windows app keeps its exe and its separate updater; a host that can't install has no mode.
+        var (win, _) = Checker("0.1.0", json);
+        Assert.Equal(UpdateChecker.ModeUpdater, (await win.CheckAsync(false)).InstallMode);
+        Assert.EndsWith(UpdateChecker.AssetName, win.Pending!.DownloadUrl);
+        var (cli, _) = Checker("0.1.0", json, canInstall: false);
+        Assert.Null((await cli.CheckAsync(false)).InstallMode);
+    }
+
+    private static UpdatePlan PlanFor(byte[] payload) => new("0.2.0", $"{UpdateChecker.DownloadPrefix}v0.2.0/{UpdateChecker.LinuxAssetName}",
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(payload)), payload.Length);
+
+    [Fact]
+    public async Task InAppUpdateSwapsInTheVerifiedDownload()
+    {
+        string dir = TempDir();
+        try
+        {
+            string app = Path.Combine(dir, "App.AppImage");
+            File.WriteAllText(app, "old");
+            byte[] payload = Encoding.UTF8.GetBytes(new string('n', 100_000));
+            var job = new InAppUpdate(app, () => new HttpClient(new FakeDownload(payload)));
+            bool installed = false;
+            await job.RunAsync(PlanFor(payload), () => installed = true);
+            Assert.True(installed);
+            Assert.Equal("restarting", job.Progress.Phase);
+            Assert.Equal(payload, File.ReadAllBytes(app));
+            Assert.Equal("old", File.ReadAllText(UpdateInstaller.OldPath(app)));
+            Assert.False(File.Exists(UpdateInstaller.NewPath(app)));
+            if (!OperatingSystem.IsWindows())
+                Assert.True(File.GetUnixFileMode(app).HasFlag(UnixFileMode.UserExecute));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task InAppUpdateWithABadDownloadLeavesTheAppAlone()
+    {
+        string dir = TempDir();
+        try
+        {
+            string app = Path.Combine(dir, "App.AppImage");
+            File.WriteAllText(app, "old");
+            byte[] payload = Encoding.UTF8.GetBytes("tampered");
+            var job = new InAppUpdate(app, () => new HttpClient(new FakeDownload(payload)));
+            bool installed = false;
+            await job.RunAsync(PlanFor(Encoding.UTF8.GetBytes("genuine")) with { Size = payload.Length }, () => installed = true);
+            Assert.False(installed);
+            Assert.Equal("failed", job.Progress.Phase);
+            Assert.Contains("SHA-256", job.Progress.Error);
+            Assert.Equal("old", File.ReadAllText(app));
+            Assert.False(File.Exists(UpdateInstaller.NewPath(app)));
+            Assert.False(File.Exists(UpdateInstaller.OldPath(app)));
+            // Only GitHub release downloads of this repo.
+            Assert.NotNull(job.Start(PlanFor(payload) with { DownloadUrl = "https://example.test/App.AppImage" }, () => { }));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     private sealed class FakeDownload(byte[] payload) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>

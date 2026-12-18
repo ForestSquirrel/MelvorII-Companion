@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using Melvor.Host;
 using Melvor.Host.Updates;
 
 namespace Melvor.App;
@@ -14,7 +15,7 @@ namespace Melvor.App;
 internal static class Updater
 {
     public const string Flag = "--self-update";
-    public const string AfterUpdateFlag = "--after-update";
+    public const string AfterUpdateFlag = AppStartup.AfterUpdateFlag;
     private const string UpdaterName = "MelvorIICompanionUpdater";
     private const string AppName = "MelvorII Companion";
 

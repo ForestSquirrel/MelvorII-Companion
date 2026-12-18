@@ -196,7 +196,10 @@ public sealed record SyncStatusDto(
 /// </summary>
 public sealed record UpdateInfoDto(
     string Current, bool Enabled, string? Latest, bool Available, string? Notes, string ReleaseUrl, string? PublishedAt,
-    bool CanAutoUpdate, string? Error);
+    bool CanAutoUpdate, string? Error, string? InstallMode = null);
+
+/// <summary>An in-app update (Linux): <c>idle</c>, <c>downloading</c>, <c>verifying</c>, <c>installing</c>, <c>restarting</c> or <c>failed</c>.</summary>
+public sealed record UpdateProgressDto(string Phase, long Done, long Total, string? Error);
 
 public sealed record SaveSummaryDto(
     string Id, string? CharacterName, string? Gamemode, string? SavedAt, string FileModifiedAt,

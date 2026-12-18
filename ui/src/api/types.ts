@@ -539,6 +539,19 @@ export interface UpdateInfo {
   /** A newer release with a SHA-256 to verify against, and an app that can run the updater. */
   canAutoUpdate: boolean;
   error?: string;
+  /**
+   * How this app installs an update: "updater" (Windows: a console window does it after the app closes), "inApp"
+   * (Linux AppImage: the app downloads it, progress via /api/update/progress, then restarts). Absent: it can't.
+   */
+  installMode?: "updater" | "inApp";
+}
+
+/** A running in-app update (Linux). */
+export interface UpdateProgress {
+  phase: "idle" | "downloading" | "verifying" | "installing" | "restarting" | "failed";
+  done: number;
+  total: number;
+  error?: string;
 }
 
 /** One save slot, from its header only. GET /api/saves. */

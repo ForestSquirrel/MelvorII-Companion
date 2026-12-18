@@ -46,6 +46,13 @@ public sealed class ToolHostOptions
     public Func<UpdatePlan, string?>? StartUpdate { get; init; }
     /// <summary>GitHub API client for update checks; defaults to api.github.com.</summary>
     public HttpClient? UpdateHttp { get; init; }
+    /// <summary>The release file this host installs (the exe by default; the AppImage on Linux).</summary>
+    public string UpdateAsset { get; init; } = UpdateChecker.AssetName;
+    /// <summary>
+    /// Set when the app installs updates itself rather than through a separate updater (Linux): the progress of the
+    /// running update, for the UI to show.
+    /// </summary>
+    public Func<UpdateProgressDto>? UpdateProgress { get; init; }
 }
 
 /// <summary>
@@ -102,7 +109,8 @@ public static class ToolHost
         var astrology = new AstrologyView(lookups) { Calc = calc };
         var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
-            canInstall: o.StartUpdate is not null);
+            canInstall: o.StartUpdate is not null, assetName: o.UpdateAsset,
+            installMode: o.UpdateProgress is not null ? UpdateChecker.ModeInApp : UpdateChecker.ModeUpdater);
 
         var app = CreateApp(o);
         app.Lifetime.ApplicationStopping.Register(() => { watcher?.Dispose(); data.Dispose(); });
@@ -125,6 +133,8 @@ public static class ToolHost
         // Update check against GitHub's latest release (cached; ?force=true asks again). The UI calls it only while
         // the "Check for updates" setting is on, so with it off the app makes no request to GitHub.
         api.MapGet("/update", (bool? force, CancellationToken ct) => updates.CheckAsync(force ?? false, ct));
+        api.MapGet("/update/progress", () =>
+            o.UpdateProgress is { } p ? Results.Ok(p()) : Results.NotFound());
         api.MapPost("/update/apply", () =>
         {
             if (o.StartUpdate is null) return Results.BadRequest(new { error = "This build can't update itself." });

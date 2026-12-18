@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { UpdateInfo } from "../api/types";
+import type { UpdateInfo, UpdateProgress } from "../api/types";
 
 /**
  * "A new version is available" strip under the top bar: dismiss (this session), open the releases page, or update
@@ -30,7 +30,13 @@ export function UpdateBanner({ info }: { info: UpdateInfo }) {
           type="button"
           className="btn btn--primary btn--small"
           disabled={!info.canAutoUpdate}
-          title={info.canAutoUpdate ? undefined : "This release can't be verified for an automatic update: use the releases page."}
+          title={
+            info.canAutoUpdate
+              ? undefined
+              : info.installMode
+                ? "This release can't be verified for an automatic update: use the releases page."
+                : "This copy of the app can't update itself: use the releases page."
+          }
           onClick={() => setConfirming(true)}
         >
           Update automatically
@@ -41,9 +47,45 @@ export function UpdateBanner({ info }: { info: UpdateInfo }) {
   );
 }
 
+const PHASES: Record<UpdateProgress["phase"], string> = {
+  idle: "Starting…",
+  downloading: "Downloading",
+  verifying: "Checking its SHA-256…",
+  installing: "Installing…",
+  restarting: "Done: restarting…",
+  failed: "Failed",
+};
+
 function ConfirmUpdate({ info, onClose }: { info: UpdateInfo; onClose: () => void }) {
   const [state, setState] = useState<"idle" | "starting" | "started">("idle");
   const [error, setError] = useState<string>();
+  const [progress, setProgress] = useState<UpdateProgress>();
+  const inApp = info.installMode === "inApp";
+  // In-app update: follow it until it restarts the app or fails (then the dialog offers to try again).
+  useEffect(() => {
+    if (!inApp || state !== "started") return;
+    let stop = false;
+    const tick = async () => {
+      try {
+        const p = await api.updateProgress();
+        if (stop) return;
+        setProgress(p);
+        if (p.phase === "failed") {
+          setError(p.error ?? "The update failed.");
+          setState("idle");
+          return;
+        }
+      } catch {
+        // The app is closing for the restart: keep the last state.
+      }
+      if (!stop) timer = window.setTimeout(() => void tick(), 300);
+    };
+    let timer = window.setTimeout(() => void tick(), 100);
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, [inApp, state]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && state === "idle" && onClose();
     window.addEventListener("keydown", onKey);
@@ -75,8 +117,28 @@ function ConfirmUpdate({ info, onClose }: { info: UpdateInfo; onClose: () => voi
           </h2>
         </header>
         <div className="modal-body">
-          {state === "started" ? (
+          {state === "started" && inApp ? (
+            <InAppProgress progress={progress} />
+          ) : state === "started" ? (
             <p>Closing for the update. The updater window shows its progress and reopens the app when it's done.</p>
+          ) : inApp ? (
+            <>
+              <p>
+                <strong>MelvorII Companion will download {info.latest} from GitHub</strong>, check its SHA-256, replace this AppImage and
+                restart.
+              </p>
+              <p className="sim-hint">
+                The current AppImage is kept next to it as <code>.old</code> until the new version starts, and put back if it doesn't. Your
+                game save is never touched.
+              </p>
+              {info.notes ? (
+                <details className="update-notes">
+                  <summary>What's new</summary>
+                  <pre>{info.notes}</pre>
+                </details>
+              ) : null}
+              {error ? <p className="update-error">{error}</p> : null}
+            </>
           ) : (
             <>
               <p>
@@ -107,6 +169,26 @@ function ConfirmUpdate({ info, onClose }: { info: UpdateInfo; onClose: () => voi
             </button>
           </footer>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** The in-app update's progress bar and phase (Linux). */
+function InAppProgress({ progress }: { progress?: UpdateProgress }) {
+  const phase = progress?.phase ?? "idle";
+  const total = progress?.total ?? 0;
+  const done = progress?.done ?? 0;
+  const pct = phase === "downloading" ? (total > 0 ? Math.min(100, (done / total) * 100) : 0) : phase === "idle" ? 0 : 100;
+  const mb = (n: number) => (n / 1048576).toFixed(1);
+  return (
+    <div className="update-progress" role="status">
+      <div className="pets-progress-bar">
+        <div className="pets-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="update-progress-label">
+        {PHASES[phase]}
+        {phase === "downloading" && total > 0 ? ` ${mb(done)} / ${mb(total)} MB` : null}
       </div>
     </div>
   );

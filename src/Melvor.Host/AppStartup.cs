@@ -21,6 +21,9 @@ public static class AppStartup
     /// <see cref="PreferredPort"/>, waiting up to <paramref name="wait"/> for it (a restarting app's previous process
     /// still holds it); else any free port.
     /// </summary>
+    /// <summary>Passed to the new version an update starts: it waits for the old one's port, as on a restart.</summary>
+    public const string AfterUpdateFlag = "--after-update";
+
     public static int AppPort(TimeSpan wait)
     {
         var until = DateTime.UtcNow + wait;
