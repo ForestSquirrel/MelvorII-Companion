@@ -51,14 +51,18 @@ internal static class DesktopEntry
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>The entry for <paramref name="exe"/> (also the one shipped inside the AppImage, with Exec=AppRun).</summary>
+    /// <summary>
+    /// The menu entry for <paramref name="exe"/>. Icon is the installed file's full path, not the theme name: GNOME
+    /// Shell scans ~/.local/share/icons only at login (and on changes to the theme folder itself), so a name-only icon
+    /// installed mid-session shows as a generic one until the next login.
+    /// </summary>
     public static string Text(string exe) => $"""
         [Desktop Entry]
         Type=Application
         Name=MelvorII Companion
         Comment=Calculators, planner and combat simulator for Melvor Idle 2
         Exec={Quote(exe)}
-        Icon={AppId}
+        Icon={IconPath}
         StartupWMClass={AppId}
         Categories=Game;
         Terminal=false
