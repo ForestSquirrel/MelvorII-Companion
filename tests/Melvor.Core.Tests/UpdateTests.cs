@@ -347,6 +347,31 @@ public class UpdateTests
         }
     }
 
+    // Windows: the download is verified and left as .new; a helper swaps it once the app has exited.
+    [Fact]
+    public async Task InAppUpdateCanLeaveTheSwapToAHelper()
+    {
+        string dir = TempDir();
+        try
+        {
+            string app = Path.Combine(dir, "App.exe");
+            File.WriteAllText(app, "old");
+            byte[] payload = Encoding.UTF8.GetBytes(new string('n', 50_000));
+            var job = new InAppUpdate(app, () => new HttpClient(new FakeDownload(payload)), swapInPlace: false);
+            bool installed = false;
+            await job.RunAsync(PlanFor(payload), () => installed = true);
+            Assert.True(installed);
+            Assert.Equal("restarting", job.Progress.Phase);
+            Assert.Equal("old", File.ReadAllText(app));
+            Assert.Equal(payload, File.ReadAllBytes(UpdateInstaller.NewPath(app)));
+            Assert.False(File.Exists(UpdateInstaller.OldPath(app)));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     [Fact]
     public async Task InAppUpdateWithABadDownloadLeavesTheAppAlone()
     {

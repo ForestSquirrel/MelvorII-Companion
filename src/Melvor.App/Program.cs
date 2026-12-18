@@ -13,6 +13,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // The update helper (see StartUpdated): a copy in %TEMP%, no window, no game data.
+        if (args.Contains(FinishUpdateFlag)) return FinishUpdate(args);
+
         ApplicationConfiguration.Initialize();
 
         // WebView2 ships with Windows 11 and comes with Edge updates on Windows 10; explain if missing.
@@ -44,7 +47,7 @@ internal static class Program
         MainForm? form = null;
         var relaunchArgs = args.Where(a => a == "--portable").ToList();
         string? exe = Environment.ProcessPath;
-        var update = exe is null ? null : new InAppUpdate(exe, () => DownloadClient(appVersion));
+        var update = exe is null ? null : new InAppUpdate(exe, () => DownloadClient(appVersion), swapInPlace: false);
         bool updateInstalled = false;
         Microsoft.AspNetCore.Builder.WebApplication host;
         try
@@ -103,19 +106,115 @@ internal static class Program
         return http;
     }
 
+    private const string FinishUpdateFlag = "--finish-update";
+    private const string HelperName = "MelvorIICompanionUpdater";
+
     /// <summary>
-    /// After an update swapped the exe (window closed, host stopped): starts the new version and waits for its
-    /// window; puts the old exe back and restarts it if the new one fails first.
+    /// After an update downloaded and verified <c>exe.new</c> (window closed, host stopped): hands the swap and restart
+    /// to a copy of this exe in %TEMP%, which waits for this process to exit. This exe must not be swapped while it
+    /// runs: a single-file app loads parts of itself from its path as it goes, and that path would be the new exe.
     /// </summary>
     private static int StartUpdated(string exe, IReadOnlyList<string> relaunchArgs)
     {
-        string? error = UpdateRelaunch.Run(exe, relaunchArgs, p =>
+        try
         {
-            p.Refresh();
-            return !p.HasExited && p.MainWindowHandle != IntPtr.Zero;
-        }, StartProcess);
+            string helper = Path.Combine(Path.GetTempPath(), HelperName + ".exe");
+            try
+            {
+                File.Copy(exe, helper, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // An earlier helper still running or locked: a fresh name.
+                helper = Path.Combine(Path.GetTempPath(), $"{HelperName}-{Guid.NewGuid():N}.exe");
+                File.Copy(exe, helper);
+            }
+            var args = new List<string>
+            {
+                FinishUpdateFlag, "--pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--target", exe, "--",
+            };
+            args.AddRange(relaunchArgs);
+            using var _ = StartProcess(helper, args);
+            return 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
+                                      or InvalidOperationException)
+        {
+            // Nothing was swapped: this version stays. Drop the download and say so.
+            UpdateInstaller.Rollback(exe);
+            MessageBox.Show($"The update could not be installed: {e.Message}\n\nStart MelvorII Companion again to keep using this version.",
+                "MelvorII Companion", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// The helper copy: waits for the app to exit, swaps <c>exe.new</c> in (the old exe kept as .old), starts the new
+    /// version and waits for its window; if anything fails, the old exe is put back and started, with a message.
+    /// </summary>
+    private static int FinishUpdate(string[] argv)
+    {
+        int pid = 0;
+        string? target = null;
+        var relaunch = new List<string>();
+        for (int i = 0; i < argv.Length; i++)
+        {
+            if (argv[i] == "--")
+            {
+                relaunch.AddRange(argv[(i + 1)..]);
+                break;
+            }
+            if (argv[i] == "--pid" && i + 1 < argv.Length) pid = int.Parse(argv[++i], System.Globalization.CultureInfo.InvariantCulture);
+            else if (argv[i] == "--target" && i + 1 < argv.Length) target = argv[++i];
+        }
+        if (target is null) return 2;
+        ApplicationConfiguration.Initialize();
+
+        string? error = null;
+        try
+        {
+            using (var app = System.Diagnostics.Process.GetProcessById(pid))
+                if (!app.WaitForExit(TimeSpan.FromSeconds(60)))
+                    error = "The app did not close for the update.";
+        }
+        catch (ArgumentException)
+        {
+            // Already gone.
+        }
+        if (error is null)
+            try
+            {
+                UpdateInstaller.Swap(target);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                UpdateInstaller.Rollback(target);
+                error = $"Could not replace {Path.GetFileName(target)}: {e.Message}";
+            }
+        if (error is not null)
+        {
+            // Nothing was swapped: start this version again.
+            try
+            {
+                StartProcess(target, relaunch).Dispose();
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+            {
+                error += $" ({e.Message})";
+            }
+        }
+        else
+        {
+            error = UpdateRelaunch.Run(target, relaunch, p =>
+            {
+                p.Refresh();
+                return !p.HasExited && p.MainWindowHandle != IntPtr.Zero;
+            }, StartProcess);
+        }
         if (error is null) return 0;
-        MessageBox.Show($"The update to the new version failed.\n\n{error}", "MelvorII Companion", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        MessageBox.Show($"The update to the new version failed.\n\n{error}", "MelvorII Companion", MessageBoxButtons.OK,
+            MessageBoxIcon.Warning);
         return 1;
     }
 
@@ -126,12 +225,12 @@ internal static class Program
         return System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("no process was started");
     }
 
-    /// <summary>Copies of the console updater (versions up to 0.7.0) left in %TEMP% by earlier updates.</summary>
+    /// <summary>Update helper copies left in %TEMP% by earlier updates (also the console updater's, up to 0.7.0).</summary>
     private static List<string> UpdaterLeftovers()
     {
         try
         {
-            return Directory.EnumerateFiles(Path.GetTempPath(), "MelvorIICompanionUpdater*.exe").ToList();
+            return Directory.EnumerateFiles(Path.GetTempPath(), HelperName + "*.exe").ToList();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
