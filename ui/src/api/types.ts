@@ -1507,6 +1507,8 @@ export interface MasteryTask {
   hasEnemies: boolean;
   /** Eligible enemies that drop an item the save has never found. */
   enemiesWithUnfound: number;
+  /** All that's left is equipping an item the bank holds, but you can't equip it yet: what it needs ("Defence level 60"). */
+  equipNeeds?: string;
 }
 
 export interface MasteryRank {

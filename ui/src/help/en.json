@@ -101,6 +101,7 @@
   "quests.hideDone": {"screen": "quests", "tip": "Hide quests you've completed."},
 
   "live.collections": {"screen": "live", "tip": "Your collections: pets, openables, masteries, astrology and auroras."},
+  "live.masteryHeld": {"screen": "live", "tip": "All this task lacks is equipping an item your bank holds, but you can't equip it yet: here is what the item needs.", "more": "A level, a quest… Once you have it, the task turns into \"equip it to complete\"."},
   "live.masterySearch": {"screen": "live", "tip": "Search this skill's mastery tasks by any word they show: an item, recipe, enemy, area…", "more": "e.g. \"Shrimp\" lists every Shrimp task from Novice to the hardest tier. Every word must match. Groups with a match open while you search."},
   "live.masteryCollapseAll": {"screen": "live", "tip": "Open or close every task group at once. Closed groups stay closed across skills and restarts."},
   "live.masteryGroup": {"screen": "live", "tip": "Click a group name to show or hide its tasks.", "target": ".mastery-group-toggle"},

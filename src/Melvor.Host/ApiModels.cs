@@ -424,7 +424,9 @@ public sealed record MasteryTaskDto(
     /// <summary>A combat goal on enemies (kill, damage, evade…): the eligible enemies can be listed.</summary>
     bool HasEnemies = false,
     /// <summary>Eligible enemies that drop an item the save has never found.</summary>
-    int EnemiesWithUnfound = 0);
+    int EnemiesWithUnfound = 0,
+    /// <summary>All that's left is equipping an item the bank holds, but you can't equip it yet: what it needs ("Defence level 60").</summary>
+    string? EquipNeeds = null);
 
 /// <summary>A mastery guild rank: how many points it needs, whether it is reached, and its rewards.</summary>
 public sealed record MasteryRankDto(
