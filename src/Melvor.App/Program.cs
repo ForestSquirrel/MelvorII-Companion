@@ -1,10 +1,7 @@
-using System.Net;
-using System.Net.Sockets;
 using Melvor.Core.Cache;
 using Melvor.Core.Extraction;
 using Melvor.Host;
 using Melvor.Host.Updates;
-using Microsoft.Extensions.FileProviders;
 using Microsoft.Web.WebView2.Core;
 
 namespace Melvor.App;
@@ -44,8 +41,8 @@ internal static class Program
 
         // Just updated or restarted: the previous process is exiting, but give its port a moment so the UI keeps its
         // origin (and with it localStorage: theme, settings).
-        bool relaunched = args.Contains(Updater.AfterUpdateFlag) || args.Contains(RestartFlag);
-        int port = AppPort(relaunched ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
+        bool relaunched = args.Contains(Updater.AfterUpdateFlag) || args.Contains(AppStartup.RestartFlag);
+        int port = AppStartup.AppPort(relaunched ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
         string appVersion = AppVersion.Of(typeof(Program).Assembly);
         MainForm? form = null;
         var relaunchArgs = args.Where(a => a == "--portable").ToList();
@@ -61,7 +58,7 @@ internal static class Program
                 ListSaves = paths.ListSaves,
                 Restart = () => Restart(relaunchArgs, () => form),
                 PickFolder = (kind, start) => PickFolder(form, kind, start),
-                UiFiles = EmbeddedUi(),
+                UiFiles = AppStartup.EmbeddedUi(typeof(Program).Assembly),
                 AppVersion = appVersion,
                 StartUpdate = plan => Updater.Launch(plan, appVersion, relaunchArgs, () =>
                     // Let the API answer the request before the window (and the host with it) goes away.
@@ -94,15 +91,6 @@ internal static class Program
         return 0;
     }
 
-    private static IFileProvider? EmbeddedUi()
-    {
-        var provider = new ManifestEmbeddedFileProvider(typeof(Program).Assembly, "wwwroot");
-        return provider.GetFileInfo("index.html").Exists ? provider : null;
-    }
-
-    /// <summary>Passed to the new process by <see cref="Restart"/>: wait for the port like after an update.</summary>
-    private const string RestartFlag = "--restart";
-
     /// <summary>Steam's folder from the registry (any drive), then Program Files.</summary>
     private static IEnumerable<string?> SteamRoots()
     {
@@ -130,7 +118,7 @@ internal static class Program
     {
         string exe = Environment.ProcessPath ?? throw new InvalidOperationException("The app's own path is unknown.");
         var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! };
-        foreach (var a in relaunchArgs.Append(RestartFlag)) psi.ArgumentList.Add(a);
+        foreach (var a in relaunchArgs.Append(AppStartup.RestartFlag)) psi.ArgumentList.Add(a);
         System.Diagnostics.Process.Start(psi)?.Dispose();
         // Let the API answer the request before the window (and the host with it) goes away.
         form()?.BeginInvoke(async () =>
@@ -156,37 +144,5 @@ internal static class Program
             };
             return dlg.ShowDialog(form) == DialogResult.OK ? dlg.SelectedPath : null;
         });
-    }
-
-    /// <summary>
-    /// The same port on every launch when it's free: the page's origin (http://127.0.0.1:port) is what WebView2 keys
-    /// its localStorage by, so a new port each launch would forget the theme and every other UI setting.
-    /// </summary>
-    private const int PreferredPort = 51770;
-
-    private static int AppPort(TimeSpan wait)
-    {
-        var until = DateTime.UtcNow + wait;
-        while (true)
-        {
-            try
-            {
-                using var l = new TcpListener(IPAddress.Loopback, PreferredPort);
-                l.Start();
-                return PreferredPort;
-            }
-            catch (SocketException)
-            {
-                if (DateTime.UtcNow >= until) return FreePort();
-                Thread.Sleep(250);
-            }
-        }
-    }
-
-    private static int FreePort()
-    {
-        using var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        return ((IPEndPoint)l.LocalEndpoint).Port;
     }
 }

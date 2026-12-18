@@ -1,4 +1,6 @@
-/** UI scale presets: the whole UI is scaled (WebView2 zoom in the app, CSS zoom in a plain browser). */
+import { postToHost } from "./hostBridge";
+
+/** UI scale presets: the whole UI is scaled (the app window's zoom, CSS zoom in a plain browser). */
 export interface UiScaleInfo {
   id: string;
   name: string;
@@ -14,14 +16,6 @@ export const UI_SCALES: UiScaleInfo[] = [
 const KEY = "melvor-calc.uiScale";
 const BASE = "normal";
 
-interface WebViewBridge {
-  postMessage(message: unknown): void;
-}
-
-function webview(): WebViewBridge | undefined {
-  return (window as unknown as { chrome?: { webview?: WebViewBridge } }).chrome?.webview;
-}
-
 /** The saved UI scale (normal when none or unknown). */
 export function loadUiScale(): string {
   try {
@@ -35,8 +29,7 @@ export function loadUiScale(): string {
 /** Applies a UI scale and remembers it. */
 export function applyUiScale(id: string): void {
   const factor = UI_SCALES.find((s) => s.id === id)?.factor ?? 1;
-  const host = webview();
-  if (host) host.postMessage({ type: "uiScale", factor });
+  if (postToHost({ type: "uiScale", factor })) document.documentElement.style.zoom = "";
   // Dev / plain browser: CSS zoom (pop-up placement can be slightly off there; the app uses real zoom).
   else document.documentElement.style.zoom = factor === 1 ? "" : String(factor);
   try {
