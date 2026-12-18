@@ -49,20 +49,42 @@ Requirements:
 Extracted data goes to `%LOCALAPPDATA%\MelvorIICompanion\cache`. For a portable setup, put an empty
 `portable.txt` next to the exe (or start it with `--portable`); the cache then lives beside the exe.
 
+## Download and run (Linux)
+
+1. Get `MelvorIICompanion-x86_64.AppImage` from the [Releases](../../releases) page.
+2. Make it executable (`chmod +x MelvorIICompanion-x86_64.AppImage`, or *Properties → Allow executing*)
+   and run it. No install, no .NET and no FUSE needed.
+3. On first start it adds itself to your app menu (with its icon) and finds the game and saves the
+   same way as on Windows. Run it with `--remove-menu-entry` to take the menu entry away again.
+
+Requirements:
+- x86_64 Linux with a desktop (X11 or Wayland) and **WebKitGTK 4.1** (`libwebkit2gtk-4.1`), which
+  Ubuntu, Fedora, Bazzite/SteamOS-likes and most desktops already have. Without it the app opens in
+  your web browser instead (also: `--browser`).
+- Melvor Idle 2 installed through Steam: the native Steam package, the Debian/Ubuntu one, or the
+  Flatpak (`com.valvesoftware.Steam`). The Linux build of the game is used; saves are found under
+  `~/.local/share/Games By Malcs/Melvor Idle 2` or the Flatpak's sandbox.
+
+Extracted data goes to `~/.local/share/MelvorIICompanion/cache`. `--portable` (or a `portable.txt`
+next to the AppImage) works as on Windows and writes no menu entry. Updates are not automatic on
+Linux yet: download the new AppImage from Releases.
+
 ## Building from source
 
 Tools you need:
 - .NET 10 SDK
 - Node.js 20+ and npm
-- bash (WSL, Linux or Git Bash), for the publish script
+- bash (WSL, Linux or Git Bash), for the publish script; `curl` and `sha256sum` for the AppImage step
 
 ```bash
 dotnet build                 # all projects; warnings are errors
 dotnet test                  # unit tests (see below)
-tools/publish.sh             # builds the React UI, then publishes publish/MelvorIICompanion.exe
+tools/publish.sh             # builds the React UI, then publishes the Windows exe and the Linux AppImage
 ```
 
-`publish.sh` cross-publishes the Windows exe from Linux/WSL as well as from Windows.
+`publish.sh` cross-publishes the Windows exe from Linux/WSL as well as from Windows, and builds
+`publish/MelvorIICompanion-x86_64.AppImage` (it downloads pinned, checksum-verified `appimagetool`
+and AppImage runtime into `~/.cache/melvor-calc-tools`). `MELVOR_SKIP_LINUX=1` skips the AppImage.
 
 To work on the UI with hot reload:
 1. Run the host: `dotnet run --project src/Melvor.Cli -- serve "<game dir>" cache "<save file>"`.
@@ -90,6 +112,7 @@ To get local game data for the second tier, run
 | `src/Melvor.Calc` | Skilling calculators, simulators, combat engine |
 | `src/Melvor.Host` | Local HTTP API for the UI (ASP.NET Core minimal API) |
 | `src/Melvor.App` | Windows app: WinForms + WebView2 window, single-file exe |
+| `src/Melvor.Linux` | Linux app: WebKitGTK window (Photino), browser fallback, menu entry; packed as an AppImage |
 | `src/Melvor.Cli` | Command-line tools (`extract`, `item`, `tree`, `save`, `serve`, …) |
 | `ui/` | React 19 + TypeScript (Vite) front end |
 | `tools/` | Extraction and save-decoding scripts, publish script |
@@ -100,8 +123,8 @@ agent notes.
 ## Releases
 
 GitHub Actions (`.github/workflows/release.yml`) does the following:
-- On every push and PR to `main`: runs lint and the tests, then builds the exe.
-- On a pushed tag such as `v1.2.3`: also attaches the exe to a GitHub Release.
+- On every push and PR to `main`: runs lint and the tests, then builds the exe and the AppImage.
+- On a pushed tag such as `v1.2.3`: also attaches both to a GitHub Release.
 
 ## License
 
