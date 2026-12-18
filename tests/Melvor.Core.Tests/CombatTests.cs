@@ -380,13 +380,16 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
         var l = Gear("Slash", ("Weapon", "IronSword"));
         var bone = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:BoneCasing" });
         Assert.Equal(bone.PlayerAttacks, bone.Used["MelvorBase:BoneCasing"], 0);
-        // Evasion charm: on attack, melee style only.
-        var charm = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:MeleeEvasionCharm" });
-        Assert.Equal(charm.PlayerAttacks, charm.Used["MelvorBase:MeleeEvasionCharm"], 0);
-        Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:RangedEvasionCharm" }).Used.ContainsKey("MelvorBase:RangedEvasionCharm"));
-        // Butterfly jar: once per fight started.
+        // Evasion charm (0.11.9): when the player is attacked by an enemy using the charm's style.
+        string enemyStyle = TestEnv.Data.Get("AttackStance", CombatFight.EnemyStances(PlainEnemy())[0].Stance) is { } es
+            ? ActionCtx.Str(es.Json, "CombatStyle")!.Replace("MelvorBase:", "") : "";
+        string same = $"MelvorBase:{enemyStyle}EvasionCharm", other = $"MelvorBase:{(enemyStyle == "Ranged" ? "Melee" : "Ranged")}EvasionCharm";
+        var charm = Spend(l, new() { ["MelvorBase:CombatUtility1"] = same });
+        Assert.Equal(charm.EnemyAttacks, charm.Used.GetValueOrDefault(same), 0);
+        Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = other }).Used.ContainsKey(other));
+        // Butterfly jar (0.11.9): a 25 % chance per fight started.
         var jar = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:GreenButterflyinaJar" });
-        Assert.InRange(jar.Used["MelvorBase:GreenButterflyinaJar"], jar.Kills, jar.Kills + 1);
+        Assert.InRange(jar.Used["MelvorBase:GreenButterflyinaJar"], 0.25 * jar.Kills - 25, 0.25 * jar.Kills + 25);
         // Warped Cacti Water: only Dancing Cactus kills.
         Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:WarpedCactiWater" }).Used.ContainsKey("MelvorBase:WarpedCactiWater"));
         // Food pouch: once per eat, at most one per food eaten.
