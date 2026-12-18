@@ -14,6 +14,10 @@ public sealed class UpdateChecker
 {
     public const string Repo = "ForestSquirrel/MelvorII-Companion";
     public const string AssetName = "MelvorIICompanion.exe";
+    /// <summary>The Linux app's release asset.</summary>
+    public const string LinuxAssetName = "MelvorIICompanion-x86_64.AppImage";
+    /// <summary>Downloaded and installed by the running app, progress in its UI (<see cref="InAppUpdate"/>).</summary>
+    public const string ModeInApp = "inApp";
     /// <summary>The only place an update may be downloaded from; the updater checks it again.</summary>
     public const string DownloadPrefix = $"https://github.com/{Repo}/releases/download/";
     public static readonly string ReleasesPage = $"https://github.com/{Repo}/releases";
@@ -25,15 +29,22 @@ public sealed class UpdateChecker
     private readonly string _current;
     private readonly AppVersion? _currentVersion;
     private readonly bool _canInstall;
+    private readonly string _asset;
+    private readonly string? _installMode;
     private readonly Func<DateTimeOffset> _now;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private (DateTimeOffset At, UpdateInfoDto Info, UpdatePlan? Plan)? _cached;
 
     /// <param name="http">Client for api.github.com.</param>
     /// <param name="currentVersion">The running app's version; null (the CLI) or a dev build disables checks.</param>
-    /// <param name="canInstall">Whether this host can run the updater (the Windows app can, the CLI can't).</param>
-    public UpdateChecker(HttpClient http, string? currentVersion, bool canInstall, Func<DateTimeOffset>? now = null)
+    /// <param name="canInstall">Whether this host can update itself (the apps can, the CLI can't).</param>
+    /// <param name="assetName">The release file this host installs: the exe, or the AppImage on Linux.</param>
+    /// <param name="installMode">How it installs (<see cref="ModeInApp"/>); the UI words its dialog by it.</param>
+    public UpdateChecker(HttpClient http, string? currentVersion, bool canInstall, Func<DateTimeOffset>? now = null,
+        string assetName = AssetName, string? installMode = null)
     {
+        _asset = assetName;
+        _installMode = canInstall ? installMode ?? ModeInApp : null;
         _http = http;
         _current = currentVersion ?? "0.0.0-" + AppVersion.DevTag;
         _currentVersion = AppVersion.Parse(currentVersion);
@@ -61,7 +72,7 @@ public sealed class UpdateChecker
     public async Task<UpdateInfoDto> CheckAsync(bool force, CancellationToken ct = default)
     {
         if (!Enabled)
-            return new UpdateInfoDto(_current, false, null, false, null, ReleasesPage, null, false, null);
+            return new UpdateInfoDto(_current, false, null, false, null, ReleasesPage, null, false, null, _installMode);
         await _gate.WaitAsync(ct);
         try
         {
@@ -114,7 +125,7 @@ public sealed class UpdateChecker
         if (newer && r.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             foreach (var a in assets.EnumerateArray())
             {
-                if (Str(a, "name") != AssetName) continue;
+                if (Str(a, "name") != _asset) continue;
                 string? download = Str(a, "browser_download_url");
                 string? digest = Str(a, "digest");
                 long size = a.TryGetProperty("size", out var s) && s.TryGetInt64(out long n) ? n : 0;
@@ -129,7 +140,7 @@ public sealed class UpdateChecker
     }
 
     private UpdateInfoDto Info(string? latest, bool available, string? notes, string? url, string? published, bool canAuto, string? error) =>
-        new(_current, true, latest, available, notes, url ?? ReleasesPage, published, canAuto, error);
+        new(_current, true, latest, available, notes, url ?? ReleasesPage, published, canAuto, error, _installMode);
 
     private static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

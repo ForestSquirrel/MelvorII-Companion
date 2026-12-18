@@ -13,8 +13,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        // The updater copy (see Updater): a console window, no UI, no game data.
-        if (args.Contains(Updater.Flag)) return Updater.Run(args);
+        // The update helper (see StartUpdated): a copy in %TEMP%, no window, no game data.
+        if (args.Contains(FinishUpdateFlag)) return FinishUpdate(args);
 
         ApplicationConfiguration.Initialize();
 
@@ -41,11 +41,14 @@ internal static class Program
 
         // Just updated or restarted: the previous process is exiting, but give its port a moment so the UI keeps its
         // origin (and with it localStorage: theme, settings).
-        bool relaunched = args.Contains(Updater.AfterUpdateFlag) || args.Contains(AppStartup.RestartFlag);
+        bool relaunched = args.Contains(AppStartup.AfterUpdateFlag) || args.Contains(AppStartup.RestartFlag);
         int port = AppStartup.AppPort(relaunched ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
         string appVersion = AppVersion.Of(typeof(Program).Assembly);
         MainForm? form = null;
         var relaunchArgs = args.Where(a => a == "--portable").ToList();
+        string? exe = Environment.ProcessPath;
+        var update = exe is null ? null : new InAppUpdate(exe, () => DownloadClient(appVersion), swapInPlace: false);
+        bool updateInstalled = false;
         Microsoft.AspNetCore.Builder.WebApplication host;
         try
         {
@@ -60,13 +63,17 @@ internal static class Program
                 PickFolder = (kind, start) => PickFolder(form, kind, start),
                 UiFiles = AppStartup.EmbeddedUi(typeof(Program).Assembly),
                 AppVersion = appVersion,
-                StartUpdate = plan => Updater.Launch(plan, appVersion, relaunchArgs, () =>
-                    // Let the API answer the request before the window (and the host with it) goes away.
+                UpdateProgress = update is null ? null : () => update.Progress,
+                StartUpdate = update is null ? null : plan => update.Start(plan, () =>
+                {
+                    updateInstalled = true;
+                    // Give the UI a moment to show "Restarting…", then close; Main starts the new version.
                     form?.BeginInvoke(async () =>
                     {
-                        await Task.Delay(400);
+                        await Task.Delay(1500);
                         form.Close();
-                    })),
+                    });
+                }),
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -77,8 +84,9 @@ internal static class Program
             return 3;
         }
         host.StartAsync().GetAwaiter().GetResult();
-        // This exe started fine: drop the previous one kept by an update, and old updater copies.
-        if (Environment.ProcessPath is { } self) UpdateInstaller.CleanupAfterStart(self, Updater.Leftovers());
+        // This exe started fine: drop the previous one kept by an update (retried: the old version runs until it has
+        // seen this window), and the updater copies older versions left in %TEMP%.
+        if (exe is not null) _ = UpdateInstaller.CleanupAfterStartAsync(exe, UpdaterLeftovers());
         try
         {
             form = new MainForm(new Uri($"http://127.0.0.1:{port}/"));
@@ -88,7 +96,146 @@ internal static class Program
         {
             host.StopAsync().GetAwaiter().GetResult();
         }
-        return 0;
+        return updateInstalled && exe is not null ? StartUpdated(exe, relaunchArgs) : 0;
+    }
+
+    private static HttpClient DownloadClient(string appVersion)
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"MelvorIICompanion/{appVersion}");
+        return http;
+    }
+
+    private const string FinishUpdateFlag = "--finish-update";
+    private const string HelperName = "MelvorIICompanionUpdater";
+
+    /// <summary>
+    /// After an update downloaded and verified <c>exe.new</c> (window closed, host stopped): hands the swap and restart
+    /// to a copy of this exe in %TEMP%, which waits for this process to exit. This exe must not be swapped while it
+    /// runs: a single-file app loads parts of itself from its path as it goes, and that path would be the new exe.
+    /// </summary>
+    private static int StartUpdated(string exe, IReadOnlyList<string> relaunchArgs)
+    {
+        try
+        {
+            string helper = Path.Combine(Path.GetTempPath(), HelperName + ".exe");
+            try
+            {
+                File.Copy(exe, helper, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // An earlier helper still running or locked: a fresh name.
+                helper = Path.Combine(Path.GetTempPath(), $"{HelperName}-{Guid.NewGuid():N}.exe");
+                File.Copy(exe, helper);
+            }
+            var args = new List<string>
+            {
+                FinishUpdateFlag, "--pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--target", exe, "--",
+            };
+            args.AddRange(relaunchArgs);
+            using var _ = StartProcess(helper, args);
+            return 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
+                                      or InvalidOperationException)
+        {
+            // Nothing was swapped: this version stays. Drop the download and say so.
+            UpdateInstaller.Rollback(exe);
+            MessageBox.Show($"The update could not be installed: {e.Message}\n\nStart MelvorII Companion again to keep using this version.",
+                "MelvorII Companion", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// The helper copy: waits for the app to exit, swaps <c>exe.new</c> in (the old exe kept as .old), starts the new
+    /// version and waits for its window; if anything fails, the old exe is put back and started, with a message.
+    /// </summary>
+    private static int FinishUpdate(string[] argv)
+    {
+        int pid = 0;
+        string? target = null;
+        var relaunch = new List<string>();
+        for (int i = 0; i < argv.Length; i++)
+        {
+            if (argv[i] == "--")
+            {
+                relaunch.AddRange(argv[(i + 1)..]);
+                break;
+            }
+            if (argv[i] == "--pid" && i + 1 < argv.Length) pid = int.Parse(argv[++i], System.Globalization.CultureInfo.InvariantCulture);
+            else if (argv[i] == "--target" && i + 1 < argv.Length) target = argv[++i];
+        }
+        if (target is null) return 2;
+        ApplicationConfiguration.Initialize();
+
+        string? error = null;
+        try
+        {
+            using (var app = System.Diagnostics.Process.GetProcessById(pid))
+                if (!app.WaitForExit(TimeSpan.FromSeconds(60)))
+                    error = "The app did not close for the update.";
+        }
+        catch (ArgumentException)
+        {
+            // Already gone.
+        }
+        if (error is null)
+            try
+            {
+                UpdateInstaller.Swap(target);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                UpdateInstaller.Rollback(target);
+                error = $"Could not replace {Path.GetFileName(target)}: {e.Message}";
+            }
+        if (error is not null)
+        {
+            // Nothing was swapped: start this version again.
+            try
+            {
+                StartProcess(target, relaunch).Dispose();
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+            {
+                error += $" ({e.Message})";
+            }
+        }
+        else
+        {
+            error = UpdateRelaunch.Run(target, relaunch, p =>
+            {
+                p.Refresh();
+                return !p.HasExited && p.MainWindowHandle != IntPtr.Zero;
+            }, StartProcess);
+        }
+        if (error is null) return 0;
+        MessageBox.Show($"The update to the new version failed.\n\n{error}", "MelvorII Companion", MessageBoxButtons.OK,
+            MessageBoxIcon.Warning);
+        return 1;
+    }
+
+    private static System.Diagnostics.Process StartProcess(string file, IEnumerable<string> args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file)! };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        return System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("no process was started");
+    }
+
+    /// <summary>Update helper copies left in %TEMP% by earlier updates (also the console updater's, up to 0.7.0).</summary>
+    private static List<string> UpdaterLeftovers()
+    {
+        try
+        {
+            return Directory.EnumerateFiles(Path.GetTempPath(), HelperName + "*.exe").ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     /// <summary>Steam's folder from the registry (any drive), then Program Files.</summary>

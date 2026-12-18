@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Melvor.Host;
 using Melvor.Host.Updates;
 using Xunit;
 
@@ -280,6 +281,202 @@ public class UpdateTests
             Assert.True(UpdateInstaller.Verify(dest, sha));
             Assert.True(UpdateInstaller.Verify(dest, sha.ToUpperInvariant()));
             Assert.False(UpdateInstaller.Verify(dest, Sha));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // ---- Linux: the AppImage, installed by the running app ----
+
+    [Fact]
+    public async Task LinuxPicksTheAppImageAndInstallsInApp()
+    {
+        string json = $$"""
+            {
+              "tag_name": "v0.2.0", "assets": [
+                { "name": "{{UpdateChecker.AssetName}}", "size": 1, "digest": "sha256:{{new string('a', 64)}}",
+                  "browser_download_url": "{{UpdateChecker.DownloadPrefix}}v0.2.0/{{UpdateChecker.AssetName}}" },
+                { "name": "{{UpdateChecker.LinuxAssetName}}", "size": 2, "digest": "sha256:{{Sha}}",
+                  "browser_download_url": "{{UpdateChecker.DownloadPrefix}}v0.2.0/{{UpdateChecker.LinuxAssetName}}" }]
+            }
+            """;
+        var fake = new FakeGitHub(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+        var c = new UpdateChecker(new HttpClient(fake) { BaseAddress = new Uri("https://api.github.com/") }, "0.1.0", canInstall: true,
+            assetName: UpdateChecker.LinuxAssetName, installMode: UpdateChecker.ModeInApp);
+        var info = await c.CheckAsync(false);
+        Assert.True(info.CanAutoUpdate);
+        Assert.Equal(UpdateChecker.ModeInApp, info.InstallMode);
+        Assert.Equal(new UpdatePlan("0.2.0", $"{UpdateChecker.DownloadPrefix}v0.2.0/{UpdateChecker.LinuxAssetName}", Sha, 2), c.Pending);
+
+        // The Windows app installs its exe the same way; a host that can't install has no mode.
+        var (win, _) = Checker("0.1.0", json);
+        Assert.Equal(UpdateChecker.ModeInApp, (await win.CheckAsync(false)).InstallMode);
+        Assert.EndsWith(UpdateChecker.AssetName, win.Pending!.DownloadUrl);
+        var (cli, _) = Checker("0.1.0", json, canInstall: false);
+        Assert.Null((await cli.CheckAsync(false)).InstallMode);
+    }
+
+    private static UpdatePlan PlanFor(byte[] payload) => new("0.2.0", $"{UpdateChecker.DownloadPrefix}v0.2.0/{UpdateChecker.LinuxAssetName}",
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(payload)), payload.Length);
+
+    [Fact]
+    public async Task InAppUpdateSwapsInTheVerifiedDownload()
+    {
+        string dir = TempDir();
+        try
+        {
+            string app = Path.Combine(dir, "App.AppImage");
+            File.WriteAllText(app, "old");
+            byte[] payload = Encoding.UTF8.GetBytes(new string('n', 100_000));
+            var job = new InAppUpdate(app, () => new HttpClient(new FakeDownload(payload)));
+            bool installed = false;
+            await job.RunAsync(PlanFor(payload), () => installed = true);
+            Assert.True(installed);
+            Assert.Equal("restarting", job.Progress.Phase);
+            Assert.Equal(payload, File.ReadAllBytes(app));
+            Assert.Equal("old", File.ReadAllText(UpdateInstaller.OldPath(app)));
+            Assert.False(File.Exists(UpdateInstaller.NewPath(app)));
+            if (!OperatingSystem.IsWindows())
+                Assert.True(File.GetUnixFileMode(app).HasFlag(UnixFileMode.UserExecute));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // Windows: the download is verified and left as .new; a helper swaps it once the app has exited.
+    [Fact]
+    public async Task InAppUpdateCanLeaveTheSwapToAHelper()
+    {
+        string dir = TempDir();
+        try
+        {
+            string app = Path.Combine(dir, "App.exe");
+            File.WriteAllText(app, "old");
+            byte[] payload = Encoding.UTF8.GetBytes(new string('n', 50_000));
+            var job = new InAppUpdate(app, () => new HttpClient(new FakeDownload(payload)), swapInPlace: false);
+            bool installed = false;
+            await job.RunAsync(PlanFor(payload), () => installed = true);
+            Assert.True(installed);
+            Assert.Equal("restarting", job.Progress.Phase);
+            Assert.Equal("old", File.ReadAllText(app));
+            Assert.Equal(payload, File.ReadAllBytes(UpdateInstaller.NewPath(app)));
+            Assert.False(File.Exists(UpdateInstaller.OldPath(app)));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task InAppUpdateWithABadDownloadLeavesTheAppAlone()
+    {
+        string dir = TempDir();
+        try
+        {
+            string app = Path.Combine(dir, "App.AppImage");
+            File.WriteAllText(app, "old");
+            byte[] payload = Encoding.UTF8.GetBytes("tampered");
+            var job = new InAppUpdate(app, () => new HttpClient(new FakeDownload(payload)));
+            bool installed = false;
+            await job.RunAsync(PlanFor(Encoding.UTF8.GetBytes("genuine")) with { Size = payload.Length }, () => installed = true);
+            Assert.False(installed);
+            Assert.Equal("failed", job.Progress.Phase);
+            Assert.Contains("SHA-256", job.Progress.Error);
+            Assert.Equal("old", File.ReadAllText(app));
+            Assert.False(File.Exists(UpdateInstaller.NewPath(app)));
+            Assert.False(File.Exists(UpdateInstaller.OldPath(app)));
+            // Only GitHub release downloads of this repo.
+            Assert.NotNull(job.Start(PlanFor(payload) with { DownloadUrl = "https://example.test/App.AppImage" }, () => { }));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // ---- relaunch after the swap ----
+
+    /// <summary>A stand-in for starting the app: a shell that runs <paramref name="script"/>, recording each start.</summary>
+    private static Func<string, IEnumerable<string>, System.Diagnostics.Process> Shell(string script, List<string[]> starts) =>
+        (file, args) =>
+        {
+            starts.Add(args.ToArray());
+            var psi = new System.Diagnostics.ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(script);
+            return System.Diagnostics.Process.Start(psi)!;
+        };
+
+    private static string Swapped(string dir)
+    {
+        string app = Path.Combine(dir, "App.AppImage");
+        File.WriteAllText(app, "old");
+        File.WriteAllText(UpdateInstaller.NewPath(app), "new");
+        UpdateInstaller.Swap(app);
+        return app;
+    }
+
+    [Fact]
+    public void RelaunchLeavesTheNewVersionOnceItIsUp()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string dir = TempDir();
+        try
+        {
+            string app = Swapped(dir);
+            var starts = new List<string[]>();
+            // The new version is up when .old is gone (Linux); here it removes it at once.
+            string? error = UpdateRelaunch.Run(app, ["--portable"], _ => !File.Exists(UpdateInstaller.OldPath(app)),
+                Shell($"rm '{UpdateInstaller.OldPath(app)}'; sleep 2", starts));
+            Assert.Null(error);
+            Assert.Equal("new", File.ReadAllText(app));
+            Assert.Equal(["--portable", AppStartup.AfterUpdateFlag], Assert.Single(starts));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void RelaunchPutsTheOldVersionBackWhenTheNewOneDies()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string dir = TempDir();
+        try
+        {
+            string app = Swapped(dir);
+            var starts = new List<string[]>();
+            string? error = UpdateRelaunch.Run(app, ["--portable"], _ => false, Shell("exit 3", starts));
+            Assert.NotNull(error);
+            Assert.Contains("exit code 3", error);
+            Assert.Equal("old", File.ReadAllText(app));
+            Assert.False(File.Exists(UpdateInstaller.OldPath(app)));
+            // The new version with --after-update, then the restored one as it was started.
+            Assert.Equal(2, starts.Count);
+            Assert.Equal(["--portable"], starts[1]);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task CleanupAfterStartRemovesOldOnTheFirstTry()
+    {
+        string dir = TempDir();
+        try
+        {
+            string app = Swapped(dir);
+            await UpdateInstaller.CleanupAfterStartAsync(app, []).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(File.Exists(UpdateInstaller.OldPath(app)));
+            Assert.Equal("new", File.ReadAllText(app));
         }
         finally
         {

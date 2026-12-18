@@ -39,6 +39,7 @@ import type {
   EligibleEnemy,
   Mastery,
   UpdateInfo,
+  UpdateProgress,
   PlanGoal,
   PlanLists,
   PlanBaseline,
@@ -163,6 +164,7 @@ export const api = {
   },
   update: (force = false) => request<UpdateInfo>(`/api/update${force ? "?force=true" : ""}`),
   updateApply: () => request<void>("/api/update/apply", { method: "POST" }),
+  updateProgress: () => request<UpdateProgress>("/api/update/progress"),
   saves: () => request<SaveList>("/api/saves"),
   paths: () => request<GamePaths>("/api/paths"),
   setPaths: (req: GamePathsRequest) =>

@@ -30,8 +30,8 @@ internal static class Program
         }
 
         // Inside an AppImage, ProcessPath is in its read-only mount; APPIMAGE is the .AppImage file itself.
-        string self = Environment.GetEnvironmentVariable("APPIMAGE") is { Length: > 0 } appImage ? appImage
-            : Environment.ProcessPath ?? throw new InvalidOperationException("The app's own path is unknown.");
+        string? appImage = Environment.GetEnvironmentVariable("APPIMAGE") is { Length: > 0 } a ? a : null;
+        string self = appImage ?? Environment.ProcessPath ?? throw new InvalidOperationException("The app's own path is unknown.");
         string exeDir = Path.GetDirectoryName(self) ?? AppContext.BaseDirectory;
         bool portable = args.Contains("--portable") || File.Exists(Path.Combine(exeDir, "portable.txt"));
         string cacheRoot = GameCache.DefaultRoot(portable, exeDir);
@@ -43,11 +43,15 @@ internal static class Program
         var paths = new GamePaths(new SettingsFile(ToolHost.DefaultSettingsPath(cacheRoot)),
             () => GameLocator.FindGameDir(), GameLocator.DefaultUserDataSteamDir());
 
-        int port = AppStartup.AppPort(args.Contains(AppStartup.RestartFlag) ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
+        bool relaunched = args.Contains(AppStartup.RestartFlag) || args.Contains(AppStartup.AfterUpdateFlag);
+        int port = AppStartup.AppPort(relaunched ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
         string appVersion = AppVersion.Of(typeof(Program).Assembly);
         var relaunchArgs = args.Where(a => a is "--portable" or BrowserFlag).ToList();
         PhotinoWindow? window = null;
         using var quit = new CancellationTokenSource();
+        // Self-update only as an AppImage: one file to replace (a build run any other way links to the releases page).
+        var update = appImage is null ? null : new InAppUpdate(appImage, () => DownloadClient(appVersion));
+        bool updateInstalled = false;
         Microsoft.AspNetCore.Builder.WebApplication host;
         try
         {
@@ -62,7 +66,19 @@ internal static class Program
                 PickFolder = (kind, start) => PickFolder(window, kind, start),
                 UiFiles = AppStartup.EmbeddedUi(typeof(Program).Assembly),
                 AppVersion = appVersion,
-                // No self-update yet: the UI shows a new version with a link to its release.
+                UpdateAsset = UpdateChecker.LinuxAssetName,
+                UpdateProgress = update is null ? null : () => update.Progress,
+                StartUpdate = update is null ? null : plan => update.Start(plan, () =>
+                {
+                    updateInstalled = true;
+                    // Give the UI a moment to show "Restarting…", then close; Main starts the new version.
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(1500);
+                        if (window is not null) window.Invoke(window.Close);
+                        else quit.Cancel();
+                    });
+                }),
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -71,6 +87,9 @@ internal static class Program
             return 3;
         }
         host.StartAsync().GetAwaiter().GetResult();
+        // This AppImage started fine: drop the previous one kept by an update (the old version, waiting in
+        // StartUpdated, takes that as the sign this one is up).
+        if (appImage is not null) _ = UpdateInstaller.CleanupAfterStartAsync(appImage, []);
         var url = new Uri($"http://127.0.0.1:{port}/");
         try
         {
@@ -95,7 +114,35 @@ internal static class Program
         {
             host.StopAsync().GetAwaiter().GetResult();
         }
-        return 0;
+        return updateInstalled && appImage is not null ? StartUpdated(appImage, relaunchArgs) : 0;
+    }
+
+    private static HttpClient DownloadClient(string appVersion)
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"MelvorIICompanion/{appVersion}");
+        return http;
+    }
+
+    /// <summary>
+    /// After an update swapped the AppImage (window closed, host stopped): starts the new version and waits until it
+    /// is up, which it shows by removing the previous AppImage (.old); puts the old one back if it fails first.
+    /// </summary>
+    private static int StartUpdated(string appImage, IReadOnlyList<string> relaunchArgs)
+    {
+        string old = UpdateInstaller.OldPath(appImage);
+        string? error = UpdateRelaunch.Run(appImage, relaunchArgs, _ => !File.Exists(old), StartProcess);
+        if (error is null) return 0;
+        Console.Error.WriteLine(error);
+        return 1;
+    }
+
+    private static Process StartProcess(string file, IEnumerable<string> args)
+    {
+        CloseOnExec();
+        var psi = new ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file)! };
+        foreach (var x in args) psi.ArgumentList.Add(x);
+        return Process.Start(psi) ?? throw new InvalidOperationException("no process was started");
     }
 
     /// <summary>Why the app's own window can't open (no display, or WebKitGTK 4.1 missing), or null when it can.</summary>
@@ -133,6 +180,30 @@ internal static class Program
 
     [DllImport("libc", SetLastError = true)]
     private static extern int setenv(string name, string value, int overwrite);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int fcntl(int fd, int cmd, int arg);
+
+    /// <summary>
+    /// Keeps this process's open files out of a copy of the app it starts. The AppImage runtime opens its mount
+    /// folder without close-on-exec and the app inherits it: passed on, it keeps the old AppImage mounted (and its
+    /// runtime running) for as long as the new copy runs. This process is about to quit, so its own files stay usable.
+    /// </summary>
+    private static void CloseOnExec()
+    {
+        const int F_SETFD = 2, FD_CLOEXEC = 1;
+        try
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries("/proc/self/fd"))
+                if (int.TryParse(Path.GetFileName(entry), System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out int fd) && fd > 2)
+                    _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // No /proc: the copy inherits them, as before.
+        }
+    }
 
     /// <summary>The window icon, written next to the cache (Photino takes a file path).</summary>
     private static string? WriteIcon(string cacheRoot)
@@ -207,9 +278,7 @@ internal static class Program
     /// <summary>Starts a new copy of the app (it waits for this one's port) and closes this one.</summary>
     private static void Restart(string self, IReadOnlyList<string> relaunchArgs, PhotinoWindow? window, CancellationTokenSource quit)
     {
-        var psi = new ProcessStartInfo(self) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(self)! };
-        foreach (var a in relaunchArgs.Append(AppStartup.RestartFlag)) psi.ArgumentList.Add(a);
-        Process.Start(psi)?.Dispose();
+        StartProcess(self, relaunchArgs.Append(AppStartup.RestartFlag)).Dispose();
         // Let the API answer the request before the window (and the host with it) goes away.
         _ = Task.Run(async () =>
         {

@@ -21,9 +21,19 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.7.0",
+  version: "0.7.1",
   title: "Linux, game 0.11.9 and a clearer Planner",
   sections: [
+    {
+      heading: "0.7.1: Updates",
+      tone: "hotfix",
+      items: [
+        'Linux: the AppImage now updates itself. "Update automatically" downloads the new version, checks it and restarts into it.',
+        "Windows: updates now run inside the app with a progress bar, with no terminal window.",
+        "Both keep your current version next to the app until the new one starts, and put it back if the new one doesn't.",
+        "Takes effect from the next update after this one.",
+      ],
+    },
     {
       heading: "Linux",
       items: [

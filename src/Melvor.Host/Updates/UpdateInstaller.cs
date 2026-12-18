@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace Melvor.Host.Updates;
 
 /// <summary>
-/// The file side of an update, with no console or process handling (the updater in Melvor.App does that):
+/// The file side of an update, with no UI or process handling (<see cref="InAppUpdate"/>, <see cref="UpdateRelaunch"/>):
 /// download to <c>&lt;exe&gt;.new</c>, verify its SHA-256, then swap it in, keeping the old exe as <c>&lt;exe&gt;.old</c>
 /// until the new one has started once. Windows lets a running exe be renamed, never overwritten.
 /// </summary>
@@ -87,6 +87,21 @@ public static class UpdateInstaller
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="CleanupAfterStart"/>, tried again for a while: on Windows the old version can't be deleted while it
+    /// still runs, and it runs until it has seen this one's window. Removing .old is also how the Linux app tells the
+    /// old version it is up.
+    /// </summary>
+    public static async Task CleanupAfterStartAsync(string exe, IReadOnlyList<string> leftovers, CancellationToken ct = default)
+    {
+        for (int attempt = 0; attempt < 24; attempt++)
+        {
+            CleanupAfterStart(exe, leftovers);
+            if (!leftovers.Prepend(OldPath(exe)).Any(File.Exists)) return;
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
         }
     }
 
