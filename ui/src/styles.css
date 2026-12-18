@@ -660,6 +660,158 @@ p {
   min-width: 148px;
 }
 
+/* Themed drop-down (components/Select.tsx): the trigger looks like the old .select, the list is ours (a native
+   select's list is a GTK menu in the Linux app). Bare triggers (no .select class) get the same base look. */
+.ui-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-select:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.ui-select:focus-visible,
+.ui-select[data-open] {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.ui-select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ui-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-select-caret {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-top: 5px solid currentColor;
+  border-right: 4px solid transparent;
+  border-left: 4px solid transparent;
+  opacity: 0.75;
+}
+
+.ui-select[data-open] .ui-select-caret {
+  transform: rotate(180deg);
+}
+
+.ui-select-menu {
+  z-index: 1000;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  outline: none;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  scrollbar-color: var(--scroll-thumb, var(--border-strong)) transparent;
+}
+
+.ui-select-option {
+  padding: 6px 10px;
+  border-radius: 4px;
+  outline: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ui-select-option--active {
+  background: var(--accent-soft);
+}
+
+.ui-select-option--on {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ui-select-option[aria-disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Themed checkboxes and radios: native ones are drawn by the platform's webview (WebKitGTK's look on Linux). */
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-input);
+  vertical-align: -3px;
+  cursor: pointer;
+  appearance: none;
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input[type="checkbox"]:hover:not(:disabled),
+input[type="radio"]:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type="checkbox"]:checked,
+input[type="radio"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+input[type="checkbox"]::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: var(--on-accent, #08101f);
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  transform: scale(0);
+}
+
+input[type="radio"]::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--on-accent, #08101f);
+  transform: scale(0);
+}
+
+input[type="checkbox"]:checked::before,
+input[type="radio"]:checked::before {
+  transform: scale(1);
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .seg {
   display: inline-flex;
   overflow: hidden;
@@ -6675,6 +6827,7 @@ button.sync-badge:focus-visible,
 
 .planner-add,
 .planner-goal-edit select,
+.planner-goal-edit .ui-select,
 .planner-num,
 .planner-note-input,
 .planner-itempicker input,
@@ -7302,6 +7455,11 @@ button.sync-badge:focus-visible,
   margin: 3px 0 0;
   accent-color: var(--good);
   cursor: pointer;
+}
+
+.planner-flat-check:checked {
+  border-color: var(--good);
+  background: var(--good);
 }
 
 .planner-flat-main {
@@ -8338,7 +8496,8 @@ button.sync-badge:focus-visible,
   margin-right: 6px;
 }
 
-.planner-node-source select {
+.planner-node-source select,
+.planner-node-source .ui-select {
   max-width: 150px;
   padding: 3px 6px;
   border: 1px solid var(--border-strong);

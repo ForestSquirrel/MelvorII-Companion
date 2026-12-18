@@ -6,6 +6,7 @@ import { formatHours, formatNumber } from "../lib/format";
 import type { TabIndex } from "./plannerFlat";
 import type { OtherGoal } from "./PlannerSteps";
 import { GoalDot } from "./PlannerTabs";
+import { Select } from "../components/Select";
 
 /**
  * A goal tab's Tree view: each target's step tree as an indented outline (item × quantity, how it's got, a bar split
@@ -296,7 +297,7 @@ function NodeSource({ step }: { step: PlanStep }) {
   const label = chosen === "buy" || step.source === "buy" ? "Buy" : verb(current);
   return (
     <span className="planner-node-source" onClick={(e) => e.stopPropagation()}>
-      <select value={chosen ?? ""} disabled={!goal} title="How this item is got" onChange={(e) => set(e.target.value)} aria-label="Source">
+      <Select value={chosen ?? ""} disabled={!goal} title="How this item is got" onChange={(v) => set(v)} aria-label="Source">
         <option value="">{label} (fastest)</option>
         {step.sources.map((o) => (
           <option key={o.key} value={o.key} disabled={!o.available && o.key !== chosen}>
@@ -304,7 +305,7 @@ function NodeSource({ step }: { step: PlanStep }) {
           </option>
         ))}
         <option value="buy">Buy (outside the plan)</option>
-      </select>
+      </Select>
     </span>
   );
 }

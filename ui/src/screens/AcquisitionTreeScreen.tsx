@@ -13,6 +13,7 @@ import { formatNumber } from "../lib/format";
 import { countTreeNodes } from "../mock/tree";
 import { AddToPlanButton } from "../components/AddToPlanButton";
 import { newGoalId } from "../data/planStore";
+import { Select } from "../components/Select";
 
 // ---------- Node data ----------
 
@@ -524,23 +525,23 @@ export function AcquisitionTreeScreen({ item, onBack, onSelectItem, onOpenCalc }
             </label>
             <label className="field field--inline" data-help="tree.ways">
               <span className="field-label">Ways per item</span>
-              <select className="select" value={options.alternatives} onChange={(e) => set("alternatives", Number(e.target.value))}>
+              <Select className="select" value={options.alternatives} onChange={(v) => set("alternatives", Number(v))}>
                 {[1, 2, 3, 4, 6, 8, 12].map((n) => (
                   <option key={n} value={n}>
                     {n}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label className="field field--inline" data-help="tree.depth">
               <span className="field-label">Depth</span>
-              <select className="select" value={options.depth} onChange={(e) => set("depth", Number(e.target.value))}>
+              <Select className="select" value={options.depth} onChange={(v) => set("depth", Number(v))}>
                 {[2, 3, 4, 6, 8, 10].map((n) => (
                   <option key={n} value={n}>
                     {n}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label className="toggle" data-help="tree.group" title="Collapse ways of the same skill into one node">
               <input type="checkbox" checked={options.group} onChange={(e) => set("group", e.target.checked)} />

@@ -25,8 +25,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Window icon (Photino takes a file: written to the cache folder at startup). -->
-    <EmbeddedResource Include="..\..\icon.png" LogicalName="icon.png" />
+    <!-- 256×256 icon (the Windows app.ico's largest image): window icon and the menu entry's (DesktopEntry). -->
+    <EmbeddedResource Include="app.png" LogicalName="app.png" />
   </ItemGroup>
 
   <ItemGroup>

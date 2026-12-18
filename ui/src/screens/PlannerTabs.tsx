@@ -17,6 +17,7 @@ import {
 } from "../data/planStore";
 import { setPlannerLayout, usePlannerLayout, type PlannerView } from "../data/plannerLayout";
 import { GOAL_KINDS, newGoal, planHours, tabName, type TabStats } from "./plannerLogic";
+import { Select } from "../components/Select";
 
 // ---- popover ------------------------------------------------------------------------------------------------------
 
@@ -142,18 +143,18 @@ function LayoutOptions() {
       <p className="planner-pop-hint">Layout</p>
       <label className="planner-pop-row">
         New goals open in
-        <select className="select" value={l.defaultView} onChange={(e) => setPlannerLayout({ defaultView: e.target.value as PlannerView })}>
+        <Select className="select" value={l.defaultView} onChange={(v) => setPlannerLayout({ defaultView: v as PlannerView })}>
           <option value="steps">Steps</option>
           <option value="tree">Tree</option>
           <option value="materials">Materials</option>
-        </select>
+        </Select>
       </label>
       <label className="planner-pop-row">
         Open the Planner on
-        <select className="select" value={l.openOn} onChange={(e) => setPlannerLayout({ openOn: e.target.value === "overview" ? "overview" : "last" })}>
+        <Select className="select" value={l.openOn} onChange={(v) => setPlannerLayout({ openOn: v === "overview" ? "overview" : "last" })}>
           <option value="last">the goal viewed last</option>
           <option value="overview">the Overview</option>
-        </select>
+        </Select>
       </label>
       <label className="planner-pop-check">
         <input type="checkbox" checked={l.phases} onChange={(e) => setPlannerLayout({ phases: e.target.checked })} />

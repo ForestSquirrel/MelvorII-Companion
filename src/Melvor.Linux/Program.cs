@@ -22,12 +22,21 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--remove-menu-entry"))
+        {
+            DesktopEntry.Remove();
+            Console.WriteLine($"Removed {DesktopEntry.EntryPath} and its icon.");
+            return 0;
+        }
+
         // Inside an AppImage, ProcessPath is in its read-only mount; APPIMAGE is the .AppImage file itself.
         string self = Environment.GetEnvironmentVariable("APPIMAGE") is { Length: > 0 } appImage ? appImage
             : Environment.ProcessPath ?? throw new InvalidOperationException("The app's own path is unknown.");
         string exeDir = Path.GetDirectoryName(self) ?? AppContext.BaseDirectory;
         bool portable = args.Contains("--portable") || File.Exists(Path.Combine(exeDir, "portable.txt"));
         string cacheRoot = GameCache.DefaultRoot(portable, exeDir);
+        // App menu entry and icon (also the taskbar icon on Wayland); portable mode writes nothing outside its folder.
+        if (!portable) DesktopEntry.Install(self);
 
         // The player's folders (settings.json) first, else Steam (native, Flatpak, Snap); no game folder found starts
         // the setup mode.
@@ -130,7 +139,7 @@ internal static class Program
     {
         try
         {
-            using var png = typeof(Program).Assembly.GetManifestResourceStream("icon.png");
+            using var png = typeof(Program).Assembly.GetManifestResourceStream("app.png");
             if (png is null) return null;
             string path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(cacheRoot))!, "icon.png");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
