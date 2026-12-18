@@ -47,6 +47,7 @@ import type {
   PlanTrack,
   PlanTrackNode,
   PlanFarming,
+  PlanLoadout,
   PlanPassiveSetup,
 } from "./types";
 
@@ -129,10 +130,11 @@ export const api = {
     fightSupplies = true,
     farming: PlanFarming = {},
     mergeShared = false,
+    loadout?: PlanLoadout,
   ) =>
     request<JobStatus<PlanResult>>("/api/plan", {
       method: "POST",
-      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared }),
+      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout }),
     }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),
   planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),

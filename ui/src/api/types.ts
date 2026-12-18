@@ -1833,6 +1833,16 @@ export interface PlanUpkeep {
   items: PlanQuantity[];
 }
 
+/**
+ * The planner's loadout search settings (every best-loadout and training search a plan makes; always items you own):
+ * prayers and imbuement "search" (best you unlocked) or "none"; nonConsumableToolbelt: only toolbelt items never used up.
+ */
+export interface PlanLoadout {
+  prayers: "search" | "none";
+  imbuement: "search" | "none";
+  nonConsumableToolbelt: boolean;
+}
+
 /** Farming for the plan: compost (none unless chosen), plots per category id (missing: every unlocked one). */
 export interface PlanFarming {
   compost?: string;

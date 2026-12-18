@@ -29,11 +29,12 @@ public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill,
 /// AlwaysBestLoadout: every fight uses the best loadout you own (searched per enemy), not only the goals' BestLoadout enemies.
 /// Whitelist: item ids taken as free and unlimited; Blacklist: item ids treated as nonexistent (<see cref="PlanLists"/>).
 /// Overnight: fewer, longer jobs (overnight friendly mode, WIP; see <see cref="Planner"/>). FightSupplies: food, ammo, runes and
-/// potions a fight uses are got as sub-steps (off: the bank's, then the shopping list).
+/// potions a fight uses are got as sub-steps (off: the bank's, then the shopping list). Loadout: settings of every loadout and
+/// training search the plan makes (null: defaults).
 /// </summary>
 public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false,
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool Overnight = false, bool FightSupplies = true,
-    PlanFarmingDto? Farming = null, bool MergeShared = false);
+    PlanFarmingDto? Farming = null, bool MergeShared = false, PlanLoadoutDto? Loadout = null);
 
 /// <summary>Farming for the plan: compost on every plot that takes it (null: none); plots per category id the plan may use (missing: every unlocked one).</summary>
 public sealed record PlanFarmingDto(string? Compost = null, Dictionary<string, int>? Plots = null);
@@ -181,8 +182,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
-            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state), bestFor, _loadoutCache,
-                req.AlwaysBestLoadout, belts, Setup(req.Farming), bank);
+            var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
+            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, _loadoutCache,
+                req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout);
             var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
             var techniques = save.Current.ReadAgilityTechniques();
             Action<PlanProgress> progress = p =>
@@ -668,7 +670,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         IReadOnlySet<string> bestFor,
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
-        IReadOnlyDictionary<string, double> stock) : IPlanRates
+        IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -1087,9 +1089,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             {
                 string key = e.Id + "|" + combatSignature;
                 if (!loadoutCache.TryGetValue(key, out var found))
-                    loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing", p.Done, p.Total), cancel);
+                    loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing", p.Done, p.Total), cancel, settings: loadout);
                 return WithStocked(e, found, key, exclude => sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing (bank supplies)", p.Done, p.Total),
-                    cancel, exclude: exclude));
+                    cancel, exclude: exclude, settings: loadout));
             }
         }
 
@@ -1204,9 +1206,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 int at = i;
                 if (!loadoutCache.TryGetValue(key, out var found))
                     loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count}", p.Done, p.Total),
-                        cancel, style, stance, minHit);
+                        cancel, style, stance, minHit, settings: loadout);
                 list.Add(WithStocked(e, found, key, exclude => sim.BestLoadout(e.Id,
-                    progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count} (bank supplies)", p.Done, p.Total), cancel, style, stance, minHit, exclude)));
+                    progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count} (bank supplies)", p.Done, p.Total), cancel, style, stance, minHit, exclude, loadout)));
             }
             return list;
         }
@@ -1256,14 +1258,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             // serves every level and every later plan run until that setup changes.
             string key = string.Join(",", skills.Order(StringComparer.Ordinal)) + "|" + combatSignature;
             if (!combatCache.TryGetValue(key, out var spot))
-                combatCache[key] = spot = sim.TrainingSpot(skills, progress is null ? null : (phase, done, total) => progress("training", done, total), cancel);
+                combatCache[key] = spot = sim.TrainingSpot(skills, progress is null ? null : (phase, done, total) => progress("training", done, total), cancel, loadout);
             if (spot is null) return null;
             var plain = Spot(spot, key);
             if (spot.Run is not { } run || spot.Target is not { } target) return plain;
             // The bank short of the spot's consumables: the same enemy again with what it has.
             string altKey = key + "|stocked";
             if (!combatCache.TryGetValue(altKey, out var alt))
-                combatCache[altKey] = alt = StockedSearch(run, ex => sim.TrainingSpotWithout(skills, target, ex, cancel), d => d.Run);
+                combatCache[altKey] = alt = StockedSearch(run, ex => sim.TrainingSpotWithout(skills, target, ex, cancel, loadout), d => d.Run);
             return alt is null ? plain : plain with { Stocked = Spot(alt, altKey) };
         }
     }
