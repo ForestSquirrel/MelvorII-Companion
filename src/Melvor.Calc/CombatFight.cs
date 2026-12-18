@@ -30,7 +30,8 @@ public sealed record CombatLoadout(
 }
 
 /// <summary>
-/// Rates per hour from an engine run (see <see cref="CombatFight.Summarize"/>). <see cref="UsedPerHour"/>: ammo, runes, potions…
+/// Rates per hour from an engine run (see <see cref="CombatFight.Summarize"/>). <see cref="DropsPerHour"/>: expected drops per kill or
+/// dungeon run (<see cref="CombatTally.ExpectedDrops"/>), not the rolls, so rare drops aren't luck of the seed; <see cref="DropEventsPerHour"/> is rolled. <see cref="UsedPerHour"/>: ammo, runes, potions…
 /// (not food: <see cref="FoodPerHour"/> of the item <see cref="Food"/>). <see cref="BigHitsPerHour"/>: see <see cref="CombatTally.BigHits"/>.
 /// <see cref="EvadesPerHour"/>: enemy hits that missed the player (EvadeAttacksGoal counts each missed hit of an attack).
 /// </summary>
@@ -477,7 +478,7 @@ public static class CombatFight
         double h = Math.Max(t.Hours, 1e-9);
         return new RunSummary(t.Kills / h, t.Dungeons / h, t.Xp.Values.Sum() / h, t.Xp.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DamageTaken.Values.Sum() / h, t.FoodEaten / h, t.Deaths / h, t.PrayerPoints / h,
-            t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Drops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
+            t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.ExpectedDrops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h);
     }

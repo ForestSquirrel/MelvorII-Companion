@@ -157,6 +157,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const [pinChoice, setPinChoice] = useState<Record<string, boolean>>({});
   const [prayerMode, setPrayerMode] = useState<SearchMode>("search");
   const [imbMode, setImbMode] = useState<SearchMode>("search");
+  // "Non-consumable toolbelt items only": shared by Best loadout and Where to train.
+  const [nonConsumable, setNonConsumable] = useState(false);
   const bestJob = usePolledJob(BEST_JOB);
   const best = bestJob.status?.result;
   const bestBusy = bestJob.busy;
@@ -398,6 +400,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 onPrayerMode={setPrayerMode}
                 imbMode={imbMode}
                 onImbMode={setImbMode}
+                nonConsumable={nonConsumable}
+                onNonConsumable={setNonConsumable}
                 busy={bestBusy}
                 error={bestJob.error}
                 onFind={find}
@@ -456,7 +460,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                   toolbelt: Object.keys(toolbelt).length ? toolbelt : undefined,
                   prayers: prayerMode,
                   imbuement: imbMode,
-                  nonConsumableToolbelt: false,
+                  nonConsumableToolbelt: nonConsumable,
                 })}
                 onUse={(spot, c) => {
                   use(c);
@@ -488,6 +492,8 @@ function BestLoadout({
   onPrayerMode,
   imbMode,
   onImbMode,
+  nonConsumable,
+  onNonConsumable,
   busy,
   error,
   onFind,
@@ -505,6 +511,8 @@ function BestLoadout({
   onPrayerMode: (m: SearchMode) => void;
   imbMode: SearchMode;
   onImbMode: (m: SearchMode) => void;
+  nonConsumable: boolean;
+  onNonConsumable: (v: boolean) => void;
   busy: boolean;
   error?: string;
   onFind: (req: OptimizeRequest) => void;
@@ -516,8 +524,6 @@ function BestLoadout({
   const [style, setStyle] = useState("");
   const [stance, setStance] = useState("");
   const stances = fight?.allStances ?? [];
-  const [nonConsumable, setNonConsumable] = useState(false);
-
   const prayerSlots = fight?.prayerSlots ?? 0;
   const allPrayersPinned = prayerSlots > 0 && Array.from({ length: prayerSlots }, (_, i) => pinned[`pr:${i}`]).every(Boolean);
   const imbPinned = !!pinned.imb;
@@ -608,7 +614,7 @@ function BestLoadout({
           </Select>
         </label>
         <label className="toggle csim-best-toggle" title="Only toolbelt items with no use-up trigger (e.g. Bruiser Belt, Tainted Treant Cutting): no potions or charges">
-          <input type="checkbox" checked={nonConsumable} onChange={(e) => setNonConsumable(e.target.checked)} /> non-consumable toolbelt items only
+          <input type="checkbox" checked={nonConsumable} onChange={(e) => onNonConsumable(e.target.checked)} /> non-consumable toolbelt items only
         </label>
       </div>
 

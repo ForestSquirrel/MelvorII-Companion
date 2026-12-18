@@ -130,6 +130,19 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Expected_drops_count_a_rare_drop_at_its_rate_not_its_rolls()
+    {
+        // Blackstone Golem: Map to Dense Cave is weight 2 of 6,002 in a table rolled every kill (1 in 3,001).
+        var golem = TestEnv.Data.Get("Enemy", "MelvorBase:BlackstoneGolem")!;
+        var tally = Run(new ModifierSet(), golem);
+        double expected = tally.ExpectedDrops.GetValueOrDefault("MelvorBase:MapToDenseCave");
+        output.WriteLine($"kills {tally.Kills}, maps rolled {tally.Drops.GetValueOrDefault("MelvorBase:MapToDenseCave")}, expected {expected:0.000}");
+        Assert.Equal(tally.Kills * 2.0 / 6002, expected, 6);
+        // Every kill drops its fixed item: expected equals rolled exactly (no doubling here).
+        Assert.Equal(tally.Drops.GetValueOrDefault("MelvorBase:BlessedIronCore"), tally.ExpectedDrops.GetValueOrDefault("MelvorBase:BlessedIronCore"), 6);
+    }
+
+    [GameDataFact]
     public void Stun_on_every_hit_slows_the_enemy_until_staggered_wears_off()
     {
         var enemy = PlainEnemy();
