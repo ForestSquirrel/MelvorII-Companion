@@ -60,3 +60,41 @@ public class MasteryEnemiesTests
         Assert.Empty(enemies.UnfoundLoot(golbin, all));
     }
 }
+
+/// <summary>"Equip it to complete" only for items the save can equip (GitHub #2).</summary>
+public class MasteryEquipTests
+{
+    // An item whose equip level the save hasn't reached says what it needs; one it has reached says nothing.
+    [SaveFact]
+    public void Equip_block_names_the_unmet_level_and_is_null_when_met()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        using var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
+        watch.Poll();
+        var state = new Melvor.Core.Progress.PlayerState(watch.Current!, TestEnv.Data);
+        var mastery = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch)));
+        // Equipment with exactly one requirement, a skill level: above the save's level (blocked) or at most it (fine).
+        var levelled = TestEnv.Data.OfType("Item").Select(i => (Item: i, Req: OneLevel(i))).Where(x => x.Req is not null).ToList();
+        var blocked = levelled.FirstOrDefault(x => state.Level(x.Req!.Value.Skill) < x.Req!.Value.Level);
+        var fine = levelled.FirstOrDefault(x => state.Level(x.Req!.Value.Skill) >= x.Req!.Value.Level);
+        if (blocked.Item is not null)
+        {
+            string? needs = mastery.EquipBlock(blocked.Item.Id);
+            Assert.NotNull(needs);
+            Assert.Contains(blocked.Req!.Value.Level.ToString(System.Globalization.CultureInfo.InvariantCulture), needs);
+        }
+        if (fine.Item is not null) Assert.Null(mastery.EquipBlock(fine.Item.Id));
+        Assert.True(blocked.Item is not null || fine.Item is not null);
+    }
+
+    private static (string Skill, int Level)? OneLevel(Melvor.Core.Data.GameObject item)
+    {
+        if (!item.Json.TryGetProperty("Capabilities", out var caps) || caps.ValueKind != System.Text.Json.JsonValueKind.Object
+            || !caps.TryGetProperty("MelvorBase:Equipment", out var eq) || !eq.TryGetProperty("Requirements", out var rq)
+            || rq.ValueKind != System.Text.Json.JsonValueKind.Array || rq.GetArrayLength() != 1) return null;
+        var r = rq[0];
+        if (r.GetProperty("Type").GetString() != "MelvorBase:Level") return null;
+        var d = r.GetProperty("Data");
+        return (d.GetProperty("Component").GetProperty("Entity").GetString()!, d.GetProperty("Level").GetInt32());
+    }
+}

@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { MasteryPart, MasteryRequirement, MasterySkill, MasteryTask } from "../api/types";
+import type {
+  MasteryPart,
+  MasteryRequirement,
+  MasterySkill,
+  MasteryTask,
+} from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { MasteryEnemiesPopup } from "../components/MasteryEnemiesPopup";
 import { ObjectRefChip } from "../components/ObjectRefChip";
@@ -26,13 +31,16 @@ function loadCollapsed(): Set<string> {
 
 /** Lower-case, with every dash (‐ ‑ ‒ – — ― − ﹣ －) as a plain "-", so "1–9" matches "1-9". */
 function normalize(text: string): string {
-  return text.toLowerCase().replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-");
+  return text
+    .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-");
 }
 
 /** Every bit of text a task shows: its name, requirements, refs, extras and conditions. */
 function taskText(t: MasteryTask): string {
   const parts: (string | null | undefined)[] = [t.name];
-  const piece = (p: MasteryPart) => parts.push(p.label, p.before, p.after, p.ref?.name);
+  const piece = (p: MasteryPart) =>
+    parts.push(p.label, p.before, p.after, p.ref?.name);
   for (const r of t.requirements) {
     parts.push(r.label, r.before, r.after, r.ref?.name);
     r.extras.forEach(piece);
@@ -61,7 +69,9 @@ function loadSkill(): string {
 export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
   const { version } = useGameData();
   const [stored, setStored] = useState(loadSkill);
-  const skill = skills.some((s) => s.id === stored) ? stored : (skills.find((s) => s.id === DEFAULT_SKILL) ?? skills[0])?.id;
+  const skill = skills.some((s) => s.id === stored)
+    ? stored
+    : (skills.find((s) => s.id === DEFAULT_SKILL) ?? skills[0])?.id;
   const select = (id: string) => {
     setStored(id);
     try {
@@ -96,25 +106,49 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
   const [query, setQuery] = useState("");
   const terms = normalize(query.trim()).split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
-  const detail = useFetch(skill ? () => api.mastery(skill) : null, `mastery:${skill ?? "-"}@${version}`);
+  const detail = useFetch(
+    skill ? () => api.mastery(skill) : null,
+    `mastery:${skill ?? "-"}@${version}`,
+  );
   const d = detail.value?.id === skill ? detail.value : undefined;
 
   const groups = useMemo(() => {
     if (!d) return [];
     const byCategory = new Map<string, MasteryTask[]>();
-    for (const t of d.tasks) byCategory.set(t.category, [...(byCategory.get(t.category) ?? []), t]);
-    const ordered = d.categories.map((c) => ({ category: c, tasks: byCategory.get(c.name) ?? [] }));
+    for (const t of d.tasks)
+      byCategory.set(t.category, [...(byCategory.get(t.category) ?? []), t]);
+    const ordered = d.categories.map((c) => ({
+      category: c,
+      tasks: byCategory.get(c.name) ?? [],
+    }));
     // Any task whose category isn't listed on the skill still shows up.
     for (const [name, tasks] of byCategory)
       if (!d.categories.some((c) => c.name === name))
-        ordered.push({ category: { id: name, name: name || "Other", basePoints: tasks[0]?.points ?? 0, taskCount: tasks.length, done: 0 }, tasks });
+        ordered.push({
+          category: {
+            id: name,
+            name: name || "Other",
+            basePoints: tasks[0]?.points ?? 0,
+            taskCount: tasks.length,
+            done: 0,
+          },
+          tasks,
+        });
     return ordered.filter((g) => g.tasks.length > 0);
   }, [d]);
-  const texts = useMemo(() => new Map(d?.tasks.map((t) => [t.id, taskText(t)]) ?? []), [d]);
-  const matches = (t: MasteryTask) => terms.every((w) => texts.get(t.id)?.includes(w));
+  const texts = useMemo(
+    () => new Map(d?.tasks.map((t) => [t.id, taskText(t)]) ?? []),
+    [d],
+  );
+  const matches = (t: MasteryTask) =>
+    terms.every((w) => texts.get(t.id)?.includes(w));
   const visible = groups.map((g) => ({
     ...g,
-    shown: g.tasks.filter((t) => (!hideCompleted || t.state !== "Complete") && (!searching || matches(t))),
+    shown: g.tasks.filter(
+      (t) =>
+        (!hideCompleted || t.state !== "Complete") &&
+        (!searching || matches(t)),
+    ),
   }));
   const shownCount = visible.reduce((n, g) => n + g.shown.length, 0);
 
@@ -126,16 +160,24 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
     <section className="live-pets">
       <div className="pets-head">
         <h2 className="section-heading">Masteries</h2>
-        <div className="pets-progress" title={`${totalDone} of ${totalTasks} mastery tasks complete across all skills`}>
+        <div
+          className="pets-progress"
+          title={`${totalDone} of ${totalTasks} mastery tasks complete across all skills`}
+        >
           <div className="pets-progress-bar">
             <div className="pets-progress-fill" style={{ width: `${pct}%` }} />
           </div>
           <span className="pets-progress-label">
-            <strong>{formatNumber(totalDone)}</strong> / {formatNumber(totalTasks)}
+            <strong>{formatNumber(totalDone)}</strong> /{" "}
+            {formatNumber(totalTasks)}
           </span>
         </div>
         <label className="toggle mastery-hide-toggle">
-          <input type="checkbox" checked={hideCompleted} onChange={(e) => setHideCompleted(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={hideCompleted}
+            onChange={(e) => setHideCompleted(e.target.checked)}
+          />
           Hide completed
         </label>
       </div>
@@ -150,7 +192,13 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
               type="button"
               role="tab"
               aria-selected={active}
-              className={["mastery-skill", active ? "mastery-skill--active" : "", ready ? "mastery-skill--ready" : ""].filter(Boolean).join(" ")}
+              className={[
+                "mastery-skill",
+                active ? "mastery-skill--active" : "",
+                ready ? "mastery-skill--ready" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
               onClick={() => select(s.id)}
               title={
                 `${s.name}: ${s.tasksDone} / ${s.tasksTotal} tasks · ${s.points} / ${s.totalPoints} points` +
@@ -164,7 +212,10 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
                 {s.tasksDone}/{s.tasksTotal}
               </span>
               {ready ? (
-                <span className="mastery-skill-bang" aria-label={`${s.tasksReady} can be completed now`}>
+                <span
+                  className="mastery-skill-bang"
+                  aria-label={`${s.tasksReady} can be completed now`}
+                >
                   !
                 </span>
               ) : null}
@@ -174,7 +225,9 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
       </div>
 
       {!d ? (
-        <p className="empty-inline">{detail.error ?? "Loading mastery tasks…"}</p>
+        <p className="empty-inline">
+          {detail.error ?? "Loading mastery tasks…"}
+        </p>
       ) : (
         <>
           <div className="mastery-summary">
@@ -182,21 +235,34 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
             <div className="mastery-summary-body">
               <div className="live-stat">
                 {d.name}
-                {d.currentRank ? <span className="live-sub"> · {d.currentRank}</span> : null}
+                {d.currentRank ? (
+                  <span className="live-sub"> · {d.currentRank}</span>
+                ) : null}
               </div>
               <div className="live-sub">
                 {formatNumber(d.points)}
-                {d.pointsMax > d.points ? `–${formatNumber(d.pointsMax)}` : ""} / {formatNumber(d.totalPoints)} points · {d.tasksDone} /{" "}
+                {d.pointsMax > d.points
+                  ? `–${formatNumber(d.pointsMax)}`
+                  : ""}{" "}
+                / {formatNumber(d.totalPoints)} points · {d.tasksDone} /{" "}
                 {d.tasksTotal} tasks
                 {d.nextRank ? ` · next: ${d.nextRank}` : ""}
               </div>
             </div>
             {d.nextRank && d.progressToNext != null ? (
-              <div className="pets-progress mastery-rank-progress" title={`Progress to ${d.nextRank}`}>
+              <div
+                className="pets-progress mastery-rank-progress"
+                title={`Progress to ${d.nextRank}`}
+              >
                 <div className="pets-progress-bar">
-                  <div className="pets-progress-fill" style={{ width: `${d.progressToNext * 100}%` }} />
+                  <div
+                    className="pets-progress-fill"
+                    style={{ width: `${d.progressToNext * 100}%` }}
+                  />
                 </div>
-                <span className="pets-progress-label">{Math.round(d.progressToNext * 100)}%</span>
+                <span className="pets-progress-label">
+                  {Math.round(d.progressToNext * 100)}%
+                </span>
               </div>
             ) : null}
           </div>
@@ -215,14 +281,28 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
                 {shownCount} matching task{shownCount === 1 ? "" : "s"}
               </span>
             ) : null}
-            <div className="mastery-toolbar-btns" data-help="live.masteryCollapseAll">
-              <button type="button" className="btn btn--ghost" onClick={() => setCollapsed(new Set())}>
+            <div
+              className="mastery-toolbar-btns"
+              data-help="live.masteryCollapseAll"
+            >
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={() => setCollapsed(new Set())}
+              >
                 Expand all
               </button>
               <button
                 type="button"
                 className="btn btn--ghost"
-                onClick={() => setCollapsed(new Set([...collapsed, ...groups.map((g) => g.category.name)]))}
+                onClick={() =>
+                  setCollapsed(
+                    new Set([
+                      ...collapsed,
+                      ...groups.map((g) => g.category.name),
+                    ]),
+                  )
+                }
               >
                 Collapse all
               </button>
@@ -231,10 +311,17 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
 
           {searching && shownCount === 0 ? (
             <p className="empty-inline">
-              No {d.name} mastery task matches “{query.trim()}”{hideCompleted ? " (completed tasks are hidden)" : ""}.
+              No {d.name} mastery task matches “{query.trim()}”
+              {hideCompleted ? " (completed tasks are hidden)" : ""}.
             </p>
-          ) : !searching && hideCompleted && groups.every((g) => g.tasks.every((t) => t.state === "Complete")) ? (
-            <p className="empty-inline">Every {d.name} mastery task is complete.</p>
+          ) : !searching &&
+            hideCompleted &&
+            groups.every((g) =>
+              g.tasks.every((t) => t.state === "Complete"),
+            ) ? (
+            <p className="empty-inline">
+              Every {d.name} mastery task is complete.
+            </p>
           ) : null}
           {visible.map(({ category, tasks, shown }) => {
             const ready = tasks.filter((t) => t.ready).length;
@@ -251,17 +338,31 @@ export function MasteriesSection({ skills }: { skills: MasterySkill[] }) {
                     disabled={searching}
                     onClick={() => toggleGroup(category.name)}
                   >
-                    <span className={`mastery-group-caret${open ? " mastery-group-caret--open" : ""}`} aria-hidden>
+                    <span
+                      className={`mastery-group-caret${open ? " mastery-group-caret--open" : ""}`}
+                      aria-hidden
+                    >
                       ▸
                     </span>
                     {category.name}
                   </button>
                   <span className="pets-group-count">
-                    {tasks.filter((t) => t.state === "Complete").length} / {tasks.length}
+                    {tasks.filter((t) => t.state === "Complete").length} /{" "}
+                    {tasks.length}
                   </span>
-                  <span className="mastery-group-points">{category.basePoints} pt each</span>
-                  {searching ? <span className="mastery-group-points">· {shown.length} match{shown.length === 1 ? "" : "es"}</span> : null}
-                  {ready > 0 ? <span className="quest-tag quest-tag--ready">{ready} can complete now</span> : null}
+                  <span className="mastery-group-points">
+                    {category.basePoints} pt each
+                  </span>
+                  {searching ? (
+                    <span className="mastery-group-points">
+                      · {shown.length} match{shown.length === 1 ? "" : "es"}
+                    </span>
+                  ) : null}
+                  {ready > 0 ? (
+                    <span className="quest-tag quest-tag--ready">
+                      {ready} can complete now
+                    </span>
+                  ) : null}
                 </h3>
                 {open ? (
                   <div className="mastery-list">
@@ -288,21 +389,44 @@ const STATE_LABEL: Record<MasteryTask["state"], string> = {
 
 function TaskRow({ task: t }: { task: MasteryTask }) {
   const done = t.state === "Complete";
-  const cls = ["mastery-task", done ? "mastery-task--done" : "", t.ready ? "mastery-task--ready" : ""].filter(Boolean).join(" ");
+  // Holding the item but not able to wear it yet: no "!", a bag mark and what it needs instead.
+  const held = !done && !t.ready && !!t.equipNeeds;
+  const cls = [
+    "mastery-task",
+    done ? "mastery-task--done" : "",
+    t.ready ? "mastery-task--ready" : "",
+    held ? "mastery-task--held" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   const showProgress = !done && t.max != null && t.max > 1;
-  const owned = t.requirements.find((r) => r.kind === "trigger" && r.owned)?.owned;
+  const owned = t.requirements.find(
+    (r) => r.kind === "trigger" && r.owned,
+  )?.owned;
   const conditions = t.requirements.flatMap((r) => r.conditions);
   const [enemiesOpen, setEnemiesOpen] = useState(false);
   // Green "!" when an eligible enemy drops something never found (only while the task is still to do).
   const unfound = !done && t.enemiesWithUnfound > 0;
   return (
     <div className={cls}>
-      <span className="mastery-task-check" aria-label={STATE_LABEL[t.state]} title={STATE_LABEL[t.state]}>
-        {done ? "✓" : t.ready ? "!" : ""}
+      <span
+        className="mastery-task-check"
+        aria-label={
+          held ? "Item in your bank, can't equip it yet" : STATE_LABEL[t.state]
+        }
+        title={
+          held
+            ? `In your bank; equip it once you have ${t.equipNeeds}`
+            : STATE_LABEL[t.state]
+        }
+      >
+        {done ? "✓" : t.ready ? "!" : held ? "◔" : ""}
       </span>
       <div className="mastery-task-body">
         <div className="mastery-reqs">
-          {t.requirements.length === 0 ? <span className="quest-part-text">{t.name}</span> : null}
+          {t.requirements.length === 0 ? (
+            <span className="quest-part-text">{t.name}</span>
+          ) : null}
           {t.requirements.map((r, i) => (
             <span key={i} className="quest-part-item">
               {i > 0 ? <span className="quest-part-join">and</span> : null}
@@ -330,7 +454,10 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
               >
                 ☠ Eligible enemies
                 {unfound ? (
-                  <span className="mastery-skill-bang" aria-label={`${t.enemiesWithUnfound} with unfound loot`}>
+                  <span
+                    className="mastery-skill-bang"
+                    aria-label={`${t.enemiesWithUnfound} with unfound loot`}
+                  >
                     !
                   </span>
                 ) : null}
@@ -338,24 +465,45 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
             ) : null}
           </div>
         ) : null}
-        {enemiesOpen ? <MasteryEnemiesPopup task={t} onClose={() => setEnemiesOpen(false)} /> : null}
+        {enemiesOpen ? (
+          <MasteryEnemiesPopup task={t} onClose={() => setEnemiesOpen(false)} />
+        ) : null}
         {t.ready ? (
           <span className="mastery-task-hint">
-            In your bank{owned ? ` (×${formatNumber(owned)})` : ""} — equip it to complete
+            In your bank{owned ? ` (×${formatNumber(owned)})` : ""} — equip it
+            to complete
+          </span>
+        ) : held ? (
+          <span
+            className="mastery-task-hint mastery-task-hint--held"
+            data-help="live.masteryHeld"
+          >
+            In your bank{owned ? ` (×${formatNumber(owned)})` : ""} — equip it
+            once you have {t.equipNeeds}
           </span>
         ) : null}
       </div>
       {showProgress ? (
-        <div className="mastery-task-progress" title={`${formatNumber(t.progress ?? 0)} / ${formatNumber(t.max!)}`}>
+        <div
+          className="mastery-task-progress"
+          title={`${formatNumber(t.progress ?? 0)} / ${formatNumber(t.max!)}`}
+        >
           <div className="pet-tile-luck-bar">
-            <div className="pet-tile-luck-fill" style={{ width: `${Math.min(100, ((t.progress ?? 0) / t.max!) * 100)}%` }} />
+            <div
+              className="pet-tile-luck-fill"
+              style={{
+                width: `${Math.min(100, ((t.progress ?? 0) / t.max!) * 100)}%`,
+              }}
+            />
           </div>
           <span className="pet-tile-luck-label">
             {formatNumber(t.progress ?? 0)} / {formatNumber(t.max!)}
           </span>
         </div>
       ) : (
-        <span className="mastery-task-state">{t.ready ? "Can complete now" : STATE_LABEL[t.state]}</span>
+        <span className="mastery-task-state">
+          {t.ready ? "Can complete now" : STATE_LABEL[t.state]}
+        </span>
       )}
       <span className="mastery-task-plan">
         {done ? null : (
@@ -365,7 +513,10 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
           />
         )}
       </span>
-      <span className="mastery-task-points" title={`${t.points} mastery points`}>
+      <span
+        className="mastery-task-points"
+        title={`${t.points} mastery points`}
+      >
         +{t.points}
       </span>
     </div>
@@ -377,7 +528,8 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
  * text, the main jumpable chip, inline extras, then any trailing text.
  */
 function Requirement({ r }: { r: MasteryRequirement }) {
-  if (!r.ref && r.extras.length === 0) return <span className="quest-part-text">{r.label}</span>;
+  if (!r.ref && r.extras.length === 0)
+    return <span className="quest-part-text">{r.label}</span>;
   return (
     <span className="quest-part">
       {r.before ? <span className="quest-part-text">{r.before}</span> : null}

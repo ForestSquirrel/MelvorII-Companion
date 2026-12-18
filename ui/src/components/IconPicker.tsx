@@ -1,4 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  FloatingPortal,
+  autoUpdate,
+  flip,
+  offset,
+  shift,
+  size,
+  useFloating,
+} from "@floating-ui/react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { IconPath } from "../api/types";
 import { ItemIcon } from "./ItemIcon";
 
@@ -30,6 +46,11 @@ interface IconPickerProps {
   changed?: boolean;
   disabled?: boolean;
   title?: string;
+  /**
+   * The list floats above everything (a portal) instead of under the button in place: for pickers inside a scrolling
+   * panel or popup, which would clip it. Marked data-popover-keep, so a planner popover around it stays open.
+   */
+  portal?: boolean;
 }
 
 /** Fired when a picker opens, so any other open picker closes (only one list at a time). */
@@ -44,7 +65,19 @@ interface Placement {
 }
 
 /** A sprite button that opens a list of choices with sprites (selects can't show images). */
-export function IconPicker({ value, options, onChange, noneLabel, placeholder, variant = "row", label, changed, disabled, title }: IconPickerProps) {
+export function IconPicker({
+  value,
+  options,
+  onChange,
+  noneLabel,
+  placeholder,
+  variant = "row",
+  label,
+  changed,
+  disabled,
+  title,
+  portal = false,
+}: IconPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [place, setPlace] = useState<Placement>({ up: false, listMax: 320 });
@@ -52,15 +85,45 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
   const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const current = options.find((o) => o.id === value);
+  // Portal mode: placed by floating-ui (fixed, flipped / shifted / sized to the window); the list takes the height left.
+  const { refs, floatingStyles } = useFloating({
+    open: open && portal,
+    placement: "bottom-start",
+    strategy: "fixed",
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(4),
+      flip({ padding: MARGIN }),
+      shift({ padding: MARGIN }),
+      size({
+        padding: MARGIN,
+        apply({ availableHeight, rects, elements }) {
+          elements.floating.style.width = `${Math.max(rects.reference.width, 300)}px`;
+          elements.floating.style.setProperty(
+            "--icon-picker-room",
+            `${Math.max(MIN_LIST, availableHeight)}px`,
+          );
+        },
+      }),
+    ],
+  });
 
   useEffect(() => {
     if (!open) return;
     // Capture phase: dialogs stop mousedown from bubbling (click-outside-to-close), which would keep this list open.
     const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (
+        ref.current &&
+        !ref.current.contains(t) &&
+        !menuRef.current?.contains(t)
+      )
+        setOpen(false);
     };
     const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    const other = (e: Event) => (e as CustomEvent<HTMLDivElement | null>).detail !== ref.current && setOpen(false);
+    const other = (e: Event) =>
+      (e as CustomEvent<HTMLDivElement | null>).detail !== ref.current &&
+      setOpen(false);
     document.addEventListener("mousedown", close, true);
     document.addEventListener("keydown", esc);
     window.addEventListener(OPEN_EVENT, other);
@@ -73,25 +136,35 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
 
   // Fit the list in the window: measured once open, before paint (and again when the window is resized).
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || portal) return;
     const fit = () => {
-      const menu = menuRef.current, list = listRef.current;
+      const menu = menuRef.current,
+        list = listRef.current;
       const anchor = menu?.offsetParent?.getBoundingClientRect();
       if (!menu || !list || !anchor) return;
       const chrome = menu.offsetHeight - list.offsetHeight; // title, search box, padding
       const below = window.innerHeight - anchor.bottom - 4 - MARGIN - chrome;
       const above = anchor.top - 4 - MARGIN - chrome;
       const up = below < Math.min(MIN_LIST, list.scrollHeight) && above > below;
-      setPlace({ up, listMax: Math.max(60, Math.min(320, up ? above : below)) });
+      setPlace({
+        up,
+        listMax: Math.max(60, Math.min(320, up ? above : below)),
+      });
     };
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, [open]);
+  }, [open, portal]);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? options.filter((o) => o.name.toLowerCase().includes(q) || (o.group ?? "").toLowerCase().includes(q)) : options;
+    return q
+      ? options.filter(
+          (o) =>
+            o.name.toLowerCase().includes(q) ||
+            (o.group ?? "").toLowerCase().includes(q),
+        )
+      : options;
   }, [options, query]);
 
   const pick = (id: string | undefined) => {
@@ -100,85 +173,171 @@ export function IconPicker({ value, options, onChange, noneLabel, placeholder, v
     setQuery("");
   };
 
-  const classes = ["icon-picker", `icon-picker--${variant}`, changed ? "icon-picker--changed" : "", open ? "icon-picker--open" : ""]
+  const classes = [
+    "icon-picker",
+    `icon-picker--${variant}`,
+    changed ? "icon-picker--changed" : "",
+    open ? "icon-picker--open" : "",
+  ]
     .filter(Boolean)
     .join(" ");
   return (
     <div className={classes} ref={ref}>
       <button
+        ref={refs.setReference}
         type="button"
         className="icon-picker-button"
         disabled={disabled}
-        title={title ?? (current ? `${label ? `${label}: ` : ""}${current.name}` : label)}
+        title={
+          title ??
+          (current ? `${label ? `${label}: ` : ""}${current.name}` : label)
+        }
         onClick={() => {
-          if (!open) window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: ref.current }));
+          if (!open)
+            window.dispatchEvent(
+              new CustomEvent(OPEN_EVENT, { detail: ref.current }),
+            );
           setOpen(!open);
         }}
       >
         {variant === "tile" ? (
           <>
-            {current ? <ItemIcon icon={current.icon} name={current.name} size={34} /> : <span className="icon-picker-empty" />}
+            {current ? (
+              <ItemIcon icon={current.icon} name={current.name} size={34} />
+            ) : (
+              <span className="icon-picker-empty" />
+            )}
             <span className="icon-picker-label">{label}</span>
           </>
         ) : (
           <>
-            {current ? <ItemIcon icon={current.icon} name={current.name} size={22} /> : <span className="icon-picker-empty icon-picker-empty--small" />}
+            {current ? (
+              <ItemIcon icon={current.icon} name={current.name} size={22} />
+            ) : (
+              <span className="icon-picker-empty icon-picker-empty--small" />
+            )}
             <span className="icon-picker-text">
-              <span className="icon-picker-name">{current?.name ?? placeholder ?? noneLabel ?? "Choose…"}</span>
-              {current?.sub ? <span className="icon-picker-sub">{current.sub}</span> : null}
+              <span className="icon-picker-name">
+                {current?.name ?? placeholder ?? noneLabel ?? "Choose…"}
+              </span>
+              {current?.sub ? (
+                <span className="icon-picker-sub">{current.sub}</span>
+              ) : null}
             </span>
             <span className="icon-picker-caret">▾</span>
           </>
         )}
       </button>
       {open ? (
-        <div ref={menuRef} className={place.up ? "icon-picker-menu icon-picker-menu--up" : "icon-picker-menu"} role="listbox">
-          {label && variant === "tile" ? <div className="icon-picker-menu-title">{label}</div> : null}
-          {options.length > 10 ? (
-            <input className="input icon-picker-search" autoFocus placeholder="Search…" value={query} onChange={(e) => setQuery(e.target.value)} />
-          ) : null}
-          <div ref={listRef} className="icon-picker-list" style={{ maxHeight: place.listMax }}>
-            {noneLabel !== undefined ? (
-              <button type="button" className={value ? "icon-picker-option" : "icon-picker-option icon-picker-option--on"} onClick={() => pick(undefined)}>
-                <span className="icon-picker-empty icon-picker-empty--small" />
-                <span className="icon-picker-text">
-                  <span className="icon-picker-name">{noneLabel}</span>
-                </span>
-              </button>
+        <Float portal={portal}>
+          <div
+            ref={(node) => {
+              menuRef.current = node;
+              if (portal) refs.setFloating(node);
+            }}
+            className={
+              portal
+                ? "icon-picker-menu icon-picker-menu--floating"
+                : place.up
+                  ? "icon-picker-menu icon-picker-menu--up"
+                  : "icon-picker-menu"
+            }
+            style={portal ? floatingStyles : undefined}
+            data-popover-keep={portal || undefined}
+            role="listbox"
+          >
+            {label && variant === "tile" ? (
+              <div className="icon-picker-menu-title">{label}</div>
             ) : null}
-            {shown.map((o, i) => [
-              o.group && o.group !== shown[i - 1]?.group ? (
-                <div className="icon-picker-group" key={`g-${o.group}`}>
-                  {o.group}
-                </div>
-              ) : null,
-              <button
-                key={o.id}
-                type="button"
-                role="option"
-                aria-selected={o.id === value}
-                className={["icon-picker-option", o.id === value ? "icon-picker-option--on" : "", o.dim ? "icon-picker-option--dim" : ""].filter(Boolean).join(" ")}
-                onClick={() => pick(o.id)}
-              >
-                <ItemIcon icon={o.icon} name={o.name} size={26} />
-                <span className="icon-picker-text">
-                  <span className="icon-picker-name">{o.name}</span>
-                  {o.sub ? <span className="icon-picker-sub">{o.sub}</span> : null}
-                </span>
-              </button>,
-            ])}
-            {shown.length === 0 ? <p className="empty-inline">Nothing matches.</p> : null}
+            {options.length > 10 ? (
+              <input
+                className="input icon-picker-search"
+                autoFocus
+                placeholder="Search…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            ) : null}
+            <div
+              ref={listRef}
+              className="icon-picker-list"
+              style={portal ? undefined : { maxHeight: place.listMax }}
+            >
+              {noneLabel !== undefined ? (
+                <button
+                  type="button"
+                  className={
+                    value
+                      ? "icon-picker-option"
+                      : "icon-picker-option icon-picker-option--on"
+                  }
+                  onClick={() => pick(undefined)}
+                >
+                  <span className="icon-picker-empty icon-picker-empty--small" />
+                  <span className="icon-picker-text">
+                    <span className="icon-picker-name">{noneLabel}</span>
+                  </span>
+                </button>
+              ) : null}
+              {shown.map((o, i) => [
+                o.group && o.group !== shown[i - 1]?.group ? (
+                  <div className="icon-picker-group" key={`g-${o.group}`}>
+                    {o.group}
+                  </div>
+                ) : null,
+                <button
+                  key={o.id}
+                  type="button"
+                  role="option"
+                  aria-selected={o.id === value}
+                  className={[
+                    "icon-picker-option",
+                    o.id === value ? "icon-picker-option--on" : "",
+                    o.dim ? "icon-picker-option--dim" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onClick={() => pick(o.id)}
+                >
+                  <ItemIcon icon={o.icon} name={o.name} size={26} />
+                  <span className="icon-picker-text">
+                    <span className="icon-picker-name">{o.name}</span>
+                    {o.sub ? (
+                      <span className="icon-picker-sub">{o.sub}</span>
+                    ) : null}
+                  </span>
+                </button>,
+              ])}
+              {shown.length === 0 ? (
+                <p className="empty-inline">Nothing matches.</p>
+              ) : null}
+            </div>
           </div>
-        </div>
+        </Float>
       ) : null}
     </div>
   );
 }
 
+/** The open list: in a portal (floating above everything) or in place. */
+function Float({ portal, children }: { portal: boolean; children: ReactNode }) {
+  return portal ? <FloatingPortal>{children}</FloatingPortal> : <>{children}</>;
+}
+
 /** An item choice; a trailing "(N in bank)" in its name becomes the second line. */
-export function itemChoice(c: { id: string; name: string; icon?: string }): IconOption {
+export function itemChoice(c: {
+  id: string;
+  name: string;
+  icon?: string;
+}): IconOption {
   const m = /^(.*) \(([\d,.\s]+) in bank\)$/.exec(c.name);
   return m
-    ? { id: c.id, name: m[1], icon: c.icon, sub: `${m[2]} in bank`, dim: /^0$/.test(m[2].trim()) }
+    ? {
+        id: c.id,
+        name: m[1],
+        icon: c.icon,
+        sub: `${m[2]} in bank`,
+        dim: /^0$/.test(m[2].trim()),
+      }
     : { id: c.id, name: c.name, icon: c.icon };
 }

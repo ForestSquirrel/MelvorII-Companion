@@ -3847,6 +3847,15 @@ button.sync-badge:focus-visible,
   box-shadow: var(--shadow);
 }
 
+/* Portal mode: placed by floating-ui (inline position / width); the list scrolls in the room left below the search box. */
+.icon-picker-menu--floating {
+  z-index: 1000;
+}
+
+.icon-picker-menu--floating .icon-picker-list {
+  max-height: min(320px, calc(var(--icon-picker-room, 320px) - 64px));
+}
+
 .icon-picker-menu--up {
   top: auto;
   bottom: calc(100% + 4px);
@@ -5522,6 +5531,14 @@ button.sync-badge:focus-visible,
 .mastery-task-hint {
   color: var(--good);
   font-size: 11.5px;
+}
+
+.mastery-task-hint--held {
+  color: var(--text-muted);
+}
+
+.mastery-task--held .mastery-task-check {
+  color: var(--text-muted);
 }
 
 .mastery-task-state {
@@ -8247,6 +8264,53 @@ button.sync-badge:focus-visible,
 }
 
 .planner-step-sub {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.planner-qty-more {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.planner-qty-more:hover {
+  text-decoration: underline;
+}
+
+.planner-stretches {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 2px;
+  padding: 6px 0 0 10px;
+  border-left: 2px solid var(--border);
+  list-style: none;
+}
+
+.planner-stretch-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.planner-stretch-facts {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.planner-stretch-why {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-style: italic;
+}
+
+.planner-stretch-route {
+  margin-top: 4px;
   color: var(--text-muted);
   font-size: 11.5px;
 }

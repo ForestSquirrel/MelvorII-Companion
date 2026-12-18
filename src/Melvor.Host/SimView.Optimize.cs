@@ -22,6 +22,23 @@ public sealed record OptimizeRequest(
     string? Stance, string? Style, Dictionary<string, string?>? Toolbelt, string Prayers = "search", string Imbuement = "search",
     bool NonConsumableToolbelt = false, string? Spell = null);
 
+/// <summary>
+/// The planner's loadout search settings (as in <see cref="OptimizeRequest"/>): prayers and the imbuement "search" (best of the
+/// ones you unlocked) or "none"; NonConsumableToolbelt: only toolbelt items never used up. Always items you own.
+/// </summary>
+public sealed record PlanLoadoutDto(string Prayers = "search", string Imbuement = "search", bool NonConsumableToolbelt = false)
+{
+    public static readonly PlanLoadoutDto Default = new();
+
+    /// <summary>Unknown modes read as "search".</summary>
+    public PlanLoadoutDto Normalized() => this with { Prayers = Mode(Prayers), Imbuement = Mode(Imbuement) };
+
+    /// <summary>For cache keys: searches with different settings differ.</summary>
+    public string Key => $"{Mode(Prayers)}/{Mode(Imbuement)}/{(NonConsumableToolbelt ? "nc" : "all")}";
+
+    private static string Mode(string? m) => m == "none" ? "none" : "search";
+}
+
 public sealed record OptimizeCandidateDto(
     IReadOnlyDictionary<string, string> Equipment, IReadOnlyList<ObjectRefDto> Items, ObjectRefDto Stance, ObjectRefDto? Spell,
     IReadOnlyDictionary<string, string> Toolbelt, IReadOnlyList<ObjectRefDto> ToolbeltItems, IReadOnlyList<ObjectRefDto> Prayers, ObjectRefDto? Imbuement,
@@ -51,15 +68,18 @@ internal sealed partial class SimView
     /// <summary>
     /// The planner's "find best loadout" for one enemy: items you own, slots you haven't unlocked kept empty, best by kills
     /// per hour (<paramref name="bigHitAt"/>: by hits per hour of at least that damage); <paramref name="style"/> / <paramref name="stance"/>:
-    /// only that combat style or attack stance (null: any); <paramref name="exclude"/>: items it may not use (see <see cref="CombatOptimizer.Without"/>).
+    /// only that combat style or attack stance (null: any); <paramref name="exclude"/>: items it may not use (see <see cref="CombatOptimizer.Without"/>);
+    /// <paramref name="settings"/>: the plan's loadout settings (null: defaults).
     /// The loadout and its simulated run (kills, drops, uses, XP per hour); null when nothing can fight it.
     /// </summary>
     internal (OptimizeCandidateDto Loadout, RunSummary Run)? BestLoadout(string enemyId, Action<OptimizerProgress>? progress, CancellationToken cancel,
-        string? style = null, string? stance = null, int? bigHitAt = null, IReadOnlySet<string>? exclude = null)
+        string? style = null, string? stance = null, int? bigHitAt = null, IReadOnlySet<string>? exclude = null, PlanLoadoutDto? settings = null)
     {
         var t = Target(enemyId);
         if (t is null) return null;
-        var ctx = PrepareOptimizer(new OptimizeRequest(enemyId, null, "owned", false, LockedSlotPins(), stance, style, null), t.Value.Enemy, t.Value.Area);
+        var s = (settings ?? PlanLoadoutDto.Default).Normalized();
+        var ctx = PrepareOptimizer(new OptimizeRequest(enemyId, null, "owned", false, LockedSlotPins(), stance, style, null, s.Prayers, s.Imbuement,
+            s.NonConsumableToolbelt), t.Value.Enemy, t.Value.Area);
         var input = exclude is { Count: > 0 } ? CombatOptimizer.Without(ctx.Input, exclude) : ctx.Input;
         var best = CombatOptimizer.Find(input with { BigHitAt = bigHitAt }, cancel, progress).Best.FirstOrDefault();
         return best is null ? null : (CandidateDto(best, ctx), best.Run);

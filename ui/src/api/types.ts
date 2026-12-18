@@ -1507,6 +1507,8 @@ export interface MasteryTask {
   hasEnemies: boolean;
   /** Eligible enemies that drop an item the save has never found. */
   enemiesWithUnfound: number;
+  /** All that's left is equipping an item the bank holds, but you can't equip it yet: what it needs ("Defence level 60"). */
+  equipNeeds?: string;
 }
 
 export interface MasteryRank {
@@ -1637,6 +1639,11 @@ export interface PlanSegment {
   bankInputs?: boolean;
   /** The row without the toolbelt's consumables (potions, tools). */
   noPotion?: boolean;
+  /** What this stretch makes and spends. */
+  makes?: PlanQuantity[];
+  uses?: PlanQuantity[];
+  /** Why the plan switched to this stretch from the one before ("Thug unlocks at level 44"); absent for the first. */
+  reason?: string;
 }
 
 /**
@@ -1831,6 +1838,16 @@ export interface PlanPassive {
 export interface PlanUpkeep {
   kind: string;
   items: PlanQuantity[];
+}
+
+/**
+ * The planner's loadout search settings (every best-loadout and training search a plan makes; always items you own):
+ * prayers and imbuement "search" (best you unlocked) or "none"; nonConsumableToolbelt: only toolbelt items never used up.
+ */
+export interface PlanLoadout {
+  prayers: "search" | "none";
+  imbuement: "search" | "none";
+  nonConsumableToolbelt: boolean;
 }
 
 /** Farming for the plan: compost (none unless chosen), plots per category id (missing: every unlocked one). */

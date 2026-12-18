@@ -168,9 +168,10 @@ internal sealed partial class SimView
     /// The planner's combat spot: the best training spot for these skills (items you have, the save's gear as the
     /// base), with its enemy, loadout and XP per hour per skill (Prayer included); null when there is no spot.
     /// </summary>
-    internal TrainSpotDto? TrainingSpot(IReadOnlyList<string> skills, Action<string, int, int>? progress, CancellationToken cancel)
+    internal TrainSpotDto? TrainingSpot(IReadOnlyList<string> skills, Action<string, int, int>? progress, CancellationToken cancel,
+        PlanLoadoutDto? settings = null)
     {
-        var (input, ctx, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, LockedSlotPins(), null, Simulate: 6));
+        var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings));
         var best = CombatTrainer.Run(input, progress is null ? null : p => progress(p.Phase, p.Done, p.Total), cancel).Spots.FirstOrDefault();
         return best is null ? null : SpotDto(best, ctx);
     }
@@ -179,11 +180,19 @@ internal sealed partial class SimView
     /// The planner's training spot searched again on the same enemy without some items (consumables the bank is short of);
     /// null when nothing fights it then.
     /// </summary>
-    internal TrainSpotDto? TrainingSpotWithout(IReadOnlyList<string> skills, TrainingTarget target, IReadOnlySet<string> exclude, CancellationToken cancel)
+    internal TrainSpotDto? TrainingSpotWithout(IReadOnlyList<string> skills, TrainingTarget target, IReadOnlySet<string> exclude, CancellationToken cancel,
+        PlanLoadoutDto? settings = null)
     {
-        var (input, ctx, _) = PrepareTraining(new TrainRequest(skills, null, "owned", false, LockedSlotPins(), null, Simulate: 6));
+        var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings));
         var best = CombatTrainer.Best(input with { Template = CombatOptimizer.Without(input.Template, exclude) }, target, cancel);
         return best is null ? null : SpotDto(new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0), ctx);
+    }
+
+    /// <summary>The planner's training search: items you own, locked slots pinned empty, the plan's loadout settings.</summary>
+    private TrainRequest PlanTrainRequest(IReadOnlyList<string> skills, PlanLoadoutDto? settings)
+    {
+        var s = (settings ?? PlanLoadoutDto.Default).Normalized();
+        return new TrainRequest(skills, null, "owned", false, LockedSlotPins(), null, s.Prayers, s.Imbuement, s.NonConsumableToolbelt, Simulate: 6);
     }
 
     /// <summary>

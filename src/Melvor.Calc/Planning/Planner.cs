@@ -83,9 +83,11 @@ public sealed class Planner
     {
         var steps = new List<PlanStep>();
         _killGoals = goals.OfType<KillGoal>().ToList();
+        foreach (var g in goals.OfType<ItemGoal>()) Want(g.ItemId, g.Quantity);
         for (int i = 0; i < goals.Count; i++)
         {
             _cancel.ThrowIfCancellationRequested();
+            if (goals[i] is ItemGoal ig) Want(ig.ItemId, -ig.Quantity);
             int at = i;
             _inner = progress is null ? null : (phase, done, total) => progress(new PlanProgress(at, goals.Count, phase, done, total));
             _overnight = goals[i].Overnight ?? _planOvernight;
@@ -423,7 +425,7 @@ public sealed class Planner
             if (stop is Stop.Technique tt && Math.Abs(target - _tech.GetValueOrDefault(tt.Id)) <= 1e-7 * Math.Max(1, target))
                 _tech[tt.Id] = Math.Max(_tech.GetValueOrDefault(tt.Id), target);
             AddSegment(step, new PlanSegment(skillKey, row.RowId, row.Name, level, Level(newXp), row.XpPerHour, hours, row.ActionsPerHour * hours,
-                bankInputs, row.Variant));
+                bankInputs, row.Variant, Times(row.Gives, hours), Times(row.Costs, hours), SwitchReason(step, skillKey, row, level, xp, bankInputs)));
         }
         double endXp = _xp.GetValueOrDefault(entity);
         if (endXp != startXp) AddSkill(step, entity, startXp, endXp);
@@ -518,6 +520,7 @@ public sealed class Planner
             into.Segments[i] = a with
             {
                 FromLevel = Math.Min(a.FromLevel, seg.FromLevel), ToLevel = Math.Max(a.ToLevel, seg.ToLevel), Hours = hours, Actions = a.Actions + seg.Actions,
+                Gives = PlanSegment.Plus(a.Gives, seg.Gives), Costs = PlanSegment.Plus(a.Costs, seg.Costs),
                 XpPerHour = hours > 0 ? (a.XpPerHour * a.Hours + seg.XpPerHour * seg.Hours) / hours : seg.XpPerHour,
             };
         }
@@ -587,6 +590,42 @@ public sealed class Planner
     }
 
     /// <summary>Adds a segment, merged into the previous one when it is the same row and setup (levels just extend).</summary>
+    /// <summary>A row's rates per hour over <paramref name="hours"/> (positive quantities only).</summary>
+    private static Dictionary<string, double> Times(IReadOnlyDictionary<string, double> perHour, double hours) =>
+        perHour.Where(kv => kv.Value > 0 && kv.Value * hours > 0).ToDictionary(kv => kv.Key, kv => kv.Value * hours, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Why a stretch of <paramref name="row"/> at <paramref name="level"/> follows the step's last one of the same skill (null:
+    /// the first, or the same setup going on): it unlocks at this level, the bank's inputs ran out, the toolbelt's
+    /// consumables pay (or not) from here, the bank stock the last stretch ran on won't take it another level, or it is simply faster in total
+    /// time from here.
+    /// </summary>
+    private string? SwitchReason(PlanStep step, string skillKey, PlanRow row, int level, double xp, bool? bankInputs)
+    {
+        if (step.Segments.Count == 0 || step.Segments[^1] is not { } prev || prev.Skill != skillKey) return null;
+        // The last stretch ran on the bank's stock, and what is left of it won't take that action to the next level: that,
+        // not speed, ends it.
+        var gone = new List<string>();
+        if (prev.BankInputs == true && prev.RowId != row.RowId && prev.Hours > 0 && prev.XpPerHour > 0 && level < LevelCap)
+        {
+            double hoursToNext = Math.Max(0, ExperienceTable.XpForLevel(level + 1) - xp) / prev.XpPerHour;
+            foreach (var (id, q) in prev.Costs ?? new Dictionary<string, double>())
+                if (!_lists.Free.Contains(id) && _bank.GetValueOrDefault(id) < Math.Max(1, q / prev.Hours * hoursToNext * (1 - 1e-9)))
+                    gone.Add(_rates.ItemName(id));
+        }
+        bool unlocks = prev.RowId != row.RowId && row.LevelRequired == level && level > prev.FromLevel;
+        if (gone.Count > 0 && !unlocks) return $"The bank's {string.Join(", ", gone)} runs short for another level";
+        if (prev.RowId == row.RowId)
+        {
+            if (prev.Variant != row.Variant)
+                return row.Variant == PlanRow.NoPotion ? $"Without the toolbelt's consumables from level {level}: faster in total time"
+                    : $"With the toolbelt's consumables from level {level}: faster in total time";
+            return prev.BankInputs == true && bankInputs == false ? "The bank's inputs ran out: the rest are got first" : null;
+        }
+        return unlocks ? $"{row.Name} unlocks at level {level}"
+            : $"Faster in total time from level {level}";
+    }
+
     private static void AddSegment(PlanStep step, PlanSegment seg)
     {
         // A sliver (under one action) joins its neighbour of the same row whatever its inputs came from.
@@ -599,6 +638,7 @@ public sealed class Planner
             {
                 ToLevel = seg.ToLevel, Hours = hours, XpPerHour = xpRate, Actions = last.Actions + seg.Actions,
                 BankInputs = last.Actions >= seg.Actions ? last.BankInputs : seg.BankInputs,
+                Gives = PlanSegment.Plus(last.Gives, seg.Gives), Costs = PlanSegment.Plus(last.Costs, seg.Costs),
             };
         }
         else step.Segments.Add(seg);
@@ -809,6 +849,40 @@ public sealed class Planner
             .OrderByDescending(o => o.Available).ThenBy(o => o.HoursPerUnit ?? double.PositiveInfinity).ThenByDescending(o => o.PerHour);
     }
 
+    /// <summary>
+    /// Items the plan will still ask for: item goals not planned yet and inputs not got yet (item id → quantity). A row that
+    /// makes several items is credited for the others this covers (<see cref="CoProductCredit"/>).
+    /// </summary>
+    private readonly Dictionary<string, double> _wanted = new(StringComparer.Ordinal);
+
+    private void Want(string itemId, double q)
+    {
+        double v = _wanted.GetValueOrDefault(itemId) + q;
+        if (v > 1e-9) _wanted[itemId] = v;
+        else _wanted.Remove(itemId);
+    }
+
+    /// <summary>What of an item the plan still wants beyond the bank.</summary>
+    private double Outstanding(string itemId) => Math.Max(0, _wanted.GetValueOrDefault(itemId) - Math.Max(0, _bank.GetValueOrDefault(itemId)));
+
+    /// <summary>
+    /// Hours per unit of <paramref name="itemId"/> a row saves by also making other items the plan still wants (a Steam Rune
+    /// Pack's Water Runes when Fire Runes are being got and Water Runes are wanted later): each such item per unit (up to
+    /// what is wanted, over <paramref name="need"/> units) times its own hours per unit from scratch.
+    /// </summary>
+    private double CoProductCredit(PlanRow row, string itemId, double rate, double need)
+    {
+        double credit = 0;
+        foreach (var (y, perHour) in row.Gives)
+        {
+            if (y == itemId || !(perHour > 0) || row.Costs.ContainsKey(y) || _lists.Free.Contains(y) || _lists.Banned.Contains(y)) continue;
+            double wanted = Outstanding(y);
+            if (wanted <= 1e-9 || _rates.UnitHours(y) is not { } h || !double.IsFinite(h) || h <= 0) continue;
+            credit += Math.Min(perHour / rate, wanted / Math.Max(need, 1e-9)) * h;
+        }
+        return credit;
+    }
+
     /// <summary>A row with the toolbelt's consumables is taken over the same row without them only when this much faster.</summary>
     private const double ConsumableMargin = 1.05;
 
@@ -835,6 +909,8 @@ public sealed class Planner
                 // A setup that spends an item already on this chain (a chisel to make the chisel) can't be used.
                 double h = rate > 0 && (visiting is null || !r0.Costs.Keys.Any(visiting.Contains))
                     ? UnitCost(1 / rate, r0.Costs.Select(kv => (kv.Key, kv.Value / rate)), need) : double.PositiveInfinity;
+                // Other items it makes that the plan still wants count for their own hours saved.
+                if (double.IsFinite(h)) h = Math.Max(0, h - CoProductCredit(r0, itemId, rate, need));
                 // Toolbelt consumables must earn their place: a setup that needs them wins only when clearly faster
                 // (a deep chain of tools for a hair of speed isn't worth planning).
                 double judged = r0.Variant is null ? h * ConsumableMargin : h;
@@ -1051,6 +1127,7 @@ public sealed class Planner
         visiting.Add(itemId);
         try
         {
+            var extras = CoProducts(row, itemId, need);
             // Inputs first, for the amount the current rates need (more preservation later only leaves some over).
             double perUnitHours = 1 / row.Gives[itemId];
             GetInputs(step, goalId, row.Costs.Select(kv => (kv.Key, kv.Value * perUnitHours * need)), depth, visiting);
@@ -1058,9 +1135,33 @@ public sealed class Planner
             RunSkill(step, skill, new Stop.Made(itemId, need), (rows, _) =>
                 rows.FirstOrDefault(r => r.RowId == row.RowId && r.Variant == row.Variant && r.Unlocked) is { } r && r.Gives.GetValueOrDefault(itemId) > 0 ? r : null);
             if (row.Variant == PlanRow.NoPotion) step.Notes.Add("Faster in total time without the toolbelt's consumables (potions, tools…).");
+            bool chosen = _sources?.GetValueOrDefault(itemId) == pick.Key;
+            foreach (var (y, made, wanted) in extras)
+            {
+                if (wanted > 1e-9)
+                    step.Notes.Add($"Also makes about {made:N0} {_rates.ItemName(y)}: to the bank, for later goals and inputs that still need {wanted:N0}.");
+                else if (chosen && made >= 0.1 * need)
+                    step.Notes.Add($"Also makes about {made:N0} {_rates.ItemName(y)}, which no later goal needs (an earlier goal may have made its own: "
+                        + "put this goal first to use them).");
+            }
         }
         finally { visiting.Remove(itemId); }
         return step;
+    }
+
+    /// <summary>The other items <paramref name="need"/> units of a row's item make (an input it spends is left out), with what the plan still wants of each.</summary>
+    private List<(string Id, double Made, double Wanted)> CoProducts(PlanRow row, string itemId, double need)
+    {
+        double rate = row.Gives.GetValueOrDefault(itemId);
+        var list = new List<(string, double, double)>();
+        if (!(rate > 0)) return list;
+        foreach (var (y, perHour) in row.Gives)
+        {
+            if (y == itemId || !(perHour > 0) || row.Costs.ContainsKey(y)) continue;
+            double made = perHour / rate * need;
+            if (made >= 1) list.Add((y, made, Outstanding(y)));
+        }
+        return list;
     }
 
     /// <summary>
@@ -1071,9 +1172,12 @@ public sealed class Planner
     private void GetInputs(PlanStep step, string goalId, IEnumerable<(string Id, double Quantity)> inputs, int depth, HashSet<string> visiting)
     {
         var reserved = new Dictionary<string, double>(StringComparer.Ordinal);
-        foreach (var (input, q) in inputs)
+        // Every input is wanted until got: one's row can then be credited for making another (see CoProductCredit).
+        var list = inputs.Where(x => x.Quantity > 0 && !_lists.Free.Contains(x.Id)).ToList();
+        foreach (var (input, q) in list) Want(input, q);
+        foreach (var (input, q) in list)
         {
-            if (q <= 0 || _lists.Free.Contains(input)) continue;
+            Want(input, -q);
             double inBank = Math.Max(0, _bank.GetValueOrDefault(input));
             if (q - inBank > 1e-9)
             {
@@ -1322,10 +1426,13 @@ public sealed class Planner
                 : $"None of the eligible enemies you can reach is killed with the best loadout you own{StyleText(g)}.");
             return step;
         }
-        step.Title = $"{step.Title}: {best.Name}";
-        step.Notes.Add(fights.Count > 1
-            ? $"{best.Name}: the fastest of {fights.Count} likely enemies searched (of {g.Enemies.Count} eligible){StyleText(g)}."
-            : $"{best.Name}{StyleText(g)}.");
+        // A goal named after its one enemy (added by hand) already says which.
+        bool named = g.Enemies.Count == 1 && g.Label == best.Name;
+        if (!named) step.Title = $"{step.Title}: {best.Name}";
+        if (fights.Count > 1)
+            step.Notes.Add($"{best.Name}: the fastest of {fights.Count} likely enemies searched (of {g.Enemies.Count} eligible){StyleText(g)}.");
+        else if (!named || StyleText(g).Length > 0)
+            step.Notes.Add(named ? $"Fought{StyleText(g)}." : $"{best.Name}{StyleText(g)}.");
         Fight(step, best, bestHours, g.Id, 0, []);
         return step;
 

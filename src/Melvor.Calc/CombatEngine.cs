@@ -42,6 +42,11 @@ public sealed class CombatTally
     public readonly Dictionary<string, double> Healed = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Xp = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Drops = new(StringComparer.Ordinal);
+    /// <summary>
+    /// What the rolls in <see cref="Drops"/> are worth on average (each roll's chance × mean quantity × doubling): no luck in
+    /// it, so a short run's rate of a rare drop is its drop rate, not the few it happened to roll (see <see cref="RunSummary.DropsPerHour"/>).
+    /// </summary>
+    public readonly Dictionary<string, double> ExpectedDrops = new(StringComparer.Ordinal);
     /// <summary>How many kills dropped each item (not the quantity).</summary>
     public readonly Dictionary<string, long> DropEvents = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Used = new(StringComparer.Ordinal);
@@ -773,6 +778,7 @@ public sealed class CombatEngine
             AddXp(SlayerEntity, times * (baseMaxHp / 8.0 + 4.0 + st.XpFlat) * (1 + st.XpPct));
             long coins = Math.Max(1L, (long)(0.1 * Math.Pow(baseMaxHp, 1.15) * (1 + st.CoinPct) + st.CoinFlat)) * times;
             CombatTally.Add(Tally.Drops, SlayerCoins, coins);
+            CombatTally.Add(Tally.ExpectedDrops, SlayerCoins, coins);
             Tally.SlayerTaskKills += times;
             if (master is not null && left != int.MaxValue)
             {
@@ -859,6 +865,7 @@ public sealed class CombatEngine
     /// <summary>CombatLootComponent.ProvideDrops (enemy drops or a dungeon's rewards).</summary>
     private void RollDrops(JsonElement d)
     {
+        AddExpectedDrops(d);
         bool doubling = Roll(_itemDoubling);
         void Item(string id, int qty)
         {
@@ -901,6 +908,35 @@ public sealed class CombatEngine
                     CombatTally.Add(Tally.Drops, id, q);
                     Tally.DropEvents[id] = Tally.DropEvents.GetValueOrDefault(id) + 1;
                 }
+    }
+
+    /// <summary>The expected value of one <see cref="RollDrops"/> into <see cref="CombatTally.ExpectedDrops"/> (rolls no dice).</summary>
+    private void AddExpectedDrops(JsonElement d)
+    {
+        double itemX = 1 + Math.Clamp(_itemDoubling, 0, 1), currencyX = 1 + Math.Clamp(_currencyDoubling, 0, 1);
+        double Mean(JsonElement x) => (Math.Floor(ActionCtx.Num(x, "MinQuantity")) + Math.Max(Math.Floor(ActionCtx.Num(x, "MinQuantity")), Math.Floor(ActionCtx.Num(x, "MaxQuantity")))) / 2;
+        void Item(string id, double qty)
+        {
+            if (_data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
+                && c.TryGetProperty("MelvorBase:Bury", out _)) qty *= 1 + Math.Clamp(_buriableDoubling, 0, 1);
+            CombatTally.Add(Tally.ExpectedDrops, id, qty * itemX);
+        }
+        if (d.TryGetProperty("FixedItems", out var fi))
+            foreach (var x in fi.EnumerateArray())
+                if (ActionCtx.Str(x, "Item") is { } id) Item(id, Mean(x));
+        if (d.TryGetProperty("ItemTables", out var it))
+            foreach (var t in it.EnumerateArray())
+            {
+                double chance = Math.Clamp(ActionCtx.Num(t, "Chance"), 0, 1);
+                if (chance <= 0 || !t.TryGetProperty("Table", out var tab)) continue;
+                double total = tab.EnumerateArray().Sum(x => ActionCtx.Num(x, "Weight"));
+                if (total <= 0) continue;
+                foreach (var x in tab.EnumerateArray())
+                    if (ActionCtx.Str(x, "Item") is { } id) Item(id, chance * ActionCtx.Num(x, "Weight") / total * Mean(x));
+            }
+        if (d.TryGetProperty("FixedCurrencies", out var fc))
+            foreach (var x in fc.EnumerateArray())
+                if (ActionCtx.Str(x, "Currency") is { } id) CombatTally.Add(Tally.ExpectedDrops, id, Mean(x) * currencyX);
     }
 
     // ---------------------------------------------------------------- turns

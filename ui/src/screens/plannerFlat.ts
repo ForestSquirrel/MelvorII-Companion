@@ -21,15 +21,19 @@ export interface FlatLive {
   startBank: Record<string, number>;
   action?: string;
   /** Tracked progress (see LiveInfo.track): when present, a row's share is its steps' tracked shares. */
-  track?: { nodes: Record<string, number>; pathOf: (s: PlanStep) => string | undefined };
+  track?: {
+    nodes: Record<string, number>;
+    pathOf: (s: PlanStep) => string | undefined;
+  };
 }
-
 
 export interface FlatRow {
   key: string;
   kind: "action" | "fight" | "train" | "missing";
   title: string;
   firstSeg?: Segment;
+  /** The calculator stretches this row runs, in plan order (a level goal that switches actions has several). */
+  segs: Segment[];
   enemy?: EnemyRef;
   /** The plan steps merged into this row, in plan order. */
   steps: PlanStep[];
@@ -48,31 +52,70 @@ export interface FlatRow {
 }
 
 function addAll(map: Map<string, PlanQuantity>, list: PlanQuantity[]) {
-  for (const q of list) map.set(q.item.id, { item: q.item, quantity: (map.get(q.item.id)?.quantity ?? 0) + q.quantity });
+  for (const q of list)
+    map.set(q.item.id, {
+      item: q.item,
+      quantity: (map.get(q.item.id)?.quantity ?? 0) + q.quantity,
+    });
 }
 
 /** What a step does itself (not its children); null for steps that only group their children. */
-function ownKind(s: PlanStep): { key: string; kind: FlatRow["kind"]; title: string; enemy?: EnemyRef } | null {
+function ownKind(
+  s: PlanStep,
+): {
+  key: string;
+  kind: FlatRow["kind"];
+  title: string;
+  enemy?: EnemyRef;
+} | null {
   if (s.segments.length) {
-    const ids = [...new Set(s.segments.map((g) => `${g.skill}:${g.row.id}`))].sort();
-    return { key: `seg:${ids.join("+")}`, kind: "action", title: [...new Set(s.segments.map((g) => g.row.name))].join(" / ") };
+    const ids = [
+      ...new Set(s.segments.map((g) => `${g.skill}:${g.row.id}`)),
+    ].sort();
+    return {
+      key: `seg:${ids.join("+")}`,
+      kind: "action",
+      title: [...new Set(s.segments.map((g) => g.row.name))].join(" / "),
+    };
   }
-  if (s.enemy) return { key: `fight:${s.enemy.id}`, kind: "fight", title: s.enemy.name ?? s.title, enemy: s.enemy };
-  if (s.combat) return { key: `train:${s.combat.enemy.id}`, kind: "train", title: s.combat.enemy.name ?? s.title, enemy: s.combat.enemy };
-  if (s.missing.length) return { key: `missing:${s.item?.id ?? s.title}`, kind: "missing", title: s.title };
+  if (s.enemy)
+    return {
+      key: `fight:${s.enemy.id}`,
+      kind: "fight",
+      title: s.enemy.name ?? s.title,
+      enemy: s.enemy,
+    };
+  if (s.combat)
+    return {
+      key: `train:${s.combat.enemy.id}`,
+      kind: "train",
+      title: s.combat.enemy.name ?? s.title,
+      enemy: s.combat.enemy,
+    };
+  if (s.missing.length)
+    return {
+      key: `missing:${s.item?.id ?? s.title}`,
+      kind: "missing",
+      title: s.title,
+    };
   return null;
 }
 
 /** Hours the step takes itself: its segments, else its total minus its children's. */
 function ownHours(s: PlanStep): number {
   if (s.segments.length) return s.segments.reduce((h, g) => h + g.hours, 0);
-  return Math.max(0, s.totalHours - s.children.reduce((h, c) => h + c.totalHours, 0));
+  return Math.max(
+    0,
+    s.totalHours - s.children.reduce((h, c) => h + c.totalHours, 0),
+  );
 }
 
 /** A level/action step that first runs on the bank's inputs, then on inputs its sub-steps get: its bank stretches, else null. */
 function bankPart(s: PlanStep): Segment[] | null {
   const bank = s.segments.filter((g) => g.bankInputs === true);
-  return bank.length && s.segments.some((g) => g.bankInputs === false) ? bank : null;
+  return bank.length && s.segments.some((g) => g.bankInputs === false)
+    ? bank
+    : null;
 }
 
 /** Inputs-first (post-order) walk; a repeated step merges into its first row, which comes before every later use. */
@@ -95,11 +138,23 @@ export function flattenSteps(roots: PlanStep[]): FlatRow[] {
         kind: "action",
         title: `${[...new Set(bank.map((g) => g.row.name))].join(" / ")} — with bank contents (lasts ${formatHours(hours)})`,
         firstSeg: bank[0],
+        segs: bank,
         steps: [s],
         hours,
         actions: bank.reduce((a, g) => a + g.actions, 0),
         kills: 0,
-        levels: skill ? new Map([[skill.id, { skill, from: bank[0].fromLevel, to: bank[bank.length - 1].toLevel }]]) : new Map(),
+        levels: skill
+          ? new Map([
+              [
+                skill.id,
+                {
+                  skill,
+                  from: bank[0].fromLevel,
+                  to: bank[bank.length - 1].toLevel,
+                },
+              ],
+            ])
+          : new Map(),
         mains: new Map(),
         consumed: new Map(),
         produced: new Map(),
@@ -112,7 +167,9 @@ export function flattenSteps(roots: PlanStep[]): FlatRow[] {
     const k = ownKind(s);
     if (!k) return;
     // A split step: the bank row above has its bank stretches.
-    const rest = bank ? s.segments.filter((g) => g.bankInputs !== true) : s.segments;
+    const rest = bank
+      ? s.segments.filter((g) => g.bankInputs !== true)
+      : s.segments;
     let r = rows.get(k.key);
     if (!r) {
       r = {
@@ -120,6 +177,7 @@ export function flattenSteps(roots: PlanStep[]): FlatRow[] {
         kind: k.kind,
         title: k.title,
         firstSeg: rest[0],
+        segs: [],
         enemy: k.enemy,
         steps: [],
         hours: 0,
@@ -137,6 +195,7 @@ export function flattenSteps(roots: PlanStep[]): FlatRow[] {
     }
     r.steps.push(s);
     r.hours += bank ? rest.reduce((h, g) => h + g.hours, 0) : ownHours(s);
+    r.segs.push(...rest);
     for (const g of rest) {
       r.actions += g.actions;
       r.rowNames.add(g.row.name);
@@ -146,7 +205,13 @@ export function flattenSteps(roots: PlanStep[]): FlatRow[] {
       const l = r.levels.get(sk.skill.id);
       r.levels.set(
         sk.skill.id,
-        l ? { ...l, from: Math.min(l.from, sk.fromLevel), to: Math.max(l.to, sk.toLevel) } : { skill: sk.skill, from: sk.fromLevel, to: sk.toLevel },
+        l
+          ? {
+              ...l,
+              from: Math.min(l.from, sk.fromLevel),
+              to: Math.max(l.to, sk.toLevel),
+            }
+          : { skill: sk.skill, from: sk.fromLevel, to: sk.toLevel },
       );
     }
     if (s.item) r.mains.set(s.item.id, s.item);
@@ -160,7 +225,10 @@ export function flattenSteps(roots: PlanStep[]): FlatRow[] {
 }
 
 /** Share done by the save: bank gained toward what the row makes (lowest of its main items). */
-export function rowFraction(row: FlatRow, live: FlatLive | undefined): number | undefined {
+export function rowFraction(
+  row: FlatRow,
+  live: FlatLive | undefined,
+): number | undefined {
   if (!live) return undefined;
   if (live.track) {
     // Hours-weighted over the merged steps the host could measure.
@@ -190,7 +258,6 @@ export function rowFraction(row: FlatRow, live: FlatLive | undefined): number | 
   return f;
 }
 
-
 // ---- phases -------------------------------------------------------------------------------------------------------
 
 export interface Phase {
@@ -210,14 +277,26 @@ export function phases(rows: FlatRow[]): Phase[] {
   for (const r of rows) {
     let l = 0;
     if (r.kind === "action" || r.kind === "fight") {
-      for (const id of r.consumed.keys()) for (const m of makers.get(id) ?? []) if (m !== r) l = Math.max(l, (level.get(m) ?? 0) + 1);
-      for (const id of r.produced.keys()) makers.set(id, [...(makers.get(id) ?? []), r]);
+      for (const id of r.consumed.keys())
+        for (const m of makers.get(id) ?? [])
+          if (m !== r) l = Math.max(l, (level.get(m) ?? 0) + 1);
+      for (const id of r.produced.keys())
+        makers.set(id, [...(makers.get(id) ?? []), r]);
     }
     level.set(r, l);
   }
   const chain = rows.filter((r) => r.kind === "action" || r.kind === "fight");
   const max = Math.max(0, ...chain.map((r) => level.get(r) ?? 0));
-  const name = (l: number) => (max === 0 ? "Steps" : l === 0 ? "Gather" : l === max ? "Make" : max > 2 ? `Process ${l}` : "Process");
+  const name = (l: number) =>
+    max === 0
+      ? "Steps"
+      : l === 0
+        ? "Gather"
+        : l === max
+          ? "Make"
+          : max > 2
+            ? `Process ${l}`
+            : "Process";
   const out: Phase[] = [];
   for (let l = 0; l <= max; l++) {
     const list = chain.filter((r) => level.get(r) === l);
@@ -260,11 +339,56 @@ export function indexTab(t: PlanTab, steps: Map<string, PlanStep>): TabIndex {
     s.children.forEach(walk);
   };
   roots.forEach(walk);
-  for (const g of t.goals as PlanGoal[]) if (g.kind === "item" && g.item && g.quantity) add(g.item, g.quantity);
-  return { rows, keys: new Set(rows.filter((r) => !r.key.startsWith("bank:")).map((r) => r.key)), items, need };
+  for (const g of t.goals as PlanGoal[])
+    if (g.kind === "item" && g.item && g.quantity) add(g.item, g.quantity);
+  return {
+    rows,
+    keys: new Set(
+      rows.filter((r) => !r.key.startsWith("bank:")).map((r) => r.key),
+    ),
+    items,
+    need,
+  };
 }
 
 /** Time for a merged row ("—" for rows with nothing to do but buy). */
+/** A row's stretches with the same action back to back joined (the list a reader follows). */
+export function stretches(r: FlatRow): Segment[] {
+  const out: Segment[] = [];
+  for (const g of r.segs) {
+    const last = out[out.length - 1];
+    if (
+      last &&
+      last.skill === g.skill &&
+      last.row.id === g.row.id &&
+      !!last.noPotion === !!g.noPotion &&
+      g.fromLevel >= last.fromLevel
+    )
+      out[out.length - 1] = {
+        ...last,
+        toLevel: Math.max(last.toLevel, g.toLevel),
+        hours: last.hours + g.hours,
+        actions: last.actions + g.actions,
+        makes: sumQty(last.makes, g.makes),
+        uses: sumQty(last.uses, g.uses),
+      };
+    else out.push(g);
+  }
+  return out;
+}
+
+function sumQty(
+  a?: PlanQuantity[],
+  b?: PlanQuantity[],
+): PlanQuantity[] | undefined {
+  if (!a?.length) return b;
+  if (!b?.length) return a;
+  const map = new Map<string, PlanQuantity>();
+  addAll(map, a);
+  addAll(map, b);
+  return [...map.values()];
+}
+
 export function rowTime(r: FlatRow): string {
   // A fight another goal's step counts the time of (concurrent combat goals).
   if (r.hours <= 1e-9 && r.steps.some((s) => s.advances)) return "shared";

@@ -22,7 +22,7 @@ export interface WhatsNew {
 
 export const WHATS_NEW: WhatsNew = {
   version: "0.7.0",
-  title: "Linux, and game 0.11.9",
+  title: "Linux, game 0.11.9 and a clearer Planner",
   sections: [
     {
       heading: "Linux",
@@ -35,6 +35,29 @@ export const WHATS_NEW: WhatsNew = {
       items: [
         "Reads the new save format (version 34).",
         "Evasion charms are now used up only when the enemy attacks in their matching style, as in the game.",
+      ],
+    },
+    {
+      heading: "Planner",
+      items: [
+        "A step that switches actions (a level goal) lists each one in order: its levels, actions, time, why the plan switches there (an action unlocks, the bank's stock runs short…), and what it uses and makes.",
+        'Long "uses" and "makes" lists show the biggest few, the rest one click away.',
+        "New goal: kill an enemy N times.",
+        "Plan options: loadout searches can keep to non-consumable toolbelt items, and leave out prayers or the imbuement.",
+        "Actions that make two things you need (a Steam Rune Pack's Fire and Water Runes) are now counted for both, so they get picked when faster.",
+        "Rare enemy drops: the plan counts kills by the real drop rate (a 1 in 3,001 map no longer plans a few hundred kills).",
+      ],
+    },
+    {
+      heading: "Combat sim",
+      items: [
+        'Where to train follows "non-consumable toolbelt items only", like Find the best loadout.',
+      ],
+    },
+    {
+      heading: "Masteries",
+      items: [
+        '"Equip it to complete" only shows for items you can equip; otherwise the task says what the item still needs.',
       ],
     },
     {

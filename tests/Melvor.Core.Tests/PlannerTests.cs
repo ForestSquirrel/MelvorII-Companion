@@ -106,6 +106,37 @@ public class PlannerTests
     private static Dictionary<string, double> Xp(double smith = 0, double mine = 0) => new(StringComparer.Ordinal) { [Smith] = smith, [Mine] = mine };
 
     [Fact]
+    public void Stretches_say_why_they_switch_and_what_each_makes_and_uses()
+    {
+        var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9 });
+        var step = Assert.Single(planner.Run([new SkillLevelGoal("g", "smithing", 15, LevelMethod.Fastest, [])]).Steps);
+        Assert.Null(step.Segments[0].Reason);
+        Assert.Equal("Fast bar unlocks at level 10", step.Segments[1].Reason);
+        foreach (var seg in step.Segments)
+        {
+            // Bar: 50 bars and 100 ore an hour.
+            Assert.Equal(50 * seg.Hours, seg.Gives!["bar"], 6);
+            Assert.Equal(100 * seg.Hours, seg.Costs!["ore"], 6);
+        }
+        Assert.Equal(step.Produced["bar"], step.Segments.Sum(x => x.Gives!["bar"]), 6);
+    }
+
+    [Fact]
+    public void A_stretch_after_the_bank_stock_ran_out_says_so()
+    {
+        // Bar runs on the bank's 6 ore (2,000 XP/h, free; at level 2 too little is left for another level); after that, mining ore for it makes it slower than Slow bar
+        // (1,500 XP/h, no inputs): the switch is the stock running short, not Slow bar being faster.
+        var rates = new FakeRates
+        {
+            Extra = (skill, lv) => skill == "smithing" ? [new PlanRow("slowbar", "Slow bar", true, 1, 1500, 50, D(("bar", 50)), D())] : [],
+        };
+        var step = Assert.Single(new Planner(rates, Xp(), D(("ore", 6))).Run([new SkillLevelGoal("g", "smithing", 5, LevelMethod.SelfSufficient, [])]).Steps);
+        Assert.Equal(["bar", "slowbar"], step.Segments.Select(x => x.RowId));
+        Assert.True(step.Segments[0].BankInputs);
+        Assert.Equal("The bank's ore runs short for another level", step.Segments[1].Reason);
+    }
+
+    [Fact]
     public void Level_goal_sums_hours_and_switches_to_the_faster_row_once_unlocked()
     {
         var planner = new Planner(new FakeRates(), Xp(), new Dictionary<string, double> { ["ore"] = 1e9 });
@@ -488,6 +519,63 @@ public class PlannerTests
         var half = seen.First(p => p.Phase == "training" && p.Done == 1);
         Assert.Equal(0.75, half.Fraction, 6);
         Assert.Equal(1, seen[^1].Fraction, 6);
+    }
+
+    /// <summary>Fire and Water at 100 an hour each, or a pack making 75 of both an hour (a Steam Rune Pack).</summary>
+    private static FakeRates PackRates()
+    {
+        var rates = new FakeRates
+        {
+            Extra = (skill, _) => skill == "mining"
+                ?
+                [
+                    new PlanRow("fire", "Fire", true, 1, 1, 100, D(("fire", 100)), D()),
+                    new PlanRow("water", "Water", true, 1, 1, 100, D(("water", 100)), D()),
+                    new PlanRow("pack", "Pack", true, 1, 1, 75, D(("fire", 75), ("water", 75)), D()),
+                ]
+                : [],
+        };
+        rates.Hours["fire"] = 0.01;
+        rates.Hours["water"] = 0.01;
+        rates.MoreProducers["fire"] = [new PlanProducer("mining", "fire"), new PlanProducer("mining", "pack")];
+        rates.MoreProducers["water"] = [new PlanProducer("mining", "water"), new PlanProducer("mining", "pack")];
+        return rates;
+    }
+
+    [Theory]
+    [InlineData("fire", "water")]
+    [InlineData("water", "fire")]
+    public void A_row_making_two_wanted_items_is_credited_for_both(string first, string second)
+    {
+        // Separately: 3 h + 3 h. The pack: 4 h for 300 of each, the second goal from the bank.
+        var r = new Planner(PackRates(), Xp(), D()).Run([new ItemGoal("a", first, 300, true), new ItemGoal("b", second, 300, true)]);
+        Assert.Equal("row:mining/pack", r.Steps[0].Source);
+        Assert.Equal(4, r.Steps[0].Hours, 6);
+        Assert.Equal(0, r.Steps[1].TotalHours, 6);
+        Assert.Equal(300, r.Steps[1].FromBank[second], 6);
+        Assert.Contains(r.Steps[0].Notes, n => n.Contains("Also makes about 300 " + second, StringComparison.Ordinal));
+        Assert.Equal(4, r.TotalHours, 6);
+    }
+
+    [Fact]
+    public void A_row_making_two_items_is_not_credited_for_one_nobody_wants()
+    {
+        var r = new Planner(PackRates(), Xp(), D()).Run([new ItemGoal("a", "fire", 300, true)]);
+        Assert.Equal("row:mining/fire", r.Steps[0].Source);
+        Assert.Equal(3, r.TotalHours, 6);
+    }
+
+    [Fact]
+    public void Inputs_of_one_step_credit_a_row_that_makes_several_of_them()
+    {
+        // A spell's runes: 300 Fire and 300 Water for one recipe; the pack makes both.
+        var rates = PackRates();
+        rates.RecipeList.Add(new PlanRecipe("shop:spell", PlanRecipe.Shop, "Spell", D(("spell", 1)), D(("fire", 300), ("water", 300)),
+            D(), true, null, null, D()));
+        var r = new Planner(rates, Xp(), D()).Run([new ItemGoal("a", "spell", 1, true)]);
+        var fire = r.Steps[0].Children.First(c => c.ItemId == "fire");
+        Assert.Equal("row:mining/pack", fire.Source);
+        Assert.Equal(4, r.TotalHours, 6);
     }
 
     [Fact]

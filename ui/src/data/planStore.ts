@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
-import type { JobStatus, PlanGoal, PlanResult, PlanFarming, PlanTrack } from "../api/types";
+import type { JobStatus, PlanGoal, PlanResult, PlanFarming, PlanLoadout, PlanTrack } from "../api/types";
 import { plannerLayout } from "./plannerLayout";
 
 /**
@@ -30,6 +30,8 @@ export interface PlanState {
   fightSupplies: boolean;
   /** Farming for the plan: compost (none unless chosen) and plots per category (missing: every unlocked one). */
   farming: PlanFarming;
+  /** Settings of every loadout / training search the plan makes. */
+  loadout: PlanLoadout;
   /** Item ids the planner takes as free and unlimited (default: empty; farming produce comes from the plots). */
   whitelist: string[];
   /** Item ids the planner treats as nonexistent (default: the pickaxes that come from geodes). */
@@ -116,6 +118,35 @@ function loadFightSupplies(): boolean {
   } catch {
     return true;
   }
+}
+
+const LOADOUT_KEY = "planner.loadout";
+
+export const DEFAULT_PLAN_LOADOUT: PlanLoadout = { prayers: "search", imbuement: "search", nonConsumableToolbelt: false };
+
+function loadLoadout(): PlanLoadout {
+  try {
+    const raw = localStorage.getItem(LOADOUT_KEY);
+    const v = raw ? (JSON.parse(raw) as Partial<PlanLoadout>) : {};
+    return {
+      prayers: v.prayers === "none" ? "none" : "search",
+      imbuement: v.imbuement === "none" ? "none" : "search",
+      nonConsumableToolbelt: v.nonConsumableToolbelt === true,
+    };
+  } catch {
+    return DEFAULT_PLAN_LOADOUT;
+  }
+}
+
+/** Changes the plan's loadout search settings (the plan recomputes: the key changes). */
+export function setPlanLoadout(patch: Partial<PlanLoadout>) {
+  const loadout = { ...state.loadout, ...patch };
+  try {
+    localStorage.setItem(LOADOUT_KEY, JSON.stringify(loadout));
+  } catch {
+    /* kept for this session */
+  }
+  set({ loadout });
 }
 
 const FARMING_KEY = "planner.farming";
@@ -256,6 +287,7 @@ let state: PlanState = {
   mergeShared: loadMerge(),
   fightSupplies: loadFightSupplies(),
   farming: loadFarming(),
+  loadout: loadLoadout(),
   whitelist: storedLists?.whitelist ?? [],
   blacklist: storedLists?.blacklist ?? [],
   listsReady: !!storedLists,
@@ -608,8 +640,9 @@ export function planKey(
   fightSupplies = true,
   farming: PlanFarming = {},
   mergeShared = false,
+  loadout: PlanLoadout = DEFAULT_PLAN_LOADOUT,
 ): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared });
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout });
 }
 
 let checking: string | undefined;
@@ -638,8 +671,8 @@ export async function computePlan(version: string) {
   await ensureLists();
   const goals = activeGoals(state.goals, state.meta);
   const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared } = state;
-  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared);
+  const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout } = state;
+  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -650,7 +683,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared);
+    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);

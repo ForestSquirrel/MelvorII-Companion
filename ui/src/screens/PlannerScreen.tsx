@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { CalcRow, CalcSkill, ItemSummary, PlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
+import { enemyPickerOptions } from "../components/combat/enemyOptions";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { JobProgress } from "../components/combat/JobProgress";
@@ -119,7 +120,7 @@ export function PlannerScreen({
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
   const goals = activeGoals(plan.goals, plan.meta);
-  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming, plan.mergeShared);
+  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming, plan.mergeShared, plan.loadout);
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
@@ -758,6 +759,23 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
         </>
       );
     case "kill":
+      // Added by hand (not from a Mastery task): pick the enemy and, optionally, the style.
+      if (!goal.group && (goal.enemies?.length ?? 0) <= 1)
+        return (
+          <>
+            <span>Kill</span>
+            <EnemySelect value={goal.enemies?.[0]} onChange={(id, name) => set({ enemies: [id], label: name })} />
+            <span>×</span>
+            <NumberInput value={goal.count} onChange={(count) => set({ count })} width={72} />
+            <Select value={goal.style ?? ""} data-help="planner.killStyle" onChange={(v) => set({ style: v || undefined, stance: undefined })}>
+              {KILL_STYLES.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </Select>
+          </>
+        );
       return (
         <>
           <span>Fight:</span>
@@ -780,6 +798,34 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
     case "note":
       return <input className="planner-note-input" value={goal.text ?? ""} placeholder="Something to do…" onChange={(e) => set({ text: e.target.value })} />;
   }
+}
+
+const KILL_STYLES: [string, string][] = [
+  ["", "any style"],
+  ["MelvorBase:Melee", "Melee only"],
+  ["MelvorBase:Ranged", "Ranged only"],
+  ["MelvorBase:Magic", "Magic only"],
+];
+
+/** The enemies you can fight outside a dungeon: the Combat sim's picker, by area. */
+function EnemySelect({ value, onChange }: { value?: string; onChange: (id: string, name: string) => void }) {
+  const setup = useFetch(() => api.simSetup("combat"), "combat-enemies");
+  const options = useMemo(() => enemyPickerOptions(setup.value?.actions ?? [], { dungeons: false }), [setup.value]);
+  return (
+    <span data-help="planner.killEnemy">
+      <IconPicker
+        value={value}
+        options={options}
+        placeholder={setup.loading ? "Loading…" : "Enemy…"}
+        title="Pick an enemy (by area)"
+        portal
+        onChange={(id) => {
+          const e = id ? options.find((o) => o.id === id) : undefined;
+          if (e) onChange(e.id, e.name);
+        }}
+      />
+    </span>
+  );
 }
 
 /** The Agility techniques (those the courses give XP to), with their current level. */
@@ -1014,6 +1060,7 @@ function StepView({
                       {s.bankInputs ? "bank inputs" : "inputs made"}
                     </span>
                   ) : null}
+                  {s.reason ? <div className="planner-stretch-why">{s.reason}</div> : null}
                 </td>
                 <td className="num">{n(s.actions)} actions</td>
                 <td className="num">{n(s.xpPerHour)} XP/h</td>
@@ -1477,6 +1524,7 @@ function SetupView({ step, skill }: { step: PlanStep; skill: string }) {
               options={o.choices.map(itemChoice)}
               noneLabel={o.noneLabel ?? "None"}
               disabled={!goal}
+              portal
               onChange={(id) => set(o.key, id)}
             />
           </span>

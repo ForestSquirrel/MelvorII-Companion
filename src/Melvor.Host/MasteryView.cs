@@ -135,7 +135,8 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             info?.GoalMax is > 1 ? info.GoalMax : info?.ConditionMax ?? info?.GoalMax,
             Ready(task, info),
             EnemyGoal(task) is not null,
-            EnemyGoal(task) is null || save?.Current is null ? 0 : EligibleEnemies(task).Count(e => hasUnfound(e.Id)));
+            EnemyGoal(task) is null || save?.Current is null ? 0 : EligibleEnemies(task).Count(e => hasUnfound(e.Id)),
+            EquipNeeds(task, info));
     }
 
     /// <summary>
@@ -211,17 +212,59 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
     /// <summary>
     /// Can be completed right now: not complete, its goal (if any) is done and its condition (if any)
     /// is met, and all that's left is an equip trigger for an item the bank already holds — the
-    /// trigger fires on the equip event, so the player only has to equip it. Gain/craft goals are
+    /// trigger fires on the equip event, so the player only has to equip it — and can: the item's
+    /// equip requirements (levels…) are met (else see <see cref="EquipNeeds"/>). Gain/craft goals are
     /// never "ready" from the bank alone (the game counts what you gain, not what you hold).
     /// </summary>
-    private bool Ready(GameObject task, MasteryTaskInfo? info)
+    private bool Ready(GameObject task, MasteryTaskInfo? info) => BankedEquip(task, info) is { } item && EquipBlock(item) is null;
+
+    /// <summary>
+    /// What the item a task only needs equipped (and the bank holds) still needs before it can be equipped ("Defence
+    /// level 60"); null when it can be equipped now, or the task isn't one of those.
+    /// </summary>
+    private string? EquipNeeds(GameObject task, MasteryTaskInfo? info) => BankedEquip(task, info) is { } item ? EquipBlock(item) : null;
+
+    /// <summary>The item when all a task lacks is equipping one the bank holds (see <see cref="Ready"/>), else null.</summary>
+    private string? BankedEquip(GameObject task, MasteryTaskInfo? info)
     {
-        if (info is null || info.Complete == true || !info.HasTrigger || info.TriggerMet) return false;
-        if (!info.GoalComplete || info.ConditionMet != true) return false;
-        if (!task.Json.TryGetProperty("TriggerGoal", out var trig) || trig.ValueKind != JsonValueKind.Object) return false;
-        if (!IsEquipTrigger(Str(trig, "Type"))) return false;
+        if (info is null || info.Complete == true || !info.HasTrigger || info.TriggerMet) return null;
+        if (!info.GoalComplete || info.ConditionMet != true) return null;
+        if (!task.Json.TryGetProperty("TriggerGoal", out var trig) || trig.ValueKind != JsonValueKind.Object) return null;
+        if (!IsEquipTrigger(Str(trig, "Type"))) return null;
         var d = trig.TryGetProperty("Data", out var dd) ? dd : default;
-        return Str(d, "Item") is { } item && Owned(item) > 0;
+        return Str(d, "Item") is { } item && Owned(item) > 0 ? item : null;
+    }
+
+    /// <summary>
+    /// The item's equip requirements (as gear or on a toolbelt) the save doesn't meet, described ("Defence level 60");
+    /// null when they are met (or unknown: no save).
+    /// </summary>
+    internal string? EquipBlock(string itemId)
+    {
+        if (State() is not { } state || Data.Get("Item", itemId) is not { } item
+            || !item.Json.TryGetProperty("Capabilities", out var caps) || caps.ValueKind != JsonValueKind.Object) return null;
+        foreach (var cap in new[] { "MelvorBase:Equipment", "MelvorBase:Toolbelt" })
+            if (caps.TryGetProperty(cap, out var c) && c.ValueKind == JsonValueKind.Object
+                && c.TryGetProperty("Requirements", out var rq) && rq.ValueKind == JsonValueKind.Array && rq.GetArrayLength() > 0
+                && state.AllMet(rq) == false)
+                return lk.Skills.DescribeRequirements(new GameObject(itemId, "Item", JsonDocument.Parse($"{{\"Requirements\":{rq.GetRawText()}}}").RootElement))
+                    ?? "requirements not met";
+        return null;
+    }
+
+    private sealed record StateCache(object Save, PlayerState State);
+
+    /// <summary>Swapped whole (requests may read it at the same time).</summary>
+    private StateCache? _state;
+
+    /// <summary>The save's player state (levels, quests…), built once per save read.</summary>
+    private PlayerState? State()
+    {
+        if (save?.Current is not { } current) return null;
+        if (_state is { } s && ReferenceEquals(s.Save, current)) return s.State;
+        var built = new PlayerState(current, lk.Data);
+        _state = new StateCache(current, built);
+        return built;
     }
 
     private static bool IsEquipTrigger(string? type) =>
