@@ -231,6 +231,17 @@ switch (cmd)
         }
         break;
     }
+    case "locate":
+    {
+        // What automatic detection finds (game folder, save folder, newest save); names only, never reads a save.
+        string? game = GameLocator.FindGameDir();
+        string saves = GameLocator.DefaultUserDataSteamDir();
+        Console.WriteLine($"game:   {game ?? "(not found)"}");
+        Console.WriteLine($"binary: {(game is null ? "-" : GameExtractor.FindBinary(game))}");
+        Console.WriteLine($"saves:  {saves}{(Directory.Exists(saves) ? "" : " (missing)")}");
+        Console.WriteLine($"newest: {GameLocator.FindSaves(saves).FirstOrDefault()?.FullName ?? "(none)"}");
+        break;
+    }
     case "serve":
     {
         // Headless host for UI development: melvor-cli serve <gameDir> <cacheDir> [saveFile | savesDir]
@@ -249,7 +260,7 @@ switch (cmd)
         break;
     }
     default:
-        Console.Error.WriteLine("commands: extract | patterns | index | item | save | serve");
+        Console.Error.WriteLine("commands: extract | patterns | index | item | save | locate | serve");
         return 1;
 }
 return 0;

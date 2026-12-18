@@ -54,7 +54,9 @@ public sealed class GameCache(string root)
     public bool IsCurrent(string gameDir)
     {
         var lk = ReadLock();
-        var exe = new FileInfo(Path.Combine(gameDir, GameExtractor.ExeName));
+        string? binary = GameExtractor.FindBinary(gameDir);
+        if (binary is null) return false;
+        var exe = new FileInfo(binary);
         return lk is not null && exe.Exists
             && lk.ExtractorVersion == ExtractorVersion
             && lk.ExeSize == exe.Length
@@ -68,9 +70,9 @@ public sealed class GameCache(string root)
         if (IsCurrent(gameDir))
             return (CacheStatus.UpToDate, ReadLock()!);
 
-        var exe = new FileInfo(Path.Combine(gameDir, GameExtractor.ExeName));
-        if (!exe.Exists)
-            throw new FileNotFoundException($"{GameExtractor.ExeName} not found in {gameDir}.");
+        string binary = GameExtractor.FindBinary(gameDir)
+            ?? throw new FileNotFoundException($"{GameExtractor.BinaryName} not found in {gameDir}.");
+        var exe = new FileInfo(binary);
 
         string parent = Path.GetDirectoryName(Root)!;
         Directory.CreateDirectory(parent);
