@@ -3,8 +3,8 @@ using System.Text;
 namespace Melvor.Core.Extraction;
 
 /// <summary>
-/// Reads the Godot pack embedded in Melvor2.exe as a PE section named "pck".
-/// Format 4, Godot 4.x. See FINDINGS.md section 2.
+/// Reads the Godot pack embedded in the game binary: a PE section named "pck" in Melvor2.exe (Windows), or
+/// appended to MelvorIdle2.x86_64 (Linux, located by its trailer). Format 4, Godot 4.x. See FINDINGS.md section 2.
 /// </summary>
 public sealed class GodotPack : IDisposable
 {
@@ -47,9 +47,11 @@ public sealed class GodotPack : IDisposable
     {
         var head = new byte[4096];
         stream.Position = 0;
-        stream.ReadExactly(head);
-        if (head[0] != 'M' || head[1] != 'Z')
-            throw new InvalidDataException("Not a PE file (missing MZ header).");
+        int read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        if (read < 2 || head[0] != 'M' || head[1] != 'Z')
+            return FindAppendedPck(stream);
+        if (read < head.Length)
+            throw new InvalidDataException("Not a PE file (truncated headers).");
         int pe = BitConverter.ToInt32(head, 0x3C);
         if (Encoding.ASCII.GetString(head, pe, 4) != "PE\0\0")
             throw new InvalidDataException("Not a PE file (missing PE signature).");
@@ -64,6 +66,25 @@ public sealed class GodotPack : IDisposable
                 return BitConverter.ToUInt32(head, o + 20); // PointerToRawData
         }
         throw new InvalidDataException("No embedded 'pck' section in the exe (the game may ship a separate .pck now).");
+    }
+
+    /// <summary>
+    /// A pack appended to a non-PE binary (the Linux ELF export). Godot ends the file with the pack size (int64) and
+    /// "GDPC"; the pack starts at end - 12 - size (as Godot's own loader computes it).
+    /// </summary>
+    private static long FindAppendedPck(FileStream stream)
+    {
+        if (stream.Length < 12)
+            throw new InvalidDataException("Not a game binary (too short).");
+        var tail = new byte[12];
+        stream.Position = stream.Length - 12;
+        stream.ReadExactly(tail);
+        if (Encoding.ASCII.GetString(tail, 8, 4) != "GDPC")
+            throw new InvalidDataException("No embedded pack in the game binary (the game may ship a separate .pck now).");
+        long start = stream.Length - 12 - BitConverter.ToInt64(tail, 0);
+        if (start < 0)
+            throw new InvalidDataException("Embedded pack trailer gives an offset before the start of the file.");
+        return start;
     }
 
     private static GodotPack Open(FileStream stream, long baseOffset)

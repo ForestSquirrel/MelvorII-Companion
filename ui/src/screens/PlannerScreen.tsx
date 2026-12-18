@@ -44,6 +44,7 @@ import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, type OtherGoal } fr
 import { usePlannerLayout, usePlannerView } from "../data/plannerLayout";
 import { GoalTree } from "./PlannerTree";
 import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
+import { Select } from "../components/Select";
 
 const COMBAT_SKILLS: [string, string][] = [
   ["MelvorBase:Attack", "Attack"],
@@ -603,14 +604,14 @@ const KIND_LABEL: Record<PlanGoal["kind"], string> = {
 
 function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?: string; onChange: (key: string) => void }) {
   return (
-    <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+    <Select value={value ?? ""} onChange={(v) => onChange(v)}>
       {value ? null : <option value="">Skill…</option>}
       {skills.map((s) => (
         <option key={s.key} value={s.key}>
           {s.name} ({s.level})
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
 
@@ -685,11 +686,11 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rows: [] })} />
           <span>to level</span>
           <NumberInput value={goal.target} max={120} onChange={(target) => set({ target })} width={52} />
-          <select value={goal.method ?? "fastest"} data-help="planner.method" onChange={(e) => set({ method: e.target.value as PlanGoal["method"] })}>
+          <Select value={goal.method ?? "fastest"} data-help="planner.method" onChange={(v) => set({ method: v as PlanGoal["method"] })}>
             <option value="selfsufficient">fastest, counting inputs</option>
             <option value="fastest">fastest XP/h (inputs free)</option>
             <option value="chosen">with chosen actions</option>
-          </select>
+          </Select>
           {goal.method === "chosen" && goal.skill ? <RowPicker skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
           <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first and cost nothing when actions are compared" />
         </>
@@ -790,7 +791,7 @@ function TechniqueSelect({ value, onChange }: { value?: string; onChange: (id: s
     return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [rows.value]);
   return (
-    <select value={value ?? ""} data-help="planner.technique" onChange={(e) => e.target.value && onChange(e.target.value)}>
+    <Select value={value ?? ""} data-help="planner.technique" onChange={(v) => v && onChange(v)}>
       {value ? null : <option value="">{rows.loading ? "Loading…" : "Technique…"}</option>}
       {value && !list.some((t) => t.id === value) ? <option value={value}>{value.slice(value.indexOf(":") + 1)}</option> : null}
       {list.map((t) => (
@@ -798,7 +799,7 @@ function TechniqueSelect({ value, onChange }: { value?: string; onChange: (id: s
           {t.name} ({t.level} / {t.cap})
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
 
@@ -806,7 +807,7 @@ function RowSelect({ skill, value, onChange }: { skill: string; value?: string; 
   const rows = useCalcRows(skill);
   const list = rows.value ?? [];
   return (
-    <select value={value ?? ""} onChange={(e) => list.find((r) => r.id === e.target.value) && onChange(list.find((r) => r.id === e.target.value)!)}>
+    <Select value={value ?? ""} onChange={(v) => list.find((r) => r.id === v) && onChange(list.find((r) => r.id === v)!)}>
       {value ? null : <option value="">{rows.loading ? "Loading…" : "Action…"}</option>}
       {value && !list.some((r) => r.id === value) ? <option value={value}>{value}</option> : null}
       {list.map((r) => (
@@ -814,7 +815,7 @@ function RowSelect({ skill, value, onChange }: { skill: string; value?: string; 
           {r.name} (lv {r.levelRequired}){r.unlocked ? "" : " — locked"}
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
 
@@ -1142,14 +1143,14 @@ function FarmingDialog({ onClose }: { onClose: () => void }) {
                 </p>
                 <label className="planner-line">
                   Compost{" "}
-                  <select className="select" value={farming.compost ?? ""} onChange={(e) => setFarming({ ...farming, compost: e.target.value || undefined })}>
+                  <Select className="select" value={farming.compost ?? ""} onChange={(v) => setFarming({ ...farming, compost: v || undefined })}>
                     <option value="">No compost</option>
                     {s.composts.map((c) => (
                       <option key={c.item.id} value={c.item.id}>
                         {c.item.name} ({formatNumber(c.quantity)} in bank)
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
                 <table className="planner-table">
                   <tbody>
@@ -1365,7 +1366,7 @@ function SourcePicker({ step }: { step: PlanStep }) {
   return (
     <div className="planner-line" data-help="planner.source">
       <span className="planner-line-k">Via</span>
-      <select className="select planner-source" value={chosen ?? ""} onChange={(e) => set(e.target.value)} disabled={!goal}>
+      <Select className="select planner-source" value={chosen ?? ""} onChange={(v) => set(v)} disabled={!goal}>
         <option value="">Fastest{step.source && !chosen ? ` (${sourceName(step)})` : ""}</option>
         {step.sources.map((o) => (
           <option key={o.key} value={o.key} disabled={!o.available && o.key !== chosen}>
@@ -1375,7 +1376,7 @@ function SourcePicker({ step }: { step: PlanStep }) {
           </option>
         ))}
         <option value="buy">Outside the plan (buy / by hand)</option>
-      </select>
+      </Select>
     </div>
   );
 }

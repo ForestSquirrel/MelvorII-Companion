@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>MelvorIICompanion</AssemblyName>
+    <RootNamespace>Melvor.Linux</RootNamespace>
+
+    <!-- One self-contained binary, like the Windows exe (LINUX.md); packaged as an AppImage by tools/publish.sh.
+         Photino's native library (WebKitGTK 4.1) is extracted next to it at first run. -->
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+  </PropertyGroup>
+
+  <Import Project="..\EmbedUi.targets" />
+
+  <ItemGroup>
+    <PackageReference Include="Photino.NET" Version="4.0.16" />
+    <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 256×256 icon (the Windows app.ico's largest image): window icon and the menu entry's (DesktopEntry). -->
+    <EmbeddedResource Include="app.png" LogicalName="app.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Melvor.Host\Melvor.Host.csproj" />
+  </ItemGroup>
+
+</Project>

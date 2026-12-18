@@ -10,6 +10,7 @@ import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 import { PinButton, pinnableClass } from "../components/combat/PinButton";
 import type { PinProps } from "../components/combat/PinButton";
+import { Select } from "../components/Select";
 
 /** "12 min", "5.2 h", "3 d 4 h". */
 export function formatDuration(h: number): string {
@@ -232,13 +233,13 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
           <StopRow kind="event" current={stopKind} onPick={setStopKind}>
             <input className="input sim-number sim-number--small" type="number" min={1} value={stopValue.event}
               onChange={(e) => setStopValue((v) => ({ ...v, event: e.target.value }))} /> ×
-            <select className="select sim-target" value={stopTarget ?? targets.value?.[0]?.id ?? ""} onChange={(e) => setStopTarget(e.target.value)}>
+            <Select className="select sim-target" value={stopTarget ?? targets.value?.[0]?.id ?? ""} onChange={(v) => setStopTarget(v)}>
               {(targets.value ?? []).map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name} ({t.kind})
                 </option>
               ))}
-            </select>
+            </Select>
           </StopRow>
           <label className="toggle" data-help="sim.unlimited" title="Ignore how many traps, bait or food you own">
             <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />

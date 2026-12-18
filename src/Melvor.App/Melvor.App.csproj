@@ -20,11 +20,9 @@
     <PublishTrimmed>false</PublishTrimmed>
     <PublishDocumentationFiles>false</PublishDocumentationFiles>
     <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
-
-    <!-- Embedded React build, served through ManifestEmbeddedFileProvider. -->
-    <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
-    <UiDist>$(MSBuildThisFileDirectory)..\..\ui\dist\</UiDist>
   </PropertyGroup>
+
+  <Import Project="..\EmbedUi.targets" />
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
@@ -45,10 +43,5 @@
       <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
     </ItemGroup>
   </Target>
-
-  <!-- Run `npm run build` in ui/ first; without ui/dist the exe shows a "UI not built" page. -->
-  <ItemGroup Condition="Exists('$(UiDist)index.html')">
-    <EmbeddedResource Include="$(UiDist)**\*" LogicalName="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
-  </ItemGroup>
 
 </Project>

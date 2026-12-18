@@ -11,7 +11,27 @@ public sealed record ExtractionResult(string GameVersion, string GodotVersion, i
 /// </summary>
 public static partial class GameExtractor
 {
+    /// <summary>The Windows exe.</summary>
     public const string ExeName = "Melvor2.exe";
+    /// <summary>The native Linux binary (Godot linuxbsd export).</summary>
+    public const string LinuxBinaryName = "MelvorIdle2.x86_64";
+    /// <summary>Every game binary we can read; both carry the pack embedded.</summary>
+    public static readonly IReadOnlyList<string> BinaryNames = [ExeName, LinuxBinaryName];
+
+    /// <summary>The binary a player on this OS has, for messages and file pickers.</summary>
+    public static string BinaryName => OperatingSystem.IsWindows() ? ExeName : LinuxBinaryName;
+
+    /// <summary>The game binary in <paramref name="gameDir"/> (this OS's first), or null.</summary>
+    public static string? FindBinary(string? gameDir)
+    {
+        if (string.IsNullOrWhiteSpace(gameDir)) return null;
+        var names = OperatingSystem.IsWindows() ? BinaryNames : BinaryNames.Reverse();
+        return names.Select(n => Path.Combine(gameDir, n)).FirstOrDefault(File.Exists);
+    }
+
+    /// <summary>Whether a file name is one of the game binaries.</summary>
+    public static bool IsBinaryName(string? fileName) =>
+        BinaryNames.Any(n => string.Equals(n, fileName, StringComparison.OrdinalIgnoreCase));
     public const string DataPackagesDir = "Data/Packages/";
 
     private static readonly string[] ImageImportExtensions = [".png.import", ".svg.import", ".jpg.import", ".jpeg.import"];
@@ -27,7 +47,8 @@ public static partial class GameExtractor
 
     public static ExtractionResult Extract(string gameDir, string outDir, bool icons = true, CancellationToken ct = default)
     {
-        using var pack = GodotPack.OpenEmbedded(Path.Combine(gameDir, ExeName));
+        string binary = FindBinary(gameDir) ?? throw new FileNotFoundException($"{BinaryName} not found in {gameDir}.");
+        using var pack = GodotPack.OpenEmbedded(binary);
         var settings = ReadProjectSettings(pack);
 
         string dataDir = Path.Combine(outDir, "data");

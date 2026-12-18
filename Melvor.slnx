@@ -5,6 +5,7 @@
     <Project Path="src/Melvor.Cli/Melvor.Cli.csproj" />
     <Project Path="src/Melvor.Core/Melvor.Core.csproj" />
     <Project Path="src/Melvor.Host/Melvor.Host.csproj" />
+    <Project Path="src/Melvor.Linux/Melvor.Linux.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Melvor.Core.Tests/Melvor.Core.Tests.csproj" />

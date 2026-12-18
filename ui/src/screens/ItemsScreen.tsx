@@ -18,6 +18,7 @@ import {
   type AdvancedFilter,
   type SortKey,
 } from "./items/advancedFilter";
+import { Select } from "../components/Select";
 
 type FoundFilter = "all" | "found" | "missing";
 
@@ -258,13 +259,13 @@ export function ItemsScreen({ selectedId, onSelect }: ItemsScreenProps) {
           <label className="field" data-help="items.sort">
             <span className="field-label">Sort</span>
             <span className="items-sort">
-              <select className="select" value={sort} onChange={(e) => setSort(e.target.value)}>
+              <Select className="select" value={sort} onChange={(v) => setSort(v)}>
                 {sorts.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.label}
                   </option>
                 ))}
-              </select>
+              </Select>
               <button
                 type="button"
                 className="btn btn--ghost"

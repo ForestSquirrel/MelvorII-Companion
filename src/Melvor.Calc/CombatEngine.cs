@@ -505,7 +505,7 @@ public sealed class CombatEngine
     {
         var mods = new ModifierSet();
         mods.AddEntries(_ctx.Base);
-        string enemyStyle = _data.Get("AttackStance", _enemyStance) is { } es ? ActionCtx.Str(es.Json, "CombatStyle") ?? "" : "";
+        string enemyStyle = EnemyStyle();
         if (_state == State.Fighting)
             CombatFight.AddMatchupModifiers(_data, mods, _playerStyle, enemyStyle, _playerElement, _ctx.Element);
         foreach (var e in effects)
@@ -1292,8 +1292,17 @@ public sealed class CombatEngine
             double ward = S(enemy ? _e : _p).BaseMaxWard;
             return (min is null || ward >= min) && (max is null || ward <= max);
         }
+        // UsingCombatStyleCondition on the enemy: its current stance's style (0.11.9 evasion charms: consumed when
+        // defending against that style).
+        if ((ActionCtx.Str(cond, "Type") ?? "") == "MelvorBase:CharacterUsingCombatStyle"
+            && cd.ValueKind == JsonValueKind.Object && cd.TryGetProperty("Component", out var sc) && sc.ValueKind == JsonValueKind.Object
+            && ActionCtx.Str(sc, "Component") == "Enemy" && ActionCtx.Str(cd, "Style") is { } enemyWants)
+            return EnemyStyle() == enemyWants;
         return CombatFight.PlayerCondition(_data, _loadout, cond, _enemyObj?.Id, _in.Area) == true;
     }
+
+    private string EnemyStyle() =>
+        _data.Get("AttackStance", _enemyStance) is { } es ? ActionCtx.Str(es.Json, "CombatStyle") ?? "" : "";
 
     private void Attacked(Fighter f, bool hit, int attacks, int hits, int health)
     {

@@ -103,7 +103,7 @@ public sealed class GamePathsTests : IDisposable
         var paths = new GamePaths(new SettingsFile(Settings), () => null, "x");
         Assert.Null(paths.Set(custom, null));
 
-        Assert.Contains(GameExtractor.ExeName, paths.Set(Dir("no-game"), null));
+        Assert.Contains(GameExtractor.BinaryName, paths.Set(Dir("no-game"), null));
         Assert.Contains("doesn't exist", paths.Set(custom, Path.Combine(_dir, "missing")));
         Assert.Equal(custom, paths.GameDir);
         Assert.Null(paths.CustomSaveDir);

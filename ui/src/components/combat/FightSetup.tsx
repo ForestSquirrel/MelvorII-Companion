@@ -5,6 +5,7 @@ import { getCombatLoadout, setCombatLoadout, useCombatLoadout } from "../../data
 import type { CombatLoadoutState } from "../../data/combatLoadout";
 import { PinButton, pinnableClass } from "./PinButton";
 import type { PinProps } from "./PinButton";
+import { Select } from "../Select";
 
 const choice = (c: CombatChoice): IconOption => ({ id: c.item.id, name: c.item.name, icon: c.item.icon, sub: c.sub });
 
@@ -31,13 +32,13 @@ export function FightSetup({ setup: s, hideFood = false, pins }: { setup: Combat
       <div className="combat-setup-grid">
         <label className="field">
           <span className="field-label">Stance</span>
-          <select className="select" value={s.stance ?? ""} onChange={(e) => set({ stance: e.target.value })}>
+          <Select className="select" value={s.stance ?? ""} onChange={(v) => set({ stance: v })}>
             {s.stances.map((st) => (
               <option key={st.id} value={st.id}>
                 {st.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <div className={["field", pinnableClass(pins, "spell")].filter(Boolean).join(" ")}>
           {label("Spell (magic weapons)", "spell")}

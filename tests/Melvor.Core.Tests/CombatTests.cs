@@ -380,13 +380,16 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
         var l = Gear("Slash", ("Weapon", "IronSword"));
         var bone = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:BoneCasing" });
         Assert.Equal(bone.PlayerAttacks, bone.Used["MelvorBase:BoneCasing"], 0);
-        // Evasion charm: on attack, melee style only.
-        var charm = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:MeleeEvasionCharm" });
-        Assert.Equal(charm.PlayerAttacks, charm.Used["MelvorBase:MeleeEvasionCharm"], 0);
-        Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:RangedEvasionCharm" }).Used.ContainsKey("MelvorBase:RangedEvasionCharm"));
-        // Butterfly jar: once per fight started.
+        // Evasion charm (0.11.9): when the player is attacked by an enemy using the charm's style.
+        string enemyStyle = TestEnv.Data.Get("AttackStance", CombatFight.EnemyStances(PlainEnemy())[0].Stance) is { } es
+            ? ActionCtx.Str(es.Json, "CombatStyle")!.Replace("MelvorBase:", "") : "";
+        string same = $"MelvorBase:{enemyStyle}EvasionCharm", other = $"MelvorBase:{(enemyStyle == "Ranged" ? "Melee" : "Ranged")}EvasionCharm";
+        var charm = Spend(l, new() { ["MelvorBase:CombatUtility1"] = same });
+        Assert.Equal(charm.EnemyAttacks, charm.Used.GetValueOrDefault(same), 0);
+        Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = other }).Used.ContainsKey(other));
+        // Butterfly jar (0.11.9): a 25 % chance per fight started.
         var jar = Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:GreenButterflyinaJar" });
-        Assert.InRange(jar.Used["MelvorBase:GreenButterflyinaJar"], jar.Kills, jar.Kills + 1);
+        Assert.InRange(jar.Used["MelvorBase:GreenButterflyinaJar"], 0.25 * jar.Kills - 25, 0.25 * jar.Kills + 25);
         // Warped Cacti Water: only Dancing Cactus kills.
         Assert.False(Spend(l, new() { ["MelvorBase:CombatUtility1"] = "MelvorBase:WarpedCactiWater" }).Used.ContainsKey("MelvorBase:WarpedCactiWater"));
         // Food pouch: once per eat, at most one per food eaten.
@@ -634,9 +637,10 @@ public class OptimizerEffectItemTests
     [GameDataFact]
     public void In_a_dark_area_the_search_gathers_enough_light_to_hit_and_never_offers_a_loadout_that_cannot_kill()
     {
-        // Dreary Barrens: 76 darkness. Accuracy is gone from 20 on, so no single light source here changes anything (lantern 42,
-        // each ring 10, the jar 10): only together (72) do they leave 4. Starting from nothing, the old climb stayed blind and
-        // its 0-kill loadouts (which can't die either) ranked first.
+        // Dreary Barrens: 76 darkness; accuracy and evasion lose 5 % per point past light, all of it from 20 on. The light here
+        // (lantern 42, ring 10, jar 10) only helps together: 62 leaves 14 (−70 %); anything less leaves the player blind.
+        // One ring slot: Ring Slot 2 needs Crafting 150, above the level cap (the app pins locked slots empty). Gear after
+        // a player's real 0.11.9 magic loadout that kills the Elder Vampire here.
         var data = TestEnv.Data;
         var area = data.Get("CombatArea", "MelvorBase:DrearyBarrens")!;
         Assert.Equal(76, (int)ActionCtx.Num(area.Json, "Darkness"));
@@ -646,17 +650,17 @@ public class OptimizerEffectItemTests
             [
                 new OptimizerSlot("MelvorBase:Offhand", "MelvorBase:Offhand", ["MelvorBase:RuneDefender", "MelvorBase:RuneLanternLit"]),
                 new OptimizerSlot("MelvorBase:RingSlot1", "MelvorBase:Ring", ["MelvorBase:GlowstoneRing"]),
-                new OptimizerSlot("MelvorBase:RingSlot2", "MelvorBase:Ring", ["MelvorBase:GlowstoneRing"]),
                 new OptimizerSlot(CombatOptimizer.ToolbeltPrefix + "MelvorBase:CombatUtility1", "MelvorBase:CombatUtility", ["MelvorBase:GhostlyButterflyinaJar"]),
             ],
             new Dictionary<string, string?>
             {
-                ["MelvorBase:Weapon"] = "MelvorBase:PhantasmSword", ["MelvorBase:Helmet"] = "MelvorBase:SeaDrakeHelmet",
-                ["MelvorBase:Torso"] = "MelvorBase:BlackstonePlatebody", ["MelvorBase:Gloves"] = "MelvorBase:BlackstoneGauntlet",
-                ["MelvorBase:Cape"] = "MelvorBase:MurkwoodCape", ["MelvorBase:Amulet"] = "MelvorBase:EliteAmuletOfMelee",
+                ["MelvorBase:Weapon"] = "MelvorBase:PhantasmWand", ["MelvorBase:Helmet"] = "MelvorBase:PumpkinHead",
+                ["MelvorBase:Torso"] = "MelvorBase:BeastslayerBodyII", ["MelvorBase:Legs"] = "MelvorBase:BeastslayerBottomsII",
+                ["MelvorBase:Gloves"] = "MelvorBase:BattlemageMitts", ["MelvorBase:Boots"] = "MelvorBase:StripedFurBoots",
+                ["MelvorBase:Cape"] = "MelvorBase:AstralCloak", ["MelvorBase:Amulet"] = "MelvorBase:EliteAmuletOfMagic",
             },
             new Dictionary<string, string> { ["MelvorBase:Offhand"] = "MelvorBase:RuneDefender" },
-            "MelvorBase:Block", null, "MelvorBase:Shark", []);
+            "MelvorBase:Offensive", null, "MelvorBase:ApplePancake", ["MelvorBase:WaterCrush"]);
         var res = CombatOptimizer.Find(input);
         var best = res.Best;
         Assert.True(best.Count > 0, $"screen best {res.ScreenBest:0.##}/h, {res.Screened} screened, {res.Simulated} simulated; {string.Join(" ", res.Notes)}");
@@ -664,7 +668,6 @@ public class OptimizerEffectItemTests
         var top = best[0];
         Assert.Equal("MelvorBase:RuneLanternLit", top.Equipment.GetValueOrDefault("MelvorBase:Offhand"));
         Assert.Equal("MelvorBase:GlowstoneRing", top.Equipment.GetValueOrDefault("MelvorBase:RingSlot1"));
-        Assert.Equal("MelvorBase:GlowstoneRing", top.Equipment.GetValueOrDefault("MelvorBase:RingSlot2"));
         Assert.Equal("MelvorBase:GhostlyButterflyinaJar", top.Toolbelt.GetValueOrDefault("MelvorBase:CombatUtility1"));
     }
 }

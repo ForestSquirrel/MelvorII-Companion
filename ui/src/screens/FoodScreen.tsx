@@ -18,6 +18,7 @@ import {
 } from "../data/foodSources";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
+import { Select } from "../components/Select";
 
 const TOP_CHOICES = [5, 10, 20, 0] as const; // 0 = all
 
@@ -672,10 +673,10 @@ function SourceRow({ source: s }: { source: FoodSource }) {
       </td>
       <td>
         <div className="food-source-pick">
-          <select
+          <Select
             className="select"
             value={value}
-            onChange={(e) => setFoodSource(s.item.id, e.target.value)}
+            onChange={(v) => setFoodSource(s.item.id, v)}
           >
             <option value={FASTEST}>
               {optionText(
@@ -699,7 +700,7 @@ function SourceRow({ source: s }: { source: FoodSource }) {
                   : optionText(o.label, o.unitHours, o.way)}
               </option>
             ))}
-          </select>
+          </Select>
           {changed ? (
             <button
               type="button"

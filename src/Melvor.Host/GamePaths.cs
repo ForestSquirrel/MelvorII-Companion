@@ -42,7 +42,7 @@ public sealed class GamePaths
     {
         if (GameDir is not null) return null;
         return CustomGameDir is { } custom
-            ? $"{GameExtractor.ExeName} is no longer in the game folder you set ({custom}), and the game wasn't found in your Steam libraries."
+            ? $"{GameExtractor.BinaryName} is no longer in the game folder you set ({custom}), and the game wasn't found in your Steam libraries."
             : "Melvor Idle 2 wasn't found in your Steam libraries.";
     }
 
@@ -56,7 +56,7 @@ public sealed class GamePaths
         if (!string.IsNullOrWhiteSpace(gameDir))
         {
             game = GameLocator.NormalizeGameDir(gameDir);
-            if (game is null) return $"{GameExtractor.ExeName} was not found in {gameDir.Trim()}.";
+            if (game is null) return $"{GameExtractor.BinaryName} was not found in {gameDir.Trim()}.";
         }
         string? saves = null;
         if (!string.IsNullOrWhiteSpace(saveDir))

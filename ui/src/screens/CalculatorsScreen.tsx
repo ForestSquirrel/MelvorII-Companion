@@ -10,6 +10,7 @@ import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 import { AddToPlanButton } from "../components/AddToPlanButton";
 import { newGoalId } from "../data/planStore";
+import { Select } from "../components/Select";
 
 /** A row to open (from the acquisition tree's "calc" links); seq makes repeated jumps re-trigger. */
 export interface CalcTarget {
@@ -286,14 +287,14 @@ function SkillCalc({ skill, version, focusRow }: { skill: string; version: strin
           ) : (
           <label key={o.key} className="field field--inline">
             <span className="field-label">{o.label}</span>
-            <select className="select" value={options[o.key] ?? ""} onChange={(e) => setOptions((p) => ({ ...p, [o.key]: e.target.value || undefined }))}>
+            <Select className="select" value={options[o.key] ?? ""} onChange={(v) => setOptions((p) => ({ ...p, [o.key]: v || undefined }))}>
               <option value="">{o.noneLabel ?? "None"}</option>
               {o.choices.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           ),
         )}

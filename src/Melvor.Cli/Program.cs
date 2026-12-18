@@ -153,7 +153,7 @@ switch (cmd)
     }
     case "combat":
     {
-        // melvor-cli combat <dataDir> <save.sav> [enemyId…]: player combat stats and fights from the save's setup
+        // melvor-cli combat <dataDir> <save.sav> [enemyId…] [--area=<combatAreaId>]: player combat stats and fights from the save's setup
         using var data = GameData.LoadDirectory(args[1]);
         var save = Melvor.Core.Saves.SaveFile.Load(args[2]);
         var xp = Melvor.Core.Saves.ProgressReader.ReadExperience(save);
@@ -169,12 +169,15 @@ switch (cmd)
         var loadout = loadout0 with { StanceId = wt is not null ? stances.GetValueOrDefault(wt) : null };
         var mods = Melvor.Calc.SkillFood.With(Melvor.Core.Modifiers.PlayerModifiers.Build(data, save), food is null ? null : data.Get("Item", food), "MelvorBase:Combat");
         Console.WriteLine("levels " + string.Join(" ", levels.Select(kv => $"{kv.Key.Replace("MelvorBase:", "")}={kv.Value}")) + $"; weapon type {wt}, stance {loadout.StanceId}");
-        foreach (var id in args.Skip(3).DefaultIfEmpty("MelvorBase:Golbin"))
+        Console.WriteLine("gear " + string.Join(" ", gear.Select(kv => $"{kv.Key.Replace("MelvorBase:", "")}={kv.Value.Replace("MelvorBase:", "")}"))
+            + $"; spell {loadout.SpellId}; prayers {string.Join(",", loadout.Prayers)}; food {food}");
+        var area = args.FirstOrDefault(a => a.StartsWith("--area=", StringComparison.Ordinal)) is { } aa ? data.Get("CombatArea", aa["--area=".Length..]) : null;
+        foreach (var id in args.Skip(3).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).DefaultIfEmpty("MelvorBase:Golbin"))
         {
             var enemy = data.Get("Enemy", id)!;
-            var r = Melvor.Calc.CombatFight.Fight(data, enemy, levels, loadout, mods, null, 0);
+            var r = Melvor.Calc.CombatFight.Fight(data, enemy, levels, loadout, mods, area, 0);
             var p = r.Player;
-            Console.WriteLine($"== {r.Name}: hp {r.EnemyHp}");
+            Console.WriteLine($"== {r.Name}: hp {r.EnemyHp}{(area is null ? "" : $", in {area.Id} (darkness penalty {r.Player.DarknessPenalty})")}");
             Console.WriteLine($"  player: style {p.StyleId} acc {p.AccuracyRating} max {p.MaxHit} min {p.MinHit} int {p.AttackInterval} hp {p.MaxHitpoints} armour {p.Armour} ev(stab/slash/crush) {p.EvasionRatings.GetValueOrDefault("MelvorBase:Stab")}/{p.EvasionRatings.GetValueOrDefault("MelvorBase:Slash")}/{p.EvasionRatings.GetValueOrDefault("MelvorBase:Crush")} power {string.Join(",", p.Power.Values)} prot {string.Join(",", p.Protection.Values)}");
             Console.WriteLine($"  enemy: acc {r.Enemy.AccuracyRating} max {r.Enemy.MaxHit} int {r.Enemy.AttackInterval} armour {r.Enemy.Armour}");
             Console.WriteLine($"  hit {r.HitChance:P1} dmg/hit {r.DamagePerHit:0.0} attacks/kill {r.AttacksPerKill:0.00} kill {r.KillSeconds:0.0}s kills/h {r.KillsPerHour:0.0} xp/h {r.XpPerHour:0}");
@@ -231,6 +234,17 @@ switch (cmd)
         }
         break;
     }
+    case "locate":
+    {
+        // What automatic detection finds (game folder, save folder, newest save); names only, never reads a save.
+        string? game = GameLocator.FindGameDir();
+        string saves = GameLocator.DefaultUserDataSteamDir();
+        Console.WriteLine($"game:   {game ?? "(not found)"}");
+        Console.WriteLine($"binary: {(game is null ? "-" : GameExtractor.FindBinary(game))}");
+        Console.WriteLine($"saves:  {saves}{(Directory.Exists(saves) ? "" : " (missing)")}");
+        Console.WriteLine($"newest: {GameLocator.FindSaves(saves).FirstOrDefault()?.FullName ?? "(none)"}");
+        break;
+    }
     case "serve":
     {
         // Headless host for UI development: melvor-cli serve <gameDir> <cacheDir> [saveFile | savesDir]
@@ -249,7 +263,7 @@ switch (cmd)
         break;
     }
     default:
-        Console.Error.WriteLine("commands: extract | patterns | index | item | save | serve");
+        Console.Error.WriteLine("commands: extract | patterns | index | item | save | locate | serve");
         return 1;
 }
 return 0;

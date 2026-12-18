@@ -11,6 +11,7 @@ import { THEMES } from "../../data/theme";
 import { MOVES, SHEET } from "./moves";
 import { Frames, Sprite } from "./render";
 import { useCatSheet } from "./sheet";
+import { Select } from "../../components/Select";
 
 const ZOOM = 6;
 
@@ -37,24 +38,24 @@ function Preview() {
       <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 16, flexWrap: "wrap" }}>
         <label>
           Theme{" "}
-          <select value={theme} onChange={(e) => pick(e.target.value)}>
+          <Select value={theme} onChange={(v) => pick(v)}>
             {THEMES.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           <input type="checkbox" checked={flipped} onChange={(e) => setFlipped(e.target.checked)} /> Facing left
         </label>
         <label>
           Size{" "}
-          <select value={scale} onChange={(e) => setScale(Number(e.target.value))}>
+          <Select value={scale} onChange={(v) => setScale(Number(v))}>
             <option value={1}>100% (as in the app)</option>
             <option value={2}>200%</option>
             <option value={4}>400%</option>
-          </select>
+          </Select>
         </label>
         <button type="button" onClick={() => setRun((r) => r + 1)}>
           Replay "once" moves

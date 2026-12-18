@@ -21,6 +21,7 @@ import { CombatTraining } from "./CombatTraining";
 import { trainingBadge, useTrainingJob } from "../data/useTrainingJob";
 import { jobPercent, usePolledJob, type JobEndpoints } from "../data/usePolledJob";
 import { foodOption, formatDuration, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
+import { Select } from "../components/Select";
 
 const COMBAT_SKILLS: [string, string][] = [
   ["", "stance's main skill"],
@@ -346,13 +347,13 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                     onChange={(e) => setStopValue((v) => ({ ...v, hours: e.target.value }))} /> hours
                 </StopRow>
                 <StopRow kind="level" current={stopKind} onPick={setStopKind}>
-                  <select className="select sim-target" value={levelSkill} onChange={(e) => setLevelSkill(e.target.value)}>
+                  <Select className="select sim-target" value={levelSkill} onChange={(v) => setLevelSkill(v)}>
                     {COMBAT_SKILLS.map(([id, name]) => (
                       <option key={id} value={id}>
                         {name}
                       </option>
                     ))}
-                  </select>{" "}
+                  </Select>{" "}
                   level <input className="input sim-number sim-number--small" type="number" min={2} max={120} placeholder="80" value={stopValue.level}
                     onChange={(e) => setStopValue((v) => ({ ...v, level: e.target.value }))} />
                 </StopRow>
@@ -362,13 +363,13 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 <StopRow kind="event" current={stopKind} onPick={setStopKind}>
                   <input className="input sim-number sim-number--small" type="number" min={1} value={stopValue.event}
                     onChange={(e) => setStopValue((v) => ({ ...v, event: e.target.value }))} /> ×
-                  <select className="select sim-target" value={stopTarget ?? targets.value?.[0]?.id ?? ""} onChange={(e) => setStopTarget(e.target.value)}>
+                  <Select className="select sim-target" value={stopTarget ?? targets.value?.[0]?.id ?? ""} onChange={(v) => setStopTarget(v)}>
                     {(targets.value ?? []).map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name} ({t.kind})
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </StopRow>
                 {running ? (
                   <button type="button" className="btn sim-run" data-help="csim.simulate" onClick={sim.cancel}>
@@ -562,13 +563,13 @@ function BestLoadout({
       <div className="csim-best-options">
         <label className="field">
           <span className="field-label">Style</span>
-          <select
+          <Select
             className="select"
             value={style}
-            onChange={(e) => {
-              setStyle(e.target.value);
+            onChange={(v) => {
+              setStyle(v);
               // A stance of another style can't be kept.
-              if (e.target.value && stances.find((x) => x.item.id === stance)?.sub !== e.target.value) setStance("");
+              if (v && stances.find((x) => x.item.id === stance)?.sub !== v) setStance("");
             }}
           >
             {STYLES.map(([id, name]) => (
@@ -576,11 +577,11 @@ function BestLoadout({
                 {name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="field">
           <span className="field-label">Stance</span>
-          <select className="select" value={stance} onChange={(e) => setStance(e.target.value)} title="Only this stance (weapons that have it)">
+          <Select className="select" value={stance} onChange={(v) => setStance(v)} title="Only this stance (weapons that have it)">
             <option value="">Any stance</option>
             {stances
               .filter((x) => !style || x.sub === style)
@@ -589,22 +590,22 @@ function BestLoadout({
                   {x.item.name}
                 </option>
               ))}
-          </select>
+          </Select>
         </label>
         <label className="field">
           <span className="field-label">Prayers</span>
-          <select className="select" value={allPrayersPinned ? "search" : prayerMode} disabled={allPrayersPinned}
-            onChange={(e) => onPrayerMode(e.target.value as SearchMode)}>
+          <Select className="select" value={allPrayersPinned ? "search" : prayerMode} disabled={allPrayersPinned}
+            onChange={(v) => onPrayerMode(v as SearchMode)}>
             <option value="search">{allPrayersPinned ? "both pinned" : "find the best"}</option>
             <option value="none">none</option>
-          </select>
+          </Select>
         </label>
         <label className="field">
           <span className="field-label">Imbuement</span>
-          <select className="select" value={imbPinned ? "search" : imbMode} disabled={imbPinned} onChange={(e) => onImbMode(e.target.value as SearchMode)}>
+          <Select className="select" value={imbPinned ? "search" : imbMode} disabled={imbPinned} onChange={(v) => onImbMode(v as SearchMode)}>
             <option value="search">{imbPinned ? "pinned" : "find the best"}</option>
             <option value="none">none</option>
-          </select>
+          </Select>
         </label>
         <label className="toggle csim-best-toggle" title="Only toolbelt items with no use-up trigger (e.g. Bruiser Belt, Tainted Treant Cutting): no potions or charges">
           <input type="checkbox" checked={nonConsumable} onChange={(e) => setNonConsumable(e.target.checked)} /> non-consumable toolbelt items only

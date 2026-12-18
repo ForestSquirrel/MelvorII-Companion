@@ -41,7 +41,7 @@ jobs:
       - name: Run tests
         run: dotnet test Melvor.slnx --no-restore --filter "Category!=SaveFact"
 
-      - name: Publish Windows application
+      - name: Publish Windows and Linux applications
         # Tag builds carry the tag's version (the app compares it to GitHub's latest release); others are dev builds.
         env:
           MELVOR_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -52,6 +52,13 @@ jobs:
         with:
           name: MelvorIICompanion
           path: publish/MelvorIICompanion.exe
+          if-no-files-found: error
+
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: MelvorIICompanion-linux
+          path: publish/MelvorIICompanion-x86_64.AppImage
           if-no-files-found: error
 
   release:
@@ -68,9 +75,17 @@ jobs:
           name: MelvorIICompanion
           path: release
 
+      - name: Download Linux AppImage
+        uses: actions/download-artifact@v4
+        with:
+          name: MelvorIICompanion-linux
+          path: release
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: release/MelvorIICompanion.exe
+          files: |
+            release/MelvorIICompanion.exe
+            release/MelvorIICompanion-x86_64.AppImage
         

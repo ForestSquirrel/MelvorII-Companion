@@ -6,6 +6,7 @@ import { formatNumber, formatOwned } from "../../lib/format";
 import { setCombatLoadout, useCombatLoadout } from "../../data/combatLoadout";
 import { PinButton, pinnableClass } from "./PinButton";
 import type { PinProps } from "./PinButton";
+import { Select } from "../Select";
 
 /** slot id → what is in it. `blockedBy` marks a slot taken by a two-handed item elsewhere. */
 type Gear = Record<string, { item: Equippable; quantity: number } | { blockedBy: string }>;
@@ -130,13 +131,13 @@ export function GearEditor({ state, pins }: { state: EquipmentState; pins?: PinP
         <div className="gear-toolbar">
           <label className="field field--inline" data-help="csim.source">
             <span className="field-label">Start from</span>
-            <select className="select" value={source} onChange={(e) => setCombatLoadout({ source: e.target.value, dirty: false })}>
+            <Select className="select" value={source} onChange={(v) => setCombatLoadout({ source: v, dirty: false })}>
               {sources.map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           {lo.dirty ? (
             <button type="button" className="btn btn--ghost btn--small" onClick={() => setCombatLoadout({ dirty: false })}>

@@ -10,7 +10,13 @@ public static partial class GameLocator
     [GeneratedRegex("\"path\"\\s+\"([^\"]+)\"")]
     private static partial Regex VdfPathRegex();
 
-    /// <summary>Library roots listed in Steam's libraryfolders.vdf (Windows).</summary>
+    /// <summary>Flatpak Steam's app id; its sandbox keeps Steam and the game's user data under ~/.var/app/&lt;id&gt;.</summary>
+    public const string FlatpakSteamId = "com.valvesoftware.Steam";
+
+    private static StringComparer PathComparer =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    /// <summary>Library roots listed in Steam's libraryfolders.vdf (Windows escapes backslashes; Linux paths are plain).</summary>
     public static IEnumerable<string> SteamLibraries(string steamRoot)
     {
         yield return steamRoot;
@@ -33,7 +39,7 @@ public static partial class GameLocator
     {
         var libraries = steamRoots.OfType<string>().Where(Directory.Exists).SelectMany(r => SteamLibraries(r))
             .Concat(DriveSteamFolders());
-        foreach (string lib in libraries.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string lib in libraries.Distinct(PathComparer))
         {
             string dir = Path.Combine(lib, "steamapps", "common", InstallFolderName);
             if (IsGameDir(dir)) return dir;
@@ -41,11 +47,42 @@ public static partial class GameLocator
         return null;
     }
 
-    /// <summary>Steam in Program Files (x86) / Program Files.</summary>
+    /// <summary>Windows: Steam in Program Files (x86) / Program Files. Elsewhere: <see cref="LinuxSteamRoots"/>.</summary>
     public static IEnumerable<string> CandidateSteamRoots() =>
-        new[] { "ProgramFiles(x86)", "ProgramFiles" }
-            .Select(Environment.GetEnvironmentVariable).OfType<string>()
-            .Select(pf => Path.Combine(pf, "Steam"));
+        OperatingSystem.IsWindows()
+            ? new[] { "ProgramFiles(x86)", "ProgramFiles" }
+                .Select(Environment.GetEnvironmentVariable).OfType<string>()
+                .Select(pf => Path.Combine(pf, "Steam"))
+            : LinuxSteamRoots(Home, Environment.GetEnvironmentVariable("XDG_DATA_HOME"));
+
+    /// <summary>
+    /// Where Steam lives on Linux: native ($XDG_DATA_HOME/Steam, the ~/.steam symlinks, Debian/Ubuntu's
+    /// ~/.steam/debian-installation), Flatpak (~/.var/app/com.valvesoftware.Steam/...) and Snap.
+    /// </summary>
+    public static IEnumerable<string> LinuxSteamRoots(string home, string? xdgDataHome = null)
+    {
+        foreach (string data in DataHomes(home, xdgDataHome)) yield return Path.Combine(data, "Steam");
+        yield return Path.Combine(home, ".steam", "steam");
+        yield return Path.Combine(home, ".steam", "root");
+        yield return Path.Combine(home, ".steam", "debian-installation");
+        yield return Path.Combine(home, ".var", "app", FlatpakSteamId, ".local", "share", "Steam");
+        yield return Path.Combine(home, ".var", "app", FlatpakSteamId, "data", "Steam");
+        yield return Path.Combine(home, "snap", "steam", "common", ".local", "share", "Steam");
+    }
+
+    /// <summary>
+    /// The XDG data homes the game's Godot user:// can be under: native ($XDG_DATA_HOME, default ~/.local/share),
+    /// Flatpak Steam's sandbox, Snap Steam's.
+    /// </summary>
+    private static IEnumerable<string> DataHomes(string home, string? xdgDataHome)
+    {
+        if (!string.IsNullOrWhiteSpace(xdgDataHome) && Path.IsPathRooted(xdgDataHome)) yield return xdgDataHome;
+        yield return Path.Combine(home, ".local", "share");
+        yield return Path.Combine(home, ".var", "app", FlatpakSteamId, ".local", "share");
+        yield return Path.Combine(home, "snap", "steam", "common", ".local", "share");
+    }
+
+    private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     /// <summary>X:\SteamLibrary, X:\Steam, X:\Games\Steam(Library) on every fixed drive.</summary>
     private static IEnumerable<string> DriveSteamFolders()
@@ -62,9 +99,8 @@ public static partial class GameLocator
         }
     }
 
-    /// <summary>A folder holding the game's exe.</summary>
-    public static bool IsGameDir(string? dir) =>
-        !string.IsNullOrWhiteSpace(dir) && File.Exists(Path.Combine(dir, GameExtractor.ExeName));
+    /// <summary>A folder holding the game's binary (Windows exe or Linux build).</summary>
+    public static bool IsGameDir(string? dir) => GameExtractor.FindBinary(dir) is not null;
 
     /// <summary>
     /// What the player typed or picked as the game folder: the folder itself, or the exe in it. Null when neither
@@ -73,18 +109,43 @@ public static partial class GameLocator
     public static string? NormalizeGameDir(string? input)
     {
         if (string.IsNullOrWhiteSpace(input)) return null;
-        string p = input.Trim().Trim('"');
-        if (File.Exists(p) && string.Equals(Path.GetFileName(p), GameExtractor.ExeName, StringComparison.OrdinalIgnoreCase))
+        string p = input.Trim().Trim('"', '\'');
+        if (!OperatingSystem.IsWindows() && (p == "~" || p.StartsWith("~/", StringComparison.Ordinal)))
+            p = Home + p[1..];
+        if (File.Exists(p) && GameExtractor.IsBinaryName(Path.GetFileName(p)))
             p = Path.GetDirectoryName(p)!;
         p = Path.TrimEndingDirectorySeparator(p);
         return IsGameDir(p) ? Path.GetFullPath(p) : null;
     }
 
-    /// <summary>%APPDATA%\Games By Malcs\Melvor Idle 2\steam (per-SteamID folders below it).</summary>
+    /// <summary>
+    /// The game's "steam" user-data folder (per-SteamID folders below it). Windows: %APPDATA%\Games By Malcs\Melvor
+    /// Idle 2\steam. Linux: Godot's user:// is under the XDG data home, not .NET's ApplicationData (~/.config), so it
+    /// is the candidate from <see cref="LinuxUserDataSteamDirs"/> with the newest save, else the first that exists,
+    /// else the native one. Pass <paramref name="appData"/> to get the Windows layout under that folder.
+    /// </summary>
     public static string DefaultUserDataSteamDir(string? appData = null)
     {
-        appData ??= Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        return Path.Combine(appData, "Games By Malcs", "Melvor Idle 2", "steam");
+        if (appData is not null || OperatingSystem.IsWindows())
+            return UserDataSteamDir(appData ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        return PickUserDataSteamDir(LinuxUserDataSteamDirs(Home, Environment.GetEnvironmentVariable("XDG_DATA_HOME")).ToList());
+    }
+
+    private static string UserDataSteamDir(string dataHome) => Path.Combine(dataHome, "Games By Malcs", "Melvor Idle 2", "steam");
+
+    /// <summary>The Linux "steam" user-data folders, native first, then Flatpak and Snap Steam's sandboxes.</summary>
+    public static IEnumerable<string> LinuxUserDataSteamDirs(string home, string? xdgDataHome = null) =>
+        DataHomes(home, xdgDataHome).Select(UserDataSteamDir);
+
+    /// <summary>The candidate holding the newest save, else the first that exists, else the first.</summary>
+    public static string PickUserDataSteamDir(IReadOnlyList<string> candidates)
+    {
+        var withSave = candidates
+            .Select(d => (Dir: d, Newest: FindSaves(d).FirstOrDefault()))
+            .Where(x => x.Newest is not null)
+            .OrderByDescending(x => x.Newest!.LastWriteTimeUtc)
+            .FirstOrDefault();
+        return withSave.Dir ?? candidates.FirstOrDefault(Directory.Exists) ?? candidates[0];
     }
 
     /// <summary>
@@ -105,7 +166,7 @@ public static partial class GameLocator
             return folders
                 .Where(Directory.Exists)
                 .Select(Path.GetFullPath)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Distinct(PathComparer)
                 .SelectMany(d => new DirectoryInfo(d).EnumerateFiles("save_*.sav"))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .ToList();

@@ -1,0 +1,12 @@
+<Project>
+  <!-- The React build (ui/dist) embedded in a desktop app, served through AppStartup.EmbeddedUi.
+       Run `npm run build` in ui/ first; without ui/dist the app shows a "UI not built" page. -->
+  <PropertyGroup>
+    <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
+    <UiDist>$(MSBuildThisFileDirectory)..\ui\dist\</UiDist>
+  </PropertyGroup>
+
+  <ItemGroup Condition="Exists('$(UiDist)index.html')">
+    <EmbeddedResource Include="$(UiDist)**\*" LogicalName="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+</Project>
