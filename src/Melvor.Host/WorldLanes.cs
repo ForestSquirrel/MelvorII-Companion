@@ -28,3 +28,30 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
             r.DoublingChance, r.XpPerHarvest, r.PerPlanting, wine, automatable, r.IsFlower);
     }
 }
+
+/// <summary>
+/// The Ranching rate function over the Ranching calculator, with the player's modifiers in the snapshot. Enclosure
+/// upgrades' own modifiers are not applied (the calculator does not either).
+/// </summary>
+internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
+{
+    // An animal's values read only the player's modifiers: cached by those inputs, so the lane's own changes (bank,
+    // XP within a level, pastures, the clock) reuse them.
+    private readonly RateCache<RanchAnimal?> _animals = new();
+    private readonly RateCache<(double FoodHours, double MaintenanceHours, double Skip)> _clock = new();
+
+    public string Skill => Ranching.Entity;
+
+    public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant) =>
+        _animals.GetOrAdd(world, $"ranch:{animal}:{variant}", DeclaredInputs.Player, () =>
+            lk.Data.Get("RanchingAnimal", animal) is { } obj ? Ranching.LaneAnimal(lk.Data, obj, calc.Modifiers(world), variant) : null);
+
+    private (double FoodHours, double MaintenanceHours, double Skip) Clock(WorldSnapshot world) =>
+        _clock.GetOrAdd(world, "ranch:clock", DeclaredInputs.Player, () => Ranching.Clock(calc.Modifiers(world)));
+
+    public double FoodHours(WorldSnapshot world) => Clock(world).FoodHours;
+
+    public double MaintenanceHours(WorldSnapshot world) => Clock(world).MaintenanceHours;
+
+    public double MaintenanceSkip(WorldSnapshot world, string land) => Clock(world).Skip;
+}

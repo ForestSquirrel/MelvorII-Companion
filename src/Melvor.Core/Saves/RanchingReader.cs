@@ -4,7 +4,20 @@ namespace Melvor.Core.Saves;
 
 /// <summary>An animal in an enclosure (ActiveRanchingAnimal): its care state, current variant and age in ticks.</summary>
 public sealed record RanchingAnimalSave(string Animal, bool Sick, double Hunger, double Safety, double Satisfaction, bool WantsPets,
-    int PetCount, string? Variant, IReadOnlyList<string> TreatsGiven, double LifespanTicks, double VariantTicks);
+    int PetCount, string? Variant, IReadOnlyList<string> TreatsGiven, double LifespanTicks, double VariantTicks)
+{
+    /// <summary>When it dies: the save's time plus its lifespan ticks (one a minute). Null when not counting.</summary>
+    public DateTime? DiesAt { get; init; }
+
+    /// <summary>When the child grows up (its adult variant is rolled): the save's time plus its variant ticks. Null once adult.</summary>
+    public DateTime? GrowsAt { get; init; }
+}
+
+/// <summary>
+/// The four Ranching timers all pastures share (RanchingPassiveComponent): maintenance, food, products and treats, as the
+/// clock time each next fires (null when stopped).
+/// </summary>
+public sealed record RanchingClockSave(DateTime? Maintenance, DateTime? Food, DateTime? Product, DateTime? Treat);
 
 /// <summary>A pasture (ranching land) the save holds: bought or not, its enclosure (when built), upgrades and animals.</summary>
 public sealed record RanchingLandSave(string Land, bool Purchased, string? Enclosure, double Maintenance,
@@ -25,6 +38,7 @@ public static class RanchingReader
     /// </summary>
     public static List<RanchingLandSave> ReadRanching(this SaveFile save)
     {
+        var at = save.Header.UtcTimestamp;
         var result = new List<RanchingLandSave>();
         if (!save.HasComponent(RanchingEntity, ComponentId)) return result;
         try
@@ -38,14 +52,38 @@ public static class RanchingReader
             {
                 string land = r.ReadString();
                 byte[] region = r.ReadBytes(r.ReadInt32());
-                if (ReadLand(land, region) is { } l) result.Add(l);
+                if (ReadLand(land, region, at) is { } l) result.Add(l);
             }
         }
         catch (EndOfStreamException) { /* keep what was read */ }
         return result;
     }
 
-    private static RanchingLandSave? ReadLand(string land, byte[] region)
+    /// <summary>The four shared timers: each TickTimer { bool, int state (2 running), int wait ticks, int ticks left } at 60 ticks a second.</summary>
+    public static RanchingClockSave? ReadRanchingClock(this SaveFile save)
+    {
+        if (!save.HasComponent(RanchingEntity, ComponentId)) return null;
+        try
+        {
+            using var r = save.OpenComponent(RanchingEntity, ComponentId);
+            var due = new DateTime?[4];
+            for (int t = 0; t < 4; t++)
+            {
+                r.ReadBoolean();
+                int state = r.ReadInt32();
+                r.ReadInt32();
+                int left = r.ReadInt32();
+                due[t] = state == RunningState ? save.Header.UtcTimestamp.AddTicks(left * TimeSpan.TicksPerSecond / 60) : null;
+            }
+            return new RanchingClockSave(due[0], due[1], due[2], due[3]);
+        }
+        catch (EndOfStreamException) { return null; }
+    }
+
+    /// <summary>TickTimerState.Running.</summary>
+    private const int RunningState = 2;
+
+    private static RanchingLandSave? ReadLand(string land, byte[] region, DateTime at)
     {
         using var p = new BinaryReader(new MemoryStream(region), Encoding.UTF8);
         try
@@ -61,7 +99,12 @@ public static class RanchingReader
             for (int i = 0; i < n; i++)
             {
                 string animal = e.ReadString();
-                animals.Add(ReadAnimal(animal, e.ReadBytes(e.ReadInt32())));
+                var a = ReadAnimal(animal, e.ReadBytes(e.ReadInt32()));
+                animals.Add(a with
+                {
+                    DiesAt = a.LifespanTicks > 0 ? at.AddMinutes(a.LifespanTicks) : null,
+                    GrowsAt = a.VariantTicks > 0 ? at.AddMinutes(a.VariantTicks) : null,
+                });
             }
             var autoBuy = new List<string>();
             int nb = e.ReadInt32();

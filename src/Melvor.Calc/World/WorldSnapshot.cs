@@ -93,6 +93,8 @@ public sealed record WorldSnapshot
     public ImmutableSortedDictionary<string, FarmingPlotSave> Plots { get; init; } = Empty<FarmingPlotSave>();
     /// <summary>Ranching land id → its pasture (a lane).</summary>
     public ImmutableSortedDictionary<string, RanchingLandSave> Pastures { get; init; } = Empty<RanchingLandSave>();
+    /// <summary>The Ranching timers all pastures share (when each next fires), or null without Ranching.</summary>
+    public RanchingClockSave? RanchClock { get; init; }
     /// <summary>Woodcutting recipe id → overgrowth effect id → stacks left.</summary>
     public ImmutableSortedDictionary<string, ImmutableSortedDictionary<string, int>> Overgrowth { get; init; } = Empty<ImmutableSortedDictionary<string, int>>();
     /// <summary>Fishing spot id → priority fish.</summary>
@@ -142,6 +144,7 @@ public sealed record WorldSnapshot
         v.Value("journalcount", a.JournalCounts, b.JournalCounts);
         v.Map("plot", a.Plots, b.Plots);
         v.Map("pasture", a.Pastures, b.Pastures);
+        v.Value("ranchclock", a.RanchClock, b.RanchClock);
         v.Map("overgrowth", a.Overgrowth, b.Overgrowth);
         v.Map("fishpriority", a.FishingPriorities, b.FishingPriorities);
         v.Map("food", a.Food, b.Food);
@@ -192,7 +195,7 @@ public sealed record WorldSnapshot
 
         return new WorldSnapshot
         {
-            Time = ToUtc(save.Header.Timestamp),
+            Time = save.Header.UtcTimestamp,
             Xp = Flows(save.ReadExperience()),
             Bank = Flows(save.ReadBank().Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
             Currencies = Flows([
@@ -213,6 +216,7 @@ public sealed record WorldSnapshot
             JournalCounts = save.ReadHuntingJournalCounts() is var jc ? new JournalCounts(jc.RareSpecies, jc.Collectables) : default,
             Plots = Sorted(save.ReadFarmingPlots().Select(p => KeyValuePair.Create(p.Plot, p))),
             Pastures = Sorted(save.ReadRanching().Select(l => KeyValuePair.Create(l.Land, l))),
+            RanchClock = save.ReadRanchingClock(),
             Overgrowth = Sorted(save.ReadOvergrowth().Select(kv => KeyValuePair.Create(kv.Key, Sorted(kv.Value)))),
             FishingPriorities = Sorted(save.ReadFishingPriorities()),
             Food = Sorted(food),
@@ -225,13 +229,6 @@ public sealed record WorldSnapshot
                 s.Value.Select(kv => KeyValuePair.Create(s.Key + StatisticKeySeparator + kv.Key, kv.Value))))),
         };
     }
-
-    private static DateTime ToUtc(DateTime t) => t.Kind switch
-    {
-        DateTimeKind.Utc => t,
-        DateTimeKind.Local => t.ToUniversalTime(),
-        _ => DateTime.SpecifyKind(t, DateTimeKind.Utc),
-    };
 
     private static ImmutableSortedDictionary<string, T> Sorted<T>(IEnumerable<KeyValuePair<string, T>> items)
     {

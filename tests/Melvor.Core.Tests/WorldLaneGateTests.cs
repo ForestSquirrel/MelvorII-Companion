@@ -90,5 +90,106 @@ public class WorldLaneGateTests(ITestOutputHelper output)
         Assert.True(problems.Count == 0, string.Join("\n", problems));
     }
 
+    /// <summary>The live ranching rates with no enclosure wear: the calculator's assumption (safety stays 1).</summary>
+    private sealed class NoWear(IRanchRates inner) : IRanchRates
+    {
+        public string Skill => inner.Skill;
+        public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant) => inner.Animal(world, land, animal, variant);
+        public double FoodHours(WorldSnapshot world) => inner.FoodHours(world);
+        public double MaintenanceHours(WorldSnapshot world) => inner.MaintenanceHours(world);
+        public double MaintenanceSkip(WorldSnapshot world, string land) => 1;
+    }
+
+    /// <summary>
+    /// Gate 1 (ranching): one animal of every kind, bought as a child on its own pasture (food in plenty, no treats, no
+    /// wear) and run tick by tick to its death, against the Ranching calculator's life figures (life-averaged over the
+    /// child and the weighted adult variants, the same care). XP matches to within one hourly tick at each of the two
+    /// edges (growing up, death) that fall between ticks. Products: the lane floors each item's total every tick, so it
+    /// gives at most the calculator's, and at most one per item per tick less (the calculator does not floor). The
+    /// overstatement is printed.
+    /// </summary>
+    [SaveFact]
+    public void Ranching_lives_add_up_to_the_calculator()
+    {
+        var calc = Calc(out var lk);
+        var live = calc.Live!;
+        var rates = new NoWear(new WorldRanchRates(lk, calc));
+        var mods = calc.Modifiers(live);
+        var problems = new List<string>();
+        var start = live.Time;
+        foreach (var obj in lk.Data.OfType("RanchingAnimal"))
+        {
+            var r = rates.Animal(live, "L", obj.Id, null)!;
+            var calcLife = Ranching.Calculate(lk.Data, obj, mods, 99, new RanchingCare(0, true, 1));
+            var child = new RanchingAnimalSave(obj.Id, false, 1, 1, 0.9 + (r.RequiresPets ? 0.04 : 0), false, 0, r.ChildVariant, [], r.LifeHours * 60, r.ChildHours * 60)
+            {
+                DiesAt = start.AddHours(r.LifeHours), GrowsAt = r.ChildHours > 0 ? start.AddHours(r.ChildHours) : null,
+            };
+            var bank = live.Bank;
+            foreach (var (food, _) in r.Eats) bank = bank.SetItem(food, new Flow(1e9));
+            foreach (var t in r.Treats) bank = bank.Remove(t.Item);
+            var w = live with
+            {
+                Pastures = WorldSnapshot.Empty<RanchingLandSave>().Add("L", new RanchingLandSave("L", true, "pen", 1, [child], [], [])),
+                RanchClock = new RanchingClockSave(start.AddHours(0.5), start.AddHours(0.5), start.AddHours(0.5), start.AddHours(24)),
+                Bank = bank,
+                Xp = live.Xp.SetItem(Ranching.Entity, new Flow(ExperienceTable.XpForLevel(Planner.LevelCap))),
+            };
+            var run = EventLoop.Run(w, new Idle(), "ranching", new WorldGoal.Xp(Ranching.Entity, 1e12), new Nothing(),
+                new LoopOptions { Lanes = [new RanchLane(rates)], HorizonHours = r.LifeHours + 2 });
+            double xp = run.End.Xp[Ranching.Entity].Value - w.Xp[Ranching.Entity].Value;
+            double calcXp = calcLife.XpPerLife - r.PurchaseXp;
+            var adult = Ranching.LaneAnimal(lk.Data, obj, mods, RanchLane.AdultMix);
+            double H(RanchAnimal a) => a.Phases.Sum(p => p.Weight * p.Tick.Xp * RanchLane.Happiness(child with { Satisfaction = child.Satisfaction }, p.Tick.FlatHappiness));
+            double tickChild = H(r), tickAdult = H(adult);
+            double tolXp = 0.5 * Math.Abs(tickAdult - tickChild) + 0.5 * Math.Max(tickAdult, tickChild) + 1e-6;
+            int ticks = run.Events.Count(e => e.Event is RanchProduced);
+            var line = $"{obj.Id}: life {r.LifeHours:0.##} h ({ticks} ticks), XP {xp:0.##} vs calc {calcXp:0.##}";
+            if (Math.Abs(xp - calcXp) > tolXp) problems.Add(line + $" — off by more than {tolXp:0.##}");
+            foreach (var item in calcLife.Items)
+            {
+                double got = run.End.Bank.TryGetValue(item.ItemId, out var f) ? f.Value - (w.Bank.TryGetValue(item.ItemId, out var g) ? g.Value : 0) : 0;
+                double want = item.PerHour * calcLife.LifespanHours;
+                double tickMax = Math.Max(adult.Phases.Sum(p => p.Weight * p.Tick.Products.GetValueOrDefault(item.ItemId) * (1 + p.Tick.Doubling)),
+                    r.Phases.Sum(p => p.Weight * p.Tick.Products.GetValueOrDefault(item.ItemId) * (1 + p.Tick.Doubling))) * 1.1;
+                line += $"; {item.ItemId.Split(':')[1]} {got:0.#} vs {want:0.#} (calc +{(want - got) / Math.Max(1, want):P1})";
+                if (got > want + tickMax || want - got > ticks + tickMax) problems.Add($"{obj.Id} {item.ItemId}: lane {got} vs calc {want}");
+            }
+            output.WriteLine(line);
+        }
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    /// <summary>
+    /// The save's own pastures for 48 h as the game runs them (wear, food from the bank, deaths and auto-buys), next to
+    /// the current Planner's per-hour gives (life-averaged, the save's care, no floor). Printed; asserted only that the
+    /// clock keeps going (48 product ticks), the enclosures only wear, and every death is accounted for.
+    /// </summary>
+    [SaveFact]
+    public void Ranching_live_pastures_report()
+    {
+        var calc = Calc(out var lk);
+        var live = calc.Live!;
+        if (live.RanchClock is null || !live.Pastures.Values.Any(l => l.Animals.Count > 0)) return;
+        var run = EventLoop.Run(live, new Idle(), "ranching", new WorldGoal.Xp(Ranching.Entity, 1e12), new Nothing(),
+            new LoopOptions { Lanes = [new RanchLane(new WorldRanchRates(lk, calc))], HorizonHours = 48 });
+        var planner = RanchPastures.GivesPerHour(calc, TestEnv.NewestSave is { } path ? SaveFile.Load(path) : null, calc.State);
+        foreach (var (item, ph) in planner.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            double got = (run.End.Bank.TryGetValue(item, out var f) ? f.Value : 0) - (live.Bank.TryGetValue(item, out var g) ? g.Value : 0);
+            output.WriteLine($"{item}: lane {got:0.#} in 48 h, planner {ph * 48:0.#}");
+        }
+        foreach (var (land, l) in run.End.Pastures.Where(kv => kv.Value.Animals.Count > 0 || live.Pastures[kv.Key].Animals.Count > 0))
+            output.WriteLine($"{land}: maintenance {live.Pastures[land].Maintenance:0.###} → {l.Maintenance:0.###}, animals {live.Pastures[land].Animals.Count} → {l.Animals.Count}");
+        var deaths = run.Events.Select(e => e.Event).OfType<AnimalDied>().ToList();
+        output.WriteLine($"deaths {deaths.Count}, rebought {deaths.Count(d => d.Rebought)}; XP {run.End.Xp[Ranching.Entity].Value - live.Xp[Ranching.Entity].Value:0}");
+        output.WriteLine("ticks at " + string.Join(", ", run.Events.Where(e => e.Event is RanchProduced).Select(e => e.Hours.ToString("0.###"))));
+        output.WriteLine("last: " + string.Join(", ", run.Events.TakeLast(5).Select(e => $"{e.Hours:0.###} {e.Event}")));
+        Assert.Equal(48, run.Events.Count(e => e.Event is RanchProduced));
+        Assert.All(run.End.Pastures, kv => Assert.True(kv.Value.Maintenance <= live.Pastures[kv.Key].Maintenance + 1e-12));
+        int before = live.Pastures.Values.Sum(l => l.Animals.Count), after = run.End.Pastures.Values.Sum(l => l.Animals.Count);
+        Assert.Equal(before - deaths.Count(d => !d.Rebought), after);
+    }
+
     private static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9 * Math.Max(1, Math.Max(Math.Abs(a), Math.Abs(b)));
 }

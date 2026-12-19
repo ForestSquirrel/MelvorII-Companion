@@ -1,0 +1,321 @@
+using System.Collections.Immutable;
+using Melvor.Core.Saves;
+
+namespace Melvor.Calc.World;
+
+/// <summary>A treat an animal eats once a day: item, quantity, the satisfaction it gives while given.</summary>
+public sealed record RanchTreat(string Item, double Quantity, double Satisfaction);
+
+/// <summary>
+/// One animal as the ranching lane needs it, for its current variant: the product tick's phases (one for a rolled
+/// variant; the weighted adult variants for an adult not yet rolled, <see cref="RanchLane.AdultMix"/>), what it eats an
+/// hour (after modifiers) and the chance the food is kept, its treats, pets, pack bonuses, lifespan and childhood,
+/// and what buying another costs (currencies and items) and gives (XP).
+/// </summary>
+public sealed record RanchAnimal(
+    IReadOnlyList<(double Weight, RanchTick Tick)> Phases,
+    IReadOnlyDictionary<string, double> Eats,
+    double FoodKeep,
+    IReadOnlyList<RanchTreat> Treats,
+    bool RequiresPets,
+    IReadOnlyList<(int Count, double Satisfaction)> Pack,
+    double LifeHours,
+    double ChildHours,
+    string? ChildVariant,
+    IReadOnlyDictionary<string, double> PriceCurrencies,
+    IReadOnlyDictionary<string, double> PriceItems,
+    double PurchaseXp);
+
+/// <summary>The Ranching rate function the lane reads (Host: over the Ranching calculator and the snapshot's modifiers).</summary>
+public interface IRanchRates
+{
+    string Skill { get; }
+    RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant);
+    double FoodHours(WorldSnapshot world);
+    double MaintenanceHours(WorldSnapshot world);
+    /// <summary>The chance an enclosure's maintenance timer leaves it as it is (EnclosureMaintenanceSkipChance).</summary>
+    double MaintenanceSkip(WorldSnapshot world, string land);
+}
+
+/// <summary>The hourly product tick: products (each item's total over all animals floored), XP.</summary>
+public sealed record RanchProduced(IReadOnlyDictionary<string, double> Items, double Xp) : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.RateChange;
+    protected override int Step => 2;
+}
+
+/// <summary>The food timer: every animal eats (or gets hungrier).</summary>
+public sealed record RanchFed() : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.RateChange;
+    protected override int Step => 0;
+}
+
+/// <summary>The maintenance timer: every enclosure with animals wears by 0.01 (unless skipped). Never repaired here.</summary>
+public sealed record RanchWorn() : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.RateChange;
+    protected override int Step => 1;
+}
+
+/// <summary>The daily treat timer: every animal eats its treats the bank has.</summary>
+public sealed record RanchTreats() : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.RateChange;
+    protected override int Step => 3;
+}
+
+/// <summary>A child grew up: its adult variant is rolled (the lane carries the weighted mix).</summary>
+public sealed record AnimalGrewUp(string Land, int Index, string Animal) : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.RateChange;
+    protected override int Step => 4;
+}
+
+/// <summary>
+/// An animal died. With the pasture's auto-buy on for it and the price in hand another is bought (a rate change);
+/// else its place stays empty — a decision.
+/// </summary>
+public sealed record AnimalDied(string Land, int Index, string Animal, bool Rebought) : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => Rebought ? EventKind.RateChange : EventKind.Decision;
+    protected override int Step => 5;
+}
+
+/// <summary>
+/// Every pasture as one lane, timer by timer as the game runs them (RanchingPassiveComponent, FINDINGS §ranching):
+/// <list type="bullet">
+/// <item>products and XP every hour: each animal gives quantity × happiness (doubling as its expected value), nothing
+/// at hunger or safety 0; the total of each item over all animals is floored (the fraction is lost); XP is not;</item>
+/// <item>food every food interval: unless the food is kept, the animal eats from the bank (hunger 1) or gets hungrier
+/// by 0.1 — as the expected value of the keep roll;</item>
+/// <item>maintenance every maintenance interval: an enclosure with animals loses 0.01 × (1 − skip chance); safety
+/// follows it. The plan never repairs: a repair in the game shows up in the next save;</item>
+/// <item>treats every 24 h, from the bank;</item>
+/// <item>children grow up and animals die at their minute timers; a dead animal is rebought when the pasture's
+/// auto-buy has it and the price is there.</item>
+/// </list>
+/// Satisfaction and happiness follow the game's UpdateSatisfaction / UpdateHappiness after each. Illness and pets'
+/// timers are not modelled (Phase 5): an animal's sickness and wanting pets stay as the save has them.
+/// </summary>
+public sealed class RanchLane(IRanchRates rates) : ILane
+{
+    public const string LaneId = "ranch";
+
+    /// <summary>The variant of an adult whose roll the lane leaves open: the weighted mix of its adult variants.</summary>
+    public const string AdultMix = "*";
+
+    private const double TreatHours = 24;
+
+    public string Id => LaneId;
+
+    public (double At, LaneEvent Event)? Next(LaneView view)
+    {
+        var w = view.World;
+        if (w.RanchClock is not { } clock || !w.Pastures.Values.Any(l => l.Enclosure is not null && l.Animals.Count > 0)) return null;
+        (double At, LaneEvent Event)? best = null;
+        void Consider(DateTime? at, Func<LaneEvent> make)
+        {
+            if (at is not { } t) return;
+            double h = Math.Max(view.Hours, view.HoursAt(t));
+            var e = make();
+            if (best is null || h < best.Value.At - 1e-12 || Math.Abs(h - best.Value.At) <= 1e-12 && Compare(e, best.Value.Event) < 0) best = (h, e);
+        }
+        Consider(clock.Food, () => new RanchFed());
+        Consider(clock.Maintenance, () => new RanchWorn());
+        Consider(clock.Product, () => Produce(w));
+        Consider(clock.Treat, () => new RanchTreats());
+        foreach (var (land, l) in w.Pastures)
+            for (int i = 0; i < l.Animals.Count; i++)
+            {
+                var a = l.Animals[i];
+                int index = i;
+                Consider(a.GrowsAt, () => new AnimalGrewUp(land, index, a.Animal));
+                Consider(a.DiesAt, () => new AnimalDied(land, index, a.Animal, Rebuy(w, l, a.Animal) is not null));
+            }
+        return best;
+    }
+
+    private static int Compare(LaneEvent a, LaneEvent b) => string.CompareOrdinal(a.Key, b.Key);
+
+    public LaneOutcome Fire(LaneEvent e, LaneView view)
+    {
+        var w = view.World;
+        var clock = w.RanchClock!;
+        DateTime Later(double hours) => view.TimeAt(view.Hours + hours);
+        var pastures = ImmutableHashSet.Create(WorldInput.Pastures);
+        switch (e)
+        {
+            case RanchProduced p:
+            {
+                var bank = w.Bank;
+                foreach (var (item, q) in p.Items)
+                    if (q > 0) bank = bank.SetItem(item, new Flow(Value(bank, item) + q));
+                var xp = p.Xp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + p.Xp)) : w.Xp;
+                var next = w with { Bank = bank, Xp = xp, RanchClock = clock with { Product = Later(1) } };
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Xp));
+            }
+            case RanchFed:
+            {
+                var bank = w.Bank;
+                var lands = w.Pastures;
+                foreach (var (land, l) in w.Pastures)
+                {
+                    if (l.Enclosure is null) continue;
+                    var animals = l.Animals.ToList();
+                    for (int i = 0; i < animals.Count; i++)
+                    {
+                        var a = animals[i];
+                        if (rates.Animal(w, land, a.Animal, a.Variant) is not { } r) continue;
+                        double eat = 1 - r.FoodKeep;
+                        bool fed = r.Eats.All(kv => Value(bank, kv.Key) + 1e-9 >= kv.Value);
+                        double hunger = fed ? eat * 1 + r.FoodKeep * a.Hunger : eat * Math.Max(0, a.Hunger - 0.1) + r.FoodKeep * a.Hunger;
+                        if (fed) bank = Spend(bank, r.Eats, eat);
+                        animals[i] = a with { Hunger = hunger };
+                    }
+                    lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
+                }
+                var next = w with { Bank = bank, Pastures = lands, RanchClock = clock with { Food = Later(rates.FoodHours(w)) } };
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures));
+            }
+            case RanchWorn:
+            {
+                var lands = w.Pastures;
+                foreach (var (land, l) in w.Pastures)
+                {
+                    if (l.Enclosure is null || l.Animals.Count == 0) continue;
+                    double m = Math.Max(0, l.Maintenance - 0.01 * (1 - Math.Clamp(rates.MaintenanceSkip(w, land), 0, 1)));
+                    lands = lands.SetItem(land, Settle(w, land, l with { Maintenance = m, Animals = l.Animals.Select(a => a with { Safety = m }).ToList() }));
+                }
+                var next = w with { Pastures = lands, RanchClock = clock with { Maintenance = Later(rates.MaintenanceHours(w)) } };
+                return new LaneOutcome(next, pastures);
+            }
+            case RanchTreats:
+            {
+                var bank = w.Bank;
+                var lands = w.Pastures;
+                foreach (var (land, l) in w.Pastures)
+                {
+                    if (l.Enclosure is null) continue;
+                    var animals = l.Animals.ToList();
+                    for (int i = 0; i < animals.Count; i++)
+                        if (rates.Animal(w, land, animals[i].Animal, animals[i].Variant) is { } r)
+                            (animals[i], bank) = Treat(animals[i], r, bank);
+                    lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
+                }
+                var next = w with { Bank = bank, Pastures = lands, RanchClock = clock with { Treat = Later(TreatHours) } };
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures));
+            }
+            case AnimalGrewUp g:
+            {
+                var l = w.Pastures[g.Land];
+                var animals = l.Animals.ToList();
+                animals[g.Index] = animals[g.Index] with { Variant = AdultMix, GrowsAt = null };
+                return new LaneOutcome(w with { Pastures = w.Pastures.SetItem(g.Land, Settle(w, g.Land, l with { Animals = animals })) }, pastures);
+            }
+            case AnimalDied d:
+            {
+                var l = w.Pastures[d.Land];
+                var animals = l.Animals.ToList();
+                animals.RemoveAt(d.Index);
+                var next = w;
+                if (Rebuy(w, l, d.Animal) is { } r)
+                {
+                    var bank = Spend(w.Bank, r.PriceItems, 1);
+                    var currencies = Spend(w.Currencies, r.PriceCurrencies, 1);
+                    var child = new RanchingAnimalSave(d.Animal, false, 1, l.Maintenance, 0, false, 0, r.ChildVariant, [], r.LifeHours * 60, r.ChildHours * 60)
+                    {
+                        DiesAt = Later(r.LifeHours),
+                        GrowsAt = r.ChildHours > 0 ? Later(r.ChildHours) : null,
+                    };
+                    (child, bank) = Treat(child, r, bank); // Init: ConsumeTreats
+                    if (r.ChildHours <= 0) child = child with { Variant = AdultMix };
+                    animals.Add(child);
+                    var xp = r.PurchaseXp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + r.PurchaseXp)) : w.Xp;
+                    next = w with { Bank = bank, Currencies = currencies, Xp = xp };
+                }
+                next = next with { Pastures = next.Pastures.SetItem(d.Land, Settle(next, d.Land, l with { Animals = animals })) };
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures));
+            }
+            default:
+                return LaneOutcome.Same(w);
+        }
+    }
+
+    /// <summary>
+    /// The product tick now: per animal (hunger and safety above 0) each product × happiness × (1 + doubling), summed per
+    /// item over every pasture and floored; XP × happiness, summed.
+    /// </summary>
+    private RanchProduced Produce(WorldSnapshot w)
+    {
+        var items = new Dictionary<string, double>(StringComparer.Ordinal);
+        double xp = 0;
+        foreach (var (land, l) in w.Pastures)
+        {
+            if (l.Enclosure is null) continue;
+            foreach (var a in l.Animals)
+            {
+                if (rates.Animal(w, land, a.Animal, a.Variant) is not { } r) continue;
+                foreach (var (weight, t) in r.Phases)
+                {
+                    double happy = Happiness(a, t.FlatHappiness);
+                    xp += weight * t.Xp * happy;
+                    if (a.Hunger <= 0 || a.Safety <= 0) continue;
+                    foreach (var (item, q) in t.Products)
+                        items[item] = items.GetValueOrDefault(item) + weight * q * happy * (1 + t.Doubling);
+                }
+            }
+        }
+        return new RanchProduced(items.ToDictionary(kv => kv.Key, kv => Math.Floor(kv.Value + 1e-9), StringComparer.Ordinal), xp);
+    }
+
+    /// <summary>UpdateHappiness: 0.3 hunger + 0.3 safety (1 from 0.75 up) + 0.4 satisfaction − 0.3 when sick + flat, at least 0.</summary>
+    public static double Happiness(RanchingAnimalSave a, double flat) =>
+        Math.Max(0, a.Hunger * 0.3 + (a.Safety >= 0.75 ? 1 : a.Safety) * 0.3 + a.Satisfaction * 0.4 - (a.Sick ? 0.3 : 0) + flat);
+
+    /// <summary>UpdateSatisfaction for every animal of a pasture: fed, safe, treats given, petted, pack bonuses.</summary>
+    private RanchingLandSave Settle(WorldSnapshot w, string land, RanchingLandSave l)
+    {
+        var counts = l.Animals.GroupBy(a => a.Animal, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var animals = l.Animals.Select(a =>
+        {
+            if (rates.Animal(w, land, a.Animal, a.Variant) is not { } r) return a;
+            double s = (a.Hunger >= 0.5 ? 0.5 : 0) + (a.Safety >= 0.5 ? 0.4 : 0);
+            s += r.Treats.Where(t => a.TreatsGiven.Contains(t.Item)).Sum(t => t.Satisfaction);
+            if (r.RequiresPets && !a.WantsPets) s += 0.04;
+            s += r.Pack.Where(p => counts[a.Animal] >= p.Count).Sum(p => p.Satisfaction);
+            return a with { Satisfaction = s };
+        }).ToList();
+        return l with { Animals = animals };
+    }
+
+    private static (RanchingAnimalSave, ImmutableSortedDictionary<string, Flow>) Treat(RanchingAnimalSave a, RanchAnimal r, ImmutableSortedDictionary<string, Flow> bank)
+    {
+        var given = new List<string>();
+        foreach (var t in r.Treats)
+            if (Value(bank, t.Item) + 1e-9 >= t.Quantity)
+            {
+                bank = bank.SetItem(t.Item, new Flow(Value(bank, t.Item) - t.Quantity));
+                given.Add(t.Item);
+            }
+        return (a with { TreatsGiven = given }, bank);
+    }
+
+    /// <summary>The animal to buy in place of a dead <paramref name="animal"/>: auto-buy on, its price in hand; else null.</summary>
+    private RanchAnimal? Rebuy(WorldSnapshot w, RanchingLandSave l, string animal)
+    {
+        if (!l.AutoBuy.Contains(animal) || rates.Animal(w, l.Land, animal, null) is not { } r) return null;
+        bool affords = r.PriceItems.All(kv => Value(w.Bank, kv.Key) + 1e-9 >= kv.Value)
+            && r.PriceCurrencies.All(kv => Value(w.Currencies, kv.Key) + 1e-9 >= kv.Value);
+        return affords ? r : null;
+    }
+
+    private static ImmutableSortedDictionary<string, Flow> Spend(ImmutableSortedDictionary<string, Flow> map, IReadOnlyDictionary<string, double> cost, double times)
+    {
+        foreach (var (k, v) in cost)
+            if (v > 0) map = map.SetItem(k, new Flow(Math.Max(0, Value(map, k) - v * times)));
+        return map;
+    }
+
+    private static double Value(ImmutableSortedDictionary<string, Flow> map, string key) => map.TryGetValue(key, out var f) ? f.Value : 0;
+}

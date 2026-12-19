@@ -219,6 +219,18 @@ switch (cmd)
         foreach (var fp in Melvor.Core.Saves.FarmingReader.ReadFarmingPlots(save))
             Console.WriteLine($"farming plot {fp.Plot}: state={fp.State} recipe={fp.Recipe ?? "-"} left={fp.TicksLeft / 60.0 / 3600:0.##} h of {fp.WaitTicks / 60.0 / 3600:0.##} h" +
                 $" regrows={fp.RegrowsLeft} product={fp.Product ?? "-"}×{fp.ProductQuantity} selected={fp.Selected ?? "-"} auto plant/harvest={fp.AutoPlant}/{fp.AutoHarvest} compost={fp.Compost ?? "-"}");
+        if (Melvor.Core.Saves.RanchingReader.ReadRanchingClock(save) is { } rc)
+        {
+            string In(DateTime? t) => t is { } x ? $"{(x - save.Header.UtcTimestamp).TotalMinutes:0.#} min" : "stopped";
+            Console.WriteLine($"ranching timers: maintenance {In(rc.Maintenance)}, food {In(rc.Food)}, product {In(rc.Product)}, treat {In(rc.Treat)}");
+        }
+        foreach (var land in Melvor.Core.Saves.RanchingReader.ReadRanching(save).Where(l => l.Animals.Count > 0))
+        {
+            Console.WriteLine($"pasture {land.Land}: {land.Enclosure} maintenance={land.Maintenance:0.###} auto-buy=[{string.Join(", ", land.AutoBuy)}]");
+            foreach (var a in land.Animals)
+                Console.WriteLine($"  {a.Animal} {a.Variant}: hunger={a.Hunger:0.##} safety={a.Safety:0.##} satisfaction={a.Satisfaction:0.##} " +
+                    $"dies in {a.LifespanTicks / 60:0.#} h, grows in {a.VariantTicks / 60:0.#} h, treats {a.TreatsGiven.Count}");
+        }
         foreach (var re in Melvor.Core.Saves.RareEventsReader.ReadRareEvents(save).Where(x => x.EventId is not null || x.TimerRunning))
             Console.WriteLine($"rare events {re.EntityId}: active={re.EventId ?? "-"} activated={re.IsActivated} charges={re.ChargesLeft} timer={(re.TimerRunning ? "running" : "stopped")} {re.TicksLeft}/{re.WaitTicks}");
         var bank = Melvor.Core.Saves.BankReader.ReadBank(save);

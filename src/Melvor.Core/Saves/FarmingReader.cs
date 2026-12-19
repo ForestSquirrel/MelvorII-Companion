@@ -58,7 +58,7 @@ public static class FarmingReader
                 string plot = r.ReadString();
                 byte[] region = r.ReadBytes(r.ReadInt32());
                 var read = ReadPlot(plot, region, now, out bool running);
-                if (running) read = read with { Due = save.Header.Timestamp.AddTicks(read.TicksLeft * TimeSpan.TicksPerSecond / 60) };
+                if (running) read = read with { Due = save.Header.UtcTimestamp.AddTicks(read.TicksLeft * TimeSpan.TicksPerSecond / 60) };
                 result.Add(read);
             }
         }

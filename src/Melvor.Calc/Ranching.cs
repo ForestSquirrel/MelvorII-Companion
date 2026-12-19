@@ -33,6 +33,9 @@ public sealed record RanchingResult(
 /// base-variant interval, then a weighted adult variant, until its lifespan ends; rates average over a life.
 /// Not modelled: sickness (0.025% per hour), breeding, enclosure maintenance costs.
 /// </summary>
+/// <summary>One product tick before happiness: flat happiness of the variant, XP, product quantities, doubling chance.</summary>
+public sealed record RanchTick(double FlatHappiness, double Xp, IReadOnlyDictionary<string, double> Products, double Doubling);
+
 public static class Ranching
 {
     public const string Entity = "MelvorBase:Ranching";
@@ -41,6 +44,103 @@ public static class Ranching
 
     public static IReadOnlyList<RanchingResult> All(GameData data, ModifierSet mods, int level, RanchingCare care) =>
         data.OfType("RanchingAnimal").Select(a => Calculate(data, a, mods, level, care)).OrderBy(r => r.LevelRequired).ThenBy(r => r.Name).ToList();
+
+    /// <summary>
+    /// One hourly product tick of <paramref name="animal"/> as <paramref name="variant"/> (null: no variant bonuses), before
+    /// happiness: the game multiplies each product's quantity and the XP by the animal's happiness
+    /// (ActiveRanchingAnimal.GetProducedResources, XpToAdd). Products are the quantity per tick with flat and percent
+    /// modifiers; doubling is rolled per product per animal.
+    /// </summary>
+    public static RanchTick Tick(GameData data, GameObject animal, ModifierSet baseMods, GameObject? variant)
+    {
+        var j = animal.Json;
+        var mods = baseMods;
+        if (variant is not null && variant.Json.TryGetProperty("SelfBonuses", out var sb) && sb.ValueKind == JsonValueKind.Array)
+        {
+            mods = new ModifierSet();
+            mods.AddEntries(baseMods);
+            mods.Add(new ModifierSource("Variant", variant.DisplayName ?? variant.Id), sb);
+        }
+        var a = new ActionCtx(mods, Entity, StatsType, "Passive", ("Animal", animal.Id));
+        var flatQ = a.Q("FlatProductQuantity");
+        var pctQ = a.Q("PercentProductQuantity");
+        var products = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (j.TryGetProperty("Products", out var ps) && ps.ValueKind == JsonValueKind.Array)
+            foreach (var p in ps.EnumerateArray())
+            {
+                string item = p.GetProperty("Item").GetString()!;
+                products[item] = products.GetValueOrDefault(item) + Math.Max(0, (ActionCtx.Num(p, "Quantity") + flatQ.Total) * (1 + pctQ.Total));
+            }
+        return new RanchTick(a.Q("FlatHappiness").Total, a.Xp(ActionCtx.Num(j, "BaseExperience")), products, Math.Clamp(a.Q("DoublingChance").Total, 0, 1));
+    }
+
+    /// <summary>
+    /// <paramref name="animal"/> as the ranching lane runs it, as <paramref name="variant"/>: a variant id (that variant),
+    /// <see cref="World.RanchLane.AdultMix"/> (its adult variants, weighted) or null (a new child: its base variant).
+    /// </summary>
+    public static World.RanchAnimal LaneAnimal(GameData data, GameObject animal, ModifierSet mods, string? variant)
+    {
+        var j = animal.Json;
+        var a = new ActionCtx(mods, Entity, StatsType, "Passive", ("Animal", animal.Id));
+        double Interval(double baseMs, string stat) => Math.Floor((baseMs + a.Q($"Flat{stat}").Total) * (1 + a.Q($"Percent{stat}").Total));
+        double life = Interval(ActionCtx.Num(j, "LifespanInterval"), "LifespanInterval");
+        double child = Math.Min(life, Interval(ActionCtx.Num(j, "BaseVariantInterval"), "BaseVariantInterval"));
+        string? childVariant = ActionCtx.Str(j, "BaseVariant");
+        var phases = new List<(double, RanchTick)>();
+        if (variant == World.RanchLane.AdultMix)
+            phases.AddRange(AdultVariants(data, animal).Select(v => (v.Weight, Tick(data, animal, mods, v.Variant))));
+        else
+        {
+            string? id = variant ?? childVariant;
+            phases.Add((1, Tick(data, animal, mods, id is null ? null : data.Get("RanchingAnimalVariant", id))));
+        }
+
+        var eats = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (j.TryGetProperty("Eats", out var es) && es.ValueKind == JsonValueKind.Array)
+            foreach (var e in es.EnumerateArray())
+                eats[e.GetProperty("Item").GetString()!] = Math.Max(1, (int)((ActionCtx.Num(e, "Quantity") + a.Q("FlatEatsQuantity").Total) * (1 + a.Q("PercentEatsQuantity").Total)));
+        var treats = new List<World.RanchTreat>();
+        if (j.TryGetProperty("Treats", out var ts) && ts.ValueKind == JsonValueKind.Array)
+            foreach (var t in ts.EnumerateArray())
+                treats.Add(new World.RanchTreat(t.GetProperty("Item").GetString()!, ActionCtx.Num(t, "Quantity"), ActionCtx.Num(t, "Satisfaction")));
+        var pack = new List<(int, double)>();
+        if (j.TryGetProperty("PackSatisfactionBonuses", out var pk) && pk.ValueKind == JsonValueKind.Array)
+            foreach (var x in pk.EnumerateArray()) pack.Add(((int)ActionCtx.Num(x, "AnimalCount"), ActionCtx.Num(x, "Satisfaction")));
+        var priceItems = new Dictionary<string, double>(StringComparer.Ordinal);
+        var priceCur = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (j.TryGetProperty("PurchaseCosts", out var pc) && pc.ValueKind == JsonValueKind.Object)
+        {
+            if (pc.TryGetProperty("Items", out var pi))
+                foreach (var x in pi.EnumerateArray()) priceItems[x.GetProperty("Item").GetString()!] = ActionCtx.Num(x, "Quantity");
+            if (pc.TryGetProperty("Currencies", out var pcur))
+                foreach (var x in pcur.EnumerateArray()) priceCur[x.GetProperty("Currency").GetString()!] = ActionCtx.Num(x, "Quantity");
+        }
+        bool pets = j.TryGetProperty("RequiresPets", out var rp) && rp.ValueKind == JsonValueKind.True;
+        return new World.RanchAnimal(phases, eats, Math.Clamp(a.Q("FoodPreservationChance").Total, 0, 1), treats, pets, pack,
+            life / HourMs, child / HourMs, childVariant, priceCur, priceItems, a.Xp(ActionCtx.Num(j, "BaseExperience")));
+    }
+
+    /// <summary>The shared food and maintenance timers' intervals (hours) and an enclosure's maintenance skip chance.</summary>
+    public static (double FoodHours, double MaintenanceHours, double Skip) Clock(ModifierSet mods)
+    {
+        var a = new ActionCtx(mods, Entity, StatsType, "Passive");
+        double food = Math.Floor((HourMs + a.Q("FlatFoodConsumptionterval").Total) * (1 + a.Q("PercentFoodConsumptionInterval").Total));
+        double maint = Math.Floor((HourMs + a.Q("FlatMaintenanceInterval").Total) * (1 + a.Q("PercentMaintenanceInterval").Total));
+        return (food / HourMs, maint / HourMs, Math.Clamp(a.Q("EnclosureMaintenanceSkipChance").Total, 0, 1));
+    }
+
+    /// <summary>The adult variants an animal can grow into, with their roll weights (summing to 1).</summary>
+    public static IReadOnlyList<(GameObject Variant, double Weight)> AdultVariants(GameData data, GameObject animal)
+    {
+        var list = new List<(GameObject, double)>();
+        if (!animal.Json.TryGetProperty("Variants", out var vs) || vs.ValueKind != JsonValueKind.Array) return list;
+        double total = vs.EnumerateArray().Sum(v => ActionCtx.Num(v, "Weight"));
+        if (total <= 0) return list;
+        foreach (var v in vs.EnumerateArray())
+            if (ActionCtx.Str(v, "Variant") is { } vid && data.Get("RanchingAnimalVariant", vid) is { } obj)
+                list.Add((obj, ActionCtx.Num(v, "Weight") / total));
+        return list;
+    }
 
     private sealed record Phase(double Weight, double Happiness, double Xp, Dictionary<string, double> Products, double Doubling);
 
@@ -68,26 +168,9 @@ public static class Ranching
 
         Phase Evaluate(GameObject? variant, double weight)
         {
-            var mods = baseMods;
-            if (variant is not null && variant.Json.TryGetProperty("SelfBonuses", out var sb) && sb.ValueKind == JsonValueKind.Array)
-            {
-                mods = new ModifierSet();
-                mods.AddEntries(baseMods);
-                mods.Add(new ModifierSource("Variant", variant.DisplayName ?? variant.Id), sb);
-            }
-            var a = new ActionCtx(mods, Entity, StatsType, "Passive", ("Animal", animal.Id));
-            var flatHappy = a.Q("FlatHappiness");
-            double happiness = Math.Max(0, 0.3 * hunger + 0.3 * safety + satisfaction * 0.4 + flatHappy.Total);
-            var flatQ = a.Q("FlatProductQuantity");
-            var pctQ = a.Q("PercentProductQuantity");
-            var products = new Dictionary<string, double>();
-            if (j.TryGetProperty("Products", out var ps) && ps.ValueKind == JsonValueKind.Array)
-                foreach (var p in ps.EnumerateArray())
-                {
-                    string item = p.GetProperty("Item").GetString()!;
-                    products[item] = Math.Max(0, (ActionCtx.Num(p, "Quantity") + flatQ.Total) * (1 + pctQ.Total)) * happiness;
-                }
-            return new Phase(weight, happiness, a.Xp(ActionCtx.Num(j, "BaseExperience")) * happiness, products, Math.Clamp(a.Q("DoublingChance").Total, 0, 1));
+            var t = Tick(data, animal, baseMods, variant);
+            double happiness = Math.Max(0, 0.3 * hunger + 0.3 * safety + satisfaction * 0.4 + t.FlatHappiness);
+            return new Phase(weight, happiness, t.Xp * happiness, t.Products.ToDictionary(kv => kv.Key, kv => kv.Value * happiness), t.Doubling);
         }
 
         var phases = new List<Phase>();

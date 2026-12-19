@@ -19,7 +19,9 @@ public class FarmLaneTests
         return ms.ToArray();
     }
 
-    private static SaveFile Save(params (string Id, byte[] Region)[] plots)
+    private static SaveFile Save(params (string Id, byte[] Region)[] plots) => Save(DateTimeKind.Utc, plots);
+
+    private static SaveFile Save(DateTimeKind kind, params (string Id, byte[] Region)[] plots)
     {
         byte[] comp = Region(w =>
         {
@@ -32,7 +34,7 @@ public class FarmLaneTests
         {
             w.Write(33);
             w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
-            w.Write(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc).ToBinary());
+            w.Write(new DateTime(2026, 12, 2, 0, 0, 0, kind).ToBinary());
             w.Write("Farming"); w.Write(""); w.Write(""); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
             w.Write(1);
@@ -77,7 +79,23 @@ public class FarmLaneTests
         Assert.Null(a.Due);
         var b = plots["MelvorBase:Orchard2"];
         Assert.Equal((FarmingPlotSave.Regrowing, 4, 216_000L), (b.State, b.RegrowsLeft, b.TicksLeft));
-        Assert.Equal(save.Header.Timestamp.AddHours(1), b.Due);
+        Assert.Equal(save.Header.UtcTimestamp.AddHours(1), b.Due);
+    }
+
+    // The game writes a local time: timers' due times are in UTC, on the snapshot's clock, whatever the time zone.
+    [Fact]
+    public void Due_times_are_on_the_snapshot_clock_for_a_local_timestamp()
+    {
+        var save = Save(DateTimeKind.Local, ("MelvorBase:Orchard2", Region(p =>
+        {
+            Head(p, false, false, null);
+            p.Write(FarmingPlotSave.Regrowing); p.Write("MelvorBase:AppleTree");
+            p.Write(false); p.Write(2); p.Write(1_728_000); p.Write(1_000_000L + 216_000); p.Write(0);
+            p.Write(4);
+        })));
+        var due = save.ReadFarmingPlots().Single().Due!.Value;
+        Assert.Equal(DateTimeKind.Utc, due.Kind);
+        Assert.Equal(save.Header.Timestamp.ToUniversalTime().AddHours(1), due);
     }
 
     // ---- lanes ----------------------------------------------------------------------------------------------------

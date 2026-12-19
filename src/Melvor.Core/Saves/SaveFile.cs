@@ -7,7 +7,19 @@ namespace Melvor.Core.Saves;
 public sealed record SaveHeader(
     Guid Uuid, string CharacterName, string Gamemode, DateTime Timestamp,
     string ActiveEntityName, string ActiveEntityIcon, string ActiveActionName, string ActiveActionIcon,
-    int TotalLevel, long GP, long SlayerCoins, bool IsDemo);
+    int TotalLevel, long GP, long SlayerCoins, bool IsDemo)
+{
+    /// <summary>
+    /// <see cref="Timestamp"/> in UTC (the game writes a local time; one without a kind is taken as UTC): the base of
+    /// every timer's due time the readers give, so they compare with the world model's clock.
+    /// </summary>
+    public DateTime UtcTimestamp => Timestamp.Kind switch
+    {
+        DateTimeKind.Utc => Timestamp,
+        DateTimeKind.Local => Timestamp.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(Timestamp, DateTimeKind.Utc),
+    };
+}
 
 /// <summary>
 /// A decoded save. Layout (Game.WriteTo / GameEntity.WriteTo):

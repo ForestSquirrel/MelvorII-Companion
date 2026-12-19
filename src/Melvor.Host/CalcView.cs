@@ -134,6 +134,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return (Farming.Calculate(lk.Data, recipe, mods, Level(state, Farming.Entity), compost, water), state);
     }
 
+    /// <summary>The player's modifiers in <paramref name="world"/> (derived once per snapshot).</summary>
+    internal ModifierSet Modifiers(WorldSnapshot world) => Load(world).Mods;
+
     /// <summary>A copy of the player's modifiers to add calculator options (bait…) to.</summary>
     private static ModifierSet Copy(ModifierSet mods)
     {
