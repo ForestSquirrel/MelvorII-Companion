@@ -60,9 +60,7 @@ function addAll(map: Map<string, PlanQuantity>, list: PlanQuantity[]) {
 }
 
 /** What a step does itself (not its children); null for steps that only group their children. */
-function ownKind(
-  s: PlanStep,
-): {
+function ownKind(s: PlanStep): {
   key: string;
   kind: FlatRow["kind"];
   title: string;
@@ -272,20 +270,36 @@ export interface Phase {
  * missing item are "Buy". A goal with one level is one "Steps" phase.
  */
 export function phases(rows: FlatRow[]): Phase[] {
-  const level = new Map<FlatRow, number>();
-  const makers = new Map<string, FlatRow[]>();
-  for (const r of rows) {
-    let l = 0;
-    if (r.kind === "action" || r.kind === "fight") {
-      for (const id of r.consumed.keys())
-        for (const m of makers.get(id) ?? [])
-          if (m !== r) l = Math.max(l, (level.get(m) ?? 0) + 1);
-      for (const id of r.produced.keys())
-        makers.set(id, [...(makers.get(id) ?? []), r]);
-    }
-    level.set(r, l);
-  }
   const chain = rows.filter((r) => r.kind === "action" || r.kind === "fight");
+  // Makers from every row, not only earlier ones: a level step's input sub-step comes before the step, yet may spend
+  // what the step's other stretches make (issue 5: Ironsteel Spikes from the bars Smithing training smelted).
+  const makers = new Map<string, FlatRow[]>();
+  for (const r of chain)
+    for (const id of r.produced.keys())
+      makers.set(id, [...(makers.get(id) ?? []), r]);
+  // Two rows that spend each other's output (the spikes and the level step that both makes their bars and uses
+  // them): the earlier row in the list, the sub-step, is the input of the later one.
+  const order = new Map(rows.map((r, i) => [r, i]));
+  const feeds = (m: FlatRow, r: FlatRow) =>
+    m !== r &&
+    (order.get(m)! < order.get(r)! ||
+      ![...r.produced.keys()].some((id) => m.consumed.has(id)));
+  const level = new Map<FlatRow, number>();
+  const visiting = new Set<FlatRow>();
+  const depth = (r: FlatRow): number => {
+    const known = level.get(r);
+    if (known !== undefined) return known;
+    if (visiting.has(r)) return 0; // a longer loop: break it here
+    visiting.add(r);
+    let l = 0;
+    for (const id of r.consumed.keys())
+      for (const m of makers.get(id) ?? [])
+        if (feeds(m, r) && !visiting.has(m)) l = Math.max(l, depth(m) + 1);
+    visiting.delete(r);
+    level.set(r, l);
+    return l;
+  };
+  chain.forEach(depth);
   const max = Math.max(0, ...chain.map((r) => level.get(r) ?? 0));
   const name = (l: number) =>
     max === 0
@@ -306,6 +320,116 @@ export function phases(rows: FlatRow[]): Phase[] {
   if (train.length) out.push({ key: "train", label: "Fight", rows: train });
   const buy = rows.filter((r) => r.kind === "missing");
   if (buy.length) out.push({ key: "buy", label: "Buy", rows: buy });
+  return out;
+}
+
+// ---- inputs a later step makes ------------------------------------------------------------------------------------
+
+/** Part of a row's inputs that a step shown later makes ("Ironsteel Bar ×447 from 7b"). */
+export interface LaterInput {
+  item: PlanQuantity["item"];
+  quantity: number;
+  /** The later step's number, with the stretch letter for a step with several ("7b"). */
+  from: string;
+}
+
+/** Below this many items a shortfall is rounding, not a later step's output. */
+const LATER_MIN = 1;
+
+/**
+ * Walks the rows in the order they are shown (numbered from 1), stretch by stretch for a level step that switches
+ * actions, with a running stock of each item: what the goal's own bank gives it, plus what earlier rows made. What a
+ * row uses beyond that stock comes from a row (or stretch) shown later, which has to run first. That happens when an
+ * input sub-step spends what its level step makes on the way (issue 5: Ironsteel Spikes from the bars that Smithing
+ * training smelted in stretch 7b).
+ */
+export function laterInputs(ordered: FlatRow[]): Map<FlatRow, LaterInput[]> {
+  type Unit = {
+    row: FlatRow;
+    label: string;
+    uses: PlanQuantity[];
+    makes: PlanQuantity[];
+  };
+  const units: Unit[] = [];
+  ordered.forEach((r, i) => {
+    const no = String(i + 1);
+    const list = r.segs.length ? stretches(r) : [];
+    if (list.length > 1)
+      list.forEach((g, k) =>
+        units.push({
+          row: r,
+          label: no + String.fromCharCode(97 + (k % 26)),
+          uses: g.uses ?? [],
+          makes: g.makes ?? [],
+        }),
+      );
+    else if (r.segs.length)
+      units.push({
+        row: r,
+        label: no,
+        uses: r.segs.flatMap((g) => g.uses ?? []),
+        makes: r.segs.flatMap((g) => g.makes ?? []),
+      });
+    else
+      units.push({
+        row: r,
+        label: no,
+        uses: [...r.consumed.values()],
+        makes: [...r.produced.values()],
+      });
+  });
+  // What the goal's steps don't make came from the bank: that is the stock at the start.
+  const stock = new Map<string, number>();
+  for (const u of units) {
+    for (const q of u.uses)
+      stock.set(q.item.id, (stock.get(q.item.id) ?? 0) + q.quantity);
+    for (const q of u.makes)
+      stock.set(q.item.id, (stock.get(q.item.id) ?? 0) - q.quantity);
+  }
+  for (const [id, q] of stock) stock.set(id, Math.max(0, q));
+  // Shortfalls not yet covered, oldest first: the next maker covers them.
+  const owed = new Map<
+    string,
+    { row: FlatRow; item: PlanQuantity["item"]; quantity: number }[]
+  >();
+  const out = new Map<FlatRow, LaterInput[]>();
+  for (const u of units) {
+    // A stretch's output is there for what it spends itself (it runs alongside).
+    for (const q of u.makes) {
+      let left = q.quantity;
+      for (const d of owed.get(q.item.id) ?? []) {
+        if (left <= 0) break;
+        const take = Math.min(left, d.quantity);
+        if (take <= 0) continue;
+        d.quantity -= take;
+        left -= take;
+        if (d.row === u.row) continue;
+        const list = out.get(d.row) ?? [];
+        const same = list.find(
+          (x) => x.item.id === q.item.id && x.from === u.label,
+        );
+        if (same) same.quantity += take;
+        else list.push({ item: q.item, quantity: take, from: u.label });
+        out.set(d.row, list);
+      }
+      stock.set(q.item.id, (stock.get(q.item.id) ?? 0) + left);
+    }
+    for (const q of u.uses) {
+      const have = stock.get(q.item.id) ?? 0;
+      const take = Math.min(have, q.quantity);
+      stock.set(q.item.id, have - take);
+      if (q.quantity - take > 1e-9)
+        owed.set(q.item.id, [
+          ...(owed.get(q.item.id) ?? []),
+          { row: u.row, item: q.item, quantity: q.quantity - take },
+        ]);
+    }
+  }
+  for (const [r, list] of out) {
+    const kept = list.filter((x) => x.quantity >= LATER_MIN);
+    if (kept.length) out.set(r, kept);
+    else out.delete(r);
+  }
   return out;
 }
 

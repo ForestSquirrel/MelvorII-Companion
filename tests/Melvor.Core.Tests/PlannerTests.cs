@@ -1179,6 +1179,27 @@ public class PlannerTests
         Assert.All(step.Segments, x => Assert.False(x.BankInputs));
     }
 
+    private static double Sum(PlanStep s, Func<PlanStep, Dictionary<string, double>> of, string id) =>
+        of(s).GetValueOrDefault(id) + s.Children.Sum(c => Sum(c, of, id));
+
+    // Issue 5: bars got for "plate" level Smithing too, so the plates run less; when "fastplate" (no inputs) takes over
+    // at level 10, no bars may be left over from batches sized as if the bars gave no XP.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Inputs_got_for_an_action_are_not_left_over_when_it_is_dropped(bool overnight)
+    {
+        var rates = Plates((skill, lv) => skill == "smithing" ? [new PlanRow("fastplate", "Fast plate", lv >= 10, 10, 50_000, 50, D(("plate", 50)), D())] : []);
+        var r = new Planner(rates, Xp(), D(), overnight: overnight).Run([new SkillLevelGoal("g", "smithing", 20, LevelMethod.Fastest, [])]);
+        var step = r.Steps[0];
+        Assert.True(step.Reached, string.Join("; ", step.Notes));
+        Assert.Contains(step.Segments, x => x.RowId == "plate");
+        Assert.Contains(step.Segments, x => x.RowId == "fastplate");
+        double made = Sum(step, s => s.Produced, "bar"), used = Sum(step, s => s.Consumed, "bar");
+        Assert.True(made > 0);
+        Assert.InRange(made, used * 0.999, used * 1.01);
+    }
+
     [Fact]
     public void Level_goal_lands_on_its_level_not_a_hair_under()
     {

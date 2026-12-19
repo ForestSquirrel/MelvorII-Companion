@@ -8332,6 +8332,11 @@ button.sync-badge:focus-visible,
   color: var(--warn);
 }
 
+/* Inputs a later step makes: that step runs first. */
+.planner-step-later {
+  color: var(--accent);
+}
+
 .planner-step-side {
   display: flex;
   flex: none;

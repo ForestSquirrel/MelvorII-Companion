@@ -382,11 +382,11 @@ public sealed class Planner
                 else
                 {
                     // Nothing in hand: get the inputs for the rest of this level (or the stop). Inputs made in this
-                    // skill give it XP too: on the stretch to the goal the row runs less (row XP + their XP per row
-                    // hour reaches it), so the goal isn't overshot.
+                    // skill give it XP too: the row runs less (row XP + their XP per row hour reaches the level or
+                    // the goal), so the goal isn't overshot and no inputs are left over when the next level picks
+                    // another action (issue 5: Adamantite Bars left over when Smithing switched to Ironsteel Bars).
                     double h = hours;
-                    // On the last stretch only (elsewhere inputs left over just serve the next level).
-                    if (stop is Stop.Xp && nextXp >= target)
+                    if (stop is Stop.Xp)
                     {
                         double inputXp = inputs.Sum(kv => kv.Value * SkillXpPerUnit(kv.Key, entity, 0));
                         h = Math.Min(hours, (Math.Min(nextXp, target) - xp) / (row.XpPerHour + inputXp));
