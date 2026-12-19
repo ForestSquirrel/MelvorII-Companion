@@ -35,6 +35,11 @@ export const WHATS_NEW: WhatsNew = {
       ],
     },
     {
+      heading: "0.7.2: Money making",
+      tone: "hotfix",
+      items: ["Full chain is now the default mode for Money making."],
+    },
+    {
       heading: "0.7.1: Updates",
       tone: "hotfix",
       items: [
