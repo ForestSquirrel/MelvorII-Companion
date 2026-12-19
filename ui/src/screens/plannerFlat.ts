@@ -29,7 +29,7 @@ export interface FlatLive {
 
 export interface FlatRow {
   key: string;
-  kind: "action" | "fight" | "train" | "missing";
+  kind: "action" | "fight" | "train" | "missing" | "note";
   title: string;
   firstSeg?: Segment;
   /** The calculator stretches this row runs, in plan order (a level goal that switches actions has several). */
@@ -123,10 +123,37 @@ export function flattenStep(root: PlanStep): FlatRow[] {
   return flattenSteps([root]);
 }
 
-/** Several roots (a goal's targets, in order) into one list of rows. */
-export function flattenSteps(roots: PlanStep[]): FlatRow[] {
+/**
+ * Several roots (a goal's targets, in order) into one list of rows. `notes` are the checklist-line goals'
+ * steps: a row each, with nothing to do but tick it.
+ */
+export function flattenSteps(
+  roots: PlanStep[],
+  notes?: ReadonlySet<PlanStep>,
+): FlatRow[] {
   const rows = new Map<string, FlatRow>();
   const visit = (s: PlanStep) => {
+    if (notes?.has(s)) {
+      const key = `note:${s.goalId}`;
+      rows.set(key, {
+        key,
+        kind: "note",
+        title: s.title || "Checklist",
+        segs: [],
+        steps: [s],
+        hours: 0,
+        actions: 0,
+        kills: 0,
+        levels: new Map(),
+        mains: new Map(),
+        consumed: new Map(),
+        produced: new Map(),
+        missing: new Map(),
+        free: new Map(),
+        rowNames: new Set(),
+      });
+      return;
+    }
     // The stretch the bank's inputs cover comes first: nothing needs making for it.
     const bank = bankPart(s);
     if (bank) {
@@ -272,20 +299,36 @@ export interface Phase {
  * missing item are "Buy". A goal with one level is one "Steps" phase.
  */
 export function phases(rows: FlatRow[]): Phase[] {
-  const level = new Map<FlatRow, number>();
-  const makers = new Map<string, FlatRow[]>();
-  for (const r of rows) {
-    let l = 0;
-    if (r.kind === "action" || r.kind === "fight") {
-      for (const id of r.consumed.keys())
-        for (const m of makers.get(id) ?? [])
-          if (m !== r) l = Math.max(l, (level.get(m) ?? 0) + 1);
-      for (const id of r.produced.keys())
-        makers.set(id, [...(makers.get(id) ?? []), r]);
-    }
-    level.set(r, l);
-  }
   const chain = rows.filter((r) => r.kind === "action" || r.kind === "fight");
+  // Makers from every row, not only earlier ones: a level step's input sub-step comes before the step, yet may spend
+  // what the step's other stretches make (issue 5: Ironsteel Spikes from the bars Smithing training smelted).
+  const makers = new Map<string, FlatRow[]>();
+  for (const r of chain)
+    for (const id of r.produced.keys())
+      makers.set(id, [...(makers.get(id) ?? []), r]);
+  // Two rows that spend each other's output (the spikes and the level step that both makes their bars and uses
+  // them): the earlier row in the list, the sub-step, is the input of the later one.
+  const order = new Map(rows.map((r, i) => [r, i]));
+  const feeds = (m: FlatRow, r: FlatRow) =>
+    m !== r &&
+    (order.get(m)! < order.get(r)! ||
+      ![...r.produced.keys()].some((id) => m.consumed.has(id)));
+  const level = new Map<FlatRow, number>();
+  const visiting = new Set<FlatRow>();
+  const depth = (r: FlatRow): number => {
+    const known = level.get(r);
+    if (known !== undefined) return known;
+    if (visiting.has(r)) return 0; // a longer loop: break it here
+    visiting.add(r);
+    let l = 0;
+    for (const id of r.consumed.keys())
+      for (const m of makers.get(id) ?? [])
+        if (feeds(m, r) && !visiting.has(m)) l = Math.max(l, depth(m) + 1);
+    visiting.delete(r);
+    level.set(r, l);
+    return l;
+  };
+  chain.forEach(depth);
   const max = Math.max(0, ...chain.map((r) => level.get(r) ?? 0));
   const name = (l: number) =>
     max === 0
@@ -306,6 +349,8 @@ export function phases(rows: FlatRow[]): Phase[] {
   if (train.length) out.push({ key: "train", label: "Fight", rows: train });
   const buy = rows.filter((r) => r.kind === "missing");
   if (buy.length) out.push({ key: "buy", label: "Buy", rows: buy });
+  const notes = rows.filter((r) => r.kind === "note");
+  if (notes.length) out.push({ key: "note", label: "Checklist", rows: notes });
   return out;
 }
 
@@ -329,7 +374,13 @@ export function tabRoots(t: PlanTab, steps: Map<string, PlanStep>): PlanStep[] {
 
 export function indexTab(t: PlanTab, steps: Map<string, PlanStep>): TabIndex {
   const roots = tabRoots(t, steps);
-  const rows = flattenSteps(roots);
+  const notes = new Set(
+    (t.goals as PlanGoal[])
+      .filter((g) => g.kind === "note")
+      .map((g) => steps.get(g.id))
+      .filter((s): s is PlanStep => !!s),
+  );
+  const rows = flattenSteps(roots, notes);
   const items = new Set<string>();
   const need = new Map<string, number>();
   const add = (id: string, q: number) => need.set(id, (need.get(id) ?? 0) + q);
@@ -392,5 +443,7 @@ function sumQty(
 export function rowTime(r: FlatRow): string {
   // A fight another goal's step counts the time of (concurrent combat goals).
   if (r.hours <= 1e-9 && r.steps.some((s) => s.advances)) return "shared";
-  return r.kind === "missing" ? "—" : formatHours(r.hours);
+  return r.kind === "missing" || r.kind === "note"
+    ? "—"
+    : formatHours(r.hours);
 }
