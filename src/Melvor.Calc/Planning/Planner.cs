@@ -678,11 +678,7 @@ public sealed class Planner
         Func<PlanRow, double> score = g.Method == LevelMethod.SelfSufficient ? r => SelfSufficientScore(r, entity, goalXp) : r => r.XpPerHour;
         RunSkill(step, g.Skill, new Stop.Xp(goalXp), (rows, prev) =>
         {
-            // With and without the toolbelt's consumables: the setup that needs them must win clearly.
-            var bare = rows.Where(r => r.Variant == PlanRow.NoPotion).Select(r => r.RowId).ToHashSet(StringComparer.Ordinal);
-            var scored = rows.Where(r => r.Unlocked && r.XpPerHour > 0 && (g.Method != LevelMethod.Chosen || chosen.Contains(r.RowId)))
-                .Select(r => (Row: r, Score: score(r) / (r.Variant is null && bare.Contains(r.RowId) ? ConsumableMargin : 1)))
-                .Where(x => x.Score > 0).ToList();
+            var scored = ScoreRows(rows, score, g.Method == LevelMethod.Chosen ? chosen : null);
             var best = scored.Count == 0 ? default : scored.MaxBy(x => x.Score);
             // Overnight friendly: keep the action unless switching saves more than a switch is worth over the rest of the goal.
             if (_overnight && prev is not null && best.Row is not null && entity is not null
@@ -697,6 +693,26 @@ public sealed class Planner
         if (variants.Count > 0) step.Notes.Add($"{Names(variants)}: faster in total time without the toolbelt's consumables (potions, tools…) than with them (made or from the bank).");
         return step;
     }
+
+    /// <summary>
+    /// A level goal's candidates at this level: unlocked rows with XP (only <paramref name="chosen"/> ones when given), each
+    /// scored by <paramref name="score"/>; a setup that needs the toolbelt's consumables must win clearly (its score is
+    /// divided by <see cref="ConsumableMargin"/> when a bare variant of the row exists).
+    /// </summary>
+    private static List<(PlanRow Row, double Score)> ScoreRows(IReadOnlyList<PlanRow> rows, Func<PlanRow, double> score, IReadOnlySet<string>? chosen)
+    {
+        var bare = rows.Where(r => r.Variant == PlanRow.NoPotion).Select(r => r.RowId).ToHashSet(StringComparer.Ordinal);
+        return rows.Where(r => r.Unlocked && r.XpPerHour > 0 && (chosen is null || chosen.Contains(r.RowId)))
+            .Select(r => (Row: r, Score: score(r) / (r.Variant is null && bare.Contains(r.RowId) ? ConsumableMargin : 1)))
+            .Where(x => x.Score > 0).ToList();
+    }
+
+    /// <summary>
+    /// The pick of a <see cref="LevelMethod.Fastest"/> (or, with <paramref name="chosen"/>, <see cref="LevelMethod.Chosen"/>)
+    /// level goal at the levels the rows were made for, without Overnight friendly: the most XP per hour. Null: none usable.
+    /// </summary>
+    public static PlanRow? PickFastest(IReadOnlyList<PlanRow> rows, IReadOnlySet<string>? chosen = null) =>
+        ScoreRows(rows, r => r.XpPerHour, chosen) is { Count: > 0 } s ? s.MaxBy(x => x.Score).Row : null;
 
     /// <summary>
     /// XP per hour of total time over this level: the row's XP plus the XP to this skill from getting the

@@ -1,0 +1,51 @@
+using Melvor.Calc.Planning;
+using Melvor.Core.Saves;
+
+namespace Melvor.Calc.World;
+
+/// <summary>
+/// What a policy is asked at a choice: the state, the run hour, the skill's rows there, the activity running (null:
+/// none yet, or it stalled), the events that caused the choice (empty at the start) and whether an away period starts
+/// now (the choice is what runs through it).
+/// </summary>
+public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IReadOnlyList<PlanRow> Rows, PlanRow? Current,
+    IReadOnlyList<WorldEvent> Cause, bool LeavingNow)
+{
+    /// <summary>The level of a skill entity in <see cref="World"/>.</summary>
+    public int Level(string entity) => ExperienceTable.LevelFromXp(World.Xp.TryGetValue(entity, out var f) ? f.Value : 0, Planner.LevelCap);
+}
+
+/// <summary>
+/// Chooses the activity. Called at the start, after every event batch while the player is online, and when they come
+/// back. Rate-change events let a policy re-rank (no branch); only decision events will be branch points for the search.
+/// </summary>
+public interface IActivityPolicy
+{
+    /// <summary>The row to run, or null for none.</summary>
+    PlanRow? Choose(Choice choice);
+}
+
+/// <summary>Today's planner's Fastest (or Chosen) level pick: the most XP per hour among unlocked rows.</summary>
+public sealed class FastestPolicy(IReadOnlySet<string>? chosen = null) : IActivityPolicy
+{
+    public PlanRow? Choose(Choice choice) => Planner.PickFastest(choice.Rows, chosen);
+}
+
+/// <summary>
+/// Replays a plan's choices: the stretches of a step (row, variant and the level it ran to), in order. A stretch is
+/// left once the skill reaches its end level; the last one runs on. Rolls today's planner's choices out on the event
+/// loop (the equivalence gate).
+/// </summary>
+public sealed class ScriptPolicy(string entity, IReadOnlyList<PlanSegment> segments) : IActivityPolicy
+{
+    private int _at;
+
+    public PlanRow? Choose(Choice choice)
+    {
+        if (segments.Count == 0) return null;
+        int level = choice.Level(entity);
+        while (_at < segments.Count - 1 && level >= segments[_at].ToLevel) _at++;
+        var seg = segments[_at];
+        return choice.Rows.FirstOrDefault(r => r.RowId == seg.RowId && r.Variant == seg.Variant);
+    }
+}

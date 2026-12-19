@@ -1,0 +1,170 @@
+using Melvor.Core.Modifiers;
+
+namespace Melvor.Calc.World;
+
+/// <summary>
+/// What an event means for the plan (EVENT_WORLD_MODEL §4.4): a rate change only changes numbers (never a branch
+/// point), a decision may change what the player should do, a gap event starts or caps offline time.
+/// </summary>
+public enum EventKind { RateChange, Decision, Gap }
+
+/// <summary>
+/// A deterministic event. Events due at the same time fire in a fixed order (<see cref="Order"/>, then
+/// <see cref="Key"/>, ordinal), so every run gives the same result:
+/// <list type="number">
+/// <item>level-ups (<see cref="LevelUp"/>), then technique level-ups: what the last action earned;</item>
+/// <item>an input running out (<see cref="InputRunsOut"/>);</item>
+/// <item>the goal being reached (<see cref="GoalReached"/>), so it sees the new level;</item>
+/// <item>the offline cap (<see cref="OfflineCapReached"/>), an away period starting (<see cref="AwayStarts"/>),
+/// the player coming back (<see cref="SessionStarts"/>);</item>
+/// <item>nothing can run (<see cref="Stuck"/>).</item>
+/// </list>
+/// </summary>
+public abstract record WorldEvent
+{
+    public abstract EventKind Kind { get; }
+    /// <summary>Fires before events with a higher order due at the same time.</summary>
+    public abstract int Order { get; }
+    /// <summary>Second tie key (ordinal).</summary>
+    public abstract string Key { get; }
+
+    /// <summary>The documented tie order: <see cref="Order"/>, then <see cref="Key"/>.</summary>
+    public static int Compare(WorldEvent a, WorldEvent b) =>
+        a.Order != b.Order ? a.Order.CompareTo(b.Order) : string.CompareOrdinal(a.Key, b.Key);
+}
+
+/// <summary>
+/// <paramref name="Skill"/> (an entity) reaches <paramref name="Level"/>. A rate change, unless actions unlock at that
+/// level (<paramref name="Unlocks"/>, row ids): then a decision.
+/// </summary>
+public sealed record LevelUp(string Skill, int Level, IReadOnlyList<string> Unlocks) : WorldEvent
+{
+    public override EventKind Kind => Unlocks.Count > 0 ? EventKind.Decision : EventKind.RateChange;
+    public override int Order => 0;
+    public override string Key => Skill;
+}
+
+/// <summary>An Agility technique reaches <paramref name="Level"/> (obstacle difficulty changes the course's rates).</summary>
+public sealed record TechniqueLevelUp(string Technique, int Level) : WorldEvent
+{
+    public override EventKind Kind => EventKind.RateChange;
+    public override int Order => 1;
+    public override string Key => Technique;
+}
+
+/// <summary>The bank has no more of <paramref name="Item"/> for another action: the activity stalls.</summary>
+public sealed record InputRunsOut(string Item) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 2;
+    public override string Key => Item;
+}
+
+/// <summary>The run's goal is reached.</summary>
+public sealed record GoalReached(string Goal) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 3;
+    public override string Key => Goal;
+}
+
+/// <summary>Offline progress stops: the gap has lasted the offline cap (24 h plus <c>FlatOfflineTime</c>).</summary>
+public sealed record OfflineCapReached : WorldEvent
+{
+    public override EventKind Kind => EventKind.Gap;
+    public override int Order => 4;
+    public override string Key => "";
+}
+
+/// <summary>The player goes away for <paramref name="Hours"/>: the activity chosen now runs through the gap.</summary>
+public sealed record AwayStarts(double Hours) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Gap;
+    public override int Order => 5;
+    public override string Key => "";
+}
+
+/// <summary>The player is back after an away period: choices deferred during the gap can be made now.</summary>
+public sealed record SessionStarts : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 6;
+    public override string Key => "";
+}
+
+/// <summary>Nothing can run and nothing is scheduled: the run ends short of its goal.</summary>
+public sealed record Stuck(string Why) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 7;
+    public override string Key => Why;
+}
+
+/// <summary>What a run of one skill stops on (the planner's <c>Stop</c>).</summary>
+public abstract record WorldGoal
+{
+    /// <summary>A skill (entity) reaches an XP total.</summary>
+    public sealed record Xp(string Skill, double Total) : WorldGoal;
+    /// <summary>An Agility technique reaches an XP total.</summary>
+    public sealed record Technique(string Id, double Total) : WorldGoal;
+    /// <summary>This many actions done in the run.</summary>
+    public sealed record Actions(double Count) : WorldGoal;
+    /// <summary>This many of an item made in the run.</summary>
+    public sealed record Made(string Item, double Quantity) : WorldGoal;
+
+    /// <summary>A short name for <see cref="GoalReached"/>.</summary>
+    public string Name => this switch
+    {
+        Xp x => $"xp:{x.Skill}",
+        Technique t => $"technique:{t.Id}",
+        Actions => "actions",
+        Made m => $"made:{m.Item}",
+        _ => "goal",
+    };
+}
+
+/// <summary>A declared away period: from <paramref name="Start"/> hours into the run, for <paramref name="Hours"/>.</summary>
+public readonly record struct AwayPeriod(double Start, double Hours);
+
+/// <summary>The offline-progress cap (FINDINGS §21): <c>max(base, base + FlatOfflineTime)</c>, base 24 h, the stat in ms.</summary>
+public static class OfflineCap
+{
+    public const double BaseHours = 24;
+    public const string Stat = "FlatOfflineTime";
+
+    /// <summary>The cap in hours from the counted <c>FlatOfflineTime</c> modifiers.</summary>
+    public static double Hours(ModifierSet modifiers)
+    {
+        double flatMs = modifiers.Entries.Where(e => e.Name == Stat && e.Unevaluated is null).Sum(e => e.Value);
+        return Math.Max(BaseHours, BaseHours + flatMs / 3_600_000d);
+    }
+}
+
+/// <summary>Which technique level-ups fire events.</summary>
+public enum TechniqueEvents
+{
+    /// <summary>Every technique the running course trains (its rates change at each).</summary>
+    All,
+    /// <summary>Only the goal's technique: what today's planner re-picks at (used by the equivalence gate).</summary>
+    GoalOnly,
+}
+
+/// <summary>Settings of one event-loop run.</summary>
+public sealed record LoopOptions
+{
+    /// <summary>
+    /// Count whole actions, as the game grants XP: the time to a threshold is <c>⌈gap / gain per action⌉</c> actions,
+    /// and an input lasts <c>⌊stock / cost per action⌋</c>. False: fractional actions, as today's planner.
+    /// </summary>
+    public bool WholeActions { get; init; }
+    /// <summary>Declared away periods, in run hours (sorted by start, not overlapping).</summary>
+    public IReadOnlyList<AwayPeriod> Away { get; init; } = [];
+    /// <summary>Offline progress stops after this long in a gap (see <see cref="OfflineCap.Hours"/>).</summary>
+    public double OfflineCapHours { get; init; } = OfflineCap.BaseHours;
+    /// <summary>Items that are free and unlimited (the plan's whitelist): never taken from the bank, never run out.</summary>
+    public Func<string, bool>? IsFree { get; init; }
+    public TechniqueEvents Techniques { get; init; } = TechniqueEvents.All;
+    /// <summary>The run stops here even if the goal is not reached.</summary>
+    public double HorizonHours { get; init; } = double.PositiveInfinity;
+    public int MaxEvents { get; init; } = 20_000;
+}

@@ -165,11 +165,16 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// <summary>Goal key of merged mode's shared-item goals (<see cref="PlanMerge"/>): they belong to no goal tab.</summary>
     public const string SharedTab = "shared";
 
-    public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
+    /// <summary>What a plan run starts from: the planner's rates, the save's XP, owned stock (bank, toolbelt consumables, worn ammo),
+    /// technique XP and the plan's item lists.</summary>
+    internal sealed record PlanContext(IPlanRates Rates, IReadOnlyDictionary<string, double> Xp, Dictionary<string, double> Bank,
+        IReadOnlyDictionary<string, double> Techniques, PlanLists Lists);
+
+    /// <summary>The rates and starting state a plan request runs on (what <see cref="Start"/> hands the planner).</summary>
+    internal PlanContext Context(PlanRequestDto req)
     {
         if (save?.Current is null || calc.State is not { } state)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
-        var goals = req.Goals.Select(ToGoal).ToList();
         var bank = save.Bank.ToDictionary(kv => kv.Key, kv => (double)kv.Value, StringComparer.Ordinal);
         // Skilling consumables already on a toolbelt (potions) are owned stock too: rows spend them before more are made.
         var belts = save.Current.ReadToolbelts();
@@ -181,14 +186,22 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (qty > 0 && Consumable(item)) bank[item] = bank.GetValueOrDefault(item) + qty;
         foreach (var sl in save.Current.ReadEquipment()?.Slots ?? [])
             if (sl.ItemId is { } worn && !sl.IsOccupied && sl.Quantity > 0 && Ammo(worn)) bank[worn] = bank.GetValueOrDefault(worn) + sl.Quantity;
+        var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
+        var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
+        var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, _loadoutCache,
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout);
+        var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
+        return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), lists);
+    }
+
+    public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
+    {
+        var ctx = Context(req);
+        var state = calc.State!;
+        var goals = req.Goals.Select(ToGoal).ToList();
+        var (rates, bank, lists, techniques) = (ctx.Rates, ctx.Bank, ctx.Lists, ctx.Techniques);
         var job = _job.Start(new JobStatusDto<PlanResultDto>("", "starting", 0, goals.Count, 0, 0, false, null, null), (job, cancel, report) =>
         {
-            var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
-            var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
-            var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, _loadoutCache,
-                req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout);
-            var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
-            var techniques = save.Current.ReadAgilityTechniques();
             Action<PlanProgress> progress = p =>
                 report(new JobStatusDto<PlanResultDto>(job.Id, p.Phase, p.Phase == "planning" ? p.GoalsDone : p.Done,
                     p.Phase == "planning" ? p.Goals : p.Total, p.Fraction, 0, false, null, null));
@@ -204,7 +217,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 planned = [.. first, .. goals];
                 result = new Planner(rates, state.Xp, bank, cancel, lists, req.Overnight, req.FightSupplies, techniques).Run(planned, progress);
             }
-            var dto = Dto(result, rates, planned, state, Key) with { UnmergedHours = plain };
+            var dto = Dto(result, (Rates)rates, planned, state, Key) with { UnmergedHours = plain };
             return new JobStatusDto<PlanResultDto>(job.Id, "done", goals.Count, goals.Count, 1, 0, true, null, dto);
         });
         return Status(job.Id)!;
