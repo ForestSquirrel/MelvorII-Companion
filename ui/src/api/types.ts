@@ -1427,6 +1427,78 @@ export interface JobStatus<T> {
   hours: number;
 }
 
+/** "Slayer masters" search: the combat setup (food, levels); always items you own, locked slots kept empty. */
+export interface SlayerMastersRequest {
+  combat?: CombatRequest;
+}
+
+/**
+ * An enemy a Slayer master can give. `locked`: why you can't fight it now (the game still gives it). With a loadout:
+ * its share of the mix (kills/h, the hardest single hit it can deal, deaths/h, HP lost/h).
+ */
+export interface SlayerEnemy {
+  enemy: ObjectRef;
+  area?: string;
+  combatLevel: number;
+  locked?: string;
+  killsPerHour: number;
+  maxHit: number;
+  deathsPerHour: number;
+  damageTakenPerHour: number;
+}
+
+/**
+ * The best loadout of one group (style × prayers × consumable toolbelt items) for a master's whole task mix, ranked by
+ * Slayer XP/h; rates are the long-run average over the master's tasks (one kill of each enemy in turn). `xpBySkill`
+ * includes Prayer. `gold`: Gold Pieces dropped; `sellGp`: what the other drops sell for; `used[].when`: "ammo" | "rune" |
+ * "consumable". `best` is null when nothing fights the mix (`note` says why).
+ */
+export interface SlayerLoadout {
+  style: string;
+  prayers: boolean;
+  consumables: boolean;
+  best?: OptimizeCandidate;
+  note?: string;
+  slayerXpPerHour: number;
+  xpBySkill: Record<string, number>;
+  killsPerHour: number;
+  goldPerHour: number;
+  sellGpPerHour: number;
+  slayerCoinsPerHour: number;
+  food?: ObjectRef;
+  foodPerHour: number;
+  damageTakenPerHour: number;
+  prayerPointsPerHour: number;
+  used: ItemRateInfo[];
+  deathsPerHour: number;
+  maxHit: number;
+  maxHitEnemy?: ObjectRef;
+  enemies: SlayerEnemy[];
+}
+
+/** A master you unlocked: the enemies it gives (blocked ones left out) and its loadouts so far (12 when `done`). */
+export interface SlayerMaster {
+  master: ObjectRef;
+  slayerLevel: number;
+  enemies: SlayerEnemy[];
+  blocked: ObjectRef[];
+  loadouts: SlayerLoadout[];
+  done: boolean;
+}
+
+export interface SlayerStatus {
+  jobId: string;
+  phase: "starting" | "searching" | "done";
+  /** Loadout searches done of total (12 per master). */
+  done: number;
+  total: number;
+  elapsedMs: number;
+  masters: SlayerMaster[];
+  notes: string[];
+  finished: boolean;
+  error?: string;
+}
+
 export interface TrainStatus {
   jobId: string;
   phase: "starting" | "screening" | "simulating" | "done";

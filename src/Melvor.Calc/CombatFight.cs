@@ -483,6 +483,39 @@ public static class CombatFight
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h);
     }
 
+    /// <summary>
+    /// Runs against several enemies merged as one kill of each in turn (a Slayer master's tasks: the enemy is picked
+    /// uniformly and the task length doesn't depend on it, so in the long run every enemy gets as many kills): a kill of
+    /// enemy i takes 1 / kills-per-hour(i) hours, and every rate is Σ rate(i) × time(i) ÷ Σ time(i). A run without kills
+    /// makes the mix stall (no kills; its CantAttack, if any).
+    /// </summary>
+    public static RunSummary MergeMix(IReadOnlyList<RunSummary> runs)
+    {
+        if (runs.Count == 1) return runs[0];
+        double hours = runs.Sum(r => r.Hours);
+        if (runs.Count == 0 || runs.Any(r => r.KillsPerHour <= 0))
+        {
+            var stuck = runs.FirstOrDefault(r => r.KillsPerHour <= 0);
+            return new RunSummary(0, 0, 0, new Dictionary<string, double>(), 0, 0, 0, 0, new Dictionary<string, double>(), new Dictionary<string, double>(),
+                new Dictionary<string, double>(), hours, stuck?.CantAttack);
+        }
+        var time = runs.Select(r => 1 / r.KillsPerHour).ToList();
+        double total = time.Sum();
+        double Avg(Func<RunSummary, double> f) => runs.Select((r, i) => f(r) * time[i]).Sum() / total;
+        Dictionary<string, double> AvgMap(Func<RunSummary, IReadOnlyDictionary<string, double>> f)
+        {
+            var m = new Dictionary<string, double>(StringComparer.Ordinal);
+            for (int i = 0; i < runs.Count; i++)
+                foreach (var (k, v) in f(runs[i])) m[k] = m.GetValueOrDefault(k) + v * time[i] / total;
+            return m;
+        }
+        var xp = AvgMap(r => r.XpBySkill);
+        return new RunSummary(runs.Count / total, 0, xp.Values.Sum(), xp, Avg(r => r.DamageTakenPerHour), Avg(r => r.FoodPerHour),
+            Avg(r => r.DeathsPerHour), Avg(r => r.PrayerPointsPerHour), AvgMap(r => r.UsedPerHour), AvgMap(r => r.DropsPerHour),
+            AvgMap(r => r.DropEventsPerHour), hours, runs.Select(r => r.CantAttack).FirstOrDefault(c => c is not null),
+            Avg(r => r.PrayerXpPerHour), Avg(r => r.BigHitsPerHour), runs[0].Food, Avg(r => r.EvadesPerHour));
+    }
+
     /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>
     public static bool PrayerOnPlayerTurn(GameObject prayer) =>
         prayer.Json.TryGetProperty("ConsumesOn", out var co) && co.TryGetProperty("Data", out var cd)

@@ -92,10 +92,13 @@
   "csim.best": {"screen": "combatsim", "tip": "Searches your items for the loadout that kills this enemy fastest (or runs the dungeon fastest).", "more": "Your current loadout always competes, and the best few are fought out for 1,500 kills, so the kills/h shown are close to what you will see."},
   "csim.scope": {"screen": "combatsim", "level": "advanced", "tip": "Only items you own, or also ones you could get soon: a recipe you can make, a drop you can farm, the shop."},
   "csim.find": {"screen": "combatsim", "tip": "Start the search. Pinned slots stay as they are."},
-  "csim.tabs": {"screen": "combatsim", "tip": "Simulation results, the best loadouts found, where to train combat skills, and every enemy at a glance.", "side": "top"},
+  "csim.tabs": {"screen": "combatsim", "tip": "Simulation results, the best loadouts found, where to train combat skills, AFK Slayer per master, and every enemy at a glance.", "side": "top"},
 
   "train.skills": {"screen": "combatsim", "tip": "Skills to train. Several at once ranks by their XP per hour added up."},
   "train.scope": {"screen": "combatsim", "level": "advanced", "tip": "Only items you own, or also ones you could get soon."},
+  "slayer.recalc": {"screen": "combatsim", "tip": "Search every master again, e.g. after new gear, levels or bank changes.", "more": "The tab computes once, the first time you open it, and keeps the result until you press this. A full run takes a few minutes; masters fill in one by one, highest first."},
+  "slayer.master": {"screen": "combatsim", "tip": "A Slayer master you unlocked and what taking its tasks AFK gives.", "more": "Its enemies: every enemy of its areas but the ones you blocked, as the game picks them. A dimmed enemy is in an area you haven't unlocked (or its requirements aren't met): the master still gives it, so it still counts."},
+  "slayer.table": {"screen": "combatsim", "tip": "The best loadout of each kind for this master's tasks, averaged as the tasks come.", "more": "One row per style, with and without prayers and consumable toolbelt items (potions), ranked by Slayer XP per hour, items you own. Every rate is the long-run average of one kill of each enemy in turn, each in its own area (darkness, area effects), always on task.\n\n**GP/h:** Gold Pieces dropped, + what the other drops sell for. **Food upkeep:** time making the best food (Food tab) to replace one hour's eating. **Enemy max hit:** the hardest single hit any of the enemies can deal against the loadout. Click a row for the gear and each enemy's part."},
   "train.find": {"screen": "combatsim", "tip": "Find the enemies where you'd train fastest, each with its best loadout."},
 
   "quests.hideDone": {"screen": "quests", "tip": "Hide quests you've completed."},

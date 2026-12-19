@@ -21,6 +21,9 @@ public sealed record OptimizerSlot(string SlotId, string FitsType, IReadOnlyList
 /// with a stance, the current loadout (<see cref="Start"/> with the pins applied) is always one of the finalists, so the
 /// search never ranks what you wear below a lucky draw of something else. <see cref="FinalKills"/>: the long runs (kills;
 /// dungeons: a tenth as many runs) that rank the best <see cref="FinalTop"/> short-run finalists and the current loadout.
+/// <see cref="Mix"/>: instead of <see cref="Enemy"/>/<see cref="Area"/>, a mix of fights (each enemy in its own area) valued as
+/// one kill of each in turn, as a Slayer master's tasks average out (<see cref="CombatFight.MergeMix"/>); Enemy/Area then
+/// only name a representative fight (damage-over-time calibration).
 /// </summary>
 public sealed record OptimizerInput(
     GameData Data, IReadOnlyDictionary<string, int> Levels, ModifierSet BaseMods, GameObject Enemy, GameObject? Area,
@@ -28,7 +31,11 @@ public sealed record OptimizerInput(
     string? Stance, string? Style, string? Food, IReadOnlyList<string> Spells,
     IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null,
     TrainingObjective? Objective = null, bool Simulate = true, int? BigHitAt = null,
-    string? StartStance = null, string? StartSpell = null, int FinalKills = 1500, int FinalTop = 8);
+    string? StartStance = null, string? StartSpell = null, int FinalKills = 1500, int FinalTop = 8,
+    IReadOnlyList<MixFight>? Mix = null);
+
+/// <summary>One fight of a <see cref="OptimizerInput.Mix"/>: an enemy in the area it is fought in.</summary>
+public sealed record MixFight(GameObject Enemy, GameObject? Area);
 
 /// <summary>
 /// Rank loadouts by the XP per hour of these skills (summed) instead of kills per hour. Only stances that train every
@@ -58,8 +65,13 @@ public sealed record TrainingObjective(IReadOnlyList<string> Skills)
     }
 }
 
+/// <summary><see cref="Parts"/>: with a <see cref="OptimizerInput.Mix"/>, each fight's own run (<see cref="Run"/> merges them).</summary>
 public sealed record OptimizerCandidate(IReadOnlyDictionary<string, string> Equipment, IReadOnlyDictionary<string, string> Toolbelt,
-    IReadOnlyList<string> Prayers, string? Imbuement, string Stance, string? Spell, RunSummary Run, double ScreenKillsPerHour, double AmmoPerHour);
+    IReadOnlyList<string> Prayers, string? Imbuement, string Stance, string? Spell, RunSummary Run, double ScreenKillsPerHour, double AmmoPerHour,
+    IReadOnlyList<MixPart>? Parts = null);
+
+/// <summary>One fight of a mix as simulated: the enemy, its area and its run.</summary>
+public sealed record MixPart(GameObject Enemy, GameObject? Area, RunSummary Run);
 
 /// <summary>
 /// <see cref="ScreenBest"/>: the best screening value (kills per hour, or the objective's XP per hour), also without simulating.
@@ -205,9 +217,12 @@ public static class CombatOptimizer
             .OfType<string>().ToHashSet();
 
         // Fights to screen: the enemy, or each distinct enemy of a dungeon with how often it comes up.
-        bool dungeon = input.Area?.Type == "Dungeon";
-        var fights = new List<(GameObject Enemy, double Count)>();
-        if (dungeon && input.Area!.Json.TryGetProperty("Enemies", out var waves))
+        bool mix = input.Mix is { Count: > 0 };
+        bool dungeon = !mix && input.Area?.Type == "Dungeon";
+        static int DarknessOf(GameObject? area) => area is not null ? (int)ActionCtx.Num(area.Json, "Darkness") : 0;
+        var fights = new List<(GameObject Enemy, double Count, GameObject? Area, int Darkness)>();
+        if (mix) fights = input.Mix!.Select(f => (f.Enemy, 1.0, f.Area, DarknessOf(f.Area))).ToList();
+        else if (dungeon && input.Area!.Json.TryGetProperty("Enemies", out var waves))
         {
             var counts = new Dictionary<string, (GameObject E, double N)>(StringComparer.Ordinal);
             foreach (var wv in waves.EnumerateArray())
@@ -216,17 +231,20 @@ public static class CombatOptimizer
                 double tw = Math.Max(1e-9, table.Sum(x => x.W)), n = Math.Max(1, ActionCtx.Num(wv, "Count"));
                 foreach (var (e, wt) in table) counts[e!.Id] = (e, counts.GetValueOrDefault(e.Id).N + n * wt / tw);
             }
-            fights = counts.Values.Select(v => (v.E, v.N)).ToList();
+            fights = counts.Values.Select(v => (v.E, v.N, (GameObject?)input.Area, DarknessOf(input.Area))).ToList();
         }
-        else fights.Add((input.Enemy, 1));
-        int darkness = input.Area is not null ? (int)ActionCtx.Num(input.Area.Json, "Darkness") : 0;
+        else fights.Add((input.Enemy, 1, input.Area, DarknessOf(input.Area)));
+        // The darkest fight (a mix's fights each have their own area).
+        int darkness = fights.Max(f => f.Darkness);
+        var areas = fights.Select(f => f.Area).Where(a => a is not null).Distinct().ToList();
 
         // Bonuses against or on combat effects (avoidance, duration…) and on the area effect: the screening formulas
         // can't value them, so items, toolbelt items and prayers with ones that matter in this fight (e.g. Desert Hat:
         // avoid Desert Heat, which the Desert passive of Desert Plains applies) are simulated as variants.
-        var fightRefs = FightReferences(data, fights.Select(f => f.Enemy), input.Area,
+        var fightRefs = FightReferences(data, fights.Select(f => f.Enemy), mix ? null : input.Area,
             input.Start.Values.Concat(input.Pinned.Values.OfType<string>()));
-        bool areaEffect = input.Area is not null && input.Area.Json.TryGetProperty("Effect", out var aeff) && aeff.ValueKind == JsonValueKind.Object;
+        if (mix) foreach (var a in areas) fightRefs.UnionWith(FightReferences(data, [], a, []));
+        bool areaEffect = areas.Any(a => a!.Json.TryGetProperty("Effect", out var aeff) && aeff.ValueKind == JsonValueKind.Object);
         bool Matters(ModifierSet m) => m.Entries.Any(e => e.StatsType switch
         {
             "MelvorBase:CombatEffect" => e.Context.FirstOrDefault(c => c.StartsWith("Effect=", StringComparison.Ordinal)) is not { } ef
@@ -522,26 +540,26 @@ public static class CombatOptimizer
             var l = new CombatLoadout(worn, stance, spell, PrayersOf(gear), input.Food, input.SlayerTask, input.SlayerTargets);
             string? imbId = ImbOf(gear);
             double cycle = 0, taken = 0, weightSum = 0, xp = 0, bigHits = 0;
-            foreach (var (enemy, count) in fights)
+            foreach (var (enemy, count, area, dk) in fights)
             {
                 string imb = CombatFight.ActiveImbuement(data, l, imbId)?.Id ?? "";
                 // Shared by every loadout with these prayers and imbuement: conditions stay open here and are settled for this loadout below
                 // (settling them against whichever loadout built the entry made scores depend on thread timing).
-                var fb = fightBases.GetOrAdd($"{enemy.Id}|{imb}|{string.Join(",", l.Prayers.Order())}",
-                    _ => CombatFight.FightModifiers(data, combatBase, l, enemy, input.Area, imbId, resolveConditions: false));
+                var fb = fightBases.GetOrAdd($"{enemy.Id}|{area?.Id}|{imb}|{string.Join(",", l.Prayers.Order())}",
+                    _ => CombatFight.FightModifiers(data, combatBase, l, enemy, area, imbId, resolveConditions: false));
                 var m = new ModifierSet();
                 m.AddEntries(fb);
                 foreach (var id in worn.Values) m.AddEntries(info[id].Mods);
                 foreach (var id in ToolbeltOf(gear).Values) if (tbMods.TryGetValue(id, out var tm)) m.AddEntries(tm);
                 AddSets(data, m, worn.Values.ToHashSet());
                 // The gear's own conditions (stance, slot, slayer task, prayer, spell, area) settle against this loadout and enemy.
-                m = m.ResolveConditions(c => CombatFight.PlayerCondition(data, l, c, enemy.Id, input.Area));
-                var probe = CombatFight.PlayerSetup(data, input.Levels, l, m, darkness);
+                m = m.ResolveConditions(c => CombatFight.PlayerCondition(data, l, c, enemy.Id, area));
+                var probe = CombatFight.PlayerSetup(data, input.Levels, l, m, dk);
                 string pStyle = data.Get("AttackStance", probe.StanceId) is { } ps ? ActionCtx.Str(ps.Json, "CombatStyle") ?? "" : "";
                 var est = CombatFight.EnemyStances(enemy).MaxBy(x => x.Weight).Stance;
                 string eStyle = data.Get("AttackStance", est) is { } es ? ActionCtx.Str(es.Json, "CombatStyle") ?? "" : "";
                 CombatFight.AddMatchupModifiers(data, m, pStyle, eStyle, probe.ElementId, ActionCtx.Str(enemy.Json, "Element") ?? "MelvorBase:Neutral");
-                var p = CombatModel.Compute(data, CombatFight.PlayerSetup(data, input.Levels, l, m, darkness));
+                var p = CombatModel.Compute(data, CombatFight.PlayerSetup(data, input.Levels, l, m, dk));
                 var e = CombatModel.Compute(data, CombatFight.EnemySetup(enemy, est, m));
                 double hit = CombatModel.Immune(p, e, m) ? 0 : CombatModel.HitChance(p, e, m);
                 // Landed hits to kill through ward and armour (which breaks), and the gear's special attacks: damage per
@@ -710,12 +728,23 @@ public static class CombatOptimizer
             {
                 // Short: 150 kills (20 dungeon runs) within 5 h; long: FinalKills (a tenth as many runs) within as many times 5 h.
                 double scale = full ? Math.Max(1.0, input.FinalKills / 150.0) : 1;
-                var run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(f.Gear),
-                        Toolbelt: tb, BigHitAt: input.BigHitAt),
-                    (long)Math.Round((dungeon ? 20 : 150) * scale), 5 * scale);
+                RunSummary run;
+                List<MixPart>? parts = null;
+                if (mix)
+                {
+                    // A mix: each fight in its own area, the kills shared out (at least 15 each), merged as one kill of each in turn.
+                    long each = Math.Max(15, (long)Math.Ceiling(150 * scale / fights.Count));
+                    parts = fights.Select(fi => new MixPart(fi.Enemy, fi.Area, CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods,
+                        fi.Enemy, fi.Area, food, ImbOf(f.Gear), Toolbelt: tb, BigHitAt: input.BigHitAt), each, 5 * scale))).ToList();
+                    run = CombatFight.MergeMix(parts.Select(x => x.Run).ToList());
+                }
+                else
+                    run = CombatFight.Summarize(new CombatSetupInput(data, input.Levels, l, mods, input.Enemy, input.Area, food, ImbOf(f.Gear),
+                            Toolbelt: tb, BigHitAt: input.BigHitAt),
+                        (long)Math.Round((dungeon ? 20 : 150) * scale), 5 * scale);
                 double ammo = worn.Values.Where(id => info[id].AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
                 if (run.CantAttack is null)
-                    return new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo);
+                    return new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo, parts);
             }
             catch (Exception) { }
             return null;

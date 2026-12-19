@@ -19,6 +19,8 @@ import { useCombatResult } from "../data/useCombatResult";
 import { CombatEnemies, CombatStats } from "./CombatEnemies";
 import { CombatTraining } from "./CombatTraining";
 import { trainingBadge, useTrainingJob } from "../data/useTrainingJob";
+import { slayerBadge, useSlayerJob } from "../data/useSlayerJob";
+import { CombatSlayer } from "./CombatSlayer";
 import { jobPercent, usePolledJob, type JobEndpoints } from "../data/usePolledJob";
 import { foodOption, formatDuration, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
 import { Select } from "../components/Select";
@@ -149,8 +151,9 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const bestJob = usePolledJob(BEST_JOB);
   const best = bestJob.status?.result;
   const bestBusy = bestJob.busy;
-  const [tab, setTab] = useState<"sim" | "best" | "train" | "enemies">("sim");
+  const [tab, setTab] = useState<"sim" | "best" | "train" | "slayer" | "enemies">("sim");
   const training = useTrainingJob();
+  const slayer = useSlayerJob();
   const combat = useCombatResult(version, tab === "enemies");
   // What the save is fighting right now (its enemy id), for the "Current enemy" shortcut.
   const live = useFetch(api.live, `live@${version}`);
@@ -215,7 +218,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
     void bestJob.start(req);
   };
 
-  const use = (c: OptimizeCandidate) => {
+  /** Wear a found loadout; `asFound`: its prayers and imbuement too, whatever the finder's modes (Slayer masters). */
+  const use = (c: OptimizeCandidate, asFound = false) => {
     setCombatLoadout({
       dirty: true,
       equipment: c.equipment,
@@ -223,8 +227,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
         ...getCombatLoadout().setup,
         stance: c.stance.id,
         spell: c.spell?.id,
-        prayers: prayerMode === "search" ? c.prayers.map((p) => p.id) : [],
-        imbuement: imbMode === "search" ? (c.imbuement?.id ?? "none") : "none",
+        prayers: asFound || prayerMode === "search" ? c.prayers.map((p) => p.id) : [],
+        imbuement: asFound || imbMode === "search" ? (c.imbuement?.id ?? "none") : "none",
       },
     });
     const tb: Record<string, string | null> = {};
@@ -417,6 +421,10 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 Training
                 {trainingBadge(training) ? <span className="tab-count">{trainingBadge(training)}</span> : null}
               </button>
+              <button type="button" role="tab" aria-selected={tab === "slayer"} className={tab === "slayer" ? "tab tab--active" : "tab"} onClick={() => setTab("slayer")}>
+                Slayer masters
+                {slayerBadge(slayer) ? <span className="tab-count">{slayerBadge(slayer)}</span> : null}
+              </button>
               <button type="button" role="tab" aria-selected={tab === "enemies"} className={tab === "enemies" ? "tab tab--active" : "tab"} onClick={() => setTab("enemies")}>
                 All enemies
                 {combat.loading ? <span className="tab-count">{jobPercent(combat.fraction)}</span> : combat.result ? <span className="tab-count">{combat.result.enemies.length}</span> : null}
@@ -452,6 +460,15 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 onUse={(spot, c) => {
                   use(c);
                   setActionId(spot.enemy.id);
+                  setTab("sim");
+                }}
+              />
+            ) : tab === "slayer" ? (
+              <CombatSlayer
+                job={slayer}
+                run={() => void slayer.start({ combat: creq })}
+                onUse={(c) => {
+                  use(c, true);
                   setTab("sim");
                 }}
               />
