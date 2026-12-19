@@ -8909,15 +8909,6 @@ button.sync-badge:focus-visible,
 }
 
 /* Slayer masters tab */
-.slayer-master > summary {
-  list-style: none;
-  cursor: pointer;
-}
-
-.slayer-master > summary::-webkit-details-marker {
-  display: none;
-}
-
 .slayer-master-head {
   display: flex;
   flex-wrap: wrap;
@@ -8990,4 +8981,10 @@ button.sync-badge:focus-visible,
 
 .slayer-enemy-table tbody tr {
   cursor: default;
+}
+
+.slayer-master-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
 }

@@ -28,7 +28,8 @@ import type {
   JobStatus,
   OptimizeRequest,
   OptimizeResult,
-  SlayerMastersRequest,
+  SlayerMaster,
+  SlayerMasterRequest,
   SlayerStatus,
   TrainRequest,
   TrainStatus,
@@ -124,7 +125,8 @@ export const api = {
     request<TrainStatus>("/api/combat/train", { method: "POST", body: JSON.stringify(body) }),
   combatTrainStatus: (id: string) => request<TrainStatus>(`/api/combat/train/${encodeURIComponent(id)}`),
   combatTrainCancel: (id: string) => request<void>(`/api/combat/train/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  combatSlayerStart: (body: SlayerMastersRequest) =>
+  combatSlayerMasters: () => request<SlayerMaster[]>("/api/combat/slayer/masters"),
+  combatSlayerStart: (body: SlayerMasterRequest) =>
     request<SlayerStatus>("/api/combat/slayer", { method: "POST", body: JSON.stringify(body) }),
   combatSlayerStatus: (id: string) => request<SlayerStatus>(`/api/combat/slayer/${encodeURIComponent(id)}`),
   combatSlayerCancel: (id: string) => request<void>(`/api/combat/slayer/${encodeURIComponent(id)}`, { method: "DELETE" }),

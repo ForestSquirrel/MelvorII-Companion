@@ -1,13 +1,13 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useState } from "react";
 import { api } from "../api/client";
-import type { FoodList, OptimizeCandidate, SlayerLoadout, SlayerMaster } from "../api/types";
+import type { CombatRequest, FoodList, OptimizeCandidate, SlayerLoadout, SlayerMaster } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { JobProgress } from "../components/combat/JobProgress";
 import { ItemIcon } from "../components/ItemIcon";
 import { foodSourcesKey, useFoodGroupToggles, useFoodSources } from "../data/foodSources";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import { slayerFraction, type SlayerJob } from "../data/useSlayerJob";
+import { searchBusy, slayerFraction, type SlayerJobs, type SlayerSearch } from "../data/useSlayerJob";
 import { formatNumber } from "../lib/format";
 
 const SKILLS: [string, string][] = [
@@ -44,24 +44,18 @@ function upkeepText(l: SlayerLoadout, foods: FoodList | undefined): string | und
 }
 
 /**
- * Slayer masters tab: for every master you unlocked, what you'd get by taking whatever tasks it gives while AFK. The
- * game picks a task's enemy uniformly among the master's (blocked ones aside) and its length doesn't depend on the
- * enemy, so in the long run every enemy gets as many kills: the rates are one kill of each in turn, each fought in its
- * own area, always on task. 12 loadouts per master (style × prayers × consumable toolbelt items), ranked by Slayer XP/h,
- * items you own. Computed once (first open), again only with the button.
+ * Slayer masters tab: every master you unlocked with the enemies it gives; "Find loadouts" on a master searches what
+ * you'd get by taking whatever tasks it gives while AFK. The game picks a task's enemy uniformly among the master's
+ * (blocked ones aside) and its length doesn't depend on the enemy, so in the long run every enemy gets as many kills: the
+ * rates are one kill of each in turn, each fought in its own area, always on task. 12 loadouts per master (style ×
+ * prayers × consumable toolbelt items), ranked by Slayer XP/h, items you own.
  */
-export function CombatSlayer({ job, run, onUse }: { job: SlayerJob; run: () => void; onUse: (c: OptimizeCandidate) => void }) {
-  const { status, error, busy, fresh } = job;
+export function CombatSlayer({ jobs, combat, onUse }: { jobs: SlayerJobs; combat?: CombatRequest; onUse: (c: OptimizeCandidate) => void }) {
   const { version } = useGameData();
+  const masters = useFetch(api.combatSlayerMasters, `slayer-masters@${version}`);
   const sources = useFoodSources();
   const groups = useFoodGroupToggles();
   const foods = useFetch(() => api.food({ sources, groups }), `food@${version}@${foodSourcesKey(sources, groups)}`);
-
-  // Computed once: the first time the tab opens in this session.
-  useEffect(() => {
-    if (fresh) run();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fresh]);
 
   return (
     <div className="csim-train">
@@ -69,53 +63,63 @@ export function CombatSlayer({ job, run, onUse }: { job: SlayerJob; run: () => v
         <div className="csim-best-head">
           <h2 className="section-heading">Slayer masters</h2>
         </div>
-        <div className="csim-best-foot">
-          <p className="sim-hint">
-            What each Slayer master you unlocked gives if you just take its tasks while AFK. A task's enemy is any of the
-            master's (blocked ones left out) equally often, and its length doesn't depend on the enemy, so in the long run
-            each enemy gets as many kills: the rates below are one kill of each in turn, every enemy fought in its own area,
-            always on task. One loadout per style, with and without prayers and consumable toolbelt items, ranked by Slayer
-            XP/h, items you own. Computed once; gear, levels or bank changes need a recalculation.
-          </p>
-          {busy ? (
-            <button type="button" className="btn csim-find" onClick={() => void job.cancel()}>
-              Cancel
-            </button>
-          ) : (
-            <button type="button" className="btn btn--primary csim-find" data-help="slayer.recalc" onClick={run}>
-              Recalculate
-            </button>
-          )}
-        </div>
-        {status && !status.finished ? (
-          <JobProgress fraction={slayerFraction(status)}>
-            Searching loadouts {status.done}/{status.total} · {(status.elapsedMs / 1000).toFixed(0)} s
-          </JobProgress>
-        ) : null}
-        {error ? <p className="sim-error">{error}</p> : null}
-        {status?.error ? <p className={status.error === "Cancelled." ? "sim-hint" : "sim-error"}>{status.error}</p> : null}
-        {status?.finished && !status.error ? (
-          <p className="sim-hint">
-            {status.masters.length} masters, {status.total} loadout searches in {(status.elapsedMs / 1000).toFixed(0)} s. {status.notes.join(" ")}
-          </p>
-        ) : null}
+        <p className="sim-hint">
+          What each Slayer master you unlocked gives if you just take its tasks while AFK. A task's enemy is any of the
+          master's (blocked ones left out) equally often, and its length doesn't depend on the enemy, so in the long run
+          each enemy gets as many kills: the rates are one kill of each in turn, every enemy fought in its own area, always
+          on task. “Find loadouts” searches one loadout per style, with and without prayers and consumable toolbelt items in
+          the utility slots (never a potion), ranked by Slayer XP/h, items you own; it takes a minute or two.
+        </p>
+        {masters.error ? <p className="sim-error">{masters.error}</p> : null}
+        {masters.value && masters.value.length === 0 ? <p className="empty-inline">No Slayer master you unlocked has an enemy to give.</p> : null}
       </section>
-      {status?.masters.map((m, i) => (
-        <MasterCard key={m.master.id} m={m} open={i === 0} foods={foods.value} onUse={onUse} />
+      {masters.value?.map((m) => (
+        <MasterCard
+          key={m.master.id}
+          m={m}
+          search={jobs.searches[m.master.id]}
+          find={() => void jobs.start({ master: m.master.id, combat })}
+          cancel={() => void jobs.cancel(m.master.id)}
+          foods={foods.value}
+          onUse={onUse}
+        />
       ))}
     </div>
   );
 }
 
-function MasterCard({ m, open, foods, onUse }: { m: SlayerMaster; open: boolean; foods?: FoodList; onUse: (c: OptimizeCandidate) => void }) {
+function MasterCard({
+  m: listed,
+  search,
+  find,
+  cancel,
+  foods,
+  onUse,
+}: {
+  m: SlayerMaster;
+  search?: SlayerSearch;
+  find: () => void;
+  cancel: () => void;
+  foods?: FoodList;
+  onUse: (c: OptimizeCandidate) => void;
+}) {
+  const status = search?.status;
+  const m = status?.master ?? listed;
+  const busy = searchBusy(search);
+  const searched = !!status;
+  const [open, setOpen] = useState(false);
   const best = m.loadouts.reduce<SlayerLoadout | undefined>(
     (b, l) => (l.best && l.deathsPerHour === 0 && l.slayerXpPerHour > (b?.slayerXpPerHour ?? 0) ? l : b),
     undefined,
   );
   const locked = m.enemies.filter((e) => e.locked);
+  const start = () => {
+    setOpen(true);
+    find();
+  };
   return (
-    <details className="sim-section slayer-master" open={open} data-help="slayer.master">
-      <summary className="slayer-master-head">
+    <section className="sim-section slayer-master" data-help="slayer.master">
+      <div className="slayer-master-head">
         <ItemIcon icon={m.master.icon} name={m.master.name} size={28} />
         <strong>{m.master.name}</strong>
         <span className="csim-stance">
@@ -127,8 +131,23 @@ function MasterCard({ m, open, foods, onUse }: { m: SlayerMaster; open: boolean;
             best <strong>{k(best.slayerXpPerHour)}</strong> Slayer XP/h ({styleName(best.style)})
           </span>
         ) : null}
-        {!m.done ? <span className="csim-stance">searching {m.loadouts.length}/12…</span> : null}
-      </summary>
+        <span className="slayer-master-actions">
+          {searched && !busy ? (
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => setOpen((o) => !o)}>
+              {open ? "Hide loadouts" : "Show loadouts"}
+            </button>
+          ) : null}
+          {busy ? (
+            <button type="button" className="btn btn--small" onClick={cancel}>
+              Cancel
+            </button>
+          ) : (
+            <button type="button" className={searched ? "btn btn--small" : "btn btn--primary btn--small"} data-help="slayer.find" onClick={start}>
+              {searched ? "Find again" : "Find loadouts"}
+            </button>
+          )}
+        </span>
+      </div>
       <div className="slayer-enemies">
         {m.enemies.map((e) => (
           <span
@@ -143,8 +162,18 @@ function MasterCard({ m, open, foods, onUse }: { m: SlayerMaster; open: boolean;
         ))}
         {m.blocked.length ? <span className="csim-stance">blocked: {m.blocked.map((b) => b.name).join(", ")}</span> : null}
       </div>
-      <LoadoutTable m={m} foods={foods} onUse={onUse} />
-    </details>
+      {status && !status.finished ? (
+        <JobProgress fraction={slayerFraction(status)}>
+          Searching loadouts {status.done}/{status.total} · {(status.elapsedMs / 1000).toFixed(0)} s
+        </JobProgress>
+      ) : null}
+      {search?.error ? <p className="sim-error">{search.error}</p> : null}
+      {status?.error ? <p className={status.error === "Cancelled." ? "sim-hint" : "sim-error"}>{status.error}</p> : null}
+      {status?.finished && !status.error ? (
+        <p className="sim-hint">12 loadout searches in {(status.elapsedMs / 1000).toFixed(0)} s. Gear, levels or bank changes need “Find again”.</p>
+      ) : null}
+      {(open || busy) && m.loadouts.length > 0 ? <LoadoutTable m={m} foods={foods} onUse={onUse} /> : null}
+    </section>
   );
 }
 

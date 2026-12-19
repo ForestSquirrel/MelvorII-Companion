@@ -19,7 +19,7 @@ import { useCombatResult } from "../data/useCombatResult";
 import { CombatEnemies, CombatStats } from "./CombatEnemies";
 import { CombatTraining } from "./CombatTraining";
 import { trainingBadge, useTrainingJob } from "../data/useTrainingJob";
-import { slayerBadge, useSlayerJob } from "../data/useSlayerJob";
+import { slayerBadge, useSlayerJobs } from "../data/useSlayerJob";
 import { CombatSlayer } from "./CombatSlayer";
 import { jobPercent, usePolledJob, type JobEndpoints } from "../data/usePolledJob";
 import { foodOption, formatDuration, Results, StopRow, Targets, ToolbeltGrid } from "./SimulatorsScreen";
@@ -153,7 +153,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const bestBusy = bestJob.busy;
   const [tab, setTab] = useState<"sim" | "best" | "train" | "slayer" | "enemies">("sim");
   const training = useTrainingJob();
-  const slayer = useSlayerJob();
+  const slayer = useSlayerJobs();
   const combat = useCombatResult(version, tab === "enemies");
   // What the save is fighting right now (its enemy id), for the "Current enemy" shortcut.
   const live = useFetch(api.live, `live@${version}`);
@@ -465,8 +465,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
               />
             ) : tab === "slayer" ? (
               <CombatSlayer
-                job={slayer}
-                run={() => void slayer.start({ combat: creq })}
+                jobs={slayer}
+                combat={creq}
                 onUse={(c) => {
                   use(c, true);
                   setTab("sim");

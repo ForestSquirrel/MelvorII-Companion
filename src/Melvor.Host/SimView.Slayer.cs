@@ -6,8 +6,8 @@ using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
-/// <summary>"Slayer masters": the combat setup (food, levels) to search with; items you own, locked slots kept empty.</summary>
-public sealed record SlayerMastersRequest(CombatRequest? Combat);
+/// <summary>"Find loadouts" for one Slayer master: the combat setup (food, levels) to search with; items you own, locked slots kept empty.</summary>
+public sealed record SlayerMasterRequest(string Master, CombatRequest? Combat);
 
 /// <summary>
 /// One enemy a master can give: its area, Locked (why you can't fight it now: area or enemy requirements; the game still
@@ -18,7 +18,7 @@ public sealed record SlayerEnemyDto(ObjectRefDto Enemy, string? Area, int Combat
 
 /// <summary>
 /// The best loadout of one group (Style "MelvorBase:Melee"/"Ranged"/"Magic", prayers allowed or not, consumable toolbelt
-/// items allowed or not) for a master's whole task mix, ranked by Slayer XP per hour. Rates are the long-run average over
+/// items in the utility slots allowed or not; never a potion: the potion slot stays empty) for a master's whole task mix, ranked by Slayer XP per hour. Rates are the long-run average over
 /// the master's tasks (one kill of each enemy in turn). XpBySkill includes Prayer XP; Gold: Gold Pieces dropped; Sell: what the
 /// other drops sell for; SlayerCoins: task rewards. Used: ammo, runes and consumables per hour (When: "ammo", "rune",
 /// "consumable"). MaxHit: the most a single enemy hit can deal (MaxHitEnemy). Best is null when nothing fights the mix (Note says why).
@@ -32,13 +32,14 @@ public sealed record SlayerLoadoutDto(string Style, bool Prayers, bool Consumabl
 public sealed record SlayerMasterDto(ObjectRefDto Master, int SlayerLevel, IReadOnlyList<SlayerEnemyDto> Enemies,
     IReadOnlyList<ObjectRefDto> Blocked, IReadOnlyList<SlayerLoadoutDto> Loadouts, bool Done);
 
-/// <summary>Phase "starting", "searching", "done"; Done/Total: loadout searches (12 per master).</summary>
-public sealed record SlayerStatusDto(string JobId, string Phase, int Done, int Total, double ElapsedMs, IReadOnlyList<SlayerMasterDto> Masters,
-    IReadOnlyList<string> Notes, bool Finished, string? Error);
+/// <summary>One master's loadout search: Phase "starting", "searching", "done"; Done/Total: loadout searches (12).</summary>
+public sealed record SlayerStatusDto(string JobId, string Phase, int Done, int Total, double ElapsedMs, SlayerMasterDto Master,
+    bool Finished, string? Error);
 
 internal sealed partial class SimView
 {
-    private readonly JobSlot<SlayerStatusDto> _slayer = new();
+    /// <summary>One search per master at a time (another master's search keeps running).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, JobSlot<SlayerStatusDto>> _slayer = new(StringComparer.Ordinal);
 
     /// <summary>The 12 groups: style × prayers × consumable toolbelt items.</summary>
     private static readonly (string Style, bool Prayers, bool Consumables)[] SlayerGroups =
@@ -84,48 +85,51 @@ internal sealed partial class SimView
         enemy.Json.TryGetProperty("Requirements", out var rq) && rq.ValueKind == JsonValueKind.Array
         && rq.EnumerateArray().Any(r => ActionCtx.Str(r, "Type")?.Contains("DemoLocked", StringComparison.Ordinal) == true);
 
-    public SlayerStatusDto StartSlayerMasters(SlayerMastersRequest req)
-    {
-        var mix = SlayerMix();
-        var notes = new List<string>();
-        if (mix.Count == 0) notes.Add("No Slayer master you unlocked has an enemy to give.");
-        SlayerEnemyDto EnemyDto(GameObject e, GameObject area, string? locked) =>
-            new(lk.Ref("Enemy", e.Id) with { Icon = e.Icon }, area.DisplayName ?? area.Id, enemies.CombatLevel(e), locked);
-        var masters = mix.Select(x => new SlayerMasterDto(lk.Ref("SlayerMaster", x.Master.Id) with { Icon = x.Master.Icon }, x.Master.RequiredSlayerLevel,
-            x.Enemies.Select(e => EnemyDto(e.Enemy, e.Area, e.Locked)).ToList(), x.Blocked.Select(b => lk.Ref("Enemy", b)).ToList(), [], false)).ToList();
-        int total = mix.Count * SlayerGroups.Length;
+    /// <summary>The masters you unlocked (highest first) with the enemies each gives; no search.</summary>
+    public IReadOnlyList<SlayerMasterDto> SlayerMastersList() => SlayerMix().Select(MasterDto).ToList();
 
-        var job = _slayer.Start(new SlayerStatusDto("", "starting", 0, total, 0, masters, notes, false, null), (job, cancel, report) =>
+    private SlayerMasterDto MasterDto((SlayerMaster Master, List<(GameObject Enemy, GameObject Area, string? Locked)> Enemies, List<string> Blocked) x) =>
+        new(lk.Ref("SlayerMaster", x.Master.Id) with { Icon = x.Master.Icon }, x.Master.RequiredSlayerLevel,
+            x.Enemies.Select(e => new SlayerEnemyDto(lk.Ref("Enemy", e.Enemy.Id) with { Icon = e.Enemy.Icon }, e.Area.DisplayName ?? e.Area.Id,
+                enemies.CombatLevel(e.Enemy), e.Locked)).ToList(),
+            x.Blocked.Select(b => lk.Ref("Enemy", b)).ToList(), [], false);
+
+    /// <summary>Starts one master's search (its 12 groups; again for the same master restarts it).</summary>
+    public SlayerStatusDto StartSlayerMaster(SlayerMasterRequest req)
+    {
+        string id = GameData.Qualify("MelvorBase", req.Master);
+        var mix = SlayerMix().FirstOrDefault(x => x.Master.Id == id);
+        if (mix.Master is null) throw new InvalidOperationException("That Slayer master isn't unlocked or has no enemy to give.");
+        var (master, fights, _) = mix;
+        var dto = MasterDto(mix);
+        int total = SlayerGroups.Length;
+        var slot = _slayer.GetOrAdd(id, _ => new JobSlot<SlayerStatusDto>());
+
+        var job = slot.Start(new SlayerStatusDto("", "starting", 0, total, 0, dto, false, null), (job, cancel, report) =>
         {
-            var shown = masters.ToList();
-            var found = mix.Select(_ => new SlayerLoadoutDto?[SlayerGroups.Length]).ToList();
+            var found = new SlayerLoadoutDto?[total];
             int done = 0;
             var gate = new Lock();
             SlayerStatusDto Status(string phase, bool finished)
             {
-                lock (gate) return new(job.Id, phase, done, total, job.Clock.Elapsed.TotalMilliseconds, shown.ToList(), notes, finished, null);
+                lock (gate)
+                    return new(job.Id, phase, done, total, job.Clock.Elapsed.TotalMilliseconds,
+                        dto with { Loadouts = Settled(found), Done = found.All(x => x is not null) }, finished, null);
             }
             report(Status("searching", false));
-            // A few searches at once (one alone doesn't keep the cores busy), masters in order so each fills in early.
-            var work = Enumerable.Range(0, mix.Count).SelectMany(mi => Enumerable.Range(0, SlayerGroups.Length).Select(gi => (mi, gi))).ToList();
-            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(work, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering),
-                new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = SlayerParallel }, w =>
+            // A few searches at once: one alone doesn't keep the cores busy.
+            Parallel.For(0, total, new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = SlayerParallel }, gi =>
             {
-                var (master, fights, _) = mix[w.mi];
-                var l = SlayerLoadout(req, master, fights, SlayerGroups[w.gi], cancel);
-                lock (gate)
-                {
-                    found[w.mi][w.gi] = l;
-                    done++;
-                    bool all = found[w.mi].All(x => x is not null);
-                    shown[w.mi] = shown[w.mi] with { Loadouts = Settled(found[w.mi]), Done = all };
-                }
+                var l = SlayerLoadout(req.Combat, master, fights, SlayerGroups[gi], cancel);
+                lock (gate) { found[gi] = l; done++; }
                 report(Status("searching", false));
             });
             return Status("done", true);
         });
         return SlayerMastersStatus(job.Id)!;
     }
+
+    private const string PotionSlotType = "MelvorBase:CombatPotion";
 
     /// <summary>How many group searches run at once.</summary>
     private static int SlayerParallel => Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
@@ -157,18 +161,22 @@ internal sealed partial class SimView
 
     public SlayerStatusDto? SlayerMastersStatus(string id)
     {
-        if (_slayer.Get(id) is not { } job) return null;
+        if (_slayer.Values.Select(sl => sl.Get(id)).FirstOrDefault(j => j is not null) is not { } job) return null;
         var s = job.Latest!;
         return s with { JobId = job.Id, ElapsedMs = job.Clock.Elapsed.TotalMilliseconds, Finished = job.Finished, Error = job.Error };
     }
 
-    public bool CancelSlayerMasters(string id) => _slayer.Cancel(id);
+    public bool CancelSlayerMasters(string id) => _slayer.Values.Any(sl => sl.Cancel(id));
 
     /// <summary>One group's best loadout for a master's task mix (always on task: every enemy is this master's task).</summary>
-    private SlayerLoadoutDto SlayerLoadout(SlayerMastersRequest req, SlayerMaster master, List<(GameObject Enemy, GameObject Area, string? Locked)> fights,
+    private SlayerLoadoutDto SlayerLoadout(CombatRequest? combat, SlayerMaster master, List<(GameObject Enemy, GameObject Area, string? Locked)> fights,
         (string Style, bool Prayers, bool Consumables) g, CancellationToken cancel)
     {
-        var opt = new OptimizeRequest("", req.Combat, "owned", false, LockedSlotPins(), null, g.Style, null,
+        // Never a potion: the combat potion slot stays empty (consumables are the utility slots' items).
+        var pins = LockedSlotPins();
+        foreach (var (slotId, slot) in ToolbeltSlots(CombatFight.Entity))
+            if (ActionCtx.Str(slot.Json, "FitsType") == PotionSlotType) pins[CombatOptimizer.ToolbeltPrefix + slotId] = null;
+        var opt = new OptimizeRequest("", combat, "owned", false, pins, null, g.Style, null,
             g.Prayers ? "search" : "none", "search", NonConsumableToolbelt: !g.Consumables);
         var ctx = PrepareOptimizer(opt, fights[0].Enemy, fights[0].Area);
         var targets = fights.ToDictionary(f => f.Enemy.Id, _ => (IReadOnlyList<string>)[master.Id], StringComparer.Ordinal);

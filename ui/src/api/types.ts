@@ -1427,8 +1427,9 @@ export interface JobStatus<T> {
   hours: number;
 }
 
-/** "Slayer masters" search: the combat setup (food, levels); always items you own, locked slots kept empty. */
-export interface SlayerMastersRequest {
+/** "Find loadouts" for one Slayer master: the combat setup (food, levels); always items you own, locked slots kept empty. */
+export interface SlayerMasterRequest {
+  master: string;
   combat?: CombatRequest;
 }
 
@@ -1486,15 +1487,15 @@ export interface SlayerMaster {
   done: boolean;
 }
 
+/** One master's loadout search. */
 export interface SlayerStatus {
   jobId: string;
   phase: "starting" | "searching" | "done";
-  /** Loadout searches done of total (12 per master). */
+  /** Loadout searches done of total (12). */
   done: number;
   total: number;
   elapsedMs: number;
-  masters: SlayerMaster[];
-  notes: string[];
+  master: SlayerMaster;
   finished: boolean;
   error?: string;
 }
