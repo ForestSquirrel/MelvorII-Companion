@@ -1,0 +1,230 @@
+using System.Collections.Immutable;
+using Melvor.Calc.World;
+using Melvor.Core.Progress;
+using Melvor.Core.Saves;
+
+namespace Melvor.Core.Tests;
+
+public class WorldSnapshotTests
+{
+    private static ImmutableSortedDictionary<string, T> Map<T>(params (string Key, T Value)[] items) =>
+        items.Aggregate(ImmutableSortedDictionary.Create<string, T>(StringComparer.Ordinal), (m, kv) => m.SetItem(kv.Key, kv.Value));
+
+    private static readonly DateTime T0 = new(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+
+    private static WorldSnapshot Sample() => new()
+    {
+        Time = T0,
+        Xp = Map(("MelvorBase:Woodcutting", new Flow(1000)), ("MelvorBase:Mining", new Flow(500, 20))),
+        Bank = Map(("MelvorBase:Oak_Logs", new Flow(10)), ("MelvorBase:Copper_Ore", new Flow(3.5))),
+        Guild = Map(("MelvorBase:Mining", new GuildRank(new Interval(10, 30), "MelvorBase:Rank1", "MelvorBase:Rank2", 4, 2))),
+        Bonfire = "MelvorBase:OakBonfire",
+        Found = ["MelvorBase:Oak_Logs"],
+    };
+
+    // ---- flows ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Flow_value_and_time_to_threshold_are_closed_form()
+    {
+        var f = new Flow(100, 50);
+        Assert.Equal(200, f.At(2));
+        Assert.Equal(3, f.HoursTo(250));
+        Assert.Equal(0, f.HoursTo(100));
+        Assert.Equal(double.PositiveInfinity, f.HoursTo(50));          // rate points away
+        Assert.Equal(double.PositiveInfinity, new Flow(1).HoursTo(2)); // no rate
+        Assert.Equal(2, new Flow(10, -5).HoursTo(0));                  // a stock running out
+    }
+
+    [Fact]
+    public void Interval_containment_and_narrowing()
+    {
+        var wide = new Interval(10, 30);
+        Assert.True(new Interval(12, 20).Within(wide));
+        Assert.True(wide.Within(wide));
+        Assert.False(new Interval(5, 20).Within(wide));
+        Assert.True(Interval.Exact(7).IsExact);
+        Assert.True(wide.Contains(30));
+        Assert.False(wide.Contains(31));
+    }
+
+    // ---- hashing -------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Hash_is_stable_and_ignores_insertion_order_and_time()
+    {
+        var a = Sample();
+        var b = new WorldSnapshot
+        {
+            Time = T0.AddHours(5),
+            Found = ["MelvorBase:Oak_Logs"],
+            Bonfire = "MelvorBase:OakBonfire",
+            Guild = a.Guild,
+            Bank = Map(("MelvorBase:Copper_Ore", new Flow(3.5)), ("MelvorBase:Oak_Logs", new Flow(10))),
+            Xp = Map(("MelvorBase:Mining", new Flow(500, 20)), ("MelvorBase:Woodcutting", new Flow(1000))),
+        };
+        Assert.Equal(a.Hash, a.Hash);
+        Assert.Equal(32, a.Hash.Length);
+        Assert.Equal(a.Hash, b.Hash);
+        Assert.True(a.SameState(b));
+        Assert.NotEqual(a, b); // equality also needs the same time
+        Assert.Equal(a, a with { });
+    }
+
+    [Fact]
+    public void Hash_changes_with_any_property_but_not_below_12_significant_digits()
+    {
+        var a = Sample();
+        Assert.NotEqual(a.Hash, (a with { Bank = a.Bank.SetItem("MelvorBase:Oak_Logs", new Flow(11)) }).Hash);
+        Assert.NotEqual(a.Hash, (a with { Xp = a.Xp.SetItem("MelvorBase:Mining", new Flow(500, 21)) }).Hash); // rates count
+        Assert.NotEqual(a.Hash, (a with { Bonfire = null }).Hash);
+        Assert.NotEqual(a.Hash, (a with { Found = a.Found.Add("MelvorBase:Copper_Ore") }).Hash);
+        // An empty section and a missing key hash differently from a zero value.
+        Assert.NotEqual(a.Hash, (a with { Bank = a.Bank.SetItem("MelvorBase:Iron_Ore", Flow.Zero) }).Hash);
+
+        var noisy = a with { Xp = a.Xp.SetItem("MelvorBase:Woodcutting", new Flow(1000 + 1e-10)) };
+        Assert.Equal(a.Hash, noisy.Hash);
+        var negZero = a with { Bank = a.Bank.SetItem("MelvorBase:Copper_Ore", new Flow(3.5, -0.0)) };
+        Assert.Equal(a.Hash, negZero.Hash);
+    }
+
+    [Fact]
+    public void Same_name_in_different_sections_hashes_differently()
+    {
+        var x = new WorldSnapshot { Prayers = Map(("a", "b")) };
+        var y = new WorldSnapshot { Stances = Map(("a", "b")) };
+        Assert.NotEqual(x.Hash, y.Hash);
+    }
+
+    [Fact]
+    public void With_shares_untouched_sections()
+    {
+        var a = Sample();
+        var b = a with { Bank = a.Bank.SetItem("MelvorBase:Oak_Logs", new Flow(20)) };
+        Assert.Same(a.Xp, b.Xp);
+        Assert.Same(a.Guild, b.Guild);
+        Assert.NotSame(a.Bank, b.Bank);
+    }
+
+    // ---- diff ----------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Diff_of_a_snapshot_with_itself_is_empty()
+    {
+        var a = Sample();
+        Assert.Empty(WorldDiff.Diff(a, a));
+        Assert.Empty(WorldDiff.Diff(a, a with { Time = T0.AddHours(1) })); // time is not a property
+    }
+
+    [Fact]
+    public void Diff_lists_added_removed_and_changed_in_section_then_key_order()
+    {
+        var a = Sample();
+        var b = a with
+        {
+            Xp = a.Xp.SetItem("MelvorBase:Woodcutting", new Flow(1500)),
+            Bank = a.Bank.Remove("MelvorBase:Copper_Ore").SetItem("MelvorBase:Iron_Ore", new Flow(2)),
+            Found = a.Found.Add("MelvorBase:Iron_Ore"),
+            Bonfire = null,
+        };
+        var d = WorldDiff.Diff(a, b);
+        Assert.Equal(
+        [
+            "xp/MelvorBase:Woodcutting:Changed",
+            "bank/MelvorBase:Copper_Ore:Removed",
+            "bank/MelvorBase:Iron_Ore:Added",
+            "found/MelvorBase:Iron_Ore:Added",
+            "bonfire/:Removed",
+        ], d.Select(c => $"{c.Section}/{c.Key}:{c.Kind}"));
+        var wc = d[0];
+        Assert.Equal("{Rate:0,Value:1000}", wc.Before);
+        Assert.Equal("{Rate:0,Value:1500}", wc.After);
+        Assert.Equal("\"MelvorBase:OakBonfire\"", d[^1].Before);
+        Assert.Null(d[^1].After);
+    }
+
+    [Fact]
+    public void Diff_ignores_float_noise()
+    {
+        var a = Sample();
+        var b = a with { Bank = a.Bank.SetItem("MelvorBase:Copper_Ore", new Flow(3.5 + 1e-13)) };
+        Assert.Empty(WorldDiff.Diff(a, b));
+    }
+
+    [Fact]
+    public void A_narrowing_guild_range_is_information_not_a_change()
+    {
+        var a = Sample();
+        var narrowed = a with { Guild = a.Guild.SetItem("MelvorBase:Mining", new GuildRank(new Interval(15, 25), "MelvorBase:Rank1", "MelvorBase:Rank2", 4, 1)) };
+        var d = Assert.Single(WorldDiff.Diff(a, narrowed));
+        Assert.Equal(ChangeKind.Narrowed, d.Kind);
+        Assert.Empty(WorldDiff.Changes(a, narrowed));
+
+        // Outside the old range, or a task done: a change.
+        var moved = a with { Guild = a.Guild.SetItem("MelvorBase:Mining", new GuildRank(new Interval(31, 31), "MelvorBase:Rank2", "MelvorBase:Rank2", 4, 0)) };
+        Assert.Equal(ChangeKind.Changed, Assert.Single(WorldDiff.Diff(a, moved)).Kind);
+        var done = a with { Guild = a.Guild.SetItem("MelvorBase:Mining", new GuildRank(new Interval(15, 25), "MelvorBase:Rank1", "MelvorBase:Rank2", 5, 1)) };
+        Assert.Equal(ChangeKind.Changed, Assert.Single(WorldDiff.Diff(a, done)).Kind);
+    }
+
+    [Fact]
+    public void Diff_compares_nested_records_by_value()
+    {
+        var plot = new FarmingPlotSave("MelvorBase:Plot1", FarmingPlotSave.Growing, "MelvorBase:Potato", 100, 50);
+        var a = new WorldSnapshot { Plots = Map(("MelvorBase:Plot1", plot)) };
+        var same = new WorldSnapshot { Plots = Map(("MelvorBase:Plot1", plot with { })) };
+        Assert.Empty(WorldDiff.Diff(a, same));
+        Assert.Equal(a.Hash, same.Hash);
+        var grown = new WorldSnapshot { Plots = Map(("MelvorBase:Plot1", plot with { State = FarmingPlotSave.Grown, TicksLeft = 0 })) };
+        Assert.Equal(ChangeKind.Changed, Assert.Single(WorldDiff.Diff(a, grown)).Kind);
+
+        var tasks = new WorldSnapshot { SlayerTasks = Map(("m", new SlayerTask("m", "e", 10, 1, false, false, ["x", "y"]))) };
+        var tasksCopy = new WorldSnapshot { SlayerTasks = Map(("m", new SlayerTask("m", "e", 10, 1, false, false, new List<string> { "x", "y" }))) };
+        Assert.Empty(WorldDiff.Diff(tasks, tasksCopy)); // lists compared by content, not reference
+    }
+
+    // ---- the live save -------------------------------------------------------------------------------------------
+
+    [SaveFact]
+    public void Live_save_snapshot_round_trips_the_save_readers()
+    {
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        var s = WorldSnapshot.FromSave(save, TestEnv.Data);
+
+        Assert.Equal(save.Header.Timestamp.Kind == DateTimeKind.Local ? save.Header.Timestamp.ToUniversalTime() : save.Header.Timestamp, s.Time);
+        Assert.Equal(DateTimeKind.Utc, s.Time.Kind);
+        Assert.Equal(save.ReadExperience().OrderBy(k => k.Key, StringComparer.Ordinal), s.Xp.Select(kv => KeyValuePair.Create(kv.Key, kv.Value.Value)));
+        Assert.All(s.Xp.Values, f => Assert.Equal(0, f.Rate));
+        Assert.Equal(save.ReadBank().OrderBy(k => k.Key, StringComparer.Ordinal), s.Bank.Select(kv => KeyValuePair.Create(kv.Key, (long)kv.Value.Value)));
+        Assert.Equal(save.Header.GP, (long)s.Currencies["MelvorBase:GoldPieces"].Value);
+        Assert.Equal(save.ReadFoundItems().Order(StringComparer.Ordinal), s.Found.ToList());
+        Assert.Equal(save.ReadShopPurchases().OrderBy(k => k.Key, StringComparer.Ordinal), s.ShopPurchases);
+        Assert.Equal(save.ReadUnlockedPets().Order(StringComparer.Ordinal), s.Pets.ToList());
+        Assert.Equal(save.ReadActiveBonfire(), s.Bonfire);
+        Assert.Equal(save.ReadAgilityTechniques().Count, s.Techniques.Count);
+        Assert.Equal(save.ReadFarmingPlots().Count, s.Plots.Count);
+        Assert.Equal(save.ReadRanching().Count, s.Pastures.Count);
+        Assert.Equal(save.ReadSlayerTasks().Count, s.SlayerTasks.Count);
+        Assert.Equal(save.ReadQuests().Count, s.Quests.Count);
+
+        // The same views PlayerState builds today.
+        var state = new PlayerState(save, TestEnv.Data);
+        Assert.Equal(state.ToolbeltItems.Order(StringComparer.Ordinal),
+            s.Toolbelts.Values.SelectMany(b => b.Values.Select(t => t.Item)).Distinct().Order(StringComparer.Ordinal));
+        Assert.Equal(state.WornItems.Order(StringComparer.Ordinal),
+            s.Worn.Values.Where(w => w.Item is not null).Select(w => w.Item!).Distinct().Order(StringComparer.Ordinal));
+        var stats = save.ReadAllStatistics();
+        Assert.Equal(stats.Simple.Count + stats.Keyed.Sum(k => k.Value.Count), s.Statistics.Count);
+        foreach (var g in state.Guild!.Values)
+        {
+            var r = s.Guild[g.Skill];
+            Assert.Equal((g.PointsMin, g.PointsMax, g.RankMin, g.RankMax), ((int)r.Points.Min, (int)r.Points.Max, r.RankMin, r.RankMax));
+        }
+
+        // Stable: a second build from the same save is the same state.
+        var again = WorldSnapshot.FromSave(save, TestEnv.Data);
+        Assert.Equal(s.Hash, again.Hash);
+        Assert.Equal(s, again);
+        Assert.Empty(WorldDiff.Diff(s, again));
+    }
+}
