@@ -8907,3 +8907,84 @@ button.sync-badge:focus-visible,
   border-radius: var(--radius);
   background: var(--accent-soft);
 }
+
+/* Slayer masters tab */
+.slayer-master-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.slayer-enemies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.slayer-enemy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slayer-enemy--locked {
+  opacity: 0.45;
+  text-decoration: line-through dotted;
+}
+
+.slayer-table-wrap {
+  overflow-x: auto;
+}
+
+.slayer-style-row td {
+  padding-top: 10px;
+  color: var(--accent);
+  font-family: var(--font);
+  font-weight: 600;
+}
+
+.slayer-xp,
+.slayer-used {
+  white-space: normal;
+}
+
+.slayer-xp span,
+.slayer-used > span {
+  display: inline-block;
+  margin-right: 8px;
+}
+
+.slayer-used-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 6px;
+}
+
+.slayer-note {
+  font-family: var(--font);
+  color: var(--text-muted);
+  white-space: normal;
+}
+
+.slayer-detail {
+  display: grid;
+  gap: 8px;
+  padding: 6px 0;
+  cursor: default;
+}
+
+.slayer-enemy-table tbody tr {
+  cursor: default;
+}
+
+.slayer-master-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}

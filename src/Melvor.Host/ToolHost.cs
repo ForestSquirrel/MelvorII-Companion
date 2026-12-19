@@ -215,6 +215,16 @@ public static class ToolHost
         });
         api.MapGet("/combat/train/{id}", (string id) => sim.TrainingStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapDelete("/combat/train/{id}", (string id) => sim.CancelTraining(id) ? Results.NoContent() : Results.NotFound());
+        // Slayer masters: the unlocked masters and their enemies; per master, its best loadouts for its whole task mix as a
+        // background job (one per master at a time), polled; DELETE cancels.
+        api.MapGet("/combat/slayer/masters", () => sim.SlayerMastersList());
+        api.MapPost("/combat/slayer", (SlayerMasterRequest req) =>
+        {
+            try { return Results.Ok(sim.StartSlayerMaster(req)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/combat/slayer/{id}", (string id) => sim.SlayerMastersStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/combat/slayer/{id}", (string id) => sim.CancelSlayerMasters(id) ? Results.NoContent() : Results.NotFound());
         // Planner: an ordered plan of goals worked out as a background job (one at a time), polled; DELETE cancels.
         api.MapPost("/plan", (PlanRequestDto req) =>
         {

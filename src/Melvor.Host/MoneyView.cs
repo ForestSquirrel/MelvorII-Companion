@@ -17,7 +17,7 @@ internal sealed class MoneyView(Lookups lk)
     public ItemView? Items { get; set; }
 
     private GameData Data => lk.Data;
-    private const string GoldPieces = "MelvorBase:GoldPieces";
+    internal const string GoldPieces = "MelvorBase:GoldPieces";
 
     public MoneyDto Get()
     {
@@ -108,9 +108,12 @@ internal sealed class MoneyView(Lookups lk)
             .ToList();
 
     /// <summary>The GP a shop pays for one item (only Gold Pieces; other currencies don't count).</summary>
-    private double SellGp(string itemId)
+    private double SellGp(string itemId) => SellGp(Data, itemId);
+
+    /// <summary>The GP a shop pays for one item (only Gold Pieces; other currencies don't count).</summary>
+    internal static double SellGp(GameData data, string itemId)
     {
-        if (Data.Get("Item", itemId) is not { } item
+        if (data.Get("Item", itemId) is not { } item
             || !item.Json.TryGetProperty("SellsFor", out var p) || p.ValueKind != JsonValueKind.Object) return 0;
         if (!p.TryGetProperty("Currency", out var c) || c.GetString() != GoldPieces) return 0;
         return p.TryGetProperty("Quantity", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetDouble() : 0;

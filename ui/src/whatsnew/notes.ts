@@ -25,6 +25,15 @@ export const WHATS_NEW: WhatsNew = {
   title: "Linux, game 0.11.9 and a clearer Planner",
   sections: [
     {
+      heading: "0.7.2: Slayer masters",
+      tone: "hotfix",
+      items: [
+        'New Combat sim tab: what you get by picking a Slayer master and taking whatever tasks it gives while AFK, with no rerolling. "Find loadouts" on a master searches the best loadout for Melee, Ranged and Magic, each with and without prayers and with and without consumable utility items. It uses items you own, always on task, and never a potion.',
+        "Rates are averaged the way the game hands out tasks: every enemy the master can give (blocked ones left out) gets as many kills, each fought in its own area.",
+        "Each loadout shows XP per hour for every combat skill (Slayer and Prayer included), GP, Slayer coins, food and food upkeep, prayer points, ammo, runes and consumables, and the enemies' max hit. Open a row for the gear and each enemy's share.",
+      ],
+    },
+    {
       heading: "0.7.2: Planner fixes",
       tone: "hotfix",
       items: [
