@@ -1,9 +1,11 @@
+using System.Runtime.CompilerServices;
 using System.Globalization;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Calc;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Progress;
+using Melvor.Calc.World;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -56,7 +58,12 @@ public sealed record RateEntry(string Skill, string RowId, string Name, bool Unl
 /// <summary>Skill calculators fed by the synced save's modifiers, as generic tables for the UI.</summary>
 internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 {
-    private (SaveFile? Save, ModifierSet Mods, PlayerState? State)? _cache;
+    private (SaveFile? Save, WorldSnapshot? World)? _live;
+    private readonly ConditionalWeakTable<WorldSnapshot, Player> _players = new();
+    private ModifierSet? _noSave;
+
+    /// <summary>A snapshot's player and modifiers, derived once per snapshot instance.</summary>
+    private sealed record Player(ModifierSet Mods, PlayerState State);
 
     private static readonly (string Key, string Entity)[] Skills =
     [
@@ -83,15 +90,30 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return over;
     }
 
-    /// <summary>Modifiers and player state are rebuilt only when a new save read arrives.</summary>
-    private (ModifierSet Mods, PlayerState? State) Load()
+    /// <summary>The synced save as a world snapshot (null without a save), rebuilt only when a new save read arrives.</summary>
+    public WorldSnapshot? Live
     {
-        var current = save?.Current;
-        if (_cache is { } c && ReferenceEquals(c.Save, current)) return (c.Mods, c.State);
-        var mods = PlayerModifiers.Build(lk.Data, current);
-        var state = current is null ? null : new PlayerState(current, lk.Data);
-        _cache = (current, mods, state);
-        return (mods, state);
+        get
+        {
+            var current = save?.Current;
+            if (_live is { } l && ReferenceEquals(l.Save, current)) return l.World;
+            var world = current is null ? null : WorldSnapshot.FromSave(current, lk.Data);
+            _live = (current, world);
+            return world;
+        }
+    }
+
+    /// <summary>Modifiers and player state of a snapshot (the live one by default), derived once per snapshot.</summary>
+    private (ModifierSet Mods, PlayerState? State) Load(WorldSnapshot? world = null)
+    {
+        world ??= Live;
+        if (world is null) return (_noSave ??= PlayerModifiers.Build(lk.Data, (SaveFile?)null), null);
+        var p = _players.GetValue(world, w =>
+        {
+            var st = w.State(lk.Data);
+            return new Player(w.Modifiers(lk.Data, st), st);
+        });
+        return (p.Mods, p.State);
     }
 
     /// <summary>A copy of the player's modifiers to add calculator options (bait…) to.</summary>
@@ -225,12 +247,12 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     }
 
     /// <summary>Hours the bank can keep this going: min over ingredients of owned ÷ spent per hour.</summary>
-    private double? BankLasts(IEnumerable<IngredientRate> costs)
+    private static double? BankLasts(WorldSnapshot? world, IEnumerable<IngredientRate> costs)
     {
-        if (save?.Current is null) return null;
+        if (world is null) return null;
         double hours = double.PositiveInfinity;
         foreach (var c in costs.Where(c => c.Type == "Item" && c.PerHour > 0))
-            hours = Math.Min(hours, save.Bank.GetValueOrDefault(c.Id) / c.PerHour);
+            hours = Math.Min(hours, Math.Floor(world.Bank.GetValueOrDefault(c.Id).Value) / c.PerHour);
         return double.IsInfinity(hours) ? null : hours;
     }
 
@@ -244,16 +266,18 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return (Melvor.Calc.AstrologyNodes.All(lk.Data, results, state), state);
     }
 
-    /// <param name="stateOverride">A what-if player (the planner's later levels) for levels and unlocks; modifiers stay the save's.</param>
-    public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options, PlayerState? stateOverride = null)
+    /// <param name="stateOverride">A what-if player (the planner's later levels) for levels and unlocks; modifiers stay the snapshot's.</param>
+    /// <param name="world">The snapshot to compute from (a what-if); null: the live save's.</param>
+    public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options, PlayerState? stateOverride = null, WorldSnapshot? world = null)
     {
         var skill = Skills.FirstOrDefault(s => s.Key == key);
         if (skill.Entity is null) return null;
-        var (mods, state) = Load();
+        var w = world ?? Live;
+        var (mods, state) = Load(w);
         if (stateOverride is not null) state = stateOverride;
         var tbOver = ToolbeltOverride(options);
-        if (tbOver is not null)
-            mods = PlayerModifiers.Build(lk.Data, save?.Current, new Dictionary<string, IReadOnlyDictionary<string, string?>> { [skill.Entity] = tbOver });
+        if (tbOver is not null && w is not null)
+            mods = Load(w.WithToolbelt(skill.Entity, tbOver)).Mods;
         int level = Level(state, skill.Entity);
         var notModelled = new List<string>();
         var notes = new List<string>();
@@ -269,7 +293,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
             {
                 string? ogOpt = options.GetValueOrDefault("overgrowth");
                 var ogMode = ogOpt switch { "on" => OvergrowthMode.On, "off" => OvergrowthMode.Off, _ => OvergrowthMode.FromSave };
-                var ogStacks = save?.Current?.ReadOvergrowth() ?? [];
+                var ogStacks = w?.OvergrowthStacks() ?? [];
                 opts.Add(new CalcOptionDto("overgrowth", "Overgrowth", [Choice("on", "Always on"), Choice("off", "Off")],
                     ogOpt is "on" or "off" ? ogOpt : null, "From save",
                     Hint: "Bushes with overgrowth stacks get +1 logs, +1 on-hit and +1 on-cut item quantity; each cut spends a stack. "
@@ -303,7 +327,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
                 // Priority fish: the save's per spot (the game keeps a saved one even if the rank is lost), or a what-if fish.
                 string? prioOpt = options.GetValueOrDefault("priority");
-                var savedPrio = save?.Current?.ReadFishingPriorities() ?? [];
+                IReadOnlyDictionary<string, string> savedPrio = w?.FishingPriorities ?? WorldSnapshot.Empty<string>();
                 var fishRecipes = lk.Data.OfType("FishingRecipe").Where(r => lk.Skills.SkillOf("FishingRecipe", r.Id) == Fishing.Entity)
                     .OrderBy(r => ActionCtx.LevelRequired(r, Fishing.Entity)).ToList();
                 var fishItems = fishRecipes.SelectMany(Fishing.FishOf).Distinct().ToList();
@@ -350,7 +374,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
             case "thieving":
             {
-                (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
+                (mods, var foodId) = ApplyFood(w, skill.Entity, mods, options, opts);
                 survival = Survival(mods, state, skill.Entity, foodId);
                 var sv = survival;
                 var (foodCol, foodPerHour) = FoodRate(mods, skill.Entity, foodId);
@@ -402,20 +426,20 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                         });
                 }
                 cols = !useMode ? CraftCols(steps: true) : mode is SacrificialAnvil ? AnvilCols() : OfferingCols();
-                rows = Artisan.All(lk.Data, lk.Skills, mods, skill.Entity, level, useMode ? mode : null).Select(r => CraftRow("ArtisanRecipe", r, state)).ToList();
+                rows = Artisan.All(lk.Data, lk.Skills, mods, skill.Entity, level, useMode ? mode : null).Select(r => CraftRow("ArtisanRecipe", r, state, w)).ToList();
                 break;
             }
 
             case "firemaking":
                 notModelled.Add("Lighting bonfires");
                 cols = CraftCols(steps: false);
-                rows = Firemaking.All(lk.Data, lk.Skills, mods, level, state).Select(r => CraftRow("FiremakingRecipe", r, state)).ToList();
+                rows = Firemaking.All(lk.Data, lk.Skills, mods, level, state).Select(r => CraftRow("FiremakingRecipe", r, state, w)).ToList();
                 break;
 
             case "cooking":
                 cols = [Col("interval", "Cook every", "seconds"), Col("success", "Success", "percent", true), Col("kept", "Ingredients kept", "percent"),
                     Col("crafts", "Cooks / h", "number"), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
-                rows = Cooking.All(lk.Data, lk.Skills, mods, level).Select(r => CraftRow("CookingRecipe", r, state)).ToList();
+                rows = Cooking.All(lk.Data, lk.Skills, mods, level).Select(r => CraftRow("CookingRecipe", r, state, w)).ToList();
                 break;
 
             case "astrology":
@@ -433,12 +457,12 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
             case "herblore":
                 cols = [Col("interval", "Avg per bottle", "seconds"), Col("kept", "Ingredients kept", "percent"), Col("doubling", "Doubling", "percent"),
                     Col("crafts", "Potions / h", "number", true), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
-                rows = Herblore.All(lk.Data, lk.Skills, mods, level).Select(r => CraftRow("HerbloreRecipe", r, state)).ToList();
+                rows = Herblore.All(lk.Data, lk.Skills, mods, level).Select(r => CraftRow("HerbloreRecipe", r, state, w)).ToList();
                 break;
 
             case "hunting":
             {
-                var bank = save?.Current is null ? null : save.Bank;
+                var bank = w?.BankCounts();
                 string[] order = ["Snare", "SmallBirdCatcher", "ButterflyKit", "Net", "PitfallTrap", "LargeBirdNet", "SpiritBox", "ToragTrap"];
                 var trapTypes = lk.Data.OfType("HuntingTrapType")
                     .OrderBy(t => Array.IndexOf(order, t.Id.Replace("MelvorBase:", "")) is var i && i >= 0 ? i : order.Length).ToList();
@@ -460,7 +484,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 opts.Add(new CalcOptionDto("trapless", "Trapless where unlocked", [Choice("on", "Trapless where unlocked")], trapless ? "on" : null, Toggle: true, Hint: "Off: use traps"));
                 opts.Add(new CalcOptionDto("bait", "Preferred bait", [Choice("on", "Preferred bait")], bait ? "on" : null, Toggle: true, Hint: "Off: no bait"));
                 notes.Add("Surveying gives no XP and no insights in this game version: the locations' survey XP and insight chance are in the data but the game never uses them.");
-                var journal = save?.Current is { } sv ? sv.ReadHuntingJournal() : new Dictionary<string, (bool, double)>();
+                var journal = w?.HuntingJournal() ?? new Dictionary<string, (bool, double)>();
                 cols = [Col("cycle", "Per catch", "seconds"), Col("track", "Track chance", "percent"), Col("trap", "Trap chance", "percent", true),
                     Col("steps", "Steps", "number"), Col("size", "Size ×", "number"), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
                 groupRows = true;
@@ -468,7 +492,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                     .Select(r => Row(r.AnimalId, r.Name, r.Icon, r.Location, r.LevelRequired,
                         Req("HuntingAnimal", r.AnimalId), Unlocked(state, "HuntingAnimal", r.AnimalId, r.Unlocked),
                         V(("cycle", r.SecondsPerCatch * 1000), ("track", r.TrackSuccess), ("trap", r.TrapSuccess), ("steps", r.StepsPerHunt),
-                            ("size", r.SizeMultiplier), ("xp", r.XpPerHour), ("lasts", BankLasts(r.Costs))),
+                            ("size", r.SizeMultiplier), ("xp", r.XpPerHour), ("lasts", BankLasts(w, r.Costs))),
                         Items(r.Items), Costs(r.Costs), r.Breakdown,
                         detail: $"{(r.TrapTypeId is null ? "" : lk.Data.Get("HuntingTrapType", r.TrapTypeId)?.DisplayName + ": ")}{r.Method} · journal {r.JournalLevel}",
                         tags: r.TrapItemId is null ? null : [lk.Ref("Item", r.TrapItemId)])).ToList();
@@ -477,16 +501,16 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
             case "agility":
             {
-                (mods, var foodId) = ApplyFood(skill.Entity, mods, options, opts);
+                (mods, var foodId) = ApplyFood(w, skill.Entity, mods, options, opts);
                 survival = Survival(mods, state, skill.Entity, foodId);
                 var sv2 = survival;
                 var (foodCol, foodPerHour) = FoodRate(mods, skill.Entity, foodId);
-                var tech = save?.Current is { } sv ? sv.ReadAgilityTechniques() : new Dictionary<string, double>();
+                var tech = w?.TechniqueXp() ?? new Dictionary<string, double>();
                 // The Planner passes technique XP as it has it so far (technique ids among the skill XP).
                 foreach (var t in lk.Data.OfType("AgilityTechnique"))
                     if (state?.Xp is { } sx && sx.TryGetValue(GameData.Qualify("MelvorBase", t.Id), out var planned)) tech[GameData.Qualify("MelvorBase", t.Id)] = planned;
-                var shortcuts = save?.Current?.ReadAgilityShortcuts();
-                bool hasSave = save?.Current is not null;
+                var shortcuts = w?.Shortcuts();
+                bool hasSave = w is not null;
                 cols = [Col("run", "Per run", "seconds"), Col("clean", "Clean run", "percent", true), Col("fails", "Fails / run", "number"),
                     Col("runs", "Runs / h", "number", true), Col("xp", "XP / h", "number", true, true),
                     Col("tech", "Technique XP / h", "number", true), Col("maxhit", "Max hit", "int", true),
@@ -501,7 +525,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                         r.LevelRequired, Req("AgilityCourse", r.CourseId), Unlocked(state, "AgilityCourse", r.CourseId, r.Unlocked),
                         V(("run", r.SecondsPerRun * 1000), ("clean", r.CleanRunChance), ("fails", r.FailsPerRun), ("runs", r.RunsPerHour),
                             ("xp", r.XpPerHour), ("tech", r.Techniques.Count == 0 ? null : r.Techniques.Sum(t => t.XpPerHour)), ("maxhit", maxHit), ("damage", r.DamagePerHour), ("food", foodPerHour(r.DamagePerHour)),
-                            ("lasts", BankLasts(r.Costs))),
+                            ("lasts", BankLasts(w, r.Costs))),
                         Items(r.Items), Costs(r.Costs), r.Breakdown, risk: RiskName(risk),
                         progress: r.Techniques.Select(t => new ProgressRateDto(lk.Ref("AgilityTechnique", t.TechniqueId), t.XpPerRun, t.XpPerHour,
                             t.Level, t.LevelCap, hasSave ? t.HoursToNextLevel : null,
@@ -521,7 +545,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 string? flowerMode = options.GetValueOrDefault("flowers");
                 if (flowerMode is not ("none" or "pick")) flowerMode = null;
                 var allFlowers = Farming.Flowers(lk.Data).ToList();
-                var savedFlowers = save?.Current is { } sf ? Farming.FlowersFromSave(lk.Data, sf.ReadFarmingPlots(), mods) : [];
+                var savedFlowers = w is not null ? Farming.FlowersFromSave(lk.Data, w.Plots.Values, mods) : [];
                 IReadOnlyList<FlowerBonus> flowers = flowerMode switch
                 {
                     "none" => [],
@@ -577,7 +601,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 return null;
         }
 
-        var toolbelt = WithOverride(Toolbelt(skill.Entity), tbOver);
+        var toolbelt = WithOverride(w, w?.ToolbeltOf(skill.Entity), tbOver);
         var picked = tbOver?.Keys.ToHashSet(StringComparer.Ordinal);
         if (toolbelt is { Count: > 0 }) rows = rows.Select(r => WithTools(key, skill.Entity, mods, toolbelt, r, picked)).ToList();
 
@@ -591,27 +615,16 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     /// The save's toolbelt with the UI's changes: an unchanged item keeps its equipped quantity, a newly
     /// picked one counts what the bank holds (0: not owned, a what-if).
     /// </summary>
-    private Dictionary<string, (string Item, int Quantity)>? WithOverride(Dictionary<string, (string Item, int Quantity)>? saved, Dictionary<string, string?>? over)
+    private static Dictionary<string, (string Item, int Quantity)>? WithOverride(WorldSnapshot? world, Dictionary<string, (string Item, int Quantity)>? saved, Dictionary<string, string?>? over)
     {
         if (over is null) return saved;
         var belt = saved is null ? new Dictionary<string, (string Item, int Quantity)>(StringComparer.Ordinal) : new(saved, StringComparer.Ordinal);
-        var bank = save?.Current is null ? null : save.Bank;
+        var bank = world?.BankCounts();
         foreach (var (slot, item) in over)
             if (item is null) belt.Remove(slot);
             else belt[slot] = (item, saved is not null && saved.TryGetValue(slot, out var had) && had.Item == item ? had.Quantity
                 : (int)Math.Min(int.MaxValue, bank?.GetValueOrDefault(item) ?? 0));
         return belt;
-    }
-
-    private (SaveFile? Save, Dictionary<string, Dictionary<string, (string Item, int Quantity)>> Belts)? _belts;
-
-    /// <summary>The save's toolbelt of one skill (slot → item, quantity), read once per save.</summary>
-    private Dictionary<string, (string Item, int Quantity)>? Toolbelt(string entity)
-    {
-        var current = save?.Current;
-        if (current is null) return null;
-        if (_belts is not { } b || !ReferenceEquals(b.Save, current)) _belts = b = (current, current.ReadToolbelts());
-        return b.Belts.GetValueOrDefault(entity);
     }
 
     private static readonly Dictionary<string, string> ActionType = new()
@@ -788,10 +801,10 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         Col("lasts", "Bank lasts", "hours", true),
     ];
 
-    private CalcRowDto CraftRow(string type, CraftResult r, PlayerState? state) => Row(r.RecipeId, r.Name, r.Icon, r.Category, r.LevelRequired,
+    private CalcRowDto CraftRow(string type, CraftResult r, PlayerState? state, WorldSnapshot? w) => Row(r.RecipeId, r.Name, r.Icon, r.Category, r.LevelRequired,
         Req(type, r.RecipeId), Unlocked(state, type, r.RecipeId, r.Unlocked),
         V(("interval", r.IntervalMs), ("steps", r.IntervalsPerCraft), ("kept", r.PreservationChance), ("doubling", r.DoublingChance),
-            ("crafts", r.CraftsPerHour), ("xp", r.XpPerHour), ("success", r.SuccessChance), ("gp", r.CurrencyPerHour), ("offer", r.RewardModeChance > 0 ? r.RewardModeChance : null), ("lasts", BankLasts(r.Ingredients))),
+            ("crafts", r.CraftsPerHour), ("xp", r.XpPerHour), ("success", r.SuccessChance), ("gp", r.CurrencyPerHour), ("offer", r.RewardModeChance > 0 ? r.RewardModeChance : null), ("lasts", BankLasts(w, r.Ingredients))),
         [.. Items(r.Products), .. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per action") })],
         Costs(r.Ingredients), r.Breakdown);
 
@@ -814,10 +827,10 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     /// this skill. Its bonuses are added to the modifiers, and it is the auto-eat food. As in game, a
     /// food with none left in the bank gives no bonus and can't be eaten (a food picked here is assumed stocked).
     /// </summary>
-    private (ModifierSet Mods, string? FoodId) ApplyFood(string entity, ModifierSet mods, IReadOnlyDictionary<string, string?> options, List<CalcOptionDto> opts)
+    private (ModifierSet Mods, string? FoodId) ApplyFood(WorldSnapshot? world, string entity, ModifierSet mods, IReadOnlyDictionary<string, string?> options, List<CalcOptionDto> opts)
     {
-        var bank = save?.Current is null ? null : save.Bank;
-        string? saved = save?.Current?.ReadSelectedFood(entity);
+        var bank = world?.BankCounts();
+        string? saved = world?.Food.GetValueOrDefault(entity);
         var foods = SkillFood.ForSkill(lk.Data, entity);
         string? opt = options.GetValueOrDefault("food");
         if (opt is not null && opt != "none" && foods.All(f => f.Id != opt)) opt = null;

@@ -72,3 +72,44 @@ public static class WorldPlayer
     public static ModifierSet Modifiers(this WorldSnapshot s, GameData data, PlayerState? state = null) =>
         PlayerModifiers.Build(data, s.ModifierInputs(data, state));
 }
+
+/// <summary>A snapshot's side inputs in the shapes the skill calculators take (EVENT_WORLD_MODEL §5: reads moved off the save).</summary>
+public static class WorldInputs
+{
+    /// <summary>Item id → whole bank count now (an expected, fractional count rounds down).</summary>
+    public static Dictionary<string, long> BankCounts(this WorldSnapshot s) =>
+        s.Bank.ToDictionary(kv => kv.Key, kv => (long)Math.Floor(kv.Value.Value), StringComparer.Ordinal);
+
+    /// <summary>Woodcutting overgrowth stacks: recipe id → effect id → stacks.</summary>
+    public static Dictionary<string, Dictionary<string, int>> OvergrowthStacks(this WorldSnapshot s) =>
+        s.Overgrowth.ToDictionary(kv => kv.Key, kv => kv.Value.ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal), StringComparer.Ordinal);
+
+    /// <summary>Hunting journal: species id → (discovered, XP now).</summary>
+    public static Dictionary<string, (bool Discovered, double Xp)> HuntingJournal(this WorldSnapshot s) =>
+        s.Journal.ToDictionary(kv => kv.Key, kv => (kv.Value.Discovered, kv.Value.Xp.Value), StringComparer.Ordinal);
+
+    /// <summary>Agility technique id → XP now (a new dictionary the caller may change).</summary>
+    public static Dictionary<string, double> TechniqueXp(this WorldSnapshot s) =>
+        s.Techniques.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);
+
+    /// <summary>Agility shortcuts built, as (path, obstacle).</summary>
+    public static HashSet<(string Path, string Obstacle)> Shortcuts(this WorldSnapshot s) =>
+        s.AgilityShortcuts.Select(x => x.IndexOf('/', StringComparison.Ordinal) is var i && i >= 0 ? (x[..i], x[(i + 1)..]) : (x, "")).ToHashSet();
+
+    /// <summary>One skill's toolbelt: slot id → (item, quantity); null when it has none.</summary>
+    public static Dictionary<string, (string Item, int Quantity)>? ToolbeltOf(this WorldSnapshot s, string entity) =>
+        s.Toolbelts.TryGetValue(entity, out var belt) ? belt.ToDictionary(kv => kv.Key, kv => (kv.Value.Item, kv.Value.Quantity), StringComparer.Ordinal) : null;
+
+    /// <summary>
+    /// The snapshot with one skill's toolbelt slots replaced (slot id → item id, null: empty slot); a slot keeping its
+    /// item keeps its quantity, a new item counts 1 (as <see cref="Melvor.Core.Modifiers.PlayerModifiers.ApplyOverride"/>).
+    /// </summary>
+    public static WorldSnapshot WithToolbelt(this WorldSnapshot s, string entity, IReadOnlyDictionary<string, string?> slots)
+    {
+        var belt = s.Toolbelts.GetValueOrDefault(entity) ?? WorldSnapshot.Empty<ToolSlot>();
+        foreach (var (slot, item) in slots)
+            belt = item is null ? belt.Remove(slot)
+                : belt.SetItem(slot, new ToolSlot(item, belt.TryGetValue(slot, out var had) && had.Item == item ? had.Quantity : 1));
+        return s with { Toolbelts = s.Toolbelts.SetItem(entity, belt) };
+    }
+}

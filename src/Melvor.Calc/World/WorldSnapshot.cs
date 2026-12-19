@@ -114,7 +114,7 @@ public sealed record WorldSnapshot
     /// </summary>
     public ImmutableSortedDictionary<string, double> Statistics { get; init; } = Empty<double>();
 
-    internal static ImmutableSortedDictionary<string, T> Empty<T>() => ImmutableSortedDictionary.Create<string, T>(StringComparer.Ordinal);
+    public static ImmutableSortedDictionary<string, T> Empty<T>() => ImmutableSortedDictionary.Create<string, T>(StringComparer.Ordinal);
 
     /// <summary>Separator between a keyed statistic's id and its key in <see cref="Statistics"/>.</summary>
     public const char StatisticKeySeparator = '|';
