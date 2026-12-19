@@ -29,7 +29,7 @@ export interface FlatLive {
 
 export interface FlatRow {
   key: string;
-  kind: "action" | "fight" | "train" | "missing" | "note";
+  kind: "action" | "fight" | "train" | "missing";
   title: string;
   firstSeg?: Segment;
   /** The calculator stretches this row runs, in plan order (a level goal that switches actions has several). */
@@ -121,37 +121,10 @@ export function flattenStep(root: PlanStep): FlatRow[] {
   return flattenSteps([root]);
 }
 
-/**
- * Several roots (a goal's targets, in order) into one list of rows. `notes` are the checklist-line goals'
- * steps: a row each, with nothing to do but tick it.
- */
-export function flattenSteps(
-  roots: PlanStep[],
-  notes?: ReadonlySet<PlanStep>,
-): FlatRow[] {
+/** Several roots (a goal's targets, in order) into one list of rows. */
+export function flattenSteps(roots: PlanStep[]): FlatRow[] {
   const rows = new Map<string, FlatRow>();
   const visit = (s: PlanStep) => {
-    if (notes?.has(s)) {
-      const key = `note:${s.goalId}`;
-      rows.set(key, {
-        key,
-        kind: "note",
-        title: s.title || "Checklist",
-        segs: [],
-        steps: [s],
-        hours: 0,
-        actions: 0,
-        kills: 0,
-        levels: new Map(),
-        mains: new Map(),
-        consumed: new Map(),
-        produced: new Map(),
-        missing: new Map(),
-        free: new Map(),
-        rowNames: new Set(),
-      });
-      return;
-    }
     // The stretch the bank's inputs cover comes first: nothing needs making for it.
     const bank = bankPart(s);
     if (bank) {
@@ -347,8 +320,6 @@ export function phases(rows: FlatRow[]): Phase[] {
   if (train.length) out.push({ key: "train", label: "Fight", rows: train });
   const buy = rows.filter((r) => r.kind === "missing");
   if (buy.length) out.push({ key: "buy", label: "Buy", rows: buy });
-  const notes = rows.filter((r) => r.kind === "note");
-  if (notes.length) out.push({ key: "note", label: "Checklist", rows: notes });
   return out;
 }
 
@@ -482,13 +453,7 @@ export function tabRoots(t: PlanTab, steps: Map<string, PlanStep>): PlanStep[] {
 
 export function indexTab(t: PlanTab, steps: Map<string, PlanStep>): TabIndex {
   const roots = tabRoots(t, steps);
-  const notes = new Set(
-    (t.goals as PlanGoal[])
-      .filter((g) => g.kind === "note")
-      .map((g) => steps.get(g.id))
-      .filter((s): s is PlanStep => !!s),
-  );
-  const rows = flattenSteps(roots, notes);
+  const rows = flattenSteps(roots);
   const items = new Set<string>();
   const need = new Map<string, number>();
   const add = (id: string, q: number) => need.set(id, (need.get(id) ?? 0) + q);
@@ -551,5 +516,5 @@ function sumQty(
 export function rowTime(r: FlatRow): string {
   // A fight another goal's step counts the time of (concurrent combat goals).
   if (r.hours <= 1e-9 && r.steps.some((s) => s.advances)) return "shared";
-  return r.kind === "missing" || r.kind === "note" ? "—" : formatHours(r.hours);
+  return r.kind === "missing" ? "—" : formatHours(r.hours);
 }
