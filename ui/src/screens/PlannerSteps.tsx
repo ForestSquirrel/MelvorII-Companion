@@ -10,8 +10,10 @@ import {
   rowFraction,
   rowTime,
   stretches,
+  laterInputs,
   type FlatLive,
   type FlatRow,
+  type LaterInput,
   type Ref,
   type TabIndex,
 } from "./plannerFlat";
@@ -293,6 +295,10 @@ export function GoalSteps({
   );
   const ticks = useTicks(tab.id);
   const [open, setOpen] = useState<string | undefined>();
+  const later = useMemo(
+    () => laterInputs(groups.flatMap((g) => g.rows)),
+    [groups],
+  );
 
   if (!rows.length)
     return <p className="planner-hint">Nothing to do for this goal (yet).</p>;
@@ -382,6 +388,7 @@ export function GoalSteps({
                           r.enemy?.name === live.action)
                       }
                       shared={others.filter((o) => o.index.keys.has(r.key))}
+                      later={later.get(r)}
                       open={open === r.key}
                       onOpen={() => setOpen(open === r.key ? undefined : r.key)}
                       onTick={() => ticks.toggle(r.key)}
@@ -458,6 +465,7 @@ function StepRow({
   done,
   now,
   shared,
+  later,
   open,
   onOpen,
   onTick,
@@ -466,6 +474,8 @@ function StepRow({
 }: {
   no: number;
   row: FlatRow;
+  /** Inputs a step shown later makes: that step (or stretch) runs first. */
+  later?: LaterInput[];
   fraction?: number;
   auto: boolean;
   done: boolean;
@@ -520,6 +530,23 @@ function StepRow({
     sub.push(<QtyList key="x" label="also makes" list={extras} />);
   if (split)
     sub.push(<span key="s">{stretches(r).length} actions in turn, below</span>);
+  if (later?.length)
+    sub.push(
+      <span
+        key="later"
+        className="planner-step-later"
+        data-help="planner.later"
+      >
+        {later
+          .map(
+            (x) =>
+              `${x.item.name ?? x.item.id} ×${formatNumber(qty(x.quantity))} from ${x.from}`,
+          )
+          .join(", ")}
+        : run {[...new Set(later.map((x) => x.from))].join(", ")} before this
+        step
+      </span>,
+    );
   if (missing.length && r.kind !== "missing")
     sub.push(
       <span key="m" className="planner-step-missing">
