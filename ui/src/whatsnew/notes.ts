@@ -21,9 +21,19 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.7.1",
+  version: "0.7.2",
   title: "Linux, game 0.11.9 and a clearer Planner",
   sections: [
+    {
+      heading: "0.7.2: Planner fixes",
+      tone: "hotfix",
+      items: [
+        "Level goals no longer make too many inputs when those inputs also train the skill (Adamantite Bars for Smithing): their XP now counts on every level, so nothing is left over when the plan switches to another action.",
+        "Steps are grouped correctly when an input step uses what its level step makes on the way: Ironsteel Spikes now come after the bars, not in Gather.",
+        'Such a step now says where those inputs come from and what to run first, e.g. "Ironsteel Bar ×447 from 7b: run 7b before this step".',
+        "Materials help: the counts are averages that already include preservation and double-item chances.",
+      ],
+    },
     {
       heading: "0.7.1: Updates",
       tone: "hotfix",
