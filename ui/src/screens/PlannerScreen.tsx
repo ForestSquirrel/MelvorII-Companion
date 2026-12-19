@@ -871,13 +871,38 @@ function RowPicker({ skill, selected, onChange }: { skill: string; selected: str
   const [q, setQ] = useState("");
   const list = (rows.value ?? []).filter((r) => r.name.toLowerCase().includes(q.toLowerCase()));
   const names = (rows.value ?? []).filter((r) => selected.includes(r.id)).map((r) => r.name);
+  // The list floats above everything (a portal), so the goal-settings popover around the picker doesn't clip it into
+  // a tiny scrolling box; it takes the height the window has, up to a limit.
+  const { refs, floatingStyles } = useFloating({
+    placement: "bottom-start",
+    strategy: "fixed",
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(4),
+      flip({ padding: 8 }),
+      shift({ padding: 8 }),
+      size({
+        padding: 8,
+        apply({ availableHeight, elements }) {
+          elements.floating.style.maxHeight = `${Math.max(200, Math.min(480, availableHeight))}px`;
+        },
+      }),
+    ],
+  });
   return (
     <span className="planner-rowpicker">
-      <button type="button" className="btn btn--small" data-help="planner.rows" onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="btn btn--small" data-help="planner.rows" ref={refs.setReference} onClick={() => setOpen((o) => !o)}>
         {selected.length ? `${selected.length} chosen: ${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""}` : "Choose actions…"}
       </button>
       {open ? (
-        <div className="planner-rowpicker-pop">
+        <FloatingPortal>
+        <div
+          className="planner-rowpicker-pop planner-rowpicker-pop--floating"
+          ref={refs.setFloating}
+          style={floatingStyles}
+          data-popover-keep
+          onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
+        >
           <input autoFocus placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="planner-rowpicker-list">
             {list.map((r) => (
@@ -896,6 +921,7 @@ function RowPicker({ skill, selected, onChange }: { skill: string; selected: str
             Done
           </button>
         </div>
+        </FloatingPortal>
       ) : null}
     </span>
   );

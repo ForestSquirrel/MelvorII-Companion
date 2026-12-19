@@ -819,8 +819,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             // Agility: technique XP per hour (course runs).
             var progress = r.Progress?.Where(p => p.Target.Type == "AgilityTechnique" && p.PerHour > 0)
                 .ToDictionary(p => GameData.Qualify("MelvorBase", p.Target.Id), p => p.PerHour, StringComparer.Ordinal);
+            // Currencies the action earns (Firemaking's prayer points, Thieving's GP): shown on the step, not planned with.
+            var earns = r.Items.Where(i => i.Item.Type == "Currency" && i.PerHour > 0).GroupBy(i => i.Item.Id)
+                .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs,
-                Progress: progress is { Count: > 0 } ? progress : null);
+                Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null);
         }
 
         public (string Name, int Cap)? Technique(string techniqueId) =>

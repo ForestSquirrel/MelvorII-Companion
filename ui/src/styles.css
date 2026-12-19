@@ -8829,6 +8829,16 @@ button.sync-badge:focus-visible,
 
 /* Item picker results float in a portal (not clipped by the popover or panel around the picker) */
 .planner-itempicker-pop--floating { z-index: 1000; }
+/* The chosen-actions list floats (a portal): its own list takes the room left under the filter. */
+.planner-rowpicker-pop--floating {
+  z-index: 1000;
+  width: 320px;
+}
+.planner-rowpicker-pop--floating .planner-rowpicker-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
 
 /* Game & save folders (GamePathsScreen): reuses the save picker's layout. */
 .paths-field {
