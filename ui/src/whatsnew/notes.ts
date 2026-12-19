@@ -30,7 +30,7 @@ export const WHATS_NEW: WhatsNew = {
       items: [
         "Level goals no longer make too many inputs when those inputs also train the skill (Adamantite Bars for Smithing): their XP now counts on every level, so nothing is left over when the plan switches to another action.",
         "Steps are grouped correctly when an input step uses what its level step makes on the way: Ironsteel Spikes now come after the bars, not in Gather.",
-        'Such a step now says where those inputs come from and what to run first, e.g. "Ironsteel Bar ×447 from 7b: run 7b before this step".',
+        "Such a step now says where those inputs come from and what to run first.",
         "Materials help: the counts are averages that already include preservation and double-item chances.",
       ],
     },
