@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Melvor.Calc.World;
+using Melvor.Core.Modifiers;
 using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
@@ -226,5 +227,90 @@ public class WorldSnapshotTests
         Assert.Equal(s.Hash, again.Hash);
         Assert.Equal(s, again);
         Assert.Empty(WorldDiff.Diff(s, again));
+    }
+
+    // ---- the player a snapshot describes (Phase 2) -----------------------------------------------------------------
+
+    private static string Key(ModifierEntry e) => string.Join("|", e.Source.Kind, e.Source.Name, e.StatsType, e.Name,
+        string.Join(",", e.Context.Order(StringComparer.Ordinal)), Canon.Number(e.Value), e.IsGlobal,
+        e.FromContext is null ? "-" : string.Join(",", e.FromContext.Order(StringComparer.Ordinal)), e.Unevaluated,
+        e.Conditional?.Condition.GetRawText(), e.Conditional?.IfMet);
+
+    private static void AssertSameModifiers(ModifierSet expected, ModifierSet actual)
+    {
+        Assert.Equal(expected.Entries.Select(Key).Order(StringComparer.Ordinal), actual.Entries.Select(Key).Order(StringComparer.Ordinal));
+        Assert.Equal(expected.CombatEffects.Select(c => c.Source + c.Key).Order(StringComparer.Ordinal),
+            actual.CombatEffects.Select(c => c.Source + c.Key).Order(StringComparer.Ordinal));
+        Assert.Equal(expected.Notes.Order(StringComparer.Ordinal), actual.Notes.Order(StringComparer.Ordinal));
+        Assert.Equal(expected.Guild.OrderBy(g => g.Skill, StringComparer.Ordinal).Select(g => g with { UnknownConditions = [] }),
+            actual.Guild.OrderBy(g => g.Skill, StringComparer.Ordinal).Select(g => g with { UnknownConditions = [] }));
+        foreach (var skill in new[] { "MelvorBase:Woodcutting", "MelvorBase:Attack", "MelvorBase:Thieving" })
+            Assert.Equal(expected.LevelOf!(skill), actual.LevelOf!(skill));
+    }
+
+    [SaveFact]
+    public void Live_snapshot_gives_the_save_s_modifiers()
+    {
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        var s = WorldSnapshot.FromSave(save, TestEnv.Data);
+        AssertSameModifiers(PlayerModifiers.Build(TestEnv.Data, save), s.Modifiers(TestEnv.Data));
+    }
+
+    [SaveFact]
+    public void Live_snapshot_player_meets_the_same_requirements_as_the_save_s()
+    {
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        var fromSave = new PlayerState(save, TestEnv.Data);
+        var fromSnapshot = WorldSnapshot.FromSave(save, TestEnv.Data).State(TestEnv.Data);
+        int checkedCount = 0;
+        foreach (var type in TestEnv.Data.Types)
+            foreach (var o in TestEnv.Data.OfType(type))
+                if (o.Json.ValueKind == System.Text.Json.JsonValueKind.Object && o.Json.TryGetProperty("Requirements", out var reqs))
+                {
+                    Assert.True(fromSave.AllMet(reqs) == fromSnapshot.AllMet(reqs), $"{type} {o.Id}");
+                    checkedCount++;
+                }
+        Assert.True(checkedCount > 100, $"only {checkedCount} requirement lists");
+        Assert.Equal(fromSave.Xp.OrderBy(k => k.Key, StringComparer.Ordinal), fromSnapshot.Xp.OrderBy(k => k.Key, StringComparer.Ordinal));
+        Assert.Equal(fromSave.JournalLevels.Order(), fromSnapshot.JournalLevels.Order());
+        Assert.Equal(fromSave.TechniqueLevels.OrderBy(k => k.Key, StringComparer.Ordinal), fromSnapshot.TechniqueLevels.OrderBy(k => k.Key, StringComparer.Ordinal));
+    }
+
+    /// <summary>What-if: an item put on in the snapshot gives the modifiers the save path gives with that item worn.</summary>
+    [SaveFact]
+    public void Wearing_an_item_in_the_snapshot_matches_the_save_with_that_item()
+    {
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        var s = WorldSnapshot.FromSave(save, TestEnv.Data);
+        var item = TestEnv.Data.OfType("Item").First(i =>
+        {
+            if (s.Worn.Values.Any(w => w.Item == i.Id)) return false;
+            var probe = new ModifierSet();
+            PlayerModifiers.AddEquipment(TestEnv.Data, probe, new HashSet<string> { i.Id });
+            return probe.Entries.Any(e => e.Source.Kind == "Equipment");
+        });
+        var worn = new Dictionary<string, string> { ["MelvorBase:Ring"] = item.Id };
+        var what = s with { Worn = WorldSnapshot.Empty<WornSlot>().SetItem("MelvorBase:Ring", new WornSlot(item.Id, 1, false)) };
+        var expected = PlayerModifiers.Build(TestEnv.Data, save, wornOverride: worn);
+        var actual = what.Modifiers(TestEnv.Data, new PlayerState(save, TestEnv.Data)); // requirements as the save path sees them
+        AssertSameModifiers(expected, actual);
+        Assert.Contains(actual.Entries, e => e.Source.Kind == "Equipment" && e.Source.Name == (item.DisplayName ?? item.Id));
+    }
+
+    /// <summary>What-if: a tool put on a toolbelt slot in the snapshot matches the save path's toolbelt override.</summary>
+    [SaveFact]
+    public void A_tool_in_the_snapshot_matches_the_save_s_toolbelt_override()
+    {
+        var save = SaveFile.Load(TestEnv.NewestSave!);
+        var s = WorldSnapshot.FromSave(save, TestEnv.Data);
+        var tool = TestEnv.Data.OfType("Item").First(i => i.Json.TryGetProperty("Capabilities", out var c)
+            && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.TryGetProperty("Bonuses", out _)
+            && !s.Toolbelts.Values.Any(b => b.Values.Any(t => t.Item == i.Id)));
+        const string entity = "MelvorBase:Woodcutting", slot = "WorldModelTestSlot";
+        var over = new Dictionary<string, IReadOnlyDictionary<string, string?>> { [entity] = new Dictionary<string, string?> { [slot] = tool.Id } };
+        var belt = s.Toolbelts.GetValueOrDefault(entity) ?? WorldSnapshot.Empty<ToolSlot>();
+        var what = s with { Toolbelts = s.Toolbelts.SetItem(entity, belt.SetItem(slot, new ToolSlot(tool.Id, 1))) };
+        var state = new PlayerState(save, TestEnv.Data);
+        AssertSameModifiers(PlayerModifiers.Build(TestEnv.Data, save, toolbeltOverride: over), what.Modifiers(TestEnv.Data, state));
     }
 }

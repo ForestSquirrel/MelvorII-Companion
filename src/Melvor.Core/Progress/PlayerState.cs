@@ -96,6 +96,21 @@ public sealed class PlayerState
         return tasks?.GetValueOrDefault(task.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? QuestStepState.Active;
     }
 
+    /// <summary>
+    /// A player from parts already read (a world snapshot, a what-if): no save behind it. <paramref name="guild"/> is the
+    /// Mastery Guild standing as read before (skill → standing); null leaves MasteryGuildRank requirements unknown.
+    /// </summary>
+    public PlayerState(PlayerStateParts parts, GameData? data = null, IReadOnlyDictionary<string, GuildStanding>? guild = null)
+    {
+        Xp = parts.Xp; Stats = parts.Stats; ShopPurchases = parts.ShopPurchases; Pets = parts.Pets; Astrology = parts.Astrology;
+        ToolbeltItems = parts.ToolbeltItems; WornItems = parts.WornItems; TechniqueLevels = parts.TechniqueLevels;
+        JournalLevels = parts.JournalLevels; JournalCounts = parts.JournalCounts; Quests = parts.Quests;
+        AgilityShortcuts = parts.AgilityShortcuts;
+        _data = data;
+        if (data is not null && guild is not null)
+            _guild = new Lazy<IReadOnlyDictionary<string, GuildStanding>>(() => guild);
+    }
+
     /// <param name="data">Game data, to rebuild Mastery Guild ranks for MasteryGuildRank requirements (unknown without it).</param>
     public PlayerState(SaveFile save, GameData? data = null)
     {
@@ -265,3 +280,18 @@ public sealed class PlayerState
         return null;
     }
 }
+
+/// <summary>What a <see cref="PlayerState"/> holds, for building one without a save (see its constructors).</summary>
+public sealed record PlayerStateParts(
+    IReadOnlyDictionary<string, double> Xp,
+    AllStatistics Stats,
+    IReadOnlyDictionary<string, int> ShopPurchases,
+    IReadOnlySet<string> Pets,
+    IReadOnlyDictionary<string, ConstellationNodes> Astrology,
+    IReadOnlySet<string> ToolbeltItems,
+    IReadOnlySet<string> WornItems,
+    IReadOnlyDictionary<string, int> TechniqueLevels,
+    IReadOnlyList<int> JournalLevels,
+    (int RareSpecies, int Collectables) JournalCounts,
+    IReadOnlyDictionary<string, QuestProgress> Quests,
+    int AgilityShortcuts);

@@ -17,6 +17,9 @@ public readonly record struct WornSlot(string? Item, int Quantity, bool IsOccupi
 /// <summary>A hunting journal entry: discovered or not, and its XP.</summary>
 public readonly record struct JournalEntry(bool Discovered, Flow Xp);
 
+/// <summary>Hunting journal totals the game keeps beside the entries: rare species and collectables found.</summary>
+public readonly record struct JournalCounts(int RareSpecies, int Collectables);
+
 /// <summary>The selected combat spell, imbuement and spellbook.</summary>
 public sealed record SpellChoice(string? Spell, string? Imbuement, string? Book);
 
@@ -25,7 +28,8 @@ public sealed record SpellChoice(string? Spell, string? Imbuement, string? Book)
 /// EVENT_WORLD_MODEL §4.1): <see cref="Points"/> from <c>PointsMin</c> to <c>PointsMax</c>, the rank they give
 /// from <see cref="RankMin"/> to <see cref="RankMax"/>. Rate functions use the lower end.
 /// </summary>
-public sealed record GuildRank(Interval Points, string? RankMin, string? RankMax, int TasksDone, int TasksUnknown) : IKnownUnknown
+public sealed record GuildRank(Interval Points, string? RankMin, string? RankMax, int TasksDone, int TasksUnknown,
+    int TotalPoints = 0, IReadOnlyList<string>? UnknownConditions = null) : IKnownUnknown
 {
     public bool IsExact => Points.IsExact && RankMin == RankMax;
 
@@ -33,7 +37,11 @@ public sealed record GuildRank(Interval Points, string? RankMin, string? RankMax
     public bool Narrows(object before) => before is GuildRank b && Points.Within(b.Points) && TasksDone == b.TasksDone;
 
     public static GuildRank From(GuildStanding g) =>
-        new(new Interval(g.PointsMin, g.PointsMax), g.RankMin, g.RankMax, g.TasksDone, g.TasksUnknown);
+        new(new Interval(g.PointsMin, g.PointsMax), g.RankMin, g.RankMax, g.TasksDone, g.TasksUnknown, g.TotalPoints, g.UnknownConditions);
+
+    /// <summary>Back to the reader's form, for code that takes a <see cref="GuildStanding"/>.</summary>
+    public GuildStanding ToStanding(string skill) =>
+        new(skill, TotalPoints, (int)Points.Min, (int)Points.Max, RankMin, RankMax, TasksDone, TasksUnknown, UnknownConditions ?? []);
 }
 
 /// <summary>
@@ -79,6 +87,8 @@ public sealed record WorldSnapshot
     public ImmutableSortedSet<string> AgilityShortcuts { get; init; } = ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
     /// <summary>Hunting species id → journal entry.</summary>
     public ImmutableSortedDictionary<string, JournalEntry> Journal { get; init; } = Empty<JournalEntry>();
+    /// <summary>Rare species and collectables found (hunting journal totals).</summary>
+    public JournalCounts JournalCounts { get; init; }
     /// <summary>Farming plot id → its state (a lane).</summary>
     public ImmutableSortedDictionary<string, FarmingPlotSave> Plots { get; init; } = Empty<FarmingPlotSave>();
     /// <summary>Ranching land id → its pasture (a lane).</summary>
@@ -129,6 +139,7 @@ public sealed record WorldSnapshot
         v.Map("technique", a.Techniques, b.Techniques);
         v.Set("shortcut", a.AgilityShortcuts, b.AgilityShortcuts);
         v.Map("journal", a.Journal, b.Journal);
+        v.Value("journalcount", a.JournalCounts, b.JournalCounts);
         v.Map("plot", a.Plots, b.Plots);
         v.Map("pasture", a.Pastures, b.Pastures);
         v.Map("overgrowth", a.Overgrowth, b.Overgrowth);
@@ -199,6 +210,7 @@ public sealed record WorldSnapshot
             Techniques = Flows(save.ReadAgilityTechniques()),
             AgilityShortcuts = save.ReadAgilityShortcuts().Select(s => s.Path + "/" + s.Obstacle).ToImmutableSortedSet(StringComparer.Ordinal),
             Journal = Sorted(save.ReadHuntingJournal().Select(kv => KeyValuePair.Create(kv.Key, new JournalEntry(kv.Value.Discovered, kv.Value.Xp)))),
+            JournalCounts = save.ReadHuntingJournalCounts() is var jc ? new JournalCounts(jc.RareSpecies, jc.Collectables) : default,
             Plots = Sorted(save.ReadFarmingPlots().Select(p => KeyValuePair.Create(p.Plot, p))),
             Pastures = Sorted(save.ReadRanching().Select(l => KeyValuePair.Create(l.Land, l))),
             Overgrowth = Sorted(save.ReadOvergrowth().Select(kv => KeyValuePair.Create(kv.Key, Sorted(kv.Value)))),

@@ -50,38 +50,54 @@ public static class PlayerModifiers
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string?>>? toolbeltOverride = null,
         IReadOnlyDictionary<string, string>? wornOverride = null)
     {
+        if (save is null)
+        {
+            var empty = new ModifierSet();
+            empty.NotYetRead.AddRange(Pending);
+            return empty;
+        }
+        var state = new Melvor.Core.Progress.PlayerState(save, data);
+        var worn = wornOverride is not null ? wornOverride.Values.ToHashSet()
+            : save.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied).Select(s => s.ItemId!).ToHashSet() ?? [];
+        var toolbelts = ApplyOverride(save.ReadToolbelts(), toolbeltOverride)
+            .Select(kv => (kv.Key, (IReadOnlyList<string>)kv.Value.Values.Select(v => v.Item).ToList())).ToList();
+        return Build(data, new ModifierInputs(save.ReadExperience(), worn, toolbelts, save.ReadShopPurchases(), save.ReadUnlockedPets(),
+            save.ReadAstrology(), save.ReadActiveBonfire(), new Melvor.Core.Progress.MasteryGuild(data).Read(save, state), state));
+    }
+
+    /// <summary>
+    /// The player's modifiers from inputs already read: the save's (<see cref="Build(GameData, SaveFile?, IReadOnlyDictionary{string, IReadOnlyDictionary{string, string?}}?, IReadOnlyDictionary{string, string}?)"/>)
+    /// or a world snapshot's. Sources are added in the order the inputs list them.
+    /// </summary>
+    public static ModifierSet Build(GameData data, ModifierInputs inputs)
+    {
         var set = new ModifierSet();
         set.NotYetRead.AddRange(Pending);
-        if (save is null) return set;
-        var xp = save.ReadExperience();
+        var xp = inputs.Xp;
         set.LevelOf = skill => ExperienceTable.LevelFromXp(xp.GetValueOrDefault(skill));
 
         // Equipment: each worn item's bonuses, and set bonuses whose item count is reached.
-        var worn = wornOverride is not null ? wornOverride.Values.ToHashSet()
-            : save.ReadEquipment()?.Slots.Where(s => s.ItemId is not null && !s.IsOccupied).Select(s => s.ItemId!).ToHashSet() ?? [];
-        AddEquipment(data, set, worn);
+        AddEquipment(data, set, inputs.Worn);
 
         // Toolbelts (tools, potions, catalysts) in every skill.
-        foreach (var (entity, slots) in ApplyOverride(save.ReadToolbelts(), toolbeltOverride))
-            foreach (var (_, (itemId, _)) in slots)
+        foreach (var (entity, items) in inputs.Toolbelts)
+            foreach (var itemId in items)
                 if (data.Get("Item", itemId) is { } item && Capability(item, "MelvorBase:Toolbelt") is { } tb && tb.TryGetProperty("Bonuses", out var b))
                     set.Add(new ModifierSource($"{Skills.Name(entity)} toolbelt", item.DisplayName ?? itemId), b);
 
         // Shop purchases: bonuses × quantity bought (ShopComponent.AddOrUpdateBonusesFromPurchase).
-        foreach (var (purchaseId, quantity) in save.ReadShopPurchases())
+        foreach (var (purchaseId, quantity) in inputs.ShopPurchases)
             if (quantity > 0 && data.Get("ShopPurchase", purchaseId) is { } p
                 && p.Json.TryGetProperty("Provides", out var prov) && prov.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
                 set.Add(new ModifierSource("Shop", quantity > 1 ? $"{p.DisplayName} ×{quantity}" : p.DisplayName ?? purchaseId), b, quantity);
 
         // Pets (PetsComponent: unlocked pets' bonuses).
-        var pets = save.ReadUnlockedPets();
-        foreach (var petId in pets)
+        foreach (var petId in inputs.Pets)
             if (data.Get("Pet", petId) is { } pet && pet.Json.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
                 set.Add(new ModifierSource("Pet", pet.DisplayName ?? petId), b);
 
         // Astrology: unlocked minor + major nodes, and PerMinorNodeBonuses × minor nodes unlocked.
-        var astrology = save.ReadAstrology();
-        foreach (var (constellationId, nodes) in astrology)
+        foreach (var (constellationId, nodes) in inputs.Astrology)
         {
             var constellation = data.Get("AstrologyConstellation", constellationId);
             string cname = constellation?.DisplayName ?? Skills.Name(constellationId);
@@ -94,7 +110,7 @@ public static class PlayerModifiers
         }
 
         // Firemaking bonfire while it burns.
-        if (save.ReadActiveBonfire() is { } bonfireId && data.Get("FiremakingBonfire", bonfireId) is { } bonfire
+        if (inputs.Bonfire is { } bonfireId && data.Get("FiremakingBonfire", bonfireId) is { } bonfire
             && bonfire.Json.TryGetProperty("Bonuses", out var bb))
         {
             set.Add(new ModifierSource("Bonfire", bonfire.DisplayName ?? bonfireId), bb);
@@ -103,10 +119,8 @@ public static class PlayerModifiers
         }
 
         // Mastery Guild: bonuses of every rank reached (and thieving's requirement-gated bonuses). (lower bound when some tasks can't be checked).
-        var state = new Melvor.Core.Progress.PlayerState(save, data);
-        var guild = new Melvor.Core.Progress.MasteryGuild(data).Read(save, state);
-        set.Guild = guild;
-        foreach (var standing in guild)
+        set.Guild = inputs.Guild;
+        foreach (var standing in inputs.Guild)
         {
             if (standing.RankMin is null) continue;
             var reached = RanksUpTo(data, standing.Skill, standing.RankMin);
@@ -121,7 +135,7 @@ public static class PlayerModifiers
             if (standing.RankMin != standing.RankMax)
                 set.Notes.Add($"{Skills.Name(standing.Skill)} Mastery Guild: rank counted as {Name(data, standing.RankMin)}, could be up to {Name(data, standing.RankMax)} ({standing.TasksUnknown} tasks use conditions not read yet: {string.Join(", ", standing.UnknownConditions)})");
         }
-        AddThieving(data, set, state);
+        AddThieving(data, set, inputs.State);
         return set;
     }
 
@@ -198,3 +212,19 @@ public static class PlayerModifiers
     private static JsonElement? Capability(GameObject item, string name) =>
         item.Json.TryGetProperty("Capabilities", out var caps) && caps.TryGetProperty(name, out var c) ? c : null;
 }
+
+/// <summary>
+/// What <see cref="PlayerModifiers.Build(GameData, ModifierInputs)"/> reads: skill XP, worn items (not the slots an
+/// item spills into), each skill's toolbelt items, shop purchases, pets, astrology, the lit bonfire, Mastery Guild
+/// standings, and the player (for requirement-gated Thieving bonuses).
+/// </summary>
+public sealed record ModifierInputs(
+    IReadOnlyDictionary<string, double> Xp,
+    IReadOnlySet<string> Worn,
+    IReadOnlyList<(string Entity, IReadOnlyList<string> Items)> Toolbelts,
+    IReadOnlyDictionary<string, int> ShopPurchases,
+    IReadOnlySet<string> Pets,
+    IReadOnlyDictionary<string, ConstellationNodes> Astrology,
+    string? Bonfire,
+    IReadOnlyList<Melvor.Core.Progress.GuildStanding> Guild,
+    Melvor.Core.Progress.PlayerState State);
