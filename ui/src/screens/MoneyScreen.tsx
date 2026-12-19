@@ -38,7 +38,7 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
   const money = useFetch(hostConnected ? api.money : null, `money@${version}`);
   const [mode, setMode] = useState<Mode>("selling");
   const [count, setCount] = useState<number>(10);
-  const [fullChain, setFullChain] = useState(false);
+  const [fullChain, setFullChain] = useState(true);
   const [skill, setSkill] = useState<string>(OVERALL);
 
   const value = useCallback(
