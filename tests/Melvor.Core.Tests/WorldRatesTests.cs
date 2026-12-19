@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using Melvor.Calc.World;
 using Melvor.Core.Saves;
@@ -63,5 +64,112 @@ public class WorldRatesTests
             Assert.Equal(viaOption.Rows.Select(r => (r.Id, r.Values.GetValueOrDefault("xp"))), viaWorld.Rows.Select(r => (r.Id, r.Values.GetValueOrDefault("xp"))));
         }
         finally { watch.Dispose(); }
+    }
+
+    // ---- declared inputs (Phase 2c) ---------------------------------------------------------------------------------
+
+    /// <summary>A change to one input that keeps every other one as it is (a derived input's raw source moved within its level).</summary>
+    private static WorldSnapshot Perturb(WorldSnapshot s, WorldInput input) => input switch
+    {
+        WorldInput.Xp => s with { Xp = s.Xp.ToImmutableSortedDictionary(kv => kv.Key, kv => new Flow(ExperienceTable.XpForLevel(ExperienceTable.LevelFromXp(kv.Value.Value)) is var start && start == kv.Value.Value ? start + 1e-3 : start), StringComparer.Ordinal) },
+        WorldInput.Techniques => s with { Techniques = s.Techniques.ToImmutableSortedDictionary(kv => kv.Key, kv => new Flow(MoreProgressReader.TechniqueXpFor(MoreProgressReader.TechniqueLevel(kv.Value.Value, 999)) is var start && start == kv.Value.Value ? start + 1e-3 : start), StringComparer.Ordinal) },
+        WorldInput.Journal => s with { Journal = s.Journal.ToImmutableSortedDictionary(kv => kv.Key, kv => kv.Value with { Xp = new Flow(MoreProgressReader.JournalXpFor(MoreProgressReader.JournalLevel(kv.Value.Xp.Value)) is var start && start == kv.Value.Xp.Value ? start + 1e-3 : start) }, StringComparer.Ordinal) },
+        WorldInput.Bank => s with { Bank = WorldSnapshot.Empty<Flow>() },
+        WorldInput.Currencies => s with { Currencies = WorldSnapshot.Empty<Flow>() },
+        WorldInput.Found => s with { Found = [] },
+        WorldInput.Plots => s with { Plots = WorldSnapshot.Empty<FarmingPlotSave>() },
+        WorldInput.Pastures => s with { Pastures = WorldSnapshot.Empty<RanchingLandSave>() },
+        WorldInput.Overgrowth => s with { Overgrowth = WorldSnapshot.Empty<ImmutableSortedDictionary<string, int>>() },
+        WorldInput.FishingPriorities => s with { FishingPriorities = WorldSnapshot.Empty<string>() },
+        WorldInput.Food => s with { Food = WorldSnapshot.Empty<string>() },
+        WorldInput.Stances => s with { Stances = WorldSnapshot.Empty<string>() },
+        WorldInput.Prayers => s with { Prayers = WorldSnapshot.Empty<string>() },
+        WorldInput.Spell => s with { Spell = new SpellChoice("x", "y", "z") },
+        WorldInput.SlayerTasks => s with { SlayerTasks = WorldSnapshot.Empty<SlayerTask>() },
+        _ => s, // declared by every skill (the player's inputs): not perturbed here
+    };
+
+    private static readonly Dictionary<string, string?>[] OptionSets = [[], new() { ["tb:WmProbe"] = "none" }];
+
+    /// <summary>
+    /// Soundness of the declared inputs: for every skill, changing any input it does not declare leaves its table as it
+    /// was (raw XP moved within its level, bank emptied, plots cleared…).
+    /// </summary>
+    [SaveFact]
+    public void Undeclared_inputs_do_not_change_any_table()
+    {
+        var (calc, watch) = Setup();
+        try
+        {
+            var live = calc.Live!;
+            int compared = 0;
+            foreach (var (key, _) in CalcView.SkillKeys)
+                foreach (var options in OptionSets)
+                {
+                    var declared = CalcView.InputsOf(key, options);
+                    string expected = JsonSerializer.Serialize(calc.Table(key, options, world: live));
+                    foreach (var input in Enum.GetValues<WorldInput>().Where(i => !declared.Contains(i)))
+                    {
+                        var changed = Perturb(live, input);
+                        if (ReferenceEquals(changed, live)) continue;
+                        Assert.True(expected == JsonSerializer.Serialize(calc.Table(key, options, world: changed)),
+                            $"{key} ({string.Join(",", options.Keys)}): changing {input} changed the table but it is not declared");
+                        compared++;
+                    }
+                }
+            Assert.True(compared > 200, $"only {compared} comparisons");
+        }
+        finally { watch.Dispose(); }
+    }
+
+    [SaveFact]
+    public void Cached_tables_hit_on_undeclared_changes_and_miss_on_declared_ones()
+    {
+        var (calc, watch) = Setup();
+        try
+        {
+            var live = calc.Live!;
+            var t1 = calc.CachedTable("woodcutting", None, live);
+            Assert.Equal(JsonSerializer.Serialize(calc.Table("woodcutting", None, world: live)), JsonSerializer.Serialize(t1));
+            Assert.Equal((0, 1), (calc.TableCacheStats.Hits, calc.TableCacheStats.Misses));
+
+            // The bank and raw XP within a level are not woodcutting inputs: same entry.
+            var moreLogs = live with { Bank = live.Bank.SetItem("MelvorBase:Oak_Logs", new Flow(1e6)) };
+            Assert.Same(t1, calc.CachedTable("woodcutting", None, moreLogs));
+            Assert.Same(t1, calc.CachedTable("woodcutting", None, Perturb(live, WorldInput.Xp)));
+            Assert.Equal(2, calc.TableCacheStats.Hits);
+
+            // A level-up is: a new entry, and its table has the new level.
+            const string wc = "MelvorBase:Woodcutting";
+            int level = ExperienceTable.LevelFromXp(live.Xp.GetValueOrDefault(wc).Value);
+            var up = live with { Xp = live.Xp.SetItem(wc, new Flow(ExperienceTable.XpForLevel(Math.Min(level + 1, 120)))) };
+            var t2 = calc.CachedTable("woodcutting", None, up);
+            Assert.Equal(2, calc.TableCacheStats.Misses);
+            if (level < 120) Assert.Equal(level + 1, t2!.Level);
+
+            // Other options are another function.
+            calc.CachedTable("woodcutting", new Dictionary<string, string?> { ["overgrowth"] = "on" }, live);
+            Assert.Equal(3, calc.TableCacheStats.Misses);
+        }
+        finally { watch.Dispose(); }
+    }
+
+    [Fact]
+    public void Declared_input_key_ignores_other_inputs_and_raw_xp_within_a_level()
+    {
+        var a = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().SetItem("s", new Flow(ExperienceTable.XpForLevel(10) + 5)),
+            Bank = WorldSnapshot.Empty<Flow>().SetItem("i", new Flow(1)),
+        };
+        var sameLevel = a with { Xp = a.Xp.SetItem("s", new Flow(ExperienceTable.XpForLevel(10) + 50)) };
+        var nextLevel = a with { Xp = a.Xp.SetItem("s", new Flow(ExperienceTable.XpForLevel(11))) };
+        var otherBank = a with { Bank = a.Bank.SetItem("i", new Flow(2)) };
+        WorldInput[] levels = [WorldInput.Levels];
+        Assert.Equal(DeclaredInputs.Key(a, levels), DeclaredInputs.Key(sameLevel, levels));
+        Assert.Equal(DeclaredInputs.Key(a, levels), DeclaredInputs.Key(otherBank, levels));
+        Assert.NotEqual(DeclaredInputs.Key(a, levels), DeclaredInputs.Key(nextLevel, levels));
+        Assert.NotEqual(DeclaredInputs.Key(a, [WorldInput.Xp]), DeclaredInputs.Key(sameLevel, [WorldInput.Xp]));
+        Assert.Equal(DeclaredInputs.Key(a, [WorldInput.Bank, WorldInput.Levels]), DeclaredInputs.Key(a, [WorldInput.Levels, WorldInput.Bank, WorldInput.Bank]));
     }
 }

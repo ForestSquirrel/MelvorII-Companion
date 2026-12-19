@@ -266,6 +266,45 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return (Melvor.Calc.AstrologyNodes.All(lk.Data, results, state), state);
     }
 
+    /// <summary>
+    /// The snapshot properties <see cref="Table"/> reads for a skill and options (its declared inputs): the player's
+    /// (modifiers, requirements) plus the skill's own side inputs. A snapshot that differs only elsewhere gives the same
+    /// table, which <c>WorldRatesTests</c> checks against the live save.
+    /// </summary>
+    public static IReadOnlySet<WorldInput> InputsOf(string key, IReadOnlyDictionary<string, string?> options)
+    {
+        var inputs = new HashSet<WorldInput>(DeclaredInputs.Player);
+        switch (key)
+        {
+            case "woodcutting": inputs.Add(WorldInput.Overgrowth); break;
+            case "fishing": inputs.Add(WorldInput.FishingPriorities); break;
+            case "thieving": inputs.UnionWith([WorldInput.Food, WorldInput.Bank]); break;
+            case "smithing" or "crafting" or "fletching" or "runecrafting" or "beastcrafting" or "firemaking" or "cooking" or "herblore":
+                inputs.Add(WorldInput.Bank); break; // "bank lasts"
+            case "hunting": inputs.UnionWith([WorldInput.Bank, WorldInput.Journal]); break;
+            case "agility": inputs.UnionWith([WorldInput.Food, WorldInput.Bank, WorldInput.Techniques]); break;
+            case "farming": inputs.Add(WorldInput.Plots); break;
+        }
+        if (ToolbeltOverride(options) is not null) inputs.Add(WorldInput.Bank); // a newly picked tool counts the bank's
+        return inputs;
+    }
+
+    private readonly RateCache<CalcTableDto?> _tables = new();
+
+    /// <summary>The table cache's (hits, misses, entries), for tests and timing.</summary>
+    public (long Hits, long Misses, int Count) TableCacheStats => (_tables.Hits, _tables.Misses, _tables.Count);
+
+    /// <summary>
+    /// <see cref="Table"/> for a snapshot, cached on the values of its declared inputs (<see cref="InputsOf"/>): the
+    /// world model's rate function for a skill. Returns the shared cached table; callers must not change it.
+    /// </summary>
+    public CalcTableDto? CachedTable(string key, IReadOnlyDictionary<string, string?> options, WorldSnapshot world)
+    {
+        string function = key + "?" + string.Join("&", options.Where(kv => kv.Value is not null)
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
+        return _tables.GetOrAdd(world, function, InputsOf(key, options), () => Table(key, options, world: world));
+    }
+
     /// <param name="stateOverride">A what-if player (the planner's later levels) for levels and unlocks; modifiers stay the snapshot's.</param>
     /// <param name="world">The snapshot to compute from (a what-if); null: the live save's.</param>
     public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options, PlayerState? stateOverride = null, WorldSnapshot? world = null)
