@@ -142,9 +142,12 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 /// <see cref="Lanes"/>: passive lanes (<see cref="PlanPassive.Lane"/>) the row keeps busy while it runs — a Farming or Ranching
 /// level goal's plots and pastures, so item steps can't also count on them meanwhile.
 /// <see cref="Progress"/>: XP per hour to things other than the skill — Agility techniques (technique entity id → raw XP / h).
+/// <see cref="Earns"/>: currencies the action earns per hour (Firemaking's prayer points, Thieving's GP): shown as made,
+/// never planned with (not in <see cref="Gives"/>, so they don't steer picks or the blacklist).
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null,
-    IReadOnlyList<string>? Lanes = null, IReadOnlyDictionary<string, double>? Progress = null)
+    IReadOnlyList<string>? Lanes = null, IReadOnlyDictionary<string, double>? Progress = null,
+    IReadOnlyDictionary<string, double>? Earns = null)
 {
     public const string NoPotion = "nopotion";
 }

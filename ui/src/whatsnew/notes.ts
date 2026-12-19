@@ -32,6 +32,8 @@ export const WHATS_NEW: WhatsNew = {
         "Steps are grouped correctly when an input step uses what its level step makes on the way: Ironsteel Spikes now come after the bars, not in Gather.",
         "Such a step now says where those inputs come from and what to run first.",
         "Materials help: the counts are averages that already include preservation and double-item chances.",
+        "Steps now show the currency their actions earn: prayer points from burning blessed logs and cores, GP from Thieving.",
+        'The "with chosen actions" list opens full size instead of a tiny scrolling box inside the goal settings.',
       ],
     },
     {

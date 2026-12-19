@@ -1200,6 +1200,25 @@ public class PlannerTests
         Assert.InRange(made, used * 0.999, used * 1.01);
     }
 
+    // Currencies an action earns (a Blessed Core's prayer points) show as made by the step and its stretch, but stay out
+    // of the bank and the picks.
+    [Fact]
+    public void Earned_currencies_show_on_the_step_and_stay_out_of_the_bank()
+    {
+        var rates = new FakeRates
+        {
+            Extra = (skill, _) => skill == "smithing"
+                ? [new PlanRow("burn", "Burn", true, 1, 1000, 100, D(("glass", 100)), D(("ore", 100)), Earns: D(("prayer", 5500)))]
+                : [],
+        };
+        var r = new Planner(rates, Xp(), D(("ore", 1e9))).Run([new ActionGoal("g", "smithing", ["burn"], 10)]);
+        var step = r.Steps[0];
+        Assert.Equal(550, step.Produced["prayer"], 6);
+        Assert.Equal(10, step.Produced["glass"], 6);
+        Assert.Equal(550, step.Segments.Single().Gives!["prayer"], 6);
+        Assert.DoesNotContain(r.BankChange, kv => kv.Key == "prayer");
+    }
+
     [Fact]
     public void Level_goal_lands_on_its_level_not_a_hair_under()
     {
@@ -1340,6 +1359,27 @@ public class PlannerTests
             Assert.Equal(level, step.Segments[0].FromLevel);
             Assert.Equal(level + 5, step.Segments[^1].ToLevel);
             for (int i = 1; i < step.Segments.Count; i++) Assert.Equal(step.Segments[i - 1].ToLevel, step.Segments[i].FromLevel);
+        }
+        finally { watch.Dispose(); }
+    }
+
+    // Burning Blessed Logs: the step shows the prayer points it earns (a level goal first when Firemaking is too low).
+    [SaveFact]
+    public void Real_firemaking_action_shows_the_prayer_points_it_earns()
+    {
+        var (planner, watch) = Setup();
+        try
+        {
+            int level = ExperienceTable.LevelFromXp(new Melvor.Core.Progress.PlayerState(watch.Current!, TestEnv.Data).Xp.GetValueOrDefault("MelvorBase:Firemaking"));
+            var goals = new List<PlanGoalDto>();
+            if (level < 37) goals.Add(new PlanGoalDto("lv", "level", Skill: "firemaking", Target: 37, Method: "fastest"));
+            goals.Add(new PlanGoalDto("g", "action", Skill: "firemaking", Rows: ["MelvorBase:BlessedLog"], Count: 10));
+            var r = Run(planner, [.. goals]);
+            var step = r.Steps[^1];
+            Assert.True(step.Reached, string.Join("; ", step.Notes));
+            var prayer = Assert.Single(step.Produced, q => q.Item.Type == "Currency");
+            Assert.Contains("Prayer", prayer.Item.Id);
+            Assert.True(prayer.Quantity >= 10 * 55 * 0.99, $"{prayer.Quantity} prayer points for 10 Blessed Logs");
         }
         finally { watch.Dispose(); }
     }

@@ -425,7 +425,7 @@ public sealed class Planner
             if (stop is Stop.Technique tt && Math.Abs(target - _tech.GetValueOrDefault(tt.Id)) <= 1e-7 * Math.Max(1, target))
                 _tech[tt.Id] = Math.Max(_tech.GetValueOrDefault(tt.Id), target);
             AddSegment(step, new PlanSegment(skillKey, row.RowId, row.Name, level, Level(newXp), row.XpPerHour, hours, row.ActionsPerHour * hours,
-                bankInputs, row.Variant, Times(row.Gives, hours), Times(row.Costs, hours), SwitchReason(step, skillKey, row, level, xp, bankInputs)));
+                bankInputs, row.Variant, Times(PlanSegment.Plus(row.Gives, row.Earns)!, hours), Times(row.Costs, hours), SwitchReason(step, skillKey, row, level, xp, bankInputs)));
         }
         double endXp = _xp.GetValueOrDefault(entity);
         if (endXp != startXp) AddSkill(step, entity, startXp, endXp);
@@ -571,6 +571,10 @@ public sealed class Planner
             step.Produced[id] = step.Produced.GetValueOrDefault(id) + q;
             _bank[id] = _bank.GetValueOrDefault(id) + q;
         }
+        // Currencies earned (prayer points, GP) show as made; no step spends them, so they stay out of the bank.
+        if (row.Earns is { } earns)
+            foreach (var (id, perHour) in earns)
+                if (perHour * hours is var q and > 0) step.Produced[id] = step.Produced.GetValueOrDefault(id) + q;
         foreach (var (id, perHour) in row.Costs)
         {
             double q = perHour * hours;
