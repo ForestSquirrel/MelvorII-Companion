@@ -16,14 +16,23 @@ public interface IWorldRates
 
     /// <summary>An Agility technique's level cap (1 when unknown).</summary>
     int TechniqueCap(string techniqueId);
+
+    /// <summary>The calculator key of a skill entity (for the unlocks of a level a lane's XP reached), or null.</summary>
+    string? SkillKey(string entity) => null;
 }
 
 /// <summary>
 /// <see cref="IWorldRates"/> over the planner's rates: rows for the snapshot's XP (and technique XP for Agility, as
 /// the planner asks), with per-skill calculator options. What the equivalence gate runs both engines on.
 /// </summary>
-public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options = null) : IWorldRates
+public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options = null,
+    IEnumerable<string>? skillKeys = null) : IWorldRates
 {
+    private readonly Dictionary<string, string> _keyOf = (skillKeys ?? []).Select(k => (Key: k, Entity: rates.SkillEntity(k)))
+        .Where(x => x.Entity is not null).GroupBy(x => x.Entity!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.Ordinal);
+
+    public string? SkillKey(string entity) => _keyOf.GetValueOrDefault(entity);
+
     public string? SkillEntity(string skillKey) => rates.SkillEntity(skillKey);
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)

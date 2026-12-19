@@ -84,9 +84,12 @@ public static class EventLoop
             events.Add(new TimedEvent(0, new Stuck($"unknown skill {skillKey}"), none));
             return new WorldRun(start, start, stretches, events, false, 0);
         }
+        var lanes = o.Lanes.ToDictionary(l => l.Id, StringComparer.Ordinal);
 
         var s = start;
         double t = 0, counter = 0;
+        // Whole actions: the share of the current action already done (XP comes at its end).
+        double phase = 0;
         var session = new Session(true, false, double.NaN, double.NaN, 0);
         var rows = rates.Rows(s, skillKey);
         var row = policy.Choose(new Choice(s, 0, skillKey, rows, null, [], LeavingAt(o, session, 0)));
@@ -117,29 +120,35 @@ public static class EventLoop
             }
             if (t >= o.HorizonHours) break;
 
-            bool running = row is not null && !(session is { Online: false, Capped: true }) && Runnable(row, s, o, isFree);
+            string? short0 = row is null ? null : ShortOf(row, s, o, isFree, phase);
+            bool running = row is not null && !(session is { Online: false, Capped: true }) && short0 is null;
+            if (!running) phase = 0;
             var due = new List<(double Dt, WorldEvent Event)>();
             if (running)
             {
                 var r = row!;
                 double aph = r.ActionsPerHour;
                 if (level < Planner.LevelCap && r.XpPerHour > 0)
-                    due.Add((Until(ExperienceTable.XpForLevel(level + 1) - xp, r.XpPerHour, aph, o), new LevelUp(entity, level + 1, [])));
+                    due.Add((Until(ExperienceTable.XpForLevel(level + 1) - xp, r.XpPerHour, aph, o, phase), new LevelUp(entity, level + 1, [])));
                 foreach (var (tid, perHour) in r.Progress ?? new Dictionary<string, double>())
                 {
                     if (!(perHour > 0) || (o.Techniques == TechniqueEvents.GoalOnly && !(goal is WorldGoal.Technique g && g.Id == tid))) continue;
                     int cap = rates.TechniqueCap(tid);
                     double tx = Value(s.Techniques, tid);
                     int tl = MoreProgressReader.TechniqueLevel(tx, cap);
-                    if (tl < cap) due.Add((Until(MoreProgressReader.TechniqueXpFor(tl + 1) - tx, perHour, aph, o), new TechniqueLevelUp(tid, tl + 1)));
+                    if (tl < cap) due.Add((Until(MoreProgressReader.TechniqueXpFor(tl + 1) - tx, perHour, aph, o, phase), new TechniqueLevelUp(tid, tl + 1)));
                 }
                 double goalRate = GoalRate(goal, r, entity);
                 if (goalRate > 0 && Progress(goal, s, counter) is var (v, want))
-                    due.Add((Until(want - v, goalRate, aph, o), new GoalReached(goal.Name)));
+                    due.Add((Until(want - v, goalRate, aph, o, phase), new GoalReached(goal.Name)));
                 foreach (var (id, perHour) in r.Costs)
                     if (perHour > 0 && !isFree(id))
-                        due.Add((Lasts(Math.Max(0, Value(s.Bank, id)), perHour, aph, o), new InputRunsOut(id)));
+                        due.Add((Lasts(Math.Max(0, Value(s.Bank, id)), perHour, aph, o, phase), new InputRunsOut(id)));
             }
+            var view = new LaneView(s, t, start.Time, session.Online);
+            foreach (var lane in o.Lanes)
+                if (lane.Next(view) is { } next)
+                    due.Add((Math.Max(0, next.At - t), next.Event));
             if (session.Online && session.NextAway < o.Away.Count)
                 due.Add((Math.Max(0, o.Away[session.NextAway].Start - t), new AwayStarts(o.Away[session.NextAway].Hours)));
             if (!session.Online)
@@ -152,7 +161,7 @@ public static class EventLoop
             {
                 // The horizon comes first: write the flows out to it and stop there.
                 double h = o.HorizonHours - t;
-                (s, counter) = Advance(s, start, t + h, running ? row : null, h, goal, counter, entity, isFree, stretches, skillKey, session.Online, t);
+                (s, counter) = Advance(s, start, t + h, running ? row : null, h, Done(running ? row : null, h, phase, o), goal, counter, entity, isFree, stretches, skillKey, session.Online, t);
                 t += h;
                 break;
             }
@@ -165,40 +174,97 @@ public static class EventLoop
             double dt = due.Min(d => d.Dt);
             var batch = due.Where(d => d.Dt - dt <= TieTolerance * Math.Max(1, dt)).Select(d => d.Event).ToList();
             batch.Sort(WorldEvent.Compare);
-            (s, counter) = Advance(s, start, t + dt, running ? row : null, dt, goal, counter, entity, isFree, stretches, skillKey, session.Online, t);
+            (s, counter) = Advance(s, start, t + dt, running ? row : null, dt, Done(running ? row : null, dt, phase, o), goal, counter, entity, isFree, stretches, skillKey, session.Online, t);
+            if (running) phase = NextPhase(phase, dt * row!.ActionsPerHour);
             t += dt;
 
             bool wasOnline = session.Online;
             var fired = new List<WorldEvent>();
+            var levelsBefore = s.Xp.ToDictionary(kv => kv.Key, kv => Level(kv.Value.Value), StringComparer.Ordinal);
+            var laneSkills = new HashSet<string>(StringComparer.Ordinal);
             foreach (var e in batch)
             {
-                var (next, nextSession, nextCounter, touched, done) = Handle(e, s, session, counter, goal, entity, o, t);
-                s = next;
-                session = nextSession;
-                counter = nextCounter;
-                var ev = e;
-                if (e is LevelUp lu)
+                IReadOnlySet<WorldInput> touched;
+                bool done = false;
+                if (e is LaneEvent le && lanes.TryGetValue(le.Lane, out var lane))
                 {
-                    // An action that unlocks at the new level makes the level-up a decision event.
-                    var unlocks = rates.Rows(s, skillKey).Where(x => x.Unlocked && x.LevelRequired == lu.Level).Select(x => x.RowId)
-                        .Distinct(StringComparer.Ordinal).ToList();
-                    ev = lu with { Unlocks = unlocks };
+                    var before = s.Xp;
+                    var outcome = lane.Fire(le, new LaneView(s, t, start.Time, session.Online));
+                    s = outcome.World;
+                    touched = outcome.Touched;
+                    foreach (var (k, f) in s.Xp)
+                        if (!before.TryGetValue(k, out var b0) || b0.Value != f.Value) laneSkills.Add(k);
                 }
+                else
+                {
+                    (s, session, counter, touched, done) = Handle(e, s, session, counter, goal, entity, o, t);
+                }
+                var ev = e is LevelUp lu ? lu with { Unlocks = Unlocks(rates, s, skillKey, lu.Level) } : e;
                 fired.Add(ev);
-                bool deferred = !wasOnline && ev.Kind == EventKind.Decision && !batch.Any(b => b is SessionStarts);
-                events.Add(new TimedEvent(t, ev, touched, deferred));
+                Record(ev, touched);
                 reached |= done;
+            }
+            // XP a lane gave (a harvest, a ranching tick): a level-up event for every level it crossed.
+            foreach (var k in laneSkills.Order(StringComparer.Ordinal))
+            {
+                int from = levelsBefore.GetValueOrDefault(k, 1), to = Level(Value(s.Xp, k));
+                string? key = k == entity ? skillKey : rates.SkillKey(k);
+                for (int l = from + 1; l <= to; l++)
+                {
+                    var up = new LevelUp(k, l, key is null ? [] : Unlocks(rates, s, key, l));
+                    fired.Add(up);
+                    Record(up, ImmutableHashSet.Create(WorldInput.Levels));
+                }
+            }
+            // A stalled activity whose inputs a lane just brought can run again.
+            if (row is not null && short0 is not null && Value(s.Bank, short0) > Value(view.World.Bank, short0)
+                && ShortOf(row, s, o, isFree, 0) is null)
+            {
+                var back = new InputAvailable(short0);
+                fired.Add(back);
+                Record(back, ImmutableHashSet.Create(WorldInput.Bank));
             }
             if (reached) break;
 
+            var prev = row;
             rows = rates.Rows(s, skillKey);
             row = Resolve(rows, row);
             // Online (this includes the moment an away period starts), or just back: choose. In a gap the activity runs on.
             if (wasOnline || fired.Any(e => e is SessionStarts))
                 row = policy.Choose(new Choice(s, t, skillKey, rows, row, fired, fired.Any(e => e is AwayStarts)));
+            if (row is null || prev is null || row.RowId != prev.RowId || row.Variant != prev.Variant) phase = 0;
+
+            void Record(WorldEvent ev, IReadOnlySet<WorldInput> touched)
+            {
+                bool deferred = !wasOnline && ev.Kind == EventKind.Decision && !batch.Any(b => b is SessionStarts);
+                events.Add(new TimedEvent(t, ev, touched, deferred));
+            }
         }
 
         return new WorldRun(start, s, stretches, events, reached, t);
+    }
+
+    /// <summary>Row ids that unlock at <paramref name="level"/> of a skill (a level-up that unlocks something is a decision).</summary>
+    private static List<string> Unlocks(IWorldRates rates, WorldSnapshot s, string skillKey, int level) =>
+        rates.Rows(s, skillKey).Where(x => x.Unlocked && x.LevelRequired == level).Select(x => x.RowId).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// Actions completed over <paramref name="hours"/> of a row: fractional (<c>hours × actions per hour</c>), or with whole
+    /// actions those that finish in the stretch (counting the one in progress).
+    /// </summary>
+    private static double Done(PlanRow? row, double hours, double phase, LoopOptions o)
+    {
+        if (row is null || !(row.ActionsPerHour > 0)) return 0;
+        double a = hours * row.ActionsPerHour;
+        return o.WholeActions ? Math.Floor(phase + a + 1e-9) : a;
+    }
+
+    /// <summary>The share of an action done after <paramref name="actions"/> more (whole numbers land on 0).</summary>
+    private static double NextPhase(double phase, double actions)
+    {
+        double p = phase + actions;
+        double f = p - Math.Floor(p);
+        return f < 1e-9 || 1 - f < 1e-9 ? 0 : f;
     }
 
     /// <summary>Whether an away period starts right at <paramref name="t"/> (so the first choice is what runs through it).</summary>
@@ -209,38 +275,45 @@ public static class EventLoop
     private static PlanRow? Resolve(IReadOnlyList<PlanRow> rows, PlanRow? row) =>
         row is null ? null : rows.FirstOrDefault(r => r.RowId == row.RowId && r.Variant == row.Variant);
 
-    /// <summary>Whether the bank covers another action's inputs (continuous: any of each).</summary>
-    private static bool Runnable(PlanRow row, WorldSnapshot s, LoopOptions o, Func<string, bool> isFree)
+    /// <summary>
+    /// The first input (ordinal) the bank lacks for the rest of the current action (continuous: any of it), or null when
+    /// the row can run.
+    /// </summary>
+    private static string? ShortOf(PlanRow row, WorldSnapshot s, LoopOptions o, Func<string, bool> isFree, double phase)
     {
-        foreach (var (id, perHour) in row.Costs)
+        foreach (var (id, perHour) in row.Costs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             if (!(perHour > 0) || isFree(id)) continue;
             double have = Math.Max(0, Value(s.Bank, id));
-            if (o.WholeActions && row.ActionsPerHour > 0 ? have + 1e-9 < perHour / row.ActionsPerHour : have <= 1e-12) return false;
+            if (o.WholeActions && row.ActionsPerHour > 0 ? have + 1e-9 < perHour / row.ActionsPerHour : have <= 1e-12) return id;
         }
-        return true;
+        return null;
     }
 
     /// <summary>
     /// Hours until a quantity growing at <paramref name="rate"/> per hour gains <paramref name="gap"/>: closed form, or
     /// whole actions rounded up (<c>⌈gap / gain per action⌉ / actions per hour</c>).
     /// </summary>
-    internal static double Until(double gap, double rate, double actionsPerHour, LoopOptions o)
+    /// <remarks>
+    /// <paramref name="phase"/>: the share of the current action already done. With whole actions, XP, items and inputs
+    /// move when an action completes, so the gap counts from the last completed action.
+    /// </remarks>
+    internal static double Until(double gap, double rate, double actionsPerHour, LoopOptions o, double phase = 0)
     {
         if (gap <= 0) return 0;
         if (!(rate > 0)) return double.PositiveInfinity;
         if (!o.WholeActions || !(actionsPerHour > 0)) return gap / rate;
         double perAction = rate / actionsPerHour;
-        return Math.Ceiling(gap / perAction - 1e-9) / actionsPerHour;
+        return Math.Max(0, Math.Ceiling(gap / perAction - 1e-9) - phase) / actionsPerHour;
     }
 
     /// <summary>Hours a stock lasts at <paramref name="perHour"/>: closed form, or whole actions it pays for (rounded down).</summary>
-    internal static double Lasts(double stock, double perHour, double actionsPerHour, LoopOptions o)
+    internal static double Lasts(double stock, double perHour, double actionsPerHour, LoopOptions o, double phase = 0)
     {
         if (!(perHour > 0)) return double.PositiveInfinity;
         if (!o.WholeActions || !(actionsPerHour > 0)) return stock / perHour;
         double perAction = perHour / actionsPerHour;
-        return Math.Floor(stock / perAction + 1e-9) / actionsPerHour;
+        return Math.Max(0, Math.Floor(stock / perAction + 1e-9) - phase) / actionsPerHour;
     }
 
     /// <summary>The goal's measure now and its target.</summary>
@@ -267,8 +340,13 @@ public static class EventLoop
     /// Writes the flows out over <paramref name="hours"/> of <paramref name="row"/> (null: only time passes) and records
     /// the stretch: XP, items made into the bank, inputs out of it (free ones aside), technique XP, currencies earned.
     /// </summary>
-    private static (WorldSnapshot, double) Advance(WorldSnapshot s, WorldSnapshot start, double at, PlanRow? row, double hours, WorldGoal goal, double counter,
-        string entity, Func<string, bool> isFree, List<WorldStretch> stretches, string skillKey, bool online, double from)
+    /// <remarks>
+    /// <paramref name="actions"/>: actions completed in the stretch. Quantities move by them (<c>actions ÷ actions per
+    /// hour</c> hours' worth): the same as <paramref name="hours"/> with fractional actions; with whole actions, only what
+    /// completed actions gave. Rows without an action rate flow by the hour.
+    /// </remarks>
+    private static (WorldSnapshot, double) Advance(WorldSnapshot s, WorldSnapshot start, double at, PlanRow? row, double hours, double actions, WorldGoal goal,
+        double counter, string entity, Func<string, bool> isFree, List<WorldStretch> stretches, string skillKey, bool online, double from)
     {
         var time = start.Time + TimeSpan.FromTicks((long)Math.Round(at * TimeSpan.TicksPerHour));
         if (row is null || hours <= 0)
@@ -280,6 +358,7 @@ public static class EventLoop
             }
             return (s with { Time = time }, counter);
         }
+        if (row.ActionsPerHour > 0) hours = actions / row.ActionsPerHour;
         double xp0 = Value(s.Xp, entity);
         double xp1 = xp0 + row.XpPerHour * hours;
         var xpMap = s.Xp.SetItem(entity, new Flow(xp1, row.XpPerHour));
@@ -308,7 +387,7 @@ public static class EventLoop
             if (perHour * hours is var q and > 0) currencies = currencies.SetItem(id, new Flow(Value(currencies, id) + q, perHour));
         counter += GoalRate(goal, row, entity) * hours * (goal is WorldGoal.Actions or WorldGoal.Made ? 1 : 0);
         stretches.Add(new WorldStretch(skillKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
-            row.ActionsPerHour * hours, gives, costs, online));
+            row.ActionsPerHour > 0 ? actions : 0, gives, costs, online));
         return (s with { Time = time, Xp = xpMap, Bank = bank.ToImmutable(), Techniques = techs, Currencies = currencies }, counter);
     }
 

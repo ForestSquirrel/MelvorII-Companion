@@ -14,7 +14,9 @@ public enum EventKind { RateChange, Decision, Gap }
 /// <list type="number">
 /// <item>level-ups (<see cref="LevelUp"/>), then technique level-ups: what the last action earned;</item>
 /// <item>an input running out (<see cref="InputRunsOut"/>);</item>
-/// <item>the goal being reached (<see cref="GoalReached"/>), so it sees the new level;</item>
+/// <item>lane events (<see cref="LaneEvent"/>: a crop grown, a harvest, a ranching tick), by lane id, then
+/// <see cref="InputAvailable"/> (what a lane brought lets a stalled activity run again);</item>
+/// <item>the goal being reached (<see cref="GoalReached"/>), so it sees the new level and the harvest;</item>
 /// <item>the offline cap (<see cref="OfflineCapReached"/>), an away period starting (<see cref="AwayStarts"/>),
 /// the player coming back (<see cref="SessionStarts"/>);</item>
 /// <item>nothing can run (<see cref="Stuck"/>).</item>
@@ -60,11 +62,34 @@ public sealed record InputRunsOut(string Item) : WorldEvent
     public override string Key => Item;
 }
 
+/// <summary>
+/// An event of a lane (a farming plot, the ranching timers) running on its own clock beside the active action. Lane
+/// events due together fire in lane id order, then by <see cref="Step"/>.
+/// </summary>
+public abstract record LaneEvent(string Lane) : WorldEvent
+{
+    public override int Order => 3;
+    public override string Key => Lane + "|" + Step.ToString("D3", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>Order among one lane's events due together.</summary>
+    protected virtual int Step => 0;
+}
+
+/// <summary>
+/// The stalled activity can run again: what a lane brought (a harvest, a ranching tick) covers another action's
+/// inputs. A decision: the activity resumes unless the policy picks another.
+/// </summary>
+public sealed record InputAvailable(string Item) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 4;
+    public override string Key => Item;
+}
+
 /// <summary>The run's goal is reached.</summary>
 public sealed record GoalReached(string Goal) : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
-    public override int Order => 3;
+    public override int Order => 5;
     public override string Key => Goal;
 }
 
@@ -72,7 +97,7 @@ public sealed record GoalReached(string Goal) : WorldEvent
 public sealed record OfflineCapReached : WorldEvent
 {
     public override EventKind Kind => EventKind.Gap;
-    public override int Order => 4;
+    public override int Order => 6;
     public override string Key => "";
 }
 
@@ -80,7 +105,7 @@ public sealed record OfflineCapReached : WorldEvent
 public sealed record AwayStarts(double Hours) : WorldEvent
 {
     public override EventKind Kind => EventKind.Gap;
-    public override int Order => 5;
+    public override int Order => 7;
     public override string Key => "";
 }
 
@@ -88,7 +113,7 @@ public sealed record AwayStarts(double Hours) : WorldEvent
 public sealed record SessionStarts : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
-    public override int Order => 6;
+    public override int Order => 8;
     public override string Key => "";
 }
 
@@ -96,7 +121,7 @@ public sealed record SessionStarts : WorldEvent
 public sealed record Stuck(string Why) : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
-    public override int Order => 7;
+    public override int Order => 9;
     public override string Key => Why;
 }
 
@@ -167,4 +192,6 @@ public sealed record LoopOptions
     /// <summary>The run stops here even if the goal is not reached.</summary>
     public double HorizonHours { get; init; } = double.PositiveInfinity;
     public int MaxEvents { get; init; } = 20_000;
+    /// <summary>Lanes running beside the active action (farming plots, ranching), on their own clocks.</summary>
+    public IReadOnlyList<ILane> Lanes { get; init; } = [];
 }

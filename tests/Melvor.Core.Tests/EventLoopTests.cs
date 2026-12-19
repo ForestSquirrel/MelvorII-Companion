@@ -254,4 +254,78 @@ public class EventLoopTests
             new LoopOptions { IsFree = _ => true });
         Assert.Equal([("slow", 1, 4), ("fast", 4, 6)], run.Merged().Select(m => (m.RowId!, m.FromLevel, m.ToLevel)).ToList());
     }
+
+    // ---- lanes (Phase 4a) --------------------------------------------------------------------------------------
+
+    /// <summary>A lane that every <see cref="Every"/> hours adds <see cref="Ore"/> ore and <see cref="Xp"/> XP to a skill.</summary>
+    private sealed class Drip(string id, double every, double ore, string skill = "", double xp = 0) : ILane
+    {
+        public string Id => id;
+        public int Fired;
+
+        private sealed record Tick(string L) : LaneEvent(L)
+        {
+            public override EventKind Kind => EventKind.RateChange;
+        }
+
+        // Ticks at every, 2·every, … (a test lane keeps its count itself; real lanes keep theirs in the snapshot).
+        public (double At, LaneEvent Event)? Next(LaneView view) => ((Fired + 1) * every, new Tick(id));
+
+        public LaneOutcome Fire(LaneEvent e, LaneView view)
+        {
+            Fired++;
+            var w = view.World;
+            if (ore > 0) w = w with { Bank = w.Bank.SetItem("ore", new Flow((w.Bank.TryGetValue("ore", out var f) ? f.Value : 0) + ore)) };
+            if (xp > 0) w = w with { Xp = w.Xp.SetItem(skill, new Flow((w.Xp.TryGetValue(skill, out var x) ? x.Value : 0) + xp)) };
+            return new LaneOutcome(w, ImmutableHashSet.Create(WorldInput.Bank));
+        }
+    }
+
+    // A stalled action restarts when a lane brings its input: InputRunsOut, then InputAvailable at the lane's tick.
+    [Fact]
+    public void Lane_brings_inputs_back()
+    {
+        double start = ExperienceTable.XpForLevel(3);
+        var lane = new Drip("drip", 2, 3);
+        var run = EventLoop.Run(At(start, ore: 1), new Rates(), "skill", new WorldGoal.Actions(1e6), new Fixed("fast"),
+            new LoopOptions { Lanes = [lane], HorizonHours = 10 });
+        var outs = run.Events.Where(e => e.Event is InputRunsOut).Select(e => e.Hours).ToList();
+        var backs = run.Events.Where(e => e.Event is InputAvailable).Select(e => e.Hours).ToList();
+        // 1 ore lasts 0.5 h; each tick at 2, 4, 6… brings 3 (1.5 h of work).
+        Assert.Equal(0.5, outs[0], 9);
+        Assert.Equal(2, backs[0], 9);
+        Assert.Equal(3.5, outs[1], 9);
+        Assert.Equal(4, backs[1], 9);
+        // Working hours: 0.5 + 1.5 × 4 (ticks at 2, 4, 6, 8) = 6.5 at 20 actions/h by hour 10.
+        Assert.Equal(20 * 6.5, run.Stretches.Sum(x => x.Actions), 6);
+        Assert.Contains(run.Stretches, x => !x.Running && x.Hours > 0);
+    }
+
+    // XP a lane gives fires level-up events for each level it crosses.
+    [Fact]
+    public void Lane_xp_fires_level_ups()
+    {
+        var lane = new Drip("xp", 1, 0, "S:Other", ExperienceTable.XpForLevel(3));
+        var run = EventLoop.Run(At(0), new Rates(), "skill", new WorldGoal.Xp(Skill, 1e9), new Fixed("slow"),
+            new LoopOptions { Lanes = [lane], HorizonHours = 1.5, IsFree = _ => true });
+        var ups = run.Events.Where(e => e.Event is LevelUp { Skill: "S:Other" }).Select(e => ((LevelUp)e.Event).Level).ToList();
+        Assert.Equal([2, 3], ups);
+        Assert.All(run.Events.Where(e => e.Event is LevelUp { Skill: "S:Other" }), e => Assert.Equal(1, e.Hours, 9));
+    }
+
+    // Whole actions stay whole when a lane event cuts into an action: level-ups land where they would without lanes.
+    [Fact]
+    public void Whole_actions_survive_lane_interruptions()
+    {
+        var goal = new WorldGoal.Xp(Skill, ExperienceTable.XpForLevel(6));
+        var o = new LoopOptions { WholeActions = true, IsFree = _ => true };
+        var plain = EventLoop.Run(At(0), new Rates(), "skill", goal, new Fixed("slow"), o);
+        var cut = EventLoop.Run(At(0), new Rates(), "skill", goal, new Fixed("slow"), o with { Lanes = [new Drip("noop", 0.0137, 0)] });
+        var a = plain.Events.Where(e => e.Event is LevelUp or GoalReached).Select(e => e.Hours).ToList();
+        var b = cut.Events.Where(e => e.Event is LevelUp or GoalReached).Select(e => e.Hours).ToList();
+        Assert.True(a.Count == b.Count, string.Join(", ", cut.Events.Where(e => e.Event is not LaneEvent).Select(e => $"{e.Hours:0.####} {e.Event}")));
+        for (int i = 0; i < a.Count; i++) Assert.Equal(a[i], b[i], 9);
+        Assert.Equal(plain.Hours, cut.Hours, 9);
+        Assert.True(cut.Events.Count(e => e.Event is LaneEvent) > 100);
+    }
 }
