@@ -8,7 +8,19 @@ public sealed record FarmingResult(
     string RecipeId, string Name, string? Icon, string? Category, int LevelRequired, bool Unlocked,
     double HoursPerCycle, int Harvests, double ProductPerHarvest, double Adjustment, double DoublingChance,
     double XpPerHarvest, double XpPerHourPerPlot, double ProductPerHourPerPlot, int PlotsInCategory,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown)
+{
+    /// <summary>One planting's timers, in hours: growing, each regrow, and (flowers) giving the bonus once grown.</summary>
+    public double GrowHours { get; init; }
+    public double RegrowHours { get; init; }
+    public int Regrows { get; init; }
+    public double GrownHours { get; init; }
+    /// <summary>The harvested item (null: a flower).</summary>
+    public string? ProductItem { get; init; }
+    /// <summary>Items one planting spends (seeds after preservation, and the compost when composted), expected.</summary>
+    public IReadOnlyDictionary<string, double> PerPlanting { get; init; } = new Dictionary<string, double>();
+    public bool IsFlower { get; init; }
+}
 
 /// <summary>
 /// Farming, ported from FarmingActionStats / ActiveFarmingPlot (0.11.6), per plot. One planting grows
@@ -161,7 +173,11 @@ public static class Farming
 
         int lvl = ActionCtx.LevelRequired(recipe, Entity);
         return new FarmingResult(recipe.Id, recipe.DisplayName ?? recipe.Id, recipe.Icon, cat?.DisplayName, lvl, level >= lvl,
-            cycleMs / 3_600_000, harvests, product, adjustment, dbl, xp, cyclesPerHour * harvests * xp, perHour, plots.Count, items, costs, a.Breakdown);
+            cycleMs / 3_600_000, harvests, product, adjustment, dbl, xp, cyclesPerHour * harvests * xp, perHour, plots.Count, items, costs, a.Breakdown)
+        {
+            GrowHours = grow / 3_600_000, RegrowHours = regrowI / 3_600_000, Regrows = regrows, GrownHours = grown / 3_600_000, ProductItem = productItem,
+            PerPlanting = costs.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Sum(c => c.PerAction), StringComparer.Ordinal),
+        };
     }
 
     /// <summary>A flower row: no harvest (no product, no XP); cycle = grow + grown, bonus uptime over a replanting cycle.</summary>
@@ -196,6 +212,10 @@ public static class Farming
             }
         int lvl = ActionCtx.LevelRequired(recipe, Entity);
         return new FarmingResult(recipe.Id, recipe.DisplayName ?? recipe.Id, recipe.Icon, cat?.DisplayName, lvl, level >= lvl,
-            cycle / 3_600_000, 0, 0, 1, 0, 0, 0, 0, plots.Count, [], costs, a.Breakdown);
+            cycle / 3_600_000, 0, 0, 1, 0, 0, 0, 0, plots.Count, [], costs, a.Breakdown)
+        {
+            GrowHours = grow / 3_600_000, GrownHours = grown / 3_600_000, IsFlower = true,
+            PerPlanting = costs.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Sum(c => c.PerAction), StringComparer.Ordinal),
+        };
     }
 }

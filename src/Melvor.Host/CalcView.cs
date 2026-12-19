@@ -116,6 +116,24 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return (p.Mods, p.State);
     }
 
+    /// <summary>
+    /// One planting of a Farming recipe for the player in <paramref name="world"/>: its modifiers (with the flowers the
+    /// snapshot's plots grow), Farming level, the compost and watering given. Null when the recipe is unknown.
+    /// </summary>
+    internal (FarmingResult Result, PlayerState? State)? FarmRecipe(WorldSnapshot world, string recipeId, string? compost, bool water)
+    {
+        if (lk.Data.Get("FarmingRecipe", recipeId) is not { } recipe) return null;
+        var (mods, state) = Load(world);
+        var flowers = Farming.FlowersFromSave(lk.Data, world.Plots.Values, mods);
+        if (flowers.Count > 0)
+        {
+            mods = Copy(mods);
+            foreach (var f in flowers)
+                mods.Add(new ModifierSource("Flower", f.Label), f.Recipe.Json.GetProperty("BonusesWhenGrown"), f.Multiplier);
+        }
+        return (Farming.Calculate(lk.Data, recipe, mods, Level(state, Farming.Entity), compost, water), state);
+    }
+
     /// <summary>A copy of the player's modifiers to add calculator options (bait…) to.</summary>
     private static ModifierSet Copy(ModifierSet mods)
     {

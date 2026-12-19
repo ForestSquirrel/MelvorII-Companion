@@ -217,7 +217,8 @@ switch (cmd)
         foreach (var (tree, effects) in Melvor.Core.Saves.WoodcuttingReader.ReadOvergrowth(save))
             Console.WriteLine($"overgrowth {tree}: {string.Join(", ", effects.Select(kv => $"{kv.Key}={kv.Value}"))}");
         foreach (var fp in Melvor.Core.Saves.FarmingReader.ReadFarmingPlots(save))
-            Console.WriteLine($"farming plot {fp.Plot}: state={fp.State} recipe={fp.Recipe ?? "-"} left={fp.TicksLeft / 60.0 / 3600:0.##} h of {fp.WaitTicks / 60.0 / 3600:0.##} h");
+            Console.WriteLine($"farming plot {fp.Plot}: state={fp.State} recipe={fp.Recipe ?? "-"} left={fp.TicksLeft / 60.0 / 3600:0.##} h of {fp.WaitTicks / 60.0 / 3600:0.##} h" +
+                $" regrows={fp.RegrowsLeft} product={fp.Product ?? "-"}×{fp.ProductQuantity} selected={fp.Selected ?? "-"} auto plant/harvest={fp.AutoPlant}/{fp.AutoHarvest} compost={fp.Compost ?? "-"}");
         foreach (var re in Melvor.Core.Saves.RareEventsReader.ReadRareEvents(save).Where(x => x.EventId is not null || x.TimerRunning))
             Console.WriteLine($"rare events {re.EntityId}: active={re.EventId ?? "-"} activated={re.IsActivated} charges={re.ChargesLeft} timer={(re.TimerRunning ? "running" : "stopped")} {re.TicksLeft}/{re.WaitTicks}");
         var bank = Melvor.Core.Saves.BankReader.ReadBank(save);
