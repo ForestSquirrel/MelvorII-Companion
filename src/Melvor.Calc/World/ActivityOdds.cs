@@ -1,0 +1,115 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using Melvor.Calc.Planning;
+using Melvor.Core.Data;
+using Melvor.Core.Saves;
+
+namespace Melvor.Calc.World;
+
+/// <summary>
+/// An activity's stochastic outcomes beyond its expected flows (EVENT_WORLD_MODEL §4.3, odds): the mean quantity of one
+/// drop of each item (so a drop's arrival rate is its expected items per hour ÷ this) and deaths per hour. Measured from a
+/// tick simulator for one loadout over <see cref="Hours"/> simulated hours (0: nothing measured).
+/// </summary>
+/// <remarks>
+/// <see cref="DeathTime"/>: when deaths come from damage wearing health down (Thieving without enough food), the time from
+/// full health to a death is close to fixed, not exponential (Phase 5 gate): it is then the measured time's mean and
+/// variance, and a death is forked once per offline gap on that distribution. Null: deaths are rare and memoryless (a
+/// competing rate, <see cref="DeathsPerHour"/>).
+/// </remarks>
+public sealed record ActivityOdds(IReadOnlyDictionary<string, double> MeanQuantity, double DeathsPerHour, double Hours = 0, int Deaths = 0,
+    TimeDist? DeathTime = null)
+{
+    public static readonly ActivityOdds None = new(new Dictionary<string, double>(), 0);
+
+    /// <summary>The chance of a death within <paramref name="hours"/> of starting at full health.</summary>
+    public double DiedBy(double hours) =>
+        DeathTime is { } d ? d.Cdf(hours) : DeathsPerHour > 0 ? -double.ExpM1(-DeathsPerHour * Math.Max(0, hours)) : 0;
+
+    /// <summary>Items one drop gives on average (1 when never seen).</summary>
+    public double Quantity(string item) => MeanQuantity.TryGetValue(item, out var q) && q > 0 ? q : 1;
+
+    /// <summary>Drop arrivals per hour of <paramref name="item"/> given its expected items per hour.</summary>
+    public double DropRate(string item, double itemsPerHour) => itemsPerHour > 0 ? itemsPerHour / Quantity(item) : 0;
+}
+
+/// <summary>The odds of a running activity (a calculator row of a skill) in a snapshot.</summary>
+public interface IWorldOdds
+{
+    ActivityOdds Odds(WorldSnapshot world, string skillKey, PlanRow row);
+}
+
+/// <summary>No odds beyond the flows: every drop is one item, nobody dies.</summary>
+public sealed class NoOdds : IWorldOdds
+{
+    public static readonly NoOdds Instance = new();
+    public ActivityOdds Odds(WorldSnapshot world, string skillKey, PlanRow row) => ActivityOdds.None;
+}
+
+/// <summary>
+/// Odds from the tick simulators (Thieving, Hunting; others: <see cref="ActivityOdds.None"/>), run once per loadout and
+/// cached: seeded runs of <paramref name="hours"/> ÷ <paramref name="runs"/> simulated hours each with unlimited supplies,
+/// until <paramref name="hours"/> are simulated or <paramref name="deaths"/> deaths seen (a run ends early on a death, and a
+/// new one starts from full health). Deaths per hour is deaths over hours at risk (the exponential's estimate); when at
+/// least 90% of at least 20 runs ended in a death, the death time's mean and variance are kept too (<see cref="ActivityOdds.DeathTime"/>).
+/// The mean quantity of a drop is items gained over drops seen. The cache key is what the simulator reads from the snapshot for the
+/// row: the skill's and Hitpoints' levels, the food, the skill's toolbelt and the row's rates.
+/// </summary>
+public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int seed = 1, int deaths = 400) : IWorldOdds
+{
+    private readonly ConcurrentDictionary<string, ActivityOdds> _cache = new(StringComparer.Ordinal);
+
+    public int Measured { get; private set; }
+
+    public ActivityOdds Odds(WorldSnapshot world, string skillKey, PlanRow row)
+    {
+        if (WorldSims.EntityOf(skillKey) is not { } entity) return ActivityOdds.None;
+        string key = Key(world, skillKey, entity, row);
+        return _cache.GetOrAdd(key, _ => Measure(world, skillKey, row));
+    }
+
+    private static string Key(WorldSnapshot world, string skillKey, string entity, PlanRow row)
+    {
+        int Lv(string e) => ExperienceTable.LevelFromXp(world.Xp.TryGetValue(e, out var f) ? f.Value : 0);
+        string belt = world.Toolbelts.TryGetValue(entity, out var b) ? string.Join(",", b.Select(kv => kv.Key + "=" + kv.Value.Item)) : "";
+        return string.Join("|", skillKey, row.RowId, row.Variant, Lv(entity), Lv("MelvorBase:Hitpoints"), world.Food.GetValueOrDefault(entity), belt,
+            row.XpPerHour.ToString("R", CultureInfo.InvariantCulture), row.ActionsPerHour.ToString("R", CultureInfo.InvariantCulture));
+    }
+
+    private ActivityOdds Measure(WorldSnapshot world, string skillKey, PlanRow row)
+    {
+        Measured++;
+        double atRisk = 0;
+        int died = 0;
+        var gained = new Dictionary<string, double>(StringComparer.Ordinal);
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        var deathTimes = new List<double>();
+        int started = 0;
+        for (int i = 0; atRisk < hours * (1 - 1e-9) && died < deaths && i < 100_000; i++)
+        {
+            var build = WorldSims.Build(data, world, skillKey, new SimLoadout(row.RowId, Unlimited: true),
+                new SimStop(StopKind.Hours, Math.Min(hours / runs, hours - atRisk)), seed + i);
+            if (build is null) return ActivityOdds.None;
+            var r = build.Sim.Run();
+            started++;
+            atRisk += r.Hours;
+            int d = r.Occurrences.GetValueOrDefault("death");
+            died += d;
+            if (d > 0) deathTimes.Add(r.Hours);
+            foreach (var (id, n) in r.Occurrences)
+                if (id != "death" && r.Gained.TryGetValue(id, out var q))
+                {
+                    gained[id] = gained.GetValueOrDefault(id) + q;
+                    seen[id] = seen.GetValueOrDefault(id) + n;
+                }
+        }
+        var mean = seen.Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => gained[kv.Key] / kv.Value, StringComparer.Ordinal);
+        TimeDist? deathTime = null;
+        if (deathTimes.Count >= 20 && deathTimes.Count >= 0.9 * started)
+        {
+            double m = deathTimes.Average();
+            deathTime = new TimeDist(m, deathTimes.Sum(x => (x - m) * (x - m)) / (deathTimes.Count - 1));
+        }
+        return new ActivityOdds(mean, atRisk > 0 ? died / atRisk : 0, atRisk, died, deathTime);
+    }
+}

@@ -120,7 +120,7 @@ public static class Competing
         if (!(total > 0) || !(hours > 0)) return new ForkOdds(each, 1, 0);
         double some = double.IsPositiveInfinity(hours) ? 1 : -double.ExpM1(-total * hours);
         for (int i = 0; i < each.Length; i++) each[i] = rates[i] / total * some;
-        return new ForkOdds(each, 1 - some, ArrivalGivenBefore(total, hours));
+        return new ForkOdds(each, 1 - some, ArrivalGivenBefore(total, hours), ArrivalVarianceGivenBefore(total, hours));
     }
 
     /// <summary>E[τ | τ &lt; T] for τ ~ Exp(λ): 1/λ − T/(e^(λT) − 1); T/2 at λT → 0, 1/λ at T → ∞.</summary>
@@ -131,13 +131,26 @@ public static class Competing
         if (x < 1e-5) return hours * (0.5 - x / 12);
         return 1 / rate - hours / double.ExpM1(x);
     }
+
+    /// <summary>
+    /// Var[τ | τ &lt; T] for τ ~ Exp(λ): 1/λ² − T²·e^(λT)/(e^(λT) − 1)²; T²/12 at λT → 0 (uniform), 1/λ² at T → ∞.
+    /// </summary>
+    public static double ArrivalVarianceGivenBefore(double rate, double hours)
+    {
+        if (double.IsPositiveInfinity(hours)) return 1 / (rate * rate);
+        double x = rate * hours;
+        if (x < 1e-2) return hours * hours * (1.0 / 12 - x * x / 240);
+        double v = 1 / (rate * rate) - hours * hours / (double.ExpM1(x) * -double.ExpM1(-x));
+        return Math.Max(0, v);
+    }
 }
 
 /// <summary>
 /// The odds of a fork: <see cref="Each"/>[i] that stochastic event i comes first, <see cref="None"/> that none comes
-/// before the deterministic event, and <see cref="ArrivalHours"/> the expected arrival given one does.
+/// before the deterministic event, and <see cref="ArrivalHours"/> the expected arrival given one does (with its variance,
+/// <see cref="ArrivalVariance"/>).
 /// </summary>
-public sealed record ForkOdds(IReadOnlyList<double> Each, double None, double ArrivalHours);
+public sealed record ForkOdds(IReadOnlyList<double> Each, double None, double ArrivalHours, double ArrivalVariance = 0);
 
 /// <summary>
 /// A completion time as mean and variance, fitted to a gamma for quantiles (EVENT_WORLD_MODEL §4.8: quantiles do not add
@@ -195,6 +208,16 @@ public readonly record struct TimeDist(double Mean, double Variance)
     }
 
     public double Quantile(LuckLevel level) => Quantile(level.Quantile());
+
+    /// <summary>The chance the time is at most <paramref name="hours"/>, from the same gamma (a step at a fixed time).</summary>
+    public double Cdf(double hours)
+    {
+        if (double.IsPositiveInfinity(Mean)) return 0;
+        if (!(Mean > 0) || IsFixed) return hours >= Mean ? 1 : 0;
+        if (hours <= 0) return 0;
+        double shape = Mean * Mean / Variance, scale = Variance / Mean;
+        return SpecialFunctions.GammaP(shape, hours / scale);
+    }
 }
 
 /// <summary>Log-gamma and the regularized incomplete gamma function with its inverse (after Numerical Recipes, 3rd ed. §6.1–6.2).</summary>

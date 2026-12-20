@@ -64,6 +64,28 @@ public sealed record InputRunsOut(string Item) : WorldEvent
 }
 
 /// <summary>
+/// A stochastic drop that matters to a decision (a watched item, the goal's item) arrived: <paramref name="Quantity"/>
+/// (the drop's mean quantity) goes into the bank. Forked, never in a deterministic batch.
+/// </summary>
+public sealed record RareDrop(string Item, double Quantity) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 2;
+    public override string Key => "drop|" + Item;
+}
+
+/// <summary>
+/// The player died doing <paramref name="Skill"/>'s activity (Thieving): the activity stops. Online the player starts
+/// again at once; in an offline gap nothing runs until they are back. Forked.
+/// </summary>
+public sealed record Died(string Skill) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 2;
+    public override string Key => "died|" + Skill;
+}
+
+/// <summary>
 /// An event of a lane (a farming plot, the ranching timers) running on its own clock beside the active action. Lane
 /// events due together fire in lane id order, then by <see cref="Step"/>.
 /// </summary>

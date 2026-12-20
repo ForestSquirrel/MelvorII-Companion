@@ -73,183 +73,322 @@ public static class EventLoop
 
     public static WorldRun Run(WorldSnapshot start, IWorldRates rates, string skillKey, WorldGoal goal, IActivityPolicy policy, LoopOptions? options = null)
     {
-        var o = options ?? new LoopOptions();
-        var isFree = o.IsFree ?? (_ => false);
-        var stretches = new List<WorldStretch>();
-        var events = new List<TimedEvent>();
-        var none = ImmutableHashSet<WorldInput>.Empty;
-        string? entity = rates.SkillEntity(skillKey);
-        if (entity is null)
+        var r = new Runner(start, rates, skillKey, goal, policy, options ?? new LoopOptions());
+        while (r.Prepare() is { } next) r.Apply(next);
+        return r.Result();
+    }
+
+    /// <summary>
+    /// The next step of a run: <see cref="Dt"/> hours to the earliest deterministic events (<see cref="Batch"/>, in tie
+    /// order), whether the activity runs until then, and the input it lacked at the start (null: none).
+    /// </summary>
+    internal sealed record Step(double Dt, IReadOnlyList<WorldEvent> Batch, bool Running, string? Short, LaneView View);
+
+    /// <summary>
+    /// One run of the loop as a resumable state: <see cref="Prepare"/> finds the next step, <see cref="Apply"/> takes it.
+    /// Between the two, a forked run (<see cref="ForkLoop"/>) may copy the state (<see cref="Clone"/>), write the flows
+    /// out part of the way (<see cref="AdvanceBy"/>) and fire a stochastic event there (<see cref="Inject"/>).
+    /// </summary>
+    internal sealed class Runner
+    {
+        public WorldSnapshot Start { get; }
+        public IWorldRates Rates { get; set; }
+        public string SkillKey { get; }
+        public WorldGoal Goal { get; }
+        public IActivityPolicy Policy { get; private set; }
+        public LoopOptions O { get; }
+        public string? Entity { get; }
+        private readonly Func<string, bool> _isFree;
+        private readonly Dictionary<string, ILane> _lanes;
+        private List<WorldStretch> _stretches = [];
+        private List<TimedEvent> _events = [];
+        public WorldSnapshot S { get; private set; }
+        public double T { get; private set; }
+        public double Counter { get; private set; }
+        private double _phase;
+        private Session _session;
+        private IReadOnlyList<PlanRow> _rows = [];
+        public PlanRow? Row { get; private set; }
+        public bool Reached { get; private set; }
+        public bool Finished { get; private set; }
+        private int _guard;
+
+        public bool Online => _session.Online;
+
+        /// <summary>Which away period the run is in or last left (counts away periods started).</summary>
+        public int GapIndex => _session.NextAway;
+
+        /// <summary>In an offline gap: the run hour the activity stops running (the return or the offline cap); NaN online.</summary>
+        public double GapRunsUntil => _session.Online ? double.NaN
+            : _session.Capped ? T : Math.Min(_session.GapEnd, _session.GapStart + O.OfflineCapHours);
+
+        /// <summary>
+        /// For a forked run: whether a stochastic event can still come for the running activity, so a step with no
+        /// deterministic event is open-ended instead of stuck.
+        /// </summary>
+        public Func<Runner, bool>? StochasticPending { get; set; }
+
+        /// <summary>Recomputes the rows (after <see cref="Rates"/> changed) and keeps the current activity.</summary>
+        public void Refresh()
         {
-            events.Add(new TimedEvent(0, new Stuck($"unknown skill {skillKey}"), none));
-            return new WorldRun(start, start, stretches, events, false, 0);
+            _rows = Rates.Rows(S, SkillKey);
+            Row = Resolve(_rows, Row);
         }
-        var lanes = o.Lanes.ToDictionary(l => l.Id, StringComparer.Ordinal);
+        public IReadOnlyList<TimedEvent> Events => _events;
 
-        var s = start;
-        double t = 0, counter = 0;
-        // Whole actions: the share of the current action already done (XP comes at its end).
-        double phase = 0;
-        var session = new Session(true, false, double.NaN, double.NaN, 0);
-        var rows = rates.Rows(s, skillKey);
-        var row = policy.Choose(new Choice(s, 0, skillKey, rows, null, [], LeavingAt(o, session, 0)));
-        bool reached = false;
-
-        for (int guard = 0; ; guard++)
+        public Runner(WorldSnapshot start, IWorldRates rates, string skillKey, WorldGoal goal, IActivityPolicy policy, LoopOptions o)
         {
-            if (guard > o.MaxEvents)
+            Start = S = start;
+            Rates = rates;
+            SkillKey = skillKey;
+            Goal = goal;
+            Policy = policy;
+            O = o;
+            _isFree = o.IsFree ?? (_ => false);
+            _lanes = o.Lanes.ToDictionary(l => l.Id, StringComparer.Ordinal);
+            _session = new Session(true, false, double.NaN, double.NaN, 0);
+            Entity = rates.SkillEntity(skillKey);
+            if (Entity is null)
             {
-                events.Add(new TimedEvent(t, new Stuck("too many events"), none));
-                break;
+                _events.Add(new TimedEvent(0, new Stuck($"unknown skill {skillKey}"), ImmutableHashSet<WorldInput>.Empty));
+                Finished = true;
+                return;
             }
-            // A rounding sliver under the next level is that level (the planner's rule).
-            double xp = Value(s.Xp, entity);
-            int level = Level(xp);
-            if (level < Planner.LevelCap && ExperienceTable.XpForLevel(level + 1) is var edge && edge - xp <= 1e-9 * edge)
-            {
-                s = s with { Xp = s.Xp.SetItem(entity, new Flow(edge, 0)) };
-                rows = rates.Rows(s, skillKey);
-                row = Resolve(rows, row);
-                continue;
-            }
-            if (Progress(goal, s, counter) is var (gv, target) && target - gv <= 1e-9 * Math.Max(1, Math.Abs(target)))
-            {
-                events.Add(new TimedEvent(t, new GoalReached(goal.Name), none));
-                reached = true;
-                break;
-            }
-            if (t >= o.HorizonHours) break;
+            _rows = rates.Rows(S, skillKey);
+            Row = policy.Choose(new Choice(S, 0, skillKey, _rows, null, [], LeavingAt(o, _session, 0)));
+        }
 
-            string? short0 = row is null ? null : ShortOf(row, s, o, isFree, phase);
-            bool running = row is not null && !(session is { Online: false, Capped: true }) && short0 is null;
-            if (!running) phase = 0;
-            var due = new List<(double Dt, WorldEvent Event)>();
-            if (running)
+        private Runner(Runner r)
+        {
+            Start = r.Start; Rates = r.Rates; SkillKey = r.SkillKey; Goal = r.Goal; Policy = r.Policy.Branch(); O = r.O; Entity = r.Entity;
+            _isFree = r._isFree; _lanes = r._lanes; _stretches = [.. r._stretches]; _events = [.. r._events];
+            S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
+            Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending;
+        }
+
+        /// <summary>An independent copy (a branch of a fork).</summary>
+        public Runner Clone() => new(this);
+
+        public WorldRun Result() => new(Start, S, _stretches, _events, Reached, T);
+
+        /// <summary>A key equal for runners in the same state (snapshot, time, activity, session, goal count, action phase).</summary>
+        public string StateKey() => string.Join("|", S.Hash, T.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+            Row?.RowId, Row?.Variant, _session, Counter.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+            _phase.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Reached, Finished);
+
+        /// <summary>
+        /// The next step, or null when the run is over (goal reached, horizon, nothing can run, too many events). The horizon
+        /// coming before the next event writes the flows out to it here.
+        /// </summary>
+        public Step? Prepare()
+        {
+            var none = ImmutableHashSet<WorldInput>.Empty;
+            string entity = Entity!;
+            while (!Finished)
             {
-                var r = row!;
-                double aph = r.ActionsPerHour;
-                if (level < Planner.LevelCap && r.XpPerHour > 0)
-                    due.Add((Until(ExperienceTable.XpForLevel(level + 1) - xp, r.XpPerHour, aph, o, phase), new LevelUp(entity, level + 1, [])));
-                foreach (var (tid, perHour) in r.Progress ?? new Dictionary<string, double>())
+                if (_guard++ > O.MaxEvents)
                 {
-                    if (!(perHour > 0) || (o.Techniques == TechniqueEvents.GoalOnly && !(goal is WorldGoal.Technique g && g.Id == tid))) continue;
-                    int cap = rates.TechniqueCap(tid);
-                    double tx = Value(s.Techniques, tid);
-                    int tl = MoreProgressReader.TechniqueLevel(tx, cap);
-                    if (tl < cap) due.Add((Until(MoreProgressReader.TechniqueXpFor(tl + 1) - tx, perHour, aph, o, phase), new TechniqueLevelUp(tid, tl + 1)));
+                    _events.Add(new TimedEvent(T, new Stuck("too many events"), none));
+                    Finished = true;
+                    break;
                 }
-                double goalRate = GoalRate(goal, r, entity);
-                if (goalRate > 0 && Progress(goal, s, counter) is var (v, want))
-                    due.Add((Until(want - v, goalRate, aph, o, phase), new GoalReached(goal.Name)));
-                foreach (var (id, perHour) in r.Costs)
-                    if (perHour > 0 && !isFree(id))
-                        due.Add((Lasts(Math.Max(0, Value(s.Bank, id)), perHour, aph, o, phase), new InputRunsOut(id)));
-            }
-            var view = new LaneView(s, t, start.Time, session.Online);
-            // Past the offline cap no game ticks run: lanes stand still until the player is back.
-            foreach (var lane in session is { Online: false, Capped: true } ? [] : o.Lanes)
-                if (lane.Next(view) is { } next)
-                    due.Add((Math.Max(0, next.At - t), next.Event));
-            if (session.Online && session.NextAway < o.Away.Count)
-                due.Add((Math.Max(0, o.Away[session.NextAway].Start - t), new AwayStarts(o.Away[session.NextAway].Hours)));
-            if (!session.Online)
-            {
-                due.Add((Math.Max(0, session.GapEnd - t), new SessionStarts()));
-                if (!session.Capped && session.GapStart + o.OfflineCapHours < session.GapEnd)
-                    due.Add((Math.Max(0, session.GapStart + o.OfflineCapHours - t), new OfflineCapReached()));
-            }
-            if (double.IsFinite(o.HorizonHours) && due.Count > 0 && due.Min(d => d.Dt) > o.HorizonHours - t)
-            {
-                // The horizon comes first: write the flows out to it and stop there.
-                double h = o.HorizonHours - t;
-                (s, counter) = Advance(s, start, t + h, running ? row : null, h, Done(running ? row : null, h, phase, o), goal, counter, entity, isFree, stretches, skillKey, session.Online, t);
-                t += h;
-                break;
-            }
-            if (due.Count == 0)
-            {
-                events.Add(new TimedEvent(t, new Stuck(row is null ? "no usable action" : $"{row.Name} cannot run"), none));
-                break;
-            }
+                // A rounding sliver under the next level is that level (the planner's rule).
+                double xp = Value(S.Xp, entity);
+                int level = Level(xp);
+                if (level < Planner.LevelCap && ExperienceTable.XpForLevel(level + 1) is var edge && edge - xp <= 1e-9 * edge)
+                {
+                    S = S with { Xp = S.Xp.SetItem(entity, new Flow(edge, 0)) };
+                    _rows = Rates.Rows(S, SkillKey);
+                    Row = Resolve(_rows, Row);
+                    continue;
+                }
+                if (Progress(Goal, S, Counter) is var (gv, target) && target - gv <= 1e-9 * Math.Max(1, Math.Abs(target)))
+                {
+                    _events.Add(new TimedEvent(T, new GoalReached(Goal.Name), none));
+                    Reached = true;
+                    Finished = true;
+                    break;
+                }
+                if (T >= O.HorizonHours) { Finished = true; break; }
 
-            double dt = due.Min(d => d.Dt);
-            var batch = due.Where(d => d.Dt - dt <= TieTolerance * Math.Max(1, dt)).Select(d => d.Event).ToList();
-            batch.Sort(WorldEvent.Compare);
-            (s, counter) = Advance(s, start, t + dt, running ? row : null, dt, Done(running ? row : null, dt, phase, o), goal, counter, entity, isFree, stretches, skillKey, session.Online, t);
-            if (running) phase = NextPhase(phase, dt * row!.ActionsPerHour);
-            t += dt;
+                string? short0 = Row is null ? null : ShortOf(Row, S, O, _isFree, _phase);
+                bool running = Row is not null && !(_session is { Online: false, Capped: true }) && short0 is null;
+                if (!running) _phase = 0;
+                var due = new List<(double Dt, WorldEvent Event)>();
+                if (running)
+                {
+                    var r = Row!;
+                    double aph = r.ActionsPerHour;
+                    if (level < Planner.LevelCap && r.XpPerHour > 0)
+                        due.Add((Until(ExperienceTable.XpForLevel(level + 1) - xp, r.XpPerHour, aph, O, _phase), new LevelUp(entity, level + 1, [])));
+                    foreach (var (tid, perHour) in r.Progress ?? new Dictionary<string, double>())
+                    {
+                        if (!(perHour > 0) || (O.Techniques == TechniqueEvents.GoalOnly && !(Goal is WorldGoal.Technique g && g.Id == tid))) continue;
+                        int cap = Rates.TechniqueCap(tid);
+                        double tx = Value(S.Techniques, tid);
+                        int tl = MoreProgressReader.TechniqueLevel(tx, cap);
+                        if (tl < cap) due.Add((Until(MoreProgressReader.TechniqueXpFor(tl + 1) - tx, perHour, aph, O, _phase), new TechniqueLevelUp(tid, tl + 1)));
+                    }
+                    double goalRate = GoalRate(Goal, r, entity);
+                    if (goalRate > 0 && Progress(Goal, S, Counter) is var (v, want))
+                        due.Add((Until(want - v, goalRate, aph, O, _phase), new GoalReached(Goal.Name)));
+                    foreach (var (id, perHour) in r.Costs)
+                        if (perHour > 0 && !_isFree(id))
+                            due.Add((Lasts(Math.Max(0, Value(S.Bank, id)), perHour, aph, O, _phase), new InputRunsOut(id)));
+                }
+                var view = new LaneView(S, T, Start.Time, _session.Online);
+                // Past the offline cap no game ticks run: lanes stand still until the player is back.
+                foreach (var lane in _session is { Online: false, Capped: true } ? [] : O.Lanes)
+                    if (lane.Next(view) is { } next)
+                        due.Add((Math.Max(0, next.At - T), next.Event));
+                if (_session.Online && _session.NextAway < O.Away.Count)
+                    due.Add((Math.Max(0, O.Away[_session.NextAway].Start - T), new AwayStarts(O.Away[_session.NextAway].Hours)));
+                if (!_session.Online)
+                {
+                    due.Add((Math.Max(0, _session.GapEnd - T), new SessionStarts()));
+                    if (!_session.Capped && _session.GapStart + O.OfflineCapHours < _session.GapEnd)
+                        due.Add((Math.Max(0, _session.GapStart + O.OfflineCapHours - T), new OfflineCapReached()));
+                }
+                if (double.IsFinite(O.HorizonHours) && due.Count > 0 && due.Min(d => d.Dt) > O.HorizonHours - T)
+                {
+                    // The horizon comes first: write the flows out to it and stop there.
+                    AdvanceBy(O.HorizonHours - T, running);
+                    Finished = true;
+                    break;
+                }
+                if (due.Count == 0 && running && StochasticPending?.Invoke(this) == true)
+                    // Only stochastic events can come (a forked drop the goal waits for): a step to the horizon, or open-ended.
+                    return new Step(double.IsFinite(O.HorizonHours) ? O.HorizonHours - T : double.PositiveInfinity, [], running, short0, view);
+                if (due.Count == 0)
+                {
+                    _events.Add(new TimedEvent(T, new Stuck(Row is null ? "no usable action" : $"{Row.Name} cannot run"), none));
+                    Finished = true;
+                    break;
+                }
 
-            bool wasOnline = session.Online;
+                double dt = due.Min(d => d.Dt);
+                var batch = due.Where(d => d.Dt - dt <= TieTolerance * Math.Max(1, dt)).Select(d => d.Event).ToList();
+                batch.Sort(WorldEvent.Compare);
+                return new Step(dt, batch, running, short0, view);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Writes the flows out over <paramref name="hours"/> (no event fires): the activity runs if <paramref name="running"/>.
+        /// A fork uses it to move to a stochastic arrival inside a step; the step's own events are then found again.
+        /// </summary>
+        public void AdvanceBy(double hours, bool running)
+        {
+            var row = running ? Row : null;
+            (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, Done(row, hours, _phase, O), Goal, Counter, Entity!, _isFree, _stretches, SkillKey, _session.Online, T);
+            if (row is not null) _phase = NextPhase(_phase, hours * row.ActionsPerHour);
+            T += hours;
+        }
+
+        /// <summary>Takes a step: writes the flows out to its events, runs their handlers in tie order, lets the policy choose.</summary>
+        public void Apply(Step step)
+        {
+            var none = ImmutableHashSet<WorldInput>.Empty;
+            string entity = Entity!;
+            double dt = step.Dt;
+            var batch = step.Batch;
+            bool running = step.Running;
+            string? short0 = step.Short;
+            var view = step.View;
+            AdvanceBy(dt, running);
+
+            bool wasOnline = _session.Online;
             var fired = new List<WorldEvent>();
-            var levelsBefore = s.Xp.ToDictionary(kv => kv.Key, kv => Level(kv.Value.Value), StringComparer.Ordinal);
+            var levelsBefore = S.Xp.ToDictionary(kv => kv.Key, kv => Level(kv.Value.Value), StringComparer.Ordinal);
             var laneSkills = new HashSet<string>(StringComparer.Ordinal);
             foreach (var e in batch)
             {
                 IReadOnlySet<WorldInput> touched;
                 bool done = false;
-                if (e is LaneEvent le && lanes.TryGetValue(le.Lane, out var lane))
+                if (e is LaneEvent le && _lanes.TryGetValue(le.Lane, out var lane))
                 {
-                    var before = s.Xp;
-                    var outcome = lane.Fire(le, new LaneView(s, t, start.Time, session.Online));
-                    s = outcome.World;
+                    var before = S.Xp;
+                    var outcome = lane.Fire(le, new LaneView(S, T, Start.Time, _session.Online));
+                    S = outcome.World;
                     touched = outcome.Touched;
-                    foreach (var (k, f) in s.Xp)
+                    foreach (var (k, f) in S.Xp)
                         if (!before.TryGetValue(k, out var b0) || b0.Value != f.Value) laneSkills.Add(k);
                 }
                 else
                 {
                     // Back after a capped gap: the lanes' timers stood still from the cap to now.
-                    if (e is SessionStarts && session is { Online: false, Capped: true })
+                    if (e is SessionStarts && _session is { Online: false, Capped: true })
                     {
-                        var by = TimeSpan.FromTicks((long)Math.Round((t - (session.GapStart + o.OfflineCapHours)) * TimeSpan.TicksPerHour));
+                        var by = TimeSpan.FromTicks((long)Math.Round((T - (_session.GapStart + O.OfflineCapHours)) * TimeSpan.TicksPerHour));
                         if (by > TimeSpan.Zero)
-                            foreach (var l in o.Lanes) s = l.Delay(s, by);
+                            foreach (var l in O.Lanes) S = l.Delay(S, by);
                     }
-                    (s, session, counter, touched, done) = Handle(e, s, session, counter, goal, entity, o, t);
+                    double counter = Counter;
+                    WorldSnapshot s2;
+                    (s2, _session, counter, touched, done) = Handle(e, S, _session, counter, Goal, entity, O, T);
+                    S = s2;
+                    Counter = counter;
                 }
-                var ev = e is LevelUp lu ? lu with { Unlocks = Unlocks(rates, s, skillKey, lu.Level) } : e;
+                var ev = e is LevelUp lu ? lu with { Unlocks = Unlocks(Rates, S, SkillKey, lu.Level) } : e;
                 fired.Add(ev);
                 Record(ev, touched);
-                reached |= done;
+                Reached |= done;
             }
             // XP a lane gave (a harvest, a ranching tick): a level-up event for every level it crossed.
             foreach (var k in laneSkills.Order(StringComparer.Ordinal))
             {
-                int from = levelsBefore.GetValueOrDefault(k, 1), to = Level(Value(s.Xp, k));
-                string? key = k == entity ? skillKey : rates.SkillKey(k);
+                int from = levelsBefore.GetValueOrDefault(k, 1), to = Level(Value(S.Xp, k));
+                string? key = k == entity ? SkillKey : Rates.SkillKey(k);
                 for (int l = from + 1; l <= to; l++)
                 {
-                    var up = new LevelUp(k, l, key is null ? [] : Unlocks(rates, s, key, l));
+                    var up = new LevelUp(k, l, key is null ? [] : Unlocks(Rates, S, key, l));
                     fired.Add(up);
                     Record(up, ImmutableHashSet.Create(WorldInput.Levels));
                 }
             }
             // A stalled activity whose inputs a lane just brought can run again.
-            if (row is not null && short0 is not null && Value(s.Bank, short0) > Value(view.World.Bank, short0)
-                && ShortOf(row, s, o, isFree, 0) is null)
+            if (Row is not null && short0 is not null && Value(S.Bank, short0) > Value(view.World.Bank, short0)
+                && ShortOf(Row, S, O, _isFree, 0) is null)
             {
                 var back = new InputAvailable(short0);
                 fired.Add(back);
                 Record(back, ImmutableHashSet.Create(WorldInput.Bank));
             }
-            if (reached) break;
+            if (Reached) { Finished = true; return; }
 
-            var prev = row;
-            rows = rates.Rows(s, skillKey);
-            row = Resolve(rows, row);
+            var prev = Row;
+            _rows = Rates.Rows(S, SkillKey);
+            Row = Resolve(_rows, Row);
             // Online (this includes the moment an away period starts), or just back: choose. In a gap the activity runs on.
             if (wasOnline || fired.Any(e => e is SessionStarts))
-                row = policy.Choose(new Choice(s, t, skillKey, rows, row, fired, fired.Any(e => e is AwayStarts)));
-            if (row is null || prev is null || row.RowId != prev.RowId || row.Variant != prev.Variant) phase = 0;
+                Row = Policy.Choose(new Choice(S, T, SkillKey, _rows, Row, fired, fired.Any(e => e is AwayStarts)));
+            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant) _phase = 0;
 
             void Record(WorldEvent ev, IReadOnlySet<WorldInput> touched)
             {
                 bool deferred = !wasOnline && ev.Kind == EventKind.Decision && !batch.Any(b => b is SessionStarts);
-                events.Add(new TimedEvent(t, ev, touched, deferred));
+                _events.Add(new TimedEvent(T, ev, touched, deferred));
             }
         }
 
-        return new WorldRun(start, s, stretches, events, reached, t);
+        /// <summary>
+        /// Fires a stochastic event now (EVENT_WORLD_MODEL §4.4): the handler's snapshot and goal progress, then, for a
+        /// decision while online, the policy chooses again. <paramref name="stops"/>: the activity ends (a death); offline it
+        /// stays stopped until the player is back.
+        /// </summary>
+        public void Inject(WorldEvent e, WorldSnapshot after, double goalProgress, bool stops, IReadOnlySet<WorldInput> touched)
+        {
+            S = after;
+            Counter += goalProgress;
+            _events.Add(new TimedEvent(T, e, touched, !_session.Online && e.Kind == EventKind.Decision));
+            var prev = Row;
+            _rows = Rates.Rows(S, SkillKey);
+            Row = stops ? null : Resolve(_rows, Row);
+            if (_session.Online && e.Kind == EventKind.Decision)
+                Row = Policy.Choose(new Choice(S, T, SkillKey, _rows, Row, [e], false));
+            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant) _phase = 0;
+        }
     }
 
     /// <summary>Row ids that unlock at <paramref name="level"/> of a skill (a level-up that unlocks something is a decision).</summary>
@@ -353,7 +492,7 @@ public static class EventLoop
     /// hour</c> hours' worth): the same as <paramref name="hours"/> with fractional actions; with whole actions, only what
     /// completed actions gave. Rows without an action rate flow by the hour.
     /// </remarks>
-    private static (WorldSnapshot, double) Advance(WorldSnapshot s, WorldSnapshot start, double at, PlanRow? row, double hours, double actions, WorldGoal goal,
+    internal static (WorldSnapshot, double) Advance(WorldSnapshot s, WorldSnapshot start, double at, PlanRow? row, double hours, double actions, WorldGoal goal,
         double counter, string entity, Func<string, bool> isFree, List<WorldStretch> stretches, string skillKey, bool online, double from)
     {
         var time = start.Time + TimeSpan.FromTicks((long)Math.Round(at * TimeSpan.TicksPerHour));

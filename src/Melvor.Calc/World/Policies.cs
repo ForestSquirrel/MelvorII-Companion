@@ -23,6 +23,9 @@ public interface IActivityPolicy
 {
     /// <summary>The row to run, or null for none.</summary>
     PlanRow? Choose(Choice choice);
+
+    /// <summary>A copy for a branch of a forked run (a policy that keeps state copies it; a stateless one is itself).</summary>
+    IActivityPolicy Branch() => this;
 }
 
 /// <summary>Today's planner's Fastest (or Chosen) level pick: the most XP per hour among unlocked rows.</summary>
@@ -48,4 +51,6 @@ public sealed class ScriptPolicy(string entity, IReadOnlyList<PlanSegment> segme
         var seg = segments[_at];
         return choice.Rows.FirstOrDefault(r => r.RowId == seg.RowId && r.Variant == seg.Variant);
     }
+
+    public IActivityPolicy Branch() => new ScriptPolicy(entity, segments) { _at = _at };
 }
