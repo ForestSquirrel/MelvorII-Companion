@@ -4,6 +4,7 @@ using Melvor.Calc;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Progress;
+using Melvor.Calc.World;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -197,30 +198,8 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     private static JsonElement? FoodCap(GameObject i) =>
         i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty("MelvorBase:Food", out var f) ? f : null;
 
-    /// <summary>The player's modifiers with the loadout's toolbelt and food.</summary>
-    private (ModifierSet Mods, PlayerState? State) Loadout(string entity, SimRequest req, string? foodId)
-    {
-        var over = req.Toolbelt is null ? null
-            : new Dictionary<string, IReadOnlyDictionary<string, string?>> { [entity] = req.Toolbelt.ToDictionary(kv => kv.Key, kv => string.IsNullOrEmpty(kv.Value) ? null : kv.Value) };
-        var mods = PlayerModifiers.Build(Data, save?.Current, over);
-        return (SkillFood.With(mods, foodId is null ? null : Data.Get("Item", foodId), entity), State);
-    }
-
-    /// <summary>
-    /// Consumable tools of the loadout for this action. Quantity: the save's toolbelt count for an
-    /// unchanged slot, else the bank's count; a tool you don't own (a what-if) or unlimited supplies: plenty.
-    /// </summary>
-    private IReadOnlyList<ToolUse> Tools(string entity, SimRequest req, ModifierSet mods, GameObject action)
-    {
-        var saved = save?.Current?.ReadToolbelts().GetValueOrDefault(entity) ?? new Dictionary<string, (string Item, int Quantity)>();
-        var slots = new Dictionary<string, (string Item, int Quantity)>(saved, StringComparer.Ordinal);
-        foreach (var (slot, item) in req.Toolbelt ?? [])
-            if (string.IsNullOrEmpty(item)) slots.Remove(slot);
-            else slots[slot] = (item, saved.TryGetValue(slot, out var had) && had.Item == item ? had.Quantity : (int)Math.Min(int.MaxValue, Bank?.GetValueOrDefault(item) ?? 0));
-        const long Plenty = long.MaxValue / 4;
-        return ToolbeltUse.For(Data, mods, entity, slots, action)
-            .Select(t => t with { Quantity = req.Unlimited || t.Quantity <= 0 ? Plenty : t.Quantity }).ToList();
-    }
+    /// <summary>The live snapshot the simulators read (null without a save).</summary>
+    private WorldSnapshot? World => save?.Current is null ? null : Calc?.Live ?? WorldSnapshot.FromSave(save.Current, Data);
 
     // ---------- Rare targets and history ----------
 
@@ -241,35 +220,15 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
     /// <summary>Calculator rates per hour of everything an action gives (items, currencies, species, astrology events) and its XP per hour.</summary>
     private (Dictionary<string, double> Rates, double? XpPerHour) Expected(string key, string actionId, ModifierSet mods, PlayerState? state, int level, HuntingSetup hs)
     {
-        var rates = new Dictionary<string, double>(StringComparer.Ordinal);
-        switch (key)
+        if (key == "astrology" && Data.Get("AstrologyConstellation", actionId) is { } con)
         {
-            case "thieving" when Data.Get("ThievingRecipe", actionId) is { } recipe:
-            {
-                var calc = Thieving.Calculate(Data, recipe, mods, level, RecipeRequirements.OtherThanLevel(state));
-                foreach (var i in calc.Items) rates[i.ItemId] = rates.GetValueOrDefault(i.ItemId) + i.PerHour;
-                if (calc.CurrencyId is { } cur) rates[cur] = calc.CurrencyPerHour;
-                return (rates, calc.XpPerHour);
-            }
-            case "hunting" when Data.Get("HuntingAnimal", actionId) is { } animal:
-            {
-                var journal = save?.Current?.ReadHuntingJournal() ?? new Dictionary<string, (bool, double)>();
-                var calc = Hunting.Calculate(Data, animal, mods, level, state, journal, Bank, hs);
-                foreach (var i in calc.Items) rates[i.ItemId] = rates.GetValueOrDefault(i.ItemId) + i.PerHour;
-                var st = calc.Stats!;
-                double total = Math.Max(1e-9, st.Species.Sum(x => x.Weight));
-                foreach (var (sid, w) in st.Species) rates[sid] = calc.CatchesPerHour * st.RareSpeciesChance * w / total;
-                return (rates, calc.XpPerHour);
-            }
-            case "astrology" when Data.Get("AstrologyConstellation", actionId) is { } con:
-            {
-                var calc = Melvor.Calc.Astrology.Calculate(Data, con, mods, level, state, Melvor.Calc.Astrology.GlobalEvents(Data));
-                foreach (var i in calc.Items) rates[i.ItemId] = rates.GetValueOrDefault(i.ItemId) + i.PerHour;
-                foreach (var (id, rate) in AstrologyEventRates(calc)) rates[id] = rates.GetValueOrDefault(id) + rate;
-                return (rates, calc.XpPerHour);
-            }
+            var rates = new Dictionary<string, double>(StringComparer.Ordinal);
+            var calc = Melvor.Calc.Astrology.Calculate(Data, con, mods, level, state, Melvor.Calc.Astrology.GlobalEvents(Data));
+            foreach (var i in calc.Items) rates[i.ItemId] = rates.GetValueOrDefault(i.ItemId) + i.PerHour;
+            foreach (var (id, rate) in AstrologyEventRates(calc)) rates[id] = rates.GetValueOrDefault(id) + rate;
+            return (rates, calc.XpPerHour);
         }
-        return (rates, null);
+        return WorldSims.Expected(Data, World, key, actionId, mods, state, level, hs);
     }
 
     private IReadOnlyList<SimTargetDto> Targets(string key, string actionId, IReadOnlyDictionary<string, double>? perHour)
@@ -364,106 +323,16 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
         if (req.StopKind == "event" && (req.StopTarget is null || Targets(key, req.Action).FirstOrDefault(t => t.Id == req.StopTarget) is not { PerHour: > 0 } && req.StopTarget != "death"))
             throw new InvalidOperationException("That can't happen with this action (no chance of it here), so the simulation would never stop.");
         var clock = Stopwatch.StartNew();
-        var bank = Bank;
         var stop = new SimStop(req.StopKind switch { "level" => StopKind.Level, "supplies" => StopKind.Supplies, "event" => StopKind.Event, _ => StopKind.Hours },
             Math.Max(0, req.StopValue), req.StopTarget);
-        string? savedFood = save?.Current?.ReadSelectedFood(entity);
-        string? foodId = req.Food switch { null or "" => savedFood, "none" => null, var f => f };
-        var (mods, state) = Loadout(entity, req, foodId);
-        double xp = state?.Xp.GetValueOrDefault(entity) ?? ExperienceTable.XpForLevel(99);
-        int level = ExperienceTable.LevelFromXp(xp);
-        string Name(string id) => Data.Get("Item", id)?.DisplayName ?? Skills.Name(id);
-
-        SimResult result;
-        Dictionary<string, double> expected = new(StringComparer.Ordinal);
-        double? expectedXp = null;
-        SurvivalInfo? survival = null;
-        long? foodAtStart = null;
-        switch (key)
-        {
-            case "thieving":
-            {
-                if (Data.Get("ThievingRecipe", req.Action) is not { } recipe) return null;
-                var (aurora, auroraMods) = AuroraFor(entity, mods, state);
-                var cache = new Dictionary<(int, bool), ThievingStats>();
-                var otherReqs = RecipeRequirements.OtherThanLevel(state);
-                ThievingStats At(int l, bool au) => cache.TryGetValue((l, au), out var s) ? s : cache[(l, au)] = Thieving.Calculate(Data, recipe, au ? auroraMods : mods, l, otherReqs).Stats!;
-                (expected, expectedXp) = Expected(key, req.Action, mods, state, level, HuntingSetup.Default);
-                survival = SurvivalInfo.For(mods, entity, state?.Level("MelvorBase:Hitpoints") ?? 10, foodId);
-                SimFood? food = null;
-                if (foodId is not null && Data.Get("Item", foodId) is { } fo && FoodCap(fo) is not null)
-                {
-                    long count = req.Unlimited ? long.MaxValue / 4 : req.FoodCount ?? bank?.GetValueOrDefault(foodId) ?? 0;
-                    var (heal, limit, pres) = SurvivalInfo.FoodStats(mods, entity, fo);
-                    food = new SimFood(foodId, count, heal, limit, pres);
-                    foodAtStart = req.Unlimited ? null : count;
-                }
-                var toolbelt = PlayerModifiers.ApplyOverride(save?.Current?.ReadToolbelts() ?? new(), req.Toolbelt is null ? null
-                        : new Dictionary<string, IReadOnlyDictionary<string, string?>> { [entity] = req.Toolbelt.ToDictionary(kv => kv.Key, kv => string.IsNullOrEmpty(kv.Value) ? null : kv.Value) })
-                    .GetValueOrDefault(entity);
-                var slots = ToolbeltSlots(entity).Select(s =>
-                {
-                    var eq = toolbelt is not null && toolbelt.TryGetValue(s.Id, out var e) ? e : default;
-                    bool canQty = eq.Item is not null && Data.Get("Item", eq.Item) is { } it && ToolbeltCap(it) is { } tb
-                        && tb.TryGetProperty("CanEquipQuantity", out var cq) && cq.ValueKind == JsonValueKind.True;
-                    return new SimToolbeltSlot(s.Id, eq.Item, Math.Max(eq.Quantity, 1), canQty);
-                }).ToList();
-                var overrideNow = new Dictionary<string, string?>(req.Toolbelt ?? []);
-                void Depleted(string slot)
-                {
-                    overrideNow[slot] = null;
-                    mods = Loadout(entity, req with { Toolbelt = overrideNow }, foodId).Mods;
-                    auroraMods = AuroraFor(entity, mods, state).WithBonuses;
-                    cache.Clear();
-                }
-                result = new ThievingSim(recipe, At, xp, survival, food, slots, Name, stop, req.Seed).WithAurora(aurora)
-                    .WithTools(Tools(entity, req, mods, recipe), Depleted, Name).Run();
-                break;
-            }
-            case "hunting":
-            {
-                if (Data.Get("HuntingAnimal", req.Action) is not { } animal) return null;
-                var journal = save?.Current?.ReadHuntingJournal() ?? new Dictionary<string, (bool, double)>();
-                var entry = journal.TryGetValue(animal.Id, out var je) ? je : (false, 0.0);
-                var trapType = ActionCtx.Str(animal.Json, "TrapType");
-                var byType = new Dictionary<string, string>();
-                if (req.Trap is { Length: > 0 } t && trapType is not null) byType[trapType] = t;
-                var (aurora, auroraMods) = AuroraFor(entity, mods, state);
-                var cache = new Dictionary<(int, int, bool, bool), HuntingStats>();
-                HuntingStats At(int l, int jl, bool bait, bool au)
-                {
-                    if (cache.TryGetValue((l, jl, bait, au), out var s)) return s;
-                    // Only the journal level matters for the stats.
-                    var j2 = new Dictionary<string, (bool, double)>(journal) { [animal.Id] = (entry.Item1, MoreProgressReader.JournalXpFor(jl)) };
-                    return cache[(l, jl, bait, au)] = Hunting.Calculate(Data, animal, au ? auroraMods : mods, l, state, j2, bank, new HuntingSetup(byType, req.Trapless, bait)).Stats!;
-                }
-                var hs = new HuntingSetup(byType, req.Trapless, req.Bait);
-                (expected, expectedXp) = Expected(key, req.Action, mods, state, level, hs);
-                var calc = Hunting.Calculate(Data, animal, mods, level, state, journal, bank, hs);
-                var st = calc.Stats!;
-                long Have(string? id) => id is null ? 0 : req.Unlimited ? long.MaxValue / 4 : bank?.GetValueOrDefault(id) ?? 0;
-                result = new HuntingSim((l, jl, bait, au) => At(l, jl, bait && req.Bait, au), xp, entry.Item2, st.Trapless ? 0 : Have(st.TrapItem), req.Bait ? Have(st.BaitItem) : 0,
-                    Name, sid =>
-                    {
-                        var sp = Data.Get("HuntingAnimalSpecies", sid);
-                        var extras = sp is not null && sp.Json.TryGetProperty("ExtraProducts", out var ex)
-                            ? ex.EnumerateArray().Select(e => (ActionCtx.Str(e, "Item") ?? "", (int)ActionCtx.Num(e, "Quantity"), ActionCtx.Num(e, "Chance"),
-                                e.TryGetProperty("IsCollectable", out var ic) && ic.ValueKind == JsonValueKind.True)).ToList()
-                            : new List<(string, int, double, bool)>();
-                        return (sp?.DisplayName ?? sid, (IReadOnlyList<(string, int, double, bool)>)extras);
-                    }, stop, req.Seed).WithAurora(aurora).WithTools(Tools(entity, req, mods, animal), slot =>
-                    {
-                        var overrideNow = new Dictionary<string, string?>(req.Toolbelt ?? []) { [slot] = null };
-                        req = req with { Toolbelt = overrideNow };
-                        mods = Loadout(entity, req, foodId).Mods;
-                        auroraMods = AuroraFor(entity, mods, state).WithBonuses;
-                        cache.Clear();
-                    }, Name).Run();
-                break;
-            }
-            default:
-                return null;
-        }
+        var loadout = new SimLoadout(req.Action, req.Toolbelt, req.Food, req.FoodCount, req.Trap, req.Trapless, req.Bait, req.Unlimited);
+        if (WorldSims.Build(Data, World, key, loadout, stop, req.Seed) is not { } built) return null;
+        var result = built.Sim.Run();
+        var expected = built.Expected;
+        double? expectedXp = built.ExpectedXp;
+        var survival = built.Survival;
+        string? foodId = built.FoodId;
+        long? foodAtStart = built.FoodAtStart;
 
         double h = Math.Max(result.Hours, 1e-9);
         ObjectRefDto RefOf(string id) => Data.Get("Item", id) is not null ? Item(id) : Data.Get("Currency", id) is not null ? lk.Ref("Currency", id) : new ObjectRefDto(id, "Other", Skills.Name(id), null);
@@ -482,19 +351,6 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
             targets,
             survival is null ? null : new SurvivalDto(survival.MaxHp, survival.Threshold, survival.AutoEatHp, foodId is null ? null : Item(foodId)),
             foodId is null ? null : Item(foodId), foodAtStart);
-    }
-
-    /// <summary>
-    /// The skill's timed rare event (EntityConfig.GlobalTimedEvents → RareBonusesEvent, e.g. Thieving
-    /// Aurora) if its requirements are met, and the modifiers with its bonuses added.
-    /// </summary>
-    private (SimAurora? Aurora, ModifierSet WithBonuses) AuroraFor(string entity, ModifierSet mods, PlayerState? state)
-    {
-        if (Auroras.For(Data, entity) is not { } ev || !Auroras.RequirementsMet(Data, ev, mods.Guild, state)) return (null, mods);
-        var with = new ModifierSet();
-        with.AddEntries(mods);
-        if (ev.Json.TryGetProperty("Bonuses", out var b)) with.Add(new ModifierSource("Aurora", ev.DisplayName ?? ev.Id), b);
-        return (new SimAurora(ev.Id, ev.DisplayName ?? ev.Id, ActionCtx.Num(ev.Json, "Chance"), (int)ActionCtx.Num(ev.Json, "Charges")), with);
     }
 
     /// <summary>Per-hour rate of every leaf astrology event (table entries weighted), for the targets list.</summary>
