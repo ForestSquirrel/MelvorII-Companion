@@ -36,4 +36,10 @@ public interface ILane
 
     /// <summary>Fires one of its events (a rewrite rule).</summary>
     LaneOutcome Fire(LaneEvent e, LaneView view);
+
+    /// <summary>
+    /// The lane's timers moved <paramref name="by"/> later: the game's timers are tick timers, and past the offline cap
+    /// no ticks run, so they stand still until the player is back. Default: no timers.
+    /// </summary>
+    WorldSnapshot Delay(WorldSnapshot world, TimeSpan by) => world;
 }

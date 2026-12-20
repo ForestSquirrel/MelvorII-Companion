@@ -119,6 +119,58 @@ public class EventGateTests(ITestOutputHelper output)
         Assert.True(problems.Count == 0, string.Join("\n", problems));
     }
 
+    /// <summary>
+    /// Gate 3 (Phase 4): the save's farming plots and pastures running beside the active action change nothing about it.
+    /// For every skill but Farming and Ranching (whose XP the lanes add to), "train +10 levels" with the lanes gives the
+    /// same stretches (rows, variants, levels, hours, actions) as without; inputs are free, so what the lanes bring to
+    /// the bank cannot matter. The lanes' own events are counted.
+    /// </summary>
+    [SaveFact]
+    public void Lanes_beside_leave_the_active_action_unchanged()
+    {
+        var planner = Setup();
+        var ctx = planner.Context(new PlanRequestDto([]));
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
+        watch.Poll();
+        var calc = new CalcView(lk, watch);
+        var live = calc.Live!;
+        var free = TestEnv.Data.OfType("Item").Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+        var world = live with { Xp = Flows(ctx.Xp), Bank = Flows(ctx.Bank), Techniques = Flows(ctx.Techniques) };
+        var rates = new PlanRatesWorld(ctx.Rates);
+        var farm = new WorldFarmRates(lk, calc);
+        var lanes = live.Plots.Keys.Select(id => (ILane)new FarmLane(id, farm)).Append(new RanchLane(new WorldRanchRates(lk, calc))).ToList();
+        // Every technique level-up is an event, so a course's rates don't depend on where other events split it.
+        var bare = new LoopOptions { IsFree = free.Contains, Techniques = TechniqueEvents.All };
+        var beside = bare with { Lanes = lanes, MaxEvents = 200_000 };
+        var problems = new List<string>();
+        int compared = 0;
+        foreach (var (key, entity) in CalcView.SkillKeys)
+        {
+            if (entity is "MelvorBase:Farming" or "MelvorBase:Ranching") continue;
+            int level = ExperienceTable.LevelFromXp(ctx.Xp.GetValueOrDefault(entity), Planner.LevelCap);
+            if (level >= Planner.LevelCap) continue;
+            var goal = new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(Math.Min(Planner.LevelCap, level + Levels)));
+            var alone = EventLoop.Run(world, rates, key, goal, new FastestPolicy(), bare);
+            var with = EventLoop.Run(world, rates, key, goal, new FastestPolicy(), beside);
+            compared++;
+            int laneEvents = with.Events.Count(e => e.Event is LaneEvent);
+            output.WriteLine($"{key}: {alone.Hours:0.###} h alone, {with.Hours:0.###} h with {laneEvents} lane events");
+            if (with.Reached != alone.Reached || !Close(with.Hours, alone.Hours)) problems.Add($"{key}: {with.Hours} h vs {alone.Hours} h alone");
+            var (a, b) = (alone.Merged(), with.Merged());
+            if (a.Count != b.Count) problems.Add($"{key}: {Rows(b)} vs {Rows(a)}");
+            else
+                for (int i = 0; i < a.Count; i++)
+                    if (a[i].RowId != b[i].RowId || a[i].Variant != b[i].Variant || a[i].FromLevel != b[i].FromLevel || a[i].ToLevel != b[i].ToLevel
+                        || !Close(a[i].Hours, b[i].Hours) || !Close(a[i].Actions, b[i].Actions))
+                        problems.Add($"{key} stretch {i}: {b[i].RowId} {b[i].FromLevel}-{b[i].ToLevel} {b[i].Hours} h vs {a[i].RowId} {a[i].FromLevel}-{a[i].ToLevel} {a[i].Hours} h");
+            if (alone.End.Xp.TryGetValue(entity, out var x0) && with.End.Xp.TryGetValue(entity, out var x1) && !Close(x0.Value, x1.Value))
+                problems.Add($"{key}: XP {x1.Value} vs {x0.Value}");
+        }
+        Assert.True(compared > 10, $"only {compared} skills compared");
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
     private static string Rows(IEnumerable<WorldStretch> s) => string.Join(", ", s.Select(x => $"{x.RowId}/{x.Variant} {x.FromLevel}-{x.ToLevel}"));
     private static string Rows(IEnumerable<PlanSegment> s) => string.Join(", ", s.Select(x => $"{x.RowId}/{x.Variant} {x.FromLevel}-{x.ToLevel}"));
 }

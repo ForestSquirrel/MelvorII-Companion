@@ -46,32 +46,47 @@ public static class CombatSchedule
         _ => c.KillsPerHour,
     };
 
+    /// <summary>
+    /// The greedy step, shared by <see cref="Solve"/> and the world model's combat run: among <paramref name="configs"/>,
+    /// the one advancing the most of the unfinished targets' share per hour (each target's rate ÷ its need, × the
+    /// configuration's <see cref="CombatConfig.Factor"/>), and the hours until the first target it advances is done
+    /// (from <paramref name="left"/>, goal id → measure still needed). Null when none advances an unfinished target.
+    /// </summary>
+    public static (CombatConfig Config, double Hours)? Pick(IReadOnlyList<CombatTarget> targets, IReadOnlyDictionary<string, double> left,
+        IReadOnlyList<CombatConfig> configs)
+    {
+        CombatConfig? best = null;
+        double bestScore = 0;
+        foreach (var c in configs)
+        {
+            double score = 0;
+            foreach (var t in targets)
+                if (left[t.GoalId] > 1e-9 && Rate(c, t) is var r and > 0) score += r / t.Need;
+            score *= c.Factor;
+            if (score > bestScore + 1e-12) (best, bestScore) = (c, score);
+        }
+        if (best is null) return null;
+        double run = double.PositiveInfinity;
+        foreach (var t in targets)
+            if (left[t.GoalId] > 1e-9 && Rate(best, t) is var r and > 0) run = Math.Min(run, left[t.GoalId] / r);
+        return double.IsFinite(run) ? (best, run) : null;
+    }
+
+    /// <summary>The targets no configuration advances (they can't be reached).</summary>
+    public static List<string> Unreachable(IReadOnlyList<CombatTarget> targets, IReadOnlyList<CombatConfig> configs) =>
+        targets.Where(t => t.Need > 0 && !configs.Any(c => Rate(c, t) > 0)).Select(t => t.GoalId).ToList();
+
     public static CombatPlan Solve(IReadOnlyList<CombatTarget> targets, IReadOnlyList<CombatConfig> configs)
     {
         var left = targets.ToDictionary(t => t.GoalId, t => Math.Max(0, t.Need), StringComparer.Ordinal);
-        var unreachable = targets.Where(t => t.Need > 0 && !configs.Any(c => Rate(c, t) > 0)).Select(t => t.GoalId).ToList();
+        var unreachable = Unreachable(targets, configs);
         foreach (var id in unreachable) left[id] = 0;
         var hours = new Dictionary<string, double>(StringComparer.Ordinal);
         var advances = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
         var order = new List<CombatConfig>();
         for (int round = 0; round < 4 * targets.Count + 8; round++)
         {
-            CombatConfig? best = null;
-            double bestScore = 0;
-            foreach (var c in configs)
-            {
-                double score = 0;
-                foreach (var t in targets)
-                    if (left[t.GoalId] > 1e-9 && Rate(c, t) is var r and > 0) score += r / t.Need;
-                score *= c.Factor;
-                if (score > bestScore + 1e-12) (best, bestScore) = (c, score);
-            }
-            if (best is null) break;
-            // Until the first target it advances is done.
-            double run = double.PositiveInfinity;
-            foreach (var t in targets)
-                if (left[t.GoalId] > 1e-9 && Rate(best, t) is var r and > 0) run = Math.Min(run, left[t.GoalId] / r);
-            if (!double.IsFinite(run)) break;
+            if (Pick(targets, left, configs) is not var (best, run)) break;
             if (!hours.ContainsKey(best.Key))
             {
                 order.Add(best);

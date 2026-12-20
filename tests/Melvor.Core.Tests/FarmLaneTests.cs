@@ -180,13 +180,14 @@ public class FarmLaneTests
     [Fact]
     public void Orchard_waits_for_the_harvest_while_away()
     {
-        var run = Run(World(Empty("tree"), ("sapling", 1)), 140, away: [new AwayPeriod(1, 99)]);
-        // Planted at 0 (online), grown at 48 while away, harvested on return at 100, then every 8 h: 108, 116, 124.
+        // Away 30 → 55 h (within the 24 h cap but its last hour, which changes nothing for a grown tree).
+        var run = Run(World(Empty("tree"), ("sapling", 1)), 140, away: [new AwayPeriod(30, 25)]);
+        // Planted at 0 (online), grown at 48 while away, harvested on return at 55, then every 8 h: 63, 71, 79.
         Assert.Equal(48, run.Events.First(e => e.Event is PlotGrown).Hours, 9);
-        Assert.Equal([100, 108, 116, 124], run.Events.Where(e => e.Event is PlotHarvested).Select(e => Math.Round(e.Hours, 9)).ToList());
+        Assert.Equal([55, 63, 71, 79], run.Events.Where(e => e.Event is PlotHarvested).Select(e => Math.Round(e.Hours, 9)).ToList());
         Assert.True(run.Events.First(e => e.Event is PlotGrown).Deferred);
-        // Regrown at 108, 116, 124 (8 h after each harvest, the player there).
-        Assert.Equal([48, 108, 116, 124], run.Events.Where(e => e.Event is PlotGrown).Select(e => Math.Round(e.Hours, 9)).ToList());
+        // Regrown at 63, 71, 79 (8 h after each harvest, the player there).
+        Assert.Equal([48, 63, 71, 79], run.Events.Where(e => e.Event is PlotGrown).Select(e => Math.Round(e.Hours, 9)).ToList());
         Assert.True(((PlotHarvested)run.Events.Last(e => e.Event is PlotHarvested).Event).Emptied);
         Assert.Equal(8, Bank(run, "apple"), 9);
         // No sapling left: the empty plot stays empty.
@@ -215,6 +216,19 @@ public class FarmLaneTests
         var noFarmhand = Run(World(plot, ("seed", 100), ("wine", 1000)), 19, automatable: false, away: [new AwayPeriod(0.5, 18)]);
         Assert.Equal([18.5], noFarmhand.Events.Where(e => e.Event is PlotHarvested).Select(e => Math.Round(e.Hours, 9)).ToList());
         Assert.Equal(1000, Bank(noFarmhand, "wine"), 9);
+    }
+
+    // Past the offline cap no ticks run: the plot's timer stands still from the cap to the return, then goes on.
+    [Fact]
+    public void Timers_stand_still_past_the_offline_cap()
+    {
+        var plot = Empty("crop", autoPlant: true, autoHarvest: true);
+        // Away 0.5 → 40.5 h, cap 24 h (at 24.5): automatic harvests every 2 h to 24; the crop planted at 24 has 1.5 h
+        // left at the cap, so it is grown 1.5 h after the return (42), not at 26.
+        var run = Run(World(plot, ("seed", 100), ("wine", 1000)), 43, away: [new AwayPeriod(0.5, 40)]);
+        var harvests = run.Events.Where(e => e.Event is PlotHarvested).Select(e => Math.Round(e.Hours, 9)).ToList();
+        Assert.Equal([.. Enumerable.Range(1, 12).Select(i => 2.0 * i), 42], harvests);
+        Assert.DoesNotContain(run.Events, e => e.Event is LaneEvent && e.Hours > 24.5 && e.Hours < 40.5);
     }
 
     // A flower grows, gives its bonus, then the plot empties; replanted while the bank has bulbs.

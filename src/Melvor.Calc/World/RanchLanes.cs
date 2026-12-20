@@ -242,6 +242,20 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         }
     }
 
+    public WorldSnapshot Delay(WorldSnapshot world, TimeSpan by)
+    {
+        if (world.RanchClock is not { } c) return world;
+        DateTime? D(DateTime? t) => t + by;
+        var lands = world.Pastures;
+        foreach (var (land, l) in world.Pastures)
+            lands = lands.SetItem(land, l with { Animals = l.Animals.Select(a => a with { DiesAt = D(a.DiesAt), GrowsAt = D(a.GrowsAt) }).ToList() });
+        return world with
+        {
+            RanchClock = new RanchingClockSave(D(c.Maintenance), D(c.Food), D(c.Product), D(c.Treat)),
+            Pastures = lands,
+        };
+    }
+
     /// <summary>
     /// The product tick now: per animal (hunger and safety above 0) each product × happiness × (1 + doubling), summed per
     /// item over every pasture and floored; XP × happiness, summed.

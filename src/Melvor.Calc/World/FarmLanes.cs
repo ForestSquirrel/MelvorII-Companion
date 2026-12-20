@@ -167,6 +167,9 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
         }
     }
 
+    public WorldSnapshot Delay(WorldSnapshot world, TimeSpan by) =>
+        world.Plots.TryGetValue(plot, out var p) && p.Due is { } due ? world with { Plots = world.Plots.SetItem(plot, p with { Due = due + by }) } : world;
+
     private sealed record Plan(PlotPlanted Event, FarmCycle Cycle, bool AutoCompost);
 
     /// <summary>

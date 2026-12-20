@@ -146,7 +146,8 @@ public static class EventLoop
                         due.Add((Lasts(Math.Max(0, Value(s.Bank, id)), perHour, aph, o, phase), new InputRunsOut(id)));
             }
             var view = new LaneView(s, t, start.Time, session.Online);
-            foreach (var lane in o.Lanes)
+            // Past the offline cap no game ticks run: lanes stand still until the player is back.
+            foreach (var lane in session is { Online: false, Capped: true } ? [] : o.Lanes)
                 if (lane.Next(view) is { } next)
                     due.Add((Math.Max(0, next.At - t), next.Event));
             if (session.Online && session.NextAway < o.Away.Count)
@@ -197,6 +198,13 @@ public static class EventLoop
                 }
                 else
                 {
+                    // Back after a capped gap: the lanes' timers stood still from the cap to now.
+                    if (e is SessionStarts && session is { Online: false, Capped: true })
+                    {
+                        var by = TimeSpan.FromTicks((long)Math.Round((t - (session.GapStart + o.OfflineCapHours)) * TimeSpan.TicksPerHour));
+                        if (by > TimeSpan.Zero)
+                            foreach (var l in o.Lanes) s = l.Delay(s, by);
+                    }
                     (s, session, counter, touched, done) = Handle(e, s, session, counter, goal, entity, o, t);
                 }
                 var ev = e is LevelUp lu ? lu with { Unlocks = Unlocks(rates, s, skillKey, lu.Level) } : e;

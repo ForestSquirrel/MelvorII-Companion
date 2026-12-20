@@ -131,7 +131,7 @@ public sealed class RateCache<T>
     /// <param name="function">Which rate function and its arguments (skill, options…), as text.</param>
     public T GetOrAdd(WorldSnapshot s, string function, IEnumerable<WorldInput> inputs, Func<T> compute)
     {
-        string key = function + "|" + DeclaredInputs.Key(s, inputs);
+        string key = function + "|" + InputKey(s, inputs);
         bool added = false;
         var lazy = _entries.GetOrAdd(key, _ => { added = true; return new Lazy<T>(compute, LazyThreadSafetyMode.ExecutionAndPublication); });
         if (added) Interlocked.Increment(ref _misses); else Interlocked.Increment(ref _hits);
@@ -139,4 +139,15 @@ public sealed class RateCache<T>
     }
 
     public void Clear() => _entries.Clear();
+
+    // A snapshot is immutable: its key for a set of inputs is computed once (a lane asks for many animals or plots of
+    // the same snapshot).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, ConcurrentDictionary<string, string>> Keys = new();
+
+    private static string InputKey(WorldSnapshot s, IEnumerable<WorldInput> inputs)
+    {
+        var list = inputs as IReadOnlyCollection<WorldInput> ?? inputs.ToList();
+        string set = string.Join(",", list.Distinct().Order());
+        return Keys.GetValue(s, _ => new ConcurrentDictionary<string, string>(StringComparer.Ordinal)).GetOrAdd(set, _ => DeclaredInputs.Key(s, list));
+    }
 }

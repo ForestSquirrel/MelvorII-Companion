@@ -16,7 +16,8 @@ public enum EventKind { RateChange, Decision, Gap }
 /// <item>an input running out (<see cref="InputRunsOut"/>);</item>
 /// <item>lane events (<see cref="LaneEvent"/>: a crop grown, a harvest, a ranching tick), by lane id, then
 /// <see cref="InputAvailable"/> (what a lane brought lets a stalled activity run again);</item>
-/// <item>the goal being reached (<see cref="GoalReached"/>), so it sees the new level and the harvest;</item>
+/// <item>a joint combat target reaching its count (<see cref="TargetComplete"/>), then the goal being reached
+/// (<see cref="GoalReached"/>), so it sees the new level and the harvest;</item>
 /// <item>the offline cap (<see cref="OfflineCapReached"/>), an away period starting (<see cref="AwayStarts"/>),
 /// the player coming back (<see cref="SessionStarts"/>);</item>
 /// <item>nothing can run (<see cref="Stuck"/>).</item>
@@ -89,15 +90,26 @@ public sealed record InputAvailable(string Item) : WorldEvent
 public sealed record GoalReached(string Goal) : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
-    public override int Order => 5;
+    public override int Order => 6;
     public override string Key => Goal;
+}
+
+/// <summary>
+/// One of several joint combat targets (kill goals) reached its count: the fight that was best for the remaining ones
+/// may change, so a decision.
+/// </summary>
+public sealed record TargetComplete(string GoalId) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 5;
+    public override string Key => GoalId;
 }
 
 /// <summary>Offline progress stops: the gap has lasted the offline cap (24 h plus <c>FlatOfflineTime</c>).</summary>
 public sealed record OfflineCapReached : WorldEvent
 {
     public override EventKind Kind => EventKind.Gap;
-    public override int Order => 6;
+    public override int Order => 7;
     public override string Key => "";
 }
 
@@ -105,7 +117,7 @@ public sealed record OfflineCapReached : WorldEvent
 public sealed record AwayStarts(double Hours) : WorldEvent
 {
     public override EventKind Kind => EventKind.Gap;
-    public override int Order => 7;
+    public override int Order => 8;
     public override string Key => "";
 }
 
@@ -113,7 +125,7 @@ public sealed record AwayStarts(double Hours) : WorldEvent
 public sealed record SessionStarts : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
-    public override int Order => 8;
+    public override int Order => 9;
     public override string Key => "";
 }
 
@@ -121,7 +133,7 @@ public sealed record SessionStarts : WorldEvent
 public sealed record Stuck(string Why) : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
-    public override int Order => 9;
+    public override int Order => 10;
     public override string Key => Why;
 }
 

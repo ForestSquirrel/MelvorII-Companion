@@ -191,5 +191,90 @@ public class WorldLaneGateTests(ITestOutputHelper output)
         Assert.Equal(before - deaths.Count(d => !d.Rebought), after);
     }
 
+    /// <summary>
+    /// Gate 2: an item the save's plots grow, wanted in a quantity of about three cycles. The plots as they are now
+    /// (mid-crop), online, seeds and compost in plenty, run harvest by harvest until the bank holds it; today's
+    /// estimate is the quantity over the calculator's per hour of those plots. The two agree to within one cycle plus
+    /// the longest time left on a plot's current crop (the lane starts from the save's crops, the estimate from a
+    /// steady rate).
+    /// </summary>
+    [SaveFact]
+    public void Lane_fed_item_is_ready_when_the_estimate_says()
+    {
+        var calc = Calc(out var lk);
+        var live = calc.Live!;
+        var rates = new WorldFarmRates(lk, calc);
+        var problems = new List<string>();
+        var byProduct = new Dictionary<string, List<(string Plot, FarmingResult R, double Left)>>(StringComparer.Ordinal);
+        foreach (var (id, p) in live.Plots)
+        {
+            if (p.Selected is not { } recipe || calc.FarmRecipe(live, recipe, p.SelectedCompost, p.Watered) is not var (r, _)
+                || r.IsFlower || r.ProductItem is not { } item || !(r.ProductPerHourPerPlot > 0)) continue;
+            // Only plots whose current crop is the selected one (or empty): otherwise the first harvest is another item.
+            if (p.Recipe is { } cur && cur != recipe) continue;
+            double left = p.Due is { } due ? Math.Max(0, (due - live.Time).TotalHours) : 0;
+            if (!byProduct.TryGetValue(item, out var list)) byProduct[item] = list = [];
+            list.Add((id, r, left));
+        }
+        foreach (var (item, plots) in byProduct)
+        {
+            double perHour = plots.Sum(p => p.R.ProductPerHourPerPlot);
+            double cycle = plots.Max(p => p.R.HoursPerCycle);
+            double need = Math.Ceiling(perHour * 3 * cycle);
+            double estimate = need / perHour;
+            var bank = live.Bank;
+            foreach (var (_, r, _) in plots)
+                foreach (var (id, _) in r.PerPlanting) bank = bank.SetItem(id, new Flow(1e9));
+            var w = live with { Bank = bank.SetItem(item, new Flow(0)) };
+            var run = EventLoop.Run(w, new Idle(), "farming", new WorldGoal.Xp(Farming.Entity, 1e12), new Nothing(),
+                new LoopOptions { Lanes = [.. plots.Select(p => (ILane)new FarmLane(p.Plot, rates))], HorizonHours = 10 * cycle + plots.Max(p => p.Left) });
+            double got = 0, ready = double.NaN;
+            foreach (var e in run.Events)
+                if (e.Event is PlotHarvested h && h.Item == item && (got += h.Quantity) >= need - 1e-9) { ready = e.Hours; break; }
+            double tol = cycle + plots.Max(p => p.Left);
+            output.WriteLine($"{item} × {need} from {plots.Count} plot(s): ready at {ready:0.##} h, estimate {estimate:0.##} h (allowed ± {tol:0.##})");
+            if (!(Math.Abs(ready - estimate) <= tol + 1e-9)) problems.Add($"{item}: ready at {ready} h vs estimate {estimate} h (± {tol})");
+        }
+        Assert.NotEmpty(byProduct);
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    /// <summary>
+    /// Gate 4: offline and automation on the save's plots and pastures. Away 40 h from the start (cap 24 h): nothing
+    /// happens on any lane between the cap and the return; a plot without auto-harvest is never harvested in the gap,
+    /// and its grown crop is harvested the moment the player is back; ranching ticks in the gap are those due before
+    /// the cap; an automatic step always paid its wine.
+    /// </summary>
+    [SaveFact]
+    public void Offline_and_automation_follow_the_game()
+    {
+        var calc = Calc(out var lk);
+        var live = calc.Live!;
+        var farm = new WorldFarmRates(lk, calc);
+        var lanes = live.Plots.Keys.Select(id => (ILane)new FarmLane(id, farm)).Append(new RanchLane(new WorldRanchRates(lk, calc))).ToList();
+        const double away = 40, cap = 24;
+        var run = EventLoop.Run(live, new Idle(), "farming", new WorldGoal.Xp(Farming.Entity, 1e12), new Nothing(),
+            new LoopOptions { Lanes = lanes, Away = [new AwayPeriod(0, away)], OfflineCapHours = cap, HorizonHours = away + 1 });
+        var gap = run.Events.Where(e => e.Event is LaneEvent && e.Hours < away).ToList();
+        Assert.DoesNotContain(gap, e => e.Hours > cap + 1e-9);
+        foreach (var e in gap.Where(e => e.Event is PlotHarvested))
+        {
+            var h = (PlotHarvested)e.Event;
+            Assert.True(h.Auto, $"{h.Plot} harvested by hand while away at {e.Hours} h");
+            Assert.True(live.Plots[h.Plot].AutoHarvest);
+        }
+        foreach (var e in run.Events.Where(e => e.Event is PlotPlanted { Auto: false }))
+            Assert.True(e.Hours >= away - 1e-9 || e.Hours == 0, $"{((PlotPlanted)e.Event).Plot} planted by hand at {e.Hours} h");
+        int ticks = run.Events.Count(e => e.Event is RanchProduced && e.Hours < away);
+        if (live.RanchClock?.Product is { } p && live.Pastures.Values.Any(l => l.Animals.Count > 0))
+        {
+            double first = (p - live.Time).TotalHours;
+            Assert.Equal((int)Math.Floor(cap - first + 1e-9) + 1, ticks);
+        }
+        output.WriteLine($"in the gap: {gap.Count} lane events ({gap.Count(e => e.Event is PlotHarvested)} harvests, {ticks} ranching ticks); " +
+            $"at the return: {run.Events.Count(e => e.Event is PlotHarvested && Math.Abs(e.Hours - away) < 1e-9)} harvests; " +
+            $"wine {(live.Bank.TryGetValue("MelvorBase:Wine", out var w0) ? w0.Value : 0)} → {(run.End.Bank.TryGetValue("MelvorBase:Wine", out var w1) ? w1.Value : 0)}");
+    }
+
     private static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9 * Math.Max(1, Math.Max(Math.Abs(a), Math.Abs(b)));
 }

@@ -11,9 +11,17 @@ namespace Melvor.Host;
 /// </summary>
 internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
 {
+    // A cycle reads the player's modifiers and the plots (flowers' bonuses, watering): cached by those, so the other
+    // lanes' events and the active action reuse it.
+    private static readonly WorldInput[] Inputs = [.. DeclaredInputs.Player, WorldInput.Plots];
+    private readonly RateCache<FarmCycle?> _cycles = new();
+
     public string Skill => Farming.Entity;
 
-    public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
+    public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost) =>
+        _cycles.GetOrAdd(world, $"farm:{plot}:{recipe}:{compost}", Inputs, () => Compute(world, plot, recipe, compost));
+
+    private FarmCycle? Compute(WorldSnapshot world, string plot, string recipe, string? compost)
     {
         bool water = world.Plots.TryGetValue(plot, out var p) && p.Watered;
         if (calc.FarmRecipe(world, recipe, compost, water) is not var (r, state) || lk.Data.Get("FarmingRecipe", recipe) is not { } obj) return null;
