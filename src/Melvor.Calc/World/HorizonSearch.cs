@@ -40,6 +40,9 @@ public sealed record SearchOptions
     public ForkOptions Fork { get; init; } = new();
 }
 
+/// <summary>Another first move: its time to the goal played out (NaN when it cannot be tried) and, if it does not get there, why.</summary>
+public sealed record Alternative(SearchStep Step, string Name, double Hours, bool Reached, string? Reason);
+
 /// <summary>A step of the searched plan that differs from the default: when, what, the hours it saves against not taking it.</summary>
 public sealed record PlannedChoice(double Hours, SearchStep Step, string What, double SavesHours);
 
@@ -227,6 +230,42 @@ public static class HorizonSearch
         int last = passed - 1;
         var carried = last < steps.Count && steps[last] is SearchStep.Run r ? r : SearchStep.Same;
         return [carried, .. steps.Skip(passed)];
+    }
+
+    /// <summary>
+    /// The other first moves (the best-ways and next-upgrade questions; the why-not of the plan): each unlocked activity
+    /// that moves the goal (the <paramref name="topRows"/> fastest), started now and held to the next decision point, and
+    /// each upgrade on offer, bought now; each played out with the default policy after it. Activities still locked and
+    /// upgrades with no price for what they lack come with the reason and no time.
+    /// </summary>
+    public static IReadOnlyList<Alternative> Alternatives(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey,
+        WorldGoal goal, IActivityPolicy policy, SearchOptions? options = null, int topRows = 12)
+    {
+        var o = options ?? new SearchOptions();
+        string entity = rates.SkillEntity(skillKey) ?? throw new ArgumentException($"unknown skill {skillKey}", nameof(skillKey));
+        var list = new List<Alternative>();
+        Alternative Play(SearchStep step, string name)
+        {
+            var run = Evaluate(start, rates, upgrades, skillKey, goal, policy, [step], o.Loop).Run;
+            string? why = run.Reached ? null : run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why ?? "does not reach the goal";
+            return new Alternative(step, name, run.Hours, run.Reached, why);
+        }
+        var rows = rates.Rows(start, skillKey);
+        foreach (var r in rows.Where(r => r.Unlocked && GoalRate(goal, r, entity) > 0).OrderByDescending(r => GoalRate(goal, r, entity)).Take(topRows))
+            list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree)
+                ? Play(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name)
+                : new Alternative(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name, double.NaN, false,
+                    "no " + string.Join(", ", r.Costs.Where(kv => kv.Value > 0 && !(start.Bank.TryGetValue(kv.Key, out var f) && f.Value > 1e-9)).Select(kv => kv.Key)) + " in the bank"));
+        foreach (var r in rows.Where(r => !r.Unlocked && r.LevelRequired > 0).OrderBy(r => r.LevelRequired).Take(3))
+            list.Add(new Alternative(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name, double.NaN, false, $"needs level {r.LevelRequired}"));
+        foreach (var u in upgrades.Available(start, entity))
+        {
+            if (Upgrades.DetourHours(start, u, o.UnitHours, o.Money) is { } detour)
+                list.Add(Play(new SearchStep.Buy(u, detour), u.Name));
+            else
+                list.Add(new Alternative(new SearchStep.Buy(u, double.NaN), u.Name, double.NaN, false, "no known way to get what it costs"));
+        }
+        return list;
     }
 
     /// <summary>How fast a row moves the goal (XP, actions, items made).</summary>

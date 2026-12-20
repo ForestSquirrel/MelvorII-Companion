@@ -267,7 +267,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// <summary>A toolbelt item spent as it is used (a potion): stackable with ConsumesOn triggers.</summary>
     private bool Consumable(string itemId) => Consumable(lk, itemId);
 
-    private static bool Consumable(Lookups lk, string itemId) =>
+    internal static bool Consumable(Lookups lk, string itemId) =>
         lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
         && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.ValueKind == System.Text.Json.JsonValueKind.Object
         && tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == System.Text.Json.JsonValueKind.True

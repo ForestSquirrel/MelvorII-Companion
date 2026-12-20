@@ -53,6 +53,10 @@ import type {
   PlanFarming,
   PlanLoadout,
   PlanPassiveSetup,
+  WorldPlanRequest,
+  WorldPlanResult,
+  WorldRefGoalResult,
+  WorldTrack,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -145,6 +149,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout }),
     }),
+  worldPlan: (req: WorldPlanRequest) => request<JobStatus<WorldPlanResult>>("/api/world/plan", { method: "POST", body: JSON.stringify(req) }),
+  worldPlanStatus: (id: string) => request<JobStatus<WorldPlanResult>>(`/api/world/plan/${encodeURIComponent(id)}`),
+  worldPlanCancel: (id: string) => request<void>(`/api/world/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  worldGoals: () => request<WorldRefGoalResult[]>("/api/world/goals"),
+  worldTrack: () => request<WorldTrack>("/api/world/track"),
+  worldTrackStop: () => request<void>("/api/world/track", { method: "DELETE" }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),
   planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),
   planStatus: (id: string) => request<JobStatus<PlanResult>>(`/api/plan/${encodeURIComponent(id)}`),

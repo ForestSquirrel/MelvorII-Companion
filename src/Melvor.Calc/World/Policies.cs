@@ -83,3 +83,15 @@ public sealed class HoldPolicy(string rowId, string? variant) : IActivityPolicy
         return Short(held) && c.Rows.FirstOrDefault(r => r.RowId == rowId && r.Variant == PlanRow.NoPotion) is { } bare && !Short(bare) ? bare : held;
     }
 }
+
+/// <summary>
+/// The most XP per hour among rows that can run now: every input in the bank, or free. Null when none can (the run
+/// stops). The default for a plan on what the player owns, where today's Fastest pick may name a row with no inputs.
+/// </summary>
+public sealed class RunnablePolicy(Func<string, bool>? isFree = null) : IActivityPolicy
+{
+    public PlanRow? Choose(Choice c) => Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
+
+    public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree) =>
+        r.Unlocked && r.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false) || (w.Bank.TryGetValue(kv.Key, out var f) && f.Value > 1e-9));
+}

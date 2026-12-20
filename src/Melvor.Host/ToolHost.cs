@@ -108,6 +108,7 @@ public static class ToolHost
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
         var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
+        var world = new WorldView(lookups, watcher, calc, planner, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(settings.Path))!, "world-drift.jsonl"));
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null, assetName: o.UpdateAsset,
             installMode: UpdateChecker.ModeInApp);
@@ -233,6 +234,21 @@ public static class ToolHost
         });
         api.MapGet("/plan/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapDelete("/plan/{id}", (string id) => planner.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        // Next steps (world model): a goal or advance plan as a background job (one at a time), polled; the tracked plan.
+        api.MapPost("/world/plan", (WorldPlanRequestDto req) =>
+        {
+            try { return Results.Ok(world.Start(req)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/plan/{id}", (string id) => world.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/world/plan/{id}", (string id) => world.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        api.MapGet("/world/goals", () =>
+        {
+            try { return Results.Ok(world.Goals()); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/track", () => world.Track());
+        api.MapDelete("/world/track", () => { world.StopTracking(); return Results.NoContent(); });
         // The current save's state of what a plan depends on (compare with its InputSignature to know whether to recompute).
         api.MapGet("/plan/inputs", (string? skills, bool? combat) =>
             planner.Inputs((skills ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries), combat ?? false));

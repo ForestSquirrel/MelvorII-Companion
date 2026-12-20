@@ -8988,3 +8988,25 @@ button.sync-badge:focus-visible,
   gap: 6px;
   margin-left: auto;
 }
+
+/* ---------- Next steps (world model) ---------- */
+.next-steps .screen-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; }
+.next-steps .screen-header .field { margin-left: auto; }
+.next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
+.next-num { width: 5.5rem; }
+.next-goals { margin-top: 0.75rem; display: grid; gap: 0.4rem; }
+.next-goal-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.next-goal-chips .btn { padding: 0 0.3rem; margin-left: 0.2rem; }
+.next-do { margin: 0.4rem 0 0.8rem; }
+.next-do-k { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7; }
+.next-do-v { font-size: 1.35rem; font-weight: 700; }
+.next-do-sub { opacity: 0.8; }
+.next-out { color: var(--danger, #d9534f); font-weight: 600; }
+.next-confidence { margin-top: 0.6rem; }
+.next-list { margin: 0.3rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
+.next-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; }
+.next-away td { opacity: 0.7; font-style: italic; }
+.next-int--deviation strong { color: var(--warning, #e0a030); }
+.next-int--drift strong { color: var(--danger, #d9534f); }
+.next-int--milestone strong, .next-int--resolution strong { color: var(--success, #4caf50); }
+.next-compare { margin-top: 0.8rem; display: grid; gap: 0.6rem; }

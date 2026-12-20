@@ -1,0 +1,646 @@
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api/client";
+import { iconUrl } from "../api/icons";
+import type { JobStatus, WorldAlt, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldTrack } from "../api/types";
+import { BusyBar } from "../components/BusyBar";
+import { Select } from "../components/Select";
+import { useFetch } from "../data/useFetch";
+import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
+import { deletePlan, LUCK_LEVELS, planDifferences, savePlan, useLuck, useNamedPlans, type NamedPlan } from "../data/worldPlans";
+import { formatHours, formatNumber } from "../lib/format";
+
+const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
+  start: api.worldPlan,
+  status: api.worldPlanStatus,
+  cancel: api.worldPlanCancel,
+};
+
+const BUSY = [
+  "Trying the other activities at every decision point...",
+  "Pricing the detours to each upgrade...",
+  "Rolling the dice on rare drops and bad luck...",
+  "Comparing against what today's planner would do...",
+] as const;
+
+const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : formatHours(Math.max(0, h)));
+const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : Math.abs(h) < 1 / 120 ? "same" : `${h > 0 ? "+" : "−"}${formatHours(Math.abs(h))}`);
+
+/**
+ * Next steps (world model, beta): ask for a skill's level or for what to do over the next hours; get the step to take
+ * now and why, the other ways and upgrades with their times, confidence at the chosen luck, and a plan that follows the
+ * saves (ahead / behind, what changed). Plans can be named, kept and compared.
+ */
+export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
+  const [luck, setLuck] = useLuck();
+  const skills = useFetch(hostConnected ? api.calcSkills : null, "calc-skills");
+  const [mode, setMode] = useState<"goal" | "advance">("goal");
+  const [skill, setSkill] = useState("woodcutting");
+  const [target, setTarget] = useState<number>();
+  const [hours, setHours] = useState(4);
+  const [away, setAway] = useState(0);
+  const [free, setFree] = useState(false);
+  const [goals, setGoals] = useState<WorldRefGoal[]>();
+  const job = usePolledJob(ENDPOINTS);
+  const [shown, setShown] = useState<{ request: WorldPlanRequest; result: WorldPlanResult }>();
+  const level = skills.value?.find((s) => s.key === skill)?.level ?? 1;
+  const goalLevel = target ?? Math.min(120, level + 1);
+
+  // A finished job is the plan shown (a named plan opened replaces it until the next run).
+  const finished = job.status?.finished ? job.status.result : undefined;
+  const [asked, setAsked] = useState<WorldPlanRequest>();
+  useEffect(() => {
+    if (finished && asked) setShown({ request: asked, result: finished });
+  }, [finished, asked]);
+
+  const ask = () => {
+    const req: WorldPlanRequest =
+      mode === "goal"
+        ? { mode, skill, targetLevel: goalLevel, luck, awayHours: away || undefined, freeInputs: free }
+        : { mode, hours, luck, awayHours: away || undefined, freeInputs: free, goals };
+    setAsked(req);
+    void job.start(req);
+  };
+
+  if (!hostConnected)
+    return (
+      <div className="screen">
+        <div className="empty-state">
+          <div className="empty-state-title">Next steps needs the tool running</div>
+          <div className="empty-state-text">It plans from your save.</div>
+        </div>
+      </div>
+    );
+
+  const running = job.busy;
+  return (
+    <div className="screen next-steps">
+      <div className="screen-header">
+        <h1 className="screen-title">
+          Next steps <span className="tab-count">beta</span>
+        </h1>
+        <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
+        <label className="field field--inline" data-help="next.luck">
+          <span className="field-label">Times quoted</span>
+          <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
+            {LUCK_LEVELS.map((l) => (
+              <option key={l.value} value={l.value}>
+                {l.label}
+              </option>
+            ))}
+          </Select>
+        </label>
+      </div>
+
+      <TrackCard />
+
+      <section className="planner-card next-ask">
+        <div className="planner-card-head">
+          <h3>Ask</h3>
+        </div>
+        <div className="next-ask-row">
+          <div className="segmented" role="radiogroup" data-help="next.mode">
+            {(
+              [
+                ["goal", "Reach a level"],
+                ["advance", "What now, for a few hours"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={mode === v}
+                className={mode === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
+                onClick={() => setMode(v)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {mode === "goal" ? (
+            <>
+              <label className="field field--inline" data-help="next.skill">
+                <span className="field-label">Skill</span>
+                <Select
+                  value={skill}
+                  onChange={(v) => {
+                    setSkill(String(v));
+                    setTarget(undefined);
+                  }}
+                  aria-label="Skill"
+                >
+                  {(skills.value ?? [])
+                    .filter((s) => s.key !== "farming" && s.key !== "ranching")
+                    .map((s) => (
+                      <option key={s.key} value={s.key}>
+                        {`${s.name} (${s.level})`}
+                      </option>
+                    ))}
+                </Select>
+              </label>
+              <label className="field field--inline" data-help="next.target">
+                <span className="field-label">to level</span>
+                <input
+                  className="input next-num"
+                  type="number"
+                  min={level + 1}
+                  max={120}
+                  value={goalLevel}
+                  onChange={(e) => setTarget(Math.max(1, Math.min(120, Math.floor(Number(e.target.value) || level + 1))))}
+                />
+              </label>
+            </>
+          ) : (
+            <label className="field field--inline" data-help="next.hours">
+              <span className="field-label">for</span>
+              <input
+                className="input next-num"
+                type="number"
+                min={0.5}
+                step={0.5}
+                value={hours}
+                onChange={(e) => setHours(Math.max(0.5, Number(e.target.value) || 1))}
+              />
+              <span className="field-label">h</span>
+            </label>
+          )}
+          <label className="field field--inline" data-help="next.away">
+            <span className="field-label">I'm away for</span>
+            <input className="input next-num" type="number" min={0} step={1} value={away} onChange={(e) => setAway(Math.max(0, Number(e.target.value) || 0))} />
+            <span className="field-label">h from now</span>
+          </label>
+          <label className="toggle" data-help="next.free">
+            <input type="checkbox" checked={free} onChange={(e) => setFree(e.target.checked)} />
+            Inputs are free
+          </label>
+          <button type="button" className="btn btn--primary" data-help="next.go" disabled={running} onClick={ask}>
+            {running ? "Planning…" : "Plan"}
+          </button>
+          {running ? (
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => void job.cancel()}>
+              Cancel
+            </button>
+          ) : null}
+        </div>
+        {mode === "advance" ? <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} /> : null}
+        {running ? <BusyBar messages={BUSY} /> : null}
+        {job.error ? <p className="empty-inline">{job.error}</p> : null}
+        {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
+      </section>
+
+      {shown ? <PlanView request={shown.request} result={shown.result} /> : null}
+
+      <NamedPlans onOpen={(p) => setShown({ request: p.request, result: p.result })} />
+    </div>
+  );
+}
+
+/** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
+function PlanView({ request, result }: { request: WorldPlanRequest; result: WorldPlanResult }) {
+  const [name, setName] = useState("");
+  const goal = result.mode === "goal";
+  return (
+    <>
+      <section className="planner-card next-answer" data-help="next.next">
+        <div className="planner-card-head">
+          <h3>
+            {result.skillIcon ? <img className="planner-step-icon" src={iconUrl(result.skillIcon)} alt="" /> : null}
+            {goal ? `${result.skillName} ${result.fromLevel} → ${result.targetLevel}` : `The next ${hrs(result.horizonHours)}`}
+          </h3>
+        </div>
+        {result.outOfReach ? (
+          <p className="next-out" data-help="next.outOfReach">
+            Out of reach: {result.outOfReach}
+          </p>
+        ) : null}
+        {result.next ? (
+          <div className="next-do">
+            <div className="next-do-k">Do this next</div>
+            <div className="next-do-v">
+              {result.next.kind === "buy" ? "Buy " : ""}
+              {result.next.what}
+              {!goal && result.skillName ? ` (${result.skillName})` : ""}
+            </div>
+            {result.next.until ? (
+              <div className="next-do-sub">
+                for {hrs(result.next.untilHours)}, until {result.next.until}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="planner-kpis" data-help="next.kpis">
+          {goal ? (
+            <>
+              <Kpi k="This plan" v={hrs(result.bestHours)} sub="to the goal, as expected" />
+              <Kpi k="Today's planner" v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
+            </>
+          ) : (
+            <>
+              <Kpi k="Saves" v={hrs(result.bestHours)} sub="on the reference goals" />
+              <Kpi k="Today's pick" v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
+            </>
+          )}
+          <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} plans tried`} />
+        </div>
+        {result.confidence ? (
+          <div className="next-confidence" data-help="next.confidence">
+            {result.confidence.forked ? (
+              <>
+                <strong>{hrs(result.confidence.atLuckHours)}</strong> {result.confidence.luckLabel.toLowerCase()} · median {hrs(result.confidence.medianHours)} ·{" "}
+                {result.confidence.chances.map((c) => `${Math.round(c.chance * 100)}% by ${hrs(c.hours)}`).join(" · ")}
+              </>
+            ) : (
+              <>No chance events in this plan: its time is exact.</>
+            )}
+          </div>
+        ) : null}
+        {result.tracking ? <p className="planner-hint">Following this plan: each save is checked against it (see “Following”).</p> : null}
+      </section>
+
+      {result.why.length > 0 ? (
+        <section className="planner-card" data-help="next.why">
+          <div className="planner-card-head">
+            <h3>Why not today's planner's way</h3>
+          </div>
+          <ul className="next-list">
+            {result.why.map((c, i) => (
+              <li key={i}>
+                at {hrs(c.atHours)}: {c.what} — saves <strong>{hrs(c.savesHours)}</strong>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {result.stretches.length > 0 ? (
+        <section className="planner-card" data-help="next.stretches">
+          <div className="planner-card-head">
+            <h3>The plan</h3>
+          </div>
+          <table className="planner-table">
+            <thead>
+              <tr>
+                <th>From</th>
+                <th>To</th>
+                <th>Doing</th>
+                <th>Levels</th>
+                <th className="num">XP / h</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.stretches.map((s, i) => (
+                <tr key={i} className={s.online ? undefined : "next-away"}>
+                  <td className="num">{hrs(s.from)}</td>
+                  <td className="num">{hrs(s.to)}</td>
+                  <td>
+                    {s.kind === "run" ? s.name : "nothing (detour or stalled)"}
+                    {s.online ? "" : " · away"}
+                  </td>
+                  <td>{s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
+                  <td className="num">{s.kind === "run" ? formatNumber(Math.round(s.xpPerHour)) : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+
+      {goal ? (
+        <div className="next-columns">
+          <div data-help="next.bestWays">
+            <AltTable title="Best ways" alts={result.bestWays} empty="No other activity moves this goal." />
+          </div>
+          <div data-help="next.upgrades">
+            <AltTable title="Next upgrades" alts={result.upgrades} empty="No shop upgrade for this skill on offer." />
+          </div>
+        </div>
+      ) : null}
+
+      {result.skills ? (
+        <section className="planner-card" data-help="next.skills">
+          <div className="planner-card-head">
+            <h3>Skills for the next {hrs(result.horizonHours)}</h3>
+          </div>
+          <table className="planner-table">
+            <thead>
+              <tr>
+                <th>Skill</th>
+                <th className="num">Saves</th>
+                <th className="num">Today's pick</th>
+                <th>First step</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.skills.map((s) => (
+                <tr key={s.skill}>
+                  <td>
+                    <img className="planner-step-icon" src={iconUrl(s.skillIcon)} alt="" /> {s.skillName}
+                  </td>
+                  <td className="num">{hrs(s.savedHours)}</td>
+                  <td className="num">{hrs(s.defaultSavedHours)}</td>
+                  <td>{s.next ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+
+      <section className="planner-card next-save" data-help="next.save">
+        <div className="next-ask-row">
+          <input className="input" placeholder="Name this plan" value={name} onChange={(e) => setName(e.target.value)} />
+          <button
+            type="button"
+            className="btn btn--ghost btn--small"
+            disabled={!name.trim()}
+            onClick={() => {
+              savePlan({ name: name.trim(), savedAt: new Date().toISOString(), request, result });
+              setName("");
+            }}
+          >
+            Save plan
+          </button>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function Kpi({ k, v, sub }: { k: string; v: string; sub: string }) {
+  return (
+    <div className="planner-kpi">
+      <span className="planner-kpi-k">{k}</span>
+      <span className="planner-kpi-v">{v}</span>
+      <span className="planner-kpi-sub">{sub}</span>
+    </div>
+  );
+}
+
+function AltTable({ title, alts, empty }: { title: string; alts: WorldAlt[]; empty: string }) {
+  return (
+    <section className="planner-card">
+      <div className="planner-card-head">
+        <h3>{title}</h3>
+      </div>
+      {alts.length === 0 ? (
+        <p className="empty-inline">{empty}</p>
+      ) : (
+        <table className="planner-table">
+          <thead>
+            <tr>
+              <th>{title === "Best ways" ? "Start with" : "Buy now"}</th>
+              <th className="num">To the goal</th>
+              <th className="num">vs plan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {alts.map((a) => (
+              <tr key={a.id}>
+                <td>
+                  {a.name}
+                  {a.detourHours ? <span className="planner-hint"> · {hrs(a.detourHours)} to get its costs</span> : null}
+                  {a.reason ? <span className="planner-hint"> · {a.reason}</span> : null}
+                </td>
+                <td className="num">{hrs(a.hours)}</td>
+                <td className="num">{signed(a.vsPlanHours)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+/** Advance mode's reference goals: the generated set (each skill a step up), or the player's own list. */
+function GoalsEditor({
+  goals,
+  onChange,
+  skills,
+}: {
+  goals?: WorldRefGoal[];
+  onChange: (g?: WorldRefGoal[]) => void;
+  skills: { key: string; name: string; level: number }[];
+}) {
+  const generated = useFetch(api.worldGoals, "world-goals");
+  const [addSkill, setAddSkill] = useState("woodcutting");
+  const [addLevel, setAddLevel] = useState<number>();
+  const list = goals ?? (generated.value ?? []).map((g) => ({ skill: g.skill, level: g.level }));
+  const name = (k: string) => skills.find((s) => s.key === k)?.name ?? k;
+  const level = skills.find((s) => s.key === addSkill)?.level ?? 1;
+  return (
+    <div className="next-goals" data-help="next.goals">
+      <div className="field-label">
+        Measured on {list.length} reference goals{goals ? " (yours)" : " (one step up in each skill)"}:
+      </div>
+      <div className="next-goal-chips">
+        {list.map((g, i) => (
+          <span key={`${g.skill}-${i}`} className="planner-level-chip">
+            {name(g.skill)} {g.level}
+            <button type="button" className="btn btn--ghost btn--small" aria-label="Remove" onClick={() => onChange(list.filter((_, j) => j !== i))}>
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+      <div className="next-ask-row">
+        <Select value={addSkill} onChange={(v) => setAddSkill(String(v))} aria-label="Goal skill">
+          {skills
+            .filter((s) => s.key !== "farming" && s.key !== "ranching" && s.key !== "agility")
+            .map((s) => (
+              <option key={s.key} value={s.key}>
+                {s.name}
+              </option>
+            ))}
+        </Select>
+        <input
+          className="input next-num"
+          type="number"
+          min={level + 1}
+          max={120}
+          value={addLevel ?? level + 5}
+          onChange={(e) => setAddLevel(Math.max(1, Math.min(120, Number(e.target.value) || level + 1)))}
+        />
+        <button type="button" className="btn btn--ghost btn--small" onClick={() => onChange([...list, { skill: addSkill, level: addLevel ?? level + 5 }])}>
+          Add goal
+        </button>
+        {goals ? (
+          <button type="button" className="btn btn--ghost btn--small" onClick={() => onChange(undefined)}>
+            Back to the generated set
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The followed plan against your saves: status, last findings, why it kept or changed course. */
+function TrackCard() {
+  const [track, setTrack] = useState<WorldTrack>();
+  useEffect(() => {
+    let alive = true;
+    const tick = () =>
+      api
+        .worldTrack()
+        .then((t) => alive && setTrack(t))
+        .catch(() => undefined);
+    void tick();
+    const id = window.setInterval(tick, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, []);
+  if (!track?.tracking) return null;
+  const status =
+    track.status === "ahead"
+      ? `Ahead by ${hrs(track.aheadHours)}`
+      : track.status === "behind"
+        ? `Behind by ${hrs(-(track.aheadHours ?? 0))}`
+        : track.status === "off track"
+          ? "Off track: the plan no longer gets there"
+          : "On plan";
+  return (
+    <section className="planner-card next-track" data-help="next.track">
+      <div className="planner-card-head">
+        <h3>
+          Following: {track.skillName} to {track.targetLevel}
+        </h3>
+        <button
+          type="button"
+          className="btn btn--ghost btn--small"
+          onClick={() =>
+            void api
+              .worldTrackStop()
+              .then(() => api.worldTrack())
+              .then(setTrack)
+          }
+        >
+          Stop following
+        </button>
+      </div>
+      <div className="next-do">
+        <div className="next-do-k">Now</div>
+        <div className="next-do-v">{track.next ?? "—"}</div>
+        <div className="next-do-sub">
+          {status} · {hrs(track.planHours)} left · {track.saves} saves checked
+          {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
+        </div>
+      </div>
+      {track.interrupts.length > 0 ? (
+        <ul className="next-list">
+          {track.interrupts.map((i, k) => (
+            <li key={k} className={`next-int next-int--${i.kind.toLowerCase()}`}>
+              <strong>{KIND[i.kind] ?? i.kind}</strong> {i.what}
+              {i.predicted !== undefined && i.observed !== undefined ? ` (expected ${formatNumber(Math.round(i.predicted))}, got ${formatNumber(Math.round(i.observed))})` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : track.saves > 0 ? (
+        <p className="planner-hint">The last save matched the plan.</p>
+      ) : null}
+      {track.why ? <p className="planner-hint">{track.switched ? "Changed course: " : "Kept the plan: "}{track.why}</p> : null}
+    </section>
+  );
+}
+
+const KIND: Record<string, string> = {
+  Gap: "Away:",
+  Resolution: "Luck:",
+  Milestone: "Done:",
+  Deviation: "Off plan:",
+  Drift: "Off the numbers:",
+};
+
+/** Saved plans: open one, delete it, or compare two side by side with where they differ. */
+function NamedPlans({ onOpen }: { onOpen: (p: NamedPlan) => void }) {
+  const plans = useNamedPlans();
+  const [a, setA] = useState<string>();
+  const [b, setB] = useState<string>();
+  const pa = plans.find((p) => p.name === a);
+  const pb = plans.find((p) => p.name === b);
+  const diff = useMemo(() => (pa && pb ? planDifferences(pa, pb) : []), [pa, pb]);
+  if (plans.length === 0) return null;
+  return (
+    <section className="planner-card" data-help="next.plans">
+      <div className="planner-card-head">
+        <h3>Saved plans</h3>
+      </div>
+      <table className="planner-table">
+        <tbody>
+          {plans.map((p) => (
+            <tr key={p.name}>
+              <td>{p.name}</td>
+              <td>{p.result.mode === "goal" ? `${p.result.skillName} → ${p.result.targetLevel}` : `next ${hrs(p.result.horizonHours)}`}</td>
+              <td className="num">{p.result.mode === "goal" ? hrs(p.result.bestHours) : `saves ${hrs(p.result.bestHours)}`}</td>
+              <td className="planner-hint">{new Date(p.savedAt).toLocaleString()}</td>
+              <td>
+                <button type="button" className="btn btn--ghost btn--small" onClick={() => onOpen(p)}>
+                  Open
+                </button>
+                <button type="button" className="btn btn--ghost btn--small" onClick={() => deletePlan(p.name)}>
+                  Delete
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {plans.length >= 2 ? (
+        <div className="next-compare" data-help="next.compare">
+          <div className="next-ask-row">
+            <span className="field-label">Compare</span>
+            <Select value={a ?? ""} onChange={(v) => setA(String(v))} aria-label="First plan">
+              <option value="">—</option>
+              {plans.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+            <span className="field-label">with</span>
+            <Select value={b ?? ""} onChange={(v) => setB(String(v))} aria-label="Second plan">
+              <option value="">—</option>
+              {plans.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          {pa && pb ? (
+            <>
+              <div className="next-columns">
+                {[pa, pb].map((p) => (
+                  <div key={p.name} className="planner-card">
+                    <div className="planner-card-head">
+                      <h3>{p.name}</h3>
+                    </div>
+                    <p>
+                      {p.result.next ? `First: ${p.result.next.kind === "buy" ? "buy " : ""}${p.result.next.what}` : "—"} ·{" "}
+                      {p.result.mode === "goal" ? `${hrs(p.result.bestHours)} to the goal` : `saves ${hrs(p.result.bestHours)}`}
+                    </p>
+                    <ol className="next-list">
+                      {p.result.stretches
+                        .filter((s) => s.kind === "run")
+                        .map((s, i) => (
+                          <li key={i}>
+                            {hrs(s.from)}–{hrs(s.to)}: {s.name}
+                          </li>
+                        ))}
+                    </ol>
+                  </div>
+                ))}
+              </div>
+              <ul className="next-list">
+                {diff.map((d, i) => (
+                  <li key={i}>{d}</li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}

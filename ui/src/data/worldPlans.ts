@@ -1,0 +1,119 @@
+import { useSyncExternalStore } from "react";
+import type { LuckLevel, WorldPlanRequest, WorldPlanResult } from "../api/types";
+
+/** The five luck levels in plain words (host WorldView.LuckLabel), most hopeful first. */
+export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = [
+  { value: "Optimistic", label: "Half the time", hint: "Times you beat about half the time (the median)." },
+  { value: "Practical", label: "5 times in 6", hint: "Times you beat about 5 times in 6 (the default)." },
+  { value: "Cautious", label: "9 times in 10", hint: "Times you beat 9 times in 10." },
+  { value: "VerySafe", label: "19 times in 20", hint: "Times you beat 19 times in 20." },
+  { value: "Paranoid", label: "99 times in 100", hint: "Times you beat 99 times in 100: bad luck included." },
+];
+
+const LUCK_KEY = "melvor-calc.luck";
+const PLANS_KEY = "melvor-calc.worldPlans";
+
+/** A named plan: the question, the answer and when it was saved (the answer carries its snapshot time and choices). */
+export interface NamedPlan {
+  name: string;
+  savedAt: string;
+  request: WorldPlanRequest;
+  result: WorldPlanResult;
+}
+
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((l) => l());
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => listeners.delete(l);
+};
+
+function read<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function write(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage full or off: kept for this session only */
+  }
+  cache.delete(key);
+  emit();
+}
+
+// Stable snapshots for useSyncExternalStore: re-read only after a write.
+const cache = new Map<string, unknown>();
+function cached<T>(key: string, fallback: T): T {
+  if (!cache.has(key)) cache.set(key, read(key, fallback));
+  return cache.get(key) as T;
+}
+
+/** The global luck level (every Next steps time is quoted at it). */
+export function useLuck(): [LuckLevel, (l: LuckLevel) => void] {
+  const luck = useSyncExternalStore(subscribe, () => cached<LuckLevel>(LUCK_KEY, "Practical"));
+  return [luck, (l) => write(LUCK_KEY, l)];
+}
+
+export function useNamedPlans(): NamedPlan[] {
+  return useSyncExternalStore(subscribe, () => cached<NamedPlan[]>(PLANS_KEY, []));
+}
+
+/** Saves (or replaces, by name) a plan. */
+export function savePlan(plan: NamedPlan) {
+  const list = read<NamedPlan[]>(PLANS_KEY, []).filter((p) => p.name !== plan.name);
+  write(PLANS_KEY, [...list, plan]);
+}
+
+export function deletePlan(name: string) {
+  write(
+    PLANS_KEY,
+    read<NamedPlan[]>(PLANS_KEY, []).filter((p) => p.name !== name),
+  );
+}
+
+/** Where two plans differ, in plain sentences: the question, the first different step, the choices only one makes, the time. */
+export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
+  const out: string[] = [];
+  const ra = a.request;
+  const rb = b.request;
+  if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
+  if (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel)
+    out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
+  if ((ra.awayHours ?? 0) !== (rb.awayHours ?? 0)) out.push(`Away: ${ra.awayHours ?? 0} h vs ${rb.awayHours ?? 0} h.`);
+  if (!!ra.freeInputs !== !!rb.freeInputs) out.push(`Inputs: ${ra.freeInputs ? "free" : "from the bank"} vs ${rb.freeInputs ? "free" : "from the bank"}.`);
+  if (ra.luck !== rb.luck) out.push(`Luck: ${ra.luck ?? "Practical"} vs ${rb.luck ?? "Practical"}.`);
+  if (a.result.snapshotTime !== b.result.snapshotTime)
+    out.push(`Made from different saves (${new Date(a.result.snapshotTime).toLocaleString()} vs ${new Date(b.result.snapshotTime).toLocaleString()}).`);
+  const sa = a.result.stretches.filter((s) => s.kind === "run");
+  const sb = b.result.stretches.filter((s) => s.kind === "run");
+  const i = sa.findIndex((s, k) => sb[k]?.rowId !== s.rowId);
+  if (i >= 0 || sa.length !== sb.length) {
+    const k = i >= 0 ? i : Math.min(sa.length, sb.length);
+    out.push(
+      `They part at step ${k + 1}: ${sa[k]?.name ?? "nothing"} (from ${hours(sa[k]?.from)}) vs ${sb[k]?.name ?? "nothing"} (from ${hours(sb[k]?.from)}).`,
+    );
+  } else out.push("Same activities in the same order.");
+  const wa = new Set(a.result.why.map((c) => c.what));
+  const wb = new Set(b.result.why.map((c) => c.what));
+  for (const c of a.result.why) if (!wb.has(c.what)) out.push(`Only "${a.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
+  for (const c of b.result.why) if (!wa.has(c.what)) out.push(`Only "${b.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
+  if (a.result.mode === "goal" && b.result.mode === "goal") {
+    const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
+    if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 60 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
+  } else if (a.result.mode === "advance" && b.result.mode === "advance") {
+    const d = (a.result.bestHours ?? 0) - (b.result.bestHours ?? 0);
+    out.push(`"${d >= 0 ? a.name : b.name}" saves ${hours(Math.abs(d))} more on the reference goals.`);
+  }
+  return out;
+}
+
+function hours(h?: number): string {
+  if (h === undefined || !Number.isFinite(h)) return "—";
+  return h < 1 ? `${Math.max(0, Math.round(h * 60))} min` : `${h.toFixed(1)} h`;
+}

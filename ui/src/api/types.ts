@@ -1416,7 +1416,18 @@ export interface TrainSpot {
 export interface JobStatus<T> {
   jobId: string;
   /** "fighting": All enemies, done of total fights; "planning": Planner, done of total goals; "training": the Planner's training-spot search. */
-  phase: "starting" | "screening" | "simulating" | "fighting" | "planning" | "training" | "optimizing" | "done";
+  phase:
+    | "starting"
+    | "screening"
+    | "simulating"
+    | "fighting"
+    | "planning"
+    | "training"
+    | "optimizing"
+    | "searching"
+    | "alternatives"
+    | "confidence"
+    | "done";
   done: number;
   total: number;
   fraction: number;
@@ -1962,4 +1973,156 @@ export interface PlanTask {
   skill: ObjectRef;
   points: number;
   goals: PlanGoal[];
+}
+
+// ---------- Next steps (world model) ----------
+
+/** The five luck levels (host LuckLevel): how sure the times are. */
+export type LuckLevel = "Optimistic" | "Practical" | "Cautious" | "VerySafe" | "Paranoid";
+
+/** An advance-mode reference goal: a skill (calculator key) to a level (fractional: an effective level). */
+export interface WorldRefGoal {
+  skill: string;
+  level: number;
+}
+
+/** A Next steps question: a skill to a level ("goal"), or what to do for the next `hours` ("advance"). */
+export interface WorldPlanRequest {
+  mode: "goal" | "advance";
+  skill?: string;
+  targetLevel?: number;
+  hours?: number;
+  luck?: LuckLevel;
+  /** Away from now for this long: the plan runs offline (no switches) that long. */
+  awayHours?: number;
+  /** Inputs cost nothing (a what-if); else they come from the bank. */
+  freeInputs?: boolean;
+  /** Advance mode's goals (absent: the generated set). */
+  goals?: WorldRefGoal[];
+}
+
+export interface WorldNext {
+  kind: "run" | "buy" | "done";
+  what: string;
+  untilHours: number;
+  /** The event that ends it. */
+  until: string;
+}
+
+export interface WorldStretch {
+  from: number;
+  to: number;
+  kind: "run" | "idle";
+  rowId?: string;
+  name?: string;
+  fromLevel: number;
+  toLevel: number;
+  xpPerHour: number;
+  online: boolean;
+}
+
+/** A choice of the plan that differs from today's planner: when, what, hours it saves against not taking it. */
+export interface WorldChoice {
+  atHours: number;
+  what: string;
+  savesHours: number;
+}
+
+/** Another first move: its time to the goal and against the plan's, or why it is not an option. */
+export interface WorldAlt {
+  kind: "row" | "buy";
+  id: string;
+  name: string;
+  hours?: number;
+  vsPlanHours?: number;
+  detourHours?: number;
+  reason?: string;
+}
+
+export interface WorldConfidence {
+  luck: LuckLevel;
+  luckLabel: string;
+  atLuckHours: number;
+  medianHours: number;
+  chances: { hours: number; chance: number }[];
+  /** False: no chance event in the plan, its time is exact. */
+  forked: boolean;
+}
+
+export interface WorldRefGoalResult {
+  skill: string;
+  skillName: string;
+  skillIcon: IconPath;
+  level: number;
+  hoursNow?: number;
+  generated: boolean;
+}
+
+export interface WorldSkillPlan {
+  skill: string;
+  skillName: string;
+  skillIcon: IconPath;
+  savedHours: number;
+  defaultSavedHours: number;
+  next?: string;
+  why: WorldChoice[];
+}
+
+export interface WorldPlanResult {
+  mode: "goal" | "advance";
+  skill?: string;
+  skillName?: string;
+  skillIcon?: IconPath;
+  fromLevel?: number;
+  targetLevel?: number;
+  horizonHours?: number;
+  /** Goal: today's planner's hours (absent: it does not get there); advance: hours its choice saves on the reference goals. */
+  baselineHours?: number;
+  /** Goal: the plan's hours (absent: out of reach); advance: hours the plan saves on the reference goals. */
+  bestHours?: number;
+  savedHours: number;
+  reached: boolean;
+  next?: WorldNext;
+  stretches: WorldStretch[];
+  why: WorldChoice[];
+  bestWays: WorldAlt[];
+  upgrades: WorldAlt[];
+  outOfReach?: string;
+  confidence?: WorldConfidence;
+  referenceGoals?: WorldRefGoalResult[];
+  skills?: WorldSkillPlan[];
+  snapshotTime: string;
+  searchMs: number;
+  rollouts: number;
+  tracking: boolean;
+}
+
+export interface WorldInterrupt {
+  kind: "Resync" | "Gap" | "Resolution" | "Milestone" | "Deviation" | "Drift";
+  hours: number;
+  what: string;
+  predicted?: number;
+  observed?: number;
+}
+
+/** The tracked plan against the saves. */
+export interface WorldTrack {
+  tracking: boolean;
+  skill?: string;
+  skillName?: string;
+  targetLevel?: number;
+  next?: string;
+  status: "none" | "on plan" | "ahead" | "behind" | "off track";
+  /** Positive: ahead of the plan by this many hours. */
+  aheadHours?: number;
+  planHours?: number;
+  expectedHours?: number;
+  lastSave?: string;
+  interrupts: WorldInterrupt[];
+  replanned: boolean;
+  switched: boolean;
+  why?: string;
+  saves: number;
+  driftEntries: number;
+  driftLog?: string;
 }

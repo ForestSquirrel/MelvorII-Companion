@@ -254,6 +254,15 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         return new SyncReport(first.World.Time, 0, [], Next(), true, true, null, Hours(_run!));
     }
 
+    /// <summary>Starts from a plan already searched from <paramref name="first"/> (no second search).</summary>
+    public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps)
+    {
+        _base = first;
+        _steps = steps;
+        Replay();
+        return new SyncReport(first.World.Time, 0, [], Next(), false, false, null, Hours(_run!));
+    }
+
     public SyncReport Observe(Observation obs)
     {
         if (_base is null) return Start(obs);
@@ -373,7 +382,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         var reads = rates.Rows(b, skillKey).SelectMany(r => r.Costs.Keys).Append(goal is WorldGoal.Made m ? m.Item : null)
             .OfType<string>().Where(k => !checkedKeys.Contains(k) && !(_o.Search.Loop.IsFree?.Invoke(k) ?? false))
             .ToHashSet(StringComparer.Ordinal);
-        if (reads.Count > 0)
+        // Only while on the plan's activity: off it, the activity deviation already says why its items moved differently.
+        bool onPlan = !list.Any(i => i.Kind == InterruptKind.Deviation && i.What.StartsWith("doing ", StringComparison.Ordinal));
+        if (reads.Count > 0 && onPlan)
         {
             var atNow = HorizonSearch.Evaluate(b, rates, upgrades, skillKey, goal, policy, _steps, _o.Search.Loop with { HorizonHours = dt }).Run.End;
             foreach (var item in reads.Order(StringComparer.Ordinal))

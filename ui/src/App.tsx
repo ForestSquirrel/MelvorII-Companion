@@ -12,6 +12,7 @@ import { LiveScreen } from "./screens/LiveScreen";
 import { MoneyScreen } from "./screens/MoneyScreen";
 import { FoodScreen } from "./screens/FoodScreen";
 import { PlannerScreen } from "./screens/PlannerScreen";
+import { NextStepsScreen } from "./screens/NextStepsScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
 import { NavigationContext } from "./data/Navigation";
@@ -166,6 +167,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && !pickingFolders && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "food" ? <FoodScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "planner" ? <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : null}
+      {!pickingSave && !pickingFolders && screen === "next" ? <NextStepsScreen hostConnected={host.mode === "host"} /> : null}
     </AppShell>
     </NavigationContext.Provider>
   );
