@@ -1988,7 +1988,7 @@ export interface WorldRefGoal {
 
 /** A Next steps question: a skill to a level ("goal"), or what to do for the next `hours` ("advance"). */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance";
+  mode: "goal" | "advance" | "kills";
   skill?: string;
   targetLevel?: number;
   hours?: number;
@@ -2001,6 +2001,9 @@ export interface WorldPlanRequest {
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */
   then?: WorldThen[];
+  /** Kill mode: the enemy and how many kills. */
+  enemy?: string;
+  kills?: number;
 }
 
 /** A skill a goal can name: skilling skills, then combat ones (trained by fighting at the best training spot). */
@@ -2100,7 +2103,7 @@ export interface WorldSkillPlan {
 }
 
 export interface WorldPlanResult {
-  mode: "goal" | "advance";
+  mode: "goal" | "advance" | "kills";
   skill?: string;
   skillName?: string;
   skillIcon?: IconPath;
@@ -2128,6 +2131,8 @@ export interface WorldPlanResult {
   tracking: boolean;
   /** Goal lists: each goal's part of the plan. */
   parts?: WorldPart[];
+  /** Kill mode: the kills planned. */
+  kills?: number;
 }
 
 export interface WorldInterrupt {

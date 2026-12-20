@@ -20,7 +20,46 @@ public static class WorldCombat
         ("prayer", "MelvorBase:Prayer"), ("slayer", "MelvorBase:Slayer"),
     ];
 
-    public static string? Entity(string key) => Skills.FirstOrDefault(s => s.Key == key).Entity;
+    /// <summary>
+    /// A kill goal's key: <c>enemy:&lt;enemy id&gt;</c>. Its rows fight that enemy (kills are the actions); XP goes to Hitpoints
+    /// (every fight trains it) and, through <see cref="PlanRow.XpTo"/>, to the rest.
+    /// </summary>
+    public const string EnemyPrefix = "enemy:";
+
+    private const string Hitpoints = "MelvorBase:Hitpoints";
+
+    public static string? Entity(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ? Hitpoints : Skills.FirstOrDefault(s => s.Key == key).Entity;
+
+    /// <summary>The enemy of a kill goal's key, or null.</summary>
+    public static string? EnemyOf(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ? key[EnemyPrefix.Length..] : null;
+
+    /// <summary>
+    /// The rows of a kill goal: the enemy with the best loadout you own (the planner's task search), and with one whose
+    /// supplies the bank has; none when nothing you own kills it.
+    /// </summary>
+    public static IReadOnlyList<PlanRow> EnemyRows(IPlanRates rates, string enemyId)
+    {
+        var rows = new List<PlanRow>();
+        foreach (var f in rates.TaskFights([enemyId], null, null, false, null, CancellationToken.None).Where(f => f.EnemyId == enemyId))
+        {
+            if (Fight(f, null) is { } plain) rows.Add(plain);
+            if (f.Stocked is { } s && Fight(s, Stocked) is { } alt) rows.Add(alt);
+        }
+        return rows;
+    }
+
+    private static PlanRow? Fight(PlanCombatSource f, string? variant)
+    {
+        if (!(f.KillsPerHour > 0)) return null;
+        var others = f.XpPerHour.Where(kv => kv.Key != Hitpoints && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        return new PlanRow(EnemyPrefix + f.EnemyId, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
+            f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour, f.Gives.Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
+            f.Costs, variant)
+        {
+            XpTo = others,
+            Eats = f.FoodHp is { PerHour: > 0 } food ? food : null,
+        };
+    }
 
     public static string? Key(string entity) => Skills.FirstOrDefault(s => s.Entity == entity).Key;
 

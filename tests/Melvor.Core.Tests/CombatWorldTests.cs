@@ -137,4 +137,32 @@ public class CombatWorldTests
         Assert.Equal("slayer", WorldCombat.Key("MelvorBase:Slayer"));
         Assert.Null(WorldCombat.Entity("woodcutting"));
     }
+
+    [Fact]
+    public void A_kill_goal_counts_the_fights_kills_only()
+    {
+        // A fight of 50 kills/h short of food: cooking (50 actions/h) for 0.4 h does not count; 100 kills: 2 h of fighting.
+        var rates = new KillRates();
+        var run = EventLoop.Run(Start(new() { ["arrow"] = 1000 }), rates, "enemy:E:Golbin", new WorldGoal.Actions(100), new RunnablePolicy(), Opts("cooking"));
+        Assert.True(run.Reached);
+        Assert.Equal(2.4, run.Hours, 6);
+    }
+
+    private sealed class KillRates : IWorldRates
+    {
+        private readonly Rates _inner = new();
+        public string? SkillEntity(string k) => k.StartsWith(WorldCombat.EnemyPrefix, StringComparison.Ordinal) ? H : _inner.SkillEntity(k);
+        public string? SkillKey(string e) => _inner.SkillKey(e);
+        public int TechniqueCap(string techniqueId) => 10;
+        public IReadOnlyList<PlanFood> Foods() => _inner.Foods();
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string k) => k.StartsWith(WorldCombat.EnemyPrefix, StringComparison.Ordinal)
+            ?
+            [
+                new(k, "Golbin", true, 0, 500, 50, None, new Dictionary<string, double> { ["arrow"] = 10 })
+                {
+                    Eats = new PlanFoodNeed(100, "shark", 20),
+                },
+            ]
+            : _inner.Rows(w, k);
+    }
 }

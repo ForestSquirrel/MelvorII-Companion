@@ -14,7 +14,7 @@ namespace Melvor.Host;
 /// </summary>
 public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = null, int? TargetLevel = null, double? Hours = null,
     string? Luck = null, double? AwayHours = null, bool FreeInputs = false, IReadOnlyList<WorldRefGoalDto>? Goals = null,
-    IReadOnlyList<WorldThenDto>? Then = null);
+    IReadOnlyList<WorldThenDto>? Then = null, string? Enemy = null, double? Kills = null);
 
 /// <summary>A skill a goal can name (calculator key, or a combat skill's key), its level in the save; Combat: trains by fighting.</summary>
 public sealed record WorldGoalSkillDto(string Key, string Name, string? Icon, int Level, bool Combat);
@@ -65,7 +65,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     IReadOnlyList<WorldStretchDto> Stretches, IReadOnlyList<WorldChoiceDto> Why, IReadOnlyList<WorldAltDto> BestWays,
     IReadOnlyList<WorldAltDto> Upgrades, string? OutOfReach, WorldConfidenceDto? Confidence,
     IReadOnlyList<WorldRefGoalResultDto>? ReferenceGoals, IReadOnlyList<WorldSkillPlanDto>? Skills,
-    string SnapshotTime, double SearchMs, int Rollouts, bool Tracking, IReadOnlyList<WorldPartDto>? Parts = null);
+    string SnapshotTime, double SearchMs, int Rollouts, bool Tracking, IReadOnlyList<WorldPartDto>? Parts = null, double? Kills = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -172,7 +172,10 @@ internal sealed class WorldView
     {
         var world = Now();
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
-        if (!advance && (req.Skill is null || EntityOf(req.Skill) is null)) throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
+        bool kills = string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase);
+        if (kills && (req.Enemy is null || lk.Data.Get("Enemy", req.Enemy) is null)) throw new InvalidOperationException($"Unknown enemy \"{req.Enemy}\".");
+        if (kills && !(req.Kills is >= 1)) throw new InvalidOperationException("A kill goal needs a number of kills.");
+        if (!advance && !kills && (req.Skill is null || EntityOf(req.Skill) is null)) throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
         if (advance && !(req.Hours is > 0)) throw new InvalidOperationException("Advance mode needs a number of hours.");
         var job = _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, 3, 0, 0, false, null, null), (job, cancel, report) =>
         {
@@ -180,7 +183,8 @@ internal sealed class WorldView
             var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
             IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), new ToolbeltUpgrades(lk.Data));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
-            var result = advance ? Advance(world, rates, shop, req, report, cancel) : Goal(world, rates, shop, req, report, cancel);
+            var result = advance ? Advance(world, rates, shop, req, report, cancel)
+                : kills ? Kill(world, rates, shop, req, report, cancel) : Goal(world, rates, shop, req, report, cancel);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, result with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
@@ -242,6 +246,37 @@ internal sealed class WorldView
             world.Time.ToString("o"), 0, s.Evaluated, tracking);
         return req.Then is { Count: > 0 } then ? Then(result, s, world, rates, shop, req, then, opts, policy, cancel) : result;
     }
+
+    /// <summary>
+    /// A kill goal: <see cref="WorldPlanRequestDto.Kills"/> kills of one enemy, fought with the best loadout you own (or one
+    /// whose supplies the bank has), food, ammo and potions from the bank, recipes or made. Not followed yet.
+    /// </summary>
+    private WorldPlanResultDto Kill(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
+        Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
+    {
+        string enemy = req.Enemy!;
+        string key = WorldCombat.EnemyPrefix + enemy;
+        double count = Math.Floor(req.Kills!.Value);
+        var goal = new WorldGoal.Actions(count);
+        var opts = Options(world, rates, shop, [key], req, TimeSpan.FromSeconds(4));
+        var policy = new RunnablePolicy(opts.Loop.IsFree);
+        var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
+        cancel.ThrowIfCancellationRequested();
+        report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
+        var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
+        double best = s.Best.Reached ? s.Best.Hours : double.NaN;
+        var e = EnemyRef(enemy);
+        string? outOfReach = s.Best.Reached ? null
+            : rates.Rows(world, key).Count == 0 ? "No loadout you own kills it (or its area is locked)."
+            : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
+        var confidence = s.Best.Reached ? new WorldConfidenceDto(LuckOf(req.Luck).ToString(), LuckLabel(LuckOf(req.Luck)), best, best, [new WorldChanceDto(best, 1)], false) : null;
+        return new WorldPlanResultDto("kills", key, e.Name, e.Icon, null, null, null,
+            s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
+            NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
+            world.Time.ToString("o"), 0, s.Evaluated, false) { Kills = count };
+    }
+
+    private ObjectRefDto EnemyRef(string id) => lk.Ref("Enemy", id) with { Icon = lk.Data.Get("Enemy", id)?.Icon };
 
     /// <summary>
     /// A goal list: each later goal searched from where the plan before it ends (levels, bank, XP gathered on the way), the

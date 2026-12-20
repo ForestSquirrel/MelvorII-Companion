@@ -50,6 +50,7 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
     {
         var xp = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var (k, v) in world.Xp) xp[k] = v.Value;
+        if (WorldCombat.EnemyOf(skillKey) is { } enemy) return WorldCombat.EnemyRows(rates, enemy);
         if (rates.SkillEntity(skillKey) is null && WorldCombat.Entity(skillKey) is { } combat) return WorldCombat.Rows(rates, combat, xp);
         if (skillKey == "agility")
             foreach (var (k, v) in world.Techniques) xp[k] = v.Value;

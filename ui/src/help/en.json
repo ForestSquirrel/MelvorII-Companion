@@ -112,7 +112,7 @@
   "live.masteryGroup": {"screen": "live", "tip": "Click a group name to show or hide its tasks.", "target": ".mastery-group-toggle"},
 
   "next.luck": {"screen": "next", "title": "Times quoted", "tip": "How sure every time on this screen is: “9 times in 10” means you beat it 9 times in 10. Kept for all plans."},
-  "next.mode": {"screen": "next", "tip": "Reach a level in one skill, or ask what to do for the next few hours across skills."},
+  "next.mode": {"screen": "next", "tip": "Reach a level in one skill (combat skills too), kill a number of one enemy, or ask what to do for the next few hours across skills."},
   "next.skill": {"screen": "next", "level": "advanced", "tip": "The skill to plan; your level is in brackets. Combat skills train at the best training spot, with food, ammo and potions from the bank or made."},
   "next.target": {"screen": "next", "level": "advanced", "tip": "The level to reach."},
   "next.hours": {"screen": "next", "level": "advanced", "tip": "How long you will play: skills are compared on what that time saves on the reference goals."},
@@ -135,6 +135,8 @@
   "next.compare": {"screen": "next", "level": "advanced", "tip": "Two saved plans side by side, and where they differ: the question, the first different step, the choices only one makes."},
   "next.rerun": {"screen": "next", "level": "advanced", "tip": "Ask the saved plan's question again from your save now, and see what changed since it was saved."},
   "next.since": {"screen": "next", "level": "advanced", "title": "Since saved", "tip": "How the answer from your save now differs from the saved one: the first different step, choices only one makes, the time."},
+  "next.enemy": {"screen": "next", "level": "advanced", "tip": "Kill enemies: the enemy to fight, with the best loadout you own for it. Food, ammo and potions come from the bank, recipes or are made."},
+  "next.kills": {"screen": "next", "level": "advanced", "tip": "How many kills the goal needs."},
   "next.then": {"screen": "next", "title": "Then", "tip": "More goals after the first, in order: each is planned from where the one before ends (levels and items made on the way count)."},
   "next.parts": {"screen": "next", "level": "advanced", "tip": "Each goal of the list: when it starts in the plan, how long it takes, and how much sooner than today's planner from the same start."},
   "money.tabs": {"screen": "money", "tip": "Overall, or the best ways to make money within one skill."},

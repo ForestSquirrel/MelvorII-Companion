@@ -814,7 +814,8 @@ public static class EventLoop
     {
         WorldGoal.Xp x => x.Skill == entity ? r.XpPerHour : 0,
         WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
-        WorldGoal.Actions => r.ActionsPerHour,
+        // Actions of the plan's own rows (a gathering row's are not the goal's).
+        WorldGoal.Actions => r.Skill is null ? r.ActionsPerHour : 0,
         WorldGoal.Made m => r.Gives.GetValueOrDefault(m.Item),
         _ => 0,
     };

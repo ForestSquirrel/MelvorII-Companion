@@ -118,4 +118,17 @@ public class WorldViewTests(ITestOutputHelper output)
         // Combat plans are not followed yet (the save checks know skilling activities only).
         Assert.False(r.Tracking);
     }
+
+    [SaveFact]
+    public void A_kill_goal_fights_the_enemy_until_the_kills_are_done()
+    {
+        var (w, watch) = Setup();
+        using var _ = watch;
+        var r = Wait(w, w.Start(new WorldPlanRequestDto("kills", Enemy: "MelvorBase:Golbin", Kills: 100)));
+        output.WriteLine($"{r.BestHours:F3} h: " + string.Join(", ", r.Stretches.Select(s => $"{s.Name} {s.From:F2}-{s.To:F2}")));
+        Assert.True(r.Reached, r.OutOfReach);
+        Assert.Equal(100, r.Kills);
+        Assert.Contains(r.Stretches, s => s.Kind == "run" && s.RowId == "enemy:MelvorBase:Golbin");
+        Assert.Throws<InvalidOperationException>(() => w.Start(new WorldPlanRequestDto("kills", Enemy: "MelvorBase:NoSuchEnemy", Kills: 1)));
+    }
 }

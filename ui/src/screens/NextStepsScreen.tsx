@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { iconUrl } from "../api/icons";
 import type { JobStatus, WorldAlt, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldThen, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
+import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
@@ -33,7 +34,10 @@ const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" :
 export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
   const [luck, setLuck] = useLuck();
   const skills = useFetch(hostConnected ? api.worldSkills : null, "world-skills");
-  const [mode, setMode] = useState<"goal" | "advance">("goal");
+  const [mode, setMode] = useState<"goal" | "advance" | "kills">("goal");
+  const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
+  const [enemy, setEnemy] = useState<string>();
+  const [kills, setKills] = useState(100);
   const [skill, setSkill] = useState("woodcutting");
   const [target, setTarget] = useState<number>();
   const [hours, setHours] = useState(4);
@@ -59,7 +63,9 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
     const req: WorldPlanRequest =
       mode === "goal"
         ? { mode, skill, targetLevel: goalLevel, luck, awayHours: away || undefined, freeInputs: free, then: then.length ? then : undefined }
-        : { mode, hours, luck, awayHours: away || undefined, freeInputs: free, goals };
+        : mode === "kills"
+          ? { mode, enemy, kills, luck, awayHours: away || undefined, freeInputs: free }
+          : { mode, hours, luck, awayHours: away || undefined, freeInputs: free, goals };
     setRerun(undefined);
     setAsked(req);
     void job.start(req);
@@ -112,6 +118,7 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
             {(
               [
                 ["goal", "Reach a level"],
+                ["kills", "Kill enemies"],
                 ["advance", "What now, for a few hours"],
               ] as const
             ).map(([v, label]) => (
@@ -158,6 +165,34 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
                 />
               </label>
             </>
+          ) : mode === "kills" ? (
+            <>
+              <div className="field field--inline" data-help="next.enemy">
+                <span className="field-label">Enemy</span>
+                <IconPicker
+                  value={enemy}
+                  placeholder="Pick an enemy"
+                  options={(enemies.value ?? []).map((e) => ({
+                    id: e.id,
+                    name: e.name,
+                    icon: e.icon,
+                    sub: `Combat level ${e.combatLevel}`,
+                    group: e.areas[0] ?? "Elsewhere",
+                  }))}
+                  onChange={setEnemy}
+                />
+              </div>
+              <label className="field field--inline" data-help="next.kills">
+                <span className="field-label">kills</span>
+                <input
+                  className="input next-num"
+                  type="number"
+                  min={1}
+                  value={kills}
+                  onChange={(e) => setKills(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                />
+              </label>
+            </>
           ) : (
             <label className="field field--inline" data-help="next.hours">
               <span className="field-label">for</span>
@@ -181,7 +216,7 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
             <input type="checkbox" checked={free} onChange={(e) => setFree(e.target.checked)} />
             Inputs are free
           </label>
-          <button type="button" className="btn btn--primary" data-help="next.go" disabled={running} onClick={ask}>
+          <button type="button" className="btn btn--primary" data-help="next.go" disabled={running || (mode === "kills" && !enemy)} onClick={ask}>
             {running ? "Planning…" : "Plan"}
           </button>
           {running ? (
@@ -192,9 +227,9 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
         </div>
         {mode === "advance" ? (
           <GoalsEditor goals={goals} onChange={setGoals} skills={(skills.value ?? []).filter((s) => !s.combat)} />
-        ) : (
+        ) : mode === "goal" ? (
           <ThenEditor then={then} onChange={setThen} skills={skills.value ?? []} />
-        )}
+        ) : null}
         {running ? <BusyBar messages={BUSY} /> : null}
         {job.error ? <p className="empty-inline">{job.error}</p> : null}
         {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
@@ -210,7 +245,8 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
 function PlanView({ request, result, since }: { request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan }) {
   const [name, setName] = useState(since?.name ?? "");
-  const goal = result.mode === "goal";
+  // A kill goal reads like a level goal: one target, its time against today's planner.
+  const goal = result.mode === "goal" || result.mode === "kills";
   const changes = useMemo(
     () => (since ? planDifferences(since, { name: "now", savedAt: new Date().toISOString(), request, result }) : []),
     [since, request, result],
@@ -234,7 +270,9 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
         <div className="planner-card-head">
           <h3>
             {result.skillIcon ? <img className="planner-step-icon" src={iconUrl(result.skillIcon)} alt="" /> : null}
-            {goal
+            {result.mode === "kills"
+              ? `Kill ${formatNumber(result.kills ?? 0)} × ${result.skillName}`
+              : goal
               ? result.parts && result.parts.length > 1
                 ? result.parts.map((p) => `${p.skillName} ${p.targetLevel}`).join(", then ")
                 : `${result.skillName} ${result.fromLevel} → ${result.targetLevel}`
