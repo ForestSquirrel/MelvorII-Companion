@@ -1,10 +1,15 @@
 using System.Text.Json;
 using Melvor.Core.Data;
+using Melvor.Core.Progress;
 
 namespace Melvor.Calc.World;
 
 /// <summary>An upgrade the player can buy: what it costs in items and currencies.</summary>
-public sealed record Upgrade(string Id, string Name, IReadOnlyDictionary<string, double> Items, IReadOnlyDictionary<string, double> Currencies);
+public sealed record Upgrade(string Id, string Name, IReadOnlyDictionary<string, double> Items, IReadOnlyDictionary<string, double> Currencies)
+{
+    /// <summary>What having it changes; null: one more shop purchase of <see cref="Id"/>.</summary>
+    public Func<WorldSnapshot, WorldSnapshot>? Apply { get; init; }
+}
 
 /// <summary>The upgrades a snapshot's player can buy now for a skill (EVENT_WORLD_MODEL §4.8 candidates).</summary>
 public interface IUpgradeSource
@@ -14,6 +19,9 @@ public interface IUpgradeSource
 
 public static class Upgrades
 {
+    /// <summary>What the player does to have an upgrade: "equip" a toolbelt tool, else "buy".</summary>
+    public static string Verb(string upgradeId) => upgradeId.StartsWith("toolbelt:", StringComparison.Ordinal) ? "equip" : "buy";
+
     /// <summary>
     /// The snapshot after buying <paramref name="u"/>: one more purchase, its costs taken from the bank and currencies (what
     /// they lacked was got by the detour and spent at once, so they stop at 0).
@@ -32,7 +40,8 @@ public static class Upgrades
             var f = cur.TryGetValue(id, out var had) ? had : Flow.Zero;
             cur = cur.SetItem(id, f with { Value = Math.Max(0, f.Value - q) });
         }
-        return w with { Bank = bank, Currencies = cur, ShopPurchases = w.ShopPurchases.SetItem(u.Id, w.ShopPurchases.GetValueOrDefault(u.Id) + 1) };
+        var paid = w with { Bank = bank, Currencies = cur };
+        return u.Apply is { } apply ? apply(paid) : paid with { ShopPurchases = w.ShopPurchases.SetItem(u.Id, w.ShopPurchases.GetValueOrDefault(u.Id) + 1) };
     }
 
     /// <summary>
@@ -118,6 +127,78 @@ public sealed class ShopUpgrades(GameData data) : IUpgradeSource
 
     private static bool NonEmpty(JsonElement o, string key) =>
         o.TryGetProperty(key, out var a) && a.ValueKind == JsonValueKind.Array && a.GetArrayLength() > 0;
+
+    private static string Local(string id) => id[(id.IndexOf(':', StringComparison.Ordinal) + 1)..];
+}
+
+/// <summary>Several sources of upgrades as one.</summary>
+public sealed class AnyUpgrades(params IUpgradeSource[] sources) : IUpgradeSource
+{
+    public IReadOnlyList<Upgrade> Available(WorldSnapshot world, string skillEntity) =>
+        [.. sources.SelectMany(s => s.Available(world, skillEntity))];
+}
+
+/// <summary>
+/// Tools for the skill's toolbelt as upgrades: a tool (not a consumable: it cannot be equipped in quantity) that fits one of
+/// the skill's slots the player has unlocked, whose requirements the player meets, other than the one in the slot. It costs
+/// the tool itself (from the bank, else got by the detour); the tool it replaces goes back to the bank.
+/// </summary>
+public sealed class ToolbeltUpgrades(GameData data) : IUpgradeSource
+{
+    private readonly Dictionary<string, List<(string Slot, JsonElement SlotReqs, GameObject Item, JsonElement Reqs)>> _bySkill = new(StringComparer.Ordinal);
+
+    public IReadOnlyList<Upgrade> Available(WorldSnapshot world, string skillEntity)
+    {
+        var tools = Of(skillEntity);
+        if (tools.Count == 0) return [];
+        var state = world.State(data);
+        var belt = world.Toolbelts.GetValueOrDefault(skillEntity);
+        var open = new List<Upgrade>();
+        foreach (var (slot, slotReqs, item, reqs) in tools)
+        {
+            if (belt is not null && belt.TryGetValue(slot, out var had) && had.Item == item.Id) continue;
+            if (Unmet(state, slotReqs) || Unmet(state, reqs)) continue;
+            string entity = skillEntity, slotId = slot, itemId = item.Id;
+            open.Add(new Upgrade($"toolbelt:{slot}:{item.Id}", $"{item.DisplayName ?? item.Id} (toolbelt)",
+                new Dictionary<string, double>(StringComparer.Ordinal) { [item.Id] = 1 }, new Dictionary<string, double>())
+            {
+                Apply = w =>
+                {
+                    var old = w.Toolbelts.GetValueOrDefault(entity) is { } b && b.TryGetValue(slotId, out var t) ? t.Item : null;
+                    if (old is not null)
+                    {
+                        var f = w.Bank.TryGetValue(old, out var x) ? x : Flow.Zero;
+                        w = w with { Bank = w.Bank.SetItem(old, f with { Value = f.Value + 1 }) };
+                    }
+                    return w.WithToolbelt(entity, new Dictionary<string, string?> { [slotId] = itemId });
+                },
+            });
+        }
+        return open;
+    }
+
+    private static bool Unmet(PlayerState state, JsonElement reqs) =>
+        reqs.ValueKind == JsonValueKind.Array && reqs.GetArrayLength() > 0 && state.AllMet(reqs) != true;
+
+    private List<(string, JsonElement, GameObject, JsonElement)> Of(string skillEntity)
+    {
+        if (_bySkill.TryGetValue(skillEntity, out var cached)) return cached;
+        var slots = WorldSims.ToolbeltSlots(data, skillEntity)
+            .ToDictionary(s => s.Slot.Id, s => (s.Id, Reqs: s.Slot.Json.TryGetProperty("UnlockRequirements", out var r) ? r : default), StringComparer.Ordinal);
+        var list = new List<(string, JsonElement, GameObject, JsonElement)>();
+        if (slots.Count > 0)
+            foreach (var item in data.OfType("Item"))
+            {
+                if (WorldSims.ToolbeltCap(item) is not { } tb) continue;
+                if (tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == JsonValueKind.True) continue;
+                if (tb.TryGetProperty("ConsumesOn", out var c) && c.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) continue;
+                if (ActionCtx.Str(tb, "FitsInSlot") is not { } fits) continue;
+                var slot = slots.FirstOrDefault(kv => kv.Key == fits || kv.Value.Id == fits || Local(kv.Key) == Local(fits));
+                if (slot.Key is null) continue;
+                list.Add((slot.Value.Id, slot.Value.Reqs, item, tb.TryGetProperty("Requirements", out var r) ? r : default));
+            }
+        return _bySkill[skillEntity] = list;
+    }
 
     private static string Local(string id) => id[(id.IndexOf(':', StringComparison.Ordinal) + 1)..];
 }

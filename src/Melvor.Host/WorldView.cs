@@ -132,19 +132,14 @@ internal sealed class WorldView
         _ => l.ToString(),
     };
 
-    private SearchOptions Options(WorldSnapshot world, WorldPlanRates rates, ShopUpgrades shop, IEnumerable<string> keys, WorldPlanRequestDto req,
+    private SearchOptions Options(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, IEnumerable<string> keys, WorldPlanRequestDto req,
         TimeSpan budget)
     {
         Func<string, bool>? free = req.FreeInputs ? _ => true : null;
         double away = Math.Max(0, req.AwayHours ?? 0);
-        // Hours to get what the upgrades on offer cost (the planner's unit hours), worked out once here, only for those items.
+        // Hours to get what an upgrade costs (the planner's unit hours), worked out the first time the search asks for an item.
         var ctx = planner.Context(new PlanRequestDto([]));
-        var unit = new Dictionary<string, double?>(StringComparer.Ordinal);
-        foreach (var key in keys)
-            if (EntityOf(key) is { } e)
-                foreach (var u in shop.Available(world, e))
-                    foreach (var item in u.Items.Keys)
-                        if (!unit.ContainsKey(item)) unit[item] = ctx.Rates.UnitHours(item);
+        var unit = new LazyHours(ctx.Rates.UnitHours);
         return new SearchOptions
         {
             Budget = budget,
@@ -164,7 +159,7 @@ internal sealed class WorldView
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
-            var shop = new ShopUpgrades(lk.Data);
+            IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), new ToolbeltUpgrades(lk.Data));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             var result = advance ? Advance(world, rates, shop, req, report, cancel) : Goal(world, rates, shop, req, report, cancel);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, result with { SearchMs = clock.Elapsed.TotalMilliseconds });
@@ -176,7 +171,7 @@ internal sealed class WorldView
 
     public bool Cancel(string id) => _job.Cancel(id);
 
-    private WorldPlanResultDto Goal(WorldSnapshot world, WorldPlanRates rates, ShopUpgrades shop, WorldPlanRequestDto req,
+    private WorldPlanResultDto Goal(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         string key = req.Skill!;
@@ -235,7 +230,7 @@ internal sealed class WorldView
             world.Time.ToString("o"), 0, s.Evaluated, tracking);
     }
 
-    private WorldPlanResultDto Advance(WorldSnapshot world, WorldPlanRates rates, ShopUpgrades shop, WorldPlanRequestDto req,
+    private WorldPlanResultDto Advance(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         double hours = req.Hours!.Value;
@@ -350,7 +345,9 @@ internal sealed class WorldView
     private static WorldNextDto? NextOf(WorldRun run)
     {
         if (run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
-            return new WorldNextDto("buy", a.Label, a.Hours, a.Hours > 0 ? $"its costs are got ({Fmt(a.Hours)})" : "bought");
+            return Upgrades.Verb(a.Id) == "equip"
+                ? new WorldNextDto("equip", a.Label, a.Hours, a.Hours > 0 ? $"it is got ({Fmt(a.Hours)})" : "it is in the bank")
+                : new WorldNextDto("buy", a.Label, a.Hours, a.Hours > 0 ? $"its costs are got ({Fmt(a.Hours)})" : "bought");
         var merged = run.Merged();
         int i0 = merged.ToList().FindIndex(s => s.Running);
         if (i0 < 0) return run.Reached ? new WorldNextDto("done", "Nothing: the goal is reached", 0, "") : null;
@@ -385,4 +382,25 @@ internal sealed class WorldView
                 a.Reached ? a.Hours : null, a.Reached && double.IsFinite(plan) ? a.Hours - plan : null,
                 a.Step is SearchStep.Buy { DetourHours: var d } && double.IsFinite(d) ? d : null, a.Reason))
             .OrderBy(a => a.Hours ?? double.MaxValue)];
+}
+
+/// <summary>Item → hours to obtain one, each worked out on first use (the search asks for few of the game's items).</summary>
+internal sealed class LazyHours(Func<string, double?> of) : IReadOnlyDictionary<string, double?>
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, double?> _done = new(StringComparer.Ordinal);
+
+    public bool TryGetValue(string key, out double? value)
+    {
+        if (!_done.TryGetValue(key, out value))
+            lock (_done) value = _done.GetOrAdd(key, of); // the planner's rates are not safe to use from two threads at once
+        return true;
+    }
+
+    public double? this[string key] => TryGetValue(key, out var v) ? v : null;
+    public bool ContainsKey(string key) => true;
+    public IEnumerable<string> Keys => _done.Keys;
+    public IEnumerable<double?> Values => _done.Values;
+    public int Count => _done.Count;
+    public IEnumerator<KeyValuePair<string, double?>> GetEnumerator() => _done.GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }

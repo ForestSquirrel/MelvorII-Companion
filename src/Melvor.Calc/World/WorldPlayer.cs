@@ -25,7 +25,18 @@ public static class WorldPlayer
         s.Guild.ToDictionary(kv => kv.Key, kv => kv.Value.ToStanding(kv.Key), StringComparer.Ordinal);
 
     /// <summary>The snapshot's player, for levels and requirement checks.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, Tuple<GameData, PlayerState>> s_states = new();
+
+    /// <summary>The snapshot's requirement state, built once per snapshot (snapshots are immutable; the search asks often).</summary>
     public static PlayerState State(this WorldSnapshot s, GameData data)
+    {
+        if (s_states.TryGetValue(s, out var had) && ReferenceEquals(had.Item1, data)) return had.Item2;
+        var state = BuildState(s, data);
+        s_states.AddOrUpdate(s, Tuple.Create(data, state));
+        return state;
+    }
+
+    private static PlayerState BuildState(WorldSnapshot s, GameData data)
     {
         var simple = new Dictionary<string, double>(StringComparer.Ordinal);
         var keyed = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);

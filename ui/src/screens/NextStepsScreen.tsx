@@ -243,7 +243,7 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
           <div className="next-do">
             <div className="next-do-k">Do this next</div>
             <div className="next-do-v">
-              {result.next.kind === "buy" ? "Buy " : ""}
+              {result.next.kind === "buy" ? "Buy " : result.next.kind === "equip" ? "Equip " : ""}
               {result.next.what}
               {!goal && result.skillName ? ` (${result.skillName})` : ""}
             </div>
@@ -646,7 +646,7 @@ function NamedPlans({ onOpen, onRerun }: { onOpen: (p: NamedPlan) => void; onRer
                       <h3>{p.name}</h3>
                     </div>
                     <p>
-                      {p.result.next ? `First: ${p.result.next.kind === "buy" ? "buy " : ""}${p.result.next.what}` : "—"} ·{" "}
+                      {p.result.next ? `First: ${p.result.next.kind === "buy" || p.result.next.kind === "equip" ? p.result.next.kind + " " : ""}${p.result.next.what}` : "—"} ·{" "}
                       {p.result.mode === "goal" ? `${hrs(p.result.bestHours)} to the goal` : `saves ${hrs(p.result.bestHours)}`}
                     </p>
                     <ol className="next-list">

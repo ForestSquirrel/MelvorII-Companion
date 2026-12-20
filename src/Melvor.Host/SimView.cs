@@ -134,6 +134,25 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
             key == "thieving", actions, slots, savedFood is null ? null : Item(savedFood), foods);
     }
 
+    private Tuple<GameData, Dictionary<string, List<string>>>? _fitsIndex;
+
+    /// <summary>Slot type → the items that fit it, in game order (game data only: built once per data; rate tables ask per build).</summary>
+    private Dictionary<string, List<string>> FitsIndex
+    {
+        get
+        {
+            var data = Data;
+            if (_fitsIndex is { } had && ReferenceEquals(had.Item1, data)) return had.Item2;
+            var index = data.OfType("Item")
+                .Select(i => (i.Id, Fits: ToolbeltCap(i) is { } tb ? ActionCtx.Str(tb, "FitsInSlot") : null))
+                .Where(x => x.Fits is not null)
+                .GroupBy(x => x.Fits!, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.Id).ToList(), StringComparer.Ordinal);
+            _fitsIndex = Tuple.Create(data, index);
+            return index;
+        }
+    }
+
     /// <summary>The skill's toolbelt slots (EntityConfig.ToolbeltSlots) and every item whose FitsInSlot is the slot's type.</summary>
     internal List<SimSlotDto> ToolbeltSlotDtos(string entity)
     {
@@ -144,8 +163,8 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
         foreach (var (slotId, slot) in ToolbeltSlots(entity))
         {
             string? fits = ActionCtx.Str(slot.Json, "FitsType");
-            var choices = Data.OfType("Item").Where(i => ToolbeltCap(i) is { } tb && ActionCtx.Str(tb, "FitsInSlot") == fits)
-                .Select(i => new SimChoiceDto(Item(i.Id), bank?.GetValueOrDefault(i.Id))).ToList();
+            var choices = (fits is not null && FitsIndex.TryGetValue(fits, out var ids) ? ids : [])
+                .Select(id => new SimChoiceDto(Item(id), bank?.GetValueOrDefault(id))).ToList();
             var equipped = saved is not null && saved.TryGetValue(slotId, out var cur) ? cur : default;
             var current = equipped.Item is null ? null : Item(equipped.Item);
             var grid = slot.Json.TryGetProperty("GridPosition", out var gp) && gp.ValueKind == JsonValueKind.Object ? gp : default;

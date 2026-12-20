@@ -2002,7 +2002,7 @@ export interface WorldPlanRequest {
 }
 
 export interface WorldNext {
-  kind: "run" | "buy" | "done";
+  kind: "run" | "buy" | "equip" | "done";
   what: string;
   untilHours: number;
   /** The event that ends it. */

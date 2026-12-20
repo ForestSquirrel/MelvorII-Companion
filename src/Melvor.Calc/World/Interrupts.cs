@@ -485,7 +485,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         if (_run is null) return null;
         if (_run.Reached && _run.Hours <= 1e-9) return "done";
-        if (_run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a) return $"buy {a.Label}";
+        if (_run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a) return $"{Upgrades.Verb(a.Id)} {a.Label}";
         return _run.Stretches.FirstOrDefault(s => s.Running) is { } s ? s.Name ?? s.RowId : null;
     }
 

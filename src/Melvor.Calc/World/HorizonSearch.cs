@@ -28,6 +28,8 @@ public sealed record SearchOptions
     public int TopRows { get; init; } = 2;
     public TimeSpan Budget { get; init; } = TimeSpan.FromSeconds(10);
     public double MinGainHours { get; init; } = 1.0 / 60;
+    /// <summary>Upgrades tried at a decision point: those with the best bounds (several sources can offer dozens).</summary>
+    public int TopUpgrades { get; init; } = 3;
     public IReadOnlyDictionary<string, double?> UnitHours { get; init; } = new Dictionary<string, double?>();
     public CurrencyHours Money { get; init; } = CurrencyHours.Free;
     public LoopOptions Loop { get; init; } = new();
@@ -100,6 +102,10 @@ public static class HorizonSearch
 
         double Score(WorldRun r) => score(r);
         HashSet<string> Offer(Choice c) => OfferOf(upgrades, c.World, entity);
+        var speedUp = new Dictionary<string, double>(StringComparer.Ordinal);
+        string Gear(WorldSnapshot w) =>
+            string.Join(",", w.ShopPurchases.Select(kv => kv.Key + "=" + kv.Value)) + "|"
+            + (w.Toolbelts.TryGetValue(entity, out var b) ? string.Join(",", b.Select(kv => kv.Key + "=" + kv.Value.Item)) : "");
 
         var root = Eval([], 0);
         var best = root;
@@ -162,11 +168,14 @@ public static class HorizonSearch
             if (s is SearchStep.Default) continue;
             int end = i;
             while (s is SearchStep.Run && end + 1 < best.Steps.Count && best.Steps[end + 1] == s) end++;
-            var without = best.Steps.Select((x, j) => j >= i && j <= end ? SearchStep.Same : x).ToList();
+            // A purchase's own decision point (its detour ending) goes with it: the steps after it move up one point.
+            var without = s is SearchStep.Buy
+                ? best.Steps.Where((_, j) => j != i).ToList()
+                : best.Steps.Select((x, j) => j >= i && j <= end ? SearchStep.Same : x).ToList();
             var alt = Eval(without, 0);
             string what = s switch
             {
-                SearchStep.Buy b => $"buy {b.Upgrade.Name}" + (b.DetourHours > 0 ? $" ({b.DetourHours:0.##} h to get what it costs)" : ""),
+                SearchStep.Buy b => $"{Upgrades.Verb(b.Upgrade.Id)} {b.Upgrade.Name}" + (b.DetourHours > 0 ? $" ({b.DetourHours:0.##} h to get what it costs)" : ""),
                 SearchStep.Run r => $"run {r.Name}" + (end > i ? $" (kept over {end - i + 1} decision points)" : ""),
                 _ => "default",
             };
@@ -196,29 +205,37 @@ public static class HorizonSearch
             // Time left to gain on: the rest of the plan, or of the horizon.
             double left = (double.IsFinite(o.Loop.HorizonHours) ? o.Loop.HorizonHours : node.Run.Hours) - c.Hours;
             double now = c.Rows.Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
+            var buys = new List<(SearchStep.Buy Step, double Bound)>();
             foreach (var u in upgrades.Available(c.World, entity).OrderBy(u => u.Id, StringComparer.Ordinal))
             {
                 if (after is not null && string.CompareOrdinal(u.Id, after) <= 0 && node.ParentOffer.Contains(u.Id)) continue;
                 if (Upgrades.DetourHours(c.World, u, o.UnitHours, o.Money) is not { } detour || detour >= left) { pruned++; continue; }
                 // Bound: the best rate after the upgrade, now, over all the time left, less the detour.
                 var bought = Upgrades.Buy(c.World, u);
+                // The speed-up an upgrade gives is worked out once per gear (purchases and toolbelt) and reused at later
+                // decision points: levels change it little, and the rates of a new gear are the search's costliest call.
                 double Bound(WorldSnapshot w, double hours)
                 {
-                    double then = rates.Rows(w, skillKey).Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
-                    return then > 0 && now > 0 ? left * (1 - now / then) - hours : 0;
+                    string key = Gear(c.World) + " -> " + Gear(w);
+                    if (!speedUp.TryGetValue(key, out double then))
+                        speedUp[key] = then = rates.Rows(w, skillKey).Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max() / Math.Max(now, 1e-300);
+                    return then > 0 && now > 0 ? left * (1 - 1 / Math.Max(then, 1e-300)) - hours : 0;
                 }
-                if (Bound(bought, detour) > o.MinGainHours) { yield return new SearchStep.Buy(u, detour); continue; }
+                double alone = Bound(bought, detour);
+                if (alone > o.MinGainHours) { buys.Add((new SearchStep.Buy(u, detour), alone)); continue; }
                 // An enabler: worth nothing alone, but it opens an upgrade whose pair with it clears the bound.
-                bool enables = false;
+                double pair = double.NegativeInfinity;
                 foreach (var v in upgrades.Available(bought, entity))
                 {
                     if (offer.Contains(v.Id) || v.Id == u.Id) continue;
                     if (Upgrades.DetourHours(bought, v, o.UnitHours, o.Money) is not { } d2 || detour + d2 >= left) continue;
-                    if (Bound(Upgrades.Buy(bought, v), detour + d2) > o.MinGainHours) { enables = true; break; }
+                    pair = Math.Max(pair, Bound(Upgrades.Buy(bought, v), detour + d2));
                 }
-                if (enables) { yield return new SearchStep.Buy(u, detour); continue; }
-                pruned++;
+                if (pair > o.MinGainHours) buys.Add((new SearchStep.Buy(u, detour), pair));
+                else pruned++;
             }
+            pruned += Math.Max(0, buys.Count - o.TopUpgrades);
+            foreach (var b in buys.OrderByDescending(b => b.Bound).Take(o.TopUpgrades)) yield return b.Step;
         }
     }
 
@@ -328,6 +345,8 @@ public static class HorizonSearch
             {
                 case SearchStep.Buy b:
                     var u = b.Upgrade;
+                    // Not on offer here (a plan replayed without what opened it, or from another save): the point passes.
+                    if (!upgrades.Available(c.World, entity).Any(x => x.Id == u.Id)) return null;
                     return new WorldAction(u.Id, u.Name, b.DetourHours, w => Upgrades.Buy(w, u));
                 case SearchStep.Run r:
                     _run = r;

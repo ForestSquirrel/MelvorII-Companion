@@ -119,6 +119,8 @@ public class HorizonSearchTests
         // 0.5 h each for the gems, then 10 h at 200 XP/h.
         Assert.Equal(["head", "axe"], r.Choices.Where(c => c.Step is SearchStep.Buy).Select(c => ((SearchStep.Buy)c.Step).Upgrade.Id));
         Assert.Equal(11, r.Best.Hours, 6);
+        // Without the enabler the tool cannot be bought (20 h); without the tool the enabler is a wasted half hour (20.5 h).
+        Assert.Equal([9, 9.5], r.Choices.Where(c => c.Step is SearchStep.Buy).Select(c => Math.Round(c.SavesHours, 6)));
     }
 
     /// <summary>"chop" (100 XP/h) burns 1 ore an hour and the bank has 5; "slow" (60 XP/h) needs nothing.</summary>
