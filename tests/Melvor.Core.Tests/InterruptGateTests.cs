@@ -1,0 +1,122 @@
+using Melvor.Calc.World;
+using Melvor.Core.Saves;
+using Melvor.Host;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace Melvor.Core.Tests;
+
+/// <summary>
+/// The Phase 7 exit gate (EVENT_WORLD_MODEL §6) on the player's own save history (the game's backups, then the live
+/// save; read-only): offline progress matches what the game applied on load; a tracked plan replayed over the saves
+/// re-plans on deviations, stays put on silent saves, records resolutions and writes a drift log.
+/// </summary>
+public class InterruptGateTests(ITestOutputHelper output)
+{
+    private sealed record Env(WorldPlanRates Rates, SaveWatcher Watch, List<string> Keys) : IDisposable
+    {
+        public void Dispose() => Watch.Dispose();
+    }
+
+    private static Env Setup()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
+        watch.Poll();
+        var view = new ItemView(lk, watch);
+        var enemies = new EnemyView(lk, view);
+        var calc = new CalcView(lk, watch);
+        view.Calc = calc;
+        var combat = new CombatView(lk, enemies, watch);
+        var sim = new SimView(lk, watch, combat, enemies) { Calc = calc };
+        var planner = new PlannerView(lk, watch, calc, view, sim, new MasteryView(lk, watch, enemies), combat);
+        return new Env(new WorldPlanRates(planner, new PlanRequestDto([])), watch, CalcView.SkillKeys.Select(k => k.Key).ToList());
+    }
+
+    private static IEnumerable<(string File, Observation Obs)> History(Env env)
+    {
+        foreach (var f in TestEnv.SaveHistory)
+        {
+            var save = SaveFile.Load(f);
+            var w = WorldSnapshot.FromSave(save, TestEnv.Data);
+            yield return (Path.GetFileName(f), Observation.Of(save, w, env.Rates, env.Keys));
+        }
+    }
+
+    [SaveFact]
+    public void Offline_gaps_match_what_the_game_applied_on_load()
+    {
+        using var env = Setup();
+        var saves = History(env).ToList();
+        int checkedGaps = 0;
+        for (int i = 1; i < saves.Count; i++)
+        {
+            var (_, a) = saves[i - 1];
+            var (file, b) = saves[i];
+            if (a is not { Entity: { } e, RowId: { } row } || env.Keys.FirstOrDefault(k => env.Rates.SkillEntity(k) == e) is not { } key) continue;
+            var spent = SaveClock.Spent(a.World, b.World, e);
+            // A gap the game replayed: an hour or more, nearly all of it offline on this activity.
+            if (spent.Total < 1 || spent.Offline < 0.9 * spent.Total) continue;
+            var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant)!;
+            var xp = c.Flows.Single(f => f.Section == "xp");
+            output.WriteLine($"{file}: {key} {row}, {spent.Offline:F2} h offline + {spent.Online:F2} h online: XP predicted {xp.Predicted:F0}, " +
+                $"observed {xp.Observed:F0} ({(xp.Observed - xp.Predicted) / xp.Predicted:+0.00%;-0.00%}, ±{xp.Tolerance / Math.Abs(xp.Predicted):0.0%})" +
+                string.Concat(c.Flows.Where(f => f.Section != "xp").Select(f => $"\n    {f.Key}: {f.Predicted:F0} vs {f.Observed:F0} {(f.Within ? "ok" : "off")}")));
+            Assert.True(xp.Within, $"{file}: {key} XP off the prediction");
+            checkedGaps++;
+        }
+        output.WriteLine($"{checkedGaps} offline gaps checked of {saves.Count - 1} intervals");
+    }
+
+    [SaveFact]
+    public void Replaying_the_save_history_tracks_the_plan()
+    {
+        using var env = Setup();
+        var saves = History(env).ToList();
+        // The skill the history trains most often, +5 levels from the first save.
+        // (None trained, as in a recording of combat only: Runecrafting, watched while the player does something else.)
+        var skill = saves.Where(s => s.Obs.RowId is not null).GroupBy(s => s.Obs.Entity!).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key
+            ?? "MelvorBase:Runecrafting";
+        string key = env.Keys.First(k => env.Rates.SkillEntity(k) == skill);
+        var first = saves[0].Obs.World;
+        int level = ExperienceTable.LevelFromXp(first.Xp[skill].Value, Melvor.Calc.Planning.Planner.LevelCap);
+        var goal = new WorldGoal.Xp(skill, ExperienceTable.XpForLevel(Math.Min(Melvor.Calc.Planning.Planner.LevelCap, level + 5)));
+        string log = Path.Combine(Path.GetTempPath(), $"drift-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var opts = new TrackerOptions
+            {
+                DriftLogPath = log,
+                Search = new SearchOptions { Budget = TimeSpan.FromSeconds(1), Loop = new LoopOptions { IsFree = _ => true } },
+            };
+            var t = new PlanTracker(env.Rates, new ShopUpgrades(TestEnv.Data), key, goal, new FastestPolicy(), opts);
+            var start = t.Start(saves[0].Obs);
+            output.WriteLine($"{saves[0].File}: {key} to level {level + 5}: next {start.Next}, {start.PlanHours:F1} h");
+            string? next = start.Next;
+            int deviations = 0, resolutions = 0, silent = 0, changes = 0;
+            foreach (var (file, obs) in saves.Skip(1))
+            {
+                var r = t.Observe(obs);
+                var shown = r.Interrupts.Where(i => i.Kind != InterruptKind.Resync).ToList();
+                output.WriteLine($"{file} +{r.Hours:F2} h, doing {obs.RowId ?? obs.Entity}: next {r.Next} ({r.PlanHours:F1} h)" +
+                    (r.Replanned ? $" — re-planned: {r.Why}" : "") + string.Concat(shown.Select(i => "\n    " + i)));
+                bool deviated = r.Has(InterruptKind.Deviation);
+                if (obs.Entity != skill) Assert.True(deviated, $"{file}: off-skill without a deviation");
+                if (r.Replanned) Assert.True(deviated, $"{file}: re-planned without a deviation");
+                // Stable: a save with nothing to show keeps the recommendation.
+                if (r.Silent) { Assert.Equal(next, r.Next); silent++; }
+                changes += r.Next != next ? 1 : 0;
+                deviations += deviated ? 1 : 0;
+                resolutions += r.Has(InterruptKind.Resolution) ? 1 : 0;
+                next = r.Next;
+            }
+            int lines = File.Exists(log) ? File.ReadAllLines(log).Length : 0;
+            output.WriteLine($"recommendation changed {changes} times over {saves.Count - 1} saves");
+            output.WriteLine($"{saves.Count} saves: {deviations} with deviations, {t.Searches} searches, {resolutions} resolutions, {silent} silent, " +
+                $"{t.Drift.Count} drift entries" + string.Concat(t.Drift.Select(d => $"\n    {d.To:MM-dd HH:mm} {d.RowId} {d.Key}: {d.Predicted:F0} → {d.Observed:F0} ({d.Relative:+0.0%;-0.0%}), {d.OnlineHours:F2} h online + {d.OfflineHours:F2} h offline")));
+            Assert.Equal(t.Drift.Count, lines);
+            Assert.True(t.Searches <= 1 + deviations);
+        }
+        finally { File.Delete(log); }
+    }
+}

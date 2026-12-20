@@ -67,3 +67,19 @@ public sealed class ScriptPolicy(string entity, IReadOnlyList<PlanSegment> segme
 /// lacks), during which the activity does not run.
 /// </summary>
 public sealed record WorldAction(string Id, string Label, double Hours, Func<WorldSnapshot, WorldSnapshot> Apply);
+
+/// <summary>
+/// What the game does without the player (EVENT_WORLD_MODEL §4.9): keeps the activity it was given, and stops when that
+/// cannot run. The prediction an observed save is checked against.
+/// </summary>
+/// <remarks>A consumable (potion) running out does not stop the game: it goes on without it (the bare variant).</remarks>
+public sealed class HoldPolicy(string rowId, string? variant) : IActivityPolicy
+{
+    public PlanRow? Choose(Choice c)
+    {
+        var held = c.Rows.FirstOrDefault(r => r.RowId == rowId && r.Variant == variant) ?? c.Rows.FirstOrDefault(r => r.RowId == rowId);
+        if (held is null || held.Variant == PlanRow.NoPotion) return held;
+        bool Short(PlanRow r) => r.Costs.Any(kv => kv.Value > 0 && !(c.World.Bank.TryGetValue(kv.Key, out var f) && f.Value > 1e-9));
+        return Short(held) && c.Rows.FirstOrDefault(r => r.RowId == rowId && r.Variant == PlanRow.NoPotion) is { } bare && !Short(bare) ? bare : held;
+    }
+}

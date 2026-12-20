@@ -199,6 +199,36 @@ public static class HorizonSearch
         }
     }
 
+    /// <summary>
+    /// A plan's steps played from <paramref name="start"/> (a decision point at the start, then as the search counts them),
+    /// the default policy after them: the run, and the run hours of each decision point met.
+    /// </summary>
+    public static (WorldRun Run, IReadOnlyList<double> Points) Evaluate(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades,
+        string skillKey, WorldGoal goal, IActivityPolicy policy, IReadOnlyList<SearchStep> steps, LoopOptions? loop = null)
+    {
+        string entity = rates.SkillEntity(skillKey) ?? throw new ArgumentException($"unknown skill {skillKey}", nameof(skillKey));
+        var p = new SearchPolicy(steps, policy, upgrades, entity, -1);
+        var run = EventLoop.Run(start, rates, skillKey, goal, p, loop ?? new LoopOptions());
+        return (run, p.Points);
+    }
+
+    /// <summary>The policy that plays <paramref name="steps"/> at a plan's decision points, then <paramref name="policy"/>.</summary>
+    public static IActivityPolicy Follow(IReadOnlyList<SearchStep> steps, IActivityPolicy policy, IUpgradeSource upgrades, string entity) =>
+        new SearchPolicy(steps, policy, upgrades, entity, -1);
+
+    /// <summary>
+    /// The steps still ahead at run hour <paramref name="hours"/> of a plan whose decision points fell at
+    /// <paramref name="points"/>: the activity chosen at the last point passed (it holds), then the steps after it.
+    /// </summary>
+    public static IReadOnlyList<SearchStep> Remaining(IReadOnlyList<SearchStep> steps, IReadOnlyList<double> points, double hours)
+    {
+        int passed = points.Count(p => p <= hours + 1e-9);
+        if (passed == 0) return steps;
+        int last = passed - 1;
+        var carried = last < steps.Count && steps[last] is SearchStep.Run r ? r : SearchStep.Same;
+        return [carried, .. steps.Skip(passed)];
+    }
+
     /// <summary>How fast a row moves the goal (XP, actions, items made).</summary>
     internal static double GoalRate(WorldGoal goal, PlanRow r, string entity) => goal switch
     {

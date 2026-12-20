@@ -29,6 +29,29 @@ public static class TestEnv
         ?? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName
         ?? FindWslSave();
 
+    /// <summary>
+    /// The newest save's history, oldest first (read-only): the files in <c>MELVOR_SAVE_HISTORY</c> (by name), else the
+    /// game's backups of the same save (<c>save_backups/&lt;uuid&gt;_&lt;n&gt;.bak</c>, by n) then the save itself.
+    /// </summary>
+    public static IReadOnlyList<string> SaveHistory
+    {
+        get
+        {
+            if (Environment.GetEnvironmentVariable("MELVOR_SAVE_HISTORY") is { Length: > 0 } dir)
+                return Directory.GetFiles(dir).Where(f => f.EndsWith(".sav", StringComparison.Ordinal) || f.EndsWith(".bak", StringComparison.Ordinal))
+                    .Order(StringComparer.Ordinal).ToList();
+            if (NewestSave is not { } save) return [];
+            string uuid = Path.GetFileNameWithoutExtension(save)["save_".Length..];
+            string backups = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(save)!)!, "save_backups");
+            var list = Directory.Exists(backups)
+                ? Directory.GetFiles(backups, uuid + "_*.bak")
+                    .OrderBy(f => int.TryParse(Path.GetFileNameWithoutExtension(f)[(uuid.Length + 1)..], out var n) ? n : -1).ToList()
+                : [];
+            list.Add(save);
+            return list;
+        }
+    }
+
     private static string? FindWslSave()
     {
         if (!Directory.Exists("/mnt/c/Users")) return null;

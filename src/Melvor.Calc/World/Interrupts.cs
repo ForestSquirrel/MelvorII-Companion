@@ -1,0 +1,511 @@
+using System.Text.Json;
+using Melvor.Calc.Planning;
+using Melvor.Core.Saves;
+
+namespace Melvor.Calc.World;
+
+/// <summary>What a new save means for the plan (EVENT_WORLD_MODEL §4.9).</summary>
+public enum InterruptKind
+{
+    /// <summary>Within tolerance of the prediction: the plan re-syncs silently.</summary>
+    Resync,
+    /// <summary>The save came after a silence (the game was closed or paused): the gap was played forward.</summary>
+    Gap,
+    /// <summary>A stochastic event happened (a rare drop, a pet): the tree re-roots there, no re-plan.</summary>
+    Resolution,
+    /// <summary>A decision event really fired (a level, an input ran out, the goal): the next step is shown.</summary>
+    Milestone,
+    /// <summary>The player went off-plan (another activity, bought, sold, equipped): rebase and re-plan.</summary>
+    Deviation,
+    /// <summary>Progress differs from the prediction over the same time beyond tolerance: logged, a formula bug or a gap in the model.</summary>
+    Drift,
+}
+
+/// <summary>
+/// One finding of a save, at run hour <see cref="Hours"/> after the previous save. For flows: the change since the previous
+/// save the prediction gave, the change observed, and the tolerance between them.
+/// </summary>
+public sealed record Interrupt(InterruptKind Kind, double Hours, string What)
+{
+    public string? Key { get; init; }
+    public double? Predicted { get; init; }
+    public double? Observed { get; init; }
+    public double? Tolerance { get; init; }
+
+    public override string ToString() => $"{Kind} at {Hours:0.###} h: {What}" +
+        (Predicted is { } p && Observed is { } o ? $" (predicted {p:0.##}, observed {o:0.##}, ±{Tolerance:0.##})" : "");
+}
+
+/// <summary>Hours an entity (a skill, or combat) was trained online and offline.</summary>
+public readonly record struct TimeSpent(double Online, double Offline)
+{
+    public double Total => Online + Offline;
+}
+
+/// <summary>
+/// The game's own clock between two saves: per entity, the online and offline training time its statistics
+/// (<c>{entity}OnlineTimeSpent</c>, <c>{entity}OfflineTimeSpent</c>, in ms) gained. What was trained, for how long and
+/// whether offline, without guessing from the wall clock.
+/// </summary>
+public static class SaveClock
+{
+    private const string Online = "OnlineTimeSpent", Offline = "OfflineTimeSpent";
+
+    public static bool Has(WorldSnapshot w, string entity) => w.Statistics.ContainsKey(entity + Online);
+
+    public static TimeSpent Spent(WorldSnapshot from, WorldSnapshot to, string entity)
+    {
+        double D(string suffix) => Math.Max(0, (to.Statistics.GetValueOrDefault(entity + suffix) - from.Statistics.GetValueOrDefault(entity + suffix)) / 3.6e6);
+        return new TimeSpent(D(Online), D(Offline));
+    }
+
+    /// <summary>Every entity that was trained between the saves.</summary>
+    public static IReadOnlyDictionary<string, TimeSpent> Spent(WorldSnapshot from, WorldSnapshot to)
+    {
+        var map = new Dictionary<string, TimeSpent>(StringComparer.Ordinal);
+        foreach (var key in to.Statistics.Keys)
+        {
+            if (key.Contains(WorldSnapshot.StatisticKeySeparator) || !key.EndsWith(Online, StringComparison.Ordinal)) continue;
+            string entity = key[..^Online.Length];
+            var t = Spent(from, to, entity);
+            if (t.Total > 0) map[entity] = t;
+        }
+        return map;
+    }
+}
+
+/// <summary>What the player was doing at a save: the entity and the calculator row (null: none, or not a known row).</summary>
+public sealed record Observation(WorldSnapshot World, string? Entity, string? RowId, string? Variant = null)
+{
+    /// <summary>
+    /// The save's active action as a row: the entity by the header's skill name, the row by name (Agility: the course and
+    /// path the save reads).
+    /// </summary>
+    public static Observation Of(SaveFile save, WorldSnapshot world, IWorldRates rates, IEnumerable<string> skillKeys)
+    {
+        string name = save.Header.ActiveEntityName?.Trim() ?? "";
+        string action = save.Header.ActiveActionName?.Trim() ?? "";
+        foreach (var key in skillKeys)
+        {
+            if (rates.SkillEntity(key) is not { } e || !string.Equals(e[(e.IndexOf(':') + 1)..], name.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
+                continue;
+            var rows = rates.Rows(world, key);
+            PlanRow? row;
+            if (key == "agility" && save.ReadAgilityCurrentPath() is ({ } course, var path))
+                row = rows.FirstOrDefault(r => r.RowId == $"{course}/{path}") ?? rows.FirstOrDefault(r => r.RowId.StartsWith(course + "/", StringComparison.Ordinal));
+            else
+                row = rows.FirstOrDefault(r => r.Variant is null && (string.Equals(r.Name.Trim(), action, StringComparison.OrdinalIgnoreCase)
+                    || r.RowId.EndsWith(":" + action.Replace(" ", ""), StringComparison.Ordinal)));
+            return new Observation(world, e, row?.RowId, row?.Variant);
+        }
+        return new Observation(world, name.Length == 0 ? null : "MelvorBase:" + name.Replace(" ", ""), null);
+    }
+}
+
+/// <summary>One flow compared: its value at the previous save, the change predicted and observed since, and the tolerance.</summary>
+public sealed record FlowCheck(string Section, string Key, double Base, double Predicted, double Observed, double Tolerance)
+{
+    public bool Within => Math.Abs(Observed - Predicted) <= Tolerance;
+}
+
+/// <summary>
+/// An activity played forward over the time the game says it ran (offline first: the gap since the save, then online),
+/// and its flows compared with the next save.
+/// </summary>
+public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent, WorldRun Run, IReadOnlyList<FlowCheck> Flows)
+{
+    /// <summary>The gap ended with the activity stalled or the offline cap reached.</summary>
+    public IEnumerable<TimedEvent> Stops => Run.Events.Where(e => e.Event is InputRunsOut or OfflineCapReached or Stuck);
+
+    /// <summary>
+    /// Plays <paramref name="rowId"/> (held, as the game does) from <paramref name="from"/> over the skill's time spent until
+    /// <paramref name="to"/> (the wall clock, online, when the save has no statistics), and compares XP, the items the
+    /// activity moved and the currencies it earned. Tolerance: max(<paramref name="share"/> of the predicted change, one
+    /// action's worth, one item).
+    /// </summary>
+    public static ProgressCheck? Of(WorldSnapshot from, WorldSnapshot to, IWorldRates rates, string skillKey, string rowId, string? variant,
+        double share = 0.02, LoopOptions? loop = null)
+    {
+        if (rates.SkillEntity(skillKey) is not { } entity) return null;
+        var spent = SaveClock.Has(to, entity) ? SaveClock.Spent(from, to, entity) : new TimeSpent(Math.Max(0, (to.Time - from.Time).TotalHours), 0);
+        var row = rates.Rows(from, skillKey).FirstOrDefault(r => r.RowId == rowId && r.Variant == variant)
+            ?? rates.Rows(from, skillKey).FirstOrDefault(r => r.RowId == rowId);
+        if (row is null) return null;
+        var o = (loop ?? new LoopOptions()) with
+        {
+            HorizonHours = spent.Total,
+            Away = spent.Offline > 0 ? [new AwayPeriod(0, spent.Offline)] : [],
+        };
+        // Consumables on the skill's toolbelt (potions, Blackstone) are spent before the bank's: stock is both.
+        var used = rates.Rows(from, skillKey).Where(r => r.RowId == rowId).SelectMany(r => r.Costs.Keys).ToHashSet(StringComparer.Ordinal);
+        from = Stocked(from, entity, used);
+        to = Stocked(to, entity, used);
+        var run = EventLoop.Run(from, rates, skillKey, new WorldGoal.Xp(entity, 1e18), new HoldPolicy(rowId, variant), o);
+
+        double perAction(double perHour) => row.ActionsPerHour > 0 ? Math.Abs(perHour) / row.ActionsPerHour : 0;
+        var flows = new List<FlowCheck>();
+        // Items and currencies are counts of chance events too: 3σ of a Poisson count (a known-unknown, §4.9) is also allowed.
+        void Add(string section, string key, IReadOnlyDictionary<string, Flow> a, IReadOnlyDictionary<string, Flow> p, IReadOnlyDictionary<string, Flow> x, double unit)
+        {
+            double b = a.TryGetValue(key, out var fa) ? fa.Value : 0;
+            double dp = (p.TryGetValue(key, out var fp) ? fp.Value : 0) - b;
+            double dx = (x.TryGetValue(key, out var fx) ? fx.Value : 0) - b;
+            double noise = section == "xp" ? 0 : 3 * Math.Sqrt(Math.Abs(dp));
+            flows.Add(new FlowCheck(section, key, b, dp, dx, Math.Max(Math.Max(share * Math.Abs(dp), unit), noise)));
+        }
+        Add("xp", entity, from.Xp, run.End.Xp, to.Xp, Math.Max(perAction(row.XpPerHour), 1e-9));
+        var items = run.Stretches.SelectMany(s => s.Gives.Keys.Concat(s.Costs.Keys)).Concat(row.Gives.Keys).Concat(row.Costs.Keys)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+        foreach (var item in items)
+            Add("bank", item, from.Bank, run.End.Bank, to.Bank,
+                Math.Max(1, perAction(Math.Max(row.Gives.GetValueOrDefault(item), row.Costs.GetValueOrDefault(item)))));
+        foreach (var (cur, perHour) in row.Earns ?? new Dictionary<string, double>())
+            Add("currency", cur, from.Currencies, run.End.Currencies, to.Currencies, Math.Max(1, perAction(perHour)));
+        return new ProgressCheck(entity, rowId, spent, run, flows);
+    }
+
+    /// <summary>The snapshot with the skill's toolbelt quantities of <paramref name="items"/> joined to the bank.</summary>
+    public static WorldSnapshot Stocked(WorldSnapshot w, string entity, IReadOnlySet<string> items)
+    {
+        if (!w.Toolbelts.TryGetValue(entity, out var belt)) return w;
+        var bank = w.Bank;
+        foreach (var (_, slot) in belt)
+            if (slot.Quantity > 0 && items.Contains(slot.Item))
+                bank = bank.SetItem(slot.Item, new Flow((bank.TryGetValue(slot.Item, out var f) ? f.Value : 0) + slot.Quantity));
+        return ReferenceEquals(bank, w.Bank) ? w : w with { Bank = bank };
+    }
+}
+
+/// <summary>A drift log line: an activity's flow predicted and observed over the same time (EVENT_WORLD_MODEL §4.9).</summary>
+public sealed record DriftEntry(DateTime From, DateTime To, string Skill, string RowId, string Section, string Key, double OnlineHours,
+    double OfflineHours, double Predicted, double Observed, double Tolerance)
+{
+    public double Error => Observed - Predicted;
+    public double Relative => Predicted == 0 ? double.NaN : Error / Predicted;
+}
+
+/// <summary>
+/// Settings of a tracked plan: the search; the switch rule's trust time <see cref="TauHours"/> and threshold
+/// <see cref="Delta"/>; the tolerance share; the silence that makes a gap (saves come every ≤ 10 s while the game runs);
+/// an optional drift log file (JSON lines, appended).
+/// </summary>
+public sealed record TrackerOptions
+{
+    public SearchOptions Search { get; init; } = new();
+    public double TauHours { get; init; } = 2;
+    public double Delta { get; init; } = 0.05;
+    public double Tolerance { get; init; } = 0.02;
+    public double GapSeconds { get; init; } = 60;
+    public string? DriftLogPath { get; init; }
+
+    /// <summary>
+    /// The hours a challenger must save to replace the incumbent: δ·T/(1 − e^(−T/τ)) for horizon T (about δ·τ for short
+    /// horizons, δ·T for long ones).
+    /// </summary>
+    public double SwitchHours(double horizon) =>
+        horizon > 0 && double.IsFinite(horizon) ? Delta * horizon / -double.ExpM1(-horizon / TauHours) : Delta * TauHours;
+}
+
+/// <summary>
+/// The answer to one save: its findings in time order, the next step, whether a re-plan ran and replaced the plan (and
+/// why or why not, in hours), and the plan's hours to the goal from this save.
+/// </summary>
+public sealed record SyncReport(DateTime At, double Hours, IReadOnlyList<Interrupt> Interrupts, string? Next, bool Replanned, bool Switched,
+    string? Why, double PlanHours)
+{
+    /// <summary>Nothing to show beyond a gap played forward: every flow within tolerance.</summary>
+    public bool Silent => Interrupts.All(i => i.Kind is InterruptKind.Resync or InterruptKind.Gap);
+    public bool Has(InterruptKind k) => Interrupts.Any(i => i.Kind == k);
+}
+
+/// <summary>
+/// A plan kept in step with the saves (EVENT_WORLD_MODEL §4.9, Phase 7). Each save is checked against what the game
+/// would have done since the previous one (the activity held over the time the save's statistics say it ran), and against
+/// the plan: flows within tolerance re-sync, beyond it drift (logged); the plan's decision events that really fired are
+/// milestones; rare drops and pets are resolutions (re-root, no re-plan); another activity or a change the plan did not
+/// make is a deviation (rebase and re-plan, the challenger replacing the plan only by the switch margin). Every save
+/// rebases the plan on the observed state: the steps still ahead are replayed from it.
+/// </summary>
+public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, string skillKey, WorldGoal goal, IActivityPolicy policy,
+    TrackerOptions? options = null)
+{
+    private readonly TrackerOptions _o = options ?? new TrackerOptions();
+    private readonly string _entity = rates.SkillEntity(skillKey) ?? throw new ArgumentException($"unknown skill {skillKey}", nameof(skillKey));
+    private readonly List<DriftEntry> _drift = [];
+    private Observation? _base;
+    private IReadOnlyList<SearchStep> _steps = [];
+    private IReadOnlyList<double> _points = [];
+    private WorldRun? _run;
+    private string? _deviation;
+
+    /// <summary>The plan's steps from the last save, its run from there, and every drift logged.</summary>
+    public IReadOnlyList<SearchStep> Steps => _steps;
+    public WorldRun? Run => _run;
+    public IReadOnlyList<DriftEntry> Drift => _drift;
+    public int Searches { get; private set; }
+
+    /// <summary>The first plan, searched from the first save.</summary>
+    public SyncReport Start(Observation first)
+    {
+        _base = first;
+        var s = Solve(first.World);
+        _steps = s.Steps;
+        Replay();
+        return new SyncReport(first.World.Time, 0, [], Next(), true, true, null, Hours(_run!));
+    }
+
+    public SyncReport Observe(Observation obs)
+    {
+        if (_base is null) return Start(obs);
+        var b = _base.World;
+        var w = obs.World;
+        double dt = (w.Time - b.Time).TotalHours;
+        if (dt <= 0) return new SyncReport(w.Time, 0, [], Next(), false, false, "not newer than the last save", Hours(_run!));
+        var list = new List<Interrupt>();
+        var planned = _run!;
+
+        // The silence before the save: the game was closed or paused, and played the activity forward on load.
+        if (dt * 3600 > _o.GapSeconds)
+        {
+            double offline = SaveClock.Spent(b, w).Values.Sum(t => t.Offline);
+            list.Add(new Interrupt(InterruptKind.Gap, 0, $"{dt:0.##} h since the last save" + (offline > 0 ? $", {offline:0.##} h of it offline" : "")));
+        }
+
+        bool same = obs.Entity == _base.Entity && obs.RowId == _base.RowId && obs.Variant == _base.Variant;
+        bool stalled = false;
+        // What the game did: the activity of the last save, held over the time it ran.
+        if (_base.Entity == _entity && _base.RowId is { } row)
+        {
+            var spent = SaveClock.Has(w, _entity) ? SaveClock.Spent(b, w, _entity) : new TimeSpent(dt, 0);
+            // With another activity now, the time after the gap may have gone to it: only a short online stretch is still the old one's.
+            bool attributable = same || spent.Online <= 0.05 * Math.Max(spent.Total, 1e-9);
+            if (attributable && ProgressCheck.Of(b, w, rates, skillKey, row, _base.Variant, _o.Tolerance, _o.Search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity }) is { } check)
+            {
+                bool clean = SaveClock.Spent(b, w).Where(kv => kv.Key != _entity).Sum(kv => kv.Value.Total) <= 0.01 * Math.Max(spent.Total, 1e-9);
+                foreach (var f in check.Flows)
+                {
+                    if (f.Within)
+                        list.Add(new Interrupt(InterruptKind.Resync, spent.Total, $"{f.Section} {f.Key}")
+                            { Key = f.Key, Predicted = f.Predicted, Observed = f.Observed, Tolerance = f.Tolerance });
+                    else if (f.Section == "xp" || clean)
+                    {
+                        var e = new DriftEntry(b.Time, w.Time, skillKey, row, f.Section, f.Key, spent.Online, spent.Offline, f.Predicted, f.Observed, f.Tolerance);
+                        _drift.Add(e);
+                        WriteDrift(e);
+                        list.Add(new Interrupt(InterruptKind.Drift, spent.Total, $"{f.Section} {f.Key} off the prediction by {e.Relative:+0.#%;-0.#%}")
+                            { Key = f.Key, Predicted = f.Predicted, Observed = f.Observed, Tolerance = f.Tolerance });
+                    }
+                    else
+                        list.Add(new Interrupt(InterruptKind.Deviation, dt, $"{f.Key} changed outside the activity")
+                            { Key = f.Key, Predicted = f.Predicted, Observed = f.Observed, Tolerance = f.Tolerance });
+                }
+                stalled = check.Stops.Any();
+                foreach (var stop in check.Stops)
+                    list.Add(new Interrupt(InterruptKind.Milestone, stop.Hours, stop.Event switch
+                    {
+                        InputRunsOut r => $"{r.Item} ran out: the activity stopped",
+                        OfflineCapReached => "the offline cap was reached",
+                        Stuck s => s.Why,
+                        _ => stop.Event.ToString(),
+                    }));
+            }
+        }
+
+        // The activity against the plan's.
+        var plannedRow = RowAt(planned, dt);
+        // A gap the activity stalled in is a milestone (above): the game could not follow the plan while closed.
+        if (stalled && same) { }
+        else if (obs.Entity != _entity)
+            list.Add(new Interrupt(InterruptKind.Deviation, dt, $"doing {Local(obs.Entity) ?? "nothing"}; the plan trains {Local(_entity)}"));
+        else if (plannedRow is not null && (obs.RowId != plannedRow.RowId))
+            list.Add(new Interrupt(InterruptKind.Deviation, dt, $"doing {obs.RowId ?? "an unknown action"}; the plan says {plannedRow.Name}"));
+        else if (!same)
+            list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {plannedRow?.Name ?? obs.RowId} as planned"));
+
+        // The plan's decision events since the last save that really fired.
+        int level = ExperienceTable.LevelFromXp(Value(w.Xp, _entity), Planner.LevelCap);
+        foreach (var e in planned.Events.Where(e => e.Hours > 1e-9 && e.Hours <= dt + 1e-9 && e.Event.Kind == EventKind.Decision))
+        {
+            string? what = e.Event switch
+            {
+                LevelUp l when l.Skill == _entity && level >= l.Level => $"level {l.Level}",
+                GoalReached when Met(w) => "the goal is reached",
+                ActionTaken a when w.ShopPurchases.GetValueOrDefault(a.Id) > b.ShopPurchases.GetValueOrDefault(a.Id) => $"bought {a.Label}",
+                InputRunsOut r when Value(w.Bank, r.Item) < 1 => $"{r.Item} ran out",
+                _ => null,
+            };
+            if (what is not null) list.Add(new Interrupt(InterruptKind.Milestone, e.Hours, what));
+        }
+        if (Met(w) && !list.Any(i => i.What == "the goal is reached"))
+            list.Add(new Interrupt(InterruptKind.Milestone, dt, "the goal is reached"));
+
+        // Changes the plan did not make, to what the plan's rates read: a discrete change counts only if, made alone, it moves
+        // the skill's rows (a purchase for another skill, or bank space, does not).
+        var plannedBuys = planned.Events.Select(e => e.Event).OfType<ActionTaken>().Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        string before = Signature(b);
+        var moves = new Dictionary<string, bool>(StringComparer.Ordinal);
+        bool Moves(string section) => moves.TryGetValue(section, out var m) ? m : moves[section] = Signature(Take(b, w, section)) != before;
+        foreach (var c in WorldDiff.Changes(b, w))
+        {
+            if (c.Section == "pets" && c.Kind == ChangeKind.Added)
+            {
+                list.Add(new Interrupt(InterruptKind.Resolution, dt, $"pet {c.Key} found") { Key = c.Key });
+                continue;
+            }
+            string? what = c.Section switch
+            {
+                "shop" when !plannedBuys.Contains(c.Key) => $"bought {c.Key}",
+                "worn" => $"equipped {c.After ?? "nothing"} in {c.Key}",
+                "toolbelt" => $"changed the {Local(c.Key)} toolbelt",
+                "food" => $"changed the {Local(c.Key)} food",
+                "astrology" => $"astrology {c.Key} changed",
+                "bonfire" => "the bonfire changed",
+                "fishpriority" => "changed a fishing priority",
+                "guild" => $"guild standing {c.Key} changed",
+                _ => null,
+            };
+            if (what is not null && Moves(c.Section)) list.Add(new Interrupt(InterruptKind.Deviation, dt, what) { Key = c.Key });
+        }
+        // Items the plan reads (its activities' inputs, the goal's item) against the plan's own prediction: a change it does
+        // not explain is the player's (bought, sold, made elsewhere).
+        var checkedKeys = list.Where(i => i.Key is not null && i.Kind is InterruptKind.Resync or InterruptKind.Drift or InterruptKind.Deviation)
+            .Select(i => i.Key!).ToHashSet(StringComparer.Ordinal);
+        var reads = rates.Rows(b, skillKey).SelectMany(r => r.Costs.Keys).Append(goal is WorldGoal.Made m ? m.Item : null)
+            .OfType<string>().Where(k => !checkedKeys.Contains(k) && !(_o.Search.Loop.IsFree?.Invoke(k) ?? false))
+            .ToHashSet(StringComparer.Ordinal);
+        if (reads.Count > 0)
+        {
+            var atNow = HorizonSearch.Evaluate(b, rates, upgrades, skillKey, goal, policy, _steps, _o.Search.Loop with { HorizonHours = dt }).Run.End;
+            foreach (var item in reads.Order(StringComparer.Ordinal))
+            {
+                double dp = Value(atNow.Bank, item) - Value(b.Bank, item), dx = Value(w.Bank, item) - Value(b.Bank, item);
+                double tol = Math.Max(Math.Max(_o.Tolerance * Math.Abs(dp), 1), 3 * Math.Sqrt(Math.Abs(dp)));
+                if (Math.Abs(dx - dp) > tol)
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt, $"{item} {(dx > dp ? "+" : "")}{dx - dp:0.##} against the plan")
+                        { Key = item, Predicted = dp, Observed = dx, Tolerance = tol });
+            }
+        }
+
+        // Watched rare drops: a fork resolved.
+        foreach (var item in _o.Search.Fork.Watch)
+        {
+            double got = Value(w.Bank, item) - Value(b.Bank, item);
+            if (got >= 1)
+                list.Add(new Interrupt(InterruptKind.Resolution, dt, $"{item} dropped ×{got:0}") { Key = item, Observed = got });
+        }
+
+        // Rebase on the save: the steps still ahead from the observed state.
+        _base = obs;
+        _steps = HorizonSearch.Remaining(_steps, _points, dt);
+        Replay();
+        bool replanned = false, switched = false;
+        string? why = null;
+        var devs = list.Where(i => i.Kind == InterruptKind.Deviation).Select(i => i.What).Order(StringComparer.Ordinal).ToList();
+        string devKey = string.Join("|", devs);
+        // A new deviation re-plans; the same one again (the player still doing what they switched to) does not.
+        if (devs.Count > 0 && devKey != _deviation)
+        {
+            replanned = true;
+            var incumbent = Score(_steps, w);
+            var s = Solve(w);
+            double challenger = s.BestScore;
+            double horizon = double.IsFinite(_o.Search.Loop.HorizonHours) ? _o.Search.Loop.HorizonHours
+                : double.IsFinite(incumbent) ? Math.Max(incumbent, challenger) : challenger;
+            double need = _o.SwitchHours(horizon);
+            double gain = incumbent - challenger;
+            if (gain > need || (!double.IsFinite(incumbent) && double.IsFinite(challenger)))
+            {
+                switched = true;
+                _steps = s.Steps;
+                Replay();
+                why = double.IsFinite(gain) ? $"the new plan saves {H(gain)}; switching needs {H(need)}" : "the plan no longer reaches the goal";
+            }
+            else why = $"the other plan saves only {H(Math.Max(0, gain))}; switching needs {H(need)}";
+        }
+        _deviation = devs.Count > 0 ? devKey : null;
+        var ordered = list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList();
+        return new SyncReport(w.Time, dt, ordered, Next(), replanned, switched, why, Hours(_run!));
+    }
+
+    private SearchResult Solve(WorldSnapshot w)
+    {
+        Searches++;
+        return HorizonSearch.Solve(w, rates, upgrades, skillKey, goal, policy, _o.Search);
+    }
+
+    private void Replay()
+    {
+        (_run, _points) = HorizonSearch.Evaluate(_base!.World, rates, upgrades, skillKey, goal, policy, _steps, _o.Search.Loop);
+    }
+
+    /// <summary>Hours to the goal of steps from a state: at the luck level when odds are given.</summary>
+    private double Score(IReadOnlyList<SearchStep> steps, WorldSnapshot w)
+    {
+        if (_o.Search.Odds is { } odds)
+            return ForkLoop.Run(w, rates, odds, skillKey, goal, HorizonSearch.Follow(steps, policy, upgrades, _entity), _o.Search.Loop, _o.Search.Fork)
+                .HoursAt(_o.Search.Luck);
+        return Hours(HorizonSearch.Evaluate(w, rates, upgrades, skillKey, goal, policy, steps, _o.Search.Loop).Run);
+    }
+
+    private static double Hours(WorldRun r) => r.Reached ? r.Hours : double.PositiveInfinity;
+
+    /// <summary>The skill's rows in a state, as text: what its rate functions make of it.</summary>
+    private string Signature(WorldSnapshot w) => string.Join(";", rates.Rows(w, skillKey).Select(r =>
+        $"{r.RowId}/{r.Variant}/{r.Unlocked}/{r.XpPerHour:R}/{r.ActionsPerHour:R}/" +
+        string.Join(",", r.Costs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value:R}")) + "/" +
+        string.Join(",", r.Gives.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value:R}"))));
+
+    /// <summary><paramref name="w"/> with one section taken from <paramref name="other"/>.</summary>
+    private static WorldSnapshot Take(WorldSnapshot w, WorldSnapshot other, string section) => section switch
+    {
+        "shop" => w with { ShopPurchases = other.ShopPurchases },
+        "worn" => w with { Worn = other.Worn },
+        "toolbelt" => w with { Toolbelts = other.Toolbelts },
+        "food" => w with { Food = other.Food },
+        "astrology" => w with { Astrology = other.Astrology },
+        "bonfire" => w with { Bonfire = other.Bonfire },
+        "fishpriority" => w with { FishingPriorities = other.FishingPriorities },
+        "guild" => w with { Guild = other.Guild },
+        _ => w,
+    };
+
+    /// <summary>The next step: an upgrade to buy at once, else the first activity of the plan.</summary>
+    private string? Next()
+    {
+        if (_run is null) return null;
+        if (_run.Reached && _run.Hours <= 1e-9) return "done";
+        if (_run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a) return $"buy {a.Label}";
+        return _run.Stretches.FirstOrDefault(s => s.Running) is { } s ? s.Name ?? s.RowId : null;
+    }
+
+    private static PlanRow? RowAt(WorldRun run, double hours)
+    {
+        var s = run.Stretches.LastOrDefault(x => x.Running && x.From <= hours + 1e-9) ?? run.Stretches.FirstOrDefault(x => x.Running);
+        return s is null ? null : new PlanRow(s.RowId!, s.Name ?? s.RowId!, true, 0, s.XpPerHour, 0, s.Gives, s.Costs, s.Variant);
+    }
+
+    private bool Met(WorldSnapshot w) => goal switch
+    {
+        WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
+        WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
+        WorldGoal.Made m => false,
+        _ => false,
+    };
+
+    private static double Value(IReadOnlyDictionary<string, Flow> map, string key) => map.TryGetValue(key, out var f) ? f.Value : 0;
+
+    private static string ToolItems(WorldSnapshot w, string entity) =>
+        w.Toolbelts.TryGetValue(entity, out var belt) ? string.Join(",", belt.Select(kv => kv.Key + "=" + kv.Value.Item)) : "";
+
+    private static string? Local(string? entity) => entity is null ? null : entity[(entity.IndexOf(':') + 1)..];
+
+    private static string H(double hours) => hours < 1 ? $"{hours * 60:0} min" : $"{hours:0.#} h";
+
+    private static readonly JsonSerializerOptions s_json = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
+
+    private void WriteDrift(DriftEntry e)
+    {
+        if (_o.DriftLogPath is not { } path) return;
+        File.AppendAllText(path, JsonSerializer.Serialize(e, s_json) + Environment.NewLine);
+    }
+}
