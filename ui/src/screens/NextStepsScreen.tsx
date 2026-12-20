@@ -22,7 +22,7 @@ const BUSY = [
   "Comparing against what today's planner would do...",
 ] as const;
 
-const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : formatHours(Math.max(0, h)));
+const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : h < 1 / 120 ? "0" : formatHours(h));
 const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : Math.abs(h) < 1 / 120 ? "same" : `${h > 0 ? "+" : "−"}${formatHours(Math.abs(h))}`);
 
 /**
@@ -249,7 +249,9 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
             </div>
             {result.next.until ? (
               <div className="next-do-sub">
-                for {hrs(result.next.untilHours)}, until {result.next.until}
+                {result.next.kind === "buy" || result.next.kind === "equip"
+                  ? result.next.until
+                  : `for ${hrs(result.next.untilHours)}, until ${result.next.until}`}
               </div>
             ) : null}
           </div>
@@ -291,7 +293,7 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
           <ul className="next-list">
             {result.why.map((c, i) => (
               <li key={i}>
-                at {hrs(c.atHours)}: {c.what} — saves <strong>{hrs(c.savesHours)}</strong>
+                {c.atHours < 1 / 120 ? "at the start" : `at ${hrs(c.atHours)}`}: {c.what} — saves <strong>{hrs(c.savesHours)}</strong>
               </li>
             ))}
           </ul>
@@ -319,7 +321,7 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
                   <td className="num">{hrs(s.from)}</td>
                   <td className="num">{hrs(s.to)}</td>
                   <td>
-                    {s.kind === "run" ? s.name : "nothing (detour or stalled)"}
+                    {s.kind === "run" || s.kind === "detour" ? s.name : "nothing (stalled)"}
                     {s.online ? "" : " · away"}
                   </td>
                   <td>{s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
@@ -414,7 +416,7 @@ function AltTable({ title, alts, empty }: { title: string; alts: WorldAlt[]; emp
         <table className="planner-table">
           <thead>
             <tr>
-              <th>{title === "Best ways" ? "Start with" : "Buy now"}</th>
+              <th>{title === "Best ways" ? "Start with" : "Buy or equip now"}</th>
               <th className="num">To the goal</th>
               <th className="num">vs plan</th>
             </tr>

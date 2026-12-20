@@ -22,6 +22,10 @@ public static class Upgrades
     /// <summary>What the player does to have an upgrade: "equip" a toolbelt tool, else "buy".</summary>
     public static string Verb(string upgradeId) => upgradeId.StartsWith("toolbelt:", StringComparison.Ordinal) ? "equip" : "buy";
 
+    /// <summary>Hours in words for explanations: minutes under an hour.</summary>
+    public static string Duration(double hours) =>
+        hours < 1 ? $"{Math.Max(1, Math.Round(hours * 60)):0} min" : hours < 48 ? $"{hours:0.#} h" : $"{hours / 24:0.#} d";
+
     /// <summary>
     /// The snapshot after buying <paramref name="u"/>: one more purchase, its costs taken from the bank and currencies (what
     /// they lacked was got by the detour and spent at once, so they stop at 0).

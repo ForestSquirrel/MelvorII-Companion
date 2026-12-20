@@ -346,8 +346,8 @@ internal sealed class WorldView
     {
         if (run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
             return Upgrades.Verb(a.Id) == "equip"
-                ? new WorldNextDto("equip", a.Label, a.Hours, a.Hours > 0 ? $"it is got ({Fmt(a.Hours)})" : "it is in the bank")
-                : new WorldNextDto("buy", a.Label, a.Hours, a.Hours > 0 ? $"its costs are got ({Fmt(a.Hours)})" : "bought");
+                ? new WorldNextDto("equip", a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} to get it first" : "it is in the bank")
+                : new WorldNextDto("buy", a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} to get what it costs first" : "you can afford it now");
         var merged = run.Merged();
         int i0 = merged.ToList().FindIndex(s => s.Running);
         if (i0 < 0) return run.Reached ? new WorldNextDto("done", "Nothing: the goal is reached", 0, "") : null;
@@ -370,8 +370,19 @@ internal sealed class WorldView
         return new WorldNextDto("run", first.Name ?? first.RowId!, first.To - first.From, until);
     }
 
-    private static List<WorldStretchDto> Stretches(WorldRun run) =>
-        [.. run.Merged().Select(s => new WorldStretchDto(s.From, s.To, s.Running ? "run" : "idle", s.RowId, s.Name, s.FromLevel, s.ToLevel, s.XpPerHour, s.Online))];
+    private static List<WorldStretchDto> Stretches(WorldRun run)
+    {
+        // Idle time spent on a purchase's detour says what it gets.
+        var detours = run.Events.Where(e => e.Event is ActionTaken { Hours: > 0 }).Select(e => (e.Hours, (ActionTaken)e.Event)).ToList();
+        return [.. run.Merged().Select(s =>
+        {
+            if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, s.Name, s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
+            var got = detours.Where(d => d.Hours >= s.From - 1e-9 && d.Hours < s.To - 1e-9).Select(d => d.Item2.Label).ToList();
+            return got.Count > 0
+                ? new WorldStretchDto(s.From, s.To, "detour", null, "getting " + string.Join(", ", got), s.FromLevel, s.ToLevel, 0, s.Online)
+                : new WorldStretchDto(s.From, s.To, "idle", s.RowId, s.Name, s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
+        })];
+    }
 
     private static List<WorldChoiceDto> Why(IReadOnlyList<PlannedChoice> choices) =>
         [.. choices.Select(c => new WorldChoiceDto(double.IsFinite(c.Hours) ? c.Hours : 0, c.What, double.IsFinite(c.SavesHours) ? c.SavesHours : 0))];

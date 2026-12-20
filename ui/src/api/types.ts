@@ -2012,7 +2012,7 @@ export interface WorldNext {
 export interface WorldStretch {
   from: number;
   to: number;
-  kind: "run" | "idle";
+  kind: "run" | "detour" | "idle";
   rowId?: string;
   name?: string;
   fromLevel: number;

@@ -407,7 +407,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // Rebase on the save: the steps still ahead from the observed state.
         _base = obs;
-        _steps = HorizonSearch.Remaining(_steps, _points, dt);
+        var offered = upgrades.Available(obs.World, _entity).Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
+        _steps = HorizonSearch.Remaining(_steps, _points, dt, u => offered.Contains(u.Id));
         Replay();
         bool replanned = false, switched = false;
         string? why = null;
@@ -485,7 +486,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         if (_run is null) return null;
         if (_run.Reached && _run.Hours <= 1e-9) return "done";
-        if (_run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a) return $"{Upgrades.Verb(a.Id)} {a.Label}";
+        if (_run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
+            return $"{Upgrades.Verb(a.Id)} {a.Label}";
         return _run.Stretches.FirstOrDefault(s => s.Running) is { } s ? s.Name ?? s.RowId : null;
     }
 

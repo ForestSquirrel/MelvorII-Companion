@@ -175,7 +175,7 @@ public static class HorizonSearch
             var alt = Eval(without, 0);
             string what = s switch
             {
-                SearchStep.Buy b => $"{Upgrades.Verb(b.Upgrade.Id)} {b.Upgrade.Name}" + (b.DetourHours > 0 ? $" ({b.DetourHours:0.##} h to get what it costs)" : ""),
+                SearchStep.Buy b => $"{Upgrades.Verb(b.Upgrade.Id)} {b.Upgrade.Name}" + (b.DetourHours > 0 ? $" ({Upgrades.Duration(b.DetourHours)} to get what it costs)" : ""),
                 SearchStep.Run r => $"run {r.Name}" + (end > i ? $" (kept over {end - i + 1} decision points)" : ""),
                 _ => "default",
             };
@@ -258,15 +258,18 @@ public static class HorizonSearch
 
     /// <summary>
     /// The steps still ahead at run hour <paramref name="hours"/> of a plan whose decision points fell at
-    /// <paramref name="points"/>: the activity chosen at the last point passed (it holds), then the steps after it.
+    /// <paramref name="points"/>: the activity chosen at the last point passed (it holds), then the steps after it. A passed
+    /// purchase not made yet (<paramref name="pending"/>: still on offer in the save) is still to do: it comes first.
     /// </summary>
-    public static IReadOnlyList<SearchStep> Remaining(IReadOnlyList<SearchStep> steps, IReadOnlyList<double> points, double hours)
+    public static IReadOnlyList<SearchStep> Remaining(IReadOnlyList<SearchStep> steps, IReadOnlyList<double> points, double hours,
+        Func<Upgrade, bool>? pending = null)
     {
         int passed = points.Count(p => p <= hours + 1e-9);
         if (passed == 0) return steps;
         int last = passed - 1;
         var carried = last < steps.Count && steps[last] is SearchStep.Run r ? r : SearchStep.Same;
-        return [carried, .. steps.Skip(passed)];
+        var owed = pending is null ? [] : steps.Take(passed).OfType<SearchStep.Buy>().Where(b => pending(b.Upgrade)).Cast<SearchStep>().ToList();
+        return [.. owed, carried, .. steps.Skip(passed)];
     }
 
     /// <summary>

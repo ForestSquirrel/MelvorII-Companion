@@ -123,6 +123,17 @@ public class HorizonSearchTests
         Assert.Equal([9, 9.5], r.Choices.Where(c => c.Step is SearchStep.Buy).Select(c => Math.Round(c.SavesHours, 6)));
     }
 
+    [Fact]
+    public void A_passed_purchase_not_made_yet_is_still_ahead()
+    {
+        var u = new Upgrade("axe", "axe", new Dictionary<string, double>(), new Dictionary<string, double>());
+        IReadOnlyList<SearchStep> steps = [new SearchStep.Buy(u, 0.2), new SearchStep.Run("oak", null, "Oak"), new SearchStep.Run("yew", null, "Yew")];
+        double[] points = [0, 0.2, 5];
+        Assert.Equal([SearchStep.Same, steps[1], steps[2]], HorizonSearch.Remaining(steps, points, 0.1));
+        Assert.Equal([steps[0], SearchStep.Same, steps[1], steps[2]], HorizonSearch.Remaining(steps, points, 0.1, _ => true));
+        Assert.Equal([steps[0], steps[1], steps[2]], HorizonSearch.Remaining(steps, points, 1, _ => true));
+    }
+
     /// <summary>"chop" (100 XP/h) burns 1 ore an hour and the bank has 5; "slow" (60 XP/h) needs nothing.</summary>
     private sealed class OreRates : IWorldRates
     {
