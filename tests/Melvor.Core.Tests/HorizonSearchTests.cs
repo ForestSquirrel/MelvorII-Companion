@@ -98,6 +98,29 @@ public class HorizonSearchTests
         Assert.Equal(1 + 2_000 / 225.0, r.Best.Hours, 6);
     }
 
+    /// <summary>"head" opens "axe" (ids out of order on purpose); only "axe" speeds the row.</summary>
+    private sealed class ChainShop : IUpgradeSource
+    {
+        public IReadOnlyList<Upgrade> Available(WorldSnapshot world, string skillEntity)
+        {
+            var list = new List<Upgrade>();
+            Upgrade U(string id) => new(id, id, new Dictionary<string, double> { ["gem"] = 5 }, new Dictionary<string, double>());
+            if (world.ShopPurchases.GetValueOrDefault("head") == 0) list.Add(U("head"));
+            else if (world.ShopPurchases.GetValueOrDefault("axe") == 0) list.Add(U("axe"));
+            return list;
+        }
+    }
+
+    [Fact]
+    public void An_enabler_worth_nothing_alone_is_bought_for_what_it_opens()
+    {
+        var r = HorizonSearch.Solve(Start, new Rates(new Dictionary<string, double> { ["axe"] = 2 }), new ChainShop(), "skill", Goal,
+            new FastestPolicy(), Opts());
+        // 0.5 h each for the gems, then 10 h at 200 XP/h.
+        Assert.Equal(["head", "axe"], r.Choices.Where(c => c.Step is SearchStep.Buy).Select(c => ((SearchStep.Buy)c.Step).Upgrade.Id));
+        Assert.Equal(11, r.Best.Hours, 6);
+    }
+
     /// <summary>"chop" (100 XP/h) burns 1 ore an hour and the bank has 5; "slow" (60 XP/h) needs nothing.</summary>
     private sealed class OreRates : IWorldRates
     {

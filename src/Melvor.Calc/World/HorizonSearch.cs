@@ -68,7 +68,11 @@ public sealed record SearchResult(WorldRun Baseline, WorldRun Best, IReadOnlyLis
 /// </summary>
 public static class HorizonSearch
 {
-    private sealed record Node(IReadOnlyList<SearchStep> Steps, WorldRun Run, Choice? Next, double Saves, IReadOnlyList<double> Points);
+    /// <param name="ParentOffer">Upgrades on offer at the decision point this node's last step was taken at.</param>
+    private sealed record Node(IReadOnlyList<SearchStep> Steps, WorldRun Run, Choice? Next, double Saves, IReadOnlyList<double> Points)
+    {
+        public IReadOnlySet<string> ParentOffer { get; init; } = new HashSet<string>();
+    }
 
     public static SearchResult Solve(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey, WorldGoal goal,
         IActivityPolicy policy, SearchOptions? options = null) =>
@@ -95,6 +99,7 @@ public static class HorizonSearch
         }
 
         double Score(WorldRun r) => score(r);
+        HashSet<string> Offer(Choice c) => OfferOf(upgrades, c.World, entity);
 
         var root = Eval([], 0);
         var best = root;
@@ -112,7 +117,7 @@ public static class HorizonSearch
                 {
                     if (clock.Elapsed > o.Budget) { outOfTime = true; break; }
                     var child = Eval([.. node.Steps, step], 0);
-                    child = child with { Saves = Score(node.Run) - Score(child.Run) };
+                    child = child with { Saves = Score(node.Run) - Score(child.Run), ParentOffer = Offer(c) };
                     // The same snapshot at the same time, reached another way: one is enough.
                     if (child.Next is { } cn && !seen.Add(cn.World.Hash + "|" + cn.Hours.ToString("R", System.Globalization.CultureInfo.InvariantCulture)))
                     {
@@ -184,20 +189,35 @@ public static class HorizonSearch
                          .OrderByDescending(Rate).Take(o.TopRows))
                 yield return new SearchStep.Run(r.RowId, r.Variant, r.Name);
 
-            // Upgrades bought back to back: one canonical (id) order.
+            // Upgrades bought back to back: one canonical (id) order among those that were already on offer before the last
+            // purchase (one it opened comes next whatever its id).
             string? after = c.Cause.OfType<DetourEnds>().Select(x => x.Id).LastOrDefault();
+            var offer = Offer(c);
             // Time left to gain on: the rest of the plan, or of the horizon.
             double left = (double.IsFinite(o.Loop.HorizonHours) ? o.Loop.HorizonHours : node.Run.Hours) - c.Hours;
             double now = c.Rows.Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
             foreach (var u in upgrades.Available(c.World, entity).OrderBy(u => u.Id, StringComparer.Ordinal))
             {
-                if (after is not null && string.CompareOrdinal(u.Id, after) <= 0) continue;
+                if (after is not null && string.CompareOrdinal(u.Id, after) <= 0 && node.ParentOffer.Contains(u.Id)) continue;
                 if (Upgrades.DetourHours(c.World, u, o.UnitHours, o.Money) is not { } detour || detour >= left) { pruned++; continue; }
                 // Bound: the best rate after the upgrade, now, over all the time left, less the detour.
-                double then = rates.Rows(Upgrades.Buy(c.World, u), skillKey).Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
-                double bound = then > 0 && now > 0 ? left * (1 - now / then) - detour : 0;
-                if (!(bound > o.MinGainHours)) { pruned++; continue; }
-                yield return new SearchStep.Buy(u, detour);
+                var bought = Upgrades.Buy(c.World, u);
+                double Bound(WorldSnapshot w, double hours)
+                {
+                    double then = rates.Rows(w, skillKey).Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
+                    return then > 0 && now > 0 ? left * (1 - now / then) - hours : 0;
+                }
+                if (Bound(bought, detour) > o.MinGainHours) { yield return new SearchStep.Buy(u, detour); continue; }
+                // An enabler: worth nothing alone, but it opens an upgrade whose pair with it clears the bound.
+                bool enables = false;
+                foreach (var v in upgrades.Available(bought, entity))
+                {
+                    if (offer.Contains(v.Id) || v.Id == u.Id) continue;
+                    if (Upgrades.DetourHours(bought, v, o.UnitHours, o.Money) is not { } d2 || detour + d2 >= left) continue;
+                    if (Bound(Upgrades.Buy(bought, v), detour + d2) > o.MinGainHours) { enables = true; break; }
+                }
+                if (enables) { yield return new SearchStep.Buy(u, detour); continue; }
+                pruned++;
             }
         }
     }
@@ -267,6 +287,9 @@ public static class HorizonSearch
         }
         return list;
     }
+
+    private static HashSet<string> OfferOf(IUpgradeSource upgrades, WorldSnapshot w, string entity) =>
+        upgrades.Available(w, entity).Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>How fast a row moves the goal (XP, actions, items made).</summary>
     internal static double GoalRate(WorldGoal goal, PlanRow r, string entity) => goal switch

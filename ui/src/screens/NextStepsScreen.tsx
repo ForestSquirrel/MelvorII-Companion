@@ -41,7 +41,9 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
   const [free, setFree] = useState(false);
   const [goals, setGoals] = useState<WorldRefGoal[]>();
   const job = usePolledJob(ENDPOINTS);
-  const [shown, setShown] = useState<{ request: WorldPlanRequest; result: WorldPlanResult }>();
+  const [shown, setShown] = useState<{ request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan }>();
+  // A saved plan being run again from the current save: the answer is shown with what changed since it was saved.
+  const [rerun, setRerun] = useState<NamedPlan>();
   const level = skills.value?.find((s) => s.key === skill)?.level ?? 1;
   const goalLevel = target ?? Math.min(120, level + 1);
 
@@ -49,16 +51,23 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
   const finished = job.status?.finished ? job.status.result : undefined;
   const [asked, setAsked] = useState<WorldPlanRequest>();
   useEffect(() => {
-    if (finished && asked) setShown({ request: asked, result: finished });
-  }, [finished, asked]);
+    if (finished && asked) setShown({ request: asked, result: finished, since: rerun });
+  }, [finished, asked, rerun]);
 
   const ask = () => {
     const req: WorldPlanRequest =
       mode === "goal"
         ? { mode, skill, targetLevel: goalLevel, luck, awayHours: away || undefined, freeInputs: free }
         : { mode, hours, luck, awayHours: away || undefined, freeInputs: free, goals };
+    setRerun(undefined);
     setAsked(req);
     void job.start(req);
+  };
+
+  const runAgain = (p: NamedPlan) => {
+    setRerun(p);
+    setAsked(p.request);
+    void job.start(p.request);
   };
 
   if (!hostConnected)
@@ -188,19 +197,36 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
         {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
       </section>
 
-      {shown ? <PlanView request={shown.request} result={shown.result} /> : null}
+      {shown ? <PlanView request={shown.request} result={shown.result} since={shown.since} /> : null}
 
-      <NamedPlans onOpen={(p) => setShown({ request: p.request, result: p.result })} />
+      <NamedPlans onOpen={(p) => setShown({ request: p.request, result: p.result })} onRerun={runAgain} />
     </div>
   );
 }
 
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
-function PlanView({ request, result }: { request: WorldPlanRequest; result: WorldPlanResult }) {
-  const [name, setName] = useState("");
+function PlanView({ request, result, since }: { request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan }) {
+  const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode === "goal";
+  const changes = useMemo(
+    () => (since ? planDifferences(since, { name: "now", savedAt: new Date().toISOString(), request, result }) : []),
+    [since, request, result],
+  );
   return (
     <>
+      {since ? (
+        <section className="planner-card" data-help="next.since">
+          <div className="planner-card-head">
+            <h3>“{since.name}” again, from your save now</h3>
+          </div>
+          <ul className="next-list">
+            {changes.map((d, i) => (
+              <li key={i}>{d}</li>
+            ))}
+          </ul>
+          <p className="planner-hint">Save it under the same name to replace the old answer.</p>
+        </section>
+      ) : null}
       <section className="planner-card next-answer" data-help="next.next">
         <div className="planner-card-head">
           <h3>
@@ -553,7 +579,7 @@ const KIND: Record<string, string> = {
 };
 
 /** Saved plans: open one, delete it, or compare two side by side with where they differ. */
-function NamedPlans({ onOpen }: { onOpen: (p: NamedPlan) => void }) {
+function NamedPlans({ onOpen, onRerun }: { onOpen: (p: NamedPlan) => void; onRerun: (p: NamedPlan) => void }) {
   const plans = useNamedPlans();
   const [a, setA] = useState<string>();
   const [b, setB] = useState<string>();
@@ -577,6 +603,9 @@ function NamedPlans({ onOpen }: { onOpen: (p: NamedPlan) => void }) {
               <td>
                 <button type="button" className="btn btn--ghost btn--small" onClick={() => onOpen(p)}>
                   Open
+                </button>
+                <button type="button" className="btn btn--ghost btn--small" data-help="next.rerun" onClick={() => onRerun(p)}>
+                  Run again
                 </button>
                 <button type="button" className="btn btn--ghost btn--small" onClick={() => deletePlan(p.name)}>
                   Delete

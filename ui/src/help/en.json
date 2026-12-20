@@ -133,6 +133,8 @@
   "next.track": {"screen": "next", "title": "Following", "tip": "The latest goal plan, checked against every save: ahead or behind, what changed, and whether it changed course."},
   "next.plans": {"screen": "next", "level": "advanced", "tip": "Plans you saved: open one or delete it."},
   "next.compare": {"screen": "next", "level": "advanced", "tip": "Two saved plans side by side, and where they differ: the question, the first different step, the choices only one makes."},
+  "next.rerun": {"screen": "next", "level": "advanced", "tip": "Ask the saved plan's question again from your save now, and see what changed since it was saved."},
+  "next.since": {"screen": "next", "level": "advanced", "title": "Since saved", "tip": "How the answer from your save now differs from the saved one: the first different step, choices only one makes, the time."},
   "money.tabs": {"screen": "money", "tip": "Overall, or the best ways to make money within one skill."},
   "money.fullChain": {"screen": "money", "tip": "Count the whole production chain from raw materials, not just the last step."},
 
