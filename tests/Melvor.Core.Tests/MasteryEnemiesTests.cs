@@ -69,8 +69,7 @@ public class MasteryEquipTests
     public void Equip_block_names_the_unmet_level_and_is_null_when_met()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        using var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        using var watch = TestEnv.Watch();
         var state = new Melvor.Core.Progress.PlayerState(watch.Current!, TestEnv.Data);
         var mastery = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch)));
         // Equipment with exactly one requirement, a skill level: above the save's level (blocked) or at most it (fine).

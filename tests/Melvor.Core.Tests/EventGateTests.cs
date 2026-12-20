@@ -20,8 +20,7 @@ public class EventGateTests(ITestOutputHelper output)
     private static PlannerView Setup()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         var view = new ItemView(lk, watch);
         var enemies = new EnemyView(lk, view);
         var calc = new CalcView(lk, watch);
@@ -131,8 +130,7 @@ public class EventGateTests(ITestOutputHelper output)
         var planner = Setup();
         var ctx = planner.Context(new PlanRequestDto([]));
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         var calc = new CalcView(lk, watch);
         var live = calc.Live!;
         var free = TestEnv.Data.OfType("Item").Select(i => i.Id).ToHashSet(StringComparer.Ordinal);

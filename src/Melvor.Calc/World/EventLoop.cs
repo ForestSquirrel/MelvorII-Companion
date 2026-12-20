@@ -112,14 +112,15 @@ public static class EventLoop
         public bool Reached { get; private set; }
         public bool Finished { get; private set; }
         private int _guard;
-        /// <summary>A detour runs until this run hour (NaN: none); <see cref="_busyWhat"/> is its action.</summary>
+        /// <summary>A detour runs until this run hour (NaN: none); <see cref="_pending"/> is its action.</summary>
         private double _busyUntil = double.NaN;
-        private string _busyWhat = "";
+        private WorldAction? _pending;
         /// <summary>
         /// Gathering: <see cref="Row"/> is a supplier row (of <see cref="Gathering.Skill"/>) making <see cref="Gathering.Item"/>
         /// for the chosen activity, until the bank holds <see cref="Gathering.Target"/>. Null: the chosen activity runs.
         /// </summary>
         private Gathering? _gather;
+        private PlanRow? _supplying;
 
         private sealed record Gathering(string Skill, string Item, double Target);
 
@@ -259,8 +260,18 @@ public static class EventLoop
         }
 
         /// <summary>Unlocked supplier rows that make <paramref name="item"/> (more than they use of it).</summary>
-        private IEnumerable<PlanRow> Producers(string item) =>
-            O.Suppliers.SelectMany(Tagged).Where(r => r.Unlocked && r.Gives.GetValueOrDefault(item) - r.Costs.GetValueOrDefault(item) > 1e-12);
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<List<PlanRow>, ILookup<string, PlanRow>> s_producers = new();
+
+        private IEnumerable<PlanRow> Producers(string item)
+        {
+            foreach (var key in O.Suppliers)
+            {
+                var lookup = s_producers.GetValue(Tagged(key), static rows => rows.Where(r => r.Unlocked)
+                    .SelectMany(r => r.Gives.Where(g => g.Value - r.Costs.GetValueOrDefault(g.Key) > 1e-12).Select(g => (g.Key, Row: r)))
+                    .ToLookup(x => x.Key, x => x.Row, StringComparer.Ordinal));
+                foreach (var r in lookup[item]) yield return r;
+            }
+        }
 
         /// <summary>Recipes for the item that the currencies and buy limit allow a use of (their items may still be missing).</summary>
         private IEnumerable<PlanRecipe> Recipes(string item) => O.Suppliers.Count == 0 ? [] :
@@ -431,7 +442,7 @@ public static class EventLoop
         {
             if (O.Suppliers.Count == 0) return c;
             var memo = new Dictionary<string, double?>(StringComparer.Ordinal);
-            return c with { Gather = item => UnitHours(item, memo) };
+            return c with { Gather = item => UnitHours(item, memo), Supplying = Resolve(_rows, _supplying) };
         }
         public IReadOnlyList<TimedEvent> Events => _events;
 
@@ -458,7 +469,7 @@ public static class EventLoop
         }
 
         /// <summary>
-        /// The policy's turn: an action first (applied now, its detour started, the activity chosen when it ends), else the
+        /// The policy's turn: an action first (applied when its detour ends), else the
         /// activity.
         /// </summary>
         private void Decide(Choice c)
@@ -466,16 +477,17 @@ public static class EventLoop
             c = WithGather(c);
             if (Policy.Act(c) is { } act)
             {
-                S = act.Apply(S);
-                _events.Add(new TimedEvent(T, new ActionTaken(act.Id, act.Label, act.Hours), ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.ShopPurchases)));
-                _rows = OwnRows();
+                _events.Add(new TimedEvent(T, new ActionTaken(act.Id, act.Label, act.Hours), ImmutableHashSet<WorldInput>.Empty));
                 Row = null;
                 _busyUntil = T + Math.Max(0, act.Hours);
-                _busyWhat = act.Id;
+                _pending = act;
                 _gather = null;
+                _supplying = null;
                 return;
             }
-            Row = Supply(Policy.Choose(c));
+            var want = Policy.Choose(c);
+            Row = Supply(want);
+            _supplying = _gather is null ? null : want;
         }
 
         private Runner(Runner r)
@@ -483,8 +495,8 @@ public static class EventLoop
             Start = r.Start; Rates = r.Rates; SkillKey = r.SkillKey; Goal = r.Goal; Policy = r.Policy.Branch(); O = r.O; Entity = r.Entity;
             _isFree = r._isFree; _lanes = r._lanes; _stretches = [.. r._stretches]; _events = [.. r._events];
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
-            Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _busyWhat = r._busyWhat;
-            _gather = r._gather; _own = r._own;
+            Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _pending = r._pending;
+            _gather = r._gather; _supplying = r._supplying; _own = r._own;
         }
 
         /// <summary>A skill entity's key: the plan's, else the rates'.</summary>
@@ -498,8 +510,8 @@ public static class EventLoop
         /// <summary>A key equal for runners in the same state (snapshot, time, activity, session, goal count, action phase).</summary>
         public string StateKey() => string.Join("|", S.Hash, T.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
             Row?.RowId, Row?.Variant, _session, Counter.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
-            _phase.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Reached, Finished, _busyWhat,
-            _busyUntil.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Row?.Skill, _gather);
+            _phase.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Reached, Finished, _pending?.Id,
+            _busyUntil.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Row?.Skill, _gather, _supplying?.RowId, _supplying?.Variant);
 
         /// <summary>A detour is running (an action's costs being got): no activity runs until it ends.</summary>
         public bool Busy => !double.IsNaN(_busyUntil);
@@ -572,7 +584,7 @@ public static class EventLoop
                 foreach (var lane in _session is { Online: false, Capped: true } ? [] : O.Lanes)
                     if (lane.Next(view) is { } next)
                         due.Add((Math.Max(0, next.At - T), next.Event));
-                if (Busy) due.Add((Math.Max(0, _busyUntil - T), new DetourEnds(_busyWhat)));
+                if (Busy) due.Add((Math.Max(0, _busyUntil - T), new DetourEnds(_pending!.Id)));
                 if (_session.Online && _session.NextAway < O.Away.Count)
                     due.Add((Math.Max(0, O.Away[_session.NextAway].Start - T), new AwayStarts(O.Away[_session.NextAway].Hours)));
                 if (!_session.Online)
@@ -663,7 +675,32 @@ public static class EventLoop
                     S = s2;
                     Counter = counter;
                 }
-                if (e is DetourEnds) _busyUntil = double.NaN;
+                if (e is DetourEnds)
+                {
+                    // A study or Guild task can itself give XP. Never credit it at the start of a detour
+                    // (a shorter horizon or an already reached goal would make the work free).
+                    var before = S;
+                    S = _pending!.Apply(S);
+                    _pending = null;
+                    _busyUntil = double.NaN;
+                    var changes = ImmutableHashSet.CreateBuilder<WorldInput>();
+                    if (before.Bank != S.Bank) changes.Add(WorldInput.Bank);
+                    if (before.Currencies != S.Currencies) changes.Add(WorldInput.Currencies);
+                    if (before.ShopPurchases != S.ShopPurchases) changes.Add(WorldInput.ShopPurchases);
+                    if (before.Worn != S.Worn) changes.Add(WorldInput.Worn);
+                    if (before.Toolbelts != S.Toolbelts) changes.Add(WorldInput.Toolbelts);
+                    if (before.Astrology != S.Astrology) changes.Add(WorldInput.Astrology);
+                    if (before.Guild != S.Guild) changes.Add(WorldInput.Guild);
+                    if (before.GuildTasks != S.GuildTasks) changes.Add(WorldInput.GuildTasks);
+                    if (before.Statistics != S.Statistics) changes.Add(WorldInput.Statistics);
+                    if (before.Xp != S.Xp)
+                    {
+                        changes.Add(WorldInput.Xp);
+                        changes.Add(WorldInput.Levels);
+                        foreach (var k in S.Xp.Keys.Where(k => Level(Value(S.Xp, k)) > levelsBefore.GetValueOrDefault(k, 1))) laneSkills.Add(k);
+                    }
+                    touched = changes.ToImmutable();
+                }
                 var ev = e is LevelUp lu ? lu with { Unlocks = KeyOf(lu.Skill) is { } lk ? Unlocks(Rates, S, lk, lu.Level) : [] } : e;
                 fired.Add(ev);
                 Record(ev, touched);
@@ -690,6 +727,7 @@ public static class EventLoop
                 Record(back, ImmutableHashSet.Create(WorldInput.Bank));
             }
             if (Reached) { Finished = true; return; }
+            if (Progress(Goal, S, Counter) is var (value, target) && value >= target) return; // Prepare records the goal.
 
             var prev = Row;
             _rows = OwnRows();
@@ -768,7 +806,7 @@ public static class EventLoop
         {
             if (!(perHour > 0) || isFree(id)) continue;
             double have = Math.Max(0, Value(s.Bank, id));
-            if (o.WholeActions && row.ActionsPerHour > 0 ? have + 1e-9 < perHour / row.ActionsPerHour : have <= 1e-12) return id;
+            if (o.WholeActions && row.ActionsPerHour > 0 ? have + 1e-9 < perHour / row.ActionsPerHour : have <= 1e-9) return id;
         }
         return null;
     }
@@ -874,7 +912,13 @@ public static class EventLoop
         counter += GoalRate(goal, row, entity) * hours * (goal is WorldGoal.Actions or WorldGoal.Made ? 1 : 0);
         stretches.Add(new WorldStretch(skillKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
             row.ActionsPerHour > 0 ? actions : 0, gives, costs, online));
-        return (s with { Time = time, Xp = xpMap, Bank = bank.ToImmutable(), Techniques = techs, Currencies = currencies }, counter);
+        var astrology = s.Astrology;
+        if (row.KnowledgePerHour > 0)
+        {
+            var nodes = astrology.GetValueOrDefault(row.RowId) ?? new ConstellationNodes([], []);
+            astrology = astrology.SetItem(row.RowId, nodes with { Knowledge = nodes.Knowledge + row.KnowledgePerHour * hours });
+        }
+        return (s with { Time = time, Xp = xpMap, Bank = bank.ToImmutable(), Techniques = techs, Currencies = currencies, Astrology = astrology }, counter);
     }
 
     /// <summary>

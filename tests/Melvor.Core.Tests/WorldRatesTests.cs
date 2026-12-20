@@ -12,8 +12,7 @@ public class WorldRatesTests
     private static (CalcView Calc, SaveWatcher Watch) Setup()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         return (new CalcView(lk, watch), watch);
     }
 

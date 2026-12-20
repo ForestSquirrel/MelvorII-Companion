@@ -7,6 +7,9 @@ namespace Melvor.Calc.World;
 /// <summary>An upgrade the player can buy: what it costs in items and currencies.</summary>
 public sealed record Upgrade(string Id, string Name, IReadOnlyDictionary<string, double> Items, IReadOnlyDictionary<string, double> Currencies)
 {
+    /// <summary>Time studying or doing tasks, in addition to the time to get any missing inputs.</summary>
+    public double WorkHours { get; init; }
+
     /// <summary>What having it changes; null: one more shop purchase of <see cref="Id"/>.</summary>
     public Func<WorldSnapshot, WorldSnapshot>? Apply { get; init; }
 }
@@ -15,12 +18,31 @@ public sealed record Upgrade(string Id, string Name, IReadOnlyDictionary<string,
 public interface IUpgradeSource
 {
     IReadOnlyList<Upgrade> Available(WorldSnapshot world, string skillEntity);
+
+    /// <summary>Decision points need only the identities of possible upgrades, without pricing detours.</summary>
+    IEnumerable<string> Ids(WorldSnapshot world, string skillEntity) => Available(world, skillEntity).Select(u => u.Id);
 }
 
 public static class Upgrades
 {
-    /// <summary>What the player does to have an upgrade: "equip" a toolbelt tool, else "buy".</summary>
-    public static string Verb(string upgradeId) => upgradeId.StartsWith("toolbelt:", StringComparison.Ordinal) ? "equip" : "buy";
+    public static string Verb(string upgradeId) => upgradeId.Split(':', 2)[0] switch
+    {
+        "gear" or "toolbelt" => "equip",
+        "astrology" => "unlock",
+        "guild" => "earn",
+        _ => "buy",
+    };
+
+    internal static IReadOnlyDictionary<string, double> NoCost { get; } = System.Collections.Immutable.ImmutableDictionary<string, double>.Empty;
+
+    internal static bool Affects(JsonElement bonuses, string entity)
+    {
+        if (bonuses.ValueKind != JsonValueKind.Object) return false;
+        if (bonuses.TryGetProperty("Global", out var g) && g.ValueKind == JsonValueKind.Array && g.GetArrayLength() > 0) return true;
+        return bonuses.TryGetProperty("Component", out var c) && c.ValueKind == JsonValueKind.Array
+            && c.EnumerateArray().Any(m => m.TryGetProperty("LocalContext", out var l) && l.ValueKind == JsonValueKind.Object
+                && l.TryGetProperty("Component", out var component) && component.ValueKind == JsonValueKind.Object && ActionCtx.Str(component, "Entity") == entity);
+    }
 
     /// <summary>Hours in words for explanations: minutes under an hour.</summary>
     public static string Duration(double hours) =>
@@ -54,7 +76,8 @@ public static class Upgrades
     /// </summary>
     public static double? DetourHours(WorldSnapshot w, Upgrade u, IReadOnlyDictionary<string, double?> unitHours, CurrencyHours money)
     {
-        double hours = 0;
+        double hours = u.WorkHours;
+        if (!double.IsFinite(hours) || hours < 0) return null;
         foreach (var (id, q) in u.Items)
         {
             double lack = q - (w.Bank.TryGetValue(id, out var f) ? f.Value : 0);
@@ -138,8 +161,16 @@ public sealed class ShopUpgrades(GameData data) : IUpgradeSource
 /// <summary>Several sources of upgrades as one.</summary>
 public sealed class AnyUpgrades(params IUpgradeSource[] sources) : IUpgradeSource
 {
-    public IReadOnlyList<Upgrade> Available(WorldSnapshot world, string skillEntity) =>
-        [.. sources.SelectMany(s => s.Available(world, skillEntity))];
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, Dictionary<string, IReadOnlyList<Upgrade>>> _offers = new();
+
+    public IReadOnlyList<Upgrade> Available(WorldSnapshot world, string skillEntity)
+    {
+        var cache = _offers.GetOrCreateValue(world);
+        if (cache.TryGetValue(skillEntity, out var found)) return found;
+        return cache[skillEntity] = [.. sources.SelectMany(s => s.Available(world, skillEntity))];
+    }
+
+    public IEnumerable<string> Ids(WorldSnapshot world, string skillEntity) => sources.SelectMany(s => s.Ids(world, skillEntity));
 }
 
 /// <summary>

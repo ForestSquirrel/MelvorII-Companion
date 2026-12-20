@@ -10,8 +10,7 @@ public class CombatStyleTests
     public void Live_save_has_a_combat_style_and_it_is_cached_per_read()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        using var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        using var watch = TestEnv.Watch();
         var items = new ItemView(lk, watch);
         var combat = new CombatView(lk, new EnemyView(lk, items), watch);
         string? style = combat.CurrentStyle();

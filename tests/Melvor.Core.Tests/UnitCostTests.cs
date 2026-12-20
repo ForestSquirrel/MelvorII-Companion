@@ -99,8 +99,7 @@ public class UnitCostTests
     public void Live_gp_bought_items_cost_time_once_gold_is_priced()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         try
         {
             var items = new ItemView(lk, watch) { Calc = new CalcView(lk, watch) };

@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Progress;
@@ -25,7 +27,10 @@ public static class WorldPlayer
         s.Guild.ToDictionary(kv => kv.Key, kv => kv.Value.ToStanding(kv.Key), StringComparer.Ordinal);
 
     /// <summary>The snapshot's player, for levels and requirement checks.</summary>
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, Tuple<GameData, PlayerState>> s_states = new();
+    private static readonly ConditionalWeakTable<WorldSnapshot, Tuple<GameData, PlayerState>> s_states = new();
+    // Level-ups and purchases share the save's large, immutable statistics section. Decode its
+    // keyed counters once, including when a Guild task produces a new version of that section.
+    private static readonly ConditionalWeakTable<ImmutableSortedDictionary<string, double>, AllStatistics> s_stats = new();
 
     /// <summary>The snapshot's requirement state, built once per snapshot (snapshots are immutable; the search asks often).</summary>
     public static PlayerState State(this WorldSnapshot s, GameData data)
@@ -36,11 +41,11 @@ public static class WorldPlayer
         return state;
     }
 
-    private static PlayerState BuildState(WorldSnapshot s, GameData data)
+    private static AllStatistics DecodeStatistics(ImmutableSortedDictionary<string, double> statistics)
     {
         var simple = new Dictionary<string, double>(StringComparer.Ordinal);
         var keyed = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
-        foreach (var (k, v) in s.Statistics)
+        foreach (var (k, v) in statistics)
         {
             int sep = k.IndexOf(WorldSnapshot.StatisticKeySeparator, StringComparison.Ordinal);
             if (sep < 0) simple[k] = v;
@@ -51,9 +56,14 @@ public static class WorldPlayer
                 d[k[(sep + 1)..]] = v;
             }
         }
+        return new AllStatistics(simple, keyed);
+    }
+
+    private static PlayerState BuildState(WorldSnapshot s, GameData data)
+    {
         var parts = new PlayerStateParts(
             Xp: s.XpNow(),
-            Stats: new AllStatistics(simple, keyed),
+            Stats: s_stats.GetValue(s.Statistics, DecodeStatistics),
             ShopPurchases: s.ShopPurchases,
             Pets: s.Pets,
             Astrology: s.Astrology,

@@ -14,6 +14,10 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 {
     private readonly ConcurrentDictionary<string, PlanRatesWorld> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTableCache _shapes = new();
+    private readonly Lazy<LazyHours> _units = new(() => new LazyHours(planner.Context(request).Rates.UnitHours));
+
+    /// <summary>Prices at the solve's root, shared by task selection and upgrade detours.</summary>
+    public IReadOnlyDictionary<string, double?> UnitHours => _units.Value;
 
     /// <summary>Rates contexts built so far (one per snapshot shape).</summary>
     public int Contexts => _byShape.Count;
@@ -46,6 +50,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         Time = default,
         Xp = WorldSnapshot.Empty<Flow>(),
         Bank = WorldSnapshot.Empty<Flow>(),
+        GuildTasks = WorldSnapshot.Empty<Melvor.Core.Progress.SavedMasteryTask>(),
         Currencies = WorldSnapshot.Empty<Flow>(),
         Techniques = WorldSnapshot.Empty<Flow>(),
         Plots = WorldSnapshot.Empty<Melvor.Core.Saves.FarmingPlotSave>(),

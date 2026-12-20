@@ -26,6 +26,7 @@ public enum WorldInput
     Astrology,
     Bonfire,
     Guild,
+    GuildTasks,
     /// <summary>Agility technique levels (from <see cref="WorldSnapshot.Techniques"/>).</summary>
     TechniqueLevels,
     /// <summary>Raw Agility technique XP.</summary>
@@ -78,6 +79,7 @@ public static class DeclaredInputs
         WorldInput.Astrology => s.Astrology,
         WorldInput.Bonfire => s.Bonfire,
         WorldInput.Guild => s.Guild,
+        WorldInput.GuildTasks => s.GuildTasks,
         WorldInput.TechniqueLevels => s.Techniques.ToDictionary(kv => kv.Key, kv => MoreProgressReader.TechniqueLevel(kv.Value.Value, 999), StringComparer.Ordinal),
         WorldInput.Techniques => s.Techniques,
         WorldInput.AgilityShortcuts => s.AgilityShortcuts,

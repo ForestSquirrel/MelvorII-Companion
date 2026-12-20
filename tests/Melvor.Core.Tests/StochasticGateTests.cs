@@ -115,10 +115,9 @@ public class StochasticGateTests(ITestOutputHelper output)
     public void Trees_stay_within_their_caps_on_the_live_save()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
+        var watch = TestEnv.Watch();
         try
         {
-            watch.Poll();
             var view = new ItemView(lk, watch);
             var enemies = new EnemyView(lk, view);
             var calc = new CalcView(lk, watch);

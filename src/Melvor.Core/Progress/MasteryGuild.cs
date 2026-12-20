@@ -39,8 +39,6 @@ public sealed class MasteryGuild(GameData data)
 {
     public const string ComponentId = "MasteryGuild";
 
-    private PlayerState _state = null!;
-
     public IReadOnlyList<GuildStanding> Read(SaveFile save, PlayerState? state = null) =>
         Analyze(save, state).Select(Standing).ToList();
 
@@ -52,20 +50,25 @@ public sealed class MasteryGuild(GameData data)
     public IReadOnlyList<MasteryGuildInfo> Analyze(
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, SavedMasteryTask>> saved, PlayerState state)
     {
-        _state = state;
         var result = new List<MasteryGuildInfo>();
         foreach (var entity in data.OfType(GameData.EntityConfigType))
         {
             if (!entity.Json.TryGetProperty("MasteryGuildTasks", out var taskList) || taskList.ValueKind != JsonValueKind.Array)
                 continue;
             saved.TryGetValue(entity.Id, out var tasks);
-            result.Add(Evaluate(entity, taskList, tasks ?? new Dictionary<string, SavedMasteryTask>()));
+            result.Add(Evaluate(entity, taskList, tasks ?? new Dictionary<string, SavedMasteryTask>(), state));
         }
         return result;
     }
 
-    private static GuildStanding Standing(MasteryGuildInfo g) =>
+    public static GuildStanding Standing(MasteryGuildInfo g) =>
         new(g.Skill, g.TotalPoints, g.PointsMin, g.PointsMax, g.RankMin, g.RankMax, g.TasksDone, g.TasksUnknown, g.UnknownConditions);
+
+    /// <summary>Re-evaluate just the skill affected by a projected task or level change.</summary>
+    public MasteryGuildInfo? AnalyzeSkill(string skill, IReadOnlyDictionary<string, SavedMasteryTask> tasks, PlayerState state) =>
+        data.Get(GameData.EntityConfigType, skill) is { } entity
+        && entity.Json.TryGetProperty("MasteryGuildTasks", out var list) && list.ValueKind == JsonValueKind.Array
+            ? Evaluate(entity, list, tasks, state) : null;
 
     /// <summary>MasteryGuildComponent.ReadFrom: bool hasCategory, [category], count × { task, region { bool hasGoal, [goalId, region { double progress, bool complete, bool active, … }], bool triggerMet } }.</summary>
     public static IReadOnlyDictionary<string, SavedMasteryTask> ReadTasks(SaveFile save, string entity)
@@ -107,7 +110,7 @@ public sealed class MasteryGuild(GameData data)
         return result;
     }
 
-    private MasteryGuildInfo Evaluate(GameObject entity, JsonElement taskList, IReadOnlyDictionary<string, SavedMasteryTask> saved)
+    private MasteryGuildInfo Evaluate(GameObject entity, JsonElement taskList, IReadOnlyDictionary<string, SavedMasteryTask> saved, PlayerState state)
     {
         var tasks = taskList.EnumerateArray().Select(x => x.TryGetProperty("Id", out var id) ? id.GetString() : x.GetString())
             .OfType<string>().Select(id => data.Get("MasteryGuildTask", id)).OfType<GameObject>().ToList();
@@ -142,8 +145,8 @@ public sealed class MasteryGuild(GameData data)
             double? condProgress = null, condMax = null;
             if (hasCondition)
             {
-                conditionMet = _state.Check(cond);
-                if (_state.Progress(cond) is { } cp) (condProgress, condMax) = (cp.Current, cp.Target);
+                conditionMet = state.Check(cond);
+                if (state.Progress(cond) is { } cp) (condProgress, condMax) = (cp.Current, cp.Target);
                 if (conditionMet is null) unknownKinds.Add(Skills.Name(cond.GetProperty("Type").GetString()!));
             }
 

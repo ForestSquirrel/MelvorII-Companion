@@ -1,6 +1,7 @@
 using Melvor.Core.Data;
 using Melvor.Core.Extraction;
 using Melvor.Core.Index;
+using Melvor.Host;
 using Xunit.Abstractions;
 using Xunit.Sdk;
 
@@ -28,6 +29,24 @@ public static class TestEnv
         Environment.GetEnvironmentVariable("MELVOR_SAVE")
         ?? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName
         ?? FindWslSave();
+
+    /// <summary>
+    /// Wait for a complete first read. The watcher's immediate timer may already own Poll, or the
+    /// game may be replacing the file. Only retry loading, never a test or its assertions.
+    /// </summary>
+    internal static SaveWatcher Watch()
+    {
+        var watcher = new SaveWatcher(() => NewestSave, TimeSpan.FromHours(1));
+        var timeout = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            watcher.Poll();
+            if (watcher.Current is not null) return watcher;
+            Thread.Sleep(25);
+        } while (timeout.Elapsed < TimeSpan.FromSeconds(5));
+        watcher.Dispose();
+        throw new InvalidOperationException("The live save could not be loaded within 5 seconds. " + watcher.Error);
+    }
 
     /// <summary>
     /// The newest save's history, oldest first (read-only): the files in <c>MELVOR_SAVE_HISTORY</c> (by name), else the

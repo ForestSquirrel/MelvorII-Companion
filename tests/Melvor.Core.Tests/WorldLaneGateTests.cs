@@ -25,8 +25,7 @@ public class WorldLaneGateTests(ITestOutputHelper output)
     private static CalcView Calc(out Lookups lk)
     {
         lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         return new CalcView(lk, watch);
     }
 

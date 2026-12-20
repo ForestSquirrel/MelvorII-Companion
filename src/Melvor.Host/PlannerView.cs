@@ -840,7 +840,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             double V(string k) => r.Values.TryGetValue(k, out var v) && v is { } d && double.IsFinite(d) ? d : 0;
             double xp = V("xp");
-            double xpPer = r.Breakdown.FirstOrDefault(b => b.Name == "XP per action")?.Value ?? 0;
+            double xpPer = r.Breakdown.FirstOrDefault(b => b.Name is "XP per action" or "XP per tree")?.Value ?? 0;
             double actions = V("crafts") > 0 ? V("crafts") : V("runs") > 0 ? V("runs") : xpPer > 0 ? xp / xpPer : 0;
             var gives = r.Items.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
@@ -854,7 +854,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var earns = r.Items.Where(i => i.Item.Type == "Currency" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs,
-                Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null);
+                Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null)
+                { KnowledgePerHour = V("knowledge") };
         }
 
         public (string Name, int Cap)? Technique(string techniqueId) =>

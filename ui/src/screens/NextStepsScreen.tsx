@@ -24,6 +24,7 @@ const BUSY = [
 ] as const;
 
 const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : h < 1 / 120 ? "0" : formatHours(h));
+const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Earn ", run: "", done: "" };
 const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : Math.abs(h) < 1 / 120 ? "same" : `${h > 0 ? "+" : "−"}${formatHours(Math.abs(h))}`);
 
 /**
@@ -306,13 +307,13 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
           <div className="next-do">
             <div className="next-do-k">Do this next</div>
             <div className="next-do-v">
-              {result.next.kind === "buy" ? "Buy " : result.next.kind === "equip" ? "Equip " : ""}
+              {actionLabel[result.next.kind]}
               {result.next.what}
               {!goal && result.skillName ? ` (${result.skillName})` : ""}
             </div>
             {result.next.until ? (
               <div className="next-do-sub">
-                {result.next.kind === "buy" || result.next.kind === "equip"
+                {result.next.kind !== "run"
                   ? result.next.until
                   : `for ${hrs(result.next.untilHours)}, until ${result.next.until}`}
               </div>
@@ -374,7 +375,7 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
                 <th>From</th>
                 <th>To</th>
                 <th>Doing</th>
-                <th>Levels</th>
+                <th>{result.mode === "kills" ? "Hitpoints level" : "Levels"}</th>
                 <th className="num">XP / h</th>
               </tr>
             </thead>
@@ -402,7 +403,7 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
             <AltTable title="Best ways" alts={result.bestWays} empty="No other activity moves this goal." />
           </div>
           <div data-help="next.upgrades">
-            <AltTable title="Next upgrades" alts={result.upgrades} empty="No shop upgrade for this skill on offer." />
+            <AltTable title="Next upgrades" alts={result.upgrades} empty="No upgrades to compare for this goal." />
           </div>
         </div>
       ) : null}
@@ -479,17 +480,17 @@ function AltTable({ title, alts, empty }: { title: string; alts: WorldAlt[]; emp
         <table className="planner-table">
           <thead>
             <tr>
-              <th>{title === "Best ways" ? "Start with" : "Buy or equip now"}</th>
+              <th>{title === "Best ways" ? "Start with" : "Upgrade"}</th>
               <th className="num">To the goal</th>
               <th className="num">vs plan</th>
             </tr>
           </thead>
           <tbody>
-            {alts.map((a) => (
-              <tr key={a.id}>
+            {alts.map((a, i) => (
+              <tr key={`${a.id}-${i}`}>
                 <td>
                   {a.name}
-                  {a.detourHours ? <span className="planner-hint"> · {hrs(a.detourHours)} to get its costs</span> : null}
+                  {a.detourHours ? <span className="planner-hint"> · {hrs(a.detourHours)} detour</span> : null}
                   {a.reason ? <span className="planner-hint"> · {a.reason}</span> : null}
                 </td>
                 <td className="num">{hrs(a.hours)}</td>
@@ -765,7 +766,7 @@ function NamedPlans({ onOpen, onRerun }: { onOpen: (p: NamedPlan) => void; onRer
                       <h3>{p.name}</h3>
                     </div>
                     <p>
-                      {p.result.next ? `First: ${p.result.next.kind === "buy" || p.result.next.kind === "equip" ? p.result.next.kind + " " : ""}${p.result.next.what}` : "—"} ·{" "}
+                      {p.result.next ? `First: ${actionLabel[p.result.next.kind]}${p.result.next.what}` : "—"} ·{" "}
                       {p.result.mode === "goal" ? `${hrs(p.result.bestHours)} to the goal` : `saves ${hrs(p.result.bestHours)}`}
                     </p>
                     <ol className="next-list">

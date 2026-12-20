@@ -1,0 +1,162 @@
+using System.Text.Json;
+using Melvor.Calc.Planning;
+using Melvor.Core.Data;
+using Melvor.Core.Progress;
+
+namespace Melvor.Calc.World;
+
+/// <summary>
+/// A route to the next Mastery Guild rank, using the save's remaining task counts. Only tasks for which
+/// we can name a row and measure its progress are priced. Unread conditions never supply points.
+/// </summary>
+public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDictionary<string, double?> unitHours) : IUpgradeSource
+{
+    private readonly MasteryGuild _guild = new(data);
+    private readonly Dictionary<string, List<GameObject>> _ranks = new(StringComparer.Ordinal);
+
+    private sealed record TaskRun(MasteryTaskInfo Task, PlanRow Row, double Hours, string? Item, double Amount, double Price);
+    private sealed record Route(double Price, TaskRun? Run, Route? Previous);
+
+    private GameObject? Next(WorldSnapshot w, string entity)
+    {
+        if (WorldCombat.Key(entity) is not null || !w.Guild.TryGetValue(entity, out var g) || g.TotalPoints <= 0) return null;
+        if (!_ranks.TryGetValue(entity, out var ranks))
+        {
+            if (data.Get(GameData.EntityConfigType, entity) is not { } config || !config.Json.TryGetProperty("MasteryGuildRanks", out var ids)) return null;
+            _ranks[entity] = ranks = ids.EnumerateArray().Select(i => i.ValueKind == JsonValueKind.String ? i.GetString() : ActionCtx.Str(i, "Id"))
+                .OfType<string>().Select(id => data.Get("MasteryGuildRank", id)).OfType<GameObject>()
+                .OrderBy(r => ActionCtx.Num(r.Json, "PointPercentRequired")).ToList();
+        }
+        return ranks.FirstOrDefault(r => MasteryGuild.PointsForRank(data, r.Id, g.TotalPoints) > g.Points.Min);
+    }
+
+    public IEnumerable<string> Ids(WorldSnapshot world, string skillEntity) =>
+        Next(world, skillEntity) is { } rank ? [$"guild:{rank.Id}"] : [];
+
+    public IReadOnlyList<Upgrade> Available(WorldSnapshot world, string skillEntity)
+    {
+        if (Next(world, skillEntity) is not { } rank || rates.SkillKey(skillEntity) is not { } key) return [];
+        var info = _guild.AnalyzeSkill(skillEntity, world.GuildTasks, world.State(data));
+        var standing = world.Guild[skillEntity];
+        if (info is null || info.TotalPoints != standing.TotalPoints || info.PointsMin < standing.Points.Min) return [];
+        int target = MasteryGuild.PointsForRank(data, rank.Id, info.TotalPoints);
+        int missing = Math.Max(0, target - info.PointsMin);
+        var rows = rates.Rows(world, key).Where(r => r.Unlocked).ToList();
+        var route = Cheapest(world, info, rows, missing);
+        if (route is null) return [];
+        var runs = new List<TaskRun>();
+        for (var link = route; link?.Run is { } run; link = link.Previous) runs.Add(run);
+        runs.Reverse();
+
+        // Different tasks can ask for the same row. The same actions count towards both.
+        var work = runs.GroupBy(r => r.Row).Select(g => (Row: g.Key, Hours: g.Max(r => r.Hours))).ToList();
+        var costs = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var (row, hours) in work)
+            foreach (var (item, quantity) in row.Costs)
+                if (quantity > 0) costs[item] = costs.GetValueOrDefault(item) + quantity * hours;
+
+        var detail = runs.Count == 0 ? "requirements met" : string.Join(", ", runs.GroupBy(r => (r.Item, r.Row)).Select(group =>
+        {
+            var r = group.MaxBy(r => r.Amount)!;
+            if (r.Item is not { } item) return $"{r.Row.Name} ×{r.Amount:N0}";
+            var name = data.Get("Item", item)?.DisplayName ?? item;
+            return $"gain {r.Amount:N0} {name}" + (name == r.Row.Name ? "" : $" at {r.Row.Name}");
+        }));
+        string label = $"{rank.DisplayName ?? rank.Id} (Mastery Guild) · {detail}";
+        WorldSnapshot Complete(WorldSnapshot w)
+        {
+            var tasks = w.GuildTasks;
+            var bank = w.Bank;
+            var stats = w.Statistics;
+            double xp = w.Xp.GetValueOrDefault(skillEntity).Value;
+            foreach (var (row, hours) in work)
+            {
+                xp += row.XpPerHour * hours;
+                foreach (var (item, rate) in row.Gives)
+                {
+                    if (rate <= 0) continue;
+                    double amount = rate * hours;
+                    bank = bank.SetItem(item, new Flow(bank.GetValueOrDefault(item).Value + amount));
+                    string stat = skillEntity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item;
+                    stats = stats.SetItem(stat, stats.GetValueOrDefault(stat) + amount);
+                }
+            }
+            foreach (var r in runs.Where(r => r.Item is null))
+                tasks = tasks.SetItem(r.Task.TaskId, new SavedMasteryTask(r.Task.GoalMax!.Value, true, r.Task.TriggerMet && r.Task.HasTrigger));
+            var progressed = w with { GuildTasks = tasks, Bank = bank, Statistics = stats, Xp = w.Xp.SetItem(skillEntity, new Flow(xp)) };
+            var earned = _guild.AnalyzeSkill(skillEntity, tasks, progressed.State(data))!;
+            return progressed with { Guild = w.Guild.SetItem(skillEntity, GuildRank.From(MasteryGuild.Standing(earned))) };
+        }
+
+        // Re-evaluate conditions and linked progress with the real reader. Never promote on a possible upper bound.
+        var u = new Upgrade($"guild:{rank.Id}", label, costs, Upgrades.NoCost) { WorkHours = work.Sum(r => r.Hours), Apply = Complete };
+        return Complete(world).Guild[skillEntity].Points.Min >= target ? [u] : [];
+    }
+
+    // One entry per number of points still worth earning, taking each unfinished task at most once.
+    private Route? Cheapest(WorldSnapshot w, MasteryGuildInfo g, List<PlanRow> rows, int need)
+    {
+        var best = new Route?[need + 1];
+        best[0] = new Route(0, null, null);
+        if (need == 0) return best[0];
+        foreach (var task in g.Tasks)
+        {
+            if (task.Complete != false || !task.TriggerMet || task.ConditionMet is null || task.BasePoints <= 0) continue;
+            if (RunFor(w, g.Skill, task, rows) is not { } run) continue;
+            for (int i = need - 1; i >= 0; i--)
+            {
+                if (best[i] is not { } prior) continue;
+                int next = Math.Min(need, i + task.BasePoints);
+                double price = prior.Price + run.Price;
+                if (best[next] is null || price < best[next]!.Price) best[next] = new Route(price, run, prior);
+            }
+        }
+        return best[need];
+    }
+
+    private TaskRun? RunFor(WorldSnapshot w, string entity, MasteryTaskInfo task, List<PlanRow> rows)
+    {
+        if (data.Get("MasteryGuildTask", task.TaskId) is not { } t) return null;
+        string? item = null, recipe = null;
+        double amount;
+        if (task is { HasCondition: true, GoalComplete: true, ConditionMet: false, ConditionMax: { } max, ConditionProgress: { } had })
+        {
+            var condition = t.Json.GetProperty("ConditionGoal");
+            if (ActionCtx.Str(condition, "Type") != "MelvorBase:ItemStatistic" || !condition.TryGetProperty("Data", out var d)
+                || ActionCtx.Str(d, "Statistic") != entity + "ItemGained" || ActionCtx.Str(d, "Item") is not { } id) return null;
+            item = id;
+            amount = Math.Ceiling(max - had);
+        }
+        else if (task is { GoalComplete: false, ConditionMet: true, GoalMax: { } total, GoalProgress: { } done })
+        {
+            var goal = t.Json.GetProperty("Goal");
+            if (ActionCtx.Str(goal, "Type") is not ("MelvorBase:WoodcuttingCutTree" or "MelvorBase:FiremakingBurnRecipe"
+                or "MelvorBase:FishingFishRecipe" or "MelvorBase:MiningMineRock" or "MelvorBase:ArtisanCreateRecipe" or "MelvorBase:CookRecipe")
+                || !goal.TryGetProperty("Data", out var d) || ActionCtx.Str(d, "Recipe") is not { } id
+                || d.TryGetProperty("UseOutputQuantity", out var output) && output.ValueKind == JsonValueKind.True
+                || d.TryGetProperty("Conditions", out var conditions) && conditions.ValueKind != JsonValueKind.Null) return null;
+            recipe = id;
+            amount = Math.Ceiling(total - done);
+        }
+        else return null;
+        if (amount <= 0) return null;
+        TaskRun? best = null;
+        foreach (var row in rows)
+        {
+            double rate = item is not null ? row.Gives.GetValueOrDefault(item) : row.RowId == recipe ? row.ActionsPerHour : 0;
+            if (rate <= 0) continue;
+            double hours = amount / rate;
+            if (row.ActionsPerHour > 0) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-10) / row.ActionsPerHour;
+            double price = hours;
+            foreach (var (id, perHour) in row.Costs)
+            {
+                double lack = perHour * hours - w.Bank.GetValueOrDefault(id).Value;
+                if (lack <= 1e-9) continue;
+                if (unitHours.GetValueOrDefault(id) is not { } unit || !double.IsFinite(unit) || unit < 0) { price = double.PositiveInfinity; break; }
+                price += unit * lack;
+            }
+            if (double.IsFinite(price) && (best is null || price < best.Price)) best = new TaskRun(task, row, hours, item, amount, price);
+        }
+        return best;
+    }
+}

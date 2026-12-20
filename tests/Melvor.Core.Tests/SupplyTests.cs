@@ -91,6 +91,27 @@ public class SupplyTests
         Assert.Equal("bow", run.Merged().First(s => s.Running).RowId);
     }
 
+    private sealed class CompetingInputs : IWorldRates
+    {
+        public string? SkillEntity(string k) => k == "smith" ? M : F;
+        public int TechniqueCap(string techniqueId) => 1;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string k) => k == "smith"
+            ? [new("ore", "Ore", true, 1, 0, 20, new Dictionary<string, double> { ["ore"] = 20 }, None),
+               new("bar", "Bar", true, 1, 0, 10, new Dictionary<string, double> { ["bar"] = 10 }, new Dictionary<string, double> { ["ore"] = 10 })]
+            : [new("bolts", "Bolts", true, 1, 100, 1, None, new Dictionary<string, double> { ["bar"] = 1 }),
+               new("arrows", "Arrows", true, 1, 96, 100, None, new Dictionary<string, double> { ["ore"] = 100 })];
+    }
+
+    [Fact]
+    public void A_competing_row_does_not_consume_the_intermediate_input_of_the_chosen_recipe()
+    {
+        var result = EventLoop.Run(Start, new CompetingInputs(), "make", new WorldGoal.Xp(F, 100), new RunnablePolicy(),
+            Opts("smith") with { MaxEvents = 10 });
+        Assert.True(result.Reached);
+        Assert.Equal(["ore", "bar", "bolts"], result.Merged().Select(s => s.RowId));
+        Assert.Equal(1.15, result.Hours, 9);
+    }
+
     [Fact]
     public void The_runnable_policy_counts_gathering_time_in_its_pick()
     {

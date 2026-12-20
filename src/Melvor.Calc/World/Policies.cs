@@ -17,6 +17,9 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
     /// </summary>
     public Func<string, double?>? Gather { get; init; }
 
+    /// <summary>The row the last gathering step was supplying, refreshed at the new levels.</summary>
+    public PlanRow? Supplying { get; init; }
+
     /// <summary>The level of a skill entity in <see cref="World"/>.</summary>
     public int Level(string entity) => ExperienceTable.LevelFromXp(World.Xp.TryGetValue(entity, out var f) ? f.Value : 0, Planner.LevelCap);
 }
@@ -98,8 +101,12 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null) : IActivit
 {
     public PlanRow? Choose(Choice c)
     {
+        if (c.Gather is not { } gather) return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
+        // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper
+        // for one step. Re-ranking here can spend the coal on arrows and repeat the same switch forever.
+        if (c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
+            || c.World.Bank.GetValueOrDefault(kv.Key).Value > 1e-9 || gather(kv.Key) is not null)) return want;
         var ready = c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList();
-        if (c.Gather is not { } gather) return Planner.PickFastest(ready);
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
         // XP per hour ÷ (1 + Σ input per hour × hours to gather one).
         PlanRow? best = null;

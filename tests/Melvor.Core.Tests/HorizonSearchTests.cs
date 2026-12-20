@@ -66,6 +66,21 @@ public class HorizonSearchTests
     }
 
     [Fact]
+    public void The_first_move_table_can_improve_a_budget_limited_search()
+    {
+        var rates = new Rates(new Dictionary<string, double> { ["axe"] = 2 });
+        var shop = new Shop(("axe", 1, 10));
+        var options = Opts() with { MaxDepth = 0 };
+        var initial = HorizonSearch.Solve(Start, rates, shop, "skill", Goal, new FastestPolicy(), options);
+        var alternatives = HorizonSearch.Alternatives(Start, rates, shop, "skill", Goal, new FastestPolicy(), options);
+        var result = HorizonSearch.IncludeAlternatives(initial, alternatives);
+        Assert.Equal(11, result.Best.Hours, 9);
+        Assert.Equal(9, Assert.Single(result.Choices).SavesHours, 9);
+        var stocked = Start with { Bank = Start.Bank.Add("gem", new Flow(10)) };
+        Assert.Equal(10, HorizonSearch.Evaluate(stocked, rates, shop, "skill", Goal, new FastestPolicy(), result.Steps).Run.Hours, 9);
+    }
+
+    [Fact]
     public void Never_slower_than_the_baseline()
     {
         // A useless upgrade (no rate change), and a dear one: neither is taken; the plan is the baseline's.

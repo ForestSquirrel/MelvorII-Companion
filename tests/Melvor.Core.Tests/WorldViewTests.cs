@@ -11,8 +11,7 @@ public class WorldViewTests(ITestOutputHelper output)
     private static (WorldView View, SaveWatcher Watch) Setup(string? driftLog = null)
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         var view = new ItemView(lk, watch);
         var enemies = new EnemyView(lk, view);
         var calc = new CalcView(lk, watch);

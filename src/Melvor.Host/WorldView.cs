@@ -146,18 +146,14 @@ internal sealed class WorldView
         _ => l.ToString(),
     };
 
-    private SearchOptions Options(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, IEnumerable<string> keys, WorldPlanRequestDto req,
-        TimeSpan budget)
+    private static SearchOptions Options(WorldPlanRates rates, WorldPlanRequestDto req, TimeSpan budget)
     {
         Func<string, bool>? free = req.FreeInputs ? _ => true : null;
         double away = Math.Max(0, req.AwayHours ?? 0);
-        // Hours to get what an upgrade costs (the planner's unit hours), worked out the first time the search asks for an item.
-        var ctx = planner.Context(new PlanRequestDto([]));
-        var unit = new LazyHours(ctx.Rates.UnitHours);
         return new SearchOptions
         {
             Budget = budget,
-            UnitHours = unit,
+            UnitHours = rates.UnitHours,
             Loop = new LoopOptions
             {
                 IsFree = free, Away = away > 0 ? [new AwayPeriod(0, away)] : [], Techniques = TechniqueEvents.GoalOnly,
@@ -181,7 +177,9 @@ internal sealed class WorldView
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
-            IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), new ToolbeltUpgrades(lk.Data));
+            var tools = new ToolbeltUpgrades(lk.Data);
+            IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools),
+                new AstrologyUpgrades(lk.Data), new GuildUpgrades(lk.Data, rates, rates.UnitHours));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             var result = advance ? Advance(world, rates, shop, req, report, cancel)
                 : kills ? Kill(world, rates, shop, req, report, cancel) : Goal(world, rates, shop, req, report, cancel);
@@ -205,12 +203,13 @@ internal sealed class WorldView
         var luck = LuckOf(req.Luck);
         bool chance = WorldSims.EntityOf(key) is not null;
         var odds = chance ? new SimOdds(lk.Data) : null;
-        var opts = Options(world, rates, shop, [key], req, TimeSpan.FromSeconds(4)) with { Odds = odds };
+        var opts = Options(rates, req, TimeSpan.FromSeconds(4)) with { Odds = odds };
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
+        if (odds is null) s = HorizonSearch.IncludeAlternatives(s, alts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "confidence", 2, 3, 2 / 3.0, 0, false, null, null));
 
@@ -258,12 +257,13 @@ internal sealed class WorldView
         string key = WorldCombat.EnemyPrefix + enemy;
         double count = Math.Floor(req.Kills!.Value);
         var goal = new WorldGoal.Actions(count);
-        var opts = Options(world, rates, shop, [key], req, TimeSpan.FromSeconds(4));
+        var opts = Options(rates, req, TimeSpan.FromSeconds(4));
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
+        s = HorizonSearch.IncludeAlternatives(s, alts);
         double best = s.Best.Reached ? s.Best.Hours : double.NaN;
         var e = EnemyRef(enemy);
         string? outOfReach = s.Best.Reached ? null
@@ -384,7 +384,7 @@ internal sealed class WorldView
         IReadOnlyList<ReferenceGoal> goals = req.Goals is { } given
             ? [.. given.Where(g => EntityOf(g.Skill) is not null).Select(g => new ReferenceGoal(g.Skill, EntityOf(g.Skill)!, EffectiveLevel.Xp(g.Level)))]
             : generated;
-        var opts = Options(world, rates, shop, keys, req, TimeSpan.FromSeconds(0.7));
+        var opts = Options(rates, req, TimeSpan.FromSeconds(0.7));
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var r = AdvanceSearch.Solve(world, rates, shop, keys, hours, policy, opts, goals);
         cancel.ThrowIfCancellationRequested();
@@ -507,9 +507,15 @@ internal sealed class WorldView
     private WorldNextDto? NextOf(WorldRun run, string key)
     {
         if (run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
-            return Upgrades.Verb(a.Id) == "equip"
-                ? new WorldNextDto("equip", a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} to get it first" : "it is in the bank")
-                : new WorldNextDto("buy", a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} to get what it costs first" : "you can afford it now");
+        {
+            string verb = Upgrades.Verb(a.Id);
+            return new WorldNextDto(verb, a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} detour" : verb switch
+            {
+                "equip" => "already in the bank",
+                "unlock" or "earn" => "requirements met",
+                _ => "you can afford it now",
+            });
+        }
         var merged = run.Merged();
         // A stretch shorter than a second (what was left of a stock) is not a step to take.
         int i0 = merged.ToList().FindIndex(s => s.Running && s.To - s.From >= 1.0 / 3600);
@@ -544,8 +550,12 @@ internal sealed class WorldView
         // Idle time spent on a purchase's detour says what it gets.
         var detours = run.Events.Where(e => e.Event is ActionTaken { Hours: > 0 }).Select(e => (e.Hours, (ActionTaken)e.Event)).ToList();
         // Inputs got by a recipe (no time): a line at the moment, before what runs then.
-        var gets = run.Events.Where(e => e.Event is Converted).Select(e => (e.Hours, (Converted)e.Event))
-            .Select(x => new WorldStretchDto(x.Hours, x.Hours, "get", x.Item2.Id, $"{Text(x.Item2.Label)} ({x.Item2.Uses:N0}×)", 0, 0, 0, true)).ToList();
+        var gets = run.Events.Where(e => e.Event is Converted or ActionTaken { Hours: <= 0 }).Select(e => e.Event switch
+        {
+            Converted x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, $"{Text(x.Label)} ({x.Uses:N0}×)", 0, 0, 0, true),
+            ActionTaken x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true),
+            _ => throw new InvalidOperationException(),
+        }).ToList();
         var stretches = Runs();
         if (gets.Count == 0) return stretches;
         var all = new List<WorldStretchDto>(stretches.Count + gets.Count);
@@ -564,9 +574,10 @@ internal sealed class WorldView
         List<WorldStretchDto> Runs() => [.. run.Merged().Select(s =>
         {
             if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, Label(s, key), s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
-            var got = detours.Where(d => d.Hours >= s.From - 1e-9 && d.Hours < s.To - 1e-9).Select(d => d.Item2.Label).ToList();
+            var got = detours.Where(d => d.Hours < s.To - 1e-9 && d.Hours + d.Item2.Hours > s.From + 1e-9)
+                .Select(d => $"{Upgrades.Verb(d.Item2.Id)} {d.Item2.Label}").ToList();
             return got.Count > 0
-                ? new WorldStretchDto(s.From, s.To, "detour", null, "getting " + string.Join(", ", got), s.FromLevel, s.ToLevel, 0, s.Online)
+                ? new WorldStretchDto(s.From, s.To, "detour", null, string.Join(", ", got), s.FromLevel, s.ToLevel, 0, s.Online)
                 : new WorldStretchDto(s.From, s.To, "idle", s.RowId, s.Name, s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
         })];
     }

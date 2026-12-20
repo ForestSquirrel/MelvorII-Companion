@@ -9,8 +9,7 @@ public class MoneyChainTests
     private static (ItemView View, SaveWatcher Watch) Setup()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         var calc = new CalcView(lk, watch);
         var view = new ItemView(lk, watch) { Calc = calc };
         return (view, watch);
@@ -57,8 +56,7 @@ public class MoneyChainTests
     public void Raw_money_counts_only_gold_pieces()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         try
         {
             var money = new MoneyView(lk) { Calc = new CalcView(lk, watch) }.Get();

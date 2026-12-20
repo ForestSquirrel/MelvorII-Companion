@@ -159,6 +159,9 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
 
     /// <summary>HP a fight eats per hour; the world model picks the food (the bank's, or one it can make).</summary>
     public PlanFoodNeed? Eats { get; init; }
+
+    /// <summary>Knowledge earned by studying this constellation.</summary>
+    public double KnowledgePerHour { get; init; }
 }
 
 /// <summary>

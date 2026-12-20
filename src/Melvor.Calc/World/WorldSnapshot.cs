@@ -81,6 +81,8 @@ public sealed record WorldSnapshot
     public string? Bonfire { get; init; }
     /// <summary>Skill entity id → Mastery Guild standing (a range when some conditions are not read).</summary>
     public ImmutableSortedDictionary<string, GuildRank> Guild { get; init; } = Empty<GuildRank>();
+    /// <summary>Saved progress by globally unique mastery task id. Unstarted tasks have no entry.</summary>
+    public ImmutableSortedDictionary<string, SavedMasteryTask> GuildTasks { get; init; } = Empty<SavedMasteryTask>();
     /// <summary>Agility technique id → XP.</summary>
     public ImmutableSortedDictionary<string, Flow> Techniques { get; init; } = Empty<Flow>();
     /// <summary>Agility shortcuts built, as "path/obstacle".</summary>
@@ -138,6 +140,7 @@ public sealed record WorldSnapshot
         v.Map("astrology", a.Astrology, b.Astrology);
         v.Value("bonfire", a.Bonfire, b.Bonfire);
         v.Map("guild", a.Guild, b.Guild);
+        v.Map("guildtask", a.GuildTasks, b.GuildTasks);
         v.Map("technique", a.Techniques, b.Techniques);
         v.Set("shortcut", a.AgilityShortcuts, b.AgilityShortcuts);
         v.Map("journal", a.Journal, b.Journal);
@@ -184,7 +187,8 @@ public sealed record WorldSnapshot
     /// <summary>The snapshot of a save at its own timestamp; every flow starts with rate 0.</summary>
     public static WorldSnapshot FromSave(SaveFile save, GameData data)
     {
-        var state = new PlayerState(save, data);
+        var tasks = MasteryGuild.ReadAllTasks(save);
+        var guild = new MasteryGuild(data).Analyze(tasks, new PlayerState(save));
         var weaponTypes = data.OfType("WeaponType").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var stances = data.OfType("AttackStance").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var stats = save.ReadAllStatistics();
@@ -209,7 +213,8 @@ public sealed record WorldSnapshot
             Pets = save.ReadUnlockedPets().ToImmutableSortedSet(StringComparer.Ordinal),
             Astrology = Sorted(save.ReadAstrology()),
             Bonfire = save.ReadActiveBonfire(),
-            Guild = Sorted((state.Guild?.Values ?? []).Select(g => KeyValuePair.Create(g.Skill, GuildRank.From(g)))),
+            Guild = Sorted(guild.Select(g => KeyValuePair.Create(g.Skill, GuildRank.From(MasteryGuild.Standing(g))))),
+            GuildTasks = Sorted(tasks.Values.SelectMany(t => t).Where(t => t.Value is { Progress: > 0 } or { GoalComplete: true } or { TriggerMet: true })),
             Techniques = Flows(save.ReadAgilityTechniques()),
             AgilityShortcuts = save.ReadAgilityShortcuts().Select(s => s.Path + "/" + s.Obstacle).ToImmutableSortedSet(StringComparer.Ordinal),
             Journal = Sorted(save.ReadHuntingJournal().Select(kv => KeyValuePair.Create(kv.Key, new JournalEntry(kv.Value.Discovered, kv.Value.Xp)))),

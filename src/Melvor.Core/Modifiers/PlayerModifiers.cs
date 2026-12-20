@@ -36,13 +36,36 @@ public static class PlayerModifiers
         foreach (var id in worn)
             if (data.Get("Item", id) is { } item && Capability(item, "MelvorBase:Equipment") is { } eq && eq.TryGetProperty("Bonuses", out var b))
                 set.Add(new ModifierSource("Equipment", item.DisplayName ?? id), b);
-        foreach (var setBonus in data.OfType("EquipmentSetBonus"))
+        AddSetBonuses(data, set, worn, "Equipment set");
+    }
+
+    private sealed record SetTier(string Name, string[] Items, int Need, JsonElement Bonuses);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameData, List<SetTier>> s_sets = new();
+
+    private static List<SetTier> SetTiers(GameData data)
+    {
+        var result = new List<SetTier>();
+        foreach (var set in data.OfType("EquipmentSetBonus"))
         {
-            if (!setBonus.Json.TryGetProperty("Items", out var items) || !setBonus.Json.TryGetProperty("Bonuses", out var tiers)) continue;
-            int count = items.EnumerateArray().Count(i => i.GetString() is { } s && worn.Contains(s));
+            if (!set.Json.TryGetProperty("Items", out var items) || !set.Json.TryGetProperty("Bonuses", out var tiers)) continue;
+            string[] ids = [.. items.EnumerateArray().Select(i => i.GetString()).OfType<string>()];
             foreach (var tier in tiers.EnumerateArray())
-                if (tier.TryGetProperty("ItemCount", out var ic) && count >= ic.GetInt32() && tier.TryGetProperty("Modifiers", out var mods))
-                    set.Add(new ModifierSource("Equipment set", $"{setBonus.DisplayName} ({ic.GetInt32()} pieces)"), mods);
+                if (tier.TryGetProperty("ItemCount", out var ic) && tier.TryGetProperty("Modifiers", out var mods))
+                    result.Add(new SetTier($"{set.DisplayName} ({ic.GetInt32()} pieces)", ids, ic.GetInt32(), mods));
+        }
+        return result;
+    }
+
+    // EquipmentComponent and each ToolbeltComponent count their own equipped items independently.
+    private static void AddSetBonuses(GameData data, ModifierSet set, IReadOnlySet<string> equipped, string source)
+    {
+        if (equipped.Count == 0) return;
+        foreach (var tier in s_sets.GetValue(data, SetTiers))
+        {
+            if (equipped.Count < tier.Need) continue;
+            int count = 0;
+            foreach (string id in tier.Items) if (equipped.Contains(id)) count++;
+            if (count >= tier.Need) set.Add(new ModifierSource(source, tier.Name), tier.Bonuses);
         }
     }
 
@@ -81,9 +104,12 @@ public static class PlayerModifiers
 
         // Toolbelts (tools, potions, catalysts) in every skill.
         foreach (var (entity, items) in inputs.Toolbelts)
+        {
             foreach (var itemId in items)
                 if (data.Get("Item", itemId) is { } item && Capability(item, "MelvorBase:Toolbelt") is { } tb && tb.TryGetProperty("Bonuses", out var b))
                     set.Add(new ModifierSource($"{Skills.Name(entity)} toolbelt", item.DisplayName ?? itemId), b);
+            AddSetBonuses(data, set, items.ToHashSet(StringComparer.Ordinal), $"{Skills.Name(entity)} toolbelt set");
+        }
 
         // Shop purchases: bonuses × quantity bought (ShopComponent.AddOrUpdateBonusesFromPurchase).
         foreach (var (purchaseId, quantity) in inputs.ShopPurchases)

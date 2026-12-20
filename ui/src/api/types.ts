@@ -2036,7 +2036,7 @@ export interface WorldPart {
 }
 
 export interface WorldNext {
-  kind: "run" | "buy" | "equip" | "done";
+  kind: "run" | "buy" | "equip" | "unlock" | "earn" | "done";
   what: string;
   untilHours: number;
   /** The event that ends it. */
