@@ -130,6 +130,17 @@ public sealed record ActionTaken(string Id, string Label, double Hours) : WorldE
     public override string Key => "action|" + Id;
 }
 
+/// <summary>
+/// An input got from a recipe at a choice, at no time (an item upgrade, an openable, a shop purchase): <paramref name="Uses"/>
+/// of recipe <paramref name="Id"/> for <paramref name="Item"/>, paid from the bank and currencies. Recorded, never due.
+/// </summary>
+public sealed record Converted(string Id, string Label, string Item, double Uses) : WorldEvent
+{
+    public override EventKind Kind => EventKind.RateChange;
+    public override int Order => 4;
+    public override string Key => "convert|" + Id;
+}
+
 /// <summary>The detour an action needed is over (<paramref name="Id"/>: the action's): the player chooses again.</summary>
 public sealed record DetourEnds(string Id) : WorldEvent
 {

@@ -16,6 +16,9 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     string? Luck = null, double? AwayHours = null, bool FreeInputs = false, IReadOnlyList<WorldRefGoalDto>? Goals = null,
     IReadOnlyList<WorldThenDto>? Then = null);
 
+/// <summary>A skill a goal can name (calculator key, or a combat skill's key), its level in the save; Combat: trains by fighting.</summary>
+public sealed record WorldGoalSkillDto(string Key, string Name, string? Icon, int Level, bool Combat);
+
 /// <summary>A goal after the first (goal mode): a skill (calculator key) to a level, planned from where the one before ends.</summary>
 public sealed record WorldThenDto(string Skill, int Level);
 
@@ -115,7 +118,7 @@ internal sealed class WorldView
     /// <summary>Calculator keys the world model plans (farming and ranching run as lanes, not as an activity).</summary>
     private static List<string> Keys => CalcView.SkillKeys.Select(k => k.Key).Where(k => k is not ("farming" or "ranching")).ToList();
 
-    private static string? EntityOf(string key) => CalcView.SkillKeys.FirstOrDefault(k => k.Key == key).Entity;
+    private static string? EntityOf(string key) => CalcView.SkillKeys.FirstOrDefault(k => k.Key == key).Entity ?? WorldCombat.Entity(key);
 
     /// <summary>The current save as a snapshot, with the consumables on every toolbelt counted as stock (as the planner does).</summary>
     private WorldSnapshot Now()
@@ -230,7 +233,8 @@ internal sealed class WorldView
                 ? $"Nothing gets there from what you have: {stuck.Why} at {Fmt(s.Best.Hours)} (level {ExperienceTable.LevelFromXp(Value(s.Best.End.Xp, entity), Planner.LevelCap)})."
                 : "Nothing gets there.";
 
-        bool tracking = s.Best.Reached && target > from && Follow(world, rates, shop, key, goal, target, policy, opts, s.Steps);
+        // Combat plans are not followed yet: the save checks know skilling activities only.
+        bool tracking = s.Best.Reached && target > from && WorldCombat.Entity(key) is null && Follow(world, rates, shop, key, goal, target, policy, opts, s.Steps);
 
         var result = new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
@@ -378,6 +382,15 @@ internal sealed class WorldView
             r.Skills.Sum(p => p.Search.Evaluated), tracking);
     }
 
+    /// <summary>Skills a goal can name: the skilling skills (farming and ranching aside), then the combat skills; levels from the save.</summary>
+    public IReadOnlyList<WorldGoalSkillDto> GoalSkills()
+    {
+        var world = Now();
+        return [.. Keys.Select(k => (Key: k, Entity: EntityOf(k)!, Combat: false)).Concat(WorldCombat.Skills.Select(s => (s.Key, s.Entity, Combat: true)))
+            .Select(s => new WorldGoalSkillDto(s.Key, Skills.Name(s.Entity), Skills.Icon(s.Entity),
+                ExperienceTable.LevelFromXp(Value(world.Xp, s.Entity), Planner.LevelCap), s.Combat))];
+    }
+
     /// <summary>The generated reference goals for the current save (advance mode's default set).</summary>
     public IReadOnlyList<WorldRefGoalResultDto> Goals()
     {
@@ -495,7 +508,25 @@ internal sealed class WorldView
     {
         // Idle time spent on a purchase's detour says what it gets.
         var detours = run.Events.Where(e => e.Event is ActionTaken { Hours: > 0 }).Select(e => (e.Hours, (ActionTaken)e.Event)).ToList();
-        return [.. run.Merged().Select(s =>
+        // Inputs got by a recipe (no time): a line at the moment, before what runs then.
+        var gets = run.Events.Where(e => e.Event is Converted).Select(e => (e.Hours, (Converted)e.Event))
+            .Select(x => new WorldStretchDto(x.Hours, x.Hours, "get", x.Item2.Id, $"{Text(x.Item2.Label)} ({x.Item2.Uses:N0}×)", 0, 0, 0, true)).ToList();
+        var stretches = Runs();
+        if (gets.Count == 0) return stretches;
+        var all = new List<WorldStretchDto>(stretches.Count + gets.Count);
+        int gi = 0;
+        foreach (var s in stretches)
+        {
+            while (gi < gets.Count && gets[gi].From <= s.From + 1e-9) all.Add(gets[gi++]);
+            all.Add(s);
+        }
+        all.AddRange(gets.Skip(gi));
+        return all;
+
+        // Recipe names say what they do ("Upgrade to …", "Open …"); a shop one reads "Shop: …".
+        static string Text(string label) => label.StartsWith("Shop: ", StringComparison.Ordinal) ? "Buy " + label["Shop: ".Length..] : label;
+
+        List<WorldStretchDto> Runs() => [.. run.Merged().Select(s =>
         {
             if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, Label(s, key), s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
             var got = detours.Where(d => d.Hours >= s.From - 1e-9 && d.Hours < s.To - 1e-9).Select(d => d.Item2.Label).ToList();

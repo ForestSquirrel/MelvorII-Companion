@@ -18,9 +18,13 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     /// <summary>Rates contexts built so far (one per snapshot shape).</summary>
     public int Contexts => _byShape.Count;
 
-    public string? SkillEntity(string skillKey) => CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity;
+    public string? SkillEntity(string skillKey) => CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity ?? WorldCombat.Entity(skillKey);
 
-    public string? SkillKey(string entity) => CalcView.SkillKeys.FirstOrDefault(s => s.Entity == entity).Key;
+    public string? SkillKey(string entity) => CalcView.SkillKeys.FirstOrDefault(s => s.Entity == entity).Key ?? WorldCombat.Key(entity);
+
+    public IReadOnlyList<PlanFood> Foods() => For(null).Foods();
+
+    public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => For(world).Recipes(itemId, world);
 
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
 

@@ -113,7 +113,7 @@
 
   "next.luck": {"screen": "next", "title": "Times quoted", "tip": "How sure every time on this screen is: “9 times in 10” means you beat it 9 times in 10. Kept for all plans."},
   "next.mode": {"screen": "next", "tip": "Reach a level in one skill, or ask what to do for the next few hours across skills."},
-  "next.skill": {"screen": "next", "level": "advanced", "tip": "The skill to plan; your level is in brackets."},
+  "next.skill": {"screen": "next", "level": "advanced", "tip": "The skill to plan; your level is in brackets. Combat skills train at the best training spot, with food, ammo and potions from the bank or made."},
   "next.target": {"screen": "next", "level": "advanced", "tip": "The level to reach."},
   "next.hours": {"screen": "next", "level": "advanced", "tip": "How long you will play: skills are compared on what that time saves on the reference goals."},
   "next.away": {"screen": "next", "title": "I'm away", "tip": "Going away from now? The plan runs that long offline: no switching, the 24 h offline cap applies."},

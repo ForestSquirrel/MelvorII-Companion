@@ -247,6 +247,11 @@ public static class ToolHost
             try { return Results.Ok(world.Goals()); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
+        api.MapGet("/world/skills", () =>
+        {
+            try { return Results.Ok(world.GoalSkills()); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
         api.MapGet("/world/track", () => world.Track());
         api.MapDelete("/world/track", () => { world.StopTracking(); return Results.NoContent(); });
         // The current save's state of what a plan depends on (compare with its InputSignature to know whether to recompute).

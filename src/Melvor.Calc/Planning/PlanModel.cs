@@ -153,6 +153,12 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
 
     /// <summary>The skill (key) of a row run for another skill's plan (a gathering row); null: the plan's own skill.</summary>
     public string? Skill { get; init; }
+
+    /// <summary>XP per hour to other skills (entity → XP), besides <see cref="XpPerHour"/> to the row's own (a fight's).</summary>
+    public IReadOnlyDictionary<string, double>? XpTo { get; init; }
+
+    /// <summary>HP a fight eats per hour; the world model picks the food (the bank's, or one it can make).</summary>
+    public PlanFoodNeed? Eats { get; init; }
 }
 
 /// <summary>
@@ -183,6 +189,9 @@ public sealed record PlanPassiveReport(string Lane, string Name, string Kind, do
 public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key,
     IReadOnlyDictionary<string, double>? Gives = null, IReadOnlyDictionary<string, double>? Costs = null, PlanFoodNeed? FoodHp = null)
 {
+    /// <summary>The enemy fought there (a display name), when known.</summary>
+    public string? Enemy { get; init; }
+
     /// <summary>
     /// The same spot with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when the
     /// spot's own already are, or none was found. The planner takes the one faster in total time (supplies made counted).

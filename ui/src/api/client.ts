@@ -56,6 +56,7 @@ import type {
   WorldPlanRequest,
   WorldPlanResult,
   WorldRefGoalResult,
+  WorldGoalSkill,
   WorldTrack,
 } from "./types";
 
@@ -153,6 +154,7 @@ export const api = {
   worldPlanStatus: (id: string) => request<JobStatus<WorldPlanResult>>(`/api/world/plan/${encodeURIComponent(id)}`),
   worldPlanCancel: (id: string) => request<void>(`/api/world/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
   worldGoals: () => request<WorldRefGoalResult[]>("/api/world/goals"),
+  worldSkills: () => request<WorldGoalSkill[]>("/api/world/skills"),
   worldTrack: () => request<WorldTrack>("/api/world/track"),
   worldTrackStop: () => request<void>("/api/world/track", { method: "DELETE" }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),

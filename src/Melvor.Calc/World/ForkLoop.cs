@@ -294,6 +294,8 @@ public static class ForkLoop
         public string? SkillEntity(string skillKey) => inner.SkillEntity(skillKey);
         public int TechniqueCap(string techniqueId) => inner.TechniqueCap(techniqueId);
         public string? SkillKey(string entity) => inner.SkillKey(entity);
+        public IReadOnlyList<PlanFood> Foods() => inner.Foods();
+        public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => inner.Recipes(itemId, world);
 
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) => inner.Rows(world, skillKey).Select(Strip).ToList();
 

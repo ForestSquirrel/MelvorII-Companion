@@ -1282,10 +1282,10 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         private PlanCombatSpot Spot(TrainSpotDto spot, string key)
         {
-            if (spot.Run is not { } run) return new PlanCombatSpot(spot.XpBySkill, key);
+            if (spot.Run is not { } run) return new PlanCombatSpot(spot.XpBySkill, key) { Enemy = spot.Enemy.Name };
             var gives = run.DropsPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-            return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food));
+            return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food)) { Enemy = spot.Enemy.Name };
         }
 
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,

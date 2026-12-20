@@ -32,7 +32,7 @@ const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" :
  */
 export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
   const [luck, setLuck] = useLuck();
-  const skills = useFetch(hostConnected ? api.calcSkills : null, "calc-skills");
+  const skills = useFetch(hostConnected ? api.worldSkills : null, "world-skills");
   const [mode, setMode] = useState<"goal" | "advance">("goal");
   const [skill, setSkill] = useState("woodcutting");
   const [target, setTarget] = useState<number>();
@@ -139,13 +139,11 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
                   }}
                   aria-label="Skill"
                 >
-                  {(skills.value ?? [])
-                    .filter((s) => s.key !== "farming" && s.key !== "ranching")
-                    .map((s) => (
-                      <option key={s.key} value={s.key}>
-                        {`${s.name} (${s.level})`}
-                      </option>
-                    ))}
+                  {(skills.value ?? []).map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {`${s.name} (${s.level})${s.combat ? " · combat" : ""}`}
+                    </option>
+                  ))}
                 </Select>
               </label>
               <label className="field field--inline" data-help="next.target">
@@ -193,7 +191,7 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
           ) : null}
         </div>
         {mode === "advance" ? (
-          <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} />
+          <GoalsEditor goals={goals} onChange={setGoals} skills={(skills.value ?? []).filter((s) => !s.combat)} />
         ) : (
           <ThenEditor then={then} onChange={setThen} skills={skills.value ?? []} />
         )}
@@ -346,12 +344,12 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
               {result.stretches.map((s, i) => (
                 <tr key={i} className={s.online ? undefined : "next-away"}>
                   <td className="num">{hrs(s.from)}</td>
-                  <td className="num">{hrs(s.to)}</td>
+                  <td className="num">{s.kind === "get" ? "" : hrs(s.to)}</td>
                   <td>
-                    {s.kind === "run" || s.kind === "detour" ? s.name : "nothing (stalled)"}
+                    {s.kind === "run" || s.kind === "detour" || s.kind === "get" ? s.name : "nothing (stalled)"}
                     {s.online ? "" : " · away"}
                   </td>
-                  <td>{s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
+                  <td>{s.kind === "get" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
                   <td className="num">{s.kind === "run" ? formatNumber(Math.round(s.xpPerHour)) : ""}</td>
                 </tr>
               ))}
@@ -561,8 +559,7 @@ function ThenEditor({
         <span className="field-label">then</span>
         <Select value={addSkill} onChange={(v) => setAddSkill(String(v))} aria-label="Next goal skill">
           {skills
-            .filter((s) => s.key !== "farming" && s.key !== "ranching")
-            .map((s) => (
+                        .map((s) => (
               <option key={s.key} value={s.key}>
                 {`${s.name} (${s.level})`}
               </option>

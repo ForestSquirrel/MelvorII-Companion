@@ -2003,6 +2003,15 @@ export interface WorldPlanRequest {
   then?: WorldThen[];
 }
 
+/** A skill a goal can name: skilling skills, then combat ones (trained by fighting at the best training spot). */
+export interface WorldGoalSkill {
+  key: string;
+  name: string;
+  icon?: string;
+  level: number;
+  combat: boolean;
+}
+
 /** A goal after the first: a skill to a level. */
 export interface WorldThen {
   skill: string;
@@ -2034,7 +2043,7 @@ export interface WorldNext {
 export interface WorldStretch {
   from: number;
   to: number;
-  kind: "run" | "detour" | "idle";
+  kind: "run" | "detour" | "idle" | "get";
   rowId?: string;
   name?: string;
   fromLevel: number;

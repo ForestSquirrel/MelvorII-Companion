@@ -19,6 +19,12 @@ public interface IWorldRates
 
     /// <summary>The calculator key of a skill entity (for the unlocks of a level a lane's XP reached), or null.</summary>
     string? SkillKey(string entity) => null;
+
+    /// <summary>Every combat food, with the HP one eaten item is worth (what a fight's <see cref="PlanRow.Eats"/> eats).</summary>
+    IReadOnlyList<PlanFood> Foods() => [];
+
+    /// <summary>Upgrades, openables and shop purchases that give the item, checked against the player in <paramref name="world"/>.</summary>
+    IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => [];
 }
 
 /// <summary>
@@ -31,14 +37,20 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
     private readonly Dictionary<string, string> _keyOf = (skillKeys ?? []).Select(k => (Key: k, Entity: rates.SkillEntity(k)))
         .Where(x => x.Entity is not null).GroupBy(x => x.Entity!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.Ordinal);
 
-    public string? SkillKey(string entity) => _keyOf.GetValueOrDefault(entity);
+    public string? SkillKey(string entity) => _keyOf.GetValueOrDefault(entity) ?? WorldCombat.Key(entity);
 
-    public string? SkillEntity(string skillKey) => rates.SkillEntity(skillKey);
+    public string? SkillEntity(string skillKey) => rates.SkillEntity(skillKey) ?? WorldCombat.Entity(skillKey);
+
+    public IReadOnlyList<PlanFood> Foods() => rates.Foods();
+
+    public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) =>
+        rates.Recipes(itemId, world.Xp.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal));
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
     {
         var xp = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var (k, v) in world.Xp) xp[k] = v.Value;
+        if (rates.SkillEntity(skillKey) is null && WorldCombat.Entity(skillKey) is { } combat) return WorldCombat.Rows(rates, combat, xp);
         if (skillKey == "agility")
             foreach (var (k, v) in world.Techniques) xp[k] = v.Value;
         return rates.Rows(skillKey, xp, options?.GetValueOrDefault(skillKey));

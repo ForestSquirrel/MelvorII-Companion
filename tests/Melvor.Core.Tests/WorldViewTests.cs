@@ -103,4 +103,19 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.True(r.Stretches.Zip(r.Stretches.Skip(1)).All(p => p.Second.From >= p.First.From - 1e-9));
         Assert.Equal(r.BestHours!.Value, r.Stretches[^1].To, 3);
     }
+
+    [SaveFact]
+    public void A_combat_skill_goal_trains_at_the_training_spot()
+    {
+        var (w, watch) = Setup();
+        using var _ = watch;
+        var skill = Assert.Single(w.GoalSkills(), s => s.Key == "attack");
+        Assert.True(skill.Combat);
+        var r = Wait(w, w.Start(new WorldPlanRequestDto("goal", Skill: "attack", TargetLevel: skill.Level + 1)));
+        output.WriteLine($"{r.BestHours:F2} h: " + string.Join(", ", r.Stretches.Select(s => $"{s.Name} {s.From:F2}-{s.To:F2}")));
+        Assert.True(r.Reached, r.OutOfReach);
+        Assert.Contains(r.Stretches, s => s.Kind == "run" && s.RowId == "fight:MelvorBase:Attack");
+        // Combat plans are not followed yet (the save checks know skilling activities only).
+        Assert.False(r.Tracking);
+    }
 }
