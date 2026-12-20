@@ -283,14 +283,16 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         bool same = obs.Entity == _base.Entity && obs.RowId == _base.RowId && obs.Variant == _base.Variant;
         bool stalled = false;
         // What the game did: the activity of the last save, held over the time it ran.
-        if (_base.Entity == _entity && _base.RowId is { } row)
+        // The last save's activity, of the plan's skill or of a skill the plan gathers with.
+        string? baseKey = _base.Entity == _entity ? skillKey : _base.Entity is { } be ? rates.SkillKey(be) : null;
+        if (baseKey is not null && _base.Entity is { } baseEntity && _base.RowId is { } row)
         {
-            var spent = SaveClock.Has(w, _entity) ? SaveClock.Spent(b, w, _entity) : new TimeSpent(dt, 0);
+            var spent = SaveClock.Has(w, baseEntity) ? SaveClock.Spent(b, w, baseEntity) : new TimeSpent(dt, 0);
             // With another activity now, the time after the gap may have gone to it: only a short online stretch is still the old one's.
             bool attributable = same || spent.Online <= 0.05 * Math.Max(spent.Total, 1e-9);
-            if (attributable && ProgressCheck.Of(b, w, rates, skillKey, row, _base.Variant, _o.Tolerance, _o.Search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity }) is { } check)
+            if (attributable && ProgressCheck.Of(b, w, rates, baseKey, row, _base.Variant, _o.Tolerance, _o.Search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity, Suppliers = [] }) is { } check)
             {
-                bool clean = SaveClock.Spent(b, w).Where(kv => kv.Key != _entity).Sum(kv => kv.Value.Total) <= 0.01 * Math.Max(spent.Total, 1e-9);
+                bool clean = SaveClock.Spent(b, w).Where(kv => kv.Key != baseEntity).Sum(kv => kv.Value.Total) <= 0.01 * Math.Max(spent.Total, 1e-9);
                 foreach (var f in check.Flows)
                 {
                     if (f.Within)
@@ -322,10 +324,14 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // The activity against the plan's.
         var plannedRow = RowAt(planned, dt);
+        // The skill the plan has running now: its own, or one it gathers an input with.
+        string plannedEntity = StretchAt(planned, dt)?.Skill is { } pk && pk != skillKey ? rates.SkillEntity(pk) ?? _entity : _entity;
         // A gap the activity stalled in is a milestone (above): the game could not follow the plan while closed.
         if (stalled && same) { }
-        else if (obs.Entity != _entity)
-            list.Add(new Interrupt(InterruptKind.Deviation, dt, $"doing {Local(obs.Entity) ?? "nothing"}; the plan trains {Local(_entity)}"));
+        else if (obs.Entity != plannedEntity)
+            list.Add(new Interrupt(InterruptKind.Deviation, dt, plannedEntity == _entity
+                ? $"doing {Local(obs.Entity) ?? "nothing"}; the plan trains {Local(_entity)}"
+                : $"doing {Local(obs.Entity) ?? "nothing"}; the plan gathers with {Local(plannedEntity)}"));
         else if (plannedRow is not null && (obs.RowId != plannedRow.RowId))
             list.Add(new Interrupt(InterruptKind.Deviation, dt, $"doing {obs.RowId ?? "an unknown action"}; the plan says {plannedRow.Name}"));
         else if (!same)
@@ -488,12 +494,17 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (_run.Reached && _run.Hours <= 1e-9) return "done";
         if (_run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
             return $"{Upgrades.Verb(a.Id)} {a.Label}";
-        return _run.Stretches.FirstOrDefault(s => s.Running) is { } s ? s.Name ?? s.RowId : null;
+        return _run.Stretches.FirstOrDefault(s => s.Running) is { } s
+            ? (s.Name ?? s.RowId) + (s.Skill != skillKey && rates.SkillEntity(s.Skill) is { } e ? $" ({Local(e)})" : "")
+            : null;
     }
+
+    private static WorldStretch? StretchAt(WorldRun run, double hours) =>
+        run.Stretches.LastOrDefault(x => x.Running && x.From <= hours + 1e-9) ?? run.Stretches.FirstOrDefault(x => x.Running);
 
     private static PlanRow? RowAt(WorldRun run, double hours)
     {
-        var s = run.Stretches.LastOrDefault(x => x.Running && x.From <= hours + 1e-9) ?? run.Stretches.FirstOrDefault(x => x.Running);
+        var s = StretchAt(run, hours);
         return s is null ? null : new PlanRow(s.RowId!, s.Name ?? s.RowId!, true, 0, s.XpPerHour, 0, s.Gives, s.Costs, s.Variant);
     }
 

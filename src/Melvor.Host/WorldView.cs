@@ -144,7 +144,12 @@ internal sealed class WorldView
         {
             Budget = budget,
             UnitHours = unit,
-            Loop = new LoopOptions { IsFree = free, Away = away > 0 ? [new AwayPeriod(0, away)] : [], Techniques = TechniqueEvents.GoalOnly },
+            Loop = new LoopOptions
+            {
+                IsFree = free, Away = away > 0 ? [new AwayPeriod(0, away)] : [], Techniques = TechniqueEvents.GoalOnly,
+                // Inputs from the bank: what runs short is gathered by any skill's row (a plan across skills).
+                Suppliers = free is null ? Keys.Where(k => k != "agility").ToList() : [],
+            },
             Luck = LuckOf(req.Luck),
         };
     }
@@ -218,7 +223,7 @@ internal sealed class WorldView
 
         return new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
-            NextOf(s.Best), Stretches(s.Best), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
+            NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, tracking);
     }
 
@@ -250,7 +255,7 @@ internal sealed class WorldView
         var skills = r.Skills.OrderByDescending(p => p.Saved).Select(p =>
         {
             string e = EntityOf(p.SkillKey)!;
-            return new WorldSkillPlanDto(p.SkillKey, Skills.Name(e), Skills.Icon(e), p.Saved, p.BaselineSaved, NextOf(p.Search.Best)?.What, Why(p.Search.Choices));
+            return new WorldSkillPlanDto(p.SkillKey, Skills.Name(e), Skills.Icon(e), p.Saved, p.BaselineSaved, NextOf(p.Search.Best, p.SkillKey)?.What, Why(p.Search.Choices));
         }).ToList();
         var refs = goals.Select(g =>
         {
@@ -271,7 +276,7 @@ internal sealed class WorldView
         }
         return new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
             null, null, hours, best?.BaselineSaved ?? 0, best?.Saved ?? 0, best is null ? 0 : best.Saved - best.BaselineSaved, best is not null,
-            best is null ? null : NextOf(best.Search.Best), best is null ? [] : Stretches(best.Search.Best), best is null ? [] : Why(best.Search.Choices),
+            best is null ? null : NextOf(best.Search.Best, best.SkillKey), best is null ? [] : Stretches(best.Search.Best, best.SkillKey), best is null ? [] : Why(best.Search.Choices),
             [], [], best is null ? "No skill has anything to do." : null, null, refs, skills, world.Time.ToString("o"), 0,
             r.Skills.Sum(p => p.Search.Evaluated), tracking);
     }
@@ -354,7 +359,7 @@ internal sealed class WorldView
 
     private static string Fmt(double h) => h < 1 ? $"{h * 60:0} min" : $"{h:0.#} h";
 
-    private static WorldNextDto? NextOf(WorldRun run)
+    private static WorldNextDto? NextOf(WorldRun run, string key)
     {
         if (run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
             return Upgrades.Verb(a.Id) == "equip"
@@ -375,20 +380,25 @@ internal sealed class WorldView
             LevelUp l => $"level {l.Level} opens something better",
             InputRunsOut i => $"{i.Item[(i.Item.IndexOf(':') + 1)..]} runs out",
             DetourEnds => "an upgrade's detour ends",
+            StockReached sr => $"there is enough {sr.Item[(sr.Item.IndexOf(':') + 1)..]} for the plan",
             Stuck st => st.Why,
             AwayStarts => "you go away",
             _ => "the plan changes activity",
         };
-        return new WorldNextDto("run", first.Name ?? first.RowId!, first.To - first.From, until);
+        return new WorldNextDto("run", Label(first, key), first.To - first.From, until);
     }
 
-    private static List<WorldStretchDto> Stretches(WorldRun run)
+    /// <summary>A row's name, with its skill when the plan gathers with another skill.</summary>
+    private static string Label(WorldStretch s, string key) =>
+        (s.Name ?? s.RowId ?? "") + (s.Skill != key && EntityOf(s.Skill) is { } e ? $" ({Skills.Name(e)})" : "");
+
+    private static List<WorldStretchDto> Stretches(WorldRun run, string key)
     {
         // Idle time spent on a purchase's detour says what it gets.
         var detours = run.Events.Where(e => e.Event is ActionTaken { Hours: > 0 }).Select(e => (e.Hours, (ActionTaken)e.Event)).ToList();
         return [.. run.Merged().Select(s =>
         {
-            if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, s.Name, s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
+            if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, Label(s, key), s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
             var got = detours.Where(d => d.Hours >= s.From - 1e-9 && d.Hours < s.To - 1e-9).Select(d => d.Item2.Label).ToList();
             return got.Count > 0
                 ? new WorldStretchDto(s.From, s.To, "detour", null, "getting " + string.Join(", ", got), s.FromLevel, s.ToLevel, 0, s.Online)

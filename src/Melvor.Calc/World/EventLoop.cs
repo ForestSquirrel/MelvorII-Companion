@@ -115,6 +115,25 @@ public static class EventLoop
         /// <summary>A detour runs until this run hour (NaN: none); <see cref="_busyWhat"/> is its action.</summary>
         private double _busyUntil = double.NaN;
         private string _busyWhat = "";
+        /// <summary>
+        /// Gathering: <see cref="Row"/> is a supplier row (of <see cref="Gathering.Skill"/>) making <see cref="Gathering.Item"/>
+        /// for the chosen activity, until the bank holds <see cref="Gathering.Target"/>. Null: the chosen activity runs.
+        /// </summary>
+        private Gathering? _gather;
+
+        private sealed record Gathering(string Skill, string Item, double Target);
+
+        /// <summary>The plan's own rows tagged as supplier rows (for the rows that make its own inputs: smelting).</summary>
+        private (IReadOnlyList<PlanRow>? Source, List<PlanRow>? Tagged) _own;
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IWorldRates,
+            System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, System.Collections.Concurrent.ConcurrentDictionary<string, List<PlanRow>>>> s_supplierRows = new();
+
+        /// <summary>The skill (key) of the running row: a gathering row's own, else the plan's.</summary>
+        private string RowKey => Row?.Skill ?? SkillKey;
+
+        /// <summary>The skill entity of the running row.</summary>
+        private string RowEntity => Row?.Skill is { } k ? Rates.SkillEntity(k) ?? Entity! : Entity!;
 
         public bool Online => _session.Online;
 
@@ -135,7 +154,134 @@ public static class EventLoop
         public void Refresh()
         {
             _rows = Rates.Rows(S, SkillKey);
-            Row = Resolve(_rows, Row);
+            Row = ResolveAny(Row);
+        }
+
+        /// <summary>The same row at the new levels: among the plan's rows, or a gathering row among its skill's.</summary>
+        private PlanRow? ResolveAny(PlanRow? row) => row?.Skill is { } k ? Resolve(Tagged(k), row) : Resolve(_rows, row);
+
+        /// <summary>
+        /// A supplier skill's rows now, tagged with the skill. Every other skill stands at the run's start (levels, gear):
+        /// a gathering row hardly depends on them, and the rows are then one table per supplier level, shared by every run
+        /// from the same start with the same rates (the runs of a search).
+        /// </summary>
+        private List<PlanRow> Tagged(string key)
+        {
+            if (key == SkillKey)
+            {
+                if (!ReferenceEquals(_own.Source, _rows)) _own = (_rows, _rows.Select(r => r with { Skill = key }).ToList());
+                return _own.Tagged!;
+            }
+            string? e = Rates.SkillEntity(key);
+            double xp = e is null ? 0 : Value(S.Xp, e);
+            string cacheKey = key + "|" + Level(xp).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var byStart = s_supplierRows.GetValue(Rates, _ => new());
+            var rows = byStart.GetValue(Start, _ => new(StringComparer.Ordinal));
+            return rows.GetOrAdd(cacheKey, _ =>
+            {
+                var at = e is null ? Start : Start with { Xp = Start.Xp.SetItem(e, new Flow(xp)) };
+                return Rates.Rows(at, key).Select(r => r with { Skill = key }).ToList();
+            });
+        }
+
+        /// <summary>
+        /// Hours to gather one of <paramref name="item"/>: the supplier row that makes it fastest, its own missing inputs
+        /// gathered too (at most a few steps deep); null when no supplier row makes it.
+        /// </summary>
+        private double? UnitHours(string item, Dictionary<string, double?> memo, int depth = 0)
+        {
+            if (memo.TryGetValue(item, out var known)) return known;
+            memo[item] = null; // a cycle through this item gives nothing
+            double? best = null;
+            if (depth <= 3)
+                foreach (var r in Producers(item))
+                {
+                    double net = r.Gives.GetValueOrDefault(item) - r.Costs.GetValueOrDefault(item);
+                    double hours = 1;
+                    bool ok = true;
+                    foreach (var (id, perHour) in r.Costs)
+                    {
+                        if (perHour <= 0 || id == item || _isFree(id) || Value(S.Bank, id) > 1e-9) continue;
+                        if (UnitHours(id, memo, depth + 1) is { } h) hours += perHour * h;
+                        else { ok = false; break; }
+                    }
+                    if (ok && hours / net is var u && (best is null || u < best)) best = u;
+                }
+            memo[item] = best;
+            return best;
+        }
+
+        /// <summary>Unlocked supplier rows that make <paramref name="item"/> (more than they use of it).</summary>
+        private IEnumerable<PlanRow> Producers(string item) =>
+            O.Suppliers.SelectMany(Tagged).Where(r => r.Unlocked && r.Gives.GetValueOrDefault(item) - r.Costs.GetValueOrDefault(item) > 1e-12);
+
+        /// <summary>
+        /// The row to run for the chosen one: itself when it can run (or nothing can make what it lacks), else the row that
+        /// gathers its first missing input (that row's own missing inputs first), with the stock to reach.
+        /// </summary>
+        private PlanRow? Supply(PlanRow? want)
+        {
+            _gather = null;
+            if (want is null || O.Suppliers.Count == 0) return want;
+            var row = want;
+            double needed = double.NaN;
+            for (int depth = 0; depth < 4; depth++)
+            {
+                if (ShortOf(row, S, O, _isFree, 0) is not { } item) return depth == 0 ? want : row;
+                var memo = new Dictionary<string, double?>(StringComparer.Ordinal);
+                PlanRow? by = null;
+                double byHours = double.PositiveInfinity;
+                foreach (var r in Producers(item))
+                {
+                    if (r.RowId == row.RowId && r.Skill == row.Skill) continue;
+                    double net = r.Gives.GetValueOrDefault(item) - r.Costs.GetValueOrDefault(item);
+                    double hours = 1;
+                    bool ok = true;
+                    foreach (var (id, perHour) in r.Costs)
+                    {
+                        if (perHour <= 0 || id == item || _isFree(id) || Value(S.Bank, id) > 1e-9) continue;
+                        if (UnitHours(id, memo, 1) is { } h) hours += perHour * h;
+                        else { ok = false; break; }
+                    }
+                    if (ok && hours / net < byHours) { by = r; byHours = hours / net; }
+                }
+                if (by is null) return depth == 0 ? want : row;
+                // How much: what the row needs up to its plan's next decision (the chosen row), or what the next row up the
+                // chain needs to make that; at least one action's worth.
+                double perHourUse = row.Costs.GetValueOrDefault(item);
+                double hoursNeeded = depth == 0 ? HoursToDecision(want) : needed;
+                double perAction = row.ActionsPerHour > 0 ? perHourUse / row.ActionsPerHour : perHourUse;
+                double qty = Math.Max(perAction, perHourUse * (double.IsFinite(hoursNeeded) ? hoursNeeded : 1));
+                double have = Math.Max(0, Value(S.Bank, item));
+                _gather = new Gathering(by.Skill!, item, have + Math.Max(qty - have, perAction));
+                // The supplier runs (qty ÷ net) hours: its own inputs are needed for that long.
+                needed = Math.Max(qty - have, perAction) / (by.Gives.GetValueOrDefault(item) - by.Costs.GetValueOrDefault(item));
+                row = by;
+                if (ShortOf(row, S, O, _isFree, 0) is null) return row;
+            }
+            return row;
+        }
+
+        /// <summary>Hours the chosen row runs until its skill's next decision: a row unlocking, or the goal.</summary>
+        private double HoursToDecision(PlanRow want)
+        {
+            string entity = Entity!;
+            double xp = Value(S.Xp, entity);
+            int level = Level(xp);
+            int next = _rows.Where(r => !r.Unlocked && r.LevelRequired > level).Select(r => r.LevelRequired).DefaultIfEmpty(int.MaxValue).Min();
+            double hours = double.PositiveInfinity;
+            if (next <= Planner.LevelCap && want.XpPerHour > 0) hours = (ExperienceTable.XpForLevel(next) - xp) / want.XpPerHour;
+            if (Progress(Goal, S, Counter) is var (v, target) && GoalRate(Goal, want, entity) is var g and > 0)
+                hours = Math.Min(hours, (target - v) / g);
+            return Math.Max(0, hours);
+        }
+
+        /// <summary>A choice with the gathering hours, when the run has suppliers.</summary>
+        private Choice WithGather(Choice c)
+        {
+            if (O.Suppliers.Count == 0) return c;
+            var memo = new Dictionary<string, double?>(StringComparer.Ordinal);
+            return c with { Gather = item => UnitHours(item, memo) };
         }
         public IReadOnlyList<TimedEvent> Events => _events;
 
@@ -167,6 +313,7 @@ public static class EventLoop
         /// </summary>
         private void Decide(Choice c)
         {
+            c = WithGather(c);
             if (Policy.Act(c) is { } act)
             {
                 S = act.Apply(S);
@@ -175,9 +322,10 @@ public static class EventLoop
                 Row = null;
                 _busyUntil = T + Math.Max(0, act.Hours);
                 _busyWhat = act.Id;
+                _gather = null;
                 return;
             }
-            Row = Policy.Choose(c);
+            Row = Supply(Policy.Choose(c));
         }
 
         private Runner(Runner r)
@@ -186,7 +334,11 @@ public static class EventLoop
             _isFree = r._isFree; _lanes = r._lanes; _stretches = [.. r._stretches]; _events = [.. r._events];
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
             Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _busyWhat = r._busyWhat;
+            _gather = r._gather; _own = r._own;
         }
+
+        /// <summary>A skill entity's key: the plan's, else the rates'.</summary>
+        private string? KeyOf(string entity) => entity == Entity ? SkillKey : Rates.SkillKey(entity);
 
         /// <summary>An independent copy (a branch of a fork).</summary>
         public Runner Clone() => new(this);
@@ -197,7 +349,7 @@ public static class EventLoop
         public string StateKey() => string.Join("|", S.Hash, T.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
             Row?.RowId, Row?.Variant, _session, Counter.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
             _phase.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Reached, Finished, _busyWhat,
-            _busyUntil.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            _busyUntil.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Row?.Skill, _gather);
 
         /// <summary>A detour is running (an action's costs being got): no activity runs until it ends.</summary>
         public bool Busy => !double.IsNaN(_busyUntil);
@@ -209,9 +361,9 @@ public static class EventLoop
         public Step? Prepare()
         {
             var none = ImmutableHashSet<WorldInput>.Empty;
-            string entity = Entity!;
             while (!Finished)
             {
+                string entity = RowEntity;
                 if (_guard++ > O.MaxEvents)
                 {
                     _events.Add(new TimedEvent(T, new Stuck("too many events"), none));
@@ -225,7 +377,7 @@ public static class EventLoop
                 {
                     S = S with { Xp = S.Xp.SetItem(entity, new Flow(edge, 0)) };
                     _rows = Rates.Rows(S, SkillKey);
-                    Row = Resolve(_rows, Row);
+                    Row = ResolveAny(Row);
                     continue;
                 }
                 if (Progress(Goal, S, Counter) is var (gv, target) && target - gv <= 1e-9 * Math.Max(1, Math.Abs(target)))
@@ -262,6 +414,8 @@ public static class EventLoop
                     foreach (var (id, perHour) in r.Costs)
                         if (perHour > 0 && !_isFree(id))
                             due.Add((Lasts(Math.Max(0, Value(S.Bank, id)), perHour, aph, O, _phase), new InputRunsOut(id)));
+                    if (_gather is { } gat && r.Gives.GetValueOrDefault(gat.Item) - r.Costs.GetValueOrDefault(gat.Item) is var net and > 0)
+                        due.Add((Until(gat.Target - Value(S.Bank, gat.Item), net, aph, O, _phase), new StockReached(gat.Item)));
                 }
                 var view = new LaneView(S, T, Start.Time, _session.Online);
                 // Past the offline cap no game ticks run: lanes stand still until the player is back.
@@ -309,7 +463,8 @@ public static class EventLoop
         public void AdvanceBy(double hours, bool running)
         {
             var row = running ? Row : null;
-            (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, Done(row, hours, _phase, O), Goal, Counter, Entity!, _isFree, _stretches, SkillKey, _session.Online, T);
+            (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, Done(row, hours, _phase, O), Goal, Counter,
+                row is null ? Entity! : RowEntity, _isFree, _stretches, row is null ? SkillKey : RowKey, _session.Online, T);
             if (row is not null) _phase = NextPhase(_phase, hours * row.ActionsPerHour);
             T += hours;
         }
@@ -359,7 +514,7 @@ public static class EventLoop
                     Counter = counter;
                 }
                 if (e is DetourEnds) _busyUntil = double.NaN;
-                var ev = e is LevelUp lu ? lu with { Unlocks = Unlocks(Rates, S, SkillKey, lu.Level) } : e;
+                var ev = e is LevelUp lu ? lu with { Unlocks = KeyOf(lu.Skill) is { } lk ? Unlocks(Rates, S, lk, lu.Level) : [] } : e;
                 fired.Add(ev);
                 Record(ev, touched);
                 Reached |= done;
@@ -388,12 +543,12 @@ public static class EventLoop
 
             var prev = Row;
             _rows = Rates.Rows(S, SkillKey);
-            Row = Resolve(_rows, Row);
+            Row = ResolveAny(Row);
             // Online (this includes the moment an away period starts), or just back: choose. In a gap the activity runs on.
             if (Busy) Row = null;
             else if (wasOnline || fired.Any(e => e is SessionStarts))
                 Decide(new Choice(S, T, SkillKey, _rows, Row, fired, fired.Any(e => e is AwayStarts)));
-            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant) _phase = 0;
+            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant || Row.Skill != prev.Skill) _phase = 0;
 
             void Record(WorldEvent ev, IReadOnlySet<WorldInput> touched)
             {
@@ -414,11 +569,11 @@ public static class EventLoop
             _events.Add(new TimedEvent(T, e, touched, !_session.Online && e.Kind == EventKind.Decision));
             var prev = Row;
             _rows = Rates.Rows(S, SkillKey);
-            Row = stops ? null : Resolve(_rows, Row);
+            Row = stops ? null : ResolveAny(Row);
             if (Busy) Row = null;
             else if (_session.Online && e.Kind == EventKind.Decision)
                 Decide(new Choice(S, T, SkillKey, _rows, Row, [e], false));
-            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant) _phase = 0;
+            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant || Row.Skill != prev.Skill) _phase = 0;
         }
     }
 

@@ -124,7 +124,7 @@
   "next.kpis": {"screen": "next", "level": "advanced", "tip": "This plan's time against today's Planner's choices for the same goal. The search never returns a slower plan."},
   "next.confidence": {"screen": "next", "title": "Confidence", "tip": "The time at your luck level, the median, and the chance of being done by a few times."},
   "next.why": {"screen": "next", "title": "Why", "tip": "Where this plan differs from today's Planner, and the hours each difference saves."},
-  "next.stretches": {"screen": "next", "level": "advanced", "tip": "The plan in order: what runs from when to when, the levels and XP per hour. Rows marked away run offline."},
+  "next.stretches": {"screen": "next", "level": "advanced", "tip": "The plan in order: what runs when, its levels and XP per hour. A row of another skill (named) gathers an input. Rows marked away run offline."},
   "next.bestWays": {"screen": "next", "title": "Best ways", "tip": "Each other activity tried as the first move, its time to the goal and against the plan; what blocks the ones you cannot do."},
   "next.upgrades": {"screen": "next", "title": "Next upgrades", "tip": "Each shop upgrade or toolbelt tool on offer, got now: the time to the goal with it, and the hours to get what it costs."},
   "next.skills": {"screen": "next", "level": "advanced", "tip": "Each skill's best plan for the hours you play, ranked by hours saved on the reference goals."},

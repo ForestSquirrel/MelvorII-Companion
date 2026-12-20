@@ -355,12 +355,35 @@ public static class MoreProgressReader
 /// <summary>The game's standard XP curve (StandardExperienceTable.Default: 0.25, 300, 2^(1/7)).</summary>
 public static class ExperienceTable
 {
-    private static readonly List<double> Cache = [0];
-    private static double s_sum;
+    /// <summary>Levels worked out ahead (the game's cap is 120): read without a lock; above it, the locked list grows.</summary>
+    private const int Precomputed = 200;
+    private static readonly double[] Table = Build(Precomputed);
+    private static readonly List<double> Cache = [.. Table];
+    private static double s_sum = SumTo(Precomputed);
+
+    private static double[] Build(int levels)
+    {
+        var t = new double[levels];
+        double sum = 0;
+        for (int i = 1; i < levels; i++)
+        {
+            sum += Math.Floor(i + 300 * Math.Pow(2, i / 7.0));
+            t[i] = Math.Floor(0.25 * sum);
+        }
+        return t;
+    }
+
+    private static double SumTo(int levels)
+    {
+        double sum = 0;
+        for (int i = 1; i < levels; i++) sum += Math.Floor(i + 300 * Math.Pow(2, i / 7.0));
+        return sum;
+    }
 
     public static double XpForLevel(int level)
     {
         if (level < 1) return 0;
+        if (level <= Precomputed) return Table[level - 1];
         lock (Cache)
         {
             for (int i = Cache.Count; i < level; i++)
@@ -372,10 +395,22 @@ public static class ExperienceTable
         }
     }
 
+    /// <summary>The level of an XP total (at most <paramref name="cap"/>): the highest level whose threshold it reaches.</summary>
     public static int LevelFromXp(double xp, int cap = 120)
     {
-        int level = 1;
-        while (level < cap && xp >= XpForLevel(level + 1)) level++;
-        return level;
+        if (cap > Precomputed)
+        {
+            int level = 1;
+            while (level < cap && xp >= XpForLevel(level + 1)) level++;
+            return level;
+        }
+        // Binary search: the largest level L ≤ cap with Table[L - 1] ≤ xp (level 1 at least).
+        int lo = 1, hi = Math.Max(1, cap);
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) / 2;
+            if (xp >= Table[mid - 1]) lo = mid; else hi = mid - 1;
+        }
+        return lo;
     }
 }

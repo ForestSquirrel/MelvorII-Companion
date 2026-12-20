@@ -101,6 +101,17 @@ public abstract record LaneEvent(string Lane) : WorldEvent
 /// The stalled activity can run again: what a lane brought (a harvest, a ranching tick) covers another action's
 /// inputs. A decision: the activity resumes unless the policy picks another.
 /// </summary>
+/// <summary>
+/// A gathering stretch (an input of the chosen activity made by another row, EVENT_WORLD_MODEL multi-skill plans) has
+/// put <paramref name="Item"/> in the bank up to its target: the chosen activity can run again.
+/// </summary>
+public sealed record StockReached(string Item) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 4;
+    public override string Key => "stock|" + Item;
+}
+
 public sealed record InputAvailable(string Item) : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
@@ -247,4 +258,11 @@ public sealed record LoopOptions
     public int MaxEvents { get; init; } = 20_000;
     /// <summary>Lanes running beside the active action (farming plots, ranching), on their own clocks.</summary>
     public IReadOnlyList<ILane> Lanes { get; init; } = [];
+
+    /// <summary>
+    /// Skills (keys) whose rows may make what the chosen activity lacks: an input running short is gathered first, by the
+    /// row that gets it in the fewest hours (its own inputs gathered the same way), up to what the activity needs until
+    /// its skill's next decision. Empty: an activity short of an input stalls (one skill per run).
+    /// </summary>
+    public IReadOnlyList<string> Suppliers { get; init; } = [];
 }

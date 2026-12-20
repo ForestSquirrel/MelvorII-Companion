@@ -150,6 +150,9 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     IReadOnlyDictionary<string, double>? Earns = null)
 {
     public const string NoPotion = "nopotion";
+
+    /// <summary>The skill (key) of a row run for another skill's plan (a gathering row); null: the plan's own skill.</summary>
+    public string? Skill { get; init; }
 }
 
 /// <summary>
