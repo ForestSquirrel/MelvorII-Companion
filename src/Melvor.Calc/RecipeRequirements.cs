@@ -2,9 +2,9 @@ using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Progress;
 
-namespace Melvor.Host;
+namespace Melvor.Calc;
 
-internal static class RecipeRequirements
+public static class RecipeRequirements
 {
     /// <summary>
     /// A recipe's Requirements and DisplayRequirements other than skill levels, checked against the save (the
