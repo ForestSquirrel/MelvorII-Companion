@@ -1,0 +1,58 @@
+using System.Collections.Concurrent;
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
+
+namespace Melvor.Host;
+
+/// <summary>
+/// <see cref="IWorldRates"/> over the planner's rates for any snapshot (EVENT_WORLD_MODEL Phase 6): a snapshot with a shop
+/// purchase, other gear or another toolbelt gets rows computed for it. One planner rates context per snapshot
+/// <em>shape</em> (everything but time, levels, bank, currencies, technique XP, plots and pastures), so moving along a plan
+/// reuses the planner's per-level row cache, and only a what-if (an upgrade) builds a new one.
+/// </summary>
+internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request) : IWorldRates
+{
+    private readonly ConcurrentDictionary<string, PlanRatesWorld> _byShape = new(StringComparer.Ordinal);
+    private readonly ConditionalWeakTableCache _shapes = new();
+
+    /// <summary>Rates contexts built so far (one per snapshot shape).</summary>
+    public int Contexts => _byShape.Count;
+
+    public string? SkillEntity(string skillKey) => CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity;
+
+    public string? SkillKey(string entity) => CalcView.SkillKeys.FirstOrDefault(s => s.Entity == entity).Key;
+
+    public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
+
+    public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) => For(world).Rows(world, skillKey);
+
+    private WorldSnapshot? _first;
+
+    private PlanRatesWorld For(WorldSnapshot? world)
+    {
+        world ??= _first ?? throw new InvalidOperationException("No snapshot seen yet.");
+        _first ??= world;
+        string shape = _shapes.Get(world, Shape);
+        return _byShape.GetOrAdd(shape, _ => new PlanRatesWorld(planner.RatesFor(world, request), skillKeys: CalcView.SkillKeys.Select(s => s.Key)));
+    }
+
+    /// <summary>The snapshot without what a plan moves: two snapshots of one shape give the same rows at the same levels.</summary>
+    public static string Shape(WorldSnapshot w) => (w with
+    {
+        Time = default,
+        Xp = WorldSnapshot.Empty<Flow>(),
+        Bank = WorldSnapshot.Empty<Flow>(),
+        Currencies = WorldSnapshot.Empty<Flow>(),
+        Techniques = WorldSnapshot.Empty<Flow>(),
+        Plots = WorldSnapshot.Empty<Melvor.Core.Saves.FarmingPlotSave>(),
+        Pastures = WorldSnapshot.Empty<Melvor.Core.Saves.RanchingLandSave>(),
+        RanchClock = null,
+    }).Hash;
+
+    /// <summary>Memoises a snapshot's shape (snapshots are immutable).</summary>
+    private sealed class ConditionalWeakTableCache
+    {
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, string> _table = new();
+        public string Get(WorldSnapshot w, Func<WorldSnapshot, string> f) => _table.GetValue(w, x => f(x));
+    }
+}

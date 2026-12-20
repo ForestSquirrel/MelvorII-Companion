@@ -24,6 +24,12 @@ public interface IActivityPolicy
     /// <summary>The row to run, or null for none.</summary>
     PlanRow? Choose(Choice choice);
 
+    /// <summary>
+    /// An action to take at this choice before picking the activity (buy an upgrade), or null. The loop applies it, runs its
+    /// detour (no activity) and asks again when the detour ends.
+    /// </summary>
+    WorldAction? Act(Choice choice) => null;
+
     /// <summary>A copy for a branch of a forked run (a policy that keeps state copies it; a stateless one is itself).</summary>
     IActivityPolicy Branch() => this;
 }
@@ -54,3 +60,10 @@ public sealed class ScriptPolicy(string entity, IReadOnlyList<PlanSegment> segme
 
     public IActivityPolicy Branch() => new ScriptPolicy(entity, segments) { _at = _at };
 }
+
+/// <summary>
+/// Something the player does at a choice besides picking an activity (EVENT_WORLD_MODEL §4.8 candidates): a snapshot
+/// rewrite (an upgrade bought, its costs paid) and the <see cref="Hours"/> of detour it needs first (getting what the bank
+/// lacks), during which the activity does not run.
+/// </summary>
+public sealed record WorldAction(string Id, string Label, double Hours, Func<WorldSnapshot, WorldSnapshot> Apply);

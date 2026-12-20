@@ -112,6 +112,9 @@ public static class EventLoop
         public bool Reached { get; private set; }
         public bool Finished { get; private set; }
         private int _guard;
+        /// <summary>A detour runs until this run hour (NaN: none); <see cref="_busyWhat"/> is its action.</summary>
+        private double _busyUntil = double.NaN;
+        private string _busyWhat = "";
 
         public bool Online => _session.Online;
 
@@ -155,7 +158,26 @@ public static class EventLoop
                 return;
             }
             _rows = rates.Rows(S, skillKey);
-            Row = policy.Choose(new Choice(S, 0, skillKey, _rows, null, [], LeavingAt(o, _session, 0)));
+            Decide(new Choice(S, 0, skillKey, _rows, null, [], LeavingAt(o, _session, 0)));
+        }
+
+        /// <summary>
+        /// The policy's turn: an action first (applied now, its detour started, the activity chosen when it ends), else the
+        /// activity.
+        /// </summary>
+        private void Decide(Choice c)
+        {
+            if (Policy.Act(c) is { } act)
+            {
+                S = act.Apply(S);
+                _events.Add(new TimedEvent(T, new ActionTaken(act.Id, act.Label, act.Hours), ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.ShopPurchases)));
+                _rows = Rates.Rows(S, SkillKey);
+                Row = null;
+                _busyUntil = T + Math.Max(0, act.Hours);
+                _busyWhat = act.Id;
+                return;
+            }
+            Row = Policy.Choose(c);
         }
 
         private Runner(Runner r)
@@ -163,7 +185,7 @@ public static class EventLoop
             Start = r.Start; Rates = r.Rates; SkillKey = r.SkillKey; Goal = r.Goal; Policy = r.Policy.Branch(); O = r.O; Entity = r.Entity;
             _isFree = r._isFree; _lanes = r._lanes; _stretches = [.. r._stretches]; _events = [.. r._events];
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
-            Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending;
+            Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _busyWhat = r._busyWhat;
         }
 
         /// <summary>An independent copy (a branch of a fork).</summary>
@@ -174,7 +196,11 @@ public static class EventLoop
         /// <summary>A key equal for runners in the same state (snapshot, time, activity, session, goal count, action phase).</summary>
         public string StateKey() => string.Join("|", S.Hash, T.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
             Row?.RowId, Row?.Variant, _session, Counter.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
-            _phase.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Reached, Finished);
+            _phase.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Reached, Finished, _busyWhat,
+            _busyUntil.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+
+        /// <summary>A detour is running (an action's costs being got): no activity runs until it ends.</summary>
+        public bool Busy => !double.IsNaN(_busyUntil);
 
         /// <summary>
         /// The next step, or null when the run is over (goal reached, horizon, nothing can run, too many events). The horizon
@@ -211,6 +237,7 @@ public static class EventLoop
                 }
                 if (T >= O.HorizonHours) { Finished = true; break; }
 
+                if (Busy) Row = null;
                 string? short0 = Row is null ? null : ShortOf(Row, S, O, _isFree, _phase);
                 bool running = Row is not null && !(_session is { Online: false, Capped: true }) && short0 is null;
                 if (!running) _phase = 0;
@@ -241,6 +268,7 @@ public static class EventLoop
                 foreach (var lane in _session is { Online: false, Capped: true } ? [] : O.Lanes)
                     if (lane.Next(view) is { } next)
                         due.Add((Math.Max(0, next.At - T), next.Event));
+                if (Busy) due.Add((Math.Max(0, _busyUntil - T), new DetourEnds(_busyWhat)));
                 if (_session.Online && _session.NextAway < O.Away.Count)
                     due.Add((Math.Max(0, O.Away[_session.NextAway].Start - T), new AwayStarts(O.Away[_session.NextAway].Hours)));
                 if (!_session.Online)
@@ -330,6 +358,7 @@ public static class EventLoop
                     S = s2;
                     Counter = counter;
                 }
+                if (e is DetourEnds) _busyUntil = double.NaN;
                 var ev = e is LevelUp lu ? lu with { Unlocks = Unlocks(Rates, S, SkillKey, lu.Level) } : e;
                 fired.Add(ev);
                 Record(ev, touched);
@@ -361,8 +390,9 @@ public static class EventLoop
             _rows = Rates.Rows(S, SkillKey);
             Row = Resolve(_rows, Row);
             // Online (this includes the moment an away period starts), or just back: choose. In a gap the activity runs on.
-            if (wasOnline || fired.Any(e => e is SessionStarts))
-                Row = Policy.Choose(new Choice(S, T, SkillKey, _rows, Row, fired, fired.Any(e => e is AwayStarts)));
+            if (Busy) Row = null;
+            else if (wasOnline || fired.Any(e => e is SessionStarts))
+                Decide(new Choice(S, T, SkillKey, _rows, Row, fired, fired.Any(e => e is AwayStarts)));
             if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant) _phase = 0;
 
             void Record(WorldEvent ev, IReadOnlySet<WorldInput> touched)
@@ -385,8 +415,9 @@ public static class EventLoop
             var prev = Row;
             _rows = Rates.Rows(S, SkillKey);
             Row = stops ? null : Resolve(_rows, Row);
-            if (_session.Online && e.Kind == EventKind.Decision)
-                Row = Policy.Choose(new Choice(S, T, SkillKey, _rows, Row, [e], false));
+            if (Busy) Row = null;
+            else if (_session.Online && e.Kind == EventKind.Decision)
+                Decide(new Choice(S, T, SkillKey, _rows, Row, [e], false));
             if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant) _phase = 0;
         }
     }

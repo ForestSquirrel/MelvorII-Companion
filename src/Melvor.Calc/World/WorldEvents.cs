@@ -108,6 +108,25 @@ public sealed record InputAvailable(string Item) : WorldEvent
     public override string Key => Item;
 }
 
+/// <summary>
+/// The player took an action at a choice (<paramref name="Id"/>: an upgrade bought, <paramref name="Label"/> for people);
+/// any detour it needs (getting what it costs) runs until <see cref="DetourEnds"/>.
+/// </summary>
+public sealed record ActionTaken(string Id, string Label, double Hours) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 4;
+    public override string Key => "action|" + Id;
+}
+
+/// <summary>The detour an action needed is over (<paramref name="Id"/>: the action's): the player chooses again.</summary>
+public sealed record DetourEnds(string Id) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 4;
+    public override string Key => "detour|" + Id;
+}
+
 /// <summary>The run's goal is reached.</summary>
 public sealed record GoalReached(string Goal) : WorldEvent
 {

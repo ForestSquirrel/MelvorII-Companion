@@ -194,6 +194,24 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), lists);
     }
 
+    /// <summary>
+    /// The planner's rates for a what-if snapshot (EVENT_WORLD_MODEL Phase 6): rows read the snapshot's shop purchases,
+    /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
+    /// </summary>
+    internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req)
+    {
+        if (save?.Current is null || calc.State is not { } live)
+            throw new InvalidOperationException("The Planner needs a save: none is loaded.");
+        var state = Melvor.Calc.World.WorldPlayer.State(world, lk.Data);
+        var belts = world.Toolbelts.ToDictionary(kv => kv.Key,
+            kv => kv.Value.ToDictionary(t => t.Key, t => (t.Value.Item, t.Value.Quantity), StringComparer.Ordinal), StringComparer.Ordinal);
+        var bank = world.Bank.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);
+        var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
+        var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
+        return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world);
+    }
+
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
     {
         var ctx = Context(req);
@@ -686,7 +704,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         IReadOnlySet<string> bestFor,
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
-        IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout) : IPlanRates
+        IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -702,7 +720,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             string key = skillKey + "|" + OptionsKey(options);
             if (_calcOptions.TryGetValue(key, out var cached)) return cached;
-            return _calcOptions[key] = calc.Table(skillKey, Opts(options), state)?.Options ?? [];
+            return _calcOptions[key] = calc.Table(skillKey, Opts(options), state, world)?.Options ?? [];
         }
         private readonly Dictionary<string, IReadOnlyList<PlanRow>> _rows = new(StringComparer.Ordinal);
         private readonly Dictionary<string, (string? Icon, string Type)> _rowInfo = new(StringComparer.Ordinal);
@@ -728,7 +746,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (skillKey == "ranching") return _rows[key] = RanchRow(xp) is { } rr ? [rr] : [];
             // A consumable toolbelt item a row requires (a Sightings Log for a Fallen Star) is an input like any other, not a lock.
             var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal), canEquip: item => Consumable(lk, item));
-            var table = calc.Table(skillKey, Opts(options), who);
+            var table = calc.Table(skillKey, Opts(options), who, world);
             if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
             var rows = table is null ? [] : table.Rows.Select(r =>
             {
@@ -751,7 +769,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     // Not a row that can't be done without the item (a Fallen Star without its Sightings Log).
                     string? type = calc.SourceType(skillKey);
                     withTools.RemoveWhere(id => type is not null && RequiredTools(type, id, entity).Any());
-                    if (withTools.Count > 0 && calc.Table(skillKey, Opts(bare), who) is { } plain)
+                    if (withTools.Count > 0 && calc.Table(skillKey, Opts(bare), who, world) is { } plain)
                         rows.AddRange(plain.Rows.Where(r => withTools.Contains(r.Id))
                             .Select(r => ToRow(r) with { Name = r.Name + " (no consumables)", Variant = PlanRow.NoPotion }));
                 }
@@ -773,7 +791,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             foreach (var g in gated.GroupBy(x => (x.Slot, x.Item)))
             {
                 var with = new Dictionary<string, string>(options ?? new Dictionary<string, string>(), StringComparer.Ordinal) { ["tb:" + g.Key.Slot] = g.Key.Item };
-                if (calc.Table(skillKey, Opts(with), who) is not { } t) continue;
+                if (calc.Table(skillKey, Opts(with), who, world) is not { } t) continue;
                 foreach (var (rowId, _, _) in g)
                 {
                     int at = rows.FindIndex(x => x.RowId == rowId && x.Variant is null);
@@ -872,7 +890,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             string key = skillKey + "|" + OptionsKey(options) + "|" + Levels(xp);
             if (_passiveTables.TryGetValue(key, out var t)) return t;
             var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
-            return _passiveTables[key] = calc.Table(skillKey, Opts(options), who)?.Rows ?? [];
+            return _passiveTables[key] = calc.Table(skillKey, Opts(options), who, world)?.Rows ?? [];
         }
 
         /// <summary>Farming rows per plot; <paramref name="bare"/>: with the Farming toolbelt emptied (its consumables, e.g. Poison Pods, not used).</summary>

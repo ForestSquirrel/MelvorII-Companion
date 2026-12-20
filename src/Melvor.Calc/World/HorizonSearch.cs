@@ -1,0 +1,269 @@
+using System.Diagnostics;
+using Melvor.Calc.Planning;
+
+namespace Melvor.Calc.World;
+
+/// <summary>A choice at one decision point of a searched plan: the default pick, another activity, or an upgrade bought.</summary>
+public abstract record SearchStep
+{
+    /// <summary>What the default policy would pick.</summary>
+    public sealed record Default : SearchStep;
+    public sealed record Run(string RowId, string? Variant, string Name) : SearchStep;
+    public sealed record Buy(Upgrade Upgrade, double DetourHours) : SearchStep;
+
+    public static readonly SearchStep Same = new Default();
+}
+
+/// <summary>
+/// Settings of a search (EVENT_WORLD_MODEL §4.8, goal mode). <see cref="Beam"/> plans are kept per decision point, up to
+/// <see cref="MaxDepth"/> points deep, within <see cref="Budget"/>; <see cref="TopRows"/> activities besides the default are
+/// tried. An upgrade is expanded only if its bound — the rate gain now applied to the time left, less its detour — beats
+/// <see cref="MinGainHours"/>. Detours are priced with <see cref="UnitHours"/> (cached hours to obtain, computed once) and
+/// <see cref="Money"/> (no rate: only gold the player has can be spent).
+/// </summary>
+public sealed record SearchOptions
+{
+    public int Beam { get; init; } = 4;
+    public int MaxDepth { get; init; } = 6;
+    public int TopRows { get; init; } = 2;
+    public TimeSpan Budget { get; init; } = TimeSpan.FromSeconds(10);
+    public double MinGainHours { get; init; } = 1.0 / 60;
+    public IReadOnlyDictionary<string, double?> UnitHours { get; init; } = new Dictionary<string, double?>();
+    public CurrencyHours Money { get; init; } = CurrencyHours.Free;
+    public LoopOptions Loop { get; init; } = new();
+    /// <summary>
+    /// Goal mode at a luck level (§4.8): with odds given, the best <see cref="Beam"/> plans and the baseline are re-scored by
+    /// their forked run's time at <see cref="Luck"/> (<see cref="ForkLoop"/>), and the best of those wins.
+    /// </summary>
+    public IWorldOdds? Odds { get; init; }
+    public LuckLevel Luck { get; init; } = World.Luck.Default;
+    public ForkOptions Fork { get; init; } = new();
+}
+
+/// <summary>A step of the searched plan that differs from the default: when, what, the hours it saves against not taking it.</summary>
+public sealed record PlannedChoice(double Hours, SearchStep Step, string What, double SavesHours);
+
+/// <summary>
+/// The search's answer: the baseline (the default policy alone — today's planner's choices), the best plan found (never
+/// slower than the baseline), its choices that differ from the default, and what the search did.
+/// </summary>
+public sealed record SearchResult(WorldRun Baseline, WorldRun Best, IReadOnlyList<SearchStep> Steps, IReadOnlyList<PlannedChoice> Choices,
+    int Evaluated, int Pruned, int Transpositions, int Depth, TimeSpan Elapsed, bool OutOfTime)
+{
+    public double SavedHours => Baseline.Hours - Best.Hours;
+    /// <summary>The objective of the baseline and of the best plan (lower is better: hours in goal mode, at the luck level when re-ranked; minus hours saved in advance mode).</summary>
+    public double BaselineScore { get; init; }
+    public double BestScore { get; init; }
+}
+
+/// <summary>
+/// The horizon search in goal mode (EVENT_WORLD_MODEL Phase 6): a beam over decision points. Every partial plan is
+/// scored by rolling it out with the default policy after its last choice (exact for a deterministic goal; cheap, since
+/// rows are cached per snapshot shape and level). The root rollout is the baseline; children add one choice at the next
+/// decision point: another activity, or an upgrade whose bound clears the minimum gain. Upgrades bought back to back are
+/// tried in one canonical order; plans reaching the same snapshot at the same time are merged (transposition).
+/// </summary>
+public static class HorizonSearch
+{
+    private sealed record Node(IReadOnlyList<SearchStep> Steps, WorldRun Run, Choice? Next, double Saves, IReadOnlyList<double> Points);
+
+    public static SearchResult Solve(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey, WorldGoal goal,
+        IActivityPolicy policy, SearchOptions? options = null) =>
+        Search(start, rates, upgrades, skillKey, goal, policy, options ?? new SearchOptions(), r => r.Reached ? r.Hours : double.PositiveInfinity, true);
+
+    /// <summary>
+    /// The beam search for an objective <paramref name="score"/> of a rolled-out run (lower is better). <paramref name="lucky"/>:
+    /// re-rank the finalists at the luck level when odds are given (goal mode).
+    /// </summary>
+    internal static SearchResult Search(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey, WorldGoal goal,
+        IActivityPolicy policy, SearchOptions o, Func<WorldRun, double> score, bool lucky)
+    {
+        var clock = Stopwatch.StartNew();
+        string entity = rates.SkillEntity(skillKey) ?? throw new ArgumentException($"unknown skill {skillKey}", nameof(skillKey));
+        int evaluated = 0, pruned = 0, transpositions = 0, depth = 0;
+        bool outOfTime = false;
+
+        Node Eval(IReadOnlyList<SearchStep> steps, double saves)
+        {
+            evaluated++;
+            var p = new SearchPolicy(steps, policy, upgrades, entity, steps.Count);
+            var run = EventLoop.Run(start, rates, skillKey, goal, p, o.Loop);
+            return new Node(steps, run, p.Captured, saves, p.Points);
+        }
+
+        double Score(WorldRun r) => score(r);
+
+        var root = Eval([], 0);
+        var best = root;
+        var frontier = new List<Node> { root };
+        var finalists = new List<Node> { best };
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int d = 0; d < o.MaxDepth && frontier.Count > 0; d++)
+        {
+            var next = new List<Node>();
+            foreach (var node in frontier)
+            {
+                if (node.Next is not { } c) continue;
+                foreach (var step in Candidates(node, c))
+                {
+                    if (clock.Elapsed > o.Budget) { outOfTime = true; break; }
+                    var child = Eval([.. node.Steps, step], 0);
+                    child = child with { Saves = Score(node.Run) - Score(child.Run) };
+                    // The same snapshot at the same time, reached another way: one is enough.
+                    if (child.Next is { } cn && !seen.Add(cn.World.Hash + "|" + cn.Hours.ToString("R", System.Globalization.CultureInfo.InvariantCulture)))
+                    {
+                        transpositions++;
+                        continue;
+                    }
+                    if (Score(child.Run) < Score(best.Run) - 1e-9) best = child;
+                    next.Add(child);
+                }
+                if (outOfTime) break;
+            }
+            if (next.Count > 0) depth = d + 1;
+            frontier = next.OrderBy(n => Score(n.Run)).ThenBy(n => n.Steps.Count(s => s is not SearchStep.Default)).Take(o.Beam).ToList();
+            finalists.AddRange(frontier);
+            if (outOfTime) break;
+        }
+
+        double baselineScore = Score(root.Run), bestScore = Score(best.Run);
+        if (lucky && o.Odds is { } odds)
+        {
+            // Goal mode at the luck level: the deterministic ranking picks the finalists, the forked runs decide.
+            double Lucky(Node n) => ForkLoop.Run(start, rates, odds, skillKey, goal, new SearchPolicy(n.Steps, policy, upgrades, entity, -1), o.Loop, o.Fork)
+                .HoursAt(o.Luck);
+            var deterministic = best;
+            baselineScore = Lucky(root);
+            bestScore = baselineScore;
+            best = root;
+            foreach (var n in finalists.Prepend(deterministic).DistinctBy(n => string.Join("|", n.Steps)).OrderBy(n => Score(n.Run)).Take(o.Beam + 1))
+            {
+                if (n == root) continue;
+                double l = Lucky(n);
+                if (l < bestScore - 1e-9) { bestScore = l; best = n; }
+            }
+        }
+
+        // Explanations: each non-default choice of the best plan (the same activity kept over consecutive decision points is
+        // one), with what it saved against the plan without it.
+        var choices = new List<PlannedChoice>();
+        for (int i = 0; i < best.Steps.Count; i++)
+        {
+            var s = best.Steps[i];
+            if (s is SearchStep.Default) continue;
+            int end = i;
+            while (s is SearchStep.Run && end + 1 < best.Steps.Count && best.Steps[end + 1] == s) end++;
+            var without = best.Steps.Select((x, j) => j >= i && j <= end ? SearchStep.Same : x).ToList();
+            var alt = Eval(without, 0);
+            string what = s switch
+            {
+                SearchStep.Buy b => $"buy {b.Upgrade.Name}" + (b.DetourHours > 0 ? $" ({b.DetourHours:0.##} h to get what it costs)" : ""),
+                SearchStep.Run r => $"run {r.Name}" + (end > i ? $" (kept over {end - i + 1} decision points)" : ""),
+                _ => "default",
+            };
+            choices.Add(new PlannedChoice(i < best.Points.Count ? best.Points[i] : double.NaN, s, what, Score(alt.Run) - Score(best.Run)));
+            i = end;
+        }
+
+        return new SearchResult(root.Run, best.Run, best.Steps, choices, evaluated, pruned, transpositions, depth, clock.Elapsed, outOfTime)
+        {
+            BaselineScore = baselineScore,
+            BestScore = bestScore,
+        };
+
+        IEnumerable<SearchStep> Candidates(Node node, Choice c)
+        {
+            yield return SearchStep.Same;
+            var pick = policy.Choose(c);
+            double Rate(PlanRow r) => GoalRate(goal, r, entity);
+            foreach (var r in c.Rows.Where(r => r.Unlocked && Rate(r) > 0 && !(r.RowId == pick?.RowId && r.Variant == pick?.Variant))
+                         .OrderByDescending(Rate).Take(o.TopRows))
+                yield return new SearchStep.Run(r.RowId, r.Variant, r.Name);
+
+            // Upgrades bought back to back: one canonical (id) order.
+            string? after = c.Cause.OfType<DetourEnds>().Select(x => x.Id).LastOrDefault();
+            // Time left to gain on: the rest of the plan, or of the horizon.
+            double left = (double.IsFinite(o.Loop.HorizonHours) ? o.Loop.HorizonHours : node.Run.Hours) - c.Hours;
+            double now = c.Rows.Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
+            foreach (var u in upgrades.Available(c.World, entity).OrderBy(u => u.Id, StringComparer.Ordinal))
+            {
+                if (after is not null && string.CompareOrdinal(u.Id, after) <= 0) continue;
+                if (Upgrades.DetourHours(c.World, u, o.UnitHours, o.Money) is not { } detour || detour >= left) { pruned++; continue; }
+                // Bound: the best rate after the upgrade, now, over all the time left, less the detour.
+                double then = rates.Rows(Upgrades.Buy(c.World, u), skillKey).Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
+                double bound = then > 0 && now > 0 ? left * (1 - now / then) - detour : 0;
+                if (!(bound > o.MinGainHours)) { pruned++; continue; }
+                yield return new SearchStep.Buy(u, detour);
+            }
+        }
+    }
+
+    /// <summary>How fast a row moves the goal (XP, actions, items made).</summary>
+    internal static double GoalRate(WorldGoal goal, PlanRow r, string entity) => goal switch
+    {
+        WorldGoal.Xp x => x.Skill == entity ? r.XpPerHour : 0,
+        WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
+        WorldGoal.Actions => r.ActionsPerHour,
+        WorldGoal.Made m => r.Gives.GetValueOrDefault(m.Item),
+        _ => 0,
+    };
+
+    /// <summary>
+    /// Plays a plan's steps at its decision points (the start, a decision event, a new upgrade on offer), then the default
+    /// policy. <see cref="Captured"/>: the choice at point <c>captureAt</c>, where the search expands next.
+    /// </summary>
+    private sealed class SearchPolicy(IReadOnlyList<SearchStep> steps, IActivityPolicy fallback, IUpgradeSource upgrades, string entity, int captureAt)
+        : IActivityPolicy
+    {
+        private int _point = -1;
+        private SearchStep.Run? _run;
+        private string _offer = "";
+        public Choice? Captured { get; private set; }
+        /// <summary>Run hours of each decision point met, in order.</summary>
+        public List<double> Points { get; } = [];
+
+        public WorldAction? Act(Choice c)
+        {
+            // A chosen activity holds until the next decision point.
+            if (!IsPoint(c)) return null;
+            _run = null;
+            _point++;
+            Points.Add(c.Hours);
+            if (_point == captureAt) Captured = c;
+            if (_point >= steps.Count) return null;
+            switch (steps[_point])
+            {
+                case SearchStep.Buy b:
+                    var u = b.Upgrade;
+                    return new WorldAction(u.Id, u.Name, b.DetourHours, w => Upgrades.Buy(w, u));
+                case SearchStep.Run r:
+                    _run = r;
+                    break;
+            }
+            return null;
+        }
+
+        public PlanRow? Choose(Choice c)
+        {
+            if (_run is { } r && c.Rows.FirstOrDefault(x => x.Unlocked && x.RowId == r.RowId && x.Variant == r.Variant) is { } row)
+                return row;
+            return fallback.Choose(c);
+        }
+
+        public IActivityPolicy Branch()
+        {
+            var b = new SearchPolicy(steps, fallback.Branch(), upgrades, entity, captureAt) { _point = _point, _run = _run, _offer = _offer, Captured = Captured };
+            b.Points.AddRange(Points);
+            return b;
+        }
+
+        private bool IsPoint(Choice c)
+        {
+            string offer = string.Join(",", upgrades.Available(c.World, entity).Select(u => u.Id).Order(StringComparer.Ordinal));
+            bool changed = offer != _offer;
+            _offer = offer;
+            return c.Cause.Count == 0 || changed || c.Cause.Any(e => e.Kind == EventKind.Decision && e is not GoalReached);
+        }
+    }
+}
