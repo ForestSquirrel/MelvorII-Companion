@@ -73,6 +73,9 @@ public class WorldViewTests(ITestOutputHelper output)
         foreach (var s in r.Skills!) output.WriteLine($"  {s.SkillName,-14} {s.SavedHours,6:F2} h  next {s.Next}");
         Assert.NotNull(r.Skill);
         Assert.Equal(r.Skills![0].Skill, r.Skill);
+        // The chosen skill's plan is the one followed.
+        Assert.True(r.Tracking);
+        Assert.Equal(r.Skill, w.Track().Skill);
         // Edited goals: only Woodcutting, 3 levels up.
         var wc = goals.First(g => g.Skill == "woodcutting");
         var only = Wait(w, w.Start(new WorldPlanRequestDto("advance", Hours: 3, Goals: [new WorldRefGoalDto("woodcutting", Math.Floor(wc.Level) - 4)])));

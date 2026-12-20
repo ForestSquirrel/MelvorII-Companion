@@ -214,20 +214,24 @@ internal sealed class WorldView
                 ? $"Nothing gets there from what you have: {stuck.Why} at {Fmt(s.Best.Hours)} (level {ExperienceTable.LevelFromXp(Value(s.Best.End.Xp, entity), Planner.LevelCap)})."
                 : "Nothing gets there.";
 
-        bool tracking = false;
-        if (s.Best.Reached && target > from && watcher?.Current is { } save)
-        {
-            var tracker = new PlanTracker(rates, shop, key, goal, policy, new TrackerOptions { Search = opts with { Odds = null, Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog });
-            var obs = Observation.Of(save, world, rates, Keys);
-            var first = tracker.Adopt(obs, s.Steps);
-            lock (_gate) _tracked = new Tracked(tracker, rates, key, target, world.Time, first.PlanHours, first.Next) { Seen = world.Time };
-            tracking = true;
-        }
+        bool tracking = s.Best.Reached && target > from && Follow(world, rates, shop, key, goal, target, policy, opts, s.Steps);
 
         return new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
             NextOf(s.Best), Stretches(s.Best), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, tracking);
+    }
+
+    /// <summary>Makes a plan the one followed save by save (the latest asked replaces the one before).</summary>
+    private bool Follow(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int target,
+        IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps)
+    {
+        if (watcher?.Current is not { } save) return false;
+        var tracker = new PlanTracker(rates, shop, key, goal, policy,
+            new TrackerOptions { Search = opts with { Odds = null, Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog });
+        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps);
+        lock (_gate) _tracked = new Tracked(tracker, rates, key, target, world.Time, first.PlanHours, first.Next) { Seen = world.Time };
+        return true;
     }
 
     private WorldPlanResultDto Advance(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
@@ -257,11 +261,19 @@ internal sealed class WorldView
         }).ToList();
         var best = r.Best;
         string? bestEntity = best is null ? null : EntityOf(best.SkillKey);
+        // The chosen skill's plan is followed toward its reference goal (the goal its hours were measured on).
+        bool tracking = false;
+        if (best is not null && bestEntity is not null && goals.FirstOrDefault(g => g.SkillKey == best.SkillKey) is { } refGoal
+            && refGoal.Xp > Value(world.Xp, bestEntity))
+        {
+            int level = Math.Clamp((int)Math.Ceiling(EffectiveLevel.Of(refGoal.Xp)), 1, Planner.LevelCap);
+            tracking = Follow(world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts, best.Search.Steps);
+        }
         return new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
             null, null, hours, best?.BaselineSaved ?? 0, best?.Saved ?? 0, best is null ? 0 : best.Saved - best.BaselineSaved, best is not null,
             best is null ? null : NextOf(best.Search.Best), best is null ? [] : Stretches(best.Search.Best), best is null ? [] : Why(best.Search.Choices),
             [], [], best is null ? "No skill has anything to do." : null, null, refs, skills, world.Time.ToString("o"), 0,
-            r.Skills.Sum(p => p.Search.Evaluated), false);
+            r.Skills.Sum(p => p.Search.Evaluated), tracking);
     }
 
     /// <summary>The generated reference goals for the current save (advance mode's default set).</summary>
