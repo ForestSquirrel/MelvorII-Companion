@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { iconUrl } from "../api/icons";
-import type { JobStatus, WorldAlt, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldTrack } from "../api/types";
+import type { JobStatus, WorldAlt, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldThen, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
@@ -40,6 +40,7 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
   const [away, setAway] = useState(0);
   const [free, setFree] = useState(false);
   const [goals, setGoals] = useState<WorldRefGoal[]>();
+  const [then, setThen] = useState<WorldThen[]>([]);
   const job = usePolledJob(ENDPOINTS);
   const [shown, setShown] = useState<{ request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan }>();
   // A saved plan being run again from the current save: the answer is shown with what changed since it was saved.
@@ -57,7 +58,7 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
   const ask = () => {
     const req: WorldPlanRequest =
       mode === "goal"
-        ? { mode, skill, targetLevel: goalLevel, luck, awayHours: away || undefined, freeInputs: free }
+        ? { mode, skill, targetLevel: goalLevel, luck, awayHours: away || undefined, freeInputs: free, then: then.length ? then : undefined }
         : { mode, hours, luck, awayHours: away || undefined, freeInputs: free, goals };
     setRerun(undefined);
     setAsked(req);
@@ -191,7 +192,11 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
             </button>
           ) : null}
         </div>
-        {mode === "advance" ? <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} /> : null}
+        {mode === "advance" ? (
+          <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} />
+        ) : (
+          <ThenEditor then={then} onChange={setThen} skills={skills.value ?? []} />
+        )}
         {running ? <BusyBar messages={BUSY} /> : null}
         {job.error ? <p className="empty-inline">{job.error}</p> : null}
         {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
@@ -231,9 +236,31 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
         <div className="planner-card-head">
           <h3>
             {result.skillIcon ? <img className="planner-step-icon" src={iconUrl(result.skillIcon)} alt="" /> : null}
-            {goal ? `${result.skillName} ${result.fromLevel} → ${result.targetLevel}` : `The next ${hrs(result.horizonHours)}`}
+            {goal
+              ? result.parts && result.parts.length > 1
+                ? result.parts.map((p) => `${p.skillName} ${p.targetLevel}`).join(", then ")
+                : `${result.skillName} ${result.fromLevel} → ${result.targetLevel}`
+              : `The next ${hrs(result.horizonHours)}`}
           </h3>
         </div>
+        {result.parts && result.parts.length > 1 ? (
+          <ol className="next-list next-parts" data-help="next.parts">
+            {result.parts.map((p, i) => (
+              <li key={i}>
+                {p.skillIcon ? <img className="planner-step-icon" src={iconUrl(p.skillIcon)} alt="" /> : null}
+                {p.skillName} {p.fromLevel} → {p.targetLevel}:{" "}
+                {p.reached
+                  ? p.hours === 0
+                    ? "already there"
+                    : `${hrs(p.hours ?? undefined)} from ${hrs(p.startHours)}`
+                  : `out of reach (${p.outOfReach ?? "nothing gets there"})`}
+                {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
+                  ? <span className="planner-hint"> · {hrs(p.baselineHours - p.hours)} less than today's planner</span>
+                  : null}
+              </li>
+            ))}
+          </ol>
+        ) : null}
         {result.outOfReach ? (
           <p className="next-out" data-help="next.outOfReach">
             Out of reach: {result.outOfReach}
@@ -497,6 +524,61 @@ function GoalsEditor({
             Back to the generated set
           </button>
         ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** Goals after the first (goal mode): each planned from where the one before ends. */
+function ThenEditor({
+  then,
+  onChange,
+  skills,
+}: {
+  then: WorldThen[];
+  onChange: (t: WorldThen[]) => void;
+  skills: { key: string; name: string; level: number }[];
+}) {
+  const [addSkill, setAddSkill] = useState("mining");
+  const [addLevel, setAddLevel] = useState<number>();
+  const name = (k: string) => skills.find((s) => s.key === k)?.name ?? k;
+  const level = skills.find((s) => s.key === addSkill)?.level ?? 1;
+  return (
+    <div className="next-goals" data-help="next.then">
+      {then.length ? (
+        <div className="next-goal-chips">
+          {then.map((g, i) => (
+            <span key={`${g.skill}-${i}`} className="planner-level-chip">
+              then {name(g.skill)} {g.level}
+              <button type="button" className="btn btn--ghost btn--small" aria-label="Remove" onClick={() => onChange(then.filter((_, j) => j !== i))}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <div className="next-ask-row">
+        <span className="field-label">then</span>
+        <Select value={addSkill} onChange={(v) => setAddSkill(String(v))} aria-label="Next goal skill">
+          {skills
+            .filter((s) => s.key !== "farming" && s.key !== "ranching")
+            .map((s) => (
+              <option key={s.key} value={s.key}>
+                {`${s.name} (${s.level})`}
+              </option>
+            ))}
+        </Select>
+        <input
+          className="input next-num"
+          type="number"
+          min={level + 1}
+          max={120}
+          value={addLevel ?? level + 1}
+          onChange={(e) => setAddLevel(Math.max(1, Math.min(120, Number(e.target.value) || level + 1)))}
+        />
+        <button type="button" className="btn btn--ghost btn--small" onClick={() => onChange([...then, { skill: addSkill, level: addLevel ?? level + 1 }])}>
+          Add goal
+        </button>
       </div>
     </div>
   );

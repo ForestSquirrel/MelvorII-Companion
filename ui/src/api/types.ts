@@ -1999,6 +1999,28 @@ export interface WorldPlanRequest {
   freeInputs?: boolean;
   /** Advance mode's goals (absent: the generated set). */
   goals?: WorldRefGoal[];
+  /** Goal mode: goals after the first, each planned from where the one before ends. */
+  then?: WorldThen[];
+}
+
+/** A goal after the first: a skill to a level. */
+export interface WorldThen {
+  skill: string;
+  level: number;
+}
+
+/** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
+export interface WorldPart {
+  skill: string;
+  skillName: string;
+  skillIcon?: string;
+  fromLevel: number;
+  targetLevel: number;
+  startHours: number;
+  hours?: number | null;
+  baselineHours?: number | null;
+  reached: boolean;
+  outOfReach?: string;
 }
 
 export interface WorldNext {
@@ -2095,6 +2117,8 @@ export interface WorldPlanResult {
   searchMs: number;
   rollouts: number;
   tracking: boolean;
+  /** Goal lists: each goal's part of the plan. */
+  parts?: WorldPart[];
 }
 
 export interface WorldInterrupt {

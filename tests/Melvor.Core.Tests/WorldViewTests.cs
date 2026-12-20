@@ -82,4 +82,25 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.Single(only.ReferenceGoals!);
         Assert.Equal("woodcutting", only.Skill);
     }
+
+    [SaveFact]
+    public void A_goal_list_plans_each_goal_from_where_the_one_before_ends()
+    {
+        var (w, watch) = Setup();
+        using var _ = watch;
+        var one = Wait(w, w.Start(new WorldPlanRequestDto("goal", Skill: "fletching", TargetLevel: null)));
+        int fl = one.FromLevel!.Value;
+        var r = Wait(w, w.Start(new WorldPlanRequestDto("goal", Skill: "fletching", TargetLevel: fl + 1,
+            Then: [new WorldThenDto("woodcutting", 1), new WorldThenDto("mining", 120)])));
+        output.WriteLine($"{r.BestHours:F2} h; parts: " + string.Join(", ", r.Parts!.Select(p => $"{p.SkillName} {p.FromLevel}->{p.TargetLevel} at {p.StartHours:F2} for {p.Hours:F2} {p.OutOfReach}")));
+        Assert.Equal(3, r.Parts!.Count);
+        // Woodcutting 1: already there (0 h). Mining 120 is far, but reachable: the total is the sum of the parts.
+        Assert.Equal(0, r.Parts[1].Hours);
+        Assert.True(r.Reached);
+        Assert.Equal(r.Parts.Sum(p => p.Hours ?? 0), r.BestHours!.Value, 6);
+        Assert.Equal(r.Parts[2].StartHours, r.Parts[0].Hours!.Value, 6);
+        // One timeline: stretches in order, the last ending at the total.
+        Assert.True(r.Stretches.Zip(r.Stretches.Skip(1)).All(p => p.Second.From >= p.First.From - 1e-9));
+        Assert.Equal(r.BestHours!.Value, r.Stretches[^1].To, 3);
+    }
 }

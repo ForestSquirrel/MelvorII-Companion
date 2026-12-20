@@ -85,6 +85,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
   if (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel)
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
+  const thenText = (r: typeof ra) => (r.then ?? []).map((t) => `${t.skill} ${t.level}`).join(", ") || "none";
+  if (thenText(ra) !== thenText(rb)) out.push(`Then: ${thenText(ra)} vs ${thenText(rb)}.`);
   if ((ra.awayHours ?? 0) !== (rb.awayHours ?? 0)) out.push(`Away: ${ra.awayHours ?? 0} h vs ${rb.awayHours ?? 0} h.`);
   if (!!ra.freeInputs !== !!rb.freeInputs) out.push(`Inputs: ${ra.freeInputs ? "free" : "from the bank"} vs ${rb.freeInputs ? "free" : "from the bank"}.`);
   if (ra.luck !== rb.luck) out.push(`Luck: ${ra.luck ?? "Practical"} vs ${rb.luck ?? "Practical"}.`);

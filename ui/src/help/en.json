@@ -117,7 +117,7 @@
   "next.target": {"screen": "next", "level": "advanced", "tip": "The level to reach."},
   "next.hours": {"screen": "next", "level": "advanced", "tip": "How long you will play: skills are compared on what that time saves on the reference goals."},
   "next.away": {"screen": "next", "title": "I'm away", "tip": "Going away from now? The plan runs that long offline: no switching, the 24 h offline cap applies."},
-  "next.free": {"screen": "next", "tip": "A what-if: inputs cost nothing. Off: they come from your bank (toolbelt potions included) and a plan stops when one runs out."},
+  "next.free": {"screen": "next", "level": "advanced", "tip": "A what-if: inputs cost nothing. Off: they come from your bank (toolbelt potions included) and a plan stops when one runs out."},
   "next.go": {"screen": "next", "tip": "Search: today's planner's way first, then other activities and upgrades at each decision point."},
   "next.next": {"screen": "next", "title": "Do this next", "tip": "The step to take now and the event that ends it (a level that opens something better, an input running out, the goal)."},
   "next.outOfReach": {"screen": "next", "level": "advanced", "tip": "Why no plan gets there from what you have: what stops it, and where."},
@@ -135,6 +135,8 @@
   "next.compare": {"screen": "next", "level": "advanced", "tip": "Two saved plans side by side, and where they differ: the question, the first different step, the choices only one makes."},
   "next.rerun": {"screen": "next", "level": "advanced", "tip": "Ask the saved plan's question again from your save now, and see what changed since it was saved."},
   "next.since": {"screen": "next", "level": "advanced", "title": "Since saved", "tip": "How the answer from your save now differs from the saved one: the first different step, choices only one makes, the time."},
+  "next.then": {"screen": "next", "title": "Then", "tip": "More goals after the first, in order: each is planned from where the one before ends (levels and items made on the way count)."},
+  "next.parts": {"screen": "next", "level": "advanced", "tip": "Each goal of the list: when it starts in the plan, how long it takes, and how much sooner than today's planner from the same start."},
   "money.tabs": {"screen": "money", "tip": "Overall, or the best ways to make money within one skill."},
   "money.fullChain": {"screen": "money", "tip": "Count the whole production chain from raw materials, not just the last step."},
 

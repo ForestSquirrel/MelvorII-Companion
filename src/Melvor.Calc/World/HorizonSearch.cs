@@ -292,7 +292,8 @@ public static class HorizonSearch
         }
         var rows = rates.Rows(start, skillKey);
         foreach (var r in rows.Where(r => r.Unlocked && GoalRate(goal, r, entity) > 0).OrderByDescending(r => GoalRate(goal, r, entity)).Take(topRows))
-            list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree)
+            // With suppliers a row short of an input is tried too: its run gathers the input first.
+            list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree) || o.Loop.Suppliers.Count > 0
                 ? Play(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name)
                 : new Alternative(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name, double.NaN, false,
                     "no " + string.Join(", ", r.Costs.Where(kv => kv.Value > 0 && !(start.Bank.TryGetValue(kv.Key, out var f) && f.Value > 1e-9)).Select(kv => kv.Key)) + " in the bank"));

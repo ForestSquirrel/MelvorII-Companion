@@ -13,7 +13,18 @@ namespace Melvor.Host;
 /// what-if), else they come from the bank (toolbelt consumables included).
 /// </summary>
 public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = null, int? TargetLevel = null, double? Hours = null,
-    string? Luck = null, double? AwayHours = null, bool FreeInputs = false, IReadOnlyList<WorldRefGoalDto>? Goals = null);
+    string? Luck = null, double? AwayHours = null, bool FreeInputs = false, IReadOnlyList<WorldRefGoalDto>? Goals = null,
+    IReadOnlyList<WorldThenDto>? Then = null);
+
+/// <summary>A goal after the first (goal mode): a skill (calculator key) to a level, planned from where the one before ends.</summary>
+public sealed record WorldThenDto(string Skill, int Level);
+
+/// <summary>
+/// One goal of a goal list: its skill, levels, when it starts and how long it takes in the plan, today's planner's way from
+/// the same start, and why it cannot be reached.
+/// </summary>
+public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
+    double? Hours, double? BaselineHours, bool Reached, string? OutOfReach);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -51,7 +62,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     IReadOnlyList<WorldStretchDto> Stretches, IReadOnlyList<WorldChoiceDto> Why, IReadOnlyList<WorldAltDto> BestWays,
     IReadOnlyList<WorldAltDto> Upgrades, string? OutOfReach, WorldConfidenceDto? Confidence,
     IReadOnlyList<WorldRefGoalResultDto>? ReferenceGoals, IReadOnlyList<WorldSkillPlanDto>? Skills,
-    string SnapshotTime, double SearchMs, int Rollouts, bool Tracking);
+    string SnapshotTime, double SearchMs, int Rollouts, bool Tracking, IReadOnlyList<WorldPartDto>? Parts = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -221,10 +232,96 @@ internal sealed class WorldView
 
         bool tracking = s.Best.Reached && target > from && Follow(world, rates, shop, key, goal, target, policy, opts, s.Steps);
 
-        return new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
+        var result = new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
             NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, tracking);
+        return req.Then is { Count: > 0 } then ? Then(result, s, world, rates, shop, req, then, opts, policy, cancel) : result;
+    }
+
+    /// <summary>
+    /// A goal list: each later goal searched from where the plan before it ends (levels, bank, XP gathered on the way), the
+    /// parts joined on one timeline. Best ways, upgrades and following stay with the first goal; the confidence of the list
+    /// adds the parts' (a cautious bound: quantiles of a sum are at most the sum of the quantiles).
+    /// </summary>
+    private WorldPlanResultDto Then(WorldPlanResultDto first, SearchResult s, WorldSnapshot world, WorldPlanRates rates,
+        IUpgradeSource shop, WorldPlanRequestDto req, IReadOnlyList<WorldThenDto> then, SearchOptions opts, IActivityPolicy policy,
+        CancellationToken cancel)
+    {
+        string entity = EntityOf(first.Skill!)!;
+        var parts = new List<WorldPartDto>
+        {
+            new(first.Skill!, first.SkillName!, first.SkillIcon, first.FromLevel ?? 0, first.TargetLevel ?? 0, 0, first.BestHours,
+                first.BaselineHours, first.Reached, first.OutOfReach),
+        };
+        var stretches = first.Stretches.ToList();
+        var why = first.Why.ToList();
+        double at = first.BestHours ?? double.NaN, baseline = first.BaselineHours ?? double.NaN;
+        double atLuck = first.Confidence?.AtLuckHours ?? at, median = first.Confidence?.MedianHours ?? at;
+        bool forked = first.Confidence?.Forked ?? false, reached = first.Reached;
+        int rollouts = first.Rollouts;
+        var w = s.Best.End;
+        // Later goals: no time away (that was the start), a shorter search each.
+        var later = opts with { Loop = opts.Loop with { Away = [] }, Budget = TimeSpan.FromSeconds(2.5) };
+        foreach (var g in then)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (EntityOf(g.Skill) is not { } e) throw new ArgumentException($"Unknown skill \"{g.Skill}\".");
+            int from = ExperienceTable.LevelFromXp(Value(w.Xp, e), Planner.LevelCap);
+            int target = Math.Clamp(g.Level, 1, Planner.LevelCap);
+            if (!reached)
+            {
+                parts.Add(new(g.Skill, Skills.Name(e), Skills.Icon(e), from, target, at, null, null, false, "an earlier goal is out of reach"));
+                continue;
+            }
+            if (target <= from)
+            {
+                parts.Add(new(g.Skill, Skills.Name(e), Skills.Icon(e), from, target, at, 0, 0, true, null));
+                continue;
+            }
+            var goal = new WorldGoal.Xp(e, ExperienceTable.XpForLevel(target));
+            var odds = WorldSims.EntityOf(g.Skill) is not null ? opts.Odds : null;
+            var r = HorizonSearch.Solve(w, rates, shop, g.Skill, goal, policy, later with { Odds = odds });
+            rollouts += r.Evaluated;
+            double h = r.Best.Reached ? r.Best.Hours : double.NaN;
+            string? why0 = r.Best.Reached ? null
+                : r.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } st ? $"{st.Why} at {Fmt(r.Best.Hours)}" : "nothing gets there";
+            parts.Add(new(g.Skill, Skills.Name(e), Skills.Icon(e), from, target, at, r.Best.Reached ? h : null,
+                r.Baseline.Reached ? r.Baseline.Hours : null, r.Best.Reached, why0));
+            stretches.AddRange(Stretches(r.Best, g.Skill).Select(x => x with { From = x.From + at, To = x.To + at }));
+            why.AddRange(Why(r.Choices).Select(x => x with { AtHours = x.AtHours + at }));
+            double partLuck = h, partMedian = h;
+            if (r.Best.Reached && odds is not null)
+            {
+                var tree = ForkLoop.Run(w, rates, odds, g.Skill, goal, HorizonSearch.Follow(r.Steps, policy, shop, e), later.Loop, later.Fork);
+                partLuck = tree.HoursAt(later.Luck);
+                partMedian = tree.HoursAt(0.5);
+                forked |= tree.Forks > 0;
+            }
+            at += h;
+            baseline += r.Baseline.Reached ? r.Baseline.Hours : double.NaN;
+            atLuck += partLuck;
+            median += partMedian;
+            reached &= r.Best.Reached;
+            w = r.Best.End;
+        }
+        var confidence = reached && first.Confidence is { } c
+            ? c with { AtLuckHours = atLuck, MedianHours = median, Chances = forked ? [] : [new WorldChanceDto(at, 1)], Forked = forked }
+            : null;
+        string? outOfReach = reached ? null : parts.FirstOrDefault(p => !p.Reached) is { } bad ? $"{bad.SkillName} {bad.TargetLevel}: {bad.OutOfReach}" : null;
+        return first with
+        {
+            BestHours = reached ? at : null,
+            BaselineHours = double.IsFinite(baseline) ? baseline : null,
+            SavedHours = reached && double.IsFinite(baseline) ? baseline - at : 0,
+            Reached = reached,
+            Stretches = stretches,
+            Why = why,
+            OutOfReach = first.OutOfReach ?? outOfReach,
+            Confidence = confidence,
+            Rollouts = rollouts,
+            Parts = parts,
+        };
     }
 
     /// <summary>Makes a plan the one followed save by save (the latest asked replaces the one before).</summary>
@@ -359,14 +456,16 @@ internal sealed class WorldView
 
     private static string Fmt(double h) => h < 1 ? $"{h * 60:0} min" : $"{h:0.#} h";
 
-    private static WorldNextDto? NextOf(WorldRun run, string key)
+    private WorldNextDto? NextOf(WorldRun run, string key)
     {
         if (run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
             return Upgrades.Verb(a.Id) == "equip"
                 ? new WorldNextDto("equip", a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} to get it first" : "it is in the bank")
                 : new WorldNextDto("buy", a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} to get what it costs first" : "you can afford it now");
         var merged = run.Merged();
-        int i0 = merged.ToList().FindIndex(s => s.Running);
+        // A stretch shorter than a second (what was left of a stock) is not a step to take.
+        int i0 = merged.ToList().FindIndex(s => s.Running && s.To - s.From >= 1.0 / 3600);
+        if (i0 < 0) i0 = merged.ToList().FindIndex(s => s.Running);
         if (i0 < 0) return run.Reached ? new WorldNextDto("done", "Nothing: the goal is reached", 0, "") : null;
         var first = merged[i0];
         // The same activity through going away and coming back is one step.
@@ -378,9 +477,9 @@ internal sealed class WorldView
         {
             GoalReached => "the goal is reached",
             LevelUp l => $"level {l.Level} opens something better",
-            InputRunsOut i => $"{i.Item[(i.Item.IndexOf(':') + 1)..]} runs out",
+            InputRunsOut i => $"{ItemName(i.Item)} runs out",
             DetourEnds => "an upgrade's detour ends",
-            StockReached sr => $"there is enough {sr.Item[(sr.Item.IndexOf(':') + 1)..]} for the plan",
+            StockReached sr => $"there is enough {ItemName(sr.Item)} for the plan",
             Stuck st => st.Why,
             AwayStarts => "you go away",
             _ => "the plan changes activity",
@@ -406,8 +505,12 @@ internal sealed class WorldView
         })];
     }
 
+    /// <summary>An item's display name (its id when the data has none).</summary>
+    private string ItemName(string id) => lk.Data.Get("Item", id)?.DisplayName ?? id[(id.IndexOf(':') + 1)..];
+
+    /// <summary>The plan's choices that save something (half a minute or more), with what each saves.</summary>
     private static List<WorldChoiceDto> Why(IReadOnlyList<PlannedChoice> choices) =>
-        [.. choices.Select(c => new WorldChoiceDto(double.IsFinite(c.Hours) ? c.Hours : 0, c.What, double.IsFinite(c.SavesHours) ? c.SavesHours : 0))];
+        [.. choices.Where(c => !double.IsFinite(c.SavesHours) || c.SavesHours >= 1.0 / 120).Select(c => new WorldChoiceDto(double.IsFinite(c.Hours) ? c.Hours : 0, c.What, double.IsFinite(c.SavesHours) ? c.SavesHours : 0))];
 
     private static List<WorldAltDto> Alts(IReadOnlyList<Alternative> alts, double plan, string kind) =>
         [.. alts.Where(a => kind == "row" ? a.Step is SearchStep.Run : a.Step is SearchStep.Buy)
