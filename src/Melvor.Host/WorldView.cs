@@ -369,7 +369,11 @@ internal sealed class WorldView
     {
         if (watcher?.Current is not { } save) return false;
         var tracker = new PlanTracker(rates, shop, key, goal, policy,
-            new TrackerOptions { Search = opts with { Odds = null, Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog });
+            new TrackerOptions
+            {
+                Search = opts with { Odds = null, Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog, Stocked = true,
+                Lanes = () => new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)),
+            });
         var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps);
         lock (_gate) _tracked = new Tracked(tracker, rates, key, target, world.Time, first.PlanHours, first.Next) { Seen = world.Time };
         return true;

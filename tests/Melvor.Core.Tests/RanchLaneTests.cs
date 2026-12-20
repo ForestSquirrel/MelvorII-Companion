@@ -70,6 +70,26 @@ public class RanchLaneTests
 
     private static double Bank(WorldRun r, string item) => r.End.Bank.TryGetValue(item, out var f) ? f.Value : 0;
 
+    [Fact]
+    public void Passive_checks_use_the_production_counter_even_if_the_eggs_are_gone()
+    {
+        var w = World([Hen(), Hen(), Hen()], bank: ("grain", 1000));
+        var end = Run(w, 10).End;
+        var later = end with
+        {
+            Bank = end.Bank.SetItem("egg", new Flow(0)),
+            Statistics = end.Statistics.Add(Skill + "ItemGained|egg", 10),
+        };
+        var lanes = new SaveLanes(null, new Rates());
+        var check = lanes.Check(w, later);
+        Assert.Equal(10, check.Bank("egg"));
+        Assert.Equal(-30, check.Bank("grain"));
+        Assert.Contains(check.Flows, f => f.Key == "egg" && f.Predicted == 10 && f.Within);
+        Assert.Contains(check.Flows, f => f.Key == Skill && f.Within);
+        var wrong = later with { Xp = later.Xp.SetItem(Skill, new Flow(500)) };
+        Assert.Contains(lanes.Check(w, wrong).Flows, f => f.Key == Skill && !f.Within);
+    }
+
     // Each item's total over all animals is floored every tick (the fraction is lost); XP is not.
     [Fact]
     public void Product_tick_floors_each_items_total()

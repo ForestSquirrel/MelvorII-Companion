@@ -114,6 +114,8 @@ public sealed record FlowCheck(string Section, string Key, double Base, double P
 /// </summary>
 public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent, WorldRun Run, IReadOnlyList<FlowCheck> Flows)
 {
+    public LaneCheck? Passive { get; init; }
+
     /// <summary>The gap ended with the activity stalled or the offline cap reached.</summary>
     public IEnumerable<TimedEvent> Stops => Run.Events.Where(e => e.Event is InputRunsOut or OfflineCapReached or Stuck);
 
@@ -124,7 +126,7 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
     /// action's worth, one item).
     /// </summary>
     public static ProgressCheck? Of(WorldSnapshot from, WorldSnapshot to, IWorldRates rates, string skillKey, string rowId, string? variant,
-        double share = 0.02, LoopOptions? loop = null)
+        double share = 0.02, LoopOptions? loop = null, SaveLanes? lanes = null, bool stocked = false)
     {
         if (rates.SkillEntity(skillKey) is not { } entity) return null;
         var spent = SaveClock.Has(to, entity) ? SaveClock.Spent(from, to, entity) : new TimeSpent(Math.Max(0, (to.Time - from.Time).TotalHours), 0);
@@ -138,9 +140,15 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
         };
         // Consumables on the skill's toolbelt (potions, Blackstone) are spent before the bank's: stock is both.
         var used = rates.Rows(from, skillKey).Where(r => r.RowId == rowId).SelectMany(r => r.Costs.Keys).ToHashSet(StringComparer.Ordinal);
-        from = Stocked(from, entity, used);
-        to = Stocked(to, entity, used);
+        if (!stocked)
+        {
+            from = Stocked(from, entity, used);
+            to = Stocked(to, entity, used);
+        }
+        var passive = lanes?.Begin(from, to);
+        if (passive is not null) o = o with { Lanes = passive.Lanes };
         var run = EventLoop.Run(from, rates, skillKey, new WorldGoal.Xp(entity, 1e18), new HoldPolicy(rowId, variant), o);
+        passive?.Finish(run, share, o.OfflineCapHours);
 
         double perAction(double perHour) => row.ActionsPerHour > 0 ? Math.Abs(perHour) / row.ActionsPerHour : 0;
         var flows = new List<FlowCheck>();
@@ -150,6 +158,12 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
             double b = a.TryGetValue(key, out var fa) ? fa.Value : 0;
             double dp = (p.TryGetValue(key, out var fp) ? fp.Value : 0) - b;
             double dx = (x.TryGetValue(key, out var fx) ? fx.Value : 0) - b;
+            if (section == "bank" && passive is not null)
+            {
+                dp += passive.Correction(key);
+                unit = Math.Max(unit, passive.Tolerance(key));
+            }
+            if (section == "currency" && passive is not null) dp += passive.CurrencyCorrection(key);
             double noise = section == "xp" ? 0 : 3 * Math.Sqrt(Math.Abs(dp));
             flows.Add(new FlowCheck(section, key, b, dp, dx, Math.Max(Math.Max(share * Math.Abs(dp), unit), noise)));
         }
@@ -161,7 +175,7 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
                 Math.Max(1, perAction(Math.Max(row.Gives.GetValueOrDefault(item), row.Costs.GetValueOrDefault(item)))));
         foreach (var (cur, perHour) in row.Earns ?? new Dictionary<string, double>())
             Add("currency", cur, from.Currencies, run.End.Currencies, to.Currencies, Math.Max(1, perAction(perHour)));
-        return new ProgressCheck(entity, rowId, spent, run, flows);
+        return new ProgressCheck(entity, rowId, spent, run, flows) { Passive = passive };
     }
 
     /// <summary>The snapshot with the skill's toolbelt quantities of <paramref name="items"/> joined to the bank.</summary>
@@ -197,6 +211,10 @@ public sealed record TrackerOptions
     public double Tolerance { get; init; } = 0.02;
     public double GapSeconds { get; init; } = 60;
     public string? DriftLogPath { get; init; }
+    /// <summary>Passive lanes run while checking the observed activity, independently of planning assumptions.</summary>
+    public Func<SaveLanes>? Lanes { get; init; }
+    /// <summary>True when the host already counted equipped consumables in observed bank quantities.</summary>
+    public bool Stocked { get; init; }
 
     /// <summary>
     /// The hours a challenger must save to replace the incumbent: δ·T/(1 − e^(−T/τ)) for horizon T (about δ·τ for short
@@ -273,6 +291,32 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         var list = new List<Interrupt>();
         var planned = _run!;
 
+        var checkedKeys = new HashSet<string>(StringComparer.Ordinal);
+        void Compare(FlowCheck f, string key, string rowId, TimeSpent spent, bool clean)
+        {
+            if (f.Section == "bank") checkedKeys.Add(f.Key);
+            var kind = InterruptKind.Resync;
+            string what = $"{f.Section} {f.Key}";
+            if (!f.Within)
+            {
+                if (f.Section == "xp" || clean)
+                {
+                    var e = new DriftEntry(b.Time, w.Time, key, rowId, f.Section, f.Key, spent.Online, spent.Offline, f.Predicted, f.Observed, f.Tolerance);
+                    _drift.Add(e);
+                    WriteDrift(e);
+                    kind = InterruptKind.Drift;
+                    what += double.IsFinite(e.Relative) ? $" off the prediction by {e.Relative:+0.#%;-0.#%}" : $" changed by {e.Error:+0.##;-0.##}";
+                }
+                else
+                {
+                    kind = InterruptKind.Deviation;
+                    what = $"{f.Key} changed outside the activity";
+                }
+            }
+            list.Add(new Interrupt(kind, spent.Total, what)
+                { Key = f.Key, Predicted = f.Predicted, Observed = f.Observed, Tolerance = f.Tolerance });
+        }
+
         // The silence before the save: the game was closed or paused, and played the activity forward on load.
         if (dt * 3600 > _o.GapSeconds)
         {
@@ -282,6 +326,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         bool same = obs.Entity == _base.Entity && obs.RowId == _base.RowId && obs.Variant == _base.Variant;
         bool stalled = false;
+        var lanes = _o.Lanes?.Invoke();
+        LaneCheck? passive = null;
         // What the game did: the activity of the last save, held over the time it ran.
         // The last save's activity, of the plan's skill or of a skill the plan gathers with.
         string? baseKey = _base.Entity == _entity ? skillKey : _base.Entity is { } be ? rates.SkillKey(be) : null;
@@ -290,26 +336,12 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             var spent = SaveClock.Has(w, baseEntity) ? SaveClock.Spent(b, w, baseEntity) : new TimeSpent(dt, 0);
             // With another activity now, the time after the gap may have gone to it: only a short online stretch is still the old one's.
             bool attributable = same || spent.Online <= 0.05 * Math.Max(spent.Total, 1e-9);
-            if (attributable && ProgressCheck.Of(b, w, rates, baseKey, row, _base.Variant, _o.Tolerance, _o.Search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity, Suppliers = [] }) is { } check)
+            if (attributable && ProgressCheck.Of(b, w, rates, baseKey, row, _base.Variant, _o.Tolerance,
+                _o.Search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity, Suppliers = [] }, lanes, _o.Stocked) is { } check)
             {
+                passive = check.Passive;
                 bool clean = SaveClock.Spent(b, w).Where(kv => kv.Key != baseEntity).Sum(kv => kv.Value.Total) <= 0.01 * Math.Max(spent.Total, 1e-9);
-                foreach (var f in check.Flows)
-                {
-                    if (f.Within)
-                        list.Add(new Interrupt(InterruptKind.Resync, spent.Total, $"{f.Section} {f.Key}")
-                            { Key = f.Key, Predicted = f.Predicted, Observed = f.Observed, Tolerance = f.Tolerance });
-                    else if (f.Section == "xp" || clean)
-                    {
-                        var e = new DriftEntry(b.Time, w.Time, skillKey, row, f.Section, f.Key, spent.Online, spent.Offline, f.Predicted, f.Observed, f.Tolerance);
-                        _drift.Add(e);
-                        WriteDrift(e);
-                        list.Add(new Interrupt(InterruptKind.Drift, spent.Total, $"{f.Section} {f.Key} off the prediction by {e.Relative:+0.#%;-0.#%}")
-                            { Key = f.Key, Predicted = f.Predicted, Observed = f.Observed, Tolerance = f.Tolerance });
-                    }
-                    else
-                        list.Add(new Interrupt(InterruptKind.Deviation, dt, $"{f.Key} changed outside the activity")
-                            { Key = f.Key, Predicted = f.Predicted, Observed = f.Observed, Tolerance = f.Tolerance });
-                }
+                foreach (var f in check.Flows) Compare(f, baseKey, row, spent, clean);
                 stalled = check.Stops.Any();
                 foreach (var stop in check.Stops)
                     list.Add(new Interrupt(InterruptKind.Milestone, stop.Hours, stop.Event switch
@@ -321,6 +353,16 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                     }));
             }
         }
+
+        // Even when the foreground activity is unknown, the passive clocks kept running.
+        passive ??= lanes?.Check(b, w, _o.Tolerance, _o.Search.Loop.OfflineCapHours);
+        double passiveOffline = Math.Min(dt, SaveClock.Spent(b, w).Values.Sum(t => t.Offline));
+        if (passive is not null)
+            foreach (var f in passive.Flows)
+            {
+                bool ranch = f.Section is "ranch" or "xp";
+                Compare(f, ranch ? "ranching" : "farming", ranch ? RanchLane.LaneId : "plots", new TimeSpent(dt - passiveOffline, passiveOffline), true);
+            }
 
         // The activity against the plan's.
         var plannedRow = RowAt(planned, dt);
@@ -383,8 +425,6 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         }
         // Items the plan reads (its activities' inputs, the goal's item) against the plan's own prediction: a change it does
         // not explain is the player's (bought, sold, made elsewhere).
-        var checkedKeys = list.Where(i => i.Key is not null && i.Kind is InterruptKind.Resync or InterruptKind.Drift or InterruptKind.Deviation)
-            .Select(i => i.Key!).ToHashSet(StringComparer.Ordinal);
         var reads = rates.Rows(b, skillKey).SelectMany(r => r.Costs.Keys).Append(goal is WorldGoal.Made m ? m.Item : null)
             .OfType<string>().Where(k => !checkedKeys.Contains(k) && !(_o.Search.Loop.IsFree?.Invoke(k) ?? false))
             .ToHashSet(StringComparer.Ordinal);
@@ -395,8 +435,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             var atNow = HorizonSearch.Evaluate(b, rates, upgrades, skillKey, goal, policy, _steps, _o.Search.Loop with { HorizonHours = dt }).Run.End;
             foreach (var item in reads.Order(StringComparer.Ordinal))
             {
-                double dp = Value(atNow.Bank, item) - Value(b.Bank, item), dx = Value(w.Bank, item) - Value(b.Bank, item);
+                double dp = Value(atNow.Bank, item) - Value(b.Bank, item) + (passive?.Bank(item) ?? 0);
+                double dx = Value(w.Bank, item) - Value(b.Bank, item);
                 double tol = Math.Max(Math.Max(_o.Tolerance * Math.Abs(dp), 1), 3 * Math.Sqrt(Math.Abs(dp)));
+                tol = Math.Max(tol, passive?.Tolerance(item) ?? 0);
                 if (Math.Abs(dx - dp) > tol)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"{item} {(dx > dp ? "+" : "")}{dx - dp:0.##} against the plan")
                         { Key = item, Predicted = dp, Observed = dx, Tolerance = tol });
@@ -413,8 +455,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // Rebase on the save: the steps still ahead from the observed state.
         _base = obs;
-        var offered = upgrades.Available(obs.World, _entity).Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
-        _steps = HorizonSearch.Remaining(_steps, _points, dt, u => offered.Contains(u.Id));
+        var offered = _steps.Any(s => s is SearchStep.Buy) ? upgrades.Ids(obs.World, _entity).ToHashSet(StringComparer.Ordinal) : null;
+        _steps = HorizonSearch.Remaining(_steps, _points, dt, u => offered?.Contains(u.Id) == true);
         Replay();
         bool replanned = false, switched = false;
         string? why = null;

@@ -155,6 +155,58 @@ public class FarmLaneTests
 
     private static double Bank(WorldRun r, string item) => r.End.Bank.TryGetValue(item, out var f) ? f.Value : 0;
 
+    private sealed class Cooking : IWorldRates
+    {
+        public string SkillEntity(string key) => "cook";
+        public int TechniqueCap(string id) => 1;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) =>
+            [new("stew", "Stew", true, 1, 100, 100, new Dictionary<string, double>(), new Dictionary<string, double> { ["veg"] = 10 })];
+    }
+
+    [Fact]
+    public void The_check_runs_automatic_harvests_beside_the_action_and_counts_the_product_once()
+    {
+        var w = World(Empty("crop", autoHarvest: true), ("veg", 6), ("wine", 1));
+        var p = w.Plots["P1"] with { State = FarmingPlotSave.Growing, Recipe = "crop", Due = w.Time.AddHours(0.5) };
+        w = w with { Plots = w.Plots.SetItem("P1", p) };
+        var to = w with
+        {
+            Time = w.Time.AddHours(1), Xp = w.Xp.Add("cook", new Flow(100)),
+            Bank = w.Bank.SetItem("veg", new Flow(1)).SetItem("wine", new Flow(0)),
+            Statistics = w.Statistics.Add(Farming + "ItemGained|veg", 5).Add(Farming + "RecipeHarvested|crop", 1),
+        };
+        var check = ProgressCheck.Of(w, to, new Cooking(), "cook", "stew", null, lanes: new SaveLanes(new Rates(), null))!;
+        Assert.Contains(check.Run.Events, e => e.Event is PlotHarvested { Auto: true });
+        Assert.Empty(check.Stops);
+        Assert.Equal(100, check.Run.End.Xp["cook"].Value, 8);
+        Assert.Equal(-5, check.Flows.Single(f => f.Key == "veg").Predicted, 8);
+        Assert.All(check.Flows.Concat(check.Passive!.Flows), f => Assert.True(f.Within, f.ToString()));
+    }
+
+    [Fact]
+    public void Manual_harvests_can_wait_or_happen_later_without_hiding_a_wrong_yield()
+    {
+        var w = World(Empty("crop"), ("veg", 100), ("seed", 100));
+        var p = w.Plots["P1"] with { State = FarmingPlotSave.Grown, Recipe = "crop", Product = "veg", ProductQuantity = 5 };
+        w = w with { Plots = w.Plots.SetItem("P1", p) };
+        var lanes = new SaveLanes(new Rates(), null);
+        var later = w with { Time = w.Time.AddHours(7) };
+        var waiting = lanes.Check(w, later);
+        Assert.Equal(0, waiting.Bank("veg"));
+        Assert.Equal(0, waiting.Bank("seed"));
+        Assert.Equal(10, waiting.Tolerance("veg")); // one possible doubled harvest, not three cycles
+        var after = later with
+        {
+            Time = later.Time.AddMinutes(2), Plots = later.Plots.SetItem("P1", Empty("crop")),
+            Statistics = w.Statistics.Add(Farming + "RecipeHarvested|crop", 1).Add(Farming + "ItemGained|veg", 10),
+        };
+        var picked = lanes.Check(later, after);
+        Assert.Equal(10, picked.Bank("veg"));
+        Assert.True(Assert.Single(picked.Flows).Within);
+        var error = after with { Statistics = after.Statistics.SetItem(Farming + "ItemGained|veg", 100) };
+        Assert.False(Assert.Single(lanes.Check(later, error).Flows).Within);
+    }
+
     // Online: planted at once, harvested and replanted every 2 h; products × (1 + doubling), XP per harvest, seeds per planting.
     [Fact]
     public void Crop_cycles_harvest_by_harvest_online()

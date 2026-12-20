@@ -13,7 +13,7 @@ namespace Melvor.Core.Tests;
 /// </summary>
 public class InterruptGateTests(ITestOutputHelper output)
 {
-    private sealed record Env(WorldPlanRates Rates, SaveWatcher Watch, List<string> Keys) : IDisposable
+    private sealed record Env(WorldPlanRates Rates, SaveWatcher Watch, List<string> Keys, SaveLanes Lanes) : IDisposable
     {
         public void Dispose() => Watch.Dispose();
     }
@@ -29,7 +29,8 @@ public class InterruptGateTests(ITestOutputHelper output)
         var combat = new CombatView(lk, enemies, watch);
         var sim = new SimView(lk, watch, combat, enemies) { Calc = calc };
         var planner = new PlannerView(lk, watch, calc, view, sim, new MasteryView(lk, watch, enemies), combat);
-        return new Env(new WorldPlanRates(planner, new PlanRequestDto([])), watch, CalcView.SkillKeys.Select(k => k.Key).ToList());
+        return new Env(new WorldPlanRates(planner, new PlanRequestDto([])), watch, CalcView.SkillKeys.Select(k => k.Key).ToList(),
+            new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)));
     }
 
     private static IEnumerable<(string File, Observation Obs)> History(Env env)
@@ -56,7 +57,7 @@ public class InterruptGateTests(ITestOutputHelper output)
             var spent = SaveClock.Spent(a.World, b.World, e);
             // A gap the game replayed: an hour or more, nearly all of it offline on this activity.
             if (spent.Total < 1 || spent.Offline < 0.9 * spent.Total) continue;
-            var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant)!;
+            var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant, lanes: env.Lanes)!;
             var xp = c.Flows.Single(f => f.Section == "xp");
             output.WriteLine($"{file}: {key} {row}, {spent.Offline:F2} h offline + {spent.Online:F2} h online: XP predicted {xp.Predicted:F0}, " +
                 $"observed {xp.Observed:F0} ({(xp.Observed - xp.Predicted) / xp.Predicted:+0.00%;-0.00%}, ±{xp.Tolerance / Math.Abs(xp.Predicted):0.0%})" +
@@ -86,6 +87,7 @@ public class InterruptGateTests(ITestOutputHelper output)
             var opts = new TrackerOptions
             {
                 DriftLogPath = log,
+                Lanes = () => env.Lanes,
                 Search = new SearchOptions { Budget = TimeSpan.FromSeconds(1), Loop = new LoopOptions { IsFree = _ => true } },
             };
             var t = new PlanTracker(env.Rates, new ShopUpgrades(TestEnv.Data), key, goal, new FastestPolicy(), opts);
