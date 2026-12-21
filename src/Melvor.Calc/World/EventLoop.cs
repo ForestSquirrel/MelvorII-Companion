@@ -14,6 +14,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
 {
     public double Hours => To - From;
     public bool Running => RowId is not null;
+    public string? EnemyId { get; init; }
 }
 
 /// <summary>
@@ -34,7 +35,8 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
         foreach (var s in Stretches)
         {
             if (s.Hours <= 0 && s.Actions <= 0) continue;
-            if (list.Count > 0 && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant && a.Online == s.Online)
+            if (list.Count > 0 && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
+                && a.EnemyId == s.EnemyId && a.Online == s.Online)
             {
                 double hours = a.Hours + s.Hours;
                 list[^1] = a with
@@ -911,7 +913,7 @@ public static class EventLoop
             if (perHour * hours is var q and > 0) currencies = currencies.SetItem(id, new Flow(Value(currencies, id) + q, perHour));
         counter += GoalRate(goal, row, entity) * hours * (goal is WorldGoal.Actions or WorldGoal.Made ? 1 : 0);
         stretches.Add(new WorldStretch(skillKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
-            row.ActionsPerHour > 0 ? actions : 0, gives, costs, online));
+            row.ActionsPerHour > 0 ? actions : 0, gives, costs, online) { EnemyId = row.EnemyId });
         var astrology = s.Astrology;
         if (row.KnowledgePerHour > 0)
         {

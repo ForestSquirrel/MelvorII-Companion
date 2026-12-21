@@ -44,9 +44,15 @@ public static class AuroraRules
     public static (SimAurora? Aurora, ModifierSet WithBonuses) Sim(GameData data, string entity, ModifierSet mods, PlayerState? state)
     {
         if (For(data, entity) is not { } ev || !RequirementsMet(data, ev, mods.Guild, state)) return (null, mods);
-        var with = new ModifierSet();
-        with.AddEntries(mods);
-        if (ev.Json.TryGetProperty("Bonuses", out var b)) with.Add(new ModifierSource("Aurora", ev.DisplayName ?? ev.Id), b);
-        return (new SimAurora(ev.Id, ev.DisplayName ?? ev.Id, ActionCtx.Num(ev.Json, "Chance"), (int)ActionCtx.Num(ev.Json, "Charges")), with);
+        return (new SimAurora(ev.Id, ev.DisplayName ?? ev.Id, ActionCtx.Num(ev.Json, "Chance"), (int)ActionCtx.Num(ev.Json, "Charges")), Apply(ev, mods));
+    }
+
+    /// <summary>Apply a known active event without rolling a new one or changing the cached modifiers.</summary>
+    public static ModifierSet Apply(GameObject ev, ModifierSet mods)
+    {
+        var copy = new ModifierSet();
+        copy.AddEntries(mods);
+        if (ev.Json.TryGetProperty("Bonuses", out var b)) copy.Add(new ModifierSource("Aurora", ev.DisplayName ?? ev.Id), b);
+        return copy;
     }
 }

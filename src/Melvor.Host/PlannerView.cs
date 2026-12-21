@@ -198,7 +198,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// The planner's rates for a what-if snapshot (EVENT_WORLD_MODEL Phase 6): rows read the snapshot's shop purchases,
     /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
     /// </summary>
-    internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req)
+    internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -209,7 +209,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus);
     }
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
@@ -259,7 +259,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     }
 
     /// <summary>Ammo (arrows, bolts, knives…): equipment with an ammo type, spent as it is used.</summary>
-    private bool Ammo(string itemId) =>
+    internal bool Ammo(string itemId) =>
         lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
         && c.TryGetProperty("MelvorBase:Equipment", out var eq) && eq.ValueKind == System.Text.Json.JsonValueKind.Object
         && Melvor.Calc.ActionCtx.Str(eq, "AmmoType") is not null;
@@ -704,7 +704,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         IReadOnlySet<string> bestFor,
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
-        IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null) : IPlanRates
+        IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null, string? observedBonus = null) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -746,7 +746,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (skillKey == "ranching") return _rows[key] = RanchRow(xp) is { } rr ? [rr] : [];
             // A consumable toolbelt item a row requires (a Sightings Log for a Fallen Star) is an input like any other, not a lock.
             var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal), canEquip: item => Consumable(lk, item));
-            var table = calc.Table(skillKey, Opts(options), who, world);
+            var table = calc.Table(skillKey, Opts(options), who, world, observedBonus);
             if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
             var rows = table is null ? [] : table.Rows.Select(r =>
             {
@@ -769,7 +769,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     // Not a row that can't be done without the item (a Fallen Star without its Sightings Log).
                     string? type = calc.SourceType(skillKey);
                     withTools.RemoveWhere(id => type is not null && RequiredTools(type, id, entity).Any());
-                    if (withTools.Count > 0 && calc.Table(skillKey, Opts(bare), who, world) is { } plain)
+                    if (withTools.Count > 0 && calc.Table(skillKey, Opts(bare), who, world, observedBonus) is { } plain)
                         rows.AddRange(plain.Rows.Where(r => withTools.Contains(r.Id))
                             .Select(r => ToRow(r) with { Name = r.Name + " (no consumables)", Variant = PlanRow.NoPotion }));
                 }
@@ -1283,10 +1283,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         private PlanCombatSpot Spot(TrainSpotDto spot, string key)
         {
-            if (spot.Run is not { } run) return new PlanCombatSpot(spot.XpBySkill, key) { Enemy = spot.Enemy.Name };
+            if (spot.Run is not { } run) return new PlanCombatSpot(spot.XpBySkill, key) { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id };
             var gives = run.DropsPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-            return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food)) { Enemy = spot.Enemy.Name };
+            return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food))
+                { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id, KillsPerHour = run.KillsPerHour };
         }
 
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,

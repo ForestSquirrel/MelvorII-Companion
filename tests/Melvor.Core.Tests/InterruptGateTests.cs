@@ -1,3 +1,4 @@
+using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Saves;
 using Melvor.Host;
@@ -69,13 +70,67 @@ public class InterruptGateTests(ITestOutputHelper output)
     }
 
     [SaveFact]
+    public void Replaying_fights_counts_only_the_kills_earned_since_the_first_save()
+    {
+        using var env = Setup();
+        var saves = History(env).Select(x => x.Obs).ToList();
+        var fights = new CombatObservations(TestEnv.Data);
+        int intervals = 0;
+        for (int i = 0; i + 1 < saves.Count; i++)
+        {
+            var first = saves[i];
+            if (first.Combat is not { Enemy: { } enemy, Dungeon: null, Paused: false } activity) continue;
+            int end = i;
+            while (end + 1 < saves.Count && saves[end + 1].Combat == activity) end++;
+            double baseline = WorldCombat.Kills(first.World, enemy);
+            double goal = WorldCombat.Kills(saves[end].World, enemy) - baseline;
+            if (goal <= 0 || fights.Rates(first.World, activity) is not { } fight) continue;
+            Assert.Equal(WorldCombat.EnemyPrefix + enemy, first.RowId);
+            var tracker = new PlanTracker(new ReplayRates(fight.Row), new AnyUpgrades(), first.RowId!,
+                new WorldGoal.Actions(goal), new FastestPolicy(), new TrackerOptions
+                {
+                    Fight = fights.Rates,
+                    Search = new SearchOptions { Loop = new LoopOptions { IsFree = _ => true } },
+                });
+            tracker.Adopt(first, []);
+            Assert.Equal(0, tracker.KillsDone);
+            for (int j = i + 1; j <= end; j++)
+            {
+                var s = saves[j];
+                var report = tracker.Observe(s);
+                double kills = WorldCombat.Kills(s.World, enemy) - baseline;
+                Assert.Equal(kills, tracker.KillsDone);
+                Assert.Equal(kills >= goal, tracker.Complete);
+                if (report.Interrupts.FirstOrDefault(x => x.Key == enemy && x.Predicted is not null) is { } pace)
+                {
+                    Assert.Equal(WorldCombat.Kills(s.World, enemy) - WorldCombat.Kills(saves[j - 1].World, enemy), pace.Observed);
+                    Assert.True(pace.Predicted > 0);
+                    intervals++;
+                }
+                output.WriteLine($"{s.World.Time:u} {enemy} {kills}/{goal}, {report.PlanHours:F3} h left, {tracker.Drift.Count} drift entries");
+            }
+            Assert.Equal(0, tracker.Run!.Hours);
+            i = end;
+        }
+        output.WriteLine($"{intervals} uninterrupted fight intervals checked");
+    }
+
+    // Keep the observed fight as the planned row. Replaying a backup never optimizes with the live save's gear.
+    private sealed class ReplayRates(PlanRow row) : IWorldRates
+    {
+        public string? SkillEntity(string key) => WorldCombat.Entity(key);
+        public int TechniqueCap(string id) => 1;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => [row];
+    }
+
+    [SaveFact]
     public void Replaying_the_save_history_tracks_the_plan()
     {
         using var env = Setup();
         var saves = History(env).ToList();
         // The skill the history trains most often, +5 levels from the first save.
         // (None trained, as in a recording of combat only: Runecrafting, watched while the player does something else.)
-        var skill = saves.Where(s => s.Obs.RowId is not null).GroupBy(s => s.Obs.Entity!).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key
+        var skill = saves.Where(s => s.Obs is { RowId: not null, Combat: null }).GroupBy(s => s.Obs.Entity!).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key
             ?? "MelvorBase:Runecrafting";
         string key = env.Keys.First(k => env.Rates.SkillEntity(k) == skill);
         var first = saves[0].Obs.World;

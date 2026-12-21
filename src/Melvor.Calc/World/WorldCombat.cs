@@ -26,7 +26,11 @@ public static class WorldCombat
     /// </summary>
     public const string EnemyPrefix = "enemy:";
 
-    private const string Hitpoints = "MelvorBase:Hitpoints";
+    internal const string Hitpoints = "MelvorBase:Hitpoints";
+
+    /// <summary>Lifetime kills of a particular enemy, including kills before the current plan.</summary>
+    public static double Kills(WorldSnapshot w, string enemy) =>
+        w.Statistics.GetValueOrDefault(CombatFight.Entity + "EnemyKilled" + WorldSnapshot.StatisticKeySeparator + enemy);
 
     public static string? Entity(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ? Hitpoints : Skills.FirstOrDefault(s => s.Key == key).Entity;
 
@@ -48,7 +52,7 @@ public static class WorldCombat
         return rows;
     }
 
-    private static PlanRow? Fight(PlanCombatSource f, string? variant)
+    internal static PlanRow? Fight(PlanCombatSource f, string? variant)
     {
         if (!(f.KillsPerHour > 0)) return null;
         var others = f.XpPerHour.Where(kv => kv.Key != Hitpoints && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
@@ -57,6 +61,7 @@ public static class WorldCombat
             f.Costs, variant)
         {
             XpTo = others,
+            EnemyId = f.EnemyId,
             Eats = f.FoodHp is { PerHour: > 0 } food ? food : null,
         };
     }
@@ -79,10 +84,11 @@ public static class WorldCombat
         if (!(own > 0)) return null;
         var others = spot.XpPerHour.Where(kv => kv.Key != entity && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         string name = (spot.Enemy ?? "Training spot") + (variant == Stocked ? " (with the bank's supplies)" : "");
-        return new PlanRow("fight:" + entity, name, true, 0, own, 0,
+        return new PlanRow("fight:" + entity, name, true, 0, own, spot.KillsPerHour,
             spot.Gives ?? new Dictionary<string, double>(), spot.Costs ?? new Dictionary<string, double>(), variant)
         {
             XpTo = others,
+            EnemyId = spot.EnemyId,
             Eats = spot.FoodHp is { PerHour: > 0 } f ? f : null,
         };
     }

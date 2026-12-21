@@ -77,12 +77,17 @@ public static class SaveClock
 /// <summary>What the player was doing at a save: the entity and the calculator row (null: none, or not a known row).</summary>
 public sealed record Observation(WorldSnapshot World, string? Entity, string? RowId, string? Variant = null)
 {
+    public CombatActivity? Combat { get; init; }
+
     /// <summary>
     /// The save's active action as a row: the entity by the header's skill name, the row by name (Agility: the course and
     /// path the save reads).
     /// </summary>
     public static Observation Of(SaveFile save, WorldSnapshot world, IWorldRates rates, IEnumerable<string> skillKeys)
     {
+        if (save.ReadCombatActivity() is { } fight)
+            return new Observation(world, CombatFight.Entity, fight.Enemy is { } id ? WorldCombat.EnemyPrefix + id : null)
+                { Combat = fight };
         string name = save.Header.ActiveEntityName?.Trim() ?? "";
         string action = save.Header.ActiveActionName?.Trim() ?? "";
         foreach (var key in skillKeys)
@@ -130,6 +135,8 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
     {
         if (rates.SkillEntity(skillKey) is not { } entity) return null;
         var spent = SaveClock.Has(to, entity) ? SaveClock.Spent(from, to, entity) : new TimeSpent(Math.Max(0, (to.Time - from.Time).TotalHours), 0);
+        var aurora = ObservedAurora.From(from, entity);
+        if (aurora is not null) rates = rates.ForObservation(entity);
         var row = rates.Rows(from, skillKey).FirstOrDefault(r => r.RowId == rowId && r.Variant == variant)
             ?? rates.Rows(from, skillKey).FirstOrDefault(r => r.RowId == rowId);
         if (row is null) return null;
@@ -147,6 +154,7 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
         }
         var passive = lanes?.Begin(from, to);
         if (passive is not null) o = o with { Lanes = passive.Lanes };
+        if (aurora is not null) o = o with { Lanes = [.. o.Lanes, aurora] };
         var run = EventLoop.Run(from, rates, skillKey, new WorldGoal.Xp(entity, 1e18), new HoldPolicy(rowId, variant), o);
         passive?.Finish(run, share, o.OfflineCapHours);
 
@@ -213,6 +221,8 @@ public sealed record TrackerOptions
     public string? DriftLogPath { get; init; }
     /// <summary>Passive lanes run while checking the observed activity, independently of planning assumptions.</summary>
     public Func<SaveLanes>? Lanes { get; init; }
+    /// <summary>A fight with the observed loadout. Never runs a training spot or equipment search.</summary>
+    public Func<WorldSnapshot, CombatActivity, ObservedFight?>? Fight { get; init; }
     /// <summary>True when the host already counted equipped consumables in observed bank quantities.</summary>
     public bool Stocked { get; init; }
 
@@ -249,6 +259,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 {
     private readonly TrackerOptions _o = options ?? new TrackerOptions();
     private readonly string _entity = rates.SkillEntity(skillKey) ?? throw new ArgumentException($"unknown skill {skillKey}", nameof(skillKey));
+    private readonly string? _enemy = WorldCombat.EnemyOf(skillKey);
+    private double _initialKills;
     private readonly List<DriftEntry> _drift = [];
     private Observation? _base;
     private IReadOnlyList<SearchStep> _steps = [];
@@ -261,11 +273,27 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public WorldRun? Run => _run;
     public IReadOnlyList<DriftEntry> Drift => _drift;
     public int Searches { get; private set; }
+    public bool Complete => _base is { } current && Met(current.World);
+    public double? TargetKills => _enemy is not null && goal is WorldGoal.Actions a ? a.Count : null;
+    public double? KillsDone => TargetKills is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
+
+    private double Count(WorldSnapshot w) => _enemy is null ? 0 : Math.Max(0, WorldCombat.Kills(w, _enemy) - _initialKills);
+
+    // Actions is relative to the beginning of each simulated run. The user's target is relative
+    // to the very first observed save, even across a deviation or a long offline interval.
+    private WorldGoal Remaining(WorldSnapshot w) =>
+        TargetKills is { } target ? new WorldGoal.Actions(Math.Max(0, target - Count(w))) : goal;
+
+    private void Begin(Observation first)
+    {
+        _base = first;
+        if (_enemy is not null) _initialKills = WorldCombat.Kills(first.World, _enemy);
+    }
 
     /// <summary>The first plan, searched from the first save.</summary>
     public SyncReport Start(Observation first)
     {
-        _base = first;
+        Begin(first);
         var s = Solve(first.World);
         _steps = s.Steps;
         Replay();
@@ -275,7 +303,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     /// <summary>Starts from a plan already searched from <paramref name="first"/> (no second search).</summary>
     public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps)
     {
-        _base = first;
+        Begin(first);
         _steps = steps;
         Replay();
         return new SyncReport(first.World.Time, 0, [], Next(), false, false, null, Hours(_run!));
@@ -324,14 +352,29 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             list.Add(new Interrupt(InterruptKind.Gap, 0, $"{dt:0.##} h since the last save" + (offline > 0 ? $", {offline:0.##} h of it offline" : "")));
         }
 
-        bool same = obs.Entity == _base.Entity && obs.RowId == _base.RowId && obs.Variant == _base.Variant;
+        bool same = obs.Entity == _base.Entity && obs.RowId == _base.RowId && obs.Variant == _base.Variant && obs.Combat == _base.Combat;
         bool stalled = false;
         var lanes = _o.Lanes?.Invoke();
         LaneCheck? passive = null;
         // What the game did: the activity of the last save, held over the time it ran.
         // The last save's activity, of the plan's skill or of a skill the plan gathers with.
         string? baseKey = _base.Entity == _entity ? skillKey : _base.Entity is { } be ? rates.SkillKey(be) : null;
-        if (baseKey is not null && _base.Entity is { } baseEntity && _base.RowId is { } row)
+        ObservedFight? actual = null;
+        CombatCheck? combat = null;
+        if (_base.Combat is { Enemy: not null, Paused: false } activity && same)
+        {
+            actual = _o.Fight?.Invoke(b, activity);
+            if (actual is not null && ObservedAurora.From(b, CombatFight.Entity) is { } bonus
+                && SaveClock.Spent(b, w, CombatFight.Entity).Total is var duration && duration > bonus.Hours
+                && _o.Fight?.Invoke(b with { Auroras = b.Auroras.Remove(CombatFight.Entity) }, activity) is { } after)
+                actual = actual.UntilExpiry(bonus.Hours / duration, after);
+            if (actual is not null && CombatCheck.Of(_base, obs, actual, _o.Tolerance) is { } check)
+            {
+                combat = check;
+                foreach (var f in check.Flows) Compare(f, "combat", actual.Row.RowId, check.Spent, true);
+            }
+        }
+        else if (baseKey is not null && _base.Entity is { } baseEntity && _base.RowId is { } row)
         {
             var spent = SaveClock.Has(w, baseEntity) ? SaveClock.Spent(b, w, baseEntity) : new TimeSpent(dt, 0);
             // With another activity now, the time after the gap may have gone to it: only a short online stretch is still the old one's.
@@ -364,12 +407,44 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 Compare(f, ranch ? "ranching" : "farming", ranch ? RanchLane.LaneId : "plots", new TimeSpent(dt - passiveOffline, passiveOffline), true);
             }
 
+        // A player can stop or switch enemies immediately after finishing, before the next save.
+        if (WorldCombat.Entity(skillKey) is not null && Met(w))
+        {
+            if (!Complete) list.Add(new Interrupt(InterruptKind.Milestone, dt, "the goal is reached"));
+            _base = obs;
+            _steps = [];
+            _points = [];
+            _run = new WorldRun(w, w, [], [], true, 0);
+            return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), Next(), false, false, null, 0);
+        }
+
         // The activity against the plan's.
         var plannedRow = RowAt(planned, dt);
         // The skill the plan has running now: its own, or one it gathers an input with.
         string plannedEntity = StretchAt(planned, dt)?.Skill is { } pk && pk != skillKey ? rates.SkillEntity(pk) ?? _entity : _entity;
+        string? targetEnemy = plannedRow?.EnemyId ?? (plannedRow is null ? null : WorldCombat.EnemyOf(plannedRow.RowId));
         // A gap the activity stalled in is a milestone (above): the game could not follow the plan while closed.
         if (stalled && same) { }
+        else if (targetEnemy is not null)
+        {
+            if (obs.Combat?.Enemy != targetEnemy)
+            {
+                string doing = Local(obs.Combat?.Enemy ?? obs.Combat?.Dungeon ?? obs.Entity) ?? "nothing";
+                list.Add(new Interrupt(InterruptKind.Deviation, dt, $"doing {doing}; the plan says fight {plannedRow!.Name}"));
+            }
+            else if (obs.Combat.Paused)
+                list.Add(new Interrupt(InterruptKind.Deviation, dt, $"combat paused at {plannedRow!.Name}"));
+            else
+            {
+                if (!same || combat is null) actual = _o.Fight?.Invoke(w, obs.Combat);
+                if (goal is WorldGoal.Xp target && actual?.Xp(target.Skill) is 0)
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt, $"this loadout earns no {Local(target.Skill)} XP against {plannedRow!.Name}"));
+                else if (!same)
+                    list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {plannedRow!.Name} as planned"));
+                else if (CombatObservations.Setup(b) != CombatObservations.Setup(w))
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt, "the combat setup changed"));
+            }
+        }
         else if (obs.Entity != plannedEntity)
             list.Add(new Interrupt(InterruptKind.Deviation, dt, plannedEntity == _entity
                 ? $"doing {Local(obs.Entity) ?? "nothing"}; the plan trains {Local(_entity)}"
@@ -430,12 +505,17 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             .ToHashSet(StringComparer.Ordinal);
         // Only while on the plan's activity: off it, the activity deviation already says why its items moved differently.
         bool onPlan = !list.Any(i => i.Kind == InterruptKind.Deviation && i.What.StartsWith("doing ", StringComparison.Ordinal));
-        if (reads.Count > 0 && onPlan)
+        if (reads.Count > 0 && onPlan && (targetEnemy is null || combat is not null))
         {
-            var atNow = HorizonSearch.Evaluate(b, rates, upgrades, skillKey, goal, policy, _steps, _o.Search.Loop with { HorizonHours = dt }).Run.End;
+            var atNow = combat is null ? HorizonSearch.Evaluate(b, rates, upgrades, skillKey, Remaining(b), policy, _steps,
+                _o.Search.Loop with { HorizonHours = dt }).Run.End : null;
             foreach (var item in reads.Order(StringComparer.Ordinal))
             {
-                double dp = Value(atNow.Bank, item) - Value(b.Bank, item) + (passive?.Bank(item) ?? 0);
+                // A fight may be using a different weapon from the optimizer's. Account for the
+                // actual supply and loot counters before attributing an unexplained sale or purchase.
+                double dp = combat is null ? Value(atNow!.Bank, item) - Value(b.Bank, item)
+                    : combat.Flows.Where(f => f.Key == item).Sum(f => f.Section == "drop" ? f.Observed : -f.Observed);
+                dp += passive?.Bank(item) ?? 0;
                 double dx = Value(w.Bank, item) - Value(b.Bank, item);
                 double tol = Math.Max(Math.Max(_o.Tolerance * Math.Abs(dp), 1), 3 * Math.Sqrt(Math.Abs(dp)));
                 tol = Math.Max(tol, passive?.Tolerance(item) ?? 0);
@@ -490,21 +570,22 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private SearchResult Solve(WorldSnapshot w)
     {
         Searches++;
-        return HorizonSearch.Solve(w, rates, upgrades, skillKey, goal, policy, _o.Search);
+        return HorizonSearch.Solve(w, rates, upgrades, skillKey, Remaining(w), policy, _o.Search);
     }
 
     private void Replay()
     {
-        (_run, _points) = HorizonSearch.Evaluate(_base!.World, rates, upgrades, skillKey, goal, policy, _steps, _o.Search.Loop);
+        var w = _base!.World;
+        (_run, _points) = HorizonSearch.Evaluate(w, rates, upgrades, skillKey, Remaining(w), policy, _steps, _o.Search.Loop);
     }
 
     /// <summary>Hours to the goal of steps from a state: at the luck level when odds are given.</summary>
     private double Score(IReadOnlyList<SearchStep> steps, WorldSnapshot w)
     {
         if (_o.Search.Odds is { } odds)
-            return ForkLoop.Run(w, rates, odds, skillKey, goal, HorizonSearch.Follow(steps, policy, upgrades, _entity), _o.Search.Loop, _o.Search.Fork)
+            return ForkLoop.Run(w, rates, odds, skillKey, Remaining(w), HorizonSearch.Follow(steps, policy, upgrades, _entity), _o.Search.Loop, _o.Search.Fork)
                 .HoursAt(_o.Search.Luck);
-        return Hours(HorizonSearch.Evaluate(w, rates, upgrades, skillKey, goal, policy, steps, _o.Search.Loop).Run);
+        return Hours(HorizonSearch.Evaluate(w, rates, upgrades, skillKey, Remaining(w), policy, steps, _o.Search.Loop).Run);
     }
 
     private static double Hours(WorldRun r) => r.Reached ? r.Hours : double.PositiveInfinity;
@@ -547,13 +628,14 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private static PlanRow? RowAt(WorldRun run, double hours)
     {
         var s = StretchAt(run, hours);
-        return s is null ? null : new PlanRow(s.RowId!, s.Name ?? s.RowId!, true, 0, s.XpPerHour, 0, s.Gives, s.Costs, s.Variant);
+        return s is null ? null : new PlanRow(s.RowId!, s.Name ?? s.RowId!, true, 0, s.XpPerHour, 0, s.Gives, s.Costs, s.Variant) { EnemyId = s.EnemyId };
     }
 
     private bool Met(WorldSnapshot w) => goal switch
     {
         WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
+        WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
         WorldGoal.Made m => false,
         _ => false,
     };

@@ -14,6 +14,9 @@ public interface IWorldRates
     /// <summary>The skill's rows for the player in <paramref name="world"/>.</summary>
     IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey);
 
+    /// <summary>Use the saved timed bonus of the activity being checked. Ordinary plans keep their usual rates.</summary>
+    IWorldRates ForObservation(string entity) => this;
+
     /// <summary>An Agility technique's level cap (1 when unknown).</summary>
     int TechniqueCap(string techniqueId);
 

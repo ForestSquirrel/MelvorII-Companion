@@ -114,8 +114,13 @@ public class WorldViewTests(ITestOutputHelper output)
         output.WriteLine($"{r.BestHours:F2} h: " + string.Join(", ", r.Stretches.Select(s => $"{s.Name} {s.From:F2}-{s.To:F2}")));
         Assert.True(r.Reached, r.OutOfReach);
         Assert.Contains(r.Stretches, s => s.Kind == "run" && s.RowId == "fight:MelvorBase:Attack");
-        // Combat plans are not followed yet (the save checks know skilling activities only).
-        Assert.False(r.Tracking);
+        Assert.True(r.Tracking);
+        var tracked = w.Track();
+        Assert.True(tracked.Tracking);
+        Assert.Equal("attack", tracked.Skill);
+        Assert.Equal(skill.Level + 1, tracked.TargetLevel);
+        Assert.Null(tracked.TargetKills);
+        Assert.NotNull(tracked.Next);
     }
 
     [SaveFact]
@@ -128,6 +133,14 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.True(r.Reached, r.OutOfReach);
         Assert.Equal(100, r.Kills);
         Assert.Contains(r.Stretches, s => s.Kind == "run" && s.RowId == "enemy:MelvorBase:Golbin");
+        Assert.True(r.Tracking);
+        var tracked = w.Track();
+        Assert.True(tracked.Tracking);
+        Assert.Equal(r.SkillName, tracked.SkillName);
+        Assert.Null(tracked.TargetLevel);
+        Assert.Equal(100, tracked.TargetKills);
+        Assert.Equal(0, tracked.KillsDone);
+        Assert.Equal(r.BestHours!.Value, tracked.PlanHours!.Value, 6);
         Assert.Throws<InvalidOperationException>(() => w.Start(new WorldPlanRequestDto("kills", Enemy: "MelvorBase:NoSuchEnemy", Kills: 1)));
     }
 }

@@ -77,6 +77,8 @@ public sealed record WorldSnapshot
     public ImmutableSortedSet<string> Pets { get; init; } = ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
     /// <summary>Constellation id → unlocked nodes and knowledge.</summary>
     public ImmutableSortedDictionary<string, ConstellationNodes> Astrology { get; init; } = Empty<ConstellationNodes>();
+    /// <summary>Active and held Auroras, including the partial minute until the next charge.</summary>
+    public ImmutableSortedDictionary<string, RareEventsState> Auroras { get; init; } = Empty<RareEventsState>();
     /// <summary>The lit Firemaking bonfire, if any.</summary>
     public string? Bonfire { get; init; }
     /// <summary>Skill entity id → Mastery Guild standing (a range when some conditions are not read).</summary>
@@ -138,6 +140,7 @@ public sealed record WorldSnapshot
         v.Map("shop", a.ShopPurchases, b.ShopPurchases);
         v.Set("pets", a.Pets, b.Pets);
         v.Map("astrology", a.Astrology, b.Astrology);
+        v.Map("aurora", a.Auroras, b.Auroras);
         v.Value("bonfire", a.Bonfire, b.Bonfire);
         v.Map("guild", a.Guild, b.Guild);
         v.Map("guildtask", a.GuildTasks, b.GuildTasks);
@@ -212,6 +215,7 @@ public sealed record WorldSnapshot
             ShopPurchases = Sorted(save.ReadShopPurchases()),
             Pets = save.ReadUnlockedPets().ToImmutableSortedSet(StringComparer.Ordinal),
             Astrology = Sorted(save.ReadAstrology()),
+            Auroras = Sorted(save.ReadRareEvents().Where(e => e.EventId is not null).Select(e => KeyValuePair.Create(e.EntityId, e))),
             Bonfire = save.ReadActiveBonfire(),
             Guild = Sorted(guild.Select(g => KeyValuePair.Create(g.Skill, GuildRank.From(MasteryGuild.Standing(g))))),
             GuildTasks = Sorted(tasks.Values.SelectMany(t => t).Where(t => t.Value is { Progress: > 0 } or { GoalComplete: true } or { TriggerMet: true })),

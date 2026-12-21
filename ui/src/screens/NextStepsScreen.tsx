@@ -638,6 +638,11 @@ function TrackCard() {
     };
   }, []);
   if (!track?.tracking) return null;
+  const complete = track.status === "complete";
+  const goal =
+    track.targetKills != null
+      ? `${track.skillName} · ${formatNumber(track.killsDone ?? 0)} / ${formatNumber(track.targetKills)} kills`
+      : `${track.skillName} to ${track.targetLevel}`;
   const status =
     track.status === "ahead"
       ? `Ahead by ${hrs(track.aheadHours)}`
@@ -650,11 +655,12 @@ function TrackCard() {
     <section className="planner-card next-track" data-help="next.track">
       <div className="planner-card-head">
         <h3>
-          Following: {track.skillName} to {track.targetLevel}
+          {complete ? "Completed" : "Following"} · {goal}
         </h3>
         <button
           type="button"
           className="btn btn--ghost btn--small"
+          data-help="next.stop"
           onClick={() =>
             void api
               .worldTrackStop()
@@ -662,14 +668,15 @@ function TrackCard() {
               .then(setTrack)
           }
         >
-          Stop following
+          {complete ? "Dismiss" : "Stop following"}
         </button>
       </div>
       <div className="next-do">
-        <div className="next-do-k">Now</div>
-        <div className="next-do-v">{track.next ?? "—"}</div>
+        <div className="next-do-k">{complete ? "Result" : "Now"}</div>
+        <div className="next-do-v">{complete ? "Goal reached" : track.next ?? "—"}</div>
         <div className="next-do-sub">
-          {status} · {hrs(track.planHours)} left · {track.saves} saves checked
+          {complete ? "" : `${status} · ${hrs(track.planHours)} left · `}
+          {track.saves} {track.saves === 1 ? "save" : "saves"} checked
           {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
         </div>
       </div>

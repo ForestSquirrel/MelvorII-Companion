@@ -10,7 +10,7 @@ namespace Melvor.Host;
 /// <em>shape</em> (everything but time, levels, bank, currencies, technique XP, plots and pastures), so moving along a plan
 /// reuses the planner's per-level row cache, and only a what-if (an upgrade) builds a new one.
 /// </summary>
-internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request) : IWorldRates
+internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null) : IWorldRates
 {
     private readonly ConcurrentDictionary<string, PlanRatesWorld> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTableCache _shapes = new();
@@ -21,6 +21,15 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     /// <summary>Rates contexts built so far (one per snapshot shape).</summary>
     public int Contexts => _byShape.Count;
+
+    /// <summary>Discard what-if contexts and old statistics after a solve or save. Foods and technique caps use the root.</summary>
+    internal void Retain(WorldSnapshot current)
+    {
+        string shape = _shapes.Get(current, Shape);
+        string? root = _first is null ? null : _shapes.Get(_first, Shape);
+        foreach (string key in _byShape.Keys)
+            if (key != shape && key != root) _byShape.TryRemove(key, out _);
+    }
 
     public string? SkillEntity(string skillKey) => CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity ?? WorldCombat.Entity(skillKey);
 
@@ -34,6 +43,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) => For(world).Rows(world, skillKey);
 
+    public IWorldRates ForObservation(string entity) => new WorldPlanRates(planner, request, entity);
+
     private WorldSnapshot? _first;
 
     private PlanRatesWorld For(WorldSnapshot? world)
@@ -41,7 +52,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         world ??= _first ?? throw new InvalidOperationException("No snapshot seen yet.");
         _first ??= world;
         string shape = _shapes.Get(world, Shape);
-        return _byShape.GetOrAdd(shape, _ => new PlanRatesWorld(planner.RatesFor(world, request), skillKeys: CalcView.SkillKeys.Select(s => s.Key)));
+        return _byShape.GetOrAdd(shape, _ =>
+        {
+            string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
+            return new PlanRatesWorld(planner.RatesFor(world, request, bonus), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
+        });
     }
 
     /// <summary>The snapshot without what a plan moves: two snapshots of one shape give the same rows at the same levels.</summary>

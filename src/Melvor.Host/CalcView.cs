@@ -58,7 +58,8 @@ public sealed record RateEntry(string Skill, string RowId, string Name, bool Unl
 /// <summary>Skill calculators fed by the synced save's modifiers, as generic tables for the UI.</summary>
 internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 {
-    private (SaveFile? Save, WorldSnapshot? World)? _live;
+    private sealed record LiveSnapshot(SaveFile Save, WorldSnapshot World);
+    private LiveSnapshot? _live;
     private readonly ConditionalWeakTable<WorldSnapshot, Player> _players = new();
     private ModifierSet? _noSave;
 
@@ -91,16 +92,15 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     }
 
     /// <summary>The synced save as a world snapshot (null without a save), rebuilt only when a new save read arrives.</summary>
-    public WorldSnapshot? Live
+    public WorldSnapshot? Live => save?.Current is { } current ? Snapshot(current) : null;
+
+    /// <summary>Keep the snapshot paired with that exact read, even if a newer save arrives during a job.</summary>
+    internal WorldSnapshot Snapshot(SaveFile current)
     {
-        get
-        {
-            var current = save?.Current;
-            if (_live is { } l && ReferenceEquals(l.Save, current)) return l.World;
-            var world = current is null ? null : WorldSnapshot.FromSave(current, lk.Data);
-            _live = (current, world);
-            return world;
-        }
+        if (_live is { } l && ReferenceEquals(l.Save, current)) return l.World;
+        var world = WorldSnapshot.FromSave(current, lk.Data);
+        _live = new LiveSnapshot(current, world);
+        return world;
     }
 
     /// <summary>Modifiers and player state of a snapshot (the live one by default), derived once per snapshot.</summary>
@@ -328,7 +328,9 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
     /// <param name="stateOverride">A what-if player (the planner's later levels) for levels and unlocks; modifiers stay the snapshot's.</param>
     /// <param name="world">The snapshot to compute from (a what-if); null: the live save's.</param>
-    public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options, PlayerState? stateOverride = null, WorldSnapshot? world = null)
+    /// <param name="observedBonus">Only for a replay of an already active timed bonus on the save's training clock.</param>
+    public CalcTableDto? Table(string key, IReadOnlyDictionary<string, string?> options, PlayerState? stateOverride = null, WorldSnapshot? world = null,
+        string? observedBonus = null)
     {
         var skill = Skills.FirstOrDefault(s => s.Key == key);
         if (skill.Entity is null) return null;
@@ -338,6 +340,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         var tbOver = ToolbeltOverride(options);
         if (tbOver is not null && w is not null)
             mods = Load(w.WithToolbelt(skill.Entity, tbOver)).Mods;
+        if (observedBonus is not null && lk.Data.Get("RareBonusesEvent", observedBonus) is { } bonus)
+            mods = AuroraRules.Apply(bonus, mods);
         int level = Level(state, skill.Entity);
         var notModelled = new List<string>();
         var notes = new List<string>();

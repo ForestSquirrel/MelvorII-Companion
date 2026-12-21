@@ -2149,8 +2149,11 @@ export interface WorldTrack {
   skill?: string;
   skillName?: string;
   targetLevel?: number;
+  /** Kill plans count only defeats of this enemy since the first save of the plan. */
+  targetKills?: number;
+  killsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

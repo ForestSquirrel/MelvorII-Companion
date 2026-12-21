@@ -160,6 +160,9 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     /// <summary>HP a fight eats per hour; the world model picks the food (the bank's, or one it can make).</summary>
     public PlanFoodNeed? Eats { get; init; }
 
+    /// <summary>Stable target of a fight, including a combat skill's chosen training spot.</summary>
+    public string? EnemyId { get; init; }
+
     /// <summary>Knowledge earned by studying this constellation.</summary>
     public double KnowledgePerHour { get; init; }
 }
@@ -194,6 +197,8 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 {
     /// <summary>The enemy fought there (a display name), when known.</summary>
     public string? Enemy { get; init; }
+    public string? EnemyId { get; init; }
+    public double KillsPerHour { get; init; }
 
     /// <summary>
     /// The same spot with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when the

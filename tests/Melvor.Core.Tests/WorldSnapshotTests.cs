@@ -202,6 +202,7 @@ public class WorldSnapshotTests
         Assert.Equal(save.ReadShopPurchases().OrderBy(k => k.Key, StringComparer.Ordinal), s.ShopPurchases);
         Assert.Equal(save.ReadUnlockedPets().Order(StringComparer.Ordinal), s.Pets.ToList());
         Assert.Equal(save.ReadActiveBonfire(), s.Bonfire);
+        Assert.Equal(save.ReadRareEvents().Where(e => e.EventId is not null).OrderBy(e => e.EntityId, StringComparer.Ordinal), s.Auroras.Values);
         Assert.Equal(save.ReadAgilityTechniques().Count, s.Techniques.Count);
         Assert.Equal(save.ReadFarmingPlots().Count, s.Plots.Count);
         Assert.Equal(save.ReadRanching().Count, s.Pastures.Count);

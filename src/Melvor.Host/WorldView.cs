@@ -77,7 +77,7 @@ public sealed record WorldInterruptDto(string Kind, double Hours, string What, d
 /// </summary>
 public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillName, int? TargetLevel, string? Next, string Status, double? AheadHours,
     double? PlanHours, double? ExpectedHours, string? LastSave, IReadOnlyList<WorldInterruptDto> Interrupts, bool Replanned, bool Switched,
-    string? Why, int Saves, int DriftEntries, string? DriftLog);
+    string? Why, int Saves, int DriftEntries, string? DriftLog, double? TargetKills = null, double? KillsDone = null);
 
 /// <summary>The engine behind "Next steps": goal and advance plans as background jobs, and the tracked plan kept in step with the saves.</summary>
 internal sealed class WorldView
@@ -91,18 +91,17 @@ internal sealed class WorldView
     private readonly Lock _gate = new();
     private Tracked? _tracked;
 
-    private sealed class Tracked(PlanTracker tracker, WorldPlanRates rates, string skill, int target, DateTime start, double hours, string? next)
+    private sealed class Tracked(PlanTracker tracker, WorldPlanRates rates, string skill, int? target, Guid character, DateTime start, double hours)
     {
         public PlanTracker Tracker { get; } = tracker;
         public WorldPlanRates Rates { get; } = rates;
         public string Skill { get; } = skill;
-        public int Target { get; } = target;
+        public int? Target { get; } = target;
+        public Guid Character { get; } = character;
         public DateTime Start { get; } = start;
         public double StartHours { get; } = hours;
-        public SyncReport? Last { get; set; }
-        public string? Next { get; set; } = next;
-        public int Saves { get; set; }
-        public DateTime? Seen { get; set; }
+        public DateTime Seen { get; set; } = start;
+        public WorldTrackDto Status { get; set; } = null!;
     }
 
     public WorldView(Lookups lk, SaveWatcher? watcher, CalcView calc, PlannerView planner, string? driftLog)
@@ -120,16 +119,20 @@ internal sealed class WorldView
 
     private static string? EntityOf(string key) => CalcView.SkillKeys.FirstOrDefault(k => k.Key == key).Entity ?? WorldCombat.Entity(key);
 
-    /// <summary>The current save as a snapshot, with the consumables on every toolbelt counted as stock (as the planner does).</summary>
-    private WorldSnapshot Now()
+    private SaveFile Current => watcher?.Current ?? throw new InvalidOperationException("Next steps needs a save: none is loaded.");
+
+    /// <summary>Count toolbelt consumables and worn ammunition once, just as in the planner.</summary>
+    private WorldSnapshot Now(SaveFile? read = null)
     {
-        var world = calc.Live ?? (watcher?.Current is { } s ? WorldSnapshot.FromSave(s, lk.Data) : null)
-            ?? throw new InvalidOperationException("Next steps needs a save: none is loaded.");
+        var world = calc.Snapshot(read ?? Current);
         var bank = world.Bank;
         foreach (var (_, belt) in world.Toolbelts)
             foreach (var (_, slot) in belt)
                 if (slot.Quantity > 0 && PlannerView.Consumable(lk, slot.Item))
                     bank = bank.SetItem(slot.Item, new Flow((bank.TryGetValue(slot.Item, out var f) ? f.Value : 0) + slot.Quantity));
+        foreach (var slot in world.Worn.Values)
+            if (slot is { Item: { } ammo, IsOccupied: false, Quantity: > 0 } && planner.Ammo(ammo))
+                bank = bank.SetItem(ammo, new Flow(bank.GetValueOrDefault(ammo).Value + slot.Quantity));
         return world with { Bank = bank };
     }
 
@@ -166,7 +169,8 @@ internal sealed class WorldView
 
     public JobStatusDto<WorldPlanResultDto> Start(WorldPlanRequestDto req)
     {
-        var world = Now();
+        var save = Current;
+        var world = Now(save);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
         bool kills = string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase);
         if (kills && (req.Enemy is null || lk.Data.Get("Enemy", req.Enemy) is null)) throw new InvalidOperationException($"Unknown enemy \"{req.Enemy}\".");
@@ -181,8 +185,8 @@ internal sealed class WorldView
             IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools),
                 new AstrologyUpgrades(lk.Data), new GuildUpgrades(lk.Data, rates, rates.UnitHours));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
-            var result = advance ? Advance(world, rates, shop, req, report, cancel)
-                : kills ? Kill(world, rates, shop, req, report, cancel) : Goal(world, rates, shop, req, report, cancel);
+            var result = advance ? Advance(save, world, rates, shop, req, report, cancel)
+                : kills ? Kill(save, world, rates, shop, req, report, cancel) : Goal(save, world, rates, shop, req, report, cancel);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, result with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
@@ -192,7 +196,7 @@ internal sealed class WorldView
 
     public bool Cancel(string id) => _job.Cancel(id);
 
-    private WorldPlanResultDto Goal(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
+    private WorldPlanResultDto Goal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         string key = req.Skill!;
@@ -236,21 +240,21 @@ internal sealed class WorldView
                 ? $"Nothing gets there from what you have: {stuck.Why} at {Fmt(s.Best.Hours)} (level {ExperienceTable.LevelFromXp(Value(s.Best.End.Xp, entity), Planner.LevelCap)})."
                 : "Nothing gets there.";
 
-        // Combat plans are not followed yet: the save checks know skilling activities only.
-        bool tracking = s.Best.Reached && target > from && WorldCombat.Entity(key) is null && Follow(world, rates, shop, key, goal, target, policy, opts, s.Steps);
-
         var result = new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
             NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, s.Evaluated, tracking);
-        return req.Then is { Count: > 0 } then ? Then(result, s, world, rates, shop, req, then, opts, policy, cancel) : result;
+            world.Time.ToString("o"), 0, s.Evaluated, false);
+        if (req.Then is { Count: > 0 } then) result = Then(result, s, world, rates, shop, req, then, opts, policy, cancel);
+        cancel.ThrowIfCancellationRequested();
+        bool tracking = s.Best.Reached && target > from && Follow(save, world, rates, shop, key, goal, target, policy, opts, s.Steps, cancel);
+        return result with { Tracking = tracking };
     }
 
     /// <summary>
     /// A kill goal: <see cref="WorldPlanRequestDto.Kills"/> kills of one enemy, fought with the best loadout you own (or one
-    /// whose supplies the bank has), food, ammo and potions from the bank, recipes or made. Not followed yet.
+    /// whose supplies the bank has), food, ammo and potions from the bank, recipes or made.
     /// </summary>
-    private WorldPlanResultDto Kill(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
+    private WorldPlanResultDto Kill(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         string enemy = req.Enemy!;
@@ -270,10 +274,12 @@ internal sealed class WorldView
             : rates.Rows(world, key).Count == 0 ? "No loadout you own kills it (or its area is locked)."
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
         var confidence = s.Best.Reached ? new WorldConfidenceDto(LuckOf(req.Luck).ToString(), LuckLabel(LuckOf(req.Luck)), best, best, [new WorldChanceDto(best, 1)], false) : null;
+        cancel.ThrowIfCancellationRequested();
+        bool tracking = s.Best.Reached && Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel);
         return new WorldPlanResultDto("kills", key, e.Name, e.Icon, null, null, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
             NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, s.Evaluated, false) { Kills = count };
+            world.Time.ToString("o"), 0, s.Evaluated, tracking) { Kills = count };
     }
 
     private ObjectRefDto EnemyRef(string id) => lk.Ref("Enemy", id) with { Icon = lk.Data.Get("Enemy", id)?.Icon };
@@ -364,22 +370,32 @@ internal sealed class WorldView
     }
 
     /// <summary>Makes a plan the one followed save by save (the latest asked replaces the one before).</summary>
-    private bool Follow(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int target,
-        IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps)
+    private bool Follow(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int? target,
+        IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel)
     {
-        if (watcher?.Current is not { } save) return false;
         var tracker = new PlanTracker(rates, shop, key, goal, policy,
             new TrackerOptions
             {
                 Search = opts with { Odds = null, Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog, Stocked = true,
                 Lanes = () => new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)),
+                Fight = new CombatObservations(lk.Data).Rates,
             });
         var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps);
-        lock (_gate) _tracked = new Tracked(tracker, rates, key, target, world.Time, first.PlanHours, first.Next) { Seen = world.Time };
+        rates.Retain(world);
+        var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours);
+        t.Status = StatusOf(t, first, 0);
+        lock (_gate)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (watcher?.Current?.Header.Uuid != t.Character) return false;
+            _tracked = t;
+        }
+        // A loadout search can take longer than the interval between saves.
+        if (!ReferenceEquals(watcher.Current, save)) _ = Task.Run(ObserveLatest);
         return true;
     }
 
-    private WorldPlanResultDto Advance(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
+    private WorldPlanResultDto Advance(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         double hours = req.Hours!.Value;
@@ -412,7 +428,7 @@ internal sealed class WorldView
             && refGoal.Xp > Value(world.Xp, bestEntity))
         {
             int level = Math.Clamp((int)Math.Ceiling(EffectiveLevel.Of(refGoal.Xp)), 1, Planner.LevelCap);
-            tracking = Follow(world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts, best.Search.Steps);
+            tracking = Follow(save, world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts, best.Search.Steps, cancel);
         }
         return new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
             null, null, hours, best?.BaselineSaved ?? 0, best?.Saved ?? 0, best is null ? 0 : best.Saved - best.BaselineSaved, best is not null,
@@ -445,56 +461,65 @@ internal sealed class WorldView
     {
         Tracked? t;
         lock (_gate) t = _tracked;
-        if (t is null || watcher?.Current is not { } save) return;
-        try
+        if (t is null) return;
+        // Serialize the calculations, but keep the last complete report available to the UI
+        // while a deviation triggers an expensive search. Skip stale queued notifications.
+        lock (t)
         {
-            var world = Now();
-            lock (t)
+            lock (_gate)
+                if (t != _tracked || t.Tracker.Complete) return;
+            if (watcher?.Current is not { } save) return;
+            if (save.Header.Uuid != t.Character)
             {
-                if (t.Seen is { } seen && world.Time <= seen) return;
-                var r = t.Tracker.Observe(Observation.Of(save, world, t.Rates, Keys));
-                t.Last = r;
-                t.Next = r.Next;
-                t.Saves++;
-                t.Seen = world.Time;
+                lock (_gate)
+                    if (t == _tracked) _tracked = null;
+                return;
             }
-        }
-        catch (Exception)
-        {
-            // A save the tracker cannot read (mid-write, another save selected): the next one is tried.
+            try
+            {
+                var world = Now(save);
+                if (world.Time <= t.Seen) return;
+                var r = t.Tracker.Observe(Observation.Of(save, world, t.Rates, Keys));
+                t.Rates.Retain(world);
+                t.Seen = world.Time;
+                var status = StatusOf(t, r, t.Status.Saves + 1);
+                lock (_gate) t.Status = status;
+            }
+            catch (Exception)
+            {
+                // A save the tracker cannot read (mid-write): the next one is tried.
+            }
         }
     }
 
     public WorldTrackDto Track()
     {
-        Tracked? t;
-        lock (_gate) t = _tracked;
-        if (t is null) return new WorldTrackDto(false, null, null, null, null, "none", null, null, null, null, [], false, false, null, 0, 0, driftLog);
-        lock (t)
+        lock (_gate) return _tracked?.Status ??
+            new WorldTrackDto(false, null, null, null, null, "none", null, null, null, null, [], false, false, null, 0, 0, driftLog);
+    }
+
+    private WorldTrackDto StatusOf(Tracked t, SyncReport r, int saves)
+    {
+        double? expected = null, ahead = null;
+        string status = "on plan";
+        if (t.Tracker.Complete) status = "complete";
+        else if (saves > 0)
         {
-            var r = t.Last;
-            double? expected = null, ahead = null;
-            string status = "on plan";
-            if (r is not null)
+            expected = Math.Max(0, t.StartHours - (r.At - t.Start).TotalHours);
+            if (double.IsFinite(r.PlanHours) && double.IsFinite(expected.Value))
             {
-                expected = Math.Max(0, t.StartHours - (r.At - t.Start).TotalHours);
-                if (double.IsFinite(r.PlanHours) && double.IsFinite(expected.Value))
-                {
-                    ahead = expected - r.PlanHours;
-                    // A tenth of an hour or 2% either way is on plan.
-                    double band = Math.Max(0.1, 0.02 * t.StartHours);
-                    status = ahead > band ? "ahead" : ahead < -band ? "behind" : "on plan";
-                }
-                else if (!double.IsFinite(r.PlanHours)) status = "off track";
+                ahead = expected - r.PlanHours;
+                // A tenth of an hour or 2% either way is on plan.
+                double band = Math.Max(0.1, 0.02 * t.StartHours);
+                status = ahead > band ? "ahead" : ahead < -band ? "behind" : "on plan";
             }
-            string entity = EntityOf(t.Skill)!;
-            double left = r?.PlanHours ?? t.StartHours;
-            return new WorldTrackDto(true, t.Skill, Skills.Name(entity), t.Target, t.Next, status, ahead, double.IsFinite(left) ? left : null,
-                expected is { } x && double.IsFinite(x) ? x : null,
-                r?.At.ToString("o"),
-                r is null ? [] : [.. r.Interrupts.Where(i => i.Kind != InterruptKind.Resync).Select(i => new WorldInterruptDto(i.Kind.ToString(), i.Hours, i.What, i.Predicted, i.Observed))],
-                r?.Replanned ?? false, r?.Switched ?? false, r?.Why, t.Saves, t.Tracker.Drift.Count, driftLog);
+            else if (!double.IsFinite(r.PlanHours)) status = "off track";
         }
+        string name = WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name : Skills.Name(EntityOf(t.Skill)!);
+        return new WorldTrackDto(true, t.Skill, name, t.Target, r.Next, status, ahead, double.IsFinite(r.PlanHours) ? r.PlanHours : null,
+            expected is { } x && double.IsFinite(x) ? x : null, saves == 0 ? null : r.At.ToString("o"),
+            [.. r.Interrupts.Where(i => i.Kind != InterruptKind.Resync).Select(i => new WorldInterruptDto(i.Kind.ToString(), i.Hours, i.What, i.Predicted, i.Observed))],
+            r.Replanned, r.Switched, r.Why, saves, t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone);
     }
 
     public void StopTracking()
