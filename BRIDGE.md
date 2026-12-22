@@ -133,8 +133,17 @@ the route without drops or deaths. The first-move comparison tables use fixed ro
 `confidence.responses` lists the first conditional actions. Older saved plans may omit it.
 Each entry gives the source `activity`, `item`, whether it `dropped`, the window end
 `byHours` from the start, whether to act `onReturn`, the action `what` and the probability
-`chance` from 0 to 1. Following checks the observed activity and item gains and applies
-the matching continuation. A miss waits for the decision that closes the window.
+`chance` from 0 to 1. These values stay with the original plan.
+
+`GET /api/world/track` returns the current `responses` in the same format, with `byHours`
+measured from the latest save. Following checks the activity and item gains, including
+items already spent on an upgrade. A miss waits for the decision that closes the window.
+One save can settle several decisions. During a declared gap the activity stays fixed
+until the return. Remaining odds and `planHours` use the observed XP, equipment, supplies
+and time left. When there is a forecast, `reachedChance` is the probability of reaching
+the goal. If it falls below the requested luck level, `planHours` is absent and the
+status is `off track`. An outcome can still appear in `responses` if it misses the goal.
+
 Goal lists follow the first goal and estimate the total by adding the individual times
 at the chosen luck level. Later goals start from the example timeline's inventory.
 

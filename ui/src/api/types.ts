@@ -2170,6 +2170,9 @@ export interface WorldTrack {
   aheadHours?: number;
   planHours?: number;
   expectedHours?: number;
+  /** Current conditional actions and chance of reaching the goal, measured from the latest save. */
+  responses?: WorldResponse[];
+  reachedChance?: number;
   lastSave?: string;
   interrupts: WorldInterrupt[];
   replanned: boolean;

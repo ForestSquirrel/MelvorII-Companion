@@ -120,6 +120,7 @@ public static class ForkLoop
         public Key Key { get; set; }
         public List<BranchLeaf> Output { get; set; } = output;
         public ImmutableList<DropWindow> Windows { get; set; } = [];
+        public ForkPlan? Plan { get; set; }
         public int ChoiceDepth { get; set; }
         /// <summary>A death drawn from the death-time distribution, due at this run hour (null: none scheduled).</summary>
         public double? DeathAt { get; set; }
@@ -129,7 +130,7 @@ public static class ForkLoop
         public Node Branch(StochasticFire? fire = null) =>
             new(R.Clone(), P * (fire?.Probability ?? 1), fire is null ? Path : Path.Add(fire), Output)
             {
-                Windows = Windows, ChoiceDepth = ChoiceDepth, DeathGap = DeathGap, DeathAt = DeathAt,
+                Windows = Windows, Plan = Plan, ChoiceDepth = ChoiceDepth, DeathGap = DeathGap, DeathAt = DeathAt,
             };
     }
 
@@ -152,8 +153,21 @@ public static class ForkLoop
         return RunCore(start, rates, options.Odds ?? NoOdds.Instance, skillKey, goal, policy, options.Loop, options.Fork, choices);
     }
 
+    /// <summary>
+    /// Play only the responses still possible after a save. Starting the matching subtree at
+    /// probability one conditions on the observed prefix. Each surviving split uses its new
+    /// rates and remaining exposure, including the probability of failing to reach the goal.
+    /// </summary>
+    internal static BranchTree Replay(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey, WorldGoal goal,
+        IActivityPolicy policy, SearchOptions options, ForkObservation observed, double elapsed)
+    {
+        var choices = new ForkChoices(rates, upgrades, options, () => false);
+        return RunCore(start, rates, options.Odds ?? NoOdds.Instance, skillKey, goal, policy, options.Loop, options.Fork,
+            choices, observed, elapsed);
+    }
+
     private static BranchTree RunCore(WorldSnapshot start, IWorldRates rates, IWorldOdds odds, string skillKey, WorldGoal goal,
-        IActivityPolicy policy, LoopOptions options, ForkOptions fo, ForkChoices? choices)
+        IActivityPolicy policy, LoopOptions options, ForkOptions fo, ForkChoices? choices, ForkObservation? observed = null, double elapsed = 0)
     {
         var forked = new HashSet<string>(fo.Watch, StringComparer.Ordinal);
         if (goal is WorldGoal.Made m) forked.Add(m.Item);
@@ -210,14 +224,29 @@ public static class ForkLoop
         }
 
         root.StochasticPending = r => Forkable(r).Count > 0;
-        Push(new Node(root, 1, [], leaves));
+        root.AwaitDecision = observed is { Pending.Count: > 0 };
+        Push(new Node(root, 1, [], leaves) { Plan = observed?.Remaining, Windows = observed?.Pending ?? [] });
 
         int Room() => fo.MaxNodes - nodes - queue.Count;
+
+        bool Watching(Node n) => n.Plan is { } plan ? plan.Choices.Count > 0 : choices?.CanChoose(n.ChoiceDepth) == true;
 
         void Decide(Node n, Choice c)
         {
             var r = n.R;
-            if (choices is not null && !n.Folded && n.P >= fo.Epsilon && Room() > 0 && choices.CanChoose(n.ChoiceDepth))
+            IActivityPolicy? continuation = null;
+            if (choices is not null && n.Plan is { } plan)
+            {
+                var match = plan.Match(n.Windows, c.Cause.Any(e => e is SessionStarts), elapsed);
+                n.Plan = plan.After(match);
+                if (match is not null)
+                {
+                    var trial = choices.Replay(r, c, n.Output, n.Windows, match);
+                    n.Output = trial.Leaves;
+                    continuation = choices.Follow(trial, r);
+                }
+            }
+            else if (choices is not null && !n.Folded && n.P >= fo.Epsilon && Room() > 0 && choices.CanChoose(n.ChoiceDepth))
             {
                 var trials = choices.Expand(r, c, n.Output, n.Windows, Room());
                 n.Output = trials[0].Leaves;
@@ -232,7 +261,7 @@ public static class ForkLoop
                 }
             }
             n.Windows = [];
-            r.Resume();
+            r.Resume(continuation);
         }
 
         while (queue.TryDequeue(out var n, out _))
@@ -305,7 +334,7 @@ public static class ForkLoop
                 if (Room() < f.Each.Count(p => p > 0) + (f.None > 0 ? 1 : 0)) { Fold(n); continue; }
                 forks++;
                 DropWindow? observation = null;
-                if (choices is not null && r.Row is { } row && choices.CanChoose(n.ChoiceDepth))
+                if (r.Row is { } row && Watching(n))
                 {
                     var items = can.Select(x => x.Event).OfType<RareDrop>().Select(d => d.Item).Where(fo.Watch.Contains).ToList();
                     if (items.Count > 0) observation = new DropWindow(r.T, r.T + window, row.RowId, row.Name, row.Variant, items, null);
@@ -421,7 +450,7 @@ public static class ForkLoop
     /// The rates with forked items taken out of each row's flows (they arrive as forks); <see cref="Removed"/> gives what a
     /// row had of them per hour.
     /// </summary>
-    private sealed class ForkedRates(IWorldRates inner, IReadOnlySet<string> forked) : IWorldRates
+    internal sealed class ForkedRates(IWorldRates inner, IReadOnlySet<string> forked) : IWorldRates
     {
         // Tag the flows so a copy of the row (for example one with food attached) keeps its drop rates.
         private readonly ConditionalWeakTable<IReadOnlyDictionary<string, double>, IReadOnlyDictionary<string, double>> _removed = new();

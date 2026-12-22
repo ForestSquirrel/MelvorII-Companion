@@ -200,11 +200,66 @@ public class BranchChoiceTests
         tracker.Adopt(Dig(0, 0), [], Choose(o));
         var during = tracker.Observe(Dig(0.5, 1));
         Assert.False(during.Has(InterruptKind.Resolution));
+        var waiting = Assert.Single(tracker.Tree!.Leaves);
+        Assert.Equal(1, waiting.Probability);
+        Assert.Equal(1.5, Assert.Single(waiting.Run.Events, e => e.Event is ActionTaken).Hours, 9);
+        Assert.Equal(2.5, during.PlanHours, 9);
+        Assert.False(tracker.Observe(Dig(1.25, 1)).Has(InterruptKind.Resolution));
         var result = tracker.Observe(Dig(2, 1));
         Assert.True(result.Has(InterruptKind.Resolution));
         Assert.Equal("buy Tool", result.Next);
         Assert.False(result.Replanned);
         Assert.Equal(1, result.PlanHours, 9);
+    }
+
+    private sealed class DeathRisk : IWorldOdds
+    {
+        public ActivityOdds Odds(WorldSnapshot world, string skillKey, PlanRow row) => ActivityOdds.None with { DeathsPerHour = 0.5 };
+    }
+
+    [Fact]
+    public void A_later_offline_death_still_affects_the_forecast_after_the_last_watched_drop()
+    {
+        var o = Options with { Odds = new DeathRisk(), Loop = new LoopOptions { Away = [new AwayPeriod(0.5, 2)] } };
+        var tracker = new PlanTracker(new Rates(), new Shop(), "skill", Target, new Fallback(), new TrackerOptions { Search = o });
+        tracker.Adopt(Dig(0, 0), [], Choose(o));
+        var hit = tracker.Observe(Dig(0.25, 1));
+        Assert.Equal("buy Tool", hit.Next);
+        Assert.False(hit.Replanned);
+        var tree = Assert.IsType<BranchTree>(tracker.Tree);
+        Assert.Equal(1, tree.TotalProbability, 9);
+        Assert.All(tree.Leaves, leaf =>
+        {
+            Assert.Empty(leaf.Decisions);
+            Assert.DoesNotContain(leaf.Path, f => f.Event is RareDrop);
+        });
+        Assert.Contains(tree.Leaves, l => l.Path.Any(f => f.Event is Died));
+        Assert.Equal(tree.HoursAt(o.Luck), hit.PlanHours, 9);
+        Assert.True(hit.PlanHours > tracker.Run!.Hours);
+    }
+
+    [Fact]
+    public void Partial_offline_saves_do_not_restart_the_cap_or_forget_an_early_return()
+    {
+        var o = Options with { Loop = new LoopOptions { Away = [new AwayPeriod(0, 2)], OfflineCapHours = 0.75 } };
+        var tracker = new PlanTracker(new Rates(), new Shop(), "skill", Target, new Fallback(), new TrackerOptions { Search = o });
+        tracker.Adopt(Dig(0, 0), [], Choose(o));
+        tracker.Observe(Dig(0.5, 0));
+        Assert.Equal(1 - Math.Exp(-0.25), tracker.Tree!.Leaves.Where(l => l.Path.Count > 0).Sum(l => l.Probability), 9);
+        var cap = tracker.Observe(Dig(0.75, 1));
+        Assert.False(cap.Has(InterruptKind.Resolution));
+        Assert.DoesNotContain(Assert.Single(tracker.Tree.Leaves).Run.Stretches, s => s.Running && !s.Online);
+        var back = Dig(0.75, 1);
+        var early = tracker.Observe(back with { World = back.World with
+        {
+            Time = Start.Time.AddHours(1.2),
+            Statistics = back.World.Statistics.SetItem(Skill + "OfflineTimeSpent", 0.75 * 3.6e6),
+        } });
+        Assert.True(early.Has(InterruptKind.Resolution));
+        Assert.Equal("buy Tool", early.Next);
+        Assert.Equal((50 - 7.5) / 40, early.PlanHours, 9);
+        Assert.DoesNotContain(tracker.Run!.Stretches, s => !s.Online);
+        Assert.Equal(0, tracker.Searches);
     }
 
     [Fact]
@@ -295,12 +350,39 @@ public class BranchChoiceTests
         Assert.IsType<SearchStep.Buy>(choice.Step);
         Assert.Equal("train", miss.Run.Stretches[^1].RowId);
         Assert.Equal(1.25, miss.Run.Hours, 9);
+
+        var tracker = new PlanTracker(new Rates(), new LevelShop(), "skill", new WorldGoal.Xp(Skill, level + 30),
+            new Fallback(), new TrackerOptions { Search = Options });
+        tracker.Adopt(new Observation(w, Skill, "dig"), [], tree);
+        Observation At(double hour, double xp) => new(w with
+        {
+            Time = w.Time.AddHours(hour), Xp = w.Xp.SetItem(Skill, new Flow(xp)),
+            Bank = w.Bank.SetItem("fuel", new Flow(1 - hour)),
+        }, Skill, "dig");
+        var delayed = tracker.Observe(At(0.55, level - 1));
+        Assert.False(delayed.Has(InterruptKind.Resolution));
+        Assert.Equal("Dig", delayed.Next);
+        Assert.Equal(0.1, Assert.Single(tracker.Tree!.Leaves, l => l.Path.Count == 0).Decisions[0].Hours, 9);
+        var early = tracker.Observe(At(0.63, level));
+        Assert.True(early.Has(InterruptKind.Resolution));
+        Assert.Equal("buy Tool", early.Next);
+        Assert.Equal(0.75, early.PlanHours, 9);
+        Assert.Equal(0, tracker.Searches);
     }
 
     // On missing the first drop, a second gamble pays off 63% of the time. Safe work
     // always finishes by hour six. Missing the second drop leaves too little time.
-    private sealed class SecondChance : IWorldRates, IActivityPolicy
+    internal sealed class SecondChance(double ticketsPerHour = 1) : IWorldRates, IActivityPolicy
     {
+        public WorldSnapshot Initial { get; } = Start with { Bank = Start.Bank.Add("ticket", new Flow(ticketsPerHour)) };
+        public SearchOptions Settings { get; } = Options with
+        {
+            Fork = Options.Fork with { Watch = new HashSet<string> { "first", Gem } },
+            Loop = new LoopOptions { HorizonHours = 6.05 }, Luck = LuckLevel.Optimistic,
+        };
+        public BranchTree Plan(SearchOptions o) => ForkLoop.Optimize(Initial, this, new Shop(), "skill", Target, this, [], o);
+        public PlanTracker Tracker(SearchOptions o) => new(this, new Shop(), "skill", Target, this, new TrackerOptions { Search = o });
+
         public string? SkillEntity(string key) => Skill;
         public int TechniqueCap(string id) => 1;
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key)
@@ -308,7 +390,7 @@ public class BranchChoiceTests
             var rows = new Rates().Rows(w, key).Where(r => r.RowId is "dig" or "work" or "train").ToList();
             rows[0] = rows[0] with { Gives = new Dictionary<string, double> { ["first"] = 1 } };
             rows.Add(new("risk", "Risk", w.Bank["fuel"].Value < 1e-9, 1, 3, 10,
-                new Dictionary<string, double> { [Gem] = 1 }, new Dictionary<string, double> { ["ticket"] = 1 }));
+                new Dictionary<string, double> { [Gem] = 1 }, new Dictionary<string, double> { ["ticket"] = ticketsPerHour }));
             return rows;
         }
         public PlanRow? Choose(Choice c) => c.Rows.First(r => r.RowId ==
@@ -318,15 +400,9 @@ public class BranchChoiceTests
     [Fact]
     public void A_later_gamble_is_scored_at_the_chosen_luck_within_its_parent()
     {
-        var world = Start with { Bank = Start.Bank.Add("ticket", new Flow(1)) };
         var rates = new SecondChance();
-        BranchTree Run(LuckLevel luck) => ForkLoop.Optimize(world, rates, new Shop(), "skill", Target, rates, [], Options with
-        {
-            Fork = Options.Fork with { Watch = new HashSet<string> { "first", Gem } },
-            Loop = new LoopOptions { HorizonHours = 6.05 }, Luck = luck,
-        });
-        var gamble = Run(LuckLevel.Optimistic);
-        var safe = Run(LuckLevel.Practical);
+        var gamble = rates.Plan(rates.Settings);
+        var safe = rates.Plan(rates.Settings with { Luck = LuckLevel.Practical });
         Assert.Equal(1, gamble.TotalProbability, 10);
         Assert.Equal(1, safe.TotalProbability, 10);
         var winners = gamble.Leaves.Where(l => l.Decisions.Count > 1).ToList();

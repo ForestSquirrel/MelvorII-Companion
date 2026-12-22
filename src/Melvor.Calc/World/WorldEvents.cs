@@ -224,7 +224,11 @@ public abstract record WorldGoal
 }
 
 /// <summary>A declared away period: from <paramref name="Start"/> hours into the run, for <paramref name="Hours"/>.</summary>
-public readonly record struct AwayPeriod(double Start, double Hours);
+public readonly record struct AwayPeriod(double Start, double Hours)
+{
+    // A save partway through this gap already fixed the activity and used some of the cap.
+    internal (HoldPolicy Activity, double Elapsed)? InProgress { get; init; }
+}
 
 /// <summary>The offline-progress cap (FINDINGS §21): <c>max(base, base + FlatOfflineTime)</c>, base 24 h, the stat in ms.</summary>
 public static class OfflineCap

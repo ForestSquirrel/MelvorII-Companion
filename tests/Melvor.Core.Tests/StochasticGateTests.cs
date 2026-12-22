@@ -142,8 +142,8 @@ public class StochasticGateTests(ITestOutputHelper output)
         var odds = new SimOdds(TestEnv.Data);
         var o = new SearchOptions { Odds = odds, Fork = new ForkOptions { Watch = watch, WatchOnce = true } };
         var goal = new WorldGoal.Xp(Thieving.Entity, w.Xp[Thieving.Entity].Value + 3 * stone.XpPerHour);
-        var tree = ForkLoop.Optimize(w, rates, tools, "thieving", goal, new FastestPolicy(),
-            [new SearchStep.Run(stone.RowId, null, stone.Name)], o);
+        SearchStep[] steps = [new SearchStep.Run(stone.RowId, null, stone.Name)];
+        var tree = ForkLoop.Optimize(w, rates, tools, "thieving", goal, new FastestPolicy(), steps, o);
         Assert.Equal(1, tree.TotalProbability, 9);
         var hit = Assert.Single(tree.Leaves, l => l.Path.Any(p => p.Event is RareDrop { Item: item }));
         double rate = odds.Odds(w, "thieving", stone).DropRate(item, stone.Gives[item]);
@@ -156,6 +156,32 @@ public class StochasticGateTests(ITestOutputHelper output)
         var miss = Assert.Single(tree.Leaves, l => l.Path.Count == 0);
         Assert.Empty(miss.Run.End.Toolbelts);
         Assert.Equal(3, miss.Run.Hours, 8);
+
+        var tracker = new PlanTracker(rates, tools, "thieving", goal, new FastestPolicy(), new TrackerOptions { Search = o });
+        tracker.Adopt(new Observation(w, Thieving.Entity, stone.RowId), steps, tree);
+        WorldSnapshot At(double hours, double progress) => w with
+        {
+            Time = w.Time.AddHours(hours),
+            Xp = w.Xp.SetItem(Thieving.Entity, new Flow(w.Xp[Thieving.Entity].Value + progress * stone.XpPerHour)),
+        };
+        // A little more XP than predicted shortens the remaining opportunity.
+        var check = tracker.Observe(new Observation(At(1, 1.01), Thieving.Entity, stone.RowId));
+        var updated = Assert.Single(tracker.Tree!.Leaves, l => l.Path.Any(p => p.Event is RareDrop { Item: item }));
+        Assert.Equal(Poisson.AtLeastChance(1, 1.99 * rate), updated.Probability, 8);
+        Assert.Equal(tracker.Tree.HoursAt(o.Luck), check.PlanHours, 8);
+        var found = At(1.5, 1.51) with
+        {
+            Bank = w.Bank.SetItem(item, new Flow(1)),
+            Statistics = w.Statistics.SetItem(Thieving.Entity + "ItemGained|" + item, 1),
+        };
+        var equipped = Upgrades.Buy(found, buy.Upgrade);
+        var fastest = rates.Rows(equipped, "thieving").MaxBy(r => r.XpPerHour)!;
+        var result = tracker.Observe(new Observation(equipped, Thieving.Entity, fastest.RowId));
+        Assert.Contains(result.Interrupts, i => i is { Kind: InterruptKind.Resolution, Key: item, Observed: 1 });
+        Assert.Equal(fastest.Name, result.Next);
+        Assert.Equal(1.49 * stone.XpPerHour / fastest.XpPerHour, result.PlanHours, 8);
+        Assert.Equal(0, tracker.Searches);
+        Assert.Empty(tracker.Steps);
     }
 
     /// <summary>

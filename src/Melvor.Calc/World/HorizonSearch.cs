@@ -356,16 +356,17 @@ public static class HorizonSearch
     /// The steps still ahead at run hour <paramref name="hours"/> of a plan whose decision points fell at
     /// <paramref name="points"/>: the activity chosen at the last point passed (it holds), then the steps after it. A passed
     /// purchase not made yet (<paramref name="pending"/>: still on offer in the save) is still to do: it comes first.
+    /// During an ongoing gap the loop holds the row itself, so the script resumes on return without carrying the activity.
     /// </summary>
     public static IReadOnlyList<SearchStep> Remaining(IReadOnlyList<SearchStep> steps, IReadOnlyList<double> points, double hours,
-        Func<Upgrade, bool>? pending = null)
+        Func<Upgrade, bool>? pending = null, bool carryActivity = true)
     {
         int passed = points.Count(p => p <= hours + 1e-9);
         if (passed == 0) return steps;
         int last = passed - 1;
         var carried = last < steps.Count && steps[last] is SearchStep.Run r ? r : SearchStep.Same;
         var owed = pending is null ? [] : steps.Take(passed).OfType<SearchStep.Buy>().Where(b => pending(b.Upgrade)).Cast<SearchStep>().ToList();
-        return [.. owed, carried, .. steps.Skip(passed)];
+        return carryActivity ? [.. owed, carried, .. steps.Skip(passed)] : [.. owed, .. steps.Skip(passed)];
     }
 
     /// <summary>

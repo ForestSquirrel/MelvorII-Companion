@@ -269,7 +269,6 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private string? _deviation;
     private SearchOptions _search = options?.Search ?? new SearchOptions();
     private BranchTree? _tree;
-    private DateTime _treeStart;
 
     /// <summary>The plan's steps from the last save, its run from there, and every drift logged.</summary>
     public IReadOnlyList<SearchStep> Steps => _steps;
@@ -299,12 +298,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         _steps = steps;
         _tree = tree;
-        _treeStart = _base!.World.Time;
         Replay();
     }
 
-    private double PlanHours => Complete ? 0 : _tree is { Forks: > 0 } && (_base!.World.Time == _treeStart || _tree.Leaves.Any(l => l.Decisions.Count > 0))
-        ? Math.Max(0, _tree.HoursAt(_search.Luck) - (_base.World.Time - _treeStart).TotalHours) : Hours(_run!);
+    private double PlanHours => Complete ? 0 : _tree?.HoursAt(_search.Luck) ?? Hours(_run!);
 
     /// <summary>The first plan, searched from the first save.</summary>
     public SyncReport Start(Observation first)
@@ -323,41 +320,6 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         return new SyncReport(first.World.Time, 0, [], Next(), false, false, null, PlanHours);
     }
 
-    // A hit is observed when it happens, not at the simulated conditional mean. A miss needs
-    // the whole window and its decision. During a declared gap both wait for the return.
-    private ForkDecision? Response(Observation obs)
-    {
-        if (_tree is not { Leaves.Count: > 0 } || _base is null || _search.Fork.Watch.Count == 0) return null;
-        var w = obs.World;
-        var start = _tree.Leaves[0].Run.Start;
-        double now = (w.Time - _treeStart).TotalHours;
-        double before = (_base.World.Time - _treeStart).TotalHours;
-        var spent = SaveClock.Spent(_base.World, w, _entity);
-        if (SaveClock.Has(w, _entity) && spent.Total == 0 && _search.Loop.Away.Count == 0) return null;
-        bool Source(Observation a, DropWindow window) =>
-            a.Entity == _entity && a.RowId == window.RowId && (a.Variant is null || a.Variant == window.Variant);
-        bool Gained(string item, WorldSnapshot since)
-        {
-            string key = _entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item;
-            return w.Statistics.TryGetValue(key, out var end) ? end - since.Statistics.GetValueOrDefault(key) >= 1
-                : Value(w.Bank, item) - Value(since.Bank, item) >= 1;
-        }
-        ForkDecision? miss = null;
-        foreach (var d in _tree.Leaves.Select(l => l.Decisions.FirstOrDefault()).OfType<ForkDecision>().Distinct())
-        {
-            if (d.OnReturn && now < d.Hours - 1e-9 && spent.Offline <= 0) continue;
-            var hit = d.Windows.LastOrDefault(v => v.Dropped is not null);
-            var window = hit ?? d.Windows[^1];
-            if (now < window.From || (!Source(_base, window) && !Source(obs, window))) continue;
-            if (hit?.Dropped is { } item)
-            {
-                if ((d.OnReturn || window.Until > before) && Gained(item, d.OnReturn ? start : _base.World)) return d;
-            }
-            else if (now >= d.Hours - 1e-9 && !d.Windows.SelectMany(v => v.Items).Any(i => Gained(i, start))) miss = d;
-        }
-        return miss;
-    }
-
     public SyncReport Observe(Observation obs)
     {
         if (_base is null) return Start(obs);
@@ -367,8 +329,12 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (dt <= 0) return new SyncReport(w.Time, 0, [], Next(), false, false, "not newer than the last save", PlanHours);
         var list = new List<Interrupt>();
         var planned = _run!;
-        var response = Response(obs);
-        var drop = response?.Windows.LastOrDefault(v => v.Dropped is not null)?.Dropped;
+        var observed = _tree is not null && _tree.Leaves.Any(l => l.Decisions.Count > 0)
+            ? ForkObservation.Read(_tree, _base, obs, _entity, dt, _search.Loop) : null;
+        var responses = observed?.Taken ?? [];
+        var response = responses.LastOrDefault();
+        var drops = responses.SelectMany(d => d.Windows).Concat(observed?.Pending ?? [])
+            .Select(v => v.Dropped).OfType<string>().ToHashSet(StringComparer.Ordinal);
 
         var checkedKeys = new HashSet<string>(StringComparer.Ordinal);
         void Compare(FlowCheck f, string key, string rowId, TimeSpent spent, bool clean)
@@ -376,7 +342,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             if (f.Section == "bank")
             {
                 checkedKeys.Add(f.Key);
-                if (f.Key == drop && key == skillKey) return;
+                if (key == skillKey && drops.Contains(f.Key)) return;
             }
             var kind = InterruptKind.Resync;
             string what = $"{f.Section} {f.Key}";
@@ -479,9 +445,12 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         string plannedEntity = StretchAt(planned, dt)?.Skill is { } pk && pk != skillKey ? rates.SkillEntity(pk) ?? _entity : _entity;
         string? targetEnemy = plannedRow?.EnemyId ?? (plannedRow is null ? null : WorldCombat.EnemyOf(plannedRow.RowId));
         // A gap the activity stalled in is a milestone (above): the game could not follow the plan while closed.
-        if (response?.Next is { } next && obs.Entity == _entity && obs.RowId == next.RowId && !same)
+        if (obs.Entity == _entity && !same && responses.Select(d => d.Next)
+            .LastOrDefault(s => s is not null && obs.RowId == s.RowId && (obs.Variant is null || obs.Variant == s.Variant)) is { } next)
             list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {next.Name} as planned"));
-        else if ((stalled || response is not null) && same) { }
+        else if (obs.Entity is null && (stalled || response?.OnReturn == true)) { }
+        else if (same && (stalled || response is not null || (obs.Entity == _entity &&
+            observed?.Remaining.Miss?.Windows.Any(v => v.RowId == obs.RowId && v.From <= dt) == true))) { }
         else if (targetEnemy is not null)
         {
             if (obs.Combat?.Enemy != targetEnemy)
@@ -533,15 +502,22 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         var plannedBuys = planned.Events.Select(e => e.Event).OfType<ActionTaken>().Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
         // A drop can be equipped before the save arrives. Match the exact shop or equipment
         // change, so another purchase or an unrelated change of gear still counts as a deviation.
-        var immediate = (response?.Step ?? _steps.FirstOrDefault()) as SearchStep.Buy;
-        var expected = immediate is null ? [] : WorldDiff.Changes(b, Upgrades.Buy(b, immediate.Upgrade))
+        HashSet<WorldChange> Purchases(WorldSnapshot after) => ReferenceEquals(b, after) ? [] : WorldDiff.Changes(b, after)
             .Where(c => c.Section is "shop" or "worn" or "toolbelt" or "astrology" or "guild").ToHashSet();
+        // A delayed save can span several purchases. Only the last one can discharge
+        // the step now due, even if an earlier one affected the same equipment slot.
+        var prior = responses.SkipLast(1).Select(d => d.Step).OfType<SearchStep.Buy>()
+            .Aggregate(b, (state, buy) => Upgrades.Buy(state, buy.Upgrade));
+        var previous = Purchases(prior);
+        var immediate = (response?.Step ?? _steps.FirstOrDefault()) as SearchStep.Buy;
+        var expected = immediate is null ? [] : Purchases(Upgrades.Buy(prior, immediate.Upgrade));
         bool applied = false;
         string before = Signature(b);
         var moves = new Dictionary<string, bool>(StringComparer.Ordinal);
         bool Moves(string section) => moves.TryGetValue(section, out var m) ? m : moves[section] = Signature(Take(b, w, section)) != before;
         foreach (var c in WorldDiff.Changes(b, w))
         {
+            if (previous.Contains(c)) continue;
             if (expected.Contains(c)) { applied = true; continue; }
             if (c.Section == "pets" && c.Kind == ChangeKind.Added)
             {
@@ -565,14 +541,13 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // Items the plan reads (its activities' inputs, the goal's item) against the plan's own prediction: a change it does
         // not explain is the player's (bought, sold, made elsewhere).
         var reads = rates.Rows(b, skillKey).SelectMany(r => r.Costs.Keys).Append(goal is WorldGoal.Made m ? m.Item : null)
-            .OfType<string>().Where(k => !checkedKeys.Contains(k) && !(_search.Loop.IsFree?.Invoke(k) ?? false))
+            .OfType<string>().Where(k => !checkedKeys.Contains(k) && !drops.Contains(k) && !(_search.Loop.IsFree?.Invoke(k) ?? false))
             .ToHashSet(StringComparer.Ordinal);
         // Only while on the plan's activity: off it, the activity deviation already says why its items moved differently.
         bool onPlan = !list.Any(i => i.Kind == InterruptKind.Deviation && i.What.StartsWith("doing ", StringComparison.Ordinal));
         if (reads.Count > 0 && onPlan && (targetEnemy is null || combat is not null))
         {
-            var atNow = combat is null ? HorizonSearch.Evaluate(b, rates, upgrades, skillKey, Remaining(b), policy, _steps,
-                _search.Loop with { HorizonHours = dt }).Run.End : null;
+            var atNow = combat is null ? Project(dt, responses) : null;
             foreach (var item in reads.Order(StringComparer.Ordinal))
             {
                 // A fight may be using a different weapon from the optimizer's. Account for the
@@ -589,13 +564,19 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             }
         }
 
-        if (response is not null)
+        foreach (var decision in responses)
         {
-            string item = drop ?? response.Windows[^1].Items[0];
-            string what = drop is null ? $"no {Local(item)} before the decision" : $"{Local(item)} dropped";
-            list.Add(new Interrupt(InterruptKind.Resolution, dt, what) { Key = item, Observed = drop is null ? 0 : 1 });
+            var hits = decision.Windows.Where(v => v.Dropped is not null).ToList();
+            double at = DecisionTime(decision, responses[^1], dt);
+            if (hits.Count == 0)
+            {
+                string item = decision.Windows[^1].Items[0];
+                list.Add(new Interrupt(InterruptKind.Resolution, at, $"no {Local(item)} before the decision") { Key = item, Observed = 0 });
+            }
+            foreach (var hit in hits)
+                list.Add(new Interrupt(InterruptKind.Resolution, at, $"{Local(hit.Dropped)} dropped") { Key = hit.Dropped, Observed = 1 });
         }
-        else if (_search.Odds is null)
+        if (observed is null && _search.Odds is null)
         {
             // Observation-only watches have no forecast windows.
             foreach (var item in _search.Fork.Watch)
@@ -608,19 +589,19 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // Rebase on the save: the steps still ahead from the observed state.
         _base = obs;
-        if (_search.Loop.Away.Count > 0)
-        {
-            var away = _search.Loop.Away.Where(a => a.Start + a.Hours > dt)
-                .Select(a => new AwayPeriod(Math.Max(0, a.Start - dt), a.Hours - Math.Max(0, dt - a.Start))).ToList();
-            _search = _search with { Loop = _search.Loop with { Away = away } };
-        }
-        if (response is not null) Keep(applied ? [.. response.Steps.Skip(1)] : response.Steps, null);
+        AdvanceClock(dt, SaveClock.Spent(b, w, _entity).Offline > 0, drops);
+        if (response is not null) _steps = applied ? [.. response.Steps.Skip(1)] : response.Steps;
         else
         {
             var offered = _steps.Any(s => s is SearchStep.Buy) ? upgrades.Ids(obs.World, _entity).ToHashSet(StringComparer.Ordinal) : null;
-            _steps = HorizonSearch.Remaining(_steps, _points, dt, u => offered?.Contains(u.Id) == true);
-            Replay();
+            // Do not advance the script past a forecast decision that has yet to fire.
+            var points = observed?.Remaining.Miss is { } miss && miss.Hours <= dt + 1e-9
+                ? _points.TakeWhile(t => t < miss.Hours - 1e-9).ToList() : _points;
+            _steps = HorizonSearch.Remaining(_steps, points, dt, u => offered?.Contains(u.Id) == true,
+                carryActivity: _search.Loop.Away is not [{ InProgress: not null }, ..]);
         }
+        Replay();
+        Reforecast(observed, dt);
         bool replanned = false, switched = false;
         string? why = null;
         var devs = list.Where(i => i.Kind == InterruptKind.Deviation).Select(i => i.What).Order(StringComparer.Ordinal).ToList();
@@ -629,7 +610,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (devs.Count > 0 && devKey != _deviation)
         {
             replanned = true;
-            var incumbent = Score(_steps, w);
+            var incumbent = PlanHours;
             var s = Solve(w);
             double challenger = s.BestScore;
             double horizon = double.IsFinite(_search.Loop.HorizonHours) ? _search.Loop.HorizonHours
@@ -642,6 +623,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 Keep(s.Steps, s.Tree);
                 why = double.IsFinite(gain) ? $"the new plan saves {H(gain)}; switching needs {H(need)}" : "the plan no longer reaches the goal";
             }
+            else if (!double.IsFinite(challenger)) why = "the other plan falls short of the goal at the selected luck level";
             else why = $"the other plan saves only {H(Math.Max(0, gain))}; switching needs {H(need)}";
         }
         _deviation = devs.Count > 0 ? devKey : null;
@@ -661,13 +643,79 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         (_run, _points) = HorizonSearch.Evaluate(w, rates, upgrades, skillKey, Remaining(w), policy, _steps, _search.Loop);
     }
 
-    /// <summary>Hours to the goal of steps from a state: at the luck level when odds are given.</summary>
-    private double Score(IReadOnlyList<SearchStep> steps, WorldSnapshot w)
+    // The final online hit is known at the save, possibly well before or after its
+    // conditional mean. For intermediate responses only the model's timing is available.
+    private static double DecisionTime(ForkDecision d, ForkDecision last, double dt) =>
+        d == last && !d.OnReturn && d.Windows.Any(v => v.Dropped is not null) ? dt : Math.Min(d.Hours, dt);
+
+    /// <summary>Expected inventory at the save, including supplies spent on a confirmed change of activity.</summary>
+    private WorldSnapshot Project(double dt, IReadOnlyList<ForkDecision> responses)
     {
-        if (_search.Odds is { } odds)
-            return ForkLoop.Run(w, rates, odds, skillKey, Remaining(w), HorizonSearch.Follow(steps, policy, upgrades, _entity), _search.Loop, _search.Fork)
-                .HoursAt(_search.Luck);
-        return Hours(HorizonSearch.Evaluate(w, rates, upgrades, skillKey, Remaining(w), policy, steps, _search.Loop).Run);
+        var state = _base!.World;
+        var steps = _steps;
+        var loop = _search.Loop;
+        var watched = responses.Count > 0 ? new ForkLoop.ForkedRates(rates, _search.Fork.Watch) : null;
+        double from = 0;
+        void Until(double to)
+        {
+            if (to <= from) return;
+            var segment = loop with { HorizonHours = to - from };
+            if (from > 0 && loop.Away.Count > 0)
+                segment = segment with { Away = loop.Away.Where(a => a.Start >= from).Select(a => a with { Start = a.Start - from }).ToList() };
+            state = HorizonSearch.Evaluate(state, watched ?? rates, upgrades, skillKey, Remaining(state), policy.Branch(), steps, segment).Run.End;
+            from = to;
+        }
+        foreach (var d in responses)
+        {
+            double at = DecisionTime(d, responses[^1], dt);
+            if (at >= dt) break;
+            Until(at);
+            // A confirmed drop paid for the next move. Its expected fraction would
+            // leave a one-item purchase unaffordable and project the wrong activity.
+            foreach (var window in d.Windows)
+            {
+                if (window.Observed || window.Dropped is not { } item) continue;
+                state = state with { Bank = state.Bank.SetItem(item, new Flow(Value(state.Bank, item) + 1)) };
+                if (_search.Fork.WatchOnce) watched = watched!.Without(item);
+            }
+            steps = d.Steps;
+        }
+        Until(dt);
+        return state;
+    }
+
+    private void AdvanceClock(double dt, bool returned, IReadOnlySet<string> drops)
+    {
+        var loop = _search.Loop;
+        var away = new List<AwayPeriod>();
+        foreach (var a in loop.Away)
+        {
+            double end = a.Start + a.Hours;
+            if (end <= dt || (returned && a.Start < dt)) continue;
+            var period = new AwayPeriod(Math.Max(0, a.Start - dt), a.Hours - Math.Max(0, dt - a.Start));
+            if (a.Start < dt && _base!.Entity == _entity && _base.RowId is { } row)
+                period = period with { InProgress = (new HoldPolicy(row, _base.Variant), (a.InProgress?.Elapsed ?? 0) + dt - a.Start) };
+            away.Add(period);
+        }
+        var fork = _search.Fork;
+        if (fork.WatchOnce && drops.Count > 0)
+            fork = fork with { Watch = fork.Watch.Except(drops).ToHashSet(StringComparer.Ordinal) };
+        _search = _search with { Loop = loop with { Away = away, HorizonHours = Math.Max(0, loop.HorizonHours - dt) }, Fork = fork };
+    }
+
+    private void Reforecast(ForkObservation? observed, double dt)
+    {
+        if (_tree is null) return;
+        if (Complete || !(observed?.Remaining.HasFutureEvents ?? _tree.Forks > 0))
+        {
+            _tree = new BranchTree([new BranchLeaf(1, _run!, TimeDist.Fixed(_run!.Hours), [], false)], 1, 0, 0);
+            return;
+        }
+        var w = _base!.World;
+        var follow = HorizonSearch.Follow(_steps, policy.Branch(), upgrades, _entity);
+        _tree = observed is null
+            ? ForkLoop.Run(w, rates, _search.Odds ?? NoOdds.Instance, skillKey, Remaining(w), follow, _search.Loop, _search.Fork)
+            : ForkLoop.Replay(w, rates, upgrades, skillKey, Remaining(w), follow, _search, observed, dt);
     }
 
     private static double Hours(WorldRun r) => r.Reached ? r.Hours : double.PositiveInfinity;

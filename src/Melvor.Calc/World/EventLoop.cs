@@ -489,7 +489,16 @@ public static class EventLoop
                 return;
             }
             _rows = OwnRows();
-            Decide(new Choice(S, 0, skillKey, _rows, null, [], LeavingAt(o, _session, 0)));
+            var first = new Choice(S, 0, skillKey, _rows, null, [], LeavingAt(o, _session, 0));
+            if (o.Away is [{ InProgress: { } gap } away, ..])
+            {
+                // Already offline. No buying, switching or gathering new supplies until
+                // SessionStarts, even if the held activity can no longer run.
+                double elapsed = Math.Min(gap.Elapsed, o.OfflineCapHours);
+                _session = new Session(false, elapsed >= o.OfflineCapHours, -elapsed, away.Hours, 1);
+                Row = gap.Activity.Choose(first);
+            }
+            else Decide(first);
         }
 
         /// <summary>

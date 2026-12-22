@@ -83,7 +83,12 @@ public sealed record WorldInterruptDto(string Kind, double Hours, string What, d
 /// </summary>
 public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillName, int? TargetLevel, string? Next, string Status, double? AheadHours,
     double? PlanHours, double? ExpectedHours, string? LastSave, IReadOnlyList<WorldInterruptDto> Interrupts, bool Replanned, bool Switched,
-    string? Why, int Saves, int DriftEntries, string? DriftLog, double? TargetKills = null, double? KillsDone = null);
+    string? Why, int Saves, int DriftEntries, string? DriftLog, double? TargetKills = null, double? KillsDone = null)
+{
+    /// <summary>Conditional on the latest save. Times start at that save.</summary>
+    public IReadOnlyList<WorldResponseDto> Responses { get; init; } = [];
+    public double? ReachedChance { get; init; }
+}
 
 /// <summary>The engine behind "Next steps": goal and advance plans as background jobs, and the tracked plan kept in step with the saves.</summary>
 internal sealed class WorldView
@@ -217,7 +222,8 @@ internal sealed class WorldView
     // probabilities of the leaves that give the same advice, without counting later decisions twice.
     internal IReadOnlyList<WorldResponseDto> Responses(BranchTree tree)
     {
-        var outcomes = tree.Leaves.Where(l => l.Run.Reached && l.Decisions.Count > 0).ToList();
+        // The outcome can still happen on paths that miss the goal by the deadline.
+        var outcomes = tree.Leaves.Where(l => l.Decisions.Count > 0).ToList();
         if (!outcomes.Any(l => l.Decisions[0].Changed)) return [];
         return outcomes.Select(l =>
         {
@@ -558,7 +564,11 @@ internal sealed class WorldView
         return new WorldTrackDto(true, t.Skill, name, t.Target, r.Next, status, ahead, double.IsFinite(r.PlanHours) ? r.PlanHours : null,
             expected is { } x && double.IsFinite(x) ? x : null, saves == 0 ? null : r.At.ToString("o"),
             [.. r.Interrupts.Where(i => i.Kind != InterruptKind.Resync).Select(i => new WorldInterruptDto(i.Kind.ToString(), i.Hours, i.What, i.Predicted, i.Observed))],
-            r.Replanned, r.Switched, r.Why, saves, t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone);
+            r.Replanned, r.Switched, r.Why, saves, t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone)
+        {
+            Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],
+            ReachedChance = t.Tracker.Tree?.ReachedChance,
+        };
     }
 
     public void StopTracking()

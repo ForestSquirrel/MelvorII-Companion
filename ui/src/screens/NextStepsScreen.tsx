@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { iconUrl } from "../api/icons";
-import type { JobStatus, WorldAlt, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldThen, WorldTrack } from "../api/types";
+import type { JobStatus, WorldAlt, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldThen, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
@@ -248,6 +248,19 @@ export function NextStepsScreen({ hostConnected }: { hostConnected: boolean }) {
   );
 }
 
+function DropAdvice({ responses }: { responses: WorldResponse[] }) {
+  return (
+    <ul className="next-list">
+      {responses.map((r, i) => (
+        <li key={i}>
+          <strong>{r.activity}</strong> · {r.onReturn ? "On return, if" : "If"} {r.item} {r.dropped ? "drops" : "hasn't dropped"} by {hrs(r.byHours)},{" "}
+          {r.what}. <span className="planner-hint">({chance(r.chance)})</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
 function PlanView({ request, result, since }: { request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan }) {
   const [name, setName] = useState(since?.name ?? "");
@@ -328,14 +341,10 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
           </div>
         ) : null}
         {responses.length > 0 ? (
-          <ul className="next-list" data-help="next.responses">
-            {responses.map((r, i) => (
-              <li key={i}>
-                <strong>{r.activity}</strong> · {r.onReturn ? "On return, if" : "If"} {r.item} {r.dropped ? "drops" : "hasn't dropped"} by {hrs(r.byHours)},{" "}
-                {r.what}. <span className="planner-hint">({chance(r.chance)})</span>
-              </li>
-            ))}
-          </ul>
+          <div data-help="next.responses">
+            <div className="planner-hint">Watched drops from the start of this plan</div>
+            <DropAdvice responses={responses} />
+          </div>
         ) : null}
         <div className="planner-kpis" data-help="next.kpis">
           {goal ? (
@@ -668,7 +677,9 @@ function TrackCard() {
       : track.status === "behind"
         ? `Behind by ${hrs(-(track.aheadHours ?? 0))}`
         : track.status === "off track"
-          ? "Off track: the plan no longer gets there"
+          ? track.reachedChance
+            ? `Off track · ${chance(track.reachedChance)} chance of reaching the goal`
+            : "Off track · the plan no longer reaches the goal"
           : "On plan";
   return (
     <section className="planner-card next-track" data-help="next.track">
@@ -694,11 +705,17 @@ function TrackCard() {
         <div className="next-do-k">{complete ? "Result" : "Now"}</div>
         <div className="next-do-v">{complete ? "Goal reached" : track.next ?? "—"}</div>
         <div className="next-do-sub">
-          {complete ? "" : `${status} · ${hrs(track.planHours)} left · `}
+          {!complete && <>{status} · {track.planHours != null && `${hrs(track.planHours)} left · `}</>}
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked
           {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
         </div>
       </div>
+      {!complete && track.saves > 0 && track.responses?.length ? (
+        <div data-help="next.trackedDrops">
+          <div className="planner-hint">Watched drops from the latest save</div>
+          <DropAdvice responses={track.responses} />
+        </div>
+      ) : null}
       {track.interrupts.length > 0 ? (
         <ul className="next-list">
           {track.interrupts.map((i, k) => (
