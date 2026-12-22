@@ -106,6 +106,58 @@ public class StochasticGateTests(ITestOutputHelper output)
         public PlanRow? Choose(Choice c) => c.Rows.FirstOrDefault(r => r.RowId == rowId);
     }
 
+    private sealed class ThievingRows : IWorldRates
+    {
+        public string? SkillEntity(string skillKey) => Thieving.Entity;
+        public int TechniqueCap(string techniqueId) => 1;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string skillKey)
+        {
+            var data = TestEnv.Data;
+            var mods = w.Modifiers(data);
+            int level = ExperienceTable.LevelFromXp(w.Xp[Thieving.Entity].Value);
+            return new[] { "MelvorBase:StoneMason", "MelvorBase:Runecrafter" }.Select(id =>
+            {
+                var r = Thieving.Calculate(data, data.Get("ThievingRecipe", id)!, mods, level);
+                var items = r.Items.GroupBy(i => i.ItemId).ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour));
+                return new PlanRow(id, r.Name, r.Unlocked, r.LevelRequired, r.XpPerHour, r.CompletionsPerHour, items,
+                    new Dictionary<string, double>());
+            }).ToList();
+        }
+    }
+
+    [GameDataFact]
+    public void A_Keltesta_Top_from_Stone_Mason_is_equipped_only_on_the_drop()
+    {
+        const string item = "MelvorBase:KeltestaTop";
+        var plain = World(99, "MelvorBase:Shark");
+        var rates = new ThievingRows();
+        var tools = new ToolbeltUpgrades(TestEnv.Data);
+        // The direct source is Carpenter. Ko Major 2 adds same-area pickpockets to Stone Mason.
+        Assert.DoesNotContain(item, rates.Rows(plain, "thieving")[0].Gives.Keys);
+        var w = plain with { Astrology = plain.Astrology.Add("MelvorBase:Ko", new([], ["MelvorBase:KoMajor2"], 0)) };
+        var rows = rates.Rows(w, "thieving");
+        var stone = rows[0];
+        var watch = ForkOptions.UpgradeDrops(w, rows, tools.Available(w, Thieving.Entity));
+        Assert.Contains(item, watch);
+        var odds = new SimOdds(TestEnv.Data);
+        var o = new SearchOptions { Odds = odds, Fork = new ForkOptions { Watch = watch, WatchOnce = true } };
+        var goal = new WorldGoal.Xp(Thieving.Entity, w.Xp[Thieving.Entity].Value + 3 * stone.XpPerHour);
+        var tree = ForkLoop.Optimize(w, rates, tools, "thieving", goal, new FastestPolicy(),
+            [new SearchStep.Run(stone.RowId, null, stone.Name)], o);
+        Assert.Equal(1, tree.TotalProbability, 9);
+        var hit = Assert.Single(tree.Leaves, l => l.Path.Any(p => p.Event is RareDrop { Item: item }));
+        double rate = odds.Odds(w, "thieving", stone).DropRate(item, stone.Gives[item]);
+        Assert.Equal(Poisson.AtLeastChance(1, 3 * rate), hit.Probability, 8);
+        var buy = Assert.IsType<SearchStep.Buy>(Assert.Single(hit.Decisions).Step);
+        Assert.Contains(item, buy.Upgrade.Items.Keys);
+        Assert.Equal(0, buy.DetourHours);
+        Assert.Contains(hit.Run.End.Toolbelts[Thieving.Entity].Values, t => t.Item == item);
+        Assert.True(hit.Run.Stretches[^1].XpPerHour > rows.Max(r => r.XpPerHour));
+        var miss = Assert.Single(tree.Leaves, l => l.Path.Count == 0);
+        Assert.Empty(miss.Run.End.Toolbelts);
+        Assert.Equal(3, miss.Run.Hours, 8);
+    }
+
     /// <summary>
     /// Realistic goals on the live save: "get 3 of a rare Thieving drop" and "+3 Thieving levels watching every rare drop",
     /// with an 8 h away period. The tree stays within its caps, keeps all its probability, and runs in seconds; the
@@ -144,7 +196,7 @@ public class StochasticGateTests(ITestOutputHelper output)
             output.WriteLine($"{row.Name}: 3 × {item} at {lambda:G3}/h: {made.Nodes} nodes, {made.Forks} forks, {made.Leaves.Count} leaves, depth {made.MaxDepth}, " +
                 $"folded {made.FoldedChance:P1}, {tMade:F2} s; Practical {made.HoursAt(LuckLevel.Practical):F2} h vs Erlang {Erlang.Quantile(3, lambda, 0.84):F2} h");
             Assert.Equal(1, made.TotalProbability, 6);
-            Assert.InRange(made.Nodes, 1, options.MaxNodes + DeathSlack);
+            Assert.InRange(made.Nodes, 1, options.MaxNodes);
             // Deaths in the gap may cost time, never save it.
             Assert.True(made.HoursAt(LuckLevel.Practical) >= Erlang.Quantile(3, lambda, 0.84) * 0.9);
 
@@ -157,12 +209,10 @@ public class StochasticGateTests(ITestOutputHelper output)
             output.WriteLine($"+3 levels watching {rare.Count} drops: {levels.Nodes} nodes, {levels.Forks} forks, {levels.Leaves.Count} leaves, depth {levels.MaxDepth}, " +
                 $"folded {levels.FoldedChance:P1}, merges {levels.Merges}, {tLevels:F2} s; mean {levels.Time.Mean:F2} h, Practical {levels.HoursAt(LuckLevel.Practical):F2} h");
             Assert.Equal(1, levels.TotalProbability, 6);
-            Assert.InRange(levels.Nodes, 1, options.MaxNodes + DeathSlack);
+            Assert.InRange(levels.Nodes, 1, options.MaxNodes);
             Assert.True(tMade + tLevels < 60, $"too slow: {tMade + tLevels:F1} s");
         }
         finally { watch.Dispose(); }
     }
 
-    /// <summary>Nodes a fork may add past the cap: the children of the last forks made before it.</summary>
-    private const int DeathSlack = 64;
 }

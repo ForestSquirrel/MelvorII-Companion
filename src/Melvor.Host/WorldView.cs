@@ -47,11 +47,17 @@ public sealed record WorldAltDto(string Kind, string Id, string Name, double? Ho
 /// <summary>Chance of being done by a time.</summary>
 public sealed record WorldChanceDto(double Hours, double Chance);
 
+/// <summary>What to do on an observable outcome of the first watched activity, and its total probability.</summary>
+public sealed record WorldResponseDto(string Activity, string Item, bool Dropped, double ByHours, bool OnReturn, string What, double Chance);
+
 /// <summary>
 /// Confidence: the plan's time at the luck level and the median, the chance of being done by a few times, and whether
 /// any chance event (a rare drop, a death in a gap) was forked (false: the plan's time is exact).
 /// </summary>
-public sealed record WorldConfidenceDto(string Luck, string LuckLabel, double AtLuckHours, double MedianHours, IReadOnlyList<WorldChanceDto> Chances, bool Forked);
+public sealed record WorldConfidenceDto(string Luck, string LuckLabel, double AtLuckHours, double MedianHours, IReadOnlyList<WorldChanceDto> Chances, bool Forked)
+{
+    public IReadOnlyList<WorldResponseDto> Responses { get; init; } = [];
+}
 
 /// <summary>An advance-mode reference goal: the skill, the level, hours it needs at today's best rate, and whether it was generated.</summary>
 public sealed record WorldRefGoalResultDto(string Skill, string SkillName, string SkillIcon, double Level, double? HoursNow, bool Generated);
@@ -196,6 +202,43 @@ internal sealed class WorldView
 
     public bool Cancel(string id) => _job.Cancel(id);
 
+    private SearchOptions GoalOptions(SearchOptions options, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop, string key)
+    {
+        if (WorldSims.EntityOf(key) is not { } entity) return options with { Odds = null, Fork = new ForkOptions() };
+        var watch = ForkOptions.UpgradeDrops(w, rates.Rows(w, key), shop.Available(w, entity));
+        return options with
+        {
+            Odds = options.Odds ?? new SimOdds(lk.Data),
+            Fork = new ForkOptions { Watch = watch, WatchOnce = true },
+        };
+    }
+
+    // Several level or rate changes may split one opportunity into adjacent windows. Sum the
+    // probabilities of the leaves that give the same advice, without counting later decisions twice.
+    internal IReadOnlyList<WorldResponseDto> Responses(BranchTree tree)
+    {
+        var outcomes = tree.Leaves.Where(l => l.Run.Reached && l.Decisions.Count > 0).ToList();
+        if (!outcomes.Any(l => l.Decisions[0].Changed)) return [];
+        return outcomes.Select(l =>
+        {
+            var d = l.Decisions[0];
+            var window = d.Windows.LastOrDefault(w => w.Dropped is not null) ?? d.Windows[^1];
+            string item = window.Dropped is { } id ? ItemName(id) : string.Join(" or ", window.Items.Select(ItemName));
+            double by = d.OnReturn || window.Dropped is null ? d.Hours : window.Until;
+            string? next = d.Next?.Name;
+            string what = d.Step switch
+            {
+                SearchStep.Default => next is null ? "continue the plan" : $"run {next}",
+                SearchStep.Buy when next is not null => $"{HorizonSearch.Describe(d.Step)}, then run {next}",
+                _ => HorizonSearch.Describe(d.Step),
+            };
+            return new WorldResponseDto(window.Name, item, window.Dropped is not null, double.IsFinite(by) ? by : d.Hours,
+                d.OnReturn, what, l.Probability);
+        }).GroupBy(r => (r.Activity, r.Item, r.Dropped, r.OnReturn, r.What))
+            .Select(g => g.First() with { ByHours = g.Max(r => r.ByHours), Chance = g.Sum(r => r.Chance) })
+            .OrderByDescending(r => r.Chance).ToList();
+    }
+
     private WorldPlanResultDto Goal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
@@ -205,29 +248,27 @@ internal sealed class WorldView
         int target = Math.Clamp(req.TargetLevel ?? from + 1, 1, Planner.LevelCap);
         var goal = new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target));
         var luck = LuckOf(req.Luck);
-        bool chance = WorldSims.EntityOf(key) is not null;
-        var odds = chance ? new SimOdds(lk.Data) : null;
-        var opts = Options(rates, req, TimeSpan.FromSeconds(4)) with { Odds = odds };
+        var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key);
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
-        if (odds is null) s = HorizonSearch.IncludeAlternatives(s, alts);
+        if (opts.Odds is null) s = HorizonSearch.IncludeAlternatives(s, alts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "confidence", 2, 3, 2 / 3.0, 0, false, null, null));
 
-        double best = s.Best.Reached ? s.Best.Hours : double.NaN;
+        var timeline = s.Timeline;
+        bool reached = double.IsFinite(s.BestScore);
+        double best = reached ? s.BestScore : double.NaN;
         WorldConfidenceDto? confidence = null;
-        if (s.Best.Reached)
+        if (reached)
         {
-            if (odds is not null)
+            if (s.Tree is { } tree)
             {
-                var tree = ForkLoop.Run(world, rates, odds, key, goal, HorizonSearch.Follow(s.Steps, policy, shop, entity), opts.Loop, opts.Fork);
-                var t = tree.Time;
-                bool forked = tree.Forks > 0;
-                confidence = new WorldConfidenceDto(luck.ToString(), LuckLabel(luck), tree.HoursAt(luck), tree.HoursAt(0.5),
-                    [.. new[] { 1.0, 1.1, 1.25, 1.5 }.Select(f => new WorldChanceDto(best * f, forked ? t.Cdf(best * f) : 1))], forked);
+                confidence = new WorldConfidenceDto(luck.ToString(), LuckLabel(luck), best, tree.HoursAt(0.5),
+                    [.. new[] { 1.0, 1.1, 1.25, 1.5 }.Select(f => new WorldChanceDto(best * f, tree.ChanceBy(best * f)))], tree.Forks > 0)
+                    { Responses = Responses(tree) };
             }
             else
                 confidence = new WorldConfidenceDto(luck.ToString(), LuckLabel(luck), best, best, [new WorldChanceDto(best, 1)], false);
@@ -235,18 +276,20 @@ internal sealed class WorldView
 
         string? outOfReach = null;
         if (target <= from) outOfReach = $"Already level {from}.";
-        else if (!s.Best.Reached)
+        else if (!reached && s.Tree is { ReachedChance: > 0 } partial)
+            outOfReach = $"This plan reaches the goal {partial.ReachedChance:P0} of the time, below the selected {luck.Quantile():P0}.";
+        else if (!reached)
             outOfReach = s.Best.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault() is { } stuck
                 ? $"Nothing gets there from what you have: {stuck.Why} at {Fmt(s.Best.Hours)} (level {ExperienceTable.LevelFromXp(Value(s.Best.End.Xp, entity), Planner.LevelCap)})."
                 : "Nothing gets there.";
 
         var result = new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
-            s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
-            NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
+            double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
+            NextOf(timeline, key), Stretches(timeline, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, false);
         if (req.Then is { Count: > 0 } then) result = Then(result, s, world, rates, shop, req, then, opts, policy, cancel);
         cancel.ThrowIfCancellationRequested();
-        bool tracking = s.Best.Reached && target > from && Follow(save, world, rates, shop, key, goal, target, policy, opts, s.Steps, cancel);
+        bool tracking = reached && target > from && Follow(save, world, rates, shop, key, goal, target, policy, opts, s.Steps, cancel, s.Tree);
         return result with { Tracking = tracking };
     }
 
@@ -287,7 +330,7 @@ internal sealed class WorldView
     /// <summary>
     /// A goal list: each later goal searched from where the plan before it ends (levels, bank, XP gathered on the way), the
     /// parts joined on one timeline. Best ways, upgrades and following stay with the first goal; the confidence of the list
-    /// adds the parts' (a cautious bound: quantiles of a sum are at most the sum of the quantiles).
+    /// adds the parts' quantiles as an estimate. The example timeline follows one possible succession of inventories.
     /// </summary>
     private WorldPlanResultDto Then(WorldPlanResultDto first, SearchResult s, WorldSnapshot world, WorldPlanRates rates,
         IUpgradeSource shop, WorldPlanRequestDto req, IReadOnlyList<WorldThenDto> then, SearchOptions opts, IActivityPolicy policy,
@@ -305,7 +348,8 @@ internal sealed class WorldView
         double atLuck = first.Confidence?.AtLuckHours ?? at, median = first.Confidence?.MedianHours ?? at;
         bool forked = first.Confidence?.Forked ?? false, reached = first.Reached;
         int rollouts = first.Rollouts;
-        var w = s.Best.End;
+        var w = s.Timeline.End;
+        double timelineAt = s.Timeline.Hours;
         // Later goals: no time away (that was the start), a shorter search each.
         var later = opts with { Loop = opts.Loop with { Away = [] }, Budget = TimeSpan.FromSeconds(2.5) };
         foreach (var g in then)
@@ -325,30 +369,25 @@ internal sealed class WorldView
                 continue;
             }
             var goal = new WorldGoal.Xp(e, ExperienceTable.XpForLevel(target));
-            var odds = WorldSims.EntityOf(g.Skill) is not null ? opts.Odds : null;
-            var r = HorizonSearch.Solve(w, rates, shop, g.Skill, goal, policy, later with { Odds = odds });
+            var r = HorizonSearch.Solve(w, rates, shop, g.Skill, goal, policy, GoalOptions(later, w, rates, shop, g.Skill));
             rollouts += r.Evaluated;
-            double h = r.Best.Reached ? r.Best.Hours : double.NaN;
-            string? why0 = r.Best.Reached ? null
+            bool done = double.IsFinite(r.BestScore);
+            double h = done ? r.BestScore : double.NaN;
+            string? why0 = done ? null
                 : r.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } st ? $"{st.Why} at {Fmt(r.Best.Hours)}" : "nothing gets there";
-            parts.Add(new(g.Skill, Skills.Name(e), Skills.Icon(e), from, target, at, r.Best.Reached ? h : null,
-                r.Baseline.Reached ? r.Baseline.Hours : null, r.Best.Reached, why0));
-            stretches.AddRange(Stretches(r.Best, g.Skill).Select(x => x with { From = x.From + at, To = x.To + at }));
-            why.AddRange(Why(r.Choices).Select(x => x with { AtHours = x.AtHours + at }));
-            double partLuck = h, partMedian = h;
-            if (r.Best.Reached && odds is not null)
-            {
-                var tree = ForkLoop.Run(w, rates, odds, g.Skill, goal, HorizonSearch.Follow(r.Steps, policy, shop, e), later.Loop, later.Fork);
-                partLuck = tree.HoursAt(later.Luck);
-                partMedian = tree.HoursAt(0.5);
-                forked |= tree.Forks > 0;
-            }
+            parts.Add(new(g.Skill, Skills.Name(e), Skills.Icon(e), from, target, at, done ? h : null,
+                double.IsFinite(r.BaselineScore) ? r.BaselineScore : null, done, why0));
+            var timeline = r.Timeline;
+            stretches.AddRange(Stretches(timeline, g.Skill).Select(x => x with { From = x.From + timelineAt, To = x.To + timelineAt }));
+            why.AddRange(Why(r.Choices).Select(x => x with { AtHours = x.AtHours + timelineAt }));
+            timelineAt += timeline.Hours;
+            forked |= r.Tree is { Forks: > 0 };
             at += h;
-            baseline += r.Baseline.Reached ? r.Baseline.Hours : double.NaN;
-            atLuck += partLuck;
-            median += partMedian;
-            reached &= r.Best.Reached;
-            w = r.Best.End;
+            baseline += r.BaselineScore;
+            atLuck += h;
+            median += r.Tree?.HoursAt(0.5) ?? h;
+            reached &= done;
+            w = timeline.End;
         }
         var confidence = reached && first.Confidence is { } c
             ? c with { AtLuckHours = atLuck, MedianHours = median, Chances = forked ? [] : [new WorldChanceDto(at, 1)], Forked = forked }
@@ -371,16 +410,16 @@ internal sealed class WorldView
 
     /// <summary>Makes a plan the one followed save by save (the latest asked replaces the one before).</summary>
     private bool Follow(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int? target,
-        IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel)
+        IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel, BranchTree? tree = null)
     {
         var tracker = new PlanTracker(rates, shop, key, goal, policy,
             new TrackerOptions
             {
-                Search = opts with { Odds = null, Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog, Stocked = true,
+                Search = opts with { Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog, Stocked = true,
                 Lanes = () => new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)),
                 Fight = new CombatObservations(lk.Data).Rates,
             });
-        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps);
+        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree);
         rates.Retain(world);
         var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours);
         t.Status = StatusOf(t, first, 0);

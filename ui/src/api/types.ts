@@ -2073,6 +2073,16 @@ export interface WorldAlt {
   reason?: string;
 }
 
+export interface WorldResponse {
+  activity: string;
+  item: string;
+  dropped: boolean;
+  byHours: number;
+  onReturn: boolean;
+  what: string;
+  chance: number;
+}
+
 export interface WorldConfidence {
   luck: LuckLevel;
   luckLabel: string;
@@ -2081,6 +2091,8 @@ export interface WorldConfidence {
   chances: { hours: number; chance: number }[];
   /** False: no chance event in the plan, its time is exact. */
   forked: boolean;
+  /** First decision after a watched drop or miss. Older saved plans have no responses. */
+  responses?: WorldResponse[];
 }
 
 export interface WorldRefGoalResult {
@@ -2112,7 +2124,7 @@ export interface WorldPlanResult {
   horizonHours?: number;
   /** Goal: today's planner's hours (absent: it does not get there); advance: hours its choice saves on the reference goals. */
   baselineHours?: number;
-  /** Goal: the plan's hours (absent: out of reach); advance: hours the plan saves on the reference goals. */
+  /** Goal time at the selected luck level, or hours saved on reference goals in advance mode. */
   bestHours?: number;
   savedHours: number;
   reached: boolean;

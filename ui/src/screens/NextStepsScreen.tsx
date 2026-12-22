@@ -24,6 +24,11 @@ const BUSY = [
 ] as const;
 
 const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : h < 1 / 120 ? "0" : formatHours(h));
+const chance = (p: number) => {
+  if (p > 0 && p < 0.001) return "<0.1%";
+  if (p > 0.999 && p < 1) return ">99.9%";
+  return `${Number((Math.min(p, 1) * 100).toFixed(1))}%`;
+};
 const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Earn ", run: "", done: "" };
 const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : Math.abs(h) < 1 / 120 ? "same" : `${h > 0 ? "+" : "−"}${formatHours(Math.abs(h))}`);
 
@@ -248,6 +253,8 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
   const [name, setName] = useState(since?.name ?? "");
   // A kill goal reads like a level goal: one target, its time against today's planner.
   const goal = result.mode === "goal" || result.mode === "kills";
+  const responses = result.confidence?.responses ?? [];
+  const byLuck = result.confidence?.forked && result.confidence.responses !== undefined;
   const changes = useMemo(
     () => (since ? planDifferences(since, { name: "now", savedAt: new Date().toISOString(), request, result }) : []),
     [since, request, result],
@@ -315,16 +322,26 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
               <div className="next-do-sub">
                 {result.next.kind !== "run"
                   ? result.next.until
-                  : `for ${hrs(result.next.untilHours)}, until ${result.next.until}`}
+                  : `${responses.length ? "up to" : "for"} ${hrs(result.next.untilHours)}, until ${result.next.until}`}
               </div>
             ) : null}
           </div>
         ) : null}
+        {responses.length > 0 ? (
+          <ul className="next-list" data-help="next.responses">
+            {responses.map((r, i) => (
+              <li key={i}>
+                <strong>{r.activity}</strong> · {r.onReturn ? "On return, if" : "If"} {r.item} {r.dropped ? "drops" : "hasn't dropped"} by {hrs(r.byHours)},{" "}
+                {r.what}. <span className="planner-hint">({chance(r.chance)})</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         <div className="planner-kpis" data-help="next.kpis">
           {goal ? (
             <>
-              <Kpi k="This plan" v={hrs(result.bestHours)} sub="to the goal, as expected" />
-              <Kpi k="Today's planner" v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
+              <Kpi k="This plan" v={hrs(result.bestHours)} sub={byLuck ? `at ${result.confidence?.luck} luck` : "to the goal, as expected"} />
+              <Kpi k="Today's planner" v={hrs(result.baselineHours)} sub={result.baselineHours == null ? "out of reach" : result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
             </>
           ) : (
             <>
@@ -338,8 +355,9 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
           <div className="next-confidence" data-help="next.confidence">
             {result.confidence.forked ? (
               <>
-                <strong>{hrs(result.confidence.atLuckHours)}</strong> {result.confidence.luckLabel.toLowerCase()} · median {hrs(result.confidence.medianHours)} ·{" "}
-                {result.confidence.chances.map((c) => `${Math.round(c.chance * 100)}% by ${hrs(c.hours)}`).join(" · ")}
+                <strong>{hrs(result.confidence.atLuckHours)}</strong> {result.confidence.luckLabel.toLowerCase()}
+                {result.confidence.luck !== "Optimistic" ? ` · median ${hrs(result.confidence.medianHours)}` : ""}
+                {result.confidence.chances.filter((c) => c.hours !== result.confidence?.atLuckHours).map((c) => ` · ${chance(c.chance)} by ${hrs(c.hours)}`)}
               </>
             ) : (
               <>No chance events in this plan: its time is exact.</>
@@ -367,8 +385,9 @@ function PlanView({ request, result, since }: { request: WorldPlanRequest; resul
       {result.stretches.length > 0 ? (
         <section className="planner-card" data-help="next.stretches">
           <div className="planner-card-head">
-            <h3>The plan</h3>
+            <h3>{byLuck ? "One possible timeline" : "The plan"}</h3>
           </div>
+          {byLuck ? <p className="planner-hint">The estimate above includes all modeled outcomes. This table shows one route through them.</p> : null}
           <table className="planner-table">
             <thead>
               <tr>

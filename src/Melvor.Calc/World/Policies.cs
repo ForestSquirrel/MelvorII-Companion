@@ -39,6 +39,9 @@ public interface IActivityPolicy
     /// </summary>
     WorldAction? Act(Choice choice) => null;
 
+    /// <summary>Whether a pending observation can be acted on now. Testing this must not consume a scripted choice.</summary>
+    bool IsDecision(Choice choice) => choice.Cause.Any(e => e.Kind == EventKind.Decision);
+
     /// <summary>A copy for a branch of a forked run (a policy that keeps state copies it; a stateless one is itself).</summary>
     IActivityPolicy Branch() => this;
 }

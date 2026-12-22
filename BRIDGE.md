@@ -122,6 +122,22 @@ How to handle it:
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
 
+### Next steps and watched drops
+
+For level goals, `bestHours`, `baselineHours` and `savedHours` compare both routes at the
+requested luck level. Thieving and Hunting can watch a drop that covers the last missing
+unit for an upgrade. The winning tree supplies `confidence`, including the probability of
+reaching the goal by each quoted time. `stretches` shows one possible timeline, preferring
+the route without drops or deaths. The first-move comparison tables use fixed rollouts.
+
+`confidence.responses` lists the first conditional actions. Older saved plans may omit it.
+Each entry gives the source `activity`, `item`, whether it `dropped`, the window end
+`byHours` from the start, whether to act `onReturn`, the action `what` and the probability
+`chance` from 0 to 1. Following checks the observed activity and item gains and applies
+the matching continuation. A miss waits for the decision that closes the window.
+Goal lists follow the first goal and estimate the total by adding the individual times
+at the chosen luck level. Later goals start from the example timeline's inventory.
+
 ## Adding / changing an endpoint
 
 1. Decide the response shape and add/adjust it in **`ui/src/api/types.ts`**.

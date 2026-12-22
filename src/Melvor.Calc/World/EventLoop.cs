@@ -153,6 +153,28 @@ public static class EventLoop
         /// </summary>
         public Func<Runner, bool>? StochasticPending { get; set; }
 
+        // A fork can ask to branch just before the next decision. Keep the opportunity open
+        // through rate changes and offline ticks. Only Decide knows when the player can act.
+        internal bool AwaitDecision { get; set; }
+        private Choice? _decision;
+        internal Choice? Decision => _decision is null ? null : WithGather(_decision);
+
+        internal void Resume(IActivityPolicy? continuation = null)
+        {
+            var choice = _decision ?? throw new InvalidOperationException("No decision is pending.");
+            _decision = null;
+            if (continuation is not null) Policy = continuation;
+            var prev = Row;
+            Decide(choice);
+            ResetPhaseIfChanged(prev);
+        }
+
+        private void ResetPhaseIfChanged(PlanRow? previous)
+        {
+            if (Row is null || previous is null || Row.RowId != previous.RowId || Row.Variant != previous.Variant || Row.Skill != previous.Skill)
+                _phase = 0;
+        }
+
         /// <summary>Recomputes the rows (after <see cref="Rates"/> changed) and keeps the current activity.</summary>
         public void Refresh()
         {
@@ -476,6 +498,12 @@ public static class EventLoop
         /// </summary>
         private void Decide(Choice c)
         {
+            if (AwaitDecision && Policy.IsDecision(c))
+            {
+                _decision = c;
+                AwaitDecision = false;
+                return;
+            }
             c = WithGather(c);
             if (Policy.Act(c) is { } act)
             {
@@ -499,6 +527,7 @@ public static class EventLoop
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
             Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _pending = r._pending;
             _gather = r._gather; _supplying = r._supplying; _own = r._own;
+            AwaitDecision = r.AwaitDecision; _decision = r._decision;
         }
 
         /// <summary>A skill entity's key: the plan's, else the rates'.</summary>
@@ -597,6 +626,9 @@ public static class EventLoop
                 }
                 if (double.IsFinite(O.HorizonHours) && due.Count > 0 && due.Min(d => d.Dt) > O.HorizonHours - T)
                 {
+                    // A watched drop can still arrive before the horizon.
+                    if (running && StochasticPending?.Invoke(this) == true)
+                        return new Step(O.HorizonHours - T, [], true, short0, view);
                     // The horizon comes first: write the flows out to it and stop there.
                     AdvanceBy(O.HorizonHours - T, running);
                     Finished = true;
@@ -644,6 +676,7 @@ public static class EventLoop
             string? short0 = step.Short;
             var view = step.View;
             AdvanceBy(dt, running);
+            if (batch.Count == 0) { Finished = true; return; } // The horizon closed without a stochastic arrival.
 
             bool wasOnline = _session.Online;
             var fired = new List<WorldEvent>();
@@ -738,7 +771,7 @@ public static class EventLoop
             if (Busy) Row = null;
             else if (wasOnline || fired.Any(e => e is SessionStarts))
                 Decide(new Choice(S, T, SkillKey, _rows, Row, fired, fired.Any(e => e is AwayStarts)));
-            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant || Row.Skill != prev.Skill) _phase = 0;
+            ResetPhaseIfChanged(prev);
 
             void Record(WorldEvent ev, IReadOnlySet<WorldInput> touched)
             {
@@ -757,13 +790,14 @@ public static class EventLoop
             S = after;
             Counter += goalProgress;
             _events.Add(new TimedEvent(T, e, touched, !_session.Online && e.Kind == EventKind.Decision));
+            if (goalProgress > 0 && Progress(Goal, S, Counter) is var (value, target) && value >= target) return;
             var prev = Row;
             _rows = OwnRows();
             Row = stops ? null : ResolveAny(Row);
             if (Busy) Row = null;
             else if (_session.Online && e.Kind == EventKind.Decision)
                 Decide(new Choice(S, T, SkillKey, _rows, Row, [e], false));
-            if (Row is null || prev is null || Row.RowId != prev.RowId || Row.Variant != prev.Variant || Row.Skill != prev.Skill) _phase = 0;
+            ResetPhaseIfChanged(prev);
         }
     }
 

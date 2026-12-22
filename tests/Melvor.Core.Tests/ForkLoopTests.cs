@@ -99,7 +99,7 @@ public class ForkLoopTests
     {
         var opts = new ForkOptions { MaxNodes = 150, Epsilon = 1e-6, MaxDepth = 40 };
         var tree = ForkLoop.Run(Start, new Rates(100, 2), new StubOdds(), "skill", new WorldGoal.Made("gem", 30), new Dig(), fork: opts);
-        Assert.InRange(tree.Nodes, 1, opts.MaxNodes + 2);
+        Assert.InRange(tree.Nodes, 1, opts.MaxNodes);
         Assert.Equal(1, tree.TotalProbability, 9);
         Assert.True(tree.FoldedChance > 0);
         Assert.Equal(1, tree.ReachedChance, 9);
