@@ -97,40 +97,43 @@ public sealed class HoldPolicy(string rowId, string? variant) : IActivityPolicy
 }
 
 /// <summary>
-/// The most XP per hour among rows that can run now: every input in the bank, or free. Null when none can (the run
+/// The most XP (or requested combat loot) per hour among rows that can run now. Null when none can (the run
 /// stops). The default for a plan on what the player owns, where today's Fastest pick may name a row with no inputs.
 /// </summary>
 public sealed class RunnablePolicy(Func<string, bool>? isFree = null) : IActivityPolicy
 {
     public PlanRow? Choose(Choice c)
     {
-        if (c.Gather is not { } gather) return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
+        string? item = WorldCombat.DropOf(c.Skill);
+        var gather = c.Gather;
+        if (item is null && gather is null) return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
         // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper
         // for one step. Re-ranking here can spend the coal on arrows and repeat the same switch forever.
-        if (c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
+        if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
             || c.World.Bank.GetValueOrDefault(kv.Key).Value > 1e-9 || gather(kv.Key) is not null)) return want;
-        var ready = c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList();
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
-        // XP per hour ÷ (1 + Σ input per hour × hours to gather one).
+        // Yield per hour ÷ (1 + Σ input per hour × hours to gather one).
         PlanRow? best = null;
         double bestRate = 0;
         foreach (var r in c.Rows)
         {
-            if (!r.Unlocked || !(r.XpPerHour > 0)) continue;
+            double output = item is null ? r.XpPerHour : r.Gives.GetValueOrDefault(item);
+            if (!r.Unlocked || !(output > 0)) continue;
             double extra = 0;
             bool ok = true;
             foreach (var (id, perHour) in r.Costs)
             {
                 if (perHour <= 0 || (isFree?.Invoke(id) ?? false) || (c.World.Bank.TryGetValue(id, out var f) && f.Value > 1e-9)) continue;
-                if (gather(id) is { } h) extra += perHour * h;
+                if (gather?.Invoke(id) is { } h) extra += perHour * h;
                 else { ok = false; break; }
             }
             if (!ok) continue;
-            double rate = r.XpPerHour / (1 + extra);
-            if (rate > bestRate + 1e-12) { best = r; bestRate = rate; }
+            double rate = output / (1 + extra);
+            if (rate > bestRate + 1e-12 || (best is null && rate > 0)) { best = r; bestRate = rate; }
         }
         // Nothing needs gathering: today's pick among the ready rows (its tie rules).
-        return best is not null && ready.Contains(best) ? Planner.PickFastest(ready) : best;
+        return item is null && best is not null && CanRun(best, c.World, isFree)
+            ? Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList()) : best;
     }
 
     public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree) =>

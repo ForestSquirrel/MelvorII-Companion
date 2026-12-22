@@ -291,6 +291,13 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     private IReadOnlyDictionary<string, HashSet<string>>? _droppedBy;
 
+    /// <summary>Potential drops for the picker. Access and yield are checked when the job runs.</summary>
+    internal IEnumerable<string> CombatDropItems => DroppedBy().Keys;
+
+    /// <summary>Fill the current-gear fight cache before the timed world search, with cancellation and progress.</summary>
+    internal void PrepareFights(CancellationToken cancel, Action<int, int> progress) =>
+        combat.Compute(new CombatRequest(null, null, null, null, null), cancel, progress);
+
     /// <summary>Item → the enemies whose drop table names it (game data only, built once).</summary>
     private IReadOnlyDictionary<string, HashSet<string>> DroppedBy()
     {
@@ -355,7 +362,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     // ---- result → DTO ---------------------------------------------------------------------------------------------
 
-    private ObjectRefDto SkillRef(string keyOrEntity)
+    internal ObjectRefDto SkillRef(string keyOrEntity)
     {
         string entity = keyOrEntity.Contains(':') ? keyOrEntity
             : CalcView.SkillKeys.FirstOrDefault(s => s.Key == keyOrEntity).Entity ?? keyOrEntity;
@@ -366,7 +373,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     private ObjectRefDto ItemRef(string id) => lk.Ref(lk.Data.Get("Item", id) is null ? "Currency" : "Item", id);
 
-    private IReadOnlyList<PlanQuantityDto> Quantities(IReadOnlyDictionary<string, double> q) =>
+    internal IReadOnlyList<PlanQuantityDto> Quantities(IReadOnlyDictionary<string, double> q) =>
         q.Where(kv => Math.Abs(kv.Value) > 1e-9).OrderByDescending(kv => Math.Abs(kv.Value))
             .Select(kv => new PlanQuantityDto(ItemRef(kv.Key), kv.Value)).ToList();
 

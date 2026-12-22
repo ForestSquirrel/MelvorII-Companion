@@ -26,35 +26,58 @@ public static class WorldCombat
     /// </summary>
     public const string EnemyPrefix = "enemy:";
 
+    /// <summary>A combat loot goal or supplier. Its rows fight enemies that drop this item with the current gear.</summary>
+    public const string DropPrefix = "drop:";
+
     internal const string Hitpoints = "MelvorBase:Hitpoints";
 
     /// <summary>Lifetime kills of a particular enemy, including kills before the current plan.</summary>
     public static double Kills(WorldSnapshot w, string enemy) =>
         w.Statistics.GetValueOrDefault(CombatFight.Entity + "EnemyKilled" + WorldSnapshot.StatisticKeySeparator + enemy);
 
-    public static string? Entity(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ? Hitpoints : Skills.FirstOrDefault(s => s.Key == key).Entity;
+    /// <summary>Lifetime combat loot, including items spent since they dropped. The counter spans all enemies.</summary>
+    public static double Gained(WorldSnapshot w, string item) =>
+        w.Statistics.GetValueOrDefault(CombatFight.Entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item);
+
+    public static string? Entity(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) || key.StartsWith(DropPrefix, StringComparison.Ordinal)
+        ? Hitpoints : Skills.FirstOrDefault(s => s.Key == key).Entity;
 
     /// <summary>The enemy of a kill goal's key, or null.</summary>
     public static string? EnemyOf(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ? key[EnemyPrefix.Length..] : null;
+
+    public static string? DropOf(string key) => key.StartsWith(DropPrefix, StringComparison.Ordinal) ? key[DropPrefix.Length..] : null;
 
     /// <summary>
     /// The rows of a kill goal: the enemy with the best loadout you own (the planner's task search), and with one whose
     /// supplies the bank has; none when nothing you own kills it.
     /// </summary>
-    public static IReadOnlyList<PlanRow> EnemyRows(IPlanRates rates, string enemyId)
+    public static IReadOnlyList<PlanRow> EnemyRows(IPlanRates rates, string enemyId) =>
+        Fights(rates.TaskFights([enemyId], null, null, false, null, CancellationToken.None).Where(f => f.EnemyId == enemyId));
+
+    /// <summary>CombatSources checks access. Some listed enemies still have zero kills or no yield with this setup.</summary>
+    public static IReadOnlyList<PlanRow> DropRows(IPlanRates rates, string item) =>
+        Fights(rates.CombatSources(item, null, CancellationToken.None), item);
+
+    private static IReadOnlyList<PlanRow> Fights(IEnumerable<PlanCombatSource> fights, string? item = null)
     {
         var rows = new List<PlanRow>();
-        foreach (var f in rates.TaskFights([enemyId], null, null, false, null, CancellationToken.None).Where(f => f.EnemyId == enemyId))
+        foreach (var f in fights)
         {
-            if (Fight(f, null) is { } plain) rows.Add(plain);
-            if (f.Stocked is { } s && Fight(s, Stocked) is { } alt) rows.Add(alt);
+            Add(f, null);
+            if (f.Stocked is { } s && s.EnemyId == f.EnemyId) Add(s, Stocked);
         }
         return rows;
+
+        void Add(PlanCombatSource f, string? variant)
+        {
+            if (item is not null && !(f.Gives.GetValueOrDefault(item) is > 0 and < double.PositiveInfinity)) return;
+            if (Fight(f, variant) is { } row) rows.Add(row);
+        }
     }
 
     internal static PlanRow? Fight(PlanCombatSource f, string? variant)
     {
-        if (!(f.KillsPerHour > 0)) return null;
+        if (!(f.KillsPerHour is > 0 and < double.PositiveInfinity)) return null;
         var others = f.XpPerHour.Where(kv => kv.Key != Hitpoints && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         return new PlanRow(EnemyPrefix + f.EnemyId, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
             f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour, f.Gives.Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),

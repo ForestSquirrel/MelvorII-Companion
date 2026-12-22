@@ -124,6 +124,45 @@ public class WorldViewTests(ITestOutputHelper output)
     }
 
     [SaveFact]
+    public void A_drop_goal_lists_combat_loot_and_follows_new_drops_with_the_current_setup()
+    {
+        var (w, watch) = Setup();
+        using var _ = watch;
+        const string bone = "MelvorBase:Bone";
+        var item = Assert.Single(w.DropItems(), i => i.Id == bone);
+        Assert.Throws<InvalidOperationException>(() => w.Start(new WorldPlanRequestDto("drops", Item: "MelvorBase:Unknown", Quantity: 1)));
+        Assert.Throws<InvalidOperationException>(() => w.Start(new WorldPlanRequestDto("drops", Item: bone, Quantity: 0)));
+        Assert.Throws<InvalidOperationException>(() => w.Start(new WorldPlanRequestDto("drops", Quantity: 1)));
+        var r = Wait(w, w.Start(new WorldPlanRequestDto("drops", Item: bone, Quantity: 150, FreeInputs: true)));
+        Assert.True(r.Reached, r.OutOfReach);
+        Assert.Equal("drops", r.Mode);
+        Assert.Equal(150, r.Quantity);
+        Assert.Null(r.Kills);
+        Assert.Null(r.Confidence);
+        Assert.Equal(item.Name, r.SkillName);
+        Assert.NotEmpty(r.BestWays);
+        var loot = r.Stretches.Select(s => s.Loot).OfType<WorldLootDto>().ToList();
+        Assert.Equal(150, loot.Sum(s => s.Target.Quantity), 6);
+        Assert.All(loot, s =>
+        {
+            Assert.Equal(bone, s.Target.Item.Id);
+            Assert.True(s.Kills > 0);
+            Assert.DoesNotContain(s.OtherDrops, d => d.Item.Id == bone);
+            Assert.Contains(s.Xp, x => x.Skill.Id == "MelvorBase:Hitpoints" && x.Xp > 0);
+        });
+        Assert.True(r.Tracking);
+        var tracked = w.Track();
+        Assert.True(tracked.Tracking);
+        Assert.Equal(item.Name, tracked.SkillName);
+        Assert.Null(tracked.TargetLevel);
+        Assert.Null(tracked.TargetKills);
+        Assert.Equal(150, tracked.TargetDrops);
+        Assert.Equal(0, tracked.DropsDone);
+        Assert.Equal(r.Next!.What, tracked.Next);
+        Assert.Equal(r.BestHours!.Value, tracked.PlanHours!.Value, 6);
+    }
+
+    [SaveFact]
     public void A_kill_goal_fights_the_enemy_until_the_kills_are_done()
     {
         var (w, watch) = Setup();

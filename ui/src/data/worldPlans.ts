@@ -87,6 +87,11 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
   if (ra.enemy !== rb.enemy || ra.kills !== rb.kills)
     out.push(`Kills: ${ra.kills ?? "—"} ${ra.enemy ? a.result.skillName : ""} vs ${rb.kills ?? "—"} ${rb.enemy ? b.result.skillName : ""}.`);
+  if (ra.item !== rb.item || ra.quantity !== rb.quantity) {
+    const drop = (p: NamedPlan) => p.request.item ? `${p.request.quantity} × ${p.result.skillName}` : "none";
+    out.push(`Combat drops differ (${drop(a)} vs ${drop(b)}).`);
+  }
+  if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for supplies.`);
   const thenText = (r: typeof ra) => (r.then ?? []).map((t) => `${t.skill} ${t.level}`).join(", ") || "none";
   if (thenText(ra) !== thenText(rb)) out.push(`Then: ${thenText(ra)} vs ${thenText(rb)}.`);
   if ((ra.awayHours ?? 0) !== (rb.awayHours ?? 0)) out.push(`Away: ${ra.awayHours ?? 0} h vs ${rb.awayHours ?? 0} h.`);
@@ -107,7 +112,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const wb = new Set(b.result.why.map((c) => c.what));
   for (const c of a.result.why) if (!wb.has(c.what)) out.push(`Only "${a.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
   for (const c of b.result.why) if (!wa.has(c.what)) out.push(`Only "${b.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
-  if (a.result.mode === "goal" && b.result.mode === "goal") {
+  if (a.result.mode === b.result.mode && a.result.mode !== "advance") {
     const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
     if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 60 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
   } else if (a.result.mode === "advance" && b.result.mode === "advance") {

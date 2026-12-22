@@ -14,7 +14,8 @@ namespace Melvor.Host;
 /// </summary>
 public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = null, int? TargetLevel = null, double? Hours = null,
     string? Luck = null, double? AwayHours = null, bool FreeInputs = false, IReadOnlyList<WorldRefGoalDto>? Goals = null,
-    IReadOnlyList<WorldThenDto>? Then = null, string? Enemy = null, double? Kills = null);
+    IReadOnlyList<WorldThenDto>? Then = null, string? Enemy = null, double? Kills = null,
+    string? Item = null, int? Quantity = null, bool CombatSuppliers = false);
 
 /// <summary>A skill a goal can name (calculator key, or a combat skill's key), its level in the save; Combat: trains by fighting.</summary>
 public sealed record WorldGoalSkillDto(string Key, string Name, string? Icon, int Level, bool Combat);
@@ -36,7 +37,12 @@ public sealed record WorldRefGoalDto(string Skill, double Level);
 public sealed record WorldNextDto(string Kind, string What, double UntilHours, string Until);
 
 /// <summary>A stretch of the plan: run hours, what runs (or a detour / nothing), the levels, XP per hour, online or away.</summary>
-public sealed record WorldStretchDto(double From, double To, string Kind, string? RowId, string? Name, int FromLevel, int ToLevel, double XpPerHour, bool Online);
+public sealed record WorldStretchDto(double From, double To, string Kind, string? RowId, string? Name, int FromLevel, int ToLevel, double XpPerHour, bool Online,
+    WorldLootDto? Loot = null);
+
+/// <summary>Expected totals for one fight stretch, whether for the goal itself or a skilling input.</summary>
+public sealed record WorldLootDto(PlanQuantityDto Target, double Kills, IReadOnlyList<PlanQuantityDto> Supplies,
+    IReadOnlyList<PlanSkillXpDto> Xp, IReadOnlyList<PlanQuantityDto> OtherDrops);
 
 /// <summary>Why: a choice of the plan that differs from today's planner, when, and the hours it saves against not taking it.</summary>
 public sealed record WorldChoiceDto(double AtHours, string What, double SavesHours);
@@ -71,7 +77,8 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     IReadOnlyList<WorldStretchDto> Stretches, IReadOnlyList<WorldChoiceDto> Why, IReadOnlyList<WorldAltDto> BestWays,
     IReadOnlyList<WorldAltDto> Upgrades, string? OutOfReach, WorldConfidenceDto? Confidence,
     IReadOnlyList<WorldRefGoalResultDto>? ReferenceGoals, IReadOnlyList<WorldSkillPlanDto>? Skills,
-    string SnapshotTime, double SearchMs, int Rollouts, bool Tracking, IReadOnlyList<WorldPartDto>? Parts = null, double? Kills = null);
+    string SnapshotTime, double SearchMs, int Rollouts, bool Tracking, IReadOnlyList<WorldPartDto>? Parts = null, double? Kills = null,
+    int? Quantity = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -83,7 +90,8 @@ public sealed record WorldInterruptDto(string Kind, double Hours, string What, d
 /// </summary>
 public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillName, int? TargetLevel, string? Next, string Status, double? AheadHours,
     double? PlanHours, double? ExpectedHours, string? LastSave, IReadOnlyList<WorldInterruptDto> Interrupts, bool Replanned, bool Switched,
-    string? Why, int Saves, int DriftEntries, string? DriftLog, double? TargetKills = null, double? KillsDone = null)
+    string? Why, int Saves, int DriftEntries, string? DriftLog, double? TargetKills = null, double? KillsDone = null,
+    double? TargetDrops = null, double? DropsDone = null)
 {
     /// <summary>Conditional on the latest save. Times start at that save.</summary>
     public IReadOnlyList<WorldResponseDto> Responses { get; init; } = [];
@@ -173,6 +181,7 @@ internal sealed class WorldView
                 IsFree = free, Away = away > 0 ? [new AwayPeriod(0, away)] : [], Techniques = TechniqueEvents.GoalOnly,
                 // Inputs from the bank: what runs short is gathered by any skill's row (a plan across skills).
                 Suppliers = free is null ? Keys.Where(k => k != "agility").ToList() : [],
+                CombatSuppliers = free is null && req.CombatSuppliers,
             },
             Luck = LuckOf(req.Luck),
         };
@@ -184,20 +193,26 @@ internal sealed class WorldView
         var world = Now(save);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
         bool kills = string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase);
+        bool drops = string.Equals(req.Mode, "drops", StringComparison.OrdinalIgnoreCase);
         if (kills && (req.Enemy is null || lk.Data.Get("Enemy", req.Enemy) is null)) throw new InvalidOperationException($"Unknown enemy \"{req.Enemy}\".");
         if (kills && !(req.Kills is >= 1)) throw new InvalidOperationException("A kill goal needs a number of kills.");
-        if (!advance && !kills && (req.Skill is null || EntityOf(req.Skill) is null)) throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
+        if (drops && (req.Item is null || !planner.CombatDropItems.Contains(req.Item))) throw new InvalidOperationException($"Unknown combat drop \"{req.Item}\".");
+        if (drops && !(req.Quantity is >= 1)) throw new InvalidOperationException("A combat drop goal needs a positive quantity.");
+        if (!advance && !kills && !drops && (req.Skill is null || EntityOf(req.Skill) is null || WorldCombat.DropOf(req.Skill) is not null))
+            throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
         if (advance && !(req.Hours is > 0)) throw new InvalidOperationException("Advance mode needs a number of hours.");
         var job = _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, 3, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            if (drops || (!kills && req.CombatSuppliers && !req.FreeInputs))
+                planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
             var tools = new ToolbeltUpgrades(lk.Data);
             IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools),
                 new AstrologyUpgrades(lk.Data), new GuildUpgrades(lk.Data, rates, rates.UnitHours));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             var result = advance ? Advance(save, world, rates, shop, req, report, cancel)
-                : kills ? Kill(save, world, rates, shop, req, report, cancel) : Goal(save, world, rates, shop, req, report, cancel);
+                : kills || drops ? CombatGoal(save, world, rates, shop, req, drops, report, cancel) : Goal(save, world, rates, shop, req, report, cancel);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, result with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
@@ -294,22 +309,22 @@ internal sealed class WorldView
             NextOf(timeline, key), Stretches(timeline, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, false);
         if (req.Then is { Count: > 0 } then) result = Then(result, s, world, rates, shop, req, then, opts, policy, cancel);
+        // A supply fight uses expected loot. A fixed rollout gives no probability for that wait.
+        if (result.Confidence is { Forked: false } && result.Stretches.Any(x => x.Loot is not null))
+            result = result with { Confidence = null };
         cancel.ThrowIfCancellationRequested();
         bool tracking = reached && target > from && Follow(save, world, rates, shop, key, goal, target, policy, opts, s.Steps, cancel, s.Tree);
         return result with { Tracking = tracking };
     }
 
     /// <summary>
-    /// A kill goal: <see cref="WorldPlanRequestDto.Kills"/> kills of one enemy, fought with the best loadout you own (or one
-    /// whose supplies the bank has), food, ammo and potions from the bank, recipes or made.
+    /// Fight one enemy for kills with the best owned loadout, or any accessible enemy for new drops with the current gear.
     /// </summary>
-    private WorldPlanResultDto Kill(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
+    private WorldPlanResultDto CombatGoal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req, bool drops,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
-        string enemy = req.Enemy!;
-        string key = WorldCombat.EnemyPrefix + enemy;
-        double count = Math.Floor(req.Kills!.Value);
-        var goal = new WorldGoal.Actions(count);
+        string key = drops ? WorldCombat.DropPrefix + req.Item : WorldCombat.EnemyPrefix + req.Enemy;
+        WorldGoal goal = drops ? new WorldGoal.Made(req.Item!, req.Quantity!.Value) : new WorldGoal.Actions(Math.Floor(req.Kills!.Value));
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
@@ -318,18 +333,21 @@ internal sealed class WorldView
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
         s = HorizonSearch.IncludeAlternatives(s, alts);
         double best = s.Best.Reached ? s.Best.Hours : double.NaN;
-        var e = EnemyRef(enemy);
+        var e = drops ? lk.Ref("Item", req.Item!) : EnemyRef(req.Enemy!);
         string? outOfReach = s.Best.Reached ? null
-            : rates.Rows(world, key).Count == 0 ? "No loadout you own kills it (or its area is locked)."
+            : rates.Rows(world, key).Count == 0 ? drops ? "No accessible enemy yields this item with your current setup." : "No loadout you own kills it (or its area is locked)."
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
-        var confidence = s.Best.Reached ? new WorldConfidenceDto(LuckOf(req.Luck).ToString(), LuckLabel(LuckOf(req.Luck)), best, best, [new WorldChanceDto(best, 1)], false) : null;
+        var confidence = s.Best.Reached && !drops ? new WorldConfidenceDto(LuckOf(req.Luck).ToString(), LuckLabel(LuckOf(req.Luck)), best, best, [new WorldChanceDto(best, 1)], false) : null;
         cancel.ThrowIfCancellationRequested();
         bool tracking = s.Best.Reached && Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel);
-        return new WorldPlanResultDto("kills", key, e.Name, e.Icon, null, null, null,
+        return new WorldPlanResultDto(drops ? "drops" : "kills", key, e.Name, e.Icon, null, null, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
             NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, s.Evaluated, tracking) { Kills = count };
+            world.Time.ToString("o"), 0, s.Evaluated, tracking)
+            { Kills = (goal as WorldGoal.Actions)?.Count, Quantity = drops ? req.Quantity : null };
     }
+
+    public IReadOnlyList<ObjectRefDto> DropItems() => planner.CombatDropItems.Select(id => lk.Ref("Item", id)).OrderBy(i => i.Name).ToList();
 
     private ObjectRefDto EnemyRef(string id) => lk.Ref("Enemy", id) with { Icon = lk.Data.Get("Enemy", id)?.Icon };
 
@@ -560,11 +578,13 @@ internal sealed class WorldView
             }
             else if (!double.IsFinite(r.PlanHours)) status = "off track";
         }
-        string name = WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name : Skills.Name(EntityOf(t.Skill)!);
+        string name = WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name
+            : WorldCombat.DropOf(t.Skill) is { } item ? ItemName(item) : Skills.Name(EntityOf(t.Skill)!);
         return new WorldTrackDto(true, t.Skill, name, t.Target, r.Next, status, ahead, double.IsFinite(r.PlanHours) ? r.PlanHours : null,
             expected is { } x && double.IsFinite(x) ? x : null, saves == 0 ? null : r.At.ToString("o"),
             [.. r.Interrupts.Where(i => i.Kind != InterruptKind.Resync).Select(i => new WorldInterruptDto(i.Kind.ToString(), i.Hours, i.What, i.Predicted, i.Observed))],
-            r.Replanned, r.Switched, r.Why, saves, t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone)
+            r.Replanned, r.Switched, r.Why, saves, t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone,
+            t.Tracker.TargetDrops, t.Tracker.DropsDone)
         {
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],
             ReachedChance = t.Tracker.Tree?.ReachedChance,
@@ -611,6 +631,8 @@ internal sealed class WorldView
             LevelUp l => $"level {l.Level} opens something better",
             InputRunsOut i => $"{ItemName(i.Item)} runs out",
             DetourEnds => "an upgrade's detour ends",
+            StockReached sr when first.StockTarget is { } target && first.EnemyId is not null =>
+                $"you have {Math.Ceiling(target - 1e-9):N0} × {ItemName(sr.Item)} in the bank",
             StockReached sr => $"there is enough {ItemName(sr.Item)} for the plan",
             Stuck st => st.Why,
             AwayStarts => "you go away",
@@ -621,9 +643,17 @@ internal sealed class WorldView
 
     /// <summary>A row's name, with its skill when the plan gathers with another skill.</summary>
     private static string Label(WorldStretch s, string key) =>
-        (s.Name ?? s.RowId ?? "") + (s.Skill != key && EntityOf(s.Skill) is { } e ? $" ({Skills.Name(e)})" : "");
+        (s.Name ?? s.RowId ?? "") + (s.Skill != key && EntityOf(s.Skill) is { } e ? $" ({(s.EnemyId is null ? Skills.Name(e) : "Combat")})" : "");
 
-    private static List<WorldStretchDto> Stretches(WorldRun run, string key)
+    private WorldLootDto? Loot(WorldStretch s)
+    {
+        if (s.FightXp is not { } xp || WorldCombat.DropOf(s.Skill) is not { } item) return null;
+        return new WorldLootDto(new PlanQuantityDto(lk.Ref("Item", item), s.Gives.GetValueOrDefault(item)), s.Actions, planner.Quantities(s.Costs),
+            [.. xp.OrderByDescending(p => p.Value).Select(p => new PlanSkillXpDto(planner.SkillRef(p.Key), p.Value))],
+            [.. planner.Quantities(s.Gives).Where(q => q.Item.Id != item)]);
+    }
+
+    private List<WorldStretchDto> Stretches(WorldRun run, string key)
     {
         // Idle time spent on a purchase's detour says what it gets.
         var detours = run.Events.Where(e => e.Event is ActionTaken { Hours: > 0 }).Select(e => (e.Hours, (ActionTaken)e.Event)).ToList();
@@ -651,7 +681,7 @@ internal sealed class WorldView
 
         List<WorldStretchDto> Runs() => [.. run.Merged().Select(s =>
         {
-            if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, Label(s, key), s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
+            if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, Label(s, key), s.FromLevel, s.ToLevel, s.XpPerHour, s.Online, Loot(s));
             var got = detours.Where(d => d.Hours < s.To - 1e-9 && d.Hours + d.Item2.Hours > s.From + 1e-9)
                 .Select(d => $"{Upgrades.Verb(d.Item2.Id)} {d.Item2.Label}").ToList();
             return got.Count > 0

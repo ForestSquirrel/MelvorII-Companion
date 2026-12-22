@@ -22,7 +22,7 @@ public class CombatCheckTests
     {
         public string? SkillEntity(string key) => WorldCombat.Entity(key);
         public int TechniqueCap(string t) => 1;
-        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => key == Key ? [Fight.Row] :
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => key == Key || WorldCombat.DropOf(key) == "ore" ? [Fight.Row] :
             [Fight.Row with { RowId = "fight:" + Magic, XpPerHour = 300, XpTo = new Dictionary<string, double> { [Hp] = 100 } }];
     }
 
@@ -49,6 +49,65 @@ public class CombatCheckTests
         new(new Rates(), new AnyUpgrades(), level ? "magic" : Key,
             level ? new WorldGoal.Xp(Magic, 600) : new WorldGoal.Actions(kills), new FastestPolicy(),
             new TrackerOptions { Fight = (_, _) => actual ?? Fight });
+
+    [Fact]
+    public void Combat_loot_survives_spending_gaps_repeated_saves_and_changing_the_enemy()
+    {
+        var tracker = new PlanTracker(new Rates(), new AnyUpgrades(), WorldCombat.DropPrefix + "ore",
+            new WorldGoal.Made("ore", 40), new RunnablePolicy(), new TrackerOptions { Fight = (_, _) => Fight });
+        var initial = At(0, 0);
+        Assert.Equal(2, tracker.Adopt(initial with { World = initial.World with
+            { Bank = initial.World.Bank.Add("ore", new Flow(200)) } }, []).PlanHours, 6);
+        Assert.Equal(0, tracker.DropsDone);
+        Assert.Null(tracker.TargetKills);
+
+        // All 200 previously owned and all 20 new ore have been spent.
+        var spent = At(1, 10, offline: 0.9);
+        var first = tracker.Observe(spent);
+        Assert.True(first.Silent, string.Join(", ", first.Interrupts));
+        Assert.Equal(20, tracker.DropsDone);
+        Assert.Equal(1, first.PlanHours, 6);
+        Assert.Equal(1, tracker.Observe(spent).PlanHours, 6);
+        Assert.Equal(20, tracker.DropsDone);
+
+        var other = At(1.5, 10, "T:Drake");
+        var changed = tracker.Observe(other with { World = other.World with
+        {
+            Bank = other.World.Bank.Add("ore", new Flow(500)),
+            Statistics = other.World.Statistics.SetItem(Combat + "ItemGained|ore", 125),
+        } });
+        Assert.True(changed.Replanned);
+        Assert.Equal(25, tracker.DropsDone);
+        Assert.Equal(0.75, changed.PlanHours, 6);
+        Assert.False(tracker.Complete);
+
+        var done = tracker.Observe(new Observation(At(2, 22).World, null, null));
+        Assert.True(tracker.Complete);
+        Assert.Equal(40, tracker.TargetDrops);
+        Assert.Equal(40, tracker.DropsDone);
+        Assert.Equal(0, done.PlanHours);
+        Assert.Equal("done", done.Next);
+        Assert.True(done.Has(InterruptKind.Milestone));
+        Assert.False(done.Has(InterruptKind.Deviation));
+        Assert.Equal(1, tracker.Searches);
+    }
+
+    [Fact]
+    public void Bank_gains_from_other_skills_cannot_complete_a_combat_drop_goal()
+    {
+        var tracker = new PlanTracker(new Rates(), new AnyUpgrades(), WorldCombat.DropPrefix + "ore",
+            new WorldGoal.Made("ore", 1), new RunnablePolicy());
+        var start = At(0, 0).World;
+        var w = start with { Statistics = start.Statistics.Remove(Combat + "ItemGained|ore") };
+        tracker.Adopt(new Observation(w, null, null), []);
+        var later = w with { Time = w.Time.AddMinutes(1), Bank = w.Bank.Add("ore", new Flow(1000)) };
+        tracker.Observe(new Observation(later, "MelvorBase:Mining", "mine"));
+        Assert.False(tracker.Complete);
+        Assert.Equal(0, tracker.DropsDone);
+        tracker.Observe(new Observation(later with { Time = later.Time.AddMinutes(1),
+            Statistics = later.Statistics.Add(Combat + "ItemGained|ore", 1) }, null, null));
+        Assert.True(tracker.Complete);
+    }
 
     [Fact]
     public void The_first_save_is_the_kill_baseline_across_gaps_and_replanning()

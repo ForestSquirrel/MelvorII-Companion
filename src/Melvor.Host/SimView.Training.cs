@@ -77,13 +77,20 @@ internal sealed class JobSlot<T> where T : class
             _current?.Cancel.Cancel();
             _current = job;
         }
-        job.Task = Task.Run(() =>
+        // These synchronous searches can occupy the worker pool with parallel simulations.
+        // Run their coordinator independently so a replaced job can observe cancellation
+        // even while the next search has every pool worker busy.
+        job.Task = Task.Factory.StartNew(() =>
         {
-            try { job.Latest = work(job, job.Cancel.Token, s => job.Latest = s); }
+            try
+            {
+                job.Cancel.Token.ThrowIfCancellationRequested();
+                job.Latest = work(job, job.Cancel.Token, s => job.Latest = s);
+            }
             catch (OperationCanceledException) { job.Error = "Cancelled."; }
             catch (Exception e) { job.Error = e.Message; }
             finally { job.Finished = true; }
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
         return job;
     }
 

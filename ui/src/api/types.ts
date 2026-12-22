@@ -1988,7 +1988,7 @@ export interface WorldRefGoal {
 
 /** A Next steps question: a skill to a level ("goal"), or what to do for the next `hours` ("advance"). */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance" | "kills";
+  mode: "goal" | "advance" | "kills" | "drops";
   skill?: string;
   targetLevel?: number;
   hours?: number;
@@ -2004,6 +2004,11 @@ export interface WorldPlanRequest {
   /** Kill mode: the enemy and how many kills. */
   enemy?: string;
   kills?: number;
+  /** Drops counts new combat loot since this save, even if subsequently spent. */
+  item?: string;
+  quantity?: number;
+  /** Consider fighting for missing skilling inputs with the current combat setup. */
+  combatSuppliers?: boolean;
 }
 
 /** A skill a goal can name: skilling skills, then combat ones (trained by fighting at the best training spot). */
@@ -2053,6 +2058,16 @@ export interface WorldStretch {
   toLevel: number;
   xpPerHour: number;
   online: boolean;
+  loot?: WorldLoot;
+}
+
+/** Expected totals for a fight that supplies the goal or another activity. */
+export interface WorldLoot {
+  target: PlanQuantity;
+  kills: number;
+  supplies: PlanQuantity[];
+  xp: { skill: ObjectRef; xp: number }[];
+  otherDrops: PlanQuantity[];
 }
 
 /** A choice of the plan that differs from today's planner: when, what, hours it saves against not taking it. */
@@ -2115,7 +2130,7 @@ export interface WorldSkillPlan {
 }
 
 export interface WorldPlanResult {
-  mode: "goal" | "advance" | "kills";
+  mode: WorldPlanRequest["mode"];
   skill?: string;
   skillName?: string;
   skillIcon?: IconPath;
@@ -2145,6 +2160,8 @@ export interface WorldPlanResult {
   parts?: WorldPart[];
   /** Kill mode: the kills planned. */
   kills?: number;
+  /** Drops mode: new items to collect in combat. */
+  quantity?: number;
 }
 
 export interface WorldInterrupt {
@@ -2164,6 +2181,8 @@ export interface WorldTrack {
   /** Kill plans count only defeats of this enemy since the first save of the plan. */
   targetKills?: number;
   killsDone?: number;
+  targetDrops?: number;
+  dropsDone?: number;
   next?: string;
   status: "none" | "on plan" | "ahead" | "behind" | "off track" | "complete";
   /** Positive: ahead of the plan by this many hours. */

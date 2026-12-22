@@ -463,7 +463,13 @@ public static class ForkLoop
         public IReadOnlyList<PlanFood> Foods() => inner.Foods();
         public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => inner.Recipes(itemId, world);
 
-        public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) => inner.Rows(world, skillKey).Select(Strip).ToList();
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
+        {
+            var rows = inner.Rows(world, skillKey);
+            // Loot fights use mean rates. A watch on a skilling roll must not remove
+            // the same material from a combat supplier with no modeled drop event.
+            return WorldCombat.DropOf(skillKey) is not null ? rows : rows.Select(Strip).ToList();
+        }
 
         private PlanRow Strip(PlanRow row)
         {

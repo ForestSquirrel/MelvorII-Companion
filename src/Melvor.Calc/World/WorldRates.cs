@@ -39,6 +39,8 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
 {
     private readonly Dictionary<string, string> _keyOf = (skillKeys ?? []).Select(k => (Key: k, Entity: rates.SkillEntity(k)))
         .Where(x => x.Entity is not null).GroupBy(x => x.Entity!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.Ordinal);
+    // The Planner simulates a fixed setup once. Reuse its fights across rollouts and level changes.
+    private readonly Dictionary<string, IReadOnlyList<PlanRow>> _drops = new(StringComparer.Ordinal);
 
     public string? SkillKey(string entity) => _keyOf.GetValueOrDefault(entity) ?? WorldCombat.Key(entity);
 
@@ -51,9 +53,11 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
     {
+        if (WorldCombat.DropOf(skillKey) is { } item)
+            return _drops.TryGetValue(item, out var rows) ? rows : _drops[item] = WorldCombat.DropRows(rates, item);
+        if (WorldCombat.EnemyOf(skillKey) is { } enemy) return WorldCombat.EnemyRows(rates, enemy);
         var xp = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var (k, v) in world.Xp) xp[k] = v.Value;
-        if (WorldCombat.EnemyOf(skillKey) is { } enemy) return WorldCombat.EnemyRows(rates, enemy);
         if (rates.SkillEntity(skillKey) is null && WorldCombat.Entity(skillKey) is { } combat) return WorldCombat.Rows(rates, combat, xp);
         if (skillKey == "agility")
             foreach (var (k, v) in world.Techniques) xp[k] = v.Value;

@@ -277,7 +277,13 @@ public sealed record LoopOptions
     /// <summary>
     /// Skills (keys) whose rows may make what the chosen activity lacks: an input running short is gathered first, by the
     /// row that gets it in the fewest hours (its own inputs gathered the same way), up to what the activity needs until
-    /// its skill's next decision. Empty: an activity short of an input stalls (one skill per run).
+    /// its skill's next decision.
     /// </summary>
     public IReadOnlyList<string> Suppliers { get; init; } = [];
+
+    /// <summary>Also consider fights for skilling inputs. Supplies for a fight must come from outside combat.</summary>
+    public bool CombatSuppliers { get; init; }
+    internal bool HasSuppliers => Suppliers.Count > 0 || CombatSuppliers;
+    /// <summary>A fight already gathering materials at the observed save.</summary>
+    internal WorldStretch? SupplyFight { get; init; }
 }
