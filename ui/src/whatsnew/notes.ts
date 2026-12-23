@@ -21,9 +21,14 @@ export interface WhatsNew {
 }
 
 export const WHATS_NEW: WhatsNew = {
-  version: "0.7.2",
+  version: "0.7.3",
   title: "Linux, game 0.11.9 and a clearer Planner",
   sections: [
+    {
+      heading: "0.7.3: Combat optimizations",
+      tone: "hotfix",
+      items: ["Combat now computes faster: 1.6× to more than 5×, depending on what you are simulating."],
+    },
     {
       heading: "0.7.2: Slayer masters",
       tone: "hotfix",
