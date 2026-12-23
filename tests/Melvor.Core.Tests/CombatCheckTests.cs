@@ -191,6 +191,25 @@ public class CombatCheckTests
     }
 
     [Fact]
+    public void Check_enemy_hp_and_evades_on_the_combat_clock_with_an_unfinished_kill()
+    {
+        var fight = Fight with { EnemyHpDamagePerHour = 2100, EvadesPerHour = 35 };
+        var a = At(0, 0);
+        var b = At(1, 10, offline: 0.9);
+        const string damage = Combat + "DamageDealtToEnemy|" + Enemy, evades = Combat + "EvadedEnemy|" + Enemy;
+        a = a with { World = a.World with { Statistics = a.World.Statistics.Add(damage, 500).Add(evades, 12) } };
+        b = b with { World = b.World with { Statistics = b.World.Statistics.Add(damage, 2740).Add(evades, 49)
+            .Add(Combat + "EnemyMissed|" + Enemy, 999).Add(Combat + "WardDamageDealtToEnemy|" + Enemy, 800) } };
+        var checks = CombatCheck.Of(a, b, fight)!.Flows;
+        Assert.Contains(checks, f => f.Section == "damage" && f.Predicted == 2100 && f.Observed == 2240 && f.Within);
+        Assert.Contains(checks, f => f.Section == "evades" && f.Predicted == 35 && f.Observed == 37 && f.Within);
+
+        var wrong = b with { World = b.World with { Statistics = b.World.Statistics.SetItem(damage, 4000).SetItem(evades, 25) } };
+        var drift = CombatCheck.Of(a, wrong, fight)!.Flows.Where(f => !f.Within);
+        Assert.Equal(["damage", "evades"], drift.Select(f => f.Section).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void The_combat_aurora_applies_only_for_the_boosted_part_of_an_offline_fight()
     {
         var start = At(0, 0);

@@ -1710,7 +1710,7 @@ export interface PlanGoal {
   style?: string;
   stance?: string;
   /** Kill goals: count kills (default), damage dealt, hits of at least `minHit` damage, or enemy hits evaded. */
-  measure?: "kills" | "damage" | "hits" | "evades";
+  measure?: CombatMeasure;
   /** Kill goals measured in "hits": the least damage one hit must deal to count. */
   minHit?: number;
   /** This goal's own Overnight friendly / fight supplies (its tab's Goal settings); missing: the plan's. */
@@ -1986,7 +1986,9 @@ export interface WorldRefGoal {
   level: number;
 }
 
-/** A Next steps question: a skill to a level ("goal"), or what to do for the next `hours` ("advance"). */
+export type CombatMeasure = "kills" | "damage" | "hits" | "evades";
+
+/** A Next steps question about levels, a single enemy, combat drops or a time budget. */
 export interface WorldPlanRequest {
   mode: "goal" | "advance" | "kills" | "drops";
   skill?: string;
@@ -2001,9 +2003,14 @@ export interface WorldPlanRequest {
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */
   then?: WorldThen[];
-  /** Kill mode: the enemy and how many kills. */
+  /** Single-enemy goals. Older named plans specify kills without a measure or count. */
   enemy?: string;
   kills?: number;
+  measure?: CombatMeasure;
+  count?: number;
+  minHit?: number;
+  style?: string;
+  stance?: string;
   /** Drops counts new combat loot since this save, even if subsequently spent. */
   item?: string;
   quantity?: number;
@@ -2059,6 +2066,16 @@ export interface WorldStretch {
   xpPerHour: number;
   online: boolean;
   loot?: WorldLoot;
+  fight?: WorldFight;
+}
+
+export interface WorldFight {
+  progress: number;
+  kills: number;
+  supplies: PlanQuantity[];
+  xp: { skill: ObjectRef; xp: number }[];
+  drops: PlanQuantity[];
+  loadout?: OptimizeCandidate;
 }
 
 /** Expected totals for a fight that supplies the goal or another activity. */
@@ -2160,6 +2177,15 @@ export interface WorldPlanResult {
   parts?: WorldPart[];
   /** Kill mode: the kills planned. */
   kills?: number;
+  /** Restrictions are display names. An absent save counter leaves the plan as an estimate. */
+  combat?: {
+    measure: CombatMeasure;
+    count: number;
+    minHit?: number;
+    style?: string;
+    stance?: string;
+    trackingNote?: string;
+  };
   /** Drops mode: new items to collect in combat. */
   quantity?: number;
 }
@@ -2181,6 +2207,7 @@ export interface WorldTrack {
   /** Kill plans count only defeats of this enemy since the first save of the plan. */
   targetKills?: number;
   killsDone?: number;
+  combat?: { measure: CombatMeasure; target: number; done: number };
   targetDrops?: number;
   dropsDone?: number;
   next?: string;

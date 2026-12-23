@@ -278,20 +278,31 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public IReadOnlyList<DriftEntry> Drift => _drift;
     public int Searches { get; private set; }
     public bool Complete => _base is { } current && Met(current.World);
-    public double? TargetKills => _enemy is not null && goal is WorldGoal.Actions a ? a.Count : null;
+    public CombatTarget? CombatTarget => (goal as WorldGoal.Combat)?.Target;
+    public double? CombatDone => CombatTarget is { } t && _base is { } current ? Math.Min(t.Need, Count(current.World)) : null;
+    public double? TargetKills => CombatTarget is { Measure: "kills" } t ? t.Need : _enemy is not null && goal is WorldGoal.Actions a ? a.Count : null;
     public double? KillsDone => TargetKills is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
     public double? TargetDrops => goal is WorldGoal.Made m && m.Item == _drop ? m.Quantity : null;
     public double? DropsDone => TargetDrops is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
 
-    private double Lifetime(WorldSnapshot w) => _enemy is not null ? WorldCombat.Kills(w, _enemy)
-        : _drop is not null ? WorldCombat.Gained(w, _drop) : 0;
+    private double Lifetime(WorldSnapshot w)
+    {
+        if (CombatTarget is { } target)
+        {
+            if (WorldCombat.Counter(target) is not { } stat)
+                throw new InvalidOperationException("This combat goal has no matching save counter.");
+            return target.Enemies.Sum(id => w.Statistics.GetValueOrDefault(stat + WorldSnapshot.StatisticKeySeparator + id));
+        }
+        return _enemy is not null ? WorldCombat.Kills(w, _enemy) : _drop is not null ? WorldCombat.Gained(w, _drop) : 0;
+    }
     private double Count(WorldSnapshot w) => Math.Max(0, Lifetime(w) - _initialCount);
 
-    // Actions and Made are relative to the beginning of each simulated run. The user's target is relative
+    // Counters are relative to the beginning of each simulated run. The user's target is relative
     // to the very first observed save, even across a deviation or a long offline interval.
     private WorldGoal Remaining(WorldSnapshot w) => goal switch
     {
         WorldGoal.Actions a when TargetKills is { } n => a with { Count = Math.Max(0, n - Count(w)) },
+        WorldGoal.Combat c => new WorldGoal.Combat(c.Target with { Need = Math.Max(0, c.Target.Need - Count(w)) }),
         WorldGoal.Made m when TargetDrops is { } n => m with { Quantity = Math.Max(0, n - Count(w)) },
         _ => goal,
     };
@@ -570,7 +581,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // not explain is the player's (bought, sold, made elsewhere).
         // A combat loot goal reads the lifetime gain counter. Selling the loot matters only
         // if the item is itself a supply the plan needs.
-        var reads = rates.Rows(b, skillKey).SelectMany(r => r.Costs.Keys).Append(goal is WorldGoal.Made m && _drop is null ? m.Item : null)
+        var reads = goal.Rows(rates, b, skillKey).SelectMany(r => r.Costs.Keys).Append(goal is WorldGoal.Made m && _drop is null ? m.Item : null)
             .OfType<string>().Where(k => !checkedKeys.Contains(k) && !drops.Contains(k) && !(_search.Loop.IsFree?.Invoke(k) ?? false))
             .ToHashSet(StringComparer.Ordinal);
         // Only while on the plan's activity: off it, the activity deviation already says why its items moved differently.
@@ -620,7 +631,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // Rebase on the save: the steps still ahead from the observed state.
         _base = obs;
         bool returned = SaveClock.Spent(b, w, _entity).Offline > 0
-            || (_drop is not null || supply is not null) && SaveClock.Spent(b, w, CombatFight.Entity).Offline > 0;
+            || (_enemy is not null || _drop is not null || supply is not null) && SaveClock.Spent(b, w, CombatFight.Entity).Offline > 0;
         AdvanceClock(dt, returned, drops, supply);
         if (response is not null) _steps = applied ? [.. response.Steps.Skip(1)] : response.Steps;
         else
@@ -725,7 +736,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             double end = a.Start + a.Hours;
             if (end <= dt || (returned && a.Start < dt)) continue;
             var period = new AwayPeriod(Math.Max(0, a.Start - dt), a.Hours - Math.Max(0, dt - a.Start));
-            if (a.Start < dt && _base!.RowId is { } row && (_base.Entity == _entity || supply is not null || (_drop is not null && _base.Combat is not null)))
+            if (a.Start < dt && _base!.RowId is { } row && (_base.Entity == _entity || supply is not null
+                || ((_enemy is not null || _drop is not null) && _base.Combat is not null)))
                 period = period with { InProgress = (new HoldPolicy(row, _base.Variant), (a.InProgress?.Elapsed ?? 0) + dt - a.Start) };
             away.Add(period);
         }
@@ -753,8 +765,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private static double Hours(WorldRun r) => r.Reached ? r.Hours : double.PositiveInfinity;
 
     /// <summary>The skill's rows in a state, as text: what its rate functions make of it.</summary>
-    private string Signature(WorldSnapshot w) => string.Join(";", rates.Rows(w, skillKey).Select(r =>
-        $"{r.RowId}/{r.Variant}/{r.Unlocked}/{r.XpPerHour:R}/{r.ActionsPerHour:R}/" +
+    private string Signature(WorldSnapshot w) => string.Join(";", goal.Rows(rates, w, skillKey).Select(r =>
+        $"{r.RowId}/{r.Variant}/{r.Unlocked}/{r.XpPerHour:R}/{r.ActionsPerHour:R}/{r.FightProgressPerHour:R}/" +
         string.Join(",", r.Costs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value:R}")) + "/" +
         string.Join(",", r.Gives.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value:R}"))));
 
@@ -792,6 +804,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
         WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
+        WorldGoal.Combat c => Count(w) >= c.Target.Need,
         WorldGoal.Made when TargetDrops is { } quantity => Count(w) >= quantity,
         _ => false,
     };

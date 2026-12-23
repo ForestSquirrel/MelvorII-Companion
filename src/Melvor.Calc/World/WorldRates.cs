@@ -14,6 +14,9 @@ public interface IWorldRates
     /// <summary>The skill's rows for the player in <paramref name="world"/>.</summary>
     IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey);
 
+    /// <summary>Fights searched for a particular combat task, including its style and hit threshold.</summary>
+    IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => [];
+
     /// <summary>Use the saved timed bonus of the activity being checked. Ordinary plans keep their usual rates.</summary>
     IWorldRates ForObservation(string entity) => this;
 
@@ -41,6 +44,16 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
         .Where(x => x.Entity is not null).GroupBy(x => x.Entity!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.Ordinal);
     // The Planner simulates a fixed setup once. Reuse its fights across rollouts and level changes.
     private readonly Dictionary<string, IReadOnlyList<PlanRow>> _drops = new(StringComparer.Ordinal);
+    private readonly Dictionary<CombatTarget, IReadOnlyList<PlanRow>> _tasks = [];
+
+    public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => TaskRows(target, null, default);
+
+    public IReadOnlyList<PlanRow> TaskRows(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel)
+    {
+        // A replan can change the remaining amount without changing which loadouts qualify.
+        var key = target with { Need = 0 };
+        return _tasks.TryGetValue(key, out var rows) ? rows : _tasks[key] = WorldCombat.TaskRows(rates, target, progress, cancel);
+    }
 
     public string? SkillKey(string entity) => _keyOf.GetValueOrDefault(entity) ?? WorldCombat.Key(entity);
 

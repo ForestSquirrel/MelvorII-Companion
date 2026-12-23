@@ -461,6 +461,7 @@ public static class ForkLoop
         public int TechniqueCap(string techniqueId) => inner.TechniqueCap(techniqueId);
         public string? SkillKey(string entity) => inner.SkillKey(entity);
         public IReadOnlyList<PlanFood> Foods() => inner.Foods();
+        public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => inner.TaskRows(world, target);
         public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => inner.Recipes(itemId, world);
 
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)

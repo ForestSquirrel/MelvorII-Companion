@@ -111,10 +111,10 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` fights `enemy` for `kills` defeats. Mode `drops` collects `quantity` more of `item` from fights. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `awayHours` plays the start offline and `freeInputs` makes inputs free. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `drops` collects `quantity` more of `item` from fights. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `awayHours` plays the start offline and `freeInputs` makes inputs free. DTOs live in `WorldView.cs` |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), a kill goal, a combat drop goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, a combat drop goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -122,6 +122,36 @@ How to handle it:
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
+
+### Next steps and single-enemy combat goals
+
+Send `{"mode":"kills","enemy":"MelvorBase:MagicCow","measure":"hits","count":10,"minHit":30,"style":"MelvorBase:Melee","stance":"MelvorBase:Slash"}`
+to plan ten hits of at least 30 HP against a Magic Cow using Slash. `count` is a positive integer.
+The default measure is `kills`. Saved requests with just `enemy` and `kills` still work. Optional
+`style` and `stance` use game IDs. `POST /api/combat/setup` with `{}` gives `allStances` with
+the stance in `item` and its combat style ID in `sub`. The two filters must agree.
+
+| `measure` | Progress | Save counter for the requested enemy |
+|---|---|---|
+| `kills` | Defeats | `CombatEnemyKilled` |
+| `damage` | Actual HP removed by the player, including lost HP healed and removed again | `CombatDamageDealtToEnemy` |
+| `hits` | Each player damage event removing at least `minHit` HP. This positive integer is required only here | None at a threshold |
+| `evades` | Enemy attacks that missed the player | `CombatEvadedEnemy` |
+
+The result's `combat` gives `measure`, `count`, optional `minHit`, and the display names for
+the chosen style and stance. The enemy key remains `enemy:<id>`. Each `stretches[].fight`
+has expected `progress` in the requested units, `kills`, `loadout`, `supplies`, `xp` by skill
+and `drops`. XP per hour and levels on the stretch refer to Hitpoints. Combat uses average
+rates, so `confidence` is absent. Neither ward damage nor overkill contributes to HP damage.
+The optimizer searches for large hits for hit goals and fast kills otherwise. The world
+model ranks those loadouts by progress including time to obtain supplies.
+
+For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
+`combat: {measure, target, done}`. Progress uses the change since the first save, including
+offline combat and partial fights. Kills retain `targetKills` and `killsDone` for older clients.
+Style, stance and minimum damage cannot be established from the per-enemy counters.
+For these estimates `combat.trackingNote` explains why `tracking` is false. Any previous
+tracker stays active. Opening a named result also leaves tracking unchanged.
 
 ### Next steps and combat loot
 

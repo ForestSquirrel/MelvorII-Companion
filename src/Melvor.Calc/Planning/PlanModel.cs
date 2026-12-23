@@ -163,6 +163,12 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     /// <summary>Stable target of a fight, including a combat skill's chosen training spot.</summary>
     public string? EnemyId { get; init; }
 
+    /// <summary>Progress per hour on the requested combat target. Actions per hour still counts kills.</summary>
+    public double? FightProgressPerHour { get; init; }
+
+    /// <summary>Key of the searched loadout used for this fight.</summary>
+    public string? FightLoadout { get; init; }
+
     /// <summary>Knowledge earned by studying this constellation.</summary>
     public double KnowledgePerHour { get; init; }
 }
@@ -213,7 +219,7 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 /// </summary>
 /// <see cref="Loadout"/>: a key the caller can show the loadout by when the rates come from a searched best loadout
 /// (else the current gear).
-/// <see cref="Hitpoints"/>: the enemy's max HP (the damage one kill deals), 0 when unknown.
+/// <see cref="Hitpoints"/>: the enemy's max HP, a fallback for sources without measured damage.
 /// <see cref="BigHitsPerHour"/>: hits per hour of at least the task's minimum damage (single-hit tasks only).
 /// <see cref="FoodHp"/>: food per hour, as HP eaten (see <see cref="PlanFoodNeed"/>); not in <see cref="Costs"/>: the planner picks the food.
 public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
@@ -222,6 +228,13 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
 {
     /// <summary>Enemy hits that missed the player per hour (an "evade attacks" task's measure).</summary>
     public double EvadesPerHour { get; init; }
+
+    /// <summary>Actual HP lost to the player. Healing and partial fights can make this differ from kills × max HP.</summary>
+    public double? EnemyHpDamagePerHour { get; init; }
+
+    /// <summary>The rates of this particular loadout under the constraints it was searched with.</summary>
+    public CombatConfig Config(string key, string? style, string? stance, int? minHit, double factor = 1) =>
+        new(key, EnemyId, style, stance, minHit, KillsPerHour, EnemyHpDamagePerHour ?? KillsPerHour * Hitpoints, BigHitsPerHour, EvadesPerHour, factor);
 
     /// <summary>
     /// The same enemy with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when this

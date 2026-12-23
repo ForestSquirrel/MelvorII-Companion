@@ -13,6 +13,8 @@ public sealed record ObservedFight(PlanRow Row, string? Food, double FoodPerHour
     public IReadOnlyDictionary<(string Section, string Key), double> Deviation { get; init; }
         = new Dictionary<(string, string), double>();
     public IReadOnlyDictionary<string, int> DropSizes { get; init; } = new Dictionary<string, int>();
+    public double EnemyHpDamagePerHour { get; init; }
+    public double EvadesPerHour { get; init; }
 
     public double Xp(string entity) => entity == WorldCombat.Hitpoints ? Row.XpPerHour : Row.XpTo?.GetValueOrDefault(entity) ?? 0;
 
@@ -34,6 +36,8 @@ public sealed record ObservedFight(PlanRow Row, string? Food, double FoodPerHour
                 Costs = Rates(Row.Costs, after.Row.Costs),
             },
             FoodPerHour = Mix(FoodPerHour, after.FoodPerHour),
+            EnemyHpDamagePerHour = Mix(EnemyHpDamagePerHour, after.EnemyHpDamagePerHour),
+            EvadesPerHour = Mix(EvadesPerHour, after.EvadesPerHour),
             DurationDeviation = Math.Max(DurationDeviation, after.DurationDeviation),
             Deviation = Deviation.Keys.Union(after.Deviation.Keys)
                 .ToDictionary(k => k, k => Math.Max(Deviation.GetValueOrDefault(k), after.Deviation.GetValueOrDefault(k))),
@@ -123,6 +127,8 @@ public sealed class CombatObservations(GameData data)
             if (t.Kills == kills) return false;
             kills = t.Kills;
             duration.Record(t.Hours);
+            Record("damage", input.Enemy.Id, t.EnemyHpDamage);
+            Record("evades", input.Enemy.Id, t.EnemyAttacks - t.EnemyHits);
             foreach (var (skill, xp) in t.Xp) Record("xp", skill, xp);
             if (t.PrayerXp > 0) Record("xp", "MelvorBase:Prayer", t.PrayerXp);
             if (input.Food is { } f) Record("food", f.ItemId, t.FoodEaten);
@@ -142,6 +148,8 @@ public sealed class CombatObservations(GameData data)
         double food = input.Food is { } f && samples.TryGetValue(("food", f.ItemId), out var eaten) ? eaten.Sum / hours : 0;
         return new ObservedFight(WorldCombat.Fight(source, null)!, input.Food?.ItemId, food, duration.Deviation(kills) * kills / hours)
         {
+            EnemyHpDamagePerHour = samples[("damage", input.Enemy.Id)].Sum / hours,
+            EvadesPerHour = samples[("evades", input.Enemy.Id)].Sum / hours,
             Deviation = samples.ToDictionary(p => p.Key, p => p.Value.Deviation(kills)),
             DropSizes = CombatFight.Drops(input.Enemy, 1, engine.BaseModifiers).ToDictionary(d => d.ItemId, d => d.Quantity, StringComparer.Ordinal),
         };
@@ -191,6 +199,16 @@ public sealed record CombatCheck(TimeSpent Spent, IReadOnlyList<FlowCheck> Flows
             Check(section, item, rate, initial, b.Statistics.GetValueOrDefault(key) - initial);
         }
 
+        void EnemyCounter(string section, string stat, double rate)
+        {
+            string key = stat + WorldSnapshot.StatisticKeySeparator + enemy;
+            if (!b.Statistics.TryGetValue(key, out double end)) return;
+            double initial = a.Statistics.GetValueOrDefault(key);
+            Check(section, enemy, rate, initial, end - initial);
+        }
+
+        EnemyCounter("damage", WorldCombat.DamageStat, fight.EnemyHpDamagePerHour);
+        EnemyCounter("evades", WorldCombat.EvadeStat, fight.EvadesPerHour);
         foreach (var (_, skill) in WorldCombat.Skills)
         {
             double initial = a.Xp.GetValueOrDefault(skill).Value;

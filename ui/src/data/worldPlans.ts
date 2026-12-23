@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { LuckLevel, WorldPlanRequest, WorldPlanResult } from "../api/types";
+import { formatNumber } from "../lib/format";
 
 /** The five luck levels in plain words (host WorldView.LuckLabel), most hopeful first. */
 export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = [
@@ -77,6 +78,21 @@ export function deletePlan(name: string) {
   );
 }
 
+/** Also describes saved kill plans from before combat measures were added. */
+export function combatTitle(result: WorldPlanResult): string {
+  const c = result.combat;
+  const n = formatNumber(c?.count ?? result.kills ?? 0);
+  const enemy = result.skillName;
+  const using = [c?.style, c?.stance].filter(Boolean).join(" · ");
+  const suffix = using ? ` · ${using}` : "";
+  switch (c?.measure) {
+    case "damage": return `Deal ${n} HP damage to ${enemy}${suffix}`;
+    case "hits": return `${enemy} · ${n} hits of ${formatNumber(c.minHit!)}+ HP${suffix}`;
+    case "evades": return `Evade ${n} attacks from ${enemy}${suffix}`;
+    default: return `Kill ${n} × ${enemy}${suffix}`;
+  }
+}
+
 /** Where two plans differ, in plain sentences: the question, the first different step, the choices only one makes, the time. */
 export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const out: string[] = [];
@@ -85,8 +101,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
   if (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel)
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
-  if (ra.enemy !== rb.enemy || ra.kills !== rb.kills)
-    out.push(`Kills: ${ra.kills ?? "—"} ${ra.enemy ? a.result.skillName : ""} vs ${rb.kills ?? "—"} ${rb.enemy ? b.result.skillName : ""}.`);
+  const fight = (p: NamedPlan) => p.request.mode === "kills" ? combatTitle(p.result) : "none";
+  if (ra.enemy !== rb.enemy || fight(a) !== fight(b)) out.push(`Combat goals differ (${fight(a)} vs ${fight(b)}).`);
   if (ra.item !== rb.item || ra.quantity !== rb.quantity) {
     const drop = (p: NamedPlan) => p.request.item ? `${p.request.quantity} × ${p.result.skillName}` : "none";
     out.push(`Combat drops differ (${drop(a)} vs ${drop(b)}).`);

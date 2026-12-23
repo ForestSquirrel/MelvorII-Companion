@@ -490,11 +490,13 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new PlanTrackDto(r.Nodes, r.Goals, xp);
     }
 
+    internal OptimizeCandidateDto? FightLoadout(string? key) => key is null ? null : _loadoutCache.GetValueOrDefault(key)?.Loadout;
+
     private PlanStepDto Step(PlanStep s, Rates rates, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options) => new(
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
         s.CombatSpot is null ? null : _combatCache.GetValueOrDefault(s.CombatSpot),
         s.Enemy is null ? null : EnemyRef(s.Enemy), s.Kills,
-        s.FightLoadout is null ? null : _loadoutCache.GetValueOrDefault(s.FightLoadout)?.Loadout,
+        FightLoadout(s.FightLoadout),
         s.DroppedBy.Select(EnemyRef).ToList(), s.Source,
         s.Sources.Select(o => new PlanSourceDto(o.Key, o.Name, o.Skill is null ? null : SkillRef(o.Skill),
             o.Key.StartsWith("enemy:", StringComparison.Ordinal) ? lk.Data.Get("Enemy", o.Key[6..])?.Icon
@@ -1222,7 +1224,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             foreach (var (id, q) in run.DropsPerHour) if (lk.Data.Get("Item", id) is not null && double.IsFinite(q) && q >= 0) gives[id] = q;
             var costs = Supplies(run);
             return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food))
-                { EvadesPerHour = run.EvadesPerHour };
+                { EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour };
 
             static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
@@ -1234,13 +1236,26 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null)
         {
-            if (!EnsureFights(progress, cancel)) return [];
-            var wanted = enemyIds.ToHashSet(StringComparer.Ordinal);
+            cancel.ThrowIfCancellationRequested();
+            var wanted = enemyIds.Where(id => !lk.Locations.IsDungeonOnly(id) && (sim.Unlocks?.Enemy(id) ?? Access.Open) != Access.Locked)
+                .ToHashSet(StringComparer.Ordinal);
+            if (wanted.Count == 0) return [];
+            // Ranking is only needed with a choice of enemies. Use the same seeded fight by id for a single target.
+            IEnumerable<CombatEnemyRowDto> candidates;
+            if (wanted.Count == 1 && _fights is null)
+            {
+                if (lk.Data.Get("Enemy", wanted.Single()) is not { } enemy || combat.SingleEnemy(enemy, cancel) is not { } fight) return [];
+                candidates = [fight.Row];
+            }
+            else
+            {
+                if (!EnsureFights(progress, cancel)) return [];
+                candidates = _fights!.Enemies.Where(e => wanted.Contains(e.Id));
+            }
             // Likeliest first: most kills (damage: kills × HP) per hour with the current gear; then the weakest.
             // Single hit: the enemy must have the HP for one (damage is capped by HP left); then the likeliest by kills.
-            var picks = _fights!.Enemies
-                .Where(e => wanted.Contains(e.Id) && !lk.Locations.IsDungeonOnly(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked
-                    && (minHit is not { } mh || e.Hp >= mh))
+            var picks = candidates
+                .Where(e => minHit is not { } mh || e.Hp >= mh)
                 .OrderByDescending(e => (e.Values["kills"] ?? 0) * (damage || minHit is not null ? e.Hp : 1)).ThenBy(e => e.Hp)
                 .Take(TaskFightsSearched).ToList();
             var list = new List<PlanCombatSource>();

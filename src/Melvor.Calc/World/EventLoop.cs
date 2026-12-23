@@ -16,8 +16,10 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public double Hours => To - From;
     public bool Running => RowId is not null;
     public string? EnemyId { get; init; }
-    /// <summary>XP gained in a fight for loot, including every skill the fight trains.</summary>
+    /// <summary>XP gained in a fight for loot or a combat target, including every skill the fight trains.</summary>
     public IReadOnlyDictionary<string, double>? FightXp { get; init; }
+    public double? FightProgress { get; init; }
+    public string? FightLoadout { get; init; }
     /// <summary>Stock the gathering row was asked to reach, including any already in the bank.</summary>
     public double? StockTarget { get; init; }
 }
@@ -41,7 +43,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
         {
             if (s.Hours <= 0 && s.Actions <= 0) continue;
             if (list.Count > 0 && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
-                && a.EnemyId == s.EnemyId && a.Online == s.Online)
+                && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online)
             {
                 double hours = a.Hours + s.Hours;
                 list[^1] = a with
@@ -50,6 +52,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                     XpPerHour = hours > 0 ? (a.XpPerHour * a.Hours + s.XpPerHour * s.Hours) / hours : s.XpPerHour,
                     Gives = Plus(a.Gives, s.Gives), Costs = Plus(a.Costs, s.Costs),
                     FightXp = a.FightXp is { } xp && s.FightXp is { } more ? Plus(xp, more) : a.FightXp,
+                    FightProgress = a.FightProgress + s.FightProgress,
                 };
             }
             else list.Add(s);
@@ -194,7 +197,7 @@ public static class EventLoop
         /// <summary>The plan's skill's rows now, a fight's food picked from the bank (or one the plan can make).</summary>
         private IReadOnlyList<PlanRow> OwnRows()
         {
-            var rows = Rates.Rows(S, SkillKey);
+            var rows = Goal.Rows(Rates, S, SkillKey);
             return rows.Any(r => r.Eats is not null) ? rows.Select(Fed).ToList() : rows;
         }
 
@@ -853,7 +856,8 @@ public static class EventLoop
 
     /// <summary>Row ids that unlock at <paramref name="level"/> of a skill (a level-up that unlocks something is a decision).</summary>
     private static List<string> Unlocks(IWorldRates rates, WorldSnapshot s, string skillKey, int level) =>
-        rates.Rows(s, skillKey).Where(x => x.Unlocked && x.LevelRequired == level).Select(x => x.RowId).Distinct(StringComparer.Ordinal).ToList();
+        WorldCombat.EnemyOf(skillKey) is not null ? [] :
+            rates.Rows(s, skillKey).Where(x => x.Unlocked && x.LevelRequired == level).Select(x => x.RowId).Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>
     /// Actions completed over <paramref name="hours"/> of a row: fractional (<c>hours × actions per hour</c>), or with whole
@@ -933,6 +937,7 @@ public static class EventLoop
         WorldGoal.Xp x => (Value(s.Xp, x.Skill), x.Total),
         WorldGoal.Technique t => (Value(s.Techniques, t.Id), t.Total),
         WorldGoal.Actions a => (counter, a.Count),
+        WorldGoal.Combat c => (counter, c.Target.Need),
         WorldGoal.Made m => (counter, m.Quantity),
         _ => (0, 0),
     };
@@ -944,6 +949,7 @@ public static class EventLoop
         WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
         // Actions of the plan's own rows (a gathering row's are not the goal's).
         WorldGoal.Actions => r.Skill is null ? r.ActionsPerHour : 0,
+        WorldGoal.Combat => r.Skill is null ? r.FightProgressPerHour ?? 0 : 0,
         // A combat loot goal counts only combat gains, even if making its ammo yields the same item.
         WorldGoal.Made m when r.EnemyId is not null || WorldCombat.DropOf(skillKey) is null => r.Gives.GetValueOrDefault(m.Item),
         _ => 0,
@@ -1001,16 +1007,20 @@ public static class EventLoop
         var currencies = s.Currencies;
         foreach (var (id, perHour) in row.Earns ?? new Dictionary<string, double>())
             if (perHour * hours is var q and > 0) currencies = currencies.SetItem(id, new Flow(Value(currencies, id) + q, perHour));
-        if (goal is WorldGoal.Actions or WorldGoal.Made) counter += GoalRate(goal, row, entity, skillKey) * hours;
+        if (goal is WorldGoal.Actions or WorldGoal.Made or WorldGoal.Combat) counter += GoalRate(goal, row, entity, skillKey) * hours;
         string rowKey = row.Skill ?? skillKey;
         Dictionary<string, double>? fightXp = null;
-        if (row.EnemyId is not null && WorldCombat.DropOf(rowKey) is not null)
+        if (row.EnemyId is not null && (WorldCombat.DropOf(rowKey) is not null || row.FightProgressPerHour is not null))
         {
             fightXp = (row.XpTo ?? Empty).ToDictionary(kv => kv.Key, kv => kv.Value * hours, StringComparer.Ordinal);
             if (row.XpPerHour > 0) fightXp[entity] = row.XpPerHour * hours;
         }
         stretches.Add(new WorldStretch(rowKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
-            row.ActionsPerHour > 0 ? actions : 0, gives, costs, online) { EnemyId = row.EnemyId, FightXp = fightXp, StockTarget = stockTarget });
+            row.ActionsPerHour > 0 ? actions : 0, gives, costs, online)
+        {
+            EnemyId = row.EnemyId, FightXp = fightXp, StockTarget = stockTarget,
+            FightProgress = row.FightProgressPerHour * hours, FightLoadout = row.FightLoadout,
+        });
         var astrology = s.Astrology;
         if (row.KnowledgePerHour > 0)
         {
@@ -1063,6 +1073,7 @@ public static class EventLoop
                         break;
                     }
                     case WorldGoal.Actions a: counter = Math.Max(counter, a.Count); break;
+                    case WorldGoal.Combat c: counter = Math.Max(counter, c.Target.Need); break;
                     case WorldGoal.Made m: counter = Math.Max(counter, m.Quantity); break;
                 }
                 return (s, session, counter, none, true);

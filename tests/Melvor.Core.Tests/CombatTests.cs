@@ -85,6 +85,34 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Task_counters_use_hp_lost_after_the_cap_exclude_wards_and_count_healed_hp_again()
+    {
+        var (l, levels) = Melee99("MelvorBase:DragonSword");
+        var data = TestEnv.Data;
+        var mods = new ModifierSet();
+        var food = new CombatFood("MelvorBase:Shark", null, mods);
+        foreach (string id in new[] { "Golbin", "WillOWisp", "Wolf" })
+        {
+            var enemy = data.Get("Enemy", "MelvorBase:" + id)!;
+            int hp = CombatFight.Fight(data, enemy, levels, l, mods, null, 1).EnemyHp;
+            var input = new CombatSetupInput(data, levels, l, mods, enemy, null, food, BigHitAt: hp + 1);
+            var engine = new CombatEngine(input, 12345);
+            engine.Run(e => e.Tally.Kills >= 100, (long)(10 * CombatEngine.TicksPerHour));
+            var tally = engine.Tally;
+            Assert.Equal(100, tally.Kills);
+            Assert.Equal(0, tally.Deaths);
+            Assert.Equal(0, tally.BigHits);
+            if (id == "Wolf") Assert.True(tally.EnemyHpDamage > hp * tally.Kills);
+            else Assert.Equal(hp * tally.Kills, tally.EnemyHpDamage);
+            var summary = CombatFight.Summarize(input, 100, 10);
+            Assert.Equal(tally.EnemyHpDamage / tally.Hours, summary.EnemyHpDamagePerHour, 6);
+            Assert.Equal((tally.EnemyAttacks - tally.EnemyHits) / tally.Hours, summary.EvadesPerHour, 6);
+            if (id == "Golbin")
+                Assert.True(CombatFight.Summarize(input with { BigHitAt = hp }, 100, 10).BigHitsPerHour > 0);
+        }
+    }
+
+    [GameDataFact]
     public void Engine_runs_every_enemy_quickly()
     {
         var (l, levels) = Melee99("MelvorBase:DragonSword");

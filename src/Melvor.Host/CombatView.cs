@@ -342,8 +342,13 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     {
         var enemy = Data.OfType("Enemy").FirstOrDefault(e => enemyName is not null && string.Equals(e.DisplayName?.Trim(), enemyName.Trim(), StringComparison.OrdinalIgnoreCase))
             ?? Data.OfType("Enemy").FirstOrDefault(e => enemyIcon is not null && e.Icon == enemyIcon);
-        if (enemy is null) return null;
+        return enemy is null ? null : SingleEnemy(enemy, default);
+    }
 
+    /// <summary>The seeded All enemies row for a known enemy, shared by Live and single-enemy goals.</summary>
+    internal LiveFight? SingleEnemy(GameObject enemy, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
         var req = new CombatRequest(null, null, null, null, null);
         var resolved = Resolve(req);
         string signature = enemy.Id + "|" + Signature(req, resolved, save?.Current is null ? null : save.Found.Count);
@@ -359,13 +364,14 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         {
             var exact = CombatFight.Fight(Data, enemy, resolved.Levels, resolved.Loadout, resolved.Mods, area, enemies.CombatLevel(enemy), resolved.Imbuement);
             var r = CombatFight.Simulate(exact, new CombatSetupInput(Data, resolved.Levels, resolved.Loadout, resolved.Mods, enemy, area, combatFood,
-                resolved.Imbuement, Toolbelt: resolved.Toolbelt), SimKills, SimHours);
+                resolved.Imbuement, Toolbelt: resolved.Toolbelt), SimKills, SimHours, cancel: cancel);
             var xp = new Dictionary<string, double>(r.XpBySkill, StringComparer.Ordinal);
             // Prayer XP is tallied apart from the combat XP total (it does not count towards "XP / h").
             if (r.PrayerXpPerHour > 0) xp["MelvorBase:Prayer"] = xp.GetValueOrDefault("MelvorBase:Prayer") + r.PrayerXpPerHour;
             live = new LiveFight(Row(CombatDefs.Of(Data), enemy, area, r, survival, resolved.Food, resolved.SlayerTasks), xp, resolved.Food,
                 double.IsFinite(r.FoodPerHour) ? r.FoodPerHour : 0);
         }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
         catch (Exception) { }
         lock (_cacheLock) { _liveSignature = signature; _live = live; }
         return live;

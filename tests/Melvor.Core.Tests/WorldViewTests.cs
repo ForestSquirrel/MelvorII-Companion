@@ -163,6 +163,38 @@ public class WorldViewTests(ITestOutputHelper output)
     }
 
     [SaveFact]
+    public void A_damage_plan_follows_the_save_and_a_hit_estimate_does_not_replace_it()
+    {
+        var (w, watch) = Setup();
+        using var _ = watch;
+        const string enemy = "MelvorBase:Golbin";
+        var req = new WorldPlanRequestDto("kills", Enemy: enemy, Measure: "damage", Count: 1111);
+        var damage = Wait(w, w.Start(req));
+        Assert.True(damage.Reached, damage.OutOfReach);
+        Assert.True(damage.Tracking);
+        Assert.Null(damage.Confidence);
+        Assert.Null(damage.Kills);
+        Assert.Equal("damage", damage.Combat!.Measure);
+        var fights = damage.Stretches.Select(s => s.Fight).OfType<WorldFightDto>().ToList();
+        Assert.Equal(1111, fights.Sum(f => f.Progress), 6);
+        Assert.Equal(1111.0 / 20, fights.Sum(f => f.Kills), 6);
+        Assert.All(fights, f => Assert.NotNull(f.Loadout));
+        var expected = new WorldCombatProgressDto("damage", 1111, 0);
+        Assert.Equal(expected, w.Track().Combat);
+        Assert.Null(w.Track().TargetKills);
+        var hits = Wait(w, w.Start(req with { Measure = "hits", MinHit = 1, Count = 5 }));
+        Assert.True(hits.Reached, hits.OutOfReach);
+        Assert.False(hits.Tracking);
+        Assert.NotNull(hits.Combat!.TrackingNote);
+        Assert.Equal(5, hits.Stretches.Sum(s => s.Fight?.Progress ?? 0), 6);
+        Assert.Equal(expected, w.Track().Combat);
+        var impossible = Wait(w, w.Start(req with { Measure = "hits", MinHit = 21, Count = 5 }));
+        Assert.False(impossible.Reached);
+        Assert.Contains("21 HP", impossible.OutOfReach);
+        Assert.Equal(expected, w.Track().Combat);
+    }
+
+    [SaveFact]
     public void A_kill_goal_fights_the_enemy_until_the_kills_are_done()
     {
         var (w, watch) = Setup();

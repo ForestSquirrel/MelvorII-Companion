@@ -30,10 +30,28 @@ public static class WorldCombat
     public const string DropPrefix = "drop:";
 
     internal const string Hitpoints = "MelvorBase:Hitpoints";
+    internal const string DamageStat = CombatFight.Entity + "DamageDealtToEnemy";
+    internal const string EvadeStat = CombatFight.Entity + "EvadedEnemy";
 
     /// <summary>Lifetime kills of a particular enemy, including kills before the current plan.</summary>
     public static double Kills(WorldSnapshot w, string enemy) =>
         w.Statistics.GetValueOrDefault(CombatFight.Entity + "EnemyKilled" + WorldSnapshot.StatisticKeySeparator + enemy);
+
+    /// <summary>
+    /// Only unfiltered kills, player damage to health and enemy misses have a lifetime counter per enemy.
+    /// CombatEnemyHit has no damage threshold. The saved stance cannot establish what was used between saves.
+    /// </summary>
+    public static string? Counter(CombatTarget target)
+    {
+        if (target.Style is not null || target.Stance is not null || target.MinHit is not null) return null;
+        return target.Measure switch
+        {
+            "kills" => CombatFight.Entity + "EnemyKilled",
+            "damage" => DamageStat,
+            "evades" => EvadeStat,
+            _ => null,
+        };
+    }
 
     /// <summary>Lifetime combat loot, including items spent since they dropped. The counter spans all enemies.</summary>
     public static double Gained(WorldSnapshot w, string item) =>
@@ -54,11 +72,17 @@ public static class WorldCombat
     public static IReadOnlyList<PlanRow> EnemyRows(IPlanRates rates, string enemyId) =>
         Fights(rates.TaskFights([enemyId], null, null, false, null, CancellationToken.None).Where(f => f.EnemyId == enemyId));
 
+    /// <summary>Each loadout has its own yield, including the variant that can run on bank supplies.</summary>
+    public static IReadOnlyList<PlanRow> TaskRows(IPlanRates rates, CombatTarget target,
+        Action<string, int, int>? progress = null, CancellationToken cancel = default) =>
+        Fights(rates.TaskFights([.. target.Enemies], target.Style, target.Stance, target.Measure == "damage",
+            progress, cancel, target.MinHit), target: target);
+
     /// <summary>CombatSources checks access. Some listed enemies still have zero kills or no yield with this setup.</summary>
     public static IReadOnlyList<PlanRow> DropRows(IPlanRates rates, string item) =>
         Fights(rates.CombatSources(item, null, CancellationToken.None), item);
 
-    private static IReadOnlyList<PlanRow> Fights(IEnumerable<PlanCombatSource> fights, string? item = null)
+    private static IReadOnlyList<PlanRow> Fights(IEnumerable<PlanCombatSource> fights, string? item = null, CombatTarget? target = null)
     {
         var rows = new List<PlanRow>();
         foreach (var f in fights)
@@ -71,7 +95,15 @@ public static class WorldCombat
         void Add(PlanCombatSource f, string? variant)
         {
             if (item is not null && !(f.Gives.GetValueOrDefault(item) is > 0 and < double.PositiveInfinity)) return;
-            if (Fight(f, variant) is { } row) rows.Add(row);
+            if (Fight(f, variant) is not { } row) return;
+            if (target is not null)
+            {
+                var config = f.Config(f.Loadout ?? row.RowId, target.Style, target.Stance, target.MinHit);
+                double perHour = CombatSchedule.Rate(config, target);
+                if (!(perHour is > 0 and < double.PositiveInfinity)) return;
+                row = row with { FightProgressPerHour = perHour, FightLoadout = f.Loadout };
+            }
+            rows.Add(row);
         }
     }
 

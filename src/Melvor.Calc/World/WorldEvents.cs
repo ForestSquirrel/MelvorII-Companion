@@ -1,3 +1,4 @@
+using Melvor.Calc.Planning;
 using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc.World;
@@ -209,8 +210,14 @@ public abstract record WorldGoal
     public sealed record Technique(string Id, double Total) : WorldGoal;
     /// <summary>This many actions done in the run.</summary>
     public sealed record Actions(double Count) : WorldGoal;
+    /// <summary>Additional kills, HP damage, qualifying hits or evades in the requested fights.</summary>
+    public sealed record Combat(CombatTarget Target) : WorldGoal;
     /// <summary>This many of an item made in the run.</summary>
     public sealed record Made(string Item, double Quantity) : WorldGoal;
+
+    /// <summary>Only the main activity uses the target's search constraints. Suppliers use ordinary rows.</summary>
+    public IReadOnlyList<PlanRow> Rows(IWorldRates rates, WorldSnapshot world, string key) =>
+        this is Combat c ? rates.TaskRows(world, c.Target) : rates.Rows(world, key);
 
     /// <summary>A short name for <see cref="GoalReached"/>.</summary>
     public string Name => this switch
@@ -218,6 +225,7 @@ public abstract record WorldGoal
         Xp x => $"xp:{x.Skill}",
         Technique t => $"technique:{t.Id}",
         Actions => "actions",
+        Combat c => c.Target.Measure,
         Made m => $"made:{m.Item}",
         _ => "goal",
     };

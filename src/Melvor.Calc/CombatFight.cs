@@ -39,7 +39,7 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     double DamageTakenPerHour, double FoodPerHour, double DeathsPerHour, double PrayerPointsPerHour,
     IReadOnlyDictionary<string, double> UsedPerHour, IReadOnlyDictionary<string, double> DropsPerHour,
     IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack, double PrayerXpPerHour = 0,
-    double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0);
+    double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0, double EnemyHpDamagePerHour = 0);
 
 /// <summary>One enemy attack choice: chance, and per hit (count, damage range or fixed share).</summary>
 public sealed record EnemyAttackInfo(string Id, string Name, double Chance, int Hits, bool Avoidable, double MeanPerHit, int MaxPerHit,
@@ -480,7 +480,7 @@ public static class CombatFight
             t.DamageTaken.Values.Sum() / h, t.FoodEaten / h, t.Deaths / h, t.PrayerPoints / h,
             t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.ExpectedDrops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
-            t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h);
+            t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h);
     }
 
     /// <summary>
@@ -513,7 +513,7 @@ public static class CombatFight
         return new RunSummary(runs.Count / total, 0, xp.Values.Sum(), xp, Avg(r => r.DamageTakenPerHour), Avg(r => r.FoodPerHour),
             Avg(r => r.DeathsPerHour), Avg(r => r.PrayerPointsPerHour), AvgMap(r => r.UsedPerHour), AvgMap(r => r.DropsPerHour),
             AvgMap(r => r.DropEventsPerHour), hours, runs.Select(r => r.CantAttack).FirstOrDefault(c => c is not null),
-            Avg(r => r.PrayerXpPerHour), Avg(r => r.BigHitsPerHour), runs[0].Food, Avg(r => r.EvadesPerHour));
+            Avg(r => r.PrayerXpPerHour), Avg(r => r.BigHitsPerHour), runs[0].Food, Avg(r => r.EvadesPerHour), Avg(r => r.EnemyHpDamagePerHour));
     }
 
     /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>

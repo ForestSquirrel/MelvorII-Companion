@@ -1423,15 +1423,14 @@ public sealed class Planner
         if (g.Count <= 0) return step;
         if (SharedFight(g, step)) return step;
         var fights = g.Enemies.Count == 0 ? [] : _rates.TaskFights(g.Enemies, g.Style, g.Stance, g.Damage, _inner, _cancel, g.MinHit);
+        var target = Target(g);
         PlanCombatSource? best = null;
         double bestHours = double.PositiveInfinity, bestJudged = double.PositiveInfinity;
         foreach (var f in fights.SelectMany(Variants))
         {
-            // Per kill: 1 kill, its HP of damage, or (single hit / evades) the big hits or misses a kill brings on average.
-            double perKill = g.Evades ? (f.KillsPerHour > 0 ? f.EvadesPerHour / f.KillsPerHour : 0)
-                : g.MinHit is not null ? (f.KillsPerHour > 0 ? f.BigHitsPerHour / f.KillsPerHour : 0) : g.Damage ? f.Hitpoints : 1;
-            if (!(f.KillsPerHour > 0) || !(perKill > 0)) continue;
-            double kills = g.Count / perKill, hours = kills / f.KillsPerHour;
+            double rate = CombatSchedule.Rate(f.Config(f.Loadout ?? f.EnemyId, g.Style, g.Stance, g.MinHit), target);
+            if (!(f.KillsPerHour is > 0 and < double.PositiveInfinity) || !(rate is > 0 and < double.PositiveInfinity)) continue;
+            double hours = g.Count / rate, kills = hours * f.KillsPerHour;
             double judged = UnitCost(1 / f.KillsPerHour, FightSupplies(Fed(f, hours), hours).Select(x => (x.Id, x.Need / kills)), kills) * kills;
             // A supply with no known way to get it judges +∞: the fight still counts (that supply goes to the shopping list),
             // the fastest of such fights winning.
@@ -1554,8 +1553,7 @@ public sealed class Planner
                 if (BestVariant(f) is not var (v, factor)) continue;
                 string key = $"{v.EnemyId}|{s.Style}|{s.Stance}|{s.MinHit}|{v.Loadout}";
                 if (configs.ContainsKey(key)) continue;
-                configs[key] = new CombatConfig(key, v.EnemyId, s.Style, s.Stance, s.MinHit, v.KillsPerHour, v.KillsPerHour * v.Hitpoints,
-                    v.BigHitsPerHour, v.EvadesPerHour, factor);
+                configs[key] = v.Config(key, s.Style, s.Stance, s.MinHit, factor);
                 _combatFights[key] = v;
             }
         var targets = kills.Select(Target).ToList();

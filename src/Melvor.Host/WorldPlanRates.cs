@@ -43,6 +43,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) => For(world).Rows(world, skillKey);
 
+    public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => For(world).TaskRows(world, target);
+
+    internal void PrepareTask(WorldSnapshot world, CombatTarget target, Action<string, int, int> progress, CancellationToken cancel) =>
+        For(world).TaskRows(target, progress, cancel);
+
     public IWorldRates ForObservation(string entity) => new WorldPlanRates(planner, request, entity);
 
     private WorldSnapshot? _first;

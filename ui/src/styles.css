@@ -8994,6 +8994,7 @@ button.sync-badge:focus-visible,
 .next-steps .screen-header .field { margin-left: auto; }
 .next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
 .next-num { width: 5.5rem; }
+.next-target-count { width: 8rem; }
 .next-goals { margin-top: 0.75rem; display: grid; gap: 0.4rem; }
 .next-goal-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .next-goal-chips .btn { padding: 0 0.3rem; margin-left: 0.2rem; }

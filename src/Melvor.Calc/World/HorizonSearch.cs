@@ -270,7 +270,7 @@ public static class HorizonSearch
                 {
                     string key = before + " -> " + Gear(w);
                     if (!speedUp.TryGetValue(key, out double then))
-                        speedUp[key] = then = rates.Rows(w, skillKey).Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max() / Math.Max(now, 1e-300);
+                        speedUp[key] = then = goal.Rows(rates, w, skillKey).Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max() / Math.Max(now, 1e-300);
                     double xpHours = goal is WorldGoal.Xp x && now > 0
                         ? Math.Max(0, w.Xp.GetValueOrDefault(x.Skill).Value - c.World.Xp.GetValueOrDefault(x.Skill).Value) / now : 0;
                     return then > 0 && now > 0 ? left - Math.Max(0, left - xpHours) / then - hours : 0;
@@ -387,7 +387,7 @@ public static class HorizonSearch
             string? why = run.Reached ? null : run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why ?? "does not reach the goal";
             return new Alternative(step, name, run.Hours, run.Reached, why) { Run = run };
         }
-        var rows = rates.Rows(start, skillKey);
+        var rows = goal.Rows(rates, start, skillKey);
         foreach (var r in rows.Where(r => r.Unlocked && GoalRate(goal, r, entity) > 0).OrderByDescending(r => GoalRate(goal, r, entity)).Take(topRows))
             // With suppliers a row short of an input is tried too: its run gathers the input first.
             list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree) || o.Loop.HasSuppliers
@@ -415,6 +415,7 @@ public static class HorizonSearch
         WorldGoal.Xp x => x.Skill == entity ? r.XpPerHour : 0,
         WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
         WorldGoal.Actions => r.ActionsPerHour,
+        WorldGoal.Combat => r.FightProgressPerHour ?? 0,
         WorldGoal.Made m => r.Gives.GetValueOrDefault(m.Item),
         _ => 0,
     };

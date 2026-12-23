@@ -37,6 +37,8 @@ public sealed class CombatTally
     /// by its HP left), as SingleHitDamageGoal counts them; 0 when no threshold is set.
     /// </summary>
     public long BigHits;
+    /// <summary>Player-sourced loss of enemy HP, including effects and reflect. Ward damage is a separate event.</summary>
+    public long EnemyHpDamage;
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> DamageTaken = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Healed = new(StringComparer.Ordinal);
@@ -1184,7 +1186,11 @@ public sealed class CombatEngine
         else
         {
             CombatTally.Add(Tally.DamageDealt, cause, num);
-            if (source.IsPlayer && _in.BigHitAt is { } big && num >= big) Tally.BigHits++;
+            if (source.IsPlayer)
+            {
+                Tally.EnemyHpDamage += num;
+                if (_in.BigHitAt is { } big && num >= big) Tally.BigHits++;
+            }
         }
         if (target.Hp != old)
         {
