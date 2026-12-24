@@ -10,7 +10,8 @@ namespace Melvor.Host;
 /// <em>shape</em> (everything but time, levels, bank, currencies, technique XP, plots and pastures), so moving along a plan
 /// reuses the planner's per-level row cache, and only a what-if (an upgrade) builds a new one.
 /// </summary>
-internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null) : IWorldRates
+internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null,
+    bool guildResupply = false) : IWorldRates
 {
     private readonly ConcurrentDictionary<string, PlanRatesWorld> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTableCache _shapes = new();
@@ -60,7 +61,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return _byShape.GetOrAdd(shape, _ =>
         {
             string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
-            return new PlanRatesWorld(planner.RatesFor(world, request, bonus), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
+            return new PlanRatesWorld(planner.RatesFor(world, request, bonus, guildResupply), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
         });
     }
 

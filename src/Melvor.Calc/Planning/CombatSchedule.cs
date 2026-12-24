@@ -10,12 +10,15 @@ public sealed record CombatTarget(string GoalId, double Need, string Measure, IR
 
 /// <summary>
 /// A fight configuration: an enemy fought with a style, stance and loadout, and its rates per hour for every measure.
-/// <see cref="Style"/>, <see cref="Stance"/> and <see cref="MinHit"/> are the constraints it was searched with (null: any,
-/// so it only counts for targets that don't name one; <see cref="HitsPerHour"/> counts hits of ≥ <see cref="MinHit"/>).
+/// <see cref="Style"/> and <see cref="Stance"/> describe the loadout or the known constraints on it.
+/// <see cref="HitsPerHour"/> counts hits of ≥ <see cref="MinHit"/>. Other thresholds require measured damage events.
 /// <see cref="Factor"/> (0–1] scales the rates when choosing (time to make the fight's supplies), not the block's hours.
 /// </summary>
 public sealed record CombatConfig(string Key, string EnemyId, string? Style, string? Stance, int? MinHit, double KillsPerHour, double DamagePerHour,
-    double HitsPerHour, double EvadesPerHour, double Factor = 1);
+    double HitsPerHour, double EvadesPerHour, double Factor = 1)
+{
+    public CombatHitRates? HitRates { get; init; }
+}
 
 /// <summary>Hours of one configuration and what it advances per goal id (in each goal's measure).</summary>
 public sealed record CombatBlock(CombatConfig Config, double Hours, IReadOnlyDictionary<string, double> Advances);
@@ -35,12 +38,13 @@ public static class CombatSchedule
         t.Enemies.Contains(c.EnemyId)
         && (t.Style is null || t.Style == c.Style)
         && (t.Stance is null || t.Stance == c.Stance)
-        && (t.MinHit is null || t.MinHit == c.MinHit);
+        && (t.MinHit is null || t.MinHit == c.MinHit || c.HitRates is not null);
 
     /// <summary>The target's measure per hour in this configuration (0 when it doesn't count there).</summary>
     public static double Rate(CombatConfig c, CombatTarget t) => !Admits(c, t) ? 0 : t.Measure switch
     {
         "damage" => c.DamagePerHour,
+        "hits" when t.MinHit is { } min && min != c.MinHit => c.HitRates!.AtLeast(min),
         "hits" => c.HitsPerHour,
         "evades" => c.EvadesPerHour,
         _ => c.KillsPerHour,

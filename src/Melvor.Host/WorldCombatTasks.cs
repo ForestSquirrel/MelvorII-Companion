@@ -10,6 +10,17 @@ public sealed record WorldGuildTaskDto(string Id, ObjectRefDto Skill, string Cat
     string Measure, double Progress, double Max, int OpenEnemies, string? Unavailable)
 {
     public int SearchLimit => Math.Min(OpenEnemies, PlannerView.TaskFightsSearched);
+    public int? CommonEnemies { get; init; }
+}
+
+/// <summary>Both tasks in request order. SharedHours counts only fight time credited to both.</summary>
+public sealed record WorldGuildPairDto(IReadOnlyList<WorldGuildTaskDto> Tasks, bool CanShare, double SharedHours);
+
+internal sealed record GuildPair(GuildFights Goal, IReadOnlyList<WorldGuildTaskDto> Tasks)
+{
+    public string Key => WorldCombat.TaskPrefix + string.Join("+", Tasks.Select(t => t.Id));
+    public static string Name(IReadOnlyList<WorldGuildTaskDto> tasks) =>
+        string.Join(" + ", tasks.Select(t => t.Skill.Name + " · " + t.Label));
 }
 
 /// <summary>Only the definitions are cached. Resolve each named task against the save used for this run.</summary>
@@ -42,25 +53,57 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
             progress, task.Counter.Max, count, reason);
     }
 
-    public IReadOnlyList<WorldGuildTaskDto> Unfinished(WorldSnapshot world)
+    private CombatTarget Target(GuildCombatTask task, IReadOnlySet<string> open)
     {
-        var open = Accessible(world);
-        return _tasks.Value.Values.Select(t => Describe(t, world, open)).Where(t => t.Progress < t.Max).ToList();
+        var f = task.Fight;
+        // A stance restricts the style even if the task does not name one.
+        string? style = f.Style;
+        if (style is null && f.Stance is { } id && lk.Data.Get("AttackStance", id) is { } stance)
+            style = Melvor.Calc.ActionCtx.Str(stance.Json, "CombatStyle");
+        return new CombatTarget(task.Counter.TaskId, task.Counter.Max, f.Measure,
+            f.Enemies.Where(open.Contains).ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit);
     }
 
-    public (WorldGoal.Combat Goal, WorldGuildTaskDto Info) Resolve(WorldSnapshot world, WorldPlanRequestDto req)
+    public IReadOnlyList<WorldGuildTaskDto> Unfinished(WorldSnapshot world, string? withTaskId = null)
+    {
+        var open = Accessible(world);
+        var tasks = _tasks.Value;
+        var list = tasks.Values.Select(t => Describe(t, world, open)).Where(t => t.Progress < t.Max).ToList();
+        if (withTaskId is null || !list.Any(t => t.Id == withTaskId && t.Unavailable is null)) return list;
+        var first = Target(tasks[withTaskId], open);
+        for (int i = 0; i < list.Count; i++)
+        {
+            var t = list[i];
+            if (t.Id != withTaskId && t.Unavailable is null)
+                list[i] = t with { CommonEnemies = GuildFights.CommonEnemies(first, Target(tasks[t.Id], open)) };
+        }
+        return list;
+    }
+
+    public GuildPair ResolvePair(WorldSnapshot world, WorldPlanRequestDto req)
+    {
+        if (!string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase) || req.TaskId is null || req.SecondTaskId is null ||
+            req.SecondTaskId == req.TaskId)
+            throw new InvalidOperationException("Choose two different combat Mastery Guild tasks.");
+        var open = Accessible(world);
+        var first = Resolve(world, req, open);
+        var second = Resolve(world, req with { TaskId = req.SecondTaskId }, open);
+        return new GuildPair(new GuildFights(first.Goal, second.Goal), [first.Info, second.Info]);
+    }
+
+    public (WorldGoal.Combat Goal, WorldGuildTaskDto Info) Resolve(WorldSnapshot world, WorldPlanRequestDto req) =>
+        Resolve(world, req, Accessible(world));
+
+    private (WorldGoal.Combat Goal, WorldGuildTaskDto Info) Resolve(WorldSnapshot world, WorldPlanRequestDto req, IReadOnlySet<string> open)
     {
         if (req.TaskId is null || !_tasks.Value.TryGetValue(req.TaskId, out var task))
             throw new InvalidOperationException("Choose a combat Mastery Guild task.");
         if (req.Enemy is not null || req.Measure is not null || req.Count is not null || req.Kills is not null ||
             req.MinHit is not null || req.Style is not null || req.Stance is not null)
             throw new InvalidOperationException("The selected Guild task determines its own target and combat restrictions.");
-        var open = Accessible(world);
         var info = Describe(task, world, open);
         if (info.Unavailable is { } why) throw new InvalidOperationException(why);
-        var f = task.Fight;
-        var target = new CombatTarget(info.Id, info.Max, info.Measure, f.Enemies.Where(open.Contains).ToHashSet(StringComparer.Ordinal),
-            f.Style, f.Stance, f.MinHit);
+        var target = Target(task, open);
         return (new WorldGoal.Combat(target, task.Counter).Remaining(info.Progress), info);
     }
 }

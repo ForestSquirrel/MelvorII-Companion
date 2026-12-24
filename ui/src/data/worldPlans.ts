@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { LuckLevel, WorldPlanRequest, WorldPlanResult } from "../api/types";
+import type { LuckLevel, OptimizeCandidate, WorldPlanRequest, WorldPlanResult } from "../api/types";
 import { formatNumber } from "../lib/format";
 
 /** The five luck levels in plain words (host WorldView.LuckLabel), most hopeful first. */
@@ -101,6 +101,11 @@ export function combatTitle(result: WorldPlanResult): string {
   }
 }
 
+export function fightSetup(gear: OptimizeCandidate): string {
+  const weapon = gear.items.find((item) => item.id === gear.equipment["MelvorBase:Weapon"]);
+  return [gear.stance.name, gear.spell?.name, weapon?.name].filter(Boolean).join(" · ");
+}
+
 /** Where two plans differ, in plain sentences: the question, the first different step, the choices only one makes, the time. */
 export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const out: string[] = [];
@@ -113,11 +118,17 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   if (ra.enemy !== rb.enemy || fight(a) !== fight(b)) out.push(`Combat goals differ (${fight(a)} vs ${fight(b)}).`);
   const ta = a.result.guildTask;
   const tb = b.result.guildTask;
-  if (ra.taskId !== rb.taskId) {
+  if (ra.taskId !== rb.taskId || ra.secondTaskId !== rb.secondTaskId) {
     const task = (p: NamedPlan) => p.request.taskId ? p.result.skillName : "none";
     out.push(`Guild tasks differ (${task(a)} vs ${task(b)}).`);
   } else if (ta && tb && ta.progress !== tb.progress) {
     out.push(`Guild progress changed from ${formatNumber(ta.progress)} to ${formatNumber(tb.progress)} of ${formatNumber(tb.max)}.`);
+  } else if (a.result.guildPair && b.result.guildPair) {
+    for (const [index, t] of a.result.guildPair.tasks.entries()) {
+      const current = b.result.guildPair.tasks.find((x) => x.id === t.id);
+      if (current && t.progress !== current.progress)
+        out.push(`Task ${index + 1} (${t.skill.name}) changed from ${formatNumber(t.progress)} to ${formatNumber(current.progress)} of ${formatNumber(t.max)}.`);
+    }
   }
   if (ra.item !== rb.item || ra.quantity !== rb.quantity) {
     const drop = (p: NamedPlan) => p.request.item ? `${p.request.quantity} × ${p.result.skillName}` : "none";
@@ -132,10 +143,11 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     out.push(`Made from different saves (${new Date(a.result.snapshotTime).toLocaleString()} vs ${new Date(b.result.snapshotTime).toLocaleString()}).`);
   const sa = a.result.stretches;
   const sb = b.result.stretches;
-  const i = sa.findIndex((s, k) => sb[k]?.kind !== s.kind || sb[k].rowId !== s.rowId || sb[k].name !== s.name);
+  const action = (s: typeof sa[number]) => (s.name ?? "idle") + (s.fight?.loadout ? ` · ${fightSetup(s.fight.loadout)}` : "");
+  const i = sa.findIndex((s, k) => sb[k]?.kind !== s.kind || sb[k].rowId !== s.rowId || action(sb[k]) !== action(s));
   if (i >= 0 || sa.length !== sb.length) {
     const k = i >= 0 ? i : Math.min(sa.length, sb.length);
-    const step = (s: typeof sa[number] | undefined) => s ? `${s.name ?? "idle"} at ${hours(s.from)}` : "end of plan";
+    const step = (s: typeof sa[number] | undefined) => s ? `${action(s)} at ${hours(s.from)}` : "end of plan";
     out.push(`Step ${k + 1} differs (${step(sa[k])} vs ${step(sb[k])}).`);
   } else out.push("Same steps in the same order.");
   const wa = new Set(a.result.why.map((c) => c.what));

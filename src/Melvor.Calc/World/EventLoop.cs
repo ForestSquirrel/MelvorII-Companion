@@ -20,6 +20,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public IReadOnlyDictionary<string, double>? FightXp { get; init; }
     public double? FightProgress { get; init; }
     public string? FightLoadout { get; init; }
+    public IReadOnlyDictionary<string, double>? GuildAdvances { get; init; }
     /// <summary>Stock the gathering row was asked to reach, including any already in the bank.</summary>
     public double? StockTarget { get; init; }
 }
@@ -45,7 +46,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
         var list = new List<WorldStretch>();
         // A zero-time recipe can replenish ammo in the middle of the same fight. Joining across
         // it puts the instruction after the entire fight, including the kills that needed it.
-        var stops = Events.Where(e => e.Event is ActionTaken or Converted).Select(e => e.Hours).ToHashSet();
+        var stops = Events.Where(e => e.Event is ActionTaken or Converted or TargetComplete).Select(e => e.Hours).ToHashSet();
         foreach (var s in Stretches)
         {
             if (s.Hours <= 0 && s.Actions <= 0) continue;
@@ -60,6 +61,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                     Gives = Plus(a.Gives, s.Gives), Costs = Plus(a.Costs, s.Costs),
                     FightXp = a.FightXp is { } xp && s.FightXp is { } more ? Plus(xp, more) : a.FightXp,
                     FightProgress = a.FightProgress + s.FightProgress,
+                    GuildAdvances = a.GuildAdvances is { } advanced && s.GuildAdvances is { } next ? Plus(advanced, next) : a.GuildAdvances,
                 };
             }
             else list.Add(s);
@@ -491,6 +493,8 @@ public static class EventLoop
             int next = _rows.Where(r => !r.Unlocked && r.LevelRequired > level).Select(r => r.LevelRequired).DefaultIfEmpty(int.MaxValue).Min();
             double hours = double.PositiveInfinity;
             if (next <= Planner.LevelCap && want.XpPerHour > 0) hours = (ExperienceTable.XpForLevel(next) - xp) / want.XpPerHour;
+            if (Goal is GuildFights tasks)
+                foreach (var (_, left, rate) in tasks.Rates(S, want)) hours = Math.Min(hours, left / rate);
             if (Progress(Goal, S, Counter) is var (v, target) && GoalRate(Goal, want, entity, SkillKey) is var g and > 0)
                 hours = Math.Min(hours, (target - v) / g);
             return Math.Max(0, hours);
@@ -507,7 +511,8 @@ public static class EventLoop
 
         public Runner(WorldSnapshot start, IWorldRates rates, string skillKey, WorldGoal goal, IActivityPolicy policy, LoopOptions o)
         {
-            Start = S = start;
+            Start = start;
+            S = goal is GuildFights tasks ? tasks.Begin(start) : start;
             Rates = rates;
             SkillKey = skillKey;
             Goal = goal;
@@ -652,6 +657,9 @@ public static class EventLoop
                         if (tl < cap) due.Add((Until(MoreProgressReader.TechniqueXpFor(tl + 1) - tx, perHour, aph, O, _phase), new TechniqueLevelUp(tid, tl + 1)));
                     }
                     double goalRate = GoalRate(Goal, r, entity, SkillKey);
+                    if (Goal is GuildFights tasks)
+                        foreach (var (task, left, rate) in tasks.Rates(S, r))
+                            due.Add((Until(left, rate, aph, O, _phase), new TargetComplete(task.Target.GoalId)));
                     if (goalRate > 0 && Progress(Goal, S, Counter) is var (v, want))
                         due.Add((Until(want - v, goalRate, aph, O, _phase), new GoalReached(Goal.Name)));
                     foreach (var (id, perHour) in r.Costs)
@@ -945,6 +953,7 @@ public static class EventLoop
         WorldGoal.Technique t => (Value(s.Techniques, t.Id), t.Total),
         WorldGoal.Actions a => (counter, a.Count),
         WorldGoal.Combat c => (counter, c.Target.Need),
+        GuildFights g => (g.Reached(s) ? 1 : 0, 1),
         WorldGoal.Made m => (counter, m.Quantity),
         _ => (0, 0),
     };
@@ -1022,11 +1031,15 @@ public static class EventLoop
             fightXp = (row.XpTo ?? Empty).ToDictionary(kv => kv.Key, kv => kv.Value * hours, StringComparer.Ordinal);
             if (row.XpPerHour > 0) fightXp[entity] = row.XpPerHour * hours;
         }
+        IReadOnlyDictionary<string, double>? guildAdvances = null;
+        if (goal is GuildFights tasks && row.FightConfig is not null && row.Skill is null)
+            (s, guildAdvances) = tasks.Advance(s, row, hours);
         stretches.Add(new WorldStretch(rowKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
             row.ActionsPerHour > 0 ? actions : 0, gives, costs, online)
         {
             EnemyId = row.EnemyId, FightXp = fightXp, StockTarget = stockTarget,
-            FightProgress = row.FightProgressPerHour * hours, FightLoadout = row.FightLoadout,
+            FightProgress = guildAdvances is null ? row.FightProgressPerHour * hours : null, FightLoadout = row.FightLoadout,
+            GuildAdvances = guildAdvances,
         });
         var astrology = s.Astrology;
         if (row.KnowledgePerHour > 0)
@@ -1064,6 +1077,8 @@ public static class EventLoop
             }
             case InputRunsOut:
                 return (s, session, counter, ImmutableHashSet.Create(WorldInput.Bank), false);
+            case TargetComplete:
+                return (s, session, counter, ImmutableHashSet.Create(WorldInput.GuildTasks), false);
             case GoalReached:
                 switch (goal)
                 {

@@ -229,8 +229,12 @@ public abstract record WorldGoal
     public sealed record Made(string Item, double Quantity) : WorldGoal;
 
     /// <summary>Only the main activity uses the target's search constraints. Suppliers use ordinary rows.</summary>
-    public IReadOnlyList<PlanRow> Rows(IWorldRates rates, WorldSnapshot world, string key) =>
-        this is Combat c ? rates.TaskRows(world, c.Target) : rates.Rows(world, key);
+    public IReadOnlyList<PlanRow> Rows(IWorldRates rates, WorldSnapshot world, string key) => this switch
+    {
+        Combat c => rates.TaskRows(world, c.Target),
+        GuildFights g => g.Fights(rates, world),
+        _ => rates.Rows(world, key),
+    };
 
     /// <summary>A short name for <see cref="GoalReached"/>.</summary>
     public string Name => this switch
@@ -239,6 +243,7 @@ public abstract record WorldGoal
         Technique t => $"technique:{t.Id}",
         Actions => "actions",
         Combat c => c.Target.Measure,
+        GuildFights => CombatLoop.GoalName,
         Made m => $"made:{m.Item}",
         _ => "goal",
     };

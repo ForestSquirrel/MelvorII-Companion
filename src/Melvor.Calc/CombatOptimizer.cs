@@ -32,7 +32,7 @@ public sealed record OptimizerInput(
     IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null,
     TrainingObjective? Objective = null, bool Simulate = true, int? BigHitAt = null,
     string? StartStance = null, string? StartSpell = null, int FinalKills = 1500, int FinalTop = 8,
-    IReadOnlyList<MixFight>? Mix = null);
+    IReadOnlyList<MixFight>? Mix = null, bool RecordHits = false);
 
 /// <summary>One fight of a <see cref="OptimizerInput.Mix"/>: an enemy in the area it is fought in.</summary>
 public sealed record MixFight(GameObject Enemy, GameObject? Area);
@@ -156,7 +156,7 @@ public static class CombatOptimizer
         var fight = PreparedFight.Build(input.Data, input.Enemy, input.Area, input.Mix);
         var opts = new OptimizerSearchOptions(input.Pinned, input.Start, input.Stance, input.Style,
             input.SlayerTask, input.SlayerTargets, input.Objective, input.Simulate, input.BigHitAt,
-            input.StartStance, input.StartSpell, input.FinalKills, input.FinalTop);
+            input.StartStance, input.StartSpell, input.FinalKills, input.FinalTop, RecordHits: input.RecordHits);
         return Find(pool, fight, opts, cancel, progress);
     }
 
@@ -719,7 +719,7 @@ public static class CombatOptimizer
                 else
                     run = CombatFight.Summarize(new CombatSetupInput(data, pool.Levels, l, mods, fight.PrimaryEnemy, fight.PrimaryArea, food, ImbOf(f.Gear),
                             Toolbelt: tb, BigHitAt: opts.BigHitAt),
-                        (long)Math.Round((dungeon ? 20 : 150) * scale), 5 * scale);
+                        (long)Math.Round((dungeon ? 20 : 150) * scale), 5 * scale, recordHits: full && opts.RecordHits);
                 double ammo = worn.Values.Where(id => pool.GetInfo(id)?.AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
                 if (run.CantAttack is null)
                     return new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo, parts);

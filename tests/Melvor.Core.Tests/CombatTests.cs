@@ -105,6 +105,13 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
             if (id == "Wolf") Assert.True(tally.EnemyHpDamage > hp * tally.Kills);
             else Assert.Equal(hp * tally.Kills, tally.EnemyHpDamage);
             var summary = CombatFight.Summarize(input, 100, 10);
+            Assert.Null(summary.HitRates);
+            var measured = CombatFight.Summarize(input, 100, 10, recordHits: true);
+            Assert.Equal(summary.EnemyHpDamagePerHour, measured.EnemyHpDamagePerHour);
+            Assert.Equal(summary.KillsPerHour, measured.KillsPerHour);
+            foreach (int threshold in new[] { 1, hp / 2, hp, hp + 1 })
+                Assert.Equal(CombatFight.Summarize(input with { BigHitAt = threshold }, 100, 10).BigHitsPerHour,
+                    measured.HitRates!.AtLeast(threshold));
             Assert.Equal(tally.EnemyHpDamage / tally.Hours, summary.EnemyHpDamagePerHour, 6);
             Assert.Equal((tally.EnemyAttacks - tally.EnemyHits) / tally.Hours, summary.EvadesPerHour, 6);
             if (id == "Golbin")

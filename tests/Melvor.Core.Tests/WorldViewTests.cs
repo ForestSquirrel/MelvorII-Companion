@@ -49,6 +49,62 @@ public class WorldViewTests(ITestOutputHelper output)
     }
 
     [SaveFact]
+    public void Paired_Guild_requests_follow_both_saved_counters_and_keep_tracking_after_completed_reruns()
+    {
+        var (world, watch) = Setup();
+        using var _ = watch;
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var definitions = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch))).CombatTasks();
+        var picker = world.CombatTasks().ToDictionary(t => t.Id);
+        Assert.All(picker.Values, t => Assert.Null(t.CommonEnemies));
+        var request = new WorldPlanRequestDto("task");
+
+        // Use the smallest open linked pair still available on this save, whatever the player is training.
+        var linked = picker.Values.Where(t => t.Unavailable is null && t.Measure == "kills" &&
+            definitions[t.Id].Counter.Linked is { } prior && picker.TryGetValue(prior.TaskId, out var first) && first.Unavailable is null)
+            .OrderBy(t => t.OpenEnemies).ThenBy(t => t.Max - t.Progress).FirstOrDefault();
+        if (linked is not null)
+        {
+            var first = picker[definitions[linked.Id].Counter.Linked!.TaskId];
+            var matches = world.CombatTasks(first.Id).ToDictionary(t => t.Id);
+            Assert.Null(matches[first.Id].CommonEnemies);
+            Assert.True(matches[linked.Id].CommonEnemies > 0);
+            var result = Wait(world, world.Start(request with { TaskId = first.Id, SecondTaskId = linked.Id }));
+            var pair = Assert.IsType<WorldGuildPairDto>(result.GuildPair);
+            Assert.Equal([first, linked], pair.Tasks);
+            Assert.Null(result.GuildTask);
+            Assert.Null(result.Combat);
+            if (result.Reached)
+            {
+                Assert.True(pair.CanShare && pair.SharedHours > 0);
+                Assert.True(result.Tracking);
+                var tracking = world.Track();
+                Assert.Equal(pair.Tasks, tracking.GuildTasks);
+                Assert.Equal(result.Next, tracking.GuildStep);
+                Assert.Equal(result.BestHours!.Value, tracking.PlanHours!.Value, 7);
+                var fights = result.Stretches.Select(s => s.Fight).OfType<WorldFightDto>().ToList();
+                Assert.All(fights, f => Assert.NotNull(f.Loadout));
+                foreach (var t in pair.Tasks)
+                    Assert.Equal(t.Max - t.Progress, fights.Sum(f => f.GuildAdvances!.GetValueOrDefault(t.Id)), 7);
+            }
+            else Assert.NotNull(result.OutOfReach);
+        }
+
+        var previous = world.Track();
+        var completed = definitions.Keys.Where(id => !picker.ContainsKey(id)).Take(2).ToList();
+        if (completed.Count == 2)
+        {
+            var done = Wait(world, world.Start(request with { TaskId = completed[0], SecondTaskId = completed[1] }));
+            Assert.True(done.Reached);
+            Assert.False(done.Tracking);
+            Assert.Equal(0, done.BestHours);
+            Assert.Empty(done.Stretches);
+            Assert.All(done.GuildPair!.Tasks, task => Assert.Equal(task.Max, task.Progress));
+            Assert.Equal(previous, world.Track());
+        }
+    }
+
+    [SaveFact]
     public void Guild_picker_matches_saved_tasks_and_rerunning_a_completed_task_preserves_tracking()
     {
         var (w, watch) = Setup();

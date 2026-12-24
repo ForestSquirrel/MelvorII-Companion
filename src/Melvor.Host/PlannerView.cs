@@ -201,7 +201,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// The planner's rates for a what-if snapshot (EVENT_WORLD_MODEL Phase 6): rows read the snapshot's shop purchases,
     /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
     /// </summary>
-    internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null)
+    internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null,
+        bool guildResupply = false)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -212,7 +213,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, guildResupply);
     }
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
@@ -716,7 +717,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         IReadOnlySet<string> bestFor,
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
-        IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null, string? observedBonus = null) : IPlanRates
+        IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null, string? observedBonus = null,
+        bool guildResupply = false) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -1212,6 +1214,18 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         private sealed record Box((OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run) Value);
 
+        // Only used to shortlist alternatives. Actual recipes and supplier chains run in the world model.
+        private Dictionary<string, bool>? _supplySources;
+
+        private bool HasSource(string item)
+        {
+            _supplySources ??= new(StringComparer.Ordinal);
+            if (_supplySources.TryGetValue(item, out var found)) return found;
+            return _supplySources[item] = Producers(item).Any(p => p.Skill != "agility") ||
+                world is not null && Recipes(item, world.Xp.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal))
+                    .Any(r => r.Available && !(r.MaxUses < 1) && r.Gives.GetValueOrDefault(item) > 0);
+        }
+
         /// <summary>What a run uses per hour: ammo, runes, potions (its food: <see cref="FoodNeed"/>, the planner picks which).</summary>
         private Dictionary<string, double> Supplies(Melvor.Calc.RunSummary run) =>
             run.UsedPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
@@ -1226,8 +1240,13 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var gives = Zero(e.Drops);
             foreach (var (id, q) in run.DropsPerHour) if (lk.Data.Get("Item", id) is not null && double.IsFinite(q) && q >= 0) gives[id] = q;
             var costs = Supplies(run);
+            string stance = found.Value.Loadout.Stance.Id;
             return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food))
-                { EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour };
+            {
+                EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour,
+                Stance = stance, HitRates = run.HitRates,
+                Style = lk.Data.Get("AttackStance", stance) is { } st ? Melvor.Calc.ActionCtx.Str(st.Json, "CombatStyle") : null,
+            };
 
             static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
@@ -1267,8 +1286,23 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 if (!loadoutCache.TryGetValue(key, out var found))
                     loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count}", p.Done, p.Total),
                         cancel, style, stance, minHit, settings: loadout);
-                list.Add(WithStocked(e, found, key, exclude => sim.BestLoadout(e.Id,
-                    progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count} (bank supplies)", p.Done, p.Total), cancel, style, stance, minHit, exclude, loadout)));
+                (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Retry(IReadOnlySet<string> exclude, string label) =>
+                    sim.BestLoadout(e.Id, progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count} ({label})", p.Done, p.Total),
+                        cancel, style, stance, minHit, exclude, loadout);
+
+                var primary = WithStocked(e, found, key, exclude => Retry(exclude, "bank supplies"));
+                list.Add(primary);
+                if (guildResupply && found is { } original)
+                    list.AddRange(Melvor.Calc.World.GuildFights.SupplyChoices(primary, stock, HasSource, exclude =>
+                    {
+                        var omitted = exclude.Order(StringComparer.Ordinal).ToList();
+                        string altKey = key + "|craft|" + string.Join(",", omitted);
+                        if (!loadoutCache.TryGetValue(altKey, out var alt)) loadoutCache[altKey] = alt = Retry(exclude, "craft supplies");
+                        if (alt is not { } replacement) return null;
+                        var changed = replacement.Loadout.ToolbeltItems.Where(t => !original.Loadout.Toolbelt.Values.Contains(t.Id)).ToList();
+                        string label = changed.Count > 0 ? string.Join(", ", changed.Select(t => t.Name)) : "no " + string.Join(" or ", omitted.Select(ItemName));
+                        return FromRun(e, replacement, altKey) with { Name = $"{e.Name} ({label})" };
+                    }));
             }
             return list;
         }

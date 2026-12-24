@@ -243,9 +243,9 @@ public static class ToolHost
         api.MapGet("/world/plan/{id}", (string id) => world.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapDelete("/world/plan/{id}", (string id) => world.Cancel(id) ? Results.NoContent() : Results.NotFound());
         api.MapGet("/world/drops", () => world.DropItems());
-        api.MapGet("/world/combat-tasks", () =>
+        api.MapGet("/world/combat-tasks", (string? withTaskId) =>
         {
-            try { return Results.Ok(world.CombatTasks()); }
+            try { return Results.Ok(world.CombatTasks(withTaskId)); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
         api.MapGet("/world/goals", () =>

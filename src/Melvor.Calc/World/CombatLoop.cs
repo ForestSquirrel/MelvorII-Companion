@@ -49,18 +49,60 @@ public sealed record CombatRun(WorldSnapshot End, IReadOnlyList<CombatStretch> S
     }
 }
 
-/// <summary>
-/// Joint combat targets on the event core (EVENT_WORLD_MODEL Phase 4d): one fight at a time, each target a counter
-/// advancing at the fight's rate for its measure; a target reaching its count fires <see cref="TargetComplete"/> (a
-/// decision: the policy picks again), all of them <see cref="GoalReached"/>. Lanes (farming, ranching) run beside on
-/// their own clocks. The fights' own effects on the world (XP, loot, supplies) are not applied here yet: only the
-/// counters advance.
-/// </summary>
+/// <summary>The selected goal and steps replay the winning route. The baseline runs the two tasks separately.</summary>
+public sealed record GuildFightPlan(GuildFights Goal, SearchResult Search, IReadOnlyList<Alternative> Alternatives, bool CanShare);
+
+/// <summary>Joint combat targets. Guild plans use the full event loop for XP, loot, supplies and the task counters.</summary>
 public static class CombatLoop
 {
     private const double TieTolerance = 1e-9;
     public const string GoalName = "combat";
 
+    /// <summary>
+    /// Compare shared credit with doing the tasks one at a time in either order. Each comparison starts
+    /// with the same inventory and uses one continuous run, including time making supplies between fights.
+    /// </summary>
+    public static GuildFightPlan PlanGuild(WorldSnapshot start, IWorldRates rates, string key, GuildFights goal,
+        SearchOptions options, CancellationToken cancel = default)
+    {
+        var policy = new RunnablePolicy(options.Loop.IsFree);
+        var upgrades = new AnyUpgrades();
+        var initial = goal.Begin(start);
+        var rows = goal.Fights(rates, initial);
+        bool shared = rows.Any(r => goal.Rates(initial, r).Count() > 1);
+        var opts = options with { TopRows = Math.Max(options.TopRows, rows.Count), Budget = options.Budget / 2 };
+        var best = HorizonSearch.Solve(start, rates, upgrades, key, goal, policy, opts);
+        cancel.ThrowIfCancellationRequested();
+        var alternatives = HorizonSearch.Alternatives(initial, rates, upgrades, key, goal, policy, opts, rows.Count);
+        best = HorizonSearch.IncludeAlternatives(best, alternatives);
+        var selected = goal;
+        int evaluated = best.Evaluated + alternatives.Count;
+        WorldRun? separate = null;
+        foreach (bool reverse in new[] { false, true })
+        {
+            cancel.ThrowIfCancellationRequested();
+            var oneAtATime = goal.InOrder(reverse, separate: true);
+            var isolated = HorizonSearch.Solve(start, rates, upgrades, key, oneAtATime, policy, opts with { Budget = opts.Budget / 2 });
+            evaluated += isolated.Evaluated;
+            if (separate is null || isolated.BestScore < Cost(separate)) separate = isolated.Best;
+            if (isolated.BestScore >= best.BestScore - 1e-9) continue;
+
+            // A greedy joint pick can use scarce supplies on the wrong task. Try the cheaper order,
+            // but still credit all qualifying events and stop as soon as both counters are full.
+            var ordered = goal.InOrder(reverse, separate: false);
+            var run = HorizonSearch.Evaluate(start, rates, upgrades, key, ordered, policy, isolated.Steps, opts.Loop).Run;
+            evaluated++;
+            if (Cost(run) >= best.BestScore - 1e-9) continue;
+            best = best with { Best = run, BestScore = run.Hours, Steps = isolated.Steps, Choices = [] };
+            selected = ordered;
+        }
+        best = best with { Baseline = separate!, BaselineScore = Cost(separate!), Evaluated = evaluated };
+        return new GuildFightPlan(selected, best, alternatives, shared);
+
+        static double Cost(WorldRun run) => run.Reached ? run.Hours : double.PositiveInfinity;
+    }
+
+    /// <summary>Counter-only reference for comparing the schedule with the original Planner on fixed configurations.</summary>
     public static CombatRun Run(WorldSnapshot start, IReadOnlyList<CombatTarget> targets, IReadOnlyList<CombatConfig> configs, ICombatPolicy policy,
         LoopOptions? options = null)
     {

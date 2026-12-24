@@ -287,4 +287,5 @@ public sealed record OptimizerSearchOptions(
     int FinalKills = 1500,
     int FinalTop = 8,
     bool ExcludeConsumableToolbelt = false,
-    int? MaxParallelism = null);
+    int? MaxParallelism = null,
+    bool RecordHits = false);

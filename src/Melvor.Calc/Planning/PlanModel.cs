@@ -169,6 +169,9 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     /// <summary>Key of the searched loadout used for this fight.</summary>
     public string? FightLoadout { get; init; }
 
+    /// <summary>The actual loadout's restrictions and measured rates for credit across Guild tasks.</summary>
+    public CombatConfig? FightConfig { get; init; }
+
     /// <summary>Knowledge earned by studying this constellation.</summary>
     public double KnowledgePerHour { get; init; }
 }
@@ -231,6 +234,10 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
 
     /// <summary>Actual HP lost to the player. Healing and partial fights can make this differ from kills × max HP.</summary>
     public double? EnemyHpDamagePerHour { get; init; }
+
+    public string? Style { get; init; }
+    public string? Stance { get; init; }
+    public CombatHitRates? HitRates { get; init; }
 
     /// <summary>The rates of this particular loadout under the constraints it was searched with.</summary>
     public CombatConfig Config(string key, string? style, string? stance, int? minHit, double factor = 1) =>

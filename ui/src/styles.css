@@ -8994,11 +8994,17 @@ button.sync-badge:focus-visible,
 .next-steps .screen-header .field { margin-left: auto; }
 .next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
 .next-guild { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
+.next-guild .ui-select { width: 8.25rem; }
 .next-guild-task { flex: 1 1 25rem; min-width: 0; max-width: 46rem; }
 .next-guild-task .icon-picker { flex: 1; }
 .next-guild-task .icon-picker-name, .next-guild-task .icon-picker-sub { white-space: normal; }
 .next-guild-task .icon-picker-menu { width: 100%; }
 .next-guild-task .icon-picker-list { grid-template-columns: minmax(0, 1fr); }
+.next-guild-progress { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 0.6rem 1rem; margin: 0.55rem 0 0.8rem; list-style: none; padding: 0; }
+.next-guild-progress li { min-width: 0; border-left: 2px solid var(--accent); padding-left: 0.65rem; font-size: 0.88rem; line-height: 1.45; }
+.next-guild-label { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0.4rem; margin-bottom: 0.15rem; }
+.next-guild-label span { margin-left: auto; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.next-guild-progress .planner-hint { margin: 0.15rem 0 0; }
 .next-ask-row .segmented { flex-wrap: wrap; }
 .next-track .planner-card-head h3 { min-width: 0; }
 .next-track .planner-card-head button { flex-shrink: 0; }

@@ -7,8 +7,8 @@ using Melvor.Host;
 
 namespace Melvor.Core.Tests;
 
-/// <summary>Single-enemy tasks use the same fight for goal progress, supplies, kills, loot and XP.</summary>
-public class CombatMeasureTests
+/// <summary>Combat tasks use the same fight for goal progress, supplies, kills, loot and XP.</summary>
+public partial class CombatMeasureTests
 {
     private const string Hp = "MelvorBase:Hitpoints", Magic = "MelvorBase:Magic", Combat = "MelvorBase:Combat";
     private const string Enemy = "T:Golem", Key = WorldCombat.EnemyPrefix + Enemy;
@@ -22,12 +22,14 @@ public class CombatMeasureTests
     private sealed class Rates(params PlanCombatSource[] sources) : IPlanRates
     {
         public List<(string Enemy, string? Style, string? Stance, bool Damage, int? Threshold)> Searches { get; } = [];
+        public Func<PlanCombatSource, int?, bool>? Shortlisted { get; init; }
 
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null)
         {
             foreach (var id in enemies) Searches.Add((id, style, stance, damage, minHit));
-            return sources;
+            return sources.Where(f => Shortlisted?.Invoke(f, minHit) != false).Select(f => f.HitRates is { } hits && minHit is { } min
+                ? f with { BigHitsPerHour = hits.AtLeast(min) } : f).ToList();
         }
 
         public string ItemName(string itemId) => itemId;

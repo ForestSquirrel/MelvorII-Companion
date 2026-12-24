@@ -759,6 +759,27 @@ public class CombatOptimizerFastPathTests
         }
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public void Recording_hits_keeps_the_same_ranked_loadouts_and_simulation_results(int? threshold)
+    {
+        using var data = BuildSyntheticGameData(weaponCount: 6, itemsPerSlot: 6, enemyCount: 8);
+        var (template, targets) = BuildWorkload(data);
+        var input = template with { Enemy = targets[1].Enemy, Area = targets[1].Area, BigHitAt = threshold };
+        var baseline = CombatOptimizer.Find(input);
+        var recorded = CombatOptimizer.Find(input with { RecordHits = true });
+        Assert.NotEmpty(recorded.Best);
+        Assert.All(baseline.Best, candidate => Assert.Null(candidate.Run.HitRates));
+        Assert.Equal(JsonSerializer.Serialize(baseline.Best), JsonSerializer.Serialize(recorded.Best));
+        foreach (var candidate in recorded.Best)
+        {
+            var rates = Assert.IsType<CombatHitRates>(candidate.Run.HitRates);
+            Assert.True(rates.AtLeast(1) > 0);
+            if (threshold is { } hit) Assert.Equal(candidate.Run.BigHitsPerHour, rates.AtLeast(hit));
+        }
+    }
+
     [Fact]
     public void PreparedPool_ScoreLoadout_and_consumable_filter_match_Find()
     {

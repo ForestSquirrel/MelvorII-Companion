@@ -103,10 +103,11 @@ public static class WorldCombat
             if (Fight(f, variant) is not { } row) return;
             if (target is not null)
             {
-                var config = f.Config(f.Loadout ?? row.RowId, target.Style, target.Stance, target.MinHit);
+                var config = f.Config(f.Loadout ?? row.RowId, f.Style ?? target.Style, f.Stance ?? target.Stance, target.MinHit)
+                    with { HitRates = f.HitRates };
                 double perHour = CombatSchedule.Rate(config, target);
                 if (!(perHour is > 0 and < double.PositiveInfinity)) return;
-                row = row with { FightProgressPerHour = perHour, FightLoadout = f.Loadout };
+                row = row with { FightProgressPerHour = perHour, FightLoadout = f.Loadout, FightConfig = config };
             }
             rows.Add(row);
         }

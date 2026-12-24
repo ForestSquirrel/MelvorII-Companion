@@ -102,6 +102,38 @@ public class GuildCombatTests
     }
 
     [GameDataFact]
+    public void Paired_picker_excludes_an_incompatible_stance_even_when_the_enemy_is_open_to_both()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var tasks = new WorldCombatTasks(lk, Mastery(lk));
+        var world = new WorldSnapshot();
+        const string first = "MelvorBase:AttackTask13", linked = "MelvorBase:AttackTask14", ranged = "MelvorBase:StrengthTask15";
+        var request = new WorldPlanRequestDto("task", TaskId: first, SecondTaskId: linked);
+        var choices = tasks.Unfinished(world, first).ToDictionary(t => t.Id);
+        Assert.Null(choices[first].CommonEnemies);
+        Assert.Equal(choices[first].OpenEnemies, choices[linked].CommonEnemies);
+        var pair = tasks.ResolvePair(world, request with { SecondTaskId = ranged });
+        var target = pair.Goal.Tasks[1].Target;
+        Assert.Equal("MelvorBase:Powerful", target.Stance);
+        Assert.Equal("MelvorBase:Ranged", target.Style);
+        Assert.True(pair.Goal.Tasks[0].Target.Enemies.Overlaps(target.Enemies));
+        Assert.Equal(0, choices[ranged].CommonEnemies);
+        Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, request with { SecondTaskId = first }));
+        Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, request with { TaskId = null }));
+        Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, request with { Mode = "kills" }));
+        Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, request with { SecondTaskId = "unknown" }));
+        Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, request with { Count = 5 }));
+        Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, request with { SecondTaskId = "MelvorBase:PrayerTask60" }));
+
+        var later = world with { GuildTasks = world.GuildTasks.Add(first, new(0, true, false)) };
+        var rerun = tasks.ResolvePair(later, request);
+        Assert.Equal(0, rerun.Goal.Tasks[0].Target.Need);
+        Assert.Equal(600 - 90, rerun.Goal.Tasks[1].Target.Need);
+        Assert.Equal(linked, Assert.Single(rerun.Goal.Searches).GoalId);
+        Assert.All(tasks.Unfinished(later, first), t => Assert.Null(t.CommonEnemies));
+    }
+
+    [GameDataFact]
     public void Blocked_requirements_are_explained_and_cannot_turn_into_generic_fights()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);

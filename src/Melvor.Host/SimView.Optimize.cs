@@ -81,7 +81,8 @@ internal sealed partial class SimView
         var ctx = PrepareOptimizer(new OptimizeRequest(enemyId, null, "owned", false, LockedSlotPins(), stance, style, null, s.Prayers, s.Imbuement,
             s.NonConsumableToolbelt), t.Value.Enemy, t.Value.Area);
         var input = exclude is { Count: > 0 } ? CombatOptimizer.Without(ctx.Input, exclude) : ctx.Input;
-        var best = CombatOptimizer.Find(input with { BigHitAt = bigHitAt }, cancel, progress).Best.FirstOrDefault();
+        // The same cached task loadout can later be used for a second goal with another damage threshold.
+        var best = CombatOptimizer.Find(input with { BigHitAt = bigHitAt, RecordHits = true }, cancel, progress).Best.FirstOrDefault();
         return best is null ? null : (CandidateDto(best, ctx), best.Run);
     }
 

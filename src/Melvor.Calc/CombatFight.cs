@@ -39,7 +39,23 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     double DamageTakenPerHour, double FoodPerHour, double DeathsPerHour, double PrayerPointsPerHour,
     IReadOnlyDictionary<string, double> UsedPerHour, IReadOnlyDictionary<string, double> DropsPerHour,
     IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack, double PrayerXpPerHour = 0,
-    double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0, double EnemyHpDamagePerHour = 0);
+    double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0, double EnemyHpDamagePerHour = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatHitRates? HitRates { get; init; }
+}
+
+/// <summary>Player damage events grouped by enemy HP actually lost, after ward and overkill.</summary>
+public sealed class CombatHitRates(IReadOnlyDictionary<int, long> counts, double hours)
+{
+    public double AtLeast(int threshold)
+    {
+        long n = 0;
+        foreach (var (amount, count) in counts)
+            if (amount >= threshold) n += count;
+        return n / hours;
+    }
+}
 
 /// <summary>One enemy attack choice: chance, and per hit (count, damage range or fixed share).</summary>
 public sealed record EnemyAttackInfo(string Id, string Name, double Chance, int Hits, bool Avoidable, double MeanPerHit, int MaxPerHit,
@@ -502,10 +518,11 @@ public static class CombatFight
     /// A seeded engine run with unlimited food and supplies, until <paramref name="minDone"/> kills (or
     /// dungeon completions when the area is a dungeon) or <paramref name="maxHours"/>; rates per hour.
     /// </summary>
-    public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345)
+    public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345, bool recordHits = false)
     {
         bool dungeon = input.Area?.Type == "Dungeon";
         var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null }, seed);
+        if (recordHits) engine.Tally.HitsByDamage = [];
         engine.Run(e => (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
         var t = engine.Tally;
         double h = Math.Max(t.Hours, 1e-9);
@@ -513,7 +530,8 @@ public static class CombatFight
             t.DamageTaken.Values.Sum() / h, t.FoodEaten / h, t.Deaths / h, t.PrayerPoints / h,
             t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.ExpectedDrops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
-            t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h);
+            t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
+            { HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null };
     }
 
     /// <summary>

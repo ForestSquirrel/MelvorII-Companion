@@ -1,0 +1,172 @@
+using Melvor.Calc.Planning;
+using Melvor.Core.Progress;
+
+namespace Melvor.Calc.World;
+
+/// <summary>
+/// Two Guild counters on one timeline. The search can choose any eligible loadout, including one
+/// optimized for the intersection. Each damage, kill or evade rate is tested against both tasks.
+/// </summary>
+public sealed record GuildFights : WorldGoal
+{
+    public IReadOnlyList<Combat> Tasks { get; private init; }
+    public IReadOnlyList<CombatTarget> Searches { get; }
+    private bool Separate { get; init; }
+    private bool Ordered { get; init; }
+
+    public GuildFights(Combat first, Combat second)
+    {
+        if (first.GuildTask?.TaskId != first.Target.GoalId || second.GuildTask?.TaskId != second.Target.GoalId ||
+            first.Target.GoalId == second.Target.GoalId)
+            throw new ArgumentException("Choose two distinct combat Guild tasks.");
+        Tasks = [first, second];
+        var searches = Tasks.Where(t => t.Target.Need > 0).Select(t => t.Target).ToList();
+        if (searches.Count == 2)
+        {
+            foreach (var target in Joint(searches[0], searches[1]))
+                if (!searches.Any(t => t.Style == target.Style && t.Stance == target.Stance && t.MinHit == target.MinHit &&
+                    (t.Measure == "damage") == (target.Measure == "damage") && t.Enemies.SetEquals(target.Enemies)))
+                    searches.Add(target);
+        }
+        Searches = searches;
+    }
+
+    // The host supplies the style implied by each stance before constructing the pair.
+    private static bool Compatible(CombatTarget a, CombatTarget b) =>
+        (a.Style is null || b.Style is null || a.Style == b.Style) &&
+        (a.Stance is null || b.Stance is null || a.Stance == b.Stance);
+
+    /// <summary>Possible shared fights before testing the player's gear, damage and supplies.</summary>
+    public static int CommonEnemies(CombatTarget a, CombatTarget b) =>
+        Compatible(a, b) ? b.Enemies.Count(a.Enemies.Contains) : 0;
+
+    /// <summary>
+    /// A bank-only retry can discard the weapon and potion along with a scarce utility item.
+    /// Keep the original inputs we can make. If a replacement introduces another short supply,
+    /// compare making it with leaving it out too. The event loop still pays for every input.
+    /// </summary>
+    public static IEnumerable<PlanCombatSource> SupplyChoices(PlanCombatSource primary, IReadOnlyDictionary<string, double> stock,
+        Func<string, bool> hasSource, Func<IReadOnlySet<string>, PlanCombatSource?> without)
+    {
+        var original = Short(primary);
+        if (original.Count < 2) yield break;
+        var exclude = original.Where(id => !hasSource(id)).ToHashSet(StringComparer.Ordinal);
+        if (exclude.Count == 0 || exclude.Count == original.Count) yield break;
+        for (int round = 0; round < 3; round++)
+        {
+            if (without(exclude) is not { KillsPerHour: > 0 } candidate) yield break;
+            if (candidate.Costs.Keys.Any(exclude.Contains)) yield break;
+            var more = Short(candidate);
+            if (more.All(hasSource)) yield return candidate;
+            more.ExceptWith(original);
+            if (more.Count == 0) yield break;
+            exclude.UnionWith(more);
+        }
+
+        // Use the same one-hour stock test as the bank-only loadout search.
+        HashSet<string> Short(PlanCombatSource f) => f.Costs.Where(kv => kv.Value > stock.GetValueOrDefault(kv.Key))
+            .Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static IEnumerable<CombatTarget> Joint(CombatTarget a, CombatTarget b)
+    {
+        if (!Compatible(a, b)) yield break;
+        var enemies = a.Enemies.Intersect(b.Enemies, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        if (enemies.Count == 0) yield break;
+        var hits = new[] { a.MinHit, b.MinHit }.OfType<int>().Distinct().ToList();
+        string measure = hits.Count > 0 ? "hits" : a.Measure == "damage" || b.Measure == "damage" ? "damage" : "kills";
+        foreach (var threshold in hits.Cast<int?>().DefaultIfEmpty())
+            yield return new CombatTarget("joint", 1, measure, enemies, a.Style ?? b.Style, a.Stance ?? b.Stance, threshold);
+    }
+
+    // Both comparisons can pick any of the same loadouts, including one found for a different threshold.
+    internal GuildFights InOrder(bool reverse, bool separate) => this with
+    {
+        Tasks = reverse ? [Tasks[1], Tasks[0]] : Tasks,
+        Ordered = true,
+        Separate = separate,
+    };
+
+    public bool Complete(WorldSnapshot save) => Tasks.All(t => t.GuildTask!.Read(save.GuildTasks) >= t.Total);
+
+    internal GuildFights Remaining(WorldSnapshot save) => this with
+    {
+        Tasks = [.. Tasks.Select(t => t.Remaining(t.GuildTask!.Read(save.GuildTasks)))],
+    };
+
+    // Inheritance is applied once on load. During play the game advances each active goal by
+    // events. Reading one tier after writing another would pass the same kill through twice.
+    internal WorldSnapshot Begin(WorldSnapshot save)
+    {
+        var counters = save.GuildTasks;
+        foreach (var t in Tasks)
+        {
+            var id = t.Target.GoalId;
+            double done = t.GuildTask!.Read(save.GuildTasks);
+            counters = counters.SetItem(id, new SavedMasteryTask(done, done >= t.Total, counters.GetValueOrDefault(id)?.TriggerMet ?? false));
+        }
+        return save with { GuildTasks = counters };
+    }
+
+    private static double Left(WorldSnapshot w, Combat t) =>
+        Math.Max(0, t.Total - (w.GuildTasks.GetValueOrDefault(t.Target.GoalId)?.Progress ?? 0));
+
+    internal bool Reached(WorldSnapshot w) => Tasks.All(t => Left(w, t) <= 1e-9);
+
+    /// <summary>Active counters' hourly rates in their own units. A supplier never earns Guild credit.</summary>
+    internal IEnumerable<(Combat Task, double Left, double Rate)> Rates(WorldSnapshot w, PlanRow row)
+    {
+        if (row.Skill is not null || row.FightConfig is not { } config) yield break;
+        foreach (var t in Tasks)
+        {
+            double left = Left(w, t);
+            if (left <= 1e-9) continue;
+            double rate = CombatSchedule.Rate(config, t.Target);
+            if (rate is > 0 and < double.PositiveInfinity) yield return (t, left, rate);
+            if (Separate) yield break;
+        }
+    }
+
+    internal IReadOnlyList<PlanRow> Fights(IWorldRates rates, WorldSnapshot w)
+    {
+        var rows = new List<PlanRow>();
+        var seen = new HashSet<(string, string)>();
+        var focus = Ordered ? Tasks.FirstOrDefault(t => Left(w, t) > 1e-9) : null;
+        foreach (var search in Searches)
+        {
+            foreach (var row in rates.TaskRows(w, search))
+            {
+                if (row.FightConfig is not { } c) continue;
+                // The same enemy can have multiple stances and both normal and bank-supplied loadouts.
+                string variant = $"{c.Key}|{c.Style}|{c.Stance}|{c.MinHit}|{row.Variant}";
+                if (!seen.Add((row.RowId, variant))) continue;
+                // Only the choice of activity uses the normalized score. Never add unlike units to a counter.
+                double score = focus is null ? Rates(w, row).Sum(r => r.Rate / Math.Max(1, r.Task.Target.Need))
+                    : CombatSchedule.Rate(c, focus.Target);
+                rows.Add(row with { Variant = variant, FightProgressPerHour = score, Unlocked = row.Unlocked && score is > 0 and < double.PositiveInfinity });
+            }
+        }
+        return rows;
+    }
+
+    internal (WorldSnapshot World, IReadOnlyDictionary<string, double> Advances) Advance(WorldSnapshot w, PlanRow row, double hours)
+    {
+        var advances = new Dictionary<string, double>(StringComparer.Ordinal);
+        var counters = w.GuildTasks;
+        foreach (var (task, left, rate) in Rates(w, row))
+        {
+            string id = task.Target.GoalId;
+            double amount = Math.Min(left, rate * hours);
+            if (left - amount <= 1e-9) amount = left;
+            if (amount <= 0) continue;
+            advances[id] = amount;
+            var old = counters[id];
+            counters = counters.SetItem(id, old with
+            {
+                Progress = amount == left ? task.Total : old.Progress + amount,
+                GoalComplete = amount == left,
+            });
+        }
+        return (w with { GuildTasks = counters }, advances);
+    }
+}

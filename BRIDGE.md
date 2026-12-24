@@ -111,11 +111,11 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans the remaining progress on a combat Mastery Guild task identified by `taskId`. Mode `drops` collects `quantity` more of `item` from fights. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
-| `GET /api/world/combat-tasks` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans one combat Mastery Guild task (`taskId`) or a pair (`taskId` and `secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, a combat Mastery Guild task, a combat drop goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, one or two combat Mastery Guild tasks, a combat drop goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -174,6 +174,31 @@ prayer costs, a Slayer assignment, a dungeon-only fight or no matching enemy in 
   hits are trackable for these tasks. The current stance can prompt a warning but never awards
   progress. A completed rerun reports zero time, `next.kind = "done"`, and no stretches.
   It leaves any active tracker in place.
+
+#### Two Guild tasks
+
+Send `{"mode":"task","taskId":"MelvorBase:AttackTask103","secondTaskId":"MelvorBase:DefenceTask120"}`.
+Use two distinct combat Guild IDs. Missing, duplicate, unknown or blocked choices and manual
+overrides return HTTP 400. A pair with incompatible restrictions is valid and needs separate fights.
+
+- For the second picker, `GET /api/world/combat-tasks?withTaskId=MelvorBase%3AAttackTask103`
+  counts accessible enemies common to both tasks after accounting for styles and stances.
+  This is a hint before gear, hit thresholds and supplies are checked. If the first task has
+  left the picker, the list still refreshes and omits `commonEnemies`.
+- `skill` is `task:<taskId>+<secondTaskId>`. Paired results use `guildPair.tasks` in request order
+  instead of the single `guildTask` and `combat` fields. `guildPair.canShare` indicates a checked
+  loadout that can advance both remaining counters. `guildPair.sharedHours` is the duration of
+  fights credited to both in the chosen plan. `savedHours` compares the total time against
+  `baselineHours`, the quicker of two orders in which each fight advances just one counter.
+  Both orders have the same starting bank and candidate loadouts as the combined search.
+- A fight's `guildAdvances` maps each qualifying ID to its expected gain in its own units.
+  The scalar `progress` is omitted. Kills, supplies, XP and loot apply once per stretch.
+  The timeline breaks when a task finishes, even when the next fight uses the same gear.
+- `GET /api/world/track` reports both current absolute counters in `guildTasks`, the latest
+  instruction and stop condition in `guildStep`, and the active fight's details in `guildFight`.
+  Completion or a depleted supply prompts a fresh choice. Rerunning with one completed task
+  plans just the remaining one. If both are already complete or the goal is out of reach, the
+  existing tracker stays in place.
 
 Across goal types an immediate supply recipe can be `next.kind = "get"`. Its `what` includes the
 action and number of uses. A later recipe splits the surrounding fight or activity so the `get`

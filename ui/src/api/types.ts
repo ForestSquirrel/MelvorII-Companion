@@ -2011,6 +2011,7 @@ export interface WorldPlanRequest {
   stance?: string;
   /** Guild task. Resolve the combat restrictions and remaining amount from this ID on every run. */
   taskId?: string;
+  secondTaskId?: string;
   /** Drops counts new combat loot since this save, even if subsequently spent. */
   item?: string;
   quantity?: number;
@@ -2029,6 +2030,8 @@ export interface WorldGuildTask {
   max: number;
   openEnemies: number;
   searchLimit: number;
+  /** Shared open enemies with compatible style and stance, before loadout search. */
+  commonEnemies?: number;
   unavailable?: string;
 }
 
@@ -2084,7 +2087,8 @@ export interface WorldStretch {
 }
 
 export interface WorldFight {
-  progress: number;
+  progress?: number;
+  guildAdvances?: Record<string, number>;
   kills: number;
   supplies: PlanQuantity[];
   xp: { skill: ObjectRef; xp: number }[];
@@ -2193,6 +2197,7 @@ export interface WorldPlanResult {
   kills?: number;
   /** Absolute Guild progress on the starting save. The combat count is the amount left. */
   guildTask?: WorldGuildTask;
+  guildPair?: { tasks: WorldGuildTask[]; canShare: boolean; sharedHours: number };
   /** Restrictions are display names. An absent save counter leaves the plan as an estimate. */
   combat?: {
     measure: CombatMeasure;
@@ -2224,6 +2229,9 @@ export interface WorldTrack {
   targetKills?: number;
   killsDone?: number;
   combat?: { measure: CombatMeasure; target: number; done: number };
+  guildTasks?: WorldGuildTask[];
+  guildStep?: WorldNext;
+  guildFight?: WorldFight;
   targetDrops?: number;
   dropsDone?: number;
   next?: string;

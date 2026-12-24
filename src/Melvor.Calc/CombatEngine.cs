@@ -37,6 +37,8 @@ public sealed class CombatTally
     /// by its HP left), as SingleHitDamageGoal counts them; 0 when no threshold is set.
     /// </summary>
     public long BigHits;
+    // Only requested for the final loadouts of combat tasks. One roll may clear several thresholds.
+    internal Dictionary<int, long>? HitsByDamage;
     /// <summary>Player-sourced loss of enemy HP, including effects and reflect. Ward damage is a separate event.</summary>
     public long EnemyHpDamage;
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
@@ -1191,6 +1193,7 @@ public sealed class CombatEngine
             {
                 Tally.EnemyHpDamage += num;
                 if (_in.BigHitAt is { } big && num >= big) Tally.BigHits++;
+                if (Tally.HitsByDamage is { } hits && num > 0) hits[num] = hits.GetValueOrDefault(num) + 1;
             }
         }
         if (target.Hp != old)
