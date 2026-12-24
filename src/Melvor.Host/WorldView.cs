@@ -9,16 +9,17 @@ namespace Melvor.Host;
 /// "Next steps" (EVENT_WORLD_MODEL Phase 8): a question to the world model. Mode <c>goal</c>: <see cref="Skill"/> to
 /// <see cref="TargetLevel"/>; mode <c>advance</c>: what to do for the next <see cref="Hours"/> hours, measured on reference
 /// <see cref="Goals"/> (null: the generated set). <see cref="Luck"/>: a <see cref="LuckLevel"/> name.
-/// <see cref="AwayHours"/>: the player is away from now for that long. <see cref="FreeInputs"/>: inputs cost nothing (a
-/// what-if), else they come from the bank (toolbelt consumables included).
+/// <see cref="FreeInputs"/> treats supplies as free. Otherwise they come from the bank, including toolbelt consumables.
+/// Offline time comes from the saves when tracking a plan.
 /// </summary>
 public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = null, int? TargetLevel = null, double? Hours = null,
-    string? Luck = null, double? AwayHours = null, bool FreeInputs = false, IReadOnlyList<WorldRefGoalDto>? Goals = null,
+    string? Luck = null, bool FreeInputs = false, IReadOnlyList<WorldRefGoalDto>? Goals = null,
     IReadOnlyList<WorldThenDto>? Then = null, string? Enemy = null, double? Kills = null,
     string? Item = null, int? Quantity = null, bool CombatSuppliers = false,
-    string? Measure = null, int? Count = null, int? MinHit = null, string? Style = null, string? Stance = null);
+    string? Measure = null, int? Count = null, int? MinHit = null, string? Style = null, string? Stance = null,
+    string? TaskId = null);
 
-/// <summary>Single-enemy goal. Style and stance are display names. An unavailable save counter is explained here.</summary>
+/// <summary>Combat goal for this run. Count is the amount remaining. Style and stance are display names.</summary>
 public sealed record WorldCombatGoalDto(string Measure, double Count, int? MinHit, string? Style, string? Stance, string? TrackingNote);
 
 public sealed record WorldCombatProgressDto(string Measure, double Target, double Done);
@@ -88,7 +89,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     IReadOnlyList<WorldAltDto> Upgrades, string? OutOfReach, WorldConfidenceDto? Confidence,
     IReadOnlyList<WorldRefGoalResultDto>? ReferenceGoals, IReadOnlyList<WorldSkillPlanDto>? Skills,
     string SnapshotTime, double SearchMs, int Rollouts, bool Tracking, IReadOnlyList<WorldPartDto>? Parts = null, double? Kills = null,
-    int? Quantity = null, WorldCombatGoalDto? Combat = null);
+    int? Quantity = null, WorldCombatGoalDto? Combat = null, WorldGuildTaskDto? GuildTask = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -116,6 +117,7 @@ internal sealed class WorldView
     private readonly SaveWatcher? watcher;
     private readonly CalcView calc;
     private readonly PlannerView planner;
+    private readonly WorldCombatTasks tasks;
     private readonly string? driftLog;
     private readonly JobSlot<JobStatusDto<WorldPlanResultDto>> _job = new();
     private readonly Lock _gate = new();
@@ -134,12 +136,13 @@ internal sealed class WorldView
         public WorldTrackDto Status { get; set; } = null!;
     }
 
-    public WorldView(Lookups lk, SaveWatcher? watcher, CalcView calc, PlannerView planner, string? driftLog)
+    public WorldView(Lookups lk, SaveWatcher? watcher, CalcView calc, PlannerView planner, MasteryView mastery, string? driftLog)
     {
         this.lk = lk;
         this.watcher = watcher;
         this.calc = calc;
         this.planner = planner;
+        tasks = new WorldCombatTasks(lk, mastery);
         this.driftLog = driftLog;
         if (watcher is not null) watcher.Changed += () => Task.Run(ObserveLatest);
     }
@@ -148,6 +151,10 @@ internal sealed class WorldView
     private static List<string> Keys => CalcView.SkillKeys.Select(k => k.Key).Where(k => k is not ("farming" or "ranching")).ToList();
 
     private static string? EntityOf(string key) => CalcView.SkillKeys.FirstOrDefault(k => k.Key == key).Entity ?? WorldCombat.Entity(key);
+
+    // Fight keys have a Hitpoints entity for the event loop, but aren't valid level goals.
+    private static string? LevelEntity(string key) =>
+        WorldCombat.IsTarget(key) || WorldCombat.DropOf(key) is not null ? null : EntityOf(key);
 
     private SaveFile Current => watcher?.Current ?? throw new InvalidOperationException("Next steps needs a save: none is loaded.");
 
@@ -182,14 +189,13 @@ internal sealed class WorldView
     private static SearchOptions Options(WorldPlanRates rates, WorldPlanRequestDto req, TimeSpan budget)
     {
         Func<string, bool>? free = req.FreeInputs ? _ => true : null;
-        double away = Math.Max(0, req.AwayHours ?? 0);
         return new SearchOptions
         {
             Budget = budget,
             UnitHours = rates.UnitHours,
             Loop = new LoopOptions
             {
-                IsFree = free, Away = away > 0 ? [new AwayPeriod(0, away)] : [], Techniques = TechniqueEvents.GoalOnly,
+                IsFree = free, Techniques = TechniqueEvents.GoalOnly,
                 // Inputs from the bank: what runs short is gathered by any skill's row (a plan across skills).
                 Suppliers = free is null ? Keys.Where(k => k != "agility").ToList() : [],
                 CombatSuppliers = free is null && req.CombatSuppliers,
@@ -203,28 +209,40 @@ internal sealed class WorldView
         var save = Current;
         var world = Now(save);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
-        var target = string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase) ? EnemyTarget(lk.Data, req) : null;
+        (WorldGoal.Combat Goal, WorldGuildTaskDto Info)? task = string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase)
+            ? tasks.Resolve(world, req) : null;
+        var fight = task?.Goal ?? (string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase)
+            ? new WorldGoal.Combat(EnemyTarget(lk.Data, req)) : null);
         bool drops = string.Equals(req.Mode, "drops", StringComparison.OrdinalIgnoreCase);
         if (drops && (req.Item is null || !planner.CombatDropItems.Contains(req.Item))) throw new InvalidOperationException($"Unknown combat drop \"{req.Item}\".");
         if (drops && !(req.Quantity is >= 1)) throw new InvalidOperationException("A combat drop goal needs a positive quantity.");
-        if (!advance && target is null && !drops && (req.Skill is null || EntityOf(req.Skill) is null || WorldCombat.DropOf(req.Skill) is not null
-            || WorldCombat.EnemyOf(req.Skill) is not null))
+        if (!advance && fight is null && !drops && (req.Skill is null || LevelEntity(req.Skill) is null))
             throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
         if (advance && !(req.Hours is > 0)) throw new InvalidOperationException("Advance mode needs a number of hours.");
         var job = _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, 3, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            if (drops || (target is null && req.CombatSuppliers && !req.FreeInputs))
+            if (task is { } finished && finished.Goal.Target.Need <= 0)
+            {
+                // A named task can be complete by the time it is run again. Leave any active tracker in place.
+                var done = new WorldPlanResultDto("task", WorldCombat.TaskPrefix + finished.Info.Id, tasks.Name(finished.Info.Id),
+                    finished.Info.Skill.Icon, null, null, null, 0, 0, 0, true, new WorldNextDto("done", "Guild task already complete", 0, ""),
+                    [], [], [], [], null, null, null, null, world.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, 0, false,
+                    Combat: Describe(finished.Goal), GuildTask: finished.Info);
+                return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, done);
+            }
+            if (drops || (fight is null && req.CombatSuppliers && !req.FreeInputs))
                 planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
-            if (target is not null)
-                rates.PrepareTask(world, target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
+            if (fight is not null)
+                rates.PrepareTask(world, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
             var tools = new ToolbeltUpgrades(lk.Data);
             IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools),
                 new AstrologyUpgrades(lk.Data), new GuildUpgrades(lk.Data, rates, rates.UnitHours));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             var result = advance ? Advance(save, world, rates, shop, req, report, cancel)
-                : target is not null || drops ? CombatGoal(save, world, rates, shop, req, target, report, cancel) : Goal(save, world, rates, shop, req, report, cancel);
+                : fight is not null || drops ? CombatGoal(save, world, rates, shop, req, fight, task?.Info, report, cancel)
+                : Goal(save, world, rates, shop, req, report, cancel);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, result with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
@@ -356,9 +374,10 @@ internal sealed class WorldView
         return new CombatTarget(enemy, count, measure, new HashSet<string>(StringComparer.Ordinal) { enemy }, req.Style, req.Stance, req.MinHit);
     }
 
-    private WorldCombatGoalDto Describe(CombatTarget t)
+    private WorldCombatGoalDto Describe(WorldGoal.Combat goal)
     {
-        string? note = WorldCombat.Counter(t) is not null ? null : t.MinHit is not null
+        var t = goal.Target;
+        string? note = goal.GuildTask is not null || WorldCombat.Counter(t) is not null ? null : t.MinHit is not null
             ? "Estimate only. The save has no per-enemy count of hits at or above a damage threshold."
             : "Estimate only. The save does not break down this enemy’s totals by player style or stance.";
         return new WorldCombatGoalDto(t.Measure, t.Need, t.MinHit,
@@ -366,13 +385,14 @@ internal sealed class WorldView
             t.Stance is null ? null : lk.NameOf("AttackStance", t.Stance), note);
     }
 
-    /// <summary>Fight one enemy with searched gear, or any accessible enemy for new drops with the current gear.</summary>
-    private WorldPlanResultDto CombatGoal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req, CombatTarget? target,
-        Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
+    /// <summary>Fight for a Guild task, a manual target, or combat drops.</summary>
+    private WorldPlanResultDto CombatGoal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
+        WorldGoal.Combat? fight, WorldGuildTaskDto? task, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
-        bool drops = target is null;
-        string key = drops ? WorldCombat.DropPrefix + req.Item : WorldCombat.EnemyPrefix + req.Enemy;
-        WorldGoal goal = target is null ? new WorldGoal.Made(req.Item!, req.Quantity!.Value) : new WorldGoal.Combat(target);
+        bool drops = fight is null;
+        string key = task is not null ? WorldCombat.TaskPrefix + task.Id
+            : drops ? WorldCombat.DropPrefix + req.Item : WorldCombat.EnemyPrefix + req.Enemy;
+        WorldGoal goal = fight is null ? new WorldGoal.Made(req.Item!, req.Quantity!.Value) : fight;
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
@@ -381,25 +401,29 @@ internal sealed class WorldView
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
         s = HorizonSearch.IncludeAlternatives(s, alts);
         double best = s.Best.Reached ? s.Best.Hours : double.NaN;
-        var e = drops ? lk.Ref("Item", req.Item!) : EnemyRef(req.Enemy!);
+        var e = task is not null ? task.Skill with { Name = tasks.Name(task.Id) } : drops ? lk.Ref("Item", req.Item!) : EnemyRef(req.Enemy!);
+        var target = fight?.Target;
         string? outOfReach = s.Best.Reached ? null
             : goal.Rows(rates, world, key).Count == 0 ? target?.Measure switch
             {
                 null => "No accessible enemy yields this item with your current setup.",
-                "hits" => $"No accessible fight with the chosen settings produced a hit of at least {target.MinHit:N0} HP.",
-                "evades" => "No accessible fight with the chosen settings produced any evades. Try another enemy or combat style.",
-                _ => "No available loadout kills this enemy with the chosen settings. Check the area and combat restrictions.",
+                "hits" => $"None of the loadouts checked produced a hit of at least {target.MinHit:N0} HP.",
+                "evades" => "None of the loadouts checked produced any evades.",
+                _ => "The search found no winning loadout for the eligible fights. Check the area and combat restrictions.",
             }
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
-        var combat = target is null ? null : Describe(target);
+        var combat = fight is null ? null : Describe(fight);
         cancel.ThrowIfCancellationRequested();
         bool tracking = s.Best.Reached && combat?.TrackingNote is null && Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel);
-        return new WorldPlanResultDto(drops ? "drops" : "kills", key, e.Name, e.Icon, null, null, null,
+        return new WorldPlanResultDto(task is not null ? "task" : drops ? "drops" : "kills", key, e.Name, e.Icon, null, null, null,
             s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
             NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, null, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, tracking)
-            { Kills = target is { Measure: "kills" } ? target.Need : null, Quantity = drops ? req.Quantity : null, Combat = combat };
+            { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drops ? req.Quantity : null,
+                Combat = combat, GuildTask = task };
     }
+
+    public IReadOnlyList<WorldGuildTaskDto> CombatTasks() => tasks.Unfinished(Now());
 
     public IReadOnlyList<ObjectRefDto> DropItems() => planner.CombatDropItems.Select(id => lk.Ref("Item", id)).OrderBy(i => i.Name).ToList();
 
@@ -428,12 +452,11 @@ internal sealed class WorldView
         int rollouts = first.Rollouts;
         var w = s.Timeline.End;
         double timelineAt = s.Timeline.Hours;
-        // Later goals: no time away (that was the start), a shorter search each.
-        var later = opts with { Loop = opts.Loop with { Away = [] }, Budget = TimeSpan.FromSeconds(2.5) };
+        var later = opts with { Budget = TimeSpan.FromSeconds(2.5) };
         foreach (var g in then)
         {
             cancel.ThrowIfCancellationRequested();
-            if (EntityOf(g.Skill) is not { } e) throw new ArgumentException($"Unknown skill \"{g.Skill}\".");
+            if (LevelEntity(g.Skill) is not { } e) throw new ArgumentException($"Unknown skill \"{g.Skill}\".");
             int from = ExperienceTable.LevelFromXp(Value(w.Xp, e), Planner.LevelCap);
             int target = Math.Clamp(g.Level, 1, Planner.LevelCap);
             if (!reached)
@@ -488,12 +511,13 @@ internal sealed class WorldView
 
     /// <summary>Makes a plan the one followed save by save (the latest asked replaces the one before).</summary>
     private bool Follow(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int? target,
-        IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel, BranchTree? tree = null)
+        IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel, BranchTree? tree = null,
+        double reviewHours = double.PositiveInfinity)
     {
         var tracker = new PlanTracker(rates, shop, key, goal, policy,
             new TrackerOptions
             {
-                Search = opts with { Budget = TimeSpan.FromSeconds(2) }, DriftLogPath = driftLog, Stocked = true,
+                Search = opts with { Budget = TimeSpan.FromSeconds(2) }, ReviewHours = reviewHours, DriftLogPath = driftLog, Stocked = true,
                 Lanes = () => new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)),
                 Fight = new CombatObservations(lk.Data).Rates,
             });
@@ -519,7 +543,7 @@ internal sealed class WorldView
         var keys = Keys.Where(k => k != "agility").ToList();
         var generated = AdvanceSearch.Goals(world, rates, keys);
         IReadOnlyList<ReferenceGoal> goals = req.Goals is { } given
-            ? [.. given.Where(g => EntityOf(g.Skill) is not null).Select(g => new ReferenceGoal(g.Skill, EntityOf(g.Skill)!, EffectiveLevel.Xp(g.Level)))]
+            ? [.. given.Where(g => LevelEntity(g.Skill) is not null).Select(g => new ReferenceGoal(g.Skill, LevelEntity(g.Skill)!, EffectiveLevel.Xp(g.Level)))]
             : generated;
         var opts = Options(rates, req, TimeSpan.FromSeconds(0.7));
         var policy = new RunnablePolicy(opts.Loop.IsFree);
@@ -545,7 +569,8 @@ internal sealed class WorldView
             && refGoal.Xp > Value(world.Xp, bestEntity))
         {
             int level = Math.Clamp((int)Math.Ceiling(EffectiveLevel.Of(refGoal.Xp)), 1, Planner.LevelCap);
-            tracking = Follow(save, world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts, best.Search.Steps, cancel);
+            tracking = Follow(save, world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts,
+                best.Search.Steps, cancel, reviewHours: hours);
         }
         return new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
             null, null, hours, best?.BaselineSaved ?? 0, best?.Saved ?? 0, best is null ? 0 : best.Saved - best.BaselineSaved, best is not null,
@@ -632,7 +657,8 @@ internal sealed class WorldView
             }
             else if (!double.IsFinite(r.PlanHours)) status = "off track";
         }
-        string name = WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name
+        string name = t.Tracker.CombatGoal?.GuildTask is { } task ? tasks.Name(task.TaskId)
+            : WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name
             : WorldCombat.DropOf(t.Skill) is { } item ? ItemName(item) : Skills.Name(EntityOf(t.Skill)!);
         return new WorldTrackDto(true, t.Skill, name, t.Target, r.Next, status, ahead, double.IsFinite(r.PlanHours) ? r.PlanHours : null,
             expected is { } x && double.IsFinite(x) ? x : null, saves == 0 ? null : r.At.ToString("o"),
@@ -642,8 +668,8 @@ internal sealed class WorldView
         {
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],
             ReachedChance = t.Tracker.Tree?.ReachedChance,
-            Combat = t.Tracker.CombatTarget is { } target && t.Tracker.CombatDone is { } done
-                ? new WorldCombatProgressDto(target.Measure, target.Need, done) : null,
+            Combat = t.Tracker.CombatGoal is { } fight && t.Tracker.CombatDone is { } done
+                ? new WorldCombatProgressDto(fight.Target.Measure, fight.Total, done) : null,
         };
     }
 
@@ -660,7 +686,10 @@ internal sealed class WorldView
 
     private WorldNextDto? NextOf(WorldRun run, string key)
     {
-        if (run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
+        var initial = run.InitialAction();
+        if (initial is Converted recipe)
+            return new WorldNextDto("get", recipe.Description(), 0, "before starting the next activity");
+        if (initial is ActionTaken a)
         {
             string verb = Upgrades.Verb(a.Id);
             return new WorldNextDto(verb, a.Label, a.Hours, a.Hours > 0 ? $"{Fmt(a.Hours)} detour" : verb switch
@@ -676,16 +705,20 @@ internal sealed class WorldView
         if (i0 < 0) i0 = merged.ToList().FindIndex(s => s.Running);
         if (i0 < 0) return run.Reached ? new WorldNextDto("done", "Nothing: the goal is reached", 0, "") : null;
         var first = merged[i0];
-        // The same activity through going away and coming back is one step.
+        // The same activity through going away and coming back is one step, up to the next manual action.
         double to = first.To;
-        for (int i = i0 + 1; i < merged.Count && merged[i].RowId == first.RowId && merged[i].Variant == first.Variant; i++) to = merged[i].To;
-        first = first with { To = to };
-        var end = run.Events.FirstOrDefault(e => e.Hours >= first.To - 1e-9 && e.Event.Kind == EventKind.Decision)?.Event;
+        for (int i = i0 + 1; i < merged.Count && merged[i].RowId == first.RowId && merged[i].Variant == first.Variant
+            && merged[i].FightLoadout == first.FightLoadout; i++) to = merged[i].To;
+        var stop = run.Events.FirstOrDefault(e => e.Hours > first.From + 1e-9 && e.Hours <= to + 1e-9 && e.Event is Converted or ActionTaken);
+        if (stop is not null) to = stop.Hours;
+        var end = stop?.Event ?? run.Events.FirstOrDefault(e => e.Hours >= to - 1e-9 && e.Event.Kind == EventKind.Decision)?.Event;
         string until = end switch
         {
             GoalReached => "the goal is reached",
             LevelUp l => $"level {l.Level} opens something better",
             InputRunsOut i => $"{ItemName(i.Item)} runs out",
+            Converted c => $"you need more {ItemName(c.Item)}",
+            ActionTaken => "the next upgrade",
             DetourEnds => "an upgrade's detour ends",
             StockReached sr when first.StockTarget is { } target && first.EnemyId is not null =>
                 $"you have {Math.Ceiling(target - 1e-9):N0} × {ItemName(sr.Item)} in the bank",
@@ -694,7 +727,7 @@ internal sealed class WorldView
             AwayStarts => "you go away",
             _ => "the plan changes activity",
         };
-        return new WorldNextDto("run", Label(first, key), first.To - first.From, until);
+        return new WorldNextDto("run", Label(first, key), to - first.From, until);
     }
 
     /// <summary>A row's name, with its skill when the plan gathers with another skill.</summary>
@@ -723,7 +756,7 @@ internal sealed class WorldView
         // Inputs got by a recipe (no time): a line at the moment, before what runs then.
         var gets = run.Events.Where(e => e.Event is Converted or ActionTaken { Hours: <= 0 }).Select(e => e.Event switch
         {
-            Converted x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, $"{Text(x.Label)} ({x.Uses:N0}×)", 0, 0, 0, true),
+            Converted x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, x.Description(), 0, 0, 0, true),
             ActionTaken x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true),
             _ => throw new InvalidOperationException(),
         }).ToList();
@@ -738,9 +771,6 @@ internal sealed class WorldView
         }
         all.AddRange(gets.Skip(gi));
         return all;
-
-        // Recipe names say what they do ("Upgrade to …", "Open …"); a shop one reads "Shop: …".
-        static string Text(string label) => label.StartsWith("Shop: ", StringComparison.Ordinal) ? "Buy " + label["Shop: ".Length..] : label;
 
         List<WorldStretchDto> Runs() => [.. run.Merged().Select(s =>
         {

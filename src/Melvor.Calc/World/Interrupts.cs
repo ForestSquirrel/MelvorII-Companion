@@ -214,6 +214,8 @@ public sealed record DriftEntry(DateTime From, DateTime To, string Skill, string
 public sealed record TrackerOptions
 {
     public SearchOptions Search { get; init; } = new();
+    /// <summary>Advance mode's review interval. The chosen reference goal can take longer than this.</summary>
+    public double ReviewHours { get; init; } = double.PositiveInfinity;
     public double TauHours { get; init; } = 2;
     public double Delta { get; init; } = 0.05;
     public double Tolerance { get; init; } = 0.02;
@@ -262,6 +264,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private readonly string? _enemy = WorldCombat.EnemyOf(skillKey);
     private readonly string? _drop = WorldCombat.DropOf(skillKey);
     private double _initialCount;
+    private DateTime _reviewedAt;
     private readonly List<DriftEntry> _drift = [];
     private Observation? _base;
     private IReadOnlyList<SearchStep> _steps = [];
@@ -278,9 +281,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public IReadOnlyList<DriftEntry> Drift => _drift;
     public int Searches { get; private set; }
     public bool Complete => _base is { } current && Met(current.World);
-    public CombatTarget? CombatTarget => (goal as WorldGoal.Combat)?.Target;
-    public double? CombatDone => CombatTarget is { } t && _base is { } current ? Math.Min(t.Need, Count(current.World)) : null;
-    public double? TargetKills => CombatTarget is { Measure: "kills" } t ? t.Need : _enemy is not null && goal is WorldGoal.Actions a ? a.Count : null;
+    public WorldGoal.Combat? CombatGoal => goal as WorldGoal.Combat;
+    public CombatTarget? CombatTarget => CombatGoal?.Target;
+    public double? CombatDone => CombatGoal is { } c && _base is { } current ? Math.Min(c.Total, Count(current.World)) : null;
+    public double? TargetKills => _enemy is null ? null : CombatTarget is { Measure: "kills" } t ? t.Need : goal is WorldGoal.Actions a ? a.Count : null;
     public double? KillsDone => TargetKills is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
     public double? TargetDrops => goal is WorldGoal.Made m && m.Item == _drop ? m.Quantity : null;
     public double? DropsDone => TargetDrops is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
@@ -295,14 +299,14 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         }
         return _enemy is not null ? WorldCombat.Kills(w, _enemy) : _drop is not null ? WorldCombat.Gained(w, _drop) : 0;
     }
-    private double Count(WorldSnapshot w) => Math.Max(0, Lifetime(w) - _initialCount);
+    private double Count(WorldSnapshot w) => CombatGoal?.GuildTask?.Read(w.GuildTasks) ?? Math.Max(0, Lifetime(w) - _initialCount);
 
     // Counters are relative to the beginning of each simulated run. The user's target is relative
     // to the very first observed save, even across a deviation or a long offline interval.
     private WorldGoal Remaining(WorldSnapshot w) => goal switch
     {
         WorldGoal.Actions a when TargetKills is { } n => a with { Count = Math.Max(0, n - Count(w)) },
-        WorldGoal.Combat c => new WorldGoal.Combat(c.Target with { Need = Math.Max(0, c.Target.Need - Count(w)) }),
+        WorldGoal.Combat c => c.Remaining(Count(w)),
         WorldGoal.Made m when TargetDrops is { } n => m with { Quantity = Math.Max(0, n - Count(w)) },
         _ => goal,
     };
@@ -310,8 +314,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private void Begin(Observation first)
     {
         _base = first;
+        _reviewedAt = first.World.Time;
         _search = _o.Search;
-        _initialCount = Lifetime(first.World);
+        _initialCount = CombatGoal?.GuildTask is null ? Lifetime(first.World) : 0;
     }
 
     private void Keep(IReadOnlyList<SearchStep> steps, BranchTree? tree)
@@ -502,7 +507,15 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             else
             {
                 if (!same || combat is null) actual = _o.Fight?.Invoke(w, obs.Combat);
-                if (plannedEntity == _entity && goal is WorldGoal.Xp target && actual?.Xp(target.Skill) is 0)
+                // The current setup can tell the player what to change now. Only the Guild counter
+                // can establish which hits or kills qualified during the interval between saves.
+                if (plannedRow?.Skill == skillKey && CombatGoal?.GuildTask is not null
+                    && CombatTarget?.Stance is { } stance && actual?.Stance is { } currentStance && stance != currentStance)
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStance)} while the Guild task requires {Local(stance)} stance"));
+                else if (plannedRow?.Skill == skillKey && CombatGoal?.GuildTask is not null
+                    && CombatTarget?.Style is { } style && actual?.Style is { } currentStyle && style != currentStyle)
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStyle)} while the Guild task requires {Local(style)} style"));
+                else if (plannedEntity == _entity && goal is WorldGoal.Xp target && actual?.Xp(target.Skill) is 0)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"this loadout earns no {Local(target.Skill)} XP against {plannedRow!.Name}"));
                 else if (!same)
                     list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {plannedRow!.Name} as planned"));
@@ -628,10 +641,18 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             }
         }
 
+        bool returned = SaveClock.Spent(b, w, _entity).Offline > 0
+            || (WorldCombat.IsTarget(skillKey) || _drop is not null || supply is not null) && SaveClock.Spent(b, w, CombatFight.Entity).Offline > 0;
+        // Use the previous forecast before rebasing it. A long gap can pass the expected finish
+        // without changing activity, for instance when the game stopped at the offline cap.
+        bool pastFinish = (returned || dt * 3600 > _o.GapSeconds) && dt >= PlanHours;
+        bool pastWindow = (w.Time - _reviewedAt).TotalHours >= _o.ReviewHours || dt >= _search.Loop.HorizonHours;
+        bool due = (pastWindow || pastFinish) && !Met(w);
+        if (due) list.Add(new Interrupt(InterruptKind.Milestone, dt, pastWindow
+            ? "the planning window ended with work remaining" : "the estimated finish passed with work remaining"));
+
         // Rebase on the save: the steps still ahead from the observed state.
         _base = obs;
-        bool returned = SaveClock.Spent(b, w, _entity).Offline > 0
-            || (_enemy is not null || _drop is not null || supply is not null) && SaveClock.Spent(b, w, CombatFight.Entity).Offline > 0;
         AdvanceClock(dt, returned, drops, supply);
         if (response is not null) _steps = applied ? [.. response.Steps.Skip(1)] : response.Steps;
         else
@@ -649,10 +670,11 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         string? why = null;
         var devs = list.Where(i => i.Kind == InterruptKind.Deviation).Select(i => i.What).Order(StringComparer.Ordinal).ToList();
         string devKey = string.Join("|", devs);
-        // A new deviation re-plans; the same one again (the player still doing what they switched to) does not.
-        if (devs.Count > 0 && devKey != _deviation)
+        // One search is enough when a deviation and the end of the forecast coincide.
+        if (!Complete && (due || (devs.Count > 0 && devKey != _deviation)))
         {
             replanned = true;
+            if (due) _reviewedAt = w.Time;
             var incumbent = PlanHours;
             var s = Solve(w);
             double challenger = s.BestScore;
@@ -737,14 +759,15 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             if (end <= dt || (returned && a.Start < dt)) continue;
             var period = new AwayPeriod(Math.Max(0, a.Start - dt), a.Hours - Math.Max(0, dt - a.Start));
             if (a.Start < dt && _base!.RowId is { } row && (_base.Entity == _entity || supply is not null
-                || ((_enemy is not null || _drop is not null) && _base.Combat is not null)))
+                || ((WorldCombat.IsTarget(skillKey) || _drop is not null) && _base.Combat is not null)))
                 period = period with { InProgress = (new HoldPolicy(row, _base.Variant), (a.InProgress?.Elapsed ?? 0) + dt - a.Start) };
             away.Add(period);
         }
         var fork = _search.Fork;
         if (fork.WatchOnce && drops.Count > 0)
             fork = fork with { Watch = fork.Watch.Except(drops).ToHashSet(StringComparer.Ordinal) };
-        _search = _search with { Loop = loop with { Away = away, HorizonHours = Math.Max(0, loop.HorizonHours - dt), SupplyFight = supply }, Fork = fork };
+        double horizon = dt >= loop.HorizonHours ? _o.Search.Loop.HorizonHours : loop.HorizonHours - dt;
+        _search = _search with { Loop = loop with { Away = away, HorizonHours = horizon, SupplyFight = supply }, Fork = fork };
     }
 
     private void Reforecast(ForkObservation? observed, double dt)
@@ -784,13 +807,16 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         _ => w,
     };
 
-    /// <summary>The next step: an upgrade to buy at once, else the first activity of the plan.</summary>
+    /// <summary>An immediate supply or upgrade step, else the first activity of the plan.</summary>
     private string? Next()
     {
         if (_run is null) return null;
         if (_run.Reached && _run.Hours <= 1e-9) return "done";
-        if (_run.Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken)?.Event is ActionTaken a)
-            return $"{Upgrades.Verb(a.Id)} {a.Label}";
+        switch (_run.InitialAction())
+        {
+            case Converted c: return c.Description();
+            case ActionTaken a: return $"{Upgrades.Verb(a.Id)} {a.Label}";
+        }
         return _run.Stretches.FirstOrDefault(s => s.Running) is { } s
             ? (s.Name ?? s.RowId) + (s.Skill != skillKey && rates.SkillEntity(s.Skill) is { } e ? $" ({(s.EnemyId is null ? Local(e) : "Combat")})" : "")
             : null;
@@ -804,7 +830,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
         WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
-        WorldGoal.Combat c => Count(w) >= c.Target.Need,
+        WorldGoal.Combat c => Count(w) >= c.Total,
         WorldGoal.Made when TargetDrops is { } quantity => Count(w) >= quantity,
         _ => false,
     };

@@ -1988,15 +1988,13 @@ export interface WorldRefGoal {
 
 export type CombatMeasure = "kills" | "damage" | "hits" | "evades";
 
-/** A Next steps question about levels, a single enemy, combat drops or a time budget. */
+/** A Next steps question about levels, a single enemy, a Guild task, combat drops or a time budget. */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance" | "kills" | "drops";
+  mode: "goal" | "advance" | "kills" | "task" | "drops";
   skill?: string;
   targetLevel?: number;
   hours?: number;
   luck?: LuckLevel;
-  /** Away from now for this long: the plan runs offline (no switches) that long. */
-  awayHours?: number;
   /** Inputs cost nothing (a what-if); else they come from the bank. */
   freeInputs?: boolean;
   /** Advance mode's goals (absent: the generated set). */
@@ -2011,11 +2009,27 @@ export interface WorldPlanRequest {
   minHit?: number;
   style?: string;
   stance?: string;
+  /** Guild task. Resolve the combat restrictions and remaining amount from this ID on every run. */
+  taskId?: string;
   /** Drops counts new combat loot since this save, even if subsequently spent. */
   item?: string;
   quantity?: number;
   /** Consider fighting for missing skilling inputs with the current combat setup. */
   combatSuppliers?: boolean;
+}
+
+export interface WorldGuildTask {
+  id: string;
+  skill: ObjectRef;
+  category: string;
+  points: number;
+  label: string;
+  measure: CombatMeasure;
+  progress: number;
+  max: number;
+  openEnemies: number;
+  searchLimit: number;
+  unavailable?: string;
 }
 
 /** A skill a goal can name: skilling skills, then combat ones (trained by fighting at the best training spot). */
@@ -2048,7 +2062,7 @@ export interface WorldPart {
 }
 
 export interface WorldNext {
-  kind: "run" | "buy" | "equip" | "unlock" | "earn" | "done";
+  kind: "run" | "get" | "buy" | "equip" | "unlock" | "earn" | "done";
   what: string;
   untilHours: number;
   /** The event that ends it. */
@@ -2177,6 +2191,8 @@ export interface WorldPlanResult {
   parts?: WorldPart[];
   /** Kill mode: the kills planned. */
   kills?: number;
+  /** Absolute Guild progress on the starting save. The combat count is the amount left. */
+  guildTask?: WorldGuildTask;
   /** Restrictions are display names. An absent save counter leaves the plan as an estimate. */
   combat?: {
     measure: CombatMeasure;

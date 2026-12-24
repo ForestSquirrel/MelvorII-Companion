@@ -111,10 +111,11 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `drops` collects `quantity` more of `item` from fights. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `awayHours` plays the start offline and `freeInputs` makes inputs free. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans the remaining progress on a combat Mastery Guild task identified by `taskId`. Mode `drops` collects `quantity` more of `item` from fights. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `GET /api/world/combat-tasks` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, a combat drop goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, a combat Mastery Guild task, a combat drop goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -153,6 +154,31 @@ Style, stance and minimum damage cannot be established from the per-enemy counte
 For these estimates `combat.trackingNote` explains why `tracking` is false. Any previous
 tracker stays active. Opening a named result also leaves tracking unchanged.
 
+### Next steps and combat Mastery Guild tasks
+
+Send `{"mode":"task","taskId":"MelvorBase:StrengthTask78"}` to `POST /api/world/plan`. A named plan
+keeps the ID. Each run reads the current save, resolves the target and selects eligible enemies
+from the task definition. Supplying manual combat overrides with the task returns HTTP 400.
+The picker includes blocked tasks so the client can show `unavailable`. Examples include active
+prayer costs, a Slayer assignment, a dungeon-only fight or no matching enemy in an open area.
+
+- `guildTask` in the result captures the starting `progress` and `max`. Each linked tier takes
+  the greater of its own and the previous tier's progress, capped at its maximum. A completed
+  tier contributes its maximum. The job plans `combat.count = max - progress`.
+- `openEnemies` counts matching enemies in accessible areas. A qualifying hit requires enough
+  enemy HP. The search ranks fights with current gear and checks owned loadouts for up to
+  `searchLimit` enemies (currently at most three). It compares the resulting progress rates
+  including time to obtain supplies. The search can fail to find a suitable loadout.
+- `skill` is `task:<taskId>`. Tracking uses the absolute Guild counter for `combat.done` and
+  `combat.target`, including offline progress and changes of enemy. Filtered kills and qualifying
+  hits are trackable for these tasks. The current stance can prompt a warning but never awards
+  progress. A completed rerun reports zero time, `next.kind = "done"`, and no stretches.
+  It leaves any active tracker in place.
+
+Across goal types an immediate supply recipe can be `next.kind = "get"`. Its `what` includes the
+action and number of uses. A later recipe splits the surrounding fight or activity so the `get`
+entry appears before the stretch that consumes those supplies.
+
 ### Next steps and combat loot
 
 For example, `{"mode":"drops","item":"MelvorBase:MagicCowhide","quantity":5}` asks for five
@@ -173,6 +199,19 @@ On either route a fight for loot has `stretches[].loot`. Its `target`, `kills`, 
 Levels and XP per hour on the stretch refer to Hitpoints. Drop goals omit `confidence`.
 When a skilling plan also models chance events, its probabilities assume average combat yield.
 
+### Next steps and offline progress
+
+Plans assume the player can act on each instruction. Named plans keep their saved answers,
+including any historical offline stretches. Run again strips `awayHours` from the saved
+question. The planning window in `advance` is still set by `hours`.
+
+Following uses save timestamps and the game's online and offline activity counters. A new
+save after the planning window, or a return past the estimated finish, triggers one search
+from the actual state if the goal is unfinished. In `advance` this reviews the chosen skill's
+reference goal. A fresh request ranks all skills again. `replanned` reports a new search and
+`switched` says whether it beat the current route by enough to change it. A duplicate save
+or a completed goal needs no search.
+
 ### Next steps and watched drops
 
 For level goals, `bestHours`, `baselineHours` and `savedHours` compare both routes at the
@@ -189,8 +228,8 @@ Each entry gives the source `activity`, `item`, whether it `dropped`, the window
 `GET /api/world/track` returns the current `responses` in the same format, with `byHours`
 measured from the latest save. Following checks the activity and item gains, including
 items already spent on an upgrade. A miss waits for the decision that closes the window.
-One save can settle several decisions. During a declared gap the activity stays fixed
-until the return. Remaining odds and `planHours` use the observed XP, equipment, supplies
+One save can settle several decisions. On return, progress includes actual offline play.
+Remaining odds and `planHours` use the observed XP, equipment, supplies
 and time left. When there is a forecast, `reachedChance` is the probability of reaching
 the goal. If it falls below the requested luck level, `planHours` is absent and the
 status is `off track`. An outcome can still appear in `responses` if it misses the goal.

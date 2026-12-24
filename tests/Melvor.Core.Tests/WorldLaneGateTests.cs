@@ -239,7 +239,7 @@ public class WorldLaneGateTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// Gate 4: offline and automation on the save's plots and pastures. Away 40 h from the start (cap 24 h): nothing
+    /// Gate 4: offline and automation on the save's plots and pastures. Already offline for this 40 h run (cap 24 h): nothing
     /// happens on any lane between the cap and the return; a plot without auto-harvest is never harvested in the gap,
     /// and its grown crop is harvested the moment the player is back; ranching ticks in the gap are those due before
     /// the cap; an automatic step always paid its wine.
@@ -252,8 +252,11 @@ public class WorldLaneGateTests(ITestOutputHelper output)
         var farm = new WorldFarmRates(lk, calc);
         var lanes = live.Plots.Keys.Select(id => (ILane)new FarmLane(id, farm)).Append(new RanchLane(new WorldRanchRates(lk, calc))).ToList();
         const double away = 40, cap = 24;
+        // A scheduled departure still gives the player a turn at hour zero. Replay an idle
+        // offline interval instead, including plots that were already ready in the save.
+        var offline = new AwayPeriod(0, away) { InProgress = (new HoldPolicy("idle", null), 0) };
         var run = EventLoop.Run(live, new Idle(), "farming", new WorldGoal.Xp(Farming.Entity, 1e12), new Nothing(),
-            new LoopOptions { Lanes = lanes, Away = [new AwayPeriod(0, away)], OfflineCapHours = cap, HorizonHours = away + 1 });
+            new LoopOptions { Lanes = lanes, Away = [offline], OfflineCapHours = cap, HorizonHours = away + 1 });
         var gap = run.Events.Where(e => e.Event is LaneEvent && e.Hours < away).ToList();
         Assert.DoesNotContain(gap, e => e.Hours > cap + 1e-9);
         foreach (var e in gap.Where(e => e.Event is PlotHarvested))
@@ -262,8 +265,9 @@ public class WorldLaneGateTests(ITestOutputHelper output)
             Assert.True(h.Auto, $"{h.Plot} harvested by hand while away at {e.Hours} h");
             Assert.True(live.Plots[h.Plot].AutoHarvest);
         }
-        foreach (var e in run.Events.Where(e => e.Event is PlotPlanted { Auto: false }))
-            Assert.True(e.Hours >= away - 1e-9 || e.Hours == 0, $"{((PlotPlanted)e.Event).Plot} planted by hand at {e.Hours} h");
+        Assert.DoesNotContain(gap, e => e.Event is PlotPlanted { Auto: false });
+        foreach (var plot in live.Plots.Values.Where(p => p.State == FarmingPlotSave.Grown && !p.AutoHarvest))
+            Assert.Contains(run.Events, e => e.Hours == away && e.Event is PlotHarvested { Auto: false } h && h.Plot == plot.Plot);
         int ticks = run.Events.Count(e => e.Event is RanchProduced && e.Hours < away);
         if (live.RanchClock?.Product is { } p && live.Pastures.Values.Any(l => l.Animals.Count > 0))
         {

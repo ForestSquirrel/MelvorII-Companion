@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Melvor.Core.Progress;
 using Melvor.Host;
 using Xunit;
 using Xunit.Abstractions;
@@ -18,8 +19,9 @@ public class WorldViewTests(ITestOutputHelper output)
         view.Calc = calc;
         var combat = new CombatView(lk, enemies, watch);
         var sim = new SimView(lk, watch, combat, enemies) { Calc = calc };
-        var planner = new PlannerView(lk, watch, calc, view, sim, new MasteryView(lk, watch, enemies), combat);
-        return (new WorldView(lk, watch, calc, planner, driftLog), watch);
+        var mastery = new MasteryView(lk, watch, enemies);
+        var planner = new PlannerView(lk, watch, calc, view, sim, mastery, combat);
+        return (new WorldView(lk, watch, calc, planner, mastery, driftLog), watch);
     }
 
     private static WorldPlanResultDto Wait(WorldView w, JobStatusDto<WorldPlanResultDto> s)
@@ -36,6 +38,66 @@ public class WorldViewTests(ITestOutputHelper output)
     }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
+
+    [Fact]
+    public void Old_saved_questions_keep_the_planning_window_and_ignore_away_hours()
+    {
+        const string saved = """{"mode":"advance","hours":3,"awayHours":48,"luck":"Cautious","freeInputs":true}""";
+        var request = JsonSerializer.Deserialize<WorldPlanRequestDto>(saved, JsonSerializerOptions.Web);
+        Assert.Equal(new WorldPlanRequestDto("advance", Hours: 3, Luck: "Cautious", FreeInputs: true), request);
+        Assert.DoesNotContain("awayHours", JsonSerializer.Serialize(request, JsonSerializerOptions.Web));
+    }
+
+    [SaveFact]
+    public void Guild_picker_matches_saved_tasks_and_rerunning_a_completed_task_preserves_tracking()
+    {
+        var (w, watch) = Setup();
+        using var _ = watch;
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var guild = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch)));
+        var definitions = guild.CombatTasks();
+        var goals = new MasteryGuild(lk.Data).Analyze(watch.Current!).SelectMany(g => g.Tasks)
+            .Where(t => definitions.ContainsKey(t.TaskId)).ToList();
+        var open = w.CombatTasks().ToDictionary(t => t.Id);
+        Assert.Equal(definitions.Count, goals.Count);
+        Assert.Equal(goals.Count(t => !t.GoalComplete), open.Count);
+        foreach (var task in goals.Where(t => !t.GoalComplete))
+        {
+            var option = open[task.TaskId];
+            Assert.Equal(task.GoalProgress, option.Progress);
+            Assert.Equal(task.GoalMax, option.Max);
+        }
+
+        // Which tasks are still available and the gear the player owns both change as they play.
+        var pick = open.Values.Where(t => t.Unavailable is null && t.Measure == "kills" && t.Progress > 0)
+            .OrderBy(t => t.OpenEnemies).ThenByDescending(t => t.Progress / t.Max).FirstOrDefault();
+        if (pick is not null)
+        {
+            var result = Wait(w, w.Start(new WorldPlanRequestDto("task", TaskId: pick.Id)));
+            Assert.Equal(pick, result.GuildTask);
+            Assert.Equal(pick.Max - pick.Progress, result.Combat!.Count);
+            Assert.Null(result.Combat.TrackingNote);
+            if (result.Reached)
+            {
+                Assert.True(result.Tracking);
+                Assert.Equal(new WorldCombatProgressDto(pick.Measure, pick.Max, pick.Progress), w.Track().Combat);
+            }
+            else Assert.NotNull(result.OutOfReach);
+        }
+
+        var previous = w.Track();
+        if (goals.FirstOrDefault(t => t.GoalComplete) is { } finished)
+        {
+            var result = Wait(w, w.Start(new WorldPlanRequestDto("task", TaskId: finished.TaskId)));
+            Assert.True(result.Reached);
+            Assert.False(result.Tracking);
+            Assert.Equal(0, result.BestHours);
+            Assert.Equal(0, result.Combat!.Count);
+            Assert.Equal(finished.GoalMax, result.GuildTask!.Progress);
+            Assert.Empty(result.Stretches);
+            Assert.Equal(previous, w.Track());
+        }
+    }
 
     [SaveFact]
     public void Goal_plan_answers_next_why_alternatives_and_confidence_and_starts_tracking()

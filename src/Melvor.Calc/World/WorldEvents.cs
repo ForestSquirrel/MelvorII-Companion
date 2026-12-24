@@ -1,5 +1,6 @@
 using Melvor.Calc.Planning;
 using Melvor.Core.Modifiers;
+using Melvor.Core.Progress;
 
 namespace Melvor.Calc.World;
 
@@ -140,6 +141,12 @@ public sealed record Converted(string Id, string Label, string Item, double Uses
     public override EventKind Kind => EventKind.RateChange;
     public override int Order => 4;
     public override string Key => "convert|" + Id;
+
+    public string Description()
+    {
+        string text = Label.StartsWith("Shop: ", StringComparison.Ordinal) ? "Buy " + Label["Shop: ".Length..] : Label;
+        return $"{text} ({Uses:N0}×)";
+    }
 }
 
 /// <summary>The detour an action needed is over (<paramref name="Id"/>: the action's): the player chooses again.</summary>
@@ -211,7 +218,13 @@ public abstract record WorldGoal
     /// <summary>This many actions done in the run.</summary>
     public sealed record Actions(double Count) : WorldGoal;
     /// <summary>Additional kills, HP damage, qualifying hits or evades in the requested fights.</summary>
-    public sealed record Combat(CombatTarget Target) : WorldGoal;
+    public sealed record Combat(CombatTarget Target, GuildTaskCounter? GuildTask = null) : WorldGoal
+    {
+        /// <summary>The saved task has an absolute goal. A manual goal counts from the first observed save.</summary>
+        public double Total => GuildTask?.Max ?? Target.Need;
+
+        public Combat Remaining(double done) => this with { Target = Target with { Need = Math.Max(0, Total - done) } };
+    }
     /// <summary>This many of an item made in the run.</summary>
     public sealed record Made(string Item, double Quantity) : WorldGoal;
 

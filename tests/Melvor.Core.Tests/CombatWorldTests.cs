@@ -103,8 +103,28 @@ public class CombatWorldTests
         Assert.True(run.Reached);
         Assert.Equal(2, run.Hours, 6);
         var got = Assert.Single(run.Events.Select(e => e.Event).OfType<Converted>());
+        Assert.Same(got, run.InitialAction());
         Assert.Equal(("upgrade:arrow", 1.0), (got.Id, got.Uses));
         Assert.Equal(80, run.End.Bank["arrow"].Value, 6);
+    }
+
+    [Fact]
+    public void Show_the_mid_fight_ammo_recipe_before_the_kills_that_need_it()
+    {
+        var start = Start(new() { ["arrow"] = 10, ["fang"] = 1, ["shark"] = 100 });
+        var run = EventLoop.Run(start, new Rates(), "attack", new WorldGoal.Xp(A, 2000),
+            new RunnablePolicy(), Opts("cooking", "hunting"));
+        Assert.True(run.Reached);
+        Assert.Null(run.InitialAction());
+        var refill = Assert.Single(run.Events, e => e.Event is Converted);
+        Assert.Equal(1, refill.Hours, 6);
+        var parts = run.Merged();
+        Assert.Equal(2, parts.Count);
+        Assert.Equal(parts[0].RowId, parts[1].RowId);
+        Assert.Equal(refill.Hours, parts[0].To);
+        Assert.Equal(refill.Hours, parts[1].From);
+        Assert.Equal(2, parts[1].To, 6);
+        Assert.All(parts, p => Assert.Equal(10, p.Costs["arrow"], 6));
     }
 
     [Fact]

@@ -35,14 +35,21 @@ public sealed record TimedEvent(double Hours, WorldEvent Event, IReadOnlySet<Wor
 public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyList<WorldStretch> Stretches, IReadOnlyList<TimedEvent> Events,
     bool Reached, double Hours)
 {
-    /// <summary>Consecutive stretches of the same row, setup and online state joined (levels extend), as the planner shows segments.</summary>
+    /// <summary>A purchase, upgrade or supply recipe that must happen before the first activity.</summary>
+    public WorldEvent? InitialAction() =>
+        Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken or Converted)?.Event;
+
+    /// <summary>Consecutive stretches of the same setup, separated by any actions the player needs to take.</summary>
     public IReadOnlyList<WorldStretch> Merged()
     {
         var list = new List<WorldStretch>();
+        // A zero-time recipe can replenish ammo in the middle of the same fight. Joining across
+        // it puts the instruction after the entire fight, including the kills that needed it.
+        var stops = Events.Where(e => e.Event is ActionTaken or Converted).Select(e => e.Hours).ToHashSet();
         foreach (var s in Stretches)
         {
             if (s.Hours <= 0 && s.Actions <= 0) continue;
-            if (list.Count > 0 && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
+            if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
                 && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online)
             {
                 double hours = a.Hours + s.Hours;
@@ -856,7 +863,7 @@ public static class EventLoop
 
     /// <summary>Row ids that unlock at <paramref name="level"/> of a skill (a level-up that unlocks something is a decision).</summary>
     private static List<string> Unlocks(IWorldRates rates, WorldSnapshot s, string skillKey, int level) =>
-        WorldCombat.EnemyOf(skillKey) is not null ? [] :
+        WorldCombat.IsTarget(skillKey) ? [] :
             rates.Rows(s, skillKey).Where(x => x.Unlocked && x.LevelRequired == level).Select(x => x.RowId).Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>

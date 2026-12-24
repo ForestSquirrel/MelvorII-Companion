@@ -228,6 +228,20 @@ public class FarmLaneTests
         Assert.Single(longer.Events, e => e.Event is LevelUp { Level: 2 });
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 40)]
+    public void A_ready_crop_can_be_harvested_at_departure_but_waits_if_already_offline(bool offline, double harvestAt)
+    {
+        var ready = new FarmingPlotSave("P1", FarmingPlotSave.Grown, "crop", 0, 0) { Product = "veg", ProductQuantity = 5 };
+        var gap = new AwayPeriod(0, 40);
+        if (offline) gap = gap with { InProgress = (new HoldPolicy("idle", null), 0) };
+        var run = Run(World(ready), 41, away: [gap]);
+        var harvest = Assert.Single(run.Events, e => e.Event is PlotHarvested { Auto: false });
+        Assert.Equal(harvestAt, harvest.Hours, 9);
+        Assert.Equal(6, Bank(run, "veg"), 9);
+    }
+
     // An orchard regrows only after each harvest: away without automation, the grown tree waits for the player.
     [Fact]
     public void Orchard_waits_for_the_harvest_while_away()

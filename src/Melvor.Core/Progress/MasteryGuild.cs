@@ -13,6 +13,19 @@ public sealed record GuildStanding(
 /// <summary>Saved state of one mastery guild task (goal progress + flag, trigger flag).</summary>
 public sealed record SavedMasteryTask(double Progress, bool GoalComplete, bool TriggerMet);
 
+/// <summary>One Guild goal and the earlier goal whose progress it inherits when the game loads a save.</summary>
+public sealed record GuildTaskCounter(string TaskId, double Max, GuildTaskCounter? Linked = null)
+{
+    public double Read(IReadOnlyDictionary<string, SavedMasteryTask> saved)
+    {
+        var own = saved.GetValueOrDefault(TaskId);
+        if (own is { GoalComplete: true }) return Max;
+        // ActiveMasteryGuildTask.UpdateForLinkedTaskProgress takes the larger counter, never their sum.
+        // ActiveGoal.SetCurrentProgress applies the cap at each link, including ones omitted at zero.
+        return Math.Clamp(Math.Max(own?.Progress ?? 0, Linked?.Read(saved) ?? 0), 0, Max);
+    }
+}
+
 /// <summary>A task as the game evaluates it: what is met and whether it is complete.</summary>
 public sealed record MasteryTaskInfo(
     string TaskId, string CategoryId, int BasePoints,
@@ -110,6 +123,21 @@ public sealed class MasteryGuild(GameData data)
         return result;
     }
 
+    /// <summary>Use the skill's configured order, as MasteryGuildComponent.OnDataLoaded and OnSaveLoaded do.</summary>
+    public static IReadOnlyDictionary<string, GuildTaskCounter> GoalCounters(IEnumerable<GameObject> tasks)
+    {
+        var counters = new Dictionary<string, GuildTaskCounter>(StringComparer.Ordinal);
+        foreach (var task in tasks)
+        {
+            var j = task.Json;
+            if (!j.TryGetProperty("Goal", out var goal) || goal.ValueKind != JsonValueKind.Object) continue;
+            double max = goal.TryGetProperty("Data", out var gd) && gd.TryGetProperty("MaxProgress", out var mp) ? mp.GetDouble() : 1;
+            var linked = j.TryGetProperty("LinkedTask", out var lt) && lt.GetString() is { } id ? counters.GetValueOrDefault(id) : null;
+            counters[task.Id] = new GuildTaskCounter(task.Id, max, linked);
+        }
+        return counters;
+    }
+
     private MasteryGuildInfo Evaluate(GameObject entity, JsonElement taskList, IReadOnlyDictionary<string, SavedMasteryTask> saved, PlayerState state)
     {
         var tasks = taskList.EnumerateArray().Select(x => x.TryGetProperty("Id", out var id) ? id.GetString() : x.GetString())
@@ -117,6 +145,7 @@ public sealed class MasteryGuild(GameData data)
         int total = 0, min = 0, max = 0, done = 0, unknown = 0;
         var unknownKinds = new SortedSet<string>(StringComparer.Ordinal);
         var taskInfos = new List<MasteryTaskInfo>(tasks.Count);
+        var counters = GoalCounters(tasks);
         foreach (var task in tasks)
         {
             var j = task.Json;
@@ -125,20 +154,10 @@ public sealed class MasteryGuild(GameData data)
             total += points;
             saved.TryGetValue(task.Id, out var s);
 
-            bool hasGoal = j.TryGetProperty("Goal", out var goal) && goal.ValueKind == JsonValueKind.Object;
-            double? goalProgress = null, goalMax = null;
-            bool goalComplete = true;
-            if (hasGoal)
-            {
-                double maxProgress = goal.TryGetProperty("Data", out var gd) && gd.TryGetProperty("MaxProgress", out var mp) ? mp.GetDouble() : 1;
-                double progress = s?.Progress ?? 0;
-                // Linked tasks share progress (ActiveMasteryGuildTask.UpdateForLinkedTaskProgress).
-                if (j.TryGetProperty("LinkedTask", out var lt) && lt.GetString() is { } linked && saved.TryGetValue(linked, out var ls))
-                    progress = Math.Max(progress, ls.Progress);
-                goalProgress = progress;
-                goalMax = maxProgress;
-                goalComplete = (s?.GoalComplete ?? false) || progress >= maxProgress;
-            }
+            var counter = counters.GetValueOrDefault(task.Id);
+            bool hasGoal = counter is not null;
+            double? goalProgress = counter?.Read(saved), goalMax = counter?.Max;
+            bool goalComplete = !hasGoal || goalProgress >= goalMax;
 
             bool hasCondition = j.TryGetProperty("ConditionGoal", out var cond) && cond.ValueKind == JsonValueKind.Object;
             bool? conditionMet = true;

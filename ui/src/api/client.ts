@@ -58,6 +58,7 @@ import type {
   WorldPlanResult,
   WorldRefGoalResult,
   WorldGoalSkill,
+  WorldGuildTask,
   WorldTrack,
 } from "./types";
 
@@ -157,6 +158,7 @@ export const api = {
   worldGoals: () => request<WorldRefGoalResult[]>("/api/world/goals"),
   worldSkills: () => request<WorldGoalSkill[]>("/api/world/skills"),
   worldDrops: () => request<ObjectRef[]>("/api/world/drops"),
+  worldCombatTasks: () => request<WorldGuildTask[]>("/api/world/combat-tasks"),
   worldTrack: () => request<WorldTrack>("/api/world/track"),
   worldTrackStop: () => request<void>("/api/world/track", { method: "DELETE" }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),

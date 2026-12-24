@@ -105,7 +105,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null) : IActivit
     public PlanRow? Choose(Choice c)
     {
         string? item = WorldCombat.DropOf(c.Skill);
-        bool enemy = WorldCombat.EnemyOf(c.Skill) is not null;
+        bool enemy = WorldCombat.IsTarget(c.Skill);
         var gather = c.Gather;
         if (!enemy && item is null && gather is null) return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
         // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper

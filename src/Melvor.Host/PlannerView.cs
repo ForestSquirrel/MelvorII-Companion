@@ -165,6 +165,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// <summary>Goal key of merged mode's shared-item goals (<see cref="PlanMerge"/>): they belong to no goal tab.</summary>
     public const string SharedTab = "shared";
 
+    /// <summary>Maximum enemies per task to search with owned loadouts after ranking with current gear.</summary>
+    internal const int TaskFightsSearched = 3;
+
     /// <summary>What a plan run starts from: the planner's rates, the save's XP, owned stock (bank, toolbelt consumables, worn ammo),
     /// technique XP and the plan's item lists.</summary>
     internal sealed record PlanContext(IPlanRates Rates, IReadOnlyDictionary<string, double> Xp, Dictionary<string, double> Bank,
@@ -581,7 +584,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 double left = Math.Max(0, total - (r.Progress ?? 0));
                 if (left <= 0) continue;
                 goals.Add(new PlanGoalDto(Id(), "kill", Count: left, Label: r.Label, Group: group, GroupLabel: groupLabel,
-                    Enemies: fight.Enemies, Style: fight.Style, Stance: fight.Stance, Measure: fight.Evades ? "evades" : fight.MinHit is not null ? "hits" : fight.Damage ? "damage" : "kills",
+                    Enemies: fight.Enemies, Style: fight.Style, Stance: fight.Stance, Measure: fight.Measure,
                     MinHit: fight.MinHit));
                 if (fight.Unplanned.Count > 0)
                     goals.Add(new PlanGoalDto(Id(), "note", Text: $"{r.Label}: also {string.Join(", ", fight.Unplanned)} (not planned)", Group: group, GroupLabel: groupLabel));
@@ -1229,9 +1232,6 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
         }
-
-        /// <summary>Enemies searched per kill/damage task: ranked by the All enemies table (current gear), the best few searched.</summary>
-        private const int TaskFightsSearched = 3;
 
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null)

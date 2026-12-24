@@ -1,0 +1,125 @@
+using Melvor.Calc.World;
+using Melvor.Core.Progress;
+using Melvor.Host;
+
+namespace Melvor.Core.Tests;
+
+public class GuildCombatTests
+{
+    private static MasteryView Mastery(Lookups lk) => new(lk, null, new EnemyView(lk, new ItemView(lk, null)));
+
+    [Fact]
+    public void Linked_counters_restore_completion_then_inherit_the_larger_value_capped_at_each_tier()
+    {
+        var counter = new GuildTaskCounter("last", 100, new("middle", 20, new("first", 10)));
+        var saved = new Dictionary<string, SavedMasteryTask>();
+        Assert.Equal(0, counter.Read(saved));
+        saved["first"] = new(3, false, false);
+        Assert.Equal(3, counter.Read(saved));
+        saved["first"] = new(0, true, false);
+        Assert.Equal(10, counter.Read(saved));
+        saved["middle"] = new(9, false, true);
+        saved["last"] = new(7, false, false);
+        Assert.Equal(10, counter.Read(saved));
+        saved["middle"] = new(120, false, false);
+        Assert.Equal(20, counter.Read(saved));
+        saved["last"] = new(32, false, false);
+        Assert.Equal(32, counter.Read(saved));
+        saved["last"] = new(0, true, false);
+        Assert.Equal(100, counter.Read(saved));
+    }
+
+    [GameDataFact]
+    public void Catalogue_keeps_the_configured_measure_links_and_both_sides_of_the_fight()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var tasks = Mastery(lk).CombatTasks();
+        Assert.Equal(801, tasks.Count);
+        Assert.Equal(561, tasks.Values.Count(t => t.Counter.Linked is not null));
+        Assert.Equal(514, tasks.Values.Count(t => t.Fight.Measure == "kills"));
+        Assert.Equal(182, tasks.Values.Count(t => t.Fight.Measure == "damage"));
+        Assert.Equal(34, tasks.Values.Count(t => t.Fight.Measure == "hits"));
+        Assert.Equal(71, tasks.Values.Count(t => t.Fight.Measure == "evades"));
+        Assert.All(tasks.Values.Where(t => t.Unsupported is null), t => Assert.Empty(t.Fight.Unplanned));
+
+        var kills = tasks["MelvorBase:AttackTask9"];
+        Assert.Equal("MelvorBase:Attack", kills.Skill);
+        Assert.Equal("MelvorBase:Melee", kills.Fight.Style);
+        Assert.Contains("MelvorBase:GolbinScout", kills.Fight.Enemies);
+        Assert.DoesNotContain("MelvorBase:Golbin", kills.Fight.Enemies);
+        Assert.DoesNotContain("MelvorBase:MangroveStrider", kills.Fight.Enemies);
+        Assert.Equal(new GuildTaskCounter("MelvorBase:AttackTask17", 2000, new("MelvorBase:AttackTask16", 600,
+            new("MelvorBase:AttackTask15", 80))), tasks["MelvorBase:AttackTask17"].Counter);
+
+        var hits = tasks["MelvorBase:StrengthTask75"];
+        Assert.Equal(50, hits.Counter.Max);
+        Assert.Equal("hits", hits.Fight.Measure);
+        Assert.Equal(70, hits.Fight.MinHit);
+        Assert.Equal("MelvorBase:Crush", hits.Fight.Stance);
+        Assert.DoesNotContain("MelvorBase:Golbin", hits.Fight.Enemies); // Only 20 HP. Overkill does not count.
+        Assert.Contains("MelvorBase:SavageDireWolf", hits.Fight.Enemies);
+        Assert.All(tasks.Values.Where(t => t.Fight.MinHit.HasValue), task =>
+            Assert.All(task.Fight.Enemies, id => Assert.True(EnemyView.BaseHitpoints(lk.Data.Get("Enemy", id)!) >= task.Fight.MinHit)));
+        var armour = tasks["MelvorBase:StrengthTask122"].Fight;
+        Assert.Contains("MelvorBase:BlackstoneGolem", armour.Enemies);
+        Assert.DoesNotContain("MelvorBase:Golbin", armour.Enemies);
+        Assert.Equal("MelvorBase:LongRange", tasks["MelvorBase:DefenceTask46"].Fight.Stance);
+        var evades = tasks["MelvorBase:DefenceTask111"].Fight;
+        Assert.Equal("evades", evades.Measure);
+        Assert.Equal("MelvorBase:Melee", evades.Style);
+        Assert.Contains("MelvorBase:Golbin", evades.Enemies);
+        var damage = tasks["MelvorBase:HitpointsTask13"];
+        Assert.Equal(300000, damage.Counter.Max);
+        Assert.Equal("damage", damage.Fight.Measure);
+    }
+
+    [GameDataFact]
+    public void Named_goal_reads_the_latest_save_and_never_uses_an_amount_or_style_from_the_client()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var tasks = new WorldCombatTasks(lk, Mastery(lk));
+        const string id = "MelvorBase:AttackTask10";
+        var req = new WorldPlanRequestDto("task", TaskId: id);
+        var world = new WorldSnapshot();
+        world = world with { GuildTasks = world.GuildTasks.Add("MelvorBase:AttackTask9", new(100, true, false)) };
+        var first = tasks.Resolve(world, req);
+        Assert.Equal(800, first.Goal.Total);
+        Assert.Equal(700, first.Goal.Target.Need);
+        Assert.Equal(100, first.Info.Progress);
+        Assert.Equal("MelvorBase:Melee", first.Goal.Target.Style);
+        Assert.Contains("MelvorBase:GolbinScout", first.Goal.Target.Enemies);
+        Assert.Equal(first.Goal.Target.Enemies.Count, first.Info.OpenEnemies);
+        Assert.Equal(first.Info, tasks.Unfinished(world).Single(t => t.Id == id));
+        world = world with { GuildTasks = world.GuildTasks.Add(id, new(723, false, false)) };
+        Assert.Equal(77, tasks.Resolve(world, req).Goal.Target.Need);
+        Assert.Throws<InvalidOperationException>(() => tasks.Resolve(world, req with { Count = 200 }));
+        Assert.Throws<InvalidOperationException>(() => tasks.Resolve(world, req with { Style = "MelvorBase:Magic" }));
+        Assert.Throws<InvalidOperationException>(() => tasks.Resolve(world, req with { TaskId = null }));
+        Assert.Throws<InvalidOperationException>(() => tasks.Resolve(world, req with { TaskId = "MelvorBase:WoodcuttingTask1" }));
+        world = world with { GuildTasks = world.GuildTasks.SetItem(id, new(800, false, false)) };
+        Assert.DoesNotContain(tasks.Unfinished(world), t => t.Id == id);
+        Assert.Equal(0, tasks.Resolve(world, req).Goal.Target.Need);
+    }
+
+    [GameDataFact]
+    public void Blocked_requirements_are_explained_and_cannot_turn_into_generic_fights()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var tasks = new WorldCombatTasks(lk, Mastery(lk));
+        var world = new WorldSnapshot();
+        var list = tasks.Unfinished(world).ToDictionary(t => t.Id);
+        foreach (var (id, reason) in new[] { ("MelvorBase:AttackTask117", "dungeon"),
+            ("MelvorBase:SlayerTask45", "slayer"), ("MelvorBase:PrayerTask60", "prayers") })
+        {
+            var req = new WorldPlanRequestDto("task", TaskId: id);
+            Assert.Contains(reason, list[id].Unavailable, StringComparison.OrdinalIgnoreCase);
+            var error = Assert.Throws<InvalidOperationException>(() => tasks.Resolve(world, req));
+            Assert.Equal(list[id].Unavailable, error.Message);
+            var completed = world with { GuildTasks = world.GuildTasks.Add(id, new(0, true, false)) };
+            var done = tasks.Resolve(completed, req);
+            Assert.Equal(0, done.Goal.Target.Need);
+            Assert.Null(done.Info.Unavailable);
+            Assert.Equal(done.Info.Max, done.Info.Progress);
+        }
+    }
+}

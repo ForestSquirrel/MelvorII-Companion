@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
+using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 using Melvor.Host;
 
@@ -25,7 +26,7 @@ public class CombatMeasureTests
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null)
         {
-            Searches.Add((enemies.Single(), style, stance, damage, minHit));
+            foreach (var id in enemies) Searches.Add((id, style, stance, damage, minHit));
             return sources;
         }
 
@@ -214,6 +215,117 @@ public class CombatMeasureTests
             var tracker = new PlanTracker(new PlanRatesWorld(new Rates(Base)), new AnyUpgrades(), Key, goal, new RunnablePolicy());
             Assert.Throws<InvalidOperationException>(() => tracker.Adopt(Save(0, "EnemyKilled", 100), []));
         }
+    }
+
+    [Fact]
+    public void Guild_tasks_rank_only_eligible_fights_by_progress_including_supply_time()
+    {
+        var expensive = Base with { BigHitsPerHour = 50, Costs = D(("rune", 120)) };
+        var cheap = Base with { EnemyId = "T:Bat", Name = "Bat", BigHitsPerHour = 20, XpPerHour = D() };
+        var excluded = Base with { EnemyId = "T:Other", BigHitsPerHour = 1000 };
+        var rates = new Rates(expensive, cheap, excluded);
+        var world = new PlanRatesWorld(rates);
+        var counter = new GuildTaskCounter("T:Guild", 100);
+        var target = new CombatTarget(counter.TaskId, 100, "hits", new HashSet<string> { Enemy, cheap.EnemyId }, null, "T:Crush", 70);
+        var goal = new WorldGoal.Combat(target, counter).Remaining(80);
+        string key = WorldCombat.TaskPrefix + counter.TaskId;
+        var run = EventLoop.Run(Start(), world, key, goal, new RunnablePolicy(), new LoopOptions { Suppliers = ["runecraft"] });
+        Assert.True(run.Reached);
+        Assert.Equal(1, run.Hours, 6);
+        Assert.Equal(cheap.EnemyId, Assert.Single(run.Merged()).EnemyId);
+        Assert.Equal(20, run.Merged()[0].FightProgress);
+        var stocked = EventLoop.Run(Start(("rune", 100)), world, key, goal, new RunnablePolicy());
+        Assert.Equal(0.4, stocked.Hours, 6);
+        Assert.Equal(Enemy, Assert.Single(stocked.Merged()).EnemyId);
+        Assert.Equal(2, rates.Searches.Count);
+        Assert.All(rates.Searches, s => { Assert.Equal("T:Crush", s.Stance); Assert.Equal(70, s.Threshold); });
+    }
+
+    [Theory]
+    [InlineData("hits", 24)]
+    [InlineData("kills", 10)]
+    [InlineData("damage", 2000)]
+    [InlineData("evades", 35)]
+    public void Follow_absolute_Guild_progress_across_partial_saves_switches_and_offline_completion(string measure, int rate)
+    {
+        const string other = "T:Bat";
+        var rates = new Rates(Base, Base with { EnemyId = other, Name = "Bat" });
+        var prior = new GuildTaskCounter("T:Earlier", rate);
+        var counter = new GuildTaskCounter("T:Guild", rate * 3, prior);
+        var target = new CombatTarget(counter.TaskId, counter.Max, measure, new HashSet<string> { Enemy, other }, Magic, null, measure == "hits" ? 70 : null);
+        var goal = new WorldGoal.Combat(target, counter).Remaining(rate);
+        var tracker = new PlanTracker(new PlanRatesWorld(rates), new AnyUpgrades(), WorldCombat.TaskPrefix + counter.TaskId, goal, new RunnablePolicy());
+        Observation At(double hour, double progress, string enemy, double offline = 0)
+        {
+            var obs = Save(hour, "EnemyKilled", 10000 * hour, enemy, offline);
+            var tasks = obs.World.GuildTasks.Add(prior.TaskId, new SavedMasteryTask(rate, true, false))
+                .Add(counter.TaskId, new SavedMasteryTask(progress, false, false));
+            return obs with { World = obs.World with { GuildTasks = tasks } };
+        }
+        Assert.Equal(2, tracker.Adopt(At(0, 0, Enemy), []).PlanHours, 6);
+        Assert.Equal(rate, tracker.CombatDone);
+        Assert.Null(tracker.TargetKills);
+        var unrelated = tracker.Observe(At(0.1, 0, "T:Unrelated"));
+        Assert.True(unrelated.Replanned);
+        Assert.Equal(2, unrelated.PlanHours, 6);
+        Assert.Equal(rate, tracker.CombatDone);
+        var partial = At(1, 2 * rate, other, 0.8);
+        Assert.Equal(1, tracker.Observe(partial).PlanHours, 6);
+        Assert.Equal(1, tracker.Observe(partial).PlanHours, 6);
+        Assert.Equal(2 * rate, tracker.CombatDone);
+        Assert.False(tracker.Complete);
+        var done = tracker.Observe(new Observation(At(3, 5 * rate, Enemy, 2.8).World, null, null));
+        Assert.True(tracker.Complete);
+        Assert.True(done.Has(InterruptKind.Milestone));
+        Assert.False(done.Has(InterruptKind.Deviation));
+        Assert.Equal(counter.Max, tracker.CombatDone);
+        Assert.Equal(0, done.PlanHours);
+        Assert.Equal(2, rates.Searches.Count);
+    }
+
+    [Fact]
+    public void A_late_return_replans_only_the_unfinished_part_of_the_Guild_counter()
+    {
+        var counter = new GuildTaskCounter("T:Guild", 20);
+        var goal = Goal("kills", 20) with { GuildTask = counter };
+        var tracker = new PlanTracker(new PlanRatesWorld(new Rates(Base)), new AnyUpgrades(),
+            WorldCombat.TaskPrefix + counter.TaskId, goal.Remaining(10), new RunnablePolicy());
+        Observation At(double hour, int credit)
+        {
+            var obs = Save(hour, "EnemyKilled", 100 * hour, offline: hour);
+            return obs with { World = obs.World with
+                { GuildTasks = obs.World.GuildTasks.Add(counter.TaskId, new SavedMasteryTask(credit, false, false)) } };
+        }
+        Assert.Equal(1, tracker.Adopt(At(0, 10), []).PlanHours, 6);
+        var back = tracker.Observe(At(4, 13));
+        Assert.True(back.Replanned);
+        Assert.Contains(back.Interrupts, i => i.Kind == InterruptKind.Milestone && i.What.Contains("estimated finish", StringComparison.Ordinal));
+        Assert.Equal(13, tracker.CombatDone);
+        Assert.Equal(0.7, back.PlanHours, 6);
+        Assert.False(tracker.Observe(At(5, 20)).Replanned);
+        Assert.True(tracker.Complete);
+        Assert.Equal(1, tracker.Searches);
+    }
+
+    [Theory]
+    [InlineData("T:Melee", null)]
+    [InlineData(null, "T:Crush")]
+    public void A_wrong_current_setup_never_erases_confirmed_Guild_progress(string? style, string? stance)
+    {
+        var counter = new GuildTaskCounter("T:Guild", 20);
+        var goal = Goal("kills", 20, style, stance) with { GuildTask = counter };
+        var rates = new PlanRatesWorld(new Rates(Base));
+        var actual = new ObservedFight(Assert.Single(rates.TaskRows(Start(), goal.Target)), null, 0, 0)
+            { Style = Magic, Stance = "T:Offensive" };
+        var tracker = new PlanTracker(rates, new AnyUpgrades(), WorldCombat.TaskPrefix + counter.TaskId, goal, new RunnablePolicy(),
+            new TrackerOptions { Fight = (_, _) => actual });
+        tracker.Adopt(new Observation(Start(), null, null), []);
+        var obs = Save(0.5, "EnemyKilled", 100);
+        var sync = tracker.Observe(obs with { World = obs.World with
+            { GuildTasks = obs.World.GuildTasks.Add(counter.TaskId, new SavedMasteryTask(10, false, false)) } });
+        Assert.Contains(sync.Interrupts, i => i.Kind == InterruptKind.Deviation && i.What.Contains("Guild task requires"));
+        Assert.Equal(10, tracker.CombatDone);
+        Assert.Equal(1, sync.PlanHours, 6);
     }
 
     [GameDataFact]

@@ -32,7 +32,15 @@ const subscribe = (l: () => void) => {
 function read<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (!raw) return fallback;
+    const value = JSON.parse(raw);
+    // Drop the retired setting only from saved questions. Leave the (often large) answer untouched.
+    if (key === PLANS_KEY) {
+      for (const { request } of value as NamedPlan[]) {
+        if ("awayHours" in request) delete request.awayHours;
+      }
+    }
+    return value as T;
   } catch {
     return fallback;
   }
@@ -103,6 +111,14 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
   const fight = (p: NamedPlan) => p.request.mode === "kills" ? combatTitle(p.result) : "none";
   if (ra.enemy !== rb.enemy || fight(a) !== fight(b)) out.push(`Combat goals differ (${fight(a)} vs ${fight(b)}).`);
+  const ta = a.result.guildTask;
+  const tb = b.result.guildTask;
+  if (ra.taskId !== rb.taskId) {
+    const task = (p: NamedPlan) => p.request.taskId ? p.result.skillName : "none";
+    out.push(`Guild tasks differ (${task(a)} vs ${task(b)}).`);
+  } else if (ta && tb && ta.progress !== tb.progress) {
+    out.push(`Guild progress changed from ${formatNumber(ta.progress)} to ${formatNumber(tb.progress)} of ${formatNumber(tb.max)}.`);
+  }
   if (ra.item !== rb.item || ra.quantity !== rb.quantity) {
     const drop = (p: NamedPlan) => p.request.item ? `${p.request.quantity} × ${p.result.skillName}` : "none";
     out.push(`Combat drops differ (${drop(a)} vs ${drop(b)}).`);
@@ -110,27 +126,25 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for supplies.`);
   const thenText = (r: typeof ra) => (r.then ?? []).map((t) => `${t.skill} ${t.level}`).join(", ") || "none";
   if (thenText(ra) !== thenText(rb)) out.push(`Then: ${thenText(ra)} vs ${thenText(rb)}.`);
-  if ((ra.awayHours ?? 0) !== (rb.awayHours ?? 0)) out.push(`Away: ${ra.awayHours ?? 0} h vs ${rb.awayHours ?? 0} h.`);
   if (!!ra.freeInputs !== !!rb.freeInputs) out.push(`Inputs: ${ra.freeInputs ? "free" : "from the bank"} vs ${rb.freeInputs ? "free" : "from the bank"}.`);
   if (ra.luck !== rb.luck) out.push(`Luck: ${ra.luck ?? "Practical"} vs ${rb.luck ?? "Practical"}.`);
   if (a.result.snapshotTime !== b.result.snapshotTime)
     out.push(`Made from different saves (${new Date(a.result.snapshotTime).toLocaleString()} vs ${new Date(b.result.snapshotTime).toLocaleString()}).`);
-  const sa = a.result.stretches.filter((s) => s.kind === "run");
-  const sb = b.result.stretches.filter((s) => s.kind === "run");
-  const i = sa.findIndex((s, k) => sb[k]?.rowId !== s.rowId);
+  const sa = a.result.stretches;
+  const sb = b.result.stretches;
+  const i = sa.findIndex((s, k) => sb[k]?.kind !== s.kind || sb[k].rowId !== s.rowId || sb[k].name !== s.name);
   if (i >= 0 || sa.length !== sb.length) {
     const k = i >= 0 ? i : Math.min(sa.length, sb.length);
-    out.push(
-      `They part at step ${k + 1}: ${sa[k]?.name ?? "nothing"} (from ${hours(sa[k]?.from)}) vs ${sb[k]?.name ?? "nothing"} (from ${hours(sb[k]?.from)}).`,
-    );
-  } else out.push("Same activities in the same order.");
+    const step = (s: typeof sa[number] | undefined) => s ? `${s.name ?? "idle"} at ${hours(s.from)}` : "end of plan";
+    out.push(`Step ${k + 1} differs (${step(sa[k])} vs ${step(sb[k])}).`);
+  } else out.push("Same steps in the same order.");
   const wa = new Set(a.result.why.map((c) => c.what));
   const wb = new Set(b.result.why.map((c) => c.what));
   for (const c of a.result.why) if (!wb.has(c.what)) out.push(`Only "${a.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
   for (const c of b.result.why) if (!wa.has(c.what)) out.push(`Only "${b.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
   if (a.result.mode === b.result.mode && a.result.mode !== "advance") {
     const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
-    if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 60 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
+    if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 3600 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
   } else if (a.result.mode === "advance" && b.result.mode === "advance") {
     const d = (a.result.bestHours ?? 0) - (b.result.bestHours ?? 0);
     out.push(`"${d >= 0 ? a.name : b.name}" saves ${hours(Math.abs(d))} more on the reference goals.`);
@@ -140,5 +154,6 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
 
 function hours(h?: number): string {
   if (h === undefined || !Number.isFinite(h)) return "—";
+  if (h > 0 && h < 1 / 60) return `${Math.max(1, Math.round(h * 3600))} s`;
   return h < 1 ? `${Math.max(0, Math.round(h * 60))} min` : `${h.toFixed(1)} h`;
 }

@@ -8993,6 +8993,15 @@ button.sync-badge:focus-visible,
 .next-steps .screen-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; }
 .next-steps .screen-header .field { margin-left: auto; }
 .next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
+.next-guild { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
+.next-guild-task { flex: 1 1 25rem; min-width: 0; max-width: 46rem; }
+.next-guild-task .icon-picker { flex: 1; }
+.next-guild-task .icon-picker-name, .next-guild-task .icon-picker-sub { white-space: normal; }
+.next-guild-task .icon-picker-menu { width: 100%; }
+.next-guild-task .icon-picker-list { grid-template-columns: minmax(0, 1fr); }
+.next-ask-row .segmented { flex-wrap: wrap; }
+.next-track .planner-card-head h3 { min-width: 0; }
+.next-track .planner-card-head button { flex-shrink: 0; }
 .next-num { width: 5.5rem; }
 .next-target-count { width: 8rem; }
 .next-goals { margin-top: 0.75rem; display: grid; gap: 0.4rem; }

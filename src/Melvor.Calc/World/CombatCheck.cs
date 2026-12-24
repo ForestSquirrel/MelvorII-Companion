@@ -15,6 +15,8 @@ public sealed record ObservedFight(PlanRow Row, string? Food, double FoodPerHour
     public IReadOnlyDictionary<string, int> DropSizes { get; init; } = new Dictionary<string, int>();
     public double EnemyHpDamagePerHour { get; init; }
     public double EvadesPerHour { get; init; }
+    public string? Stance { get; init; }
+    public string? Style { get; init; }
 
     public double Xp(string entity) => entity == WorldCombat.Hitpoints ? Row.XpPerHour : Row.XpTo?.GetValueOrDefault(entity) ?? 0;
 
@@ -148,6 +150,9 @@ public sealed class CombatObservations(GameData data)
         double food = input.Food is { } f && samples.TryGetValue(("food", f.ItemId), out var eaten) ? eaten.Sum / hours : 0;
         return new ObservedFight(WorldCombat.Fight(source, null)!, input.Food?.ItemId, food, duration.Deviation(kills) * kills / hours)
         {
+            Stance = input.Loadout.StanceId,
+            Style = input.Loadout.StanceId is { } stance && input.Data.Get("AttackStance", stance) is { } st
+                ? ActionCtx.Str(st.Json, "CombatStyle") : null,
             EnemyHpDamagePerHour = samples[("damage", input.Enemy.Id)].Sum / hours,
             EvadesPerHour = samples[("evades", input.Enemy.Id)].Sum / hours,
             Deviation = samples.ToDictionary(p => p.Key, p => p.Value.Deviation(kills)),

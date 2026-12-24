@@ -401,6 +401,58 @@ public class PlanTrackerTests
     }
 
     [Fact]
+    public void Return_past_the_forecast_replans_from_the_save_even_on_the_same_activity()
+    {
+        var goal = new WorldGoal.Xp(Skill, 130);
+        var tracker = new PlanTracker(new Rates(), new NoShop(), "skill", goal, new FastestPolicy());
+        static Observation AtSave(double hour, double earned) => Doing(At(hour, earned, 1000 - earned / 100, earned) with
+        {
+            Statistics = WorldSnapshot.Empty<double>().Add(Skill + "OnlineTimeSpent", 0).Add(Skill + "OfflineTimeSpent", earned / 100 * 3.6e6),
+        }, "chop");
+        Assert.Equal(1.3, tracker.Adopt(AtSave(0, 0), []).PlanHours, 6);
+        var back = AtSave(40, 100);
+        var remaining = tracker.Observe(back);
+        Assert.True(remaining.Replanned);
+        Assert.False(remaining.Has(InterruptKind.Deviation));
+        Assert.Contains(remaining.Interrupts, i => i.Kind == InterruptKind.Milestone && i.What.Contains("estimated finish", StringComparison.Ordinal));
+        Assert.Equal(0.3, remaining.PlanHours, 6);
+        Assert.Equal("Chop", remaining.Next);
+        Assert.False(tracker.Observe(back).Replanned);
+        Assert.False(tracker.Observe(AtSave(40.1, 110)).Replanned);
+        Assert.False(tracker.Observe(AtSave(50, 180)).Replanned);
+        Assert.True(tracker.Complete);
+        Assert.Equal(1, tracker.Searches);
+    }
+
+    [Fact]
+    public void Advance_window_is_measured_across_saves_and_refreshed_once_per_window()
+    {
+        var tracker = Tracker(new TrackerOptions { ReviewHours = 2 });
+        tracker.Adopt(Doing(At(0, 0, 1000), "chop"), []);
+        Assert.False(tracker.Observe(Doing(At(1, 100, 999, 100), "chop")).Replanned);
+        var review = tracker.Observe(Doing(At(2.1, 210, 997.9, 210), "chop"));
+        Assert.True(review.Replanned);
+        Assert.Contains(review.Interrupts, i => i.Kind == InterruptKind.Milestone && i.What.Contains("window", StringComparison.Ordinal));
+        Assert.False(tracker.Observe(Doing(At(2.2, 220, 997.8, 220), "chop")).Replanned);
+        Assert.Equal(1, tracker.Searches);
+        // A change of activity and another expired window still require just one search.
+        Assert.True(tracker.Observe(Doing(At(5, 500, 995, 500), "slow")).Replanned);
+        Assert.Equal(2, tracker.Searches);
+    }
+
+    [Fact]
+    public void An_expired_finite_horizon_does_not_leave_the_replay_with_zero_time()
+    {
+        var tracker = new PlanTracker(new Rates(), new NoShop(), "skill", new WorldGoal.Xp(Skill, 120), new FastestPolicy(),
+            new TrackerOptions { Search = new SearchOptions { Loop = new LoopOptions { HorizonHours = 1 } } });
+        tracker.Adopt(Doing(At(0, 0, 1000), "chop"), []);
+        var back = tracker.Observe(Doing(At(1.5, 100, 999, 100), "chop"));
+        Assert.True(back.Replanned);
+        Assert.Equal(0.2, back.PlanHours, 6);
+        Assert.Equal("Chop", back.Next);
+    }
+
+    [Fact]
     public void The_switch_margin_is_a_fixed_time_for_short_horizons_and_a_share_for_long_ones()
     {
         var o = new TrackerOptions();
