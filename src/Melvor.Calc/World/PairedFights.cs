@@ -26,7 +26,7 @@ public sealed record PairedFights : WorldGoal
         {
             foreach (var target in Joint(searches[0], searches[1]))
                 if (!searches.Any(t => t.Style == target.Style && t.Stance == target.Stance && t.MinHit == target.MinHit &&
-                    (t.Measure == "damage") == (target.Measure == "damage") && t.Enemies.SetEquals(target.Enemies)))
+                    t.Measure == target.Measure && t.Enemies.SetEquals(target.Enemies)))
                     searches.Add(target);
         }
         Searches = searches;
@@ -74,10 +74,10 @@ public sealed record PairedFights : WorldGoal
         if (!Compatible(a, b)) yield break;
         var enemies = a.Enemies.Intersect(b.Enemies, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
         if (enemies.Count == 0) yield break;
-        var hits = new[] { a.MinHit, b.MinHit }.OfType<int>().Distinct().ToList();
-        string measure = hits.Count > 0 ? "hits" : a.Measure == "damage" || b.Measure == "damage" ? "damage" : "kills";
-        foreach (var threshold in hits.Cast<int?>().DefaultIfEmpty())
-            yield return new CombatTarget("joint", 1, measure, enemies, a.Style ?? b.Style, a.Stance ?? b.Stance, threshold);
+        // The intersection can have a different best evade, damage or hit loadout. Keep
+        // both objectives, even when their style, stance and set of enemies coincide.
+        foreach (var t in new[] { a, b })
+            yield return new CombatTarget("joint", 1, t.Measure, enemies, a.Style ?? b.Style, a.Stance ?? b.Stance, t.MinHit);
     }
 
     // Both comparisons can pick any of the same loadouts, including one found for a different threshold.

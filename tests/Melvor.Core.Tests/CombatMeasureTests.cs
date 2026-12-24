@@ -135,6 +135,31 @@ public partial class CombatMeasureTests
     }
 
     [Fact]
+    public void A_third_setup_for_the_same_enemy_keeps_its_own_rate_supplies_and_replay_step()
+    {
+        var bank = Base with { Loadout = "bank", EvadesPerHour = 12 };
+        var first = Base with { Loadout = "ordinary", EvadesPerHour = 30, Stocked = bank };
+        var extra = Base with { Loadout = "defensive", EvadesPerHour = 60, KillsPerHour = 1, Costs = D(("rune", 20)) };
+        var rates = new PlanRatesWorld(new Rates(first, extra));
+        var goal = Goal("evades", 30);
+        var save = Start(("rune", 10));
+        var rows = rates.TaskRows(save, goal.Target);
+        Assert.Equal([null, WorldCombat.Stocked, "defensive"], rows.Select(x => x.Variant));
+        var options = new SearchOptions { Loop = new LoopOptions { Suppliers = ["runecraft"] } };
+        var search = HorizonSearch.Solve(save, rates, new AnyUpgrades(), Key, goal, new RunnablePolicy(), options);
+        var script = new SearchStep[] { new SearchStep.Run(Key, "defensive", "Golem") };
+        var run = HorizonSearch.Evaluate(save, rates, new AnyUpgrades(), Key, goal, new RunnablePolicy(), script, options.Loop).Run;
+        Assert.True(run.Reached);
+        Assert.Equal(0.5, run.Hours, 7);
+        Assert.Equal(run.Hours, search.Best.Hours, 7);
+        var fight = Assert.Single(run.Merged());
+        Assert.Equal("defensive", fight.FightLoadout);
+        Assert.Equal(0.5, fight.Actions, 7);
+        Assert.Equal(10, fight.Costs["rune"], 7);
+        Assert.Equal(0, run.End.Bank["rune"].Value, 7);
+    }
+
+    [Fact]
     public void Gathering_inputs_does_not_count_as_damage_and_whole_actions_still_mean_kills()
     {
         var rates = new PlanRatesWorld(new Rates(Base with { Costs = D(("rune", 30)) }));

@@ -9,7 +9,7 @@ namespace Melvor.Host;
 public sealed record WorldGuildTaskDto(string Id, ObjectRefDto Skill, string Category, int Points, string Label,
     string Measure, double Progress, double Max, int OpenEnemies, string? Unavailable)
 {
-    public int SearchLimit => Math.Min(OpenEnemies, PlannerView.TaskFightsSearched);
+    public int SearchLimit => Math.Min(OpenEnemies, WorldFightSearch.Limit(Measure));
     public int? CommonEnemies { get; init; }
 }
 

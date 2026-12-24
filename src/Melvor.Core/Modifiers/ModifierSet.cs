@@ -59,6 +59,14 @@ public sealed class ModifierSet
     /// <summary>Combat effect bonuses (applied by triggers in combat), from every source added.</summary>
     public IReadOnlyList<CombatEffectEntry> CombatEffects => _combatEffects;
 
+    /// <summary>Match the optimizer's registration order without reordering numeric modifiers.</summary>
+    internal void RegisterLoadoutEffectsLast(int loadoutCount)
+    {
+        if (loadoutCount == 0 || loadoutCount == _combatEffects.Count) return;
+        _combatEffects.AddRange(_combatEffects.GetRange(0, loadoutCount));
+        _combatEffects.RemoveRange(0, loadoutCount);
+    }
+
     /// <summary>Sources the calculator knows about but doesn't read from the save yet.</summary>
     public List<string> NotYetRead { get; } = [];
 

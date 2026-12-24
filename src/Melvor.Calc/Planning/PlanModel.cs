@@ -302,6 +302,12 @@ public interface IPlanRates
         Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null) => [];
 
     /// <summary>
+    /// World-model combat search. A rates provider can use the full measure, including evades.
+    /// </summary>
+    IReadOnlyList<PlanCombatSource> TargetFights(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
+        TaskFights([.. target.Enemies], target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit);
+
+    /// <summary>
     /// Passive producers of the item at the plan's levels (<paramref name="xp"/>): Farming recipes on the plots the plan may
     /// use, the save's pastures; unavailable ones carry a hint (another animal in one pasture…).
     /// </summary>

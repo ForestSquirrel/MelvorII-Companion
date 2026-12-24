@@ -144,12 +144,22 @@ the chosen style and stance. The enemy key remains `enemy:<id>`. Each `stretches
 has expected `progress` in the requested units, `kills`, `loadout`, `supplies`, `xp` by skill
 and `drops`. XP per hour and levels on the stretch refer to Hitpoints. Combat uses average
 rates, so `confidence` is absent. Neither ward damage nor overkill contributes to HP damage.
-The optimizer searches for large hits for hit goals and fast kills otherwise. The world
-model ranks those loadouts by progress including time to obtain supplies.
+The search keeps the Planner's gear choice and compares measured progress on other loadouts
+from the seeded simulations. Evade goals also test setups that leave more time for incoming
+attacks between spawns. A faster measured alternative must win fights and have no higher
+simulated death rate than the usual winner for that search. The final comparison includes
+time to obtain supplies. It can switch gear or make a scarce input.
+
+The next step and alternatives name the stance, spell if any and weapon (or Unarmed).
+`fight.loadout.deathsPerHour` is an average rate. A positive value prompts a warning even
+when the risky fight comes later. It does not predict the chance of dying during a given step.
 
 For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
 `combat: {measure, target, done}`. Progress uses the change since the first save, including
 offline combat and partial fights. Kills retain `targetKills` and `killsDone` for older clients.
+For single enemy and single Guild goals, `combatStep` gives the current instruction and stop
+condition. `combatFight` gives the active fight's gear and expected yields. It is absent while
+gathering supplies or after completion.
 Style, stance and minimum damage cannot be established from the per-enemy counters.
 For these estimates `combat.trackingNote` explains why `tracking` is false. Any previous
 tracker stays active. Opening a named result also leaves tracking unchanged.
@@ -166,9 +176,10 @@ prayer costs, a Slayer assignment, a dungeon-only fight or no matching enemy in 
   the greater of its own and the previous tier's progress, capped at its maximum. A completed
   tier contributes its maximum. The job plans `combat.count = max - progress`.
 - `openEnemies` counts matching enemies in accessible areas. A qualifying hit requires enough
-  enemy HP. The search ranks fights with current gear and checks owned loadouts for up to
-  `searchLimit` enemies (currently at most three). It compares the resulting progress rates
-  including time to obtain supplies. The search can fail to find a suitable loadout.
+  enemy HP. For each task or shared set of requirements, the search keeps the Planner's
+  first three enemies and adds candidates by measured progress with current gear.
+  `searchLimit` caps the owned-gear comparisons at five enemies for evades and four for
+  kills, damage or qualifying hits. The search can miss a faster or more affordable fight.
 - `skill` is `task:<taskId>`. Tracking uses the absolute Guild counter for `combat.done` and
   `combat.target`, including offline progress and changes of enemy. Filtered kills and qualifying
   hits are trackable for these tasks. The current stance can prompt a warning but never awards

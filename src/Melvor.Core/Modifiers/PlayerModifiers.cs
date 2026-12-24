@@ -111,6 +111,8 @@ public static class PlayerModifiers
             AddSetBonuses(data, set, items.ToHashSet(StringComparer.Ordinal), $"{Skills.Name(entity)} toolbelt set");
         }
 
+        int loadoutEffects = set.CombatEffects.Count;
+
         // Shop purchases: bonuses × quantity bought (ShopComponent.AddOrUpdateBonusesFromPurchase).
         foreach (var (purchaseId, quantity) in inputs.ShopPurchases)
             if (quantity > 0 && data.Get("ShopPurchase", purchaseId) is { } p
@@ -162,6 +164,9 @@ public static class PlayerModifiers
                 set.Notes.Add($"{Skills.Name(standing.Skill)} Mastery Guild: rank counted as {Name(data, standing.RankMin)}, could be up to {Name(data, standing.RankMax)} ({standing.TasksUnknown} tasks use conditions not read yet: {string.Join(", ", standing.UnknownConditions)})");
         }
         AddThieving(data, set, inputs.State);
+        // Each combat trigger rolls in registration order. A candidate is equipped on top of
+        // the character's bonuses. Reopening it in the simulator must give the same seeded run.
+        set.RegisterLoadoutEffectsLast(loadoutEffects);
         return set;
     }
 

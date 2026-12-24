@@ -202,7 +202,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
     /// </summary>
     internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null,
-        bool pairResupply = false)
+        bool combatResupply = false)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -213,7 +213,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, pairResupply);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply);
     }
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
@@ -718,7 +718,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
         IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null, string? observedBonus = null,
-        bool pairResupply = false) : IPlanRates
+        bool combatResupply = false) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -1252,8 +1252,19 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
         }
 
+        private SimView.TaskSearch? _taskSearch;
+        private sealed record TaskChoice(string Key, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Best,
+            (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Faster);
+
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
-            Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null)
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null) =>
+            FindFights(enemyIds, style, stance, damage, progress, cancel, minHit, null);
+
+        public IReadOnlyList<PlanCombatSource> TargetFights(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
+            FindFights([.. target.Enemies], target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit, target.Measure);
+
+        private IReadOnlyList<PlanCombatSource> FindFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure)
         {
             cancel.ThrowIfCancellationRequested();
             var wanted = enemyIds.Where(id => !lk.Locations.IsDungeonOnly(id) && (sim.Unlocks?.Enemy(id) ?? Access.Open) != Access.Locked)
@@ -1266,43 +1277,80 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 if (lk.Data.Get("Enemy", wanted.Single()) is not { } enemy || combat.SingleEnemy(enemy, cancel) is not { } fight) return [];
                 candidates = [fight.Row];
             }
+            else if (_fights is not null)
+                candidates = _fights.Enemies.Where(e => wanted.Contains(e.Id));
             else
-            {
-                if (!EnsureFights(progress, cancel)) return [];
-                candidates = _fights!.Enemies.Where(e => wanted.Contains(e.Id));
-            }
-            // Likeliest first: most kills (damage: kills × HP) per hour with the current gear; then the weakest.
-            // Single hit: the enemy must have the HP for one (damage is capped by HP left); then the likeliest by kills.
-            var picks = candidates
-                .Where(e => minHit is not { } mh || e.Hp >= mh)
-                .OrderByDescending(e => (e.Values["kills"] ?? 0) * (damage || minHit is not null ? e.Hp : 1)).ThenBy(e => e.Hp)
-                .Take(TaskFightsSearched).ToList();
+                candidates = combat.TaskEnemies(wanted, cancel,
+                    progress is null ? null : (done, total) => progress("fighting", done, total));
+            var picks = WorldFightSearch.Enemies(candidates, damage, minHit, measure);
             var list = new List<PlanCombatSource>();
             for (int i = 0; i < picks.Count; i++)
             {
                 var e = picks[i];
-                string key = $"{e.Id}|{style}|{stance}|{minHit}|{combatSignature}";
+                if (sim.Target(e.Id) is not { } target) continue;
+                var gear = _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout);
+                string key = $"{e.Id}|{target.Area?.Id}|{style}|{stance}|{minHit}|{gear.Key}";
                 int at = i;
-                if (!loadoutCache.TryGetValue(key, out var found))
-                    loadoutCache[key] = found = sim.BestLoadout(e.Id, progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count}", p.Done, p.Total),
-                        cancel, style, stance, minHit, settings: loadout);
-                (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Retry(IReadOnlySet<string> exclude, string label) =>
-                    sim.BestLoadout(e.Id, progress is null ? null : p => progress($"optimizing {at + 1}/{picks.Count} ({label})", p.Done, p.Total),
-                        cancel, style, stance, minHit, exclude, loadout);
-
-                var primary = WithStocked(e, found, key, exclude => Retry(exclude, "bank supplies"));
-                list.Add(primary);
-                if (pairResupply && found is { } original)
-                    list.AddRange(Melvor.Calc.World.PairedFights.SupplyChoices(primary, stock, HasSource, exclude =>
+                TaskChoice Search(IReadOnlySet<string>? exclude = null, string? reason = null)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    // Stock changes between saves. Cache the exact exclusions, then recheck the
+                    // bank on each request rather than retaining a stock decision for this enemy.
+                    string k = exclude is null ? key : key + "|omit|" + string.Join(",", exclude.Order(StringComparer.Ordinal));
+                    string variant = k + "|rate|" + measure;
+                    if (!loadoutCache.TryGetValue(k, out var best) || (measure is not null && !loadoutCache.ContainsKey(variant)))
                     {
-                        var omitted = exclude.Order(StringComparer.Ordinal).ToList();
-                        string altKey = key + "|craft|" + string.Join(",", omitted);
-                        if (!loadoutCache.TryGetValue(altKey, out var alt)) loadoutCache[altKey] = alt = Retry(exclude, "craft supplies");
-                        if (alt is not { } replacement) return null;
+                        string phase = $"optimizing {at + 1}/{picks.Count}" + (reason is null ? "" : $" ({reason})");
+                        var choices = gear.Find(target.Enemy, target.Area, progress is null ? null : p => progress(phase, p.Done, p.Total),
+                            cancel, style, stance, minHit, exclude, measure == "evades");
+                        foreach (var (metric, better) in choices.Alternatives) loadoutCache[k + "|rate|" + metric] = better;
+                        loadoutCache[k] = best = choices.Best;
+                    }
+                    return new TaskChoice(k, best, measure is null ? null : loadoutCache.GetValueOrDefault(variant));
+                }
+
+                var direct = Search();
+                var primary = FromRun(e, direct.Best, key);
+                var bank = direct.Best is { Run.KillsPerHour: > 0 } normal
+                    ? StockedSearch(normal.Run, ex => Search(ex, "bank supplies"), b => b.Best?.Run) : null;
+                if (bank?.Best is { Run.KillsPerHour: > 0 } stocked)
+                    primary = primary with { Stocked = FromRun(e, stocked, bank.Key) with { BankSupplies = true } };
+                list.Add(primary);
+                var offered = new List<OptimizeCandidateDto>();
+                if (direct.Best is { } winner) offered.Add(winner.Loadout);
+                if (bank?.Best is { } available) offered.Add(available.Loadout);
+                AddMeasured(direct);
+                if (bank is not null) AddMeasured(bank);
+                if (combatResupply && direct.Best is { } original)
+                {
+                    PlanCombatSource? Without(IReadOnlySet<string> exclude)
+                    {
+                        var alt = Search(exclude, "craft supplies");
+                        AddMeasured(alt);
+                        if (alt.Best is not { } replacement) return null;
                         var changed = replacement.Loadout.ToolbeltItems.Where(t => !original.Loadout.Toolbelt.Values.Contains(t.Id)).ToList();
-                        string label = changed.Count > 0 ? string.Join(", ", changed.Select(t => t.Name)) : "no " + string.Join(" or ", omitted.Select(ItemName));
-                        return FromRun(e, replacement, altKey) with { Name = $"{e.Name} ({label})" };
-                    }));
+                        string label = changed.Count > 0 ? string.Join(", ", changed.Select(t => t.Name))
+                            : "no " + string.Join(" or ", exclude.Order(StringComparer.Ordinal).Select(ItemName));
+                        return FromRun(e, replacement, alt.Key) with { Name = $"{e.Name} ({label})" };
+                    }
+                    foreach (var alt in Melvor.Calc.World.PairedFights.SupplyChoices(primary, stock, HasSource, Without))
+                        if (alt.Loadout is { } id && loadoutCache[id] is { } supply && Offer(supply.Loadout))
+                            list.Add(alt);
+                }
+
+                bool Offer(OptimizeCandidateDto gear)
+                {
+                    if (offered.Any(other => WorldFightSearch.SameSetup(gear, other))) return false;
+                    offered.Add(gear);
+                    return true;
+                }
+
+                void AddMeasured(TaskChoice choice)
+                {
+                    if (choice.Faster is not { } faster || !Offer(faster.Loadout)) return;
+                    string kind = measure switch { "evades" => "more evades", "damage" => "more HP damage", "hits" => "more qualifying hits", _ => "faster kills" };
+                    list.Add(FromRun(e, faster, choice.Key + "|rate|" + measure) with { Name = $"{e.Name} ({kind})" });
+                }
             }
             return list;
         }

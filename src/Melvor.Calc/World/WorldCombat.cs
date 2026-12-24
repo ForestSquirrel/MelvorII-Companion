@@ -84,8 +84,7 @@ public static class WorldCombat
     /// <summary>Each loadout has its own yield, including the variant that can run on bank supplies.</summary>
     public static IReadOnlyList<PlanRow> TaskRows(IPlanRates rates, CombatTarget target,
         Action<string, int, int>? progress = null, CancellationToken cancel = default) =>
-        Fights(rates.TaskFights([.. target.Enemies], target.Style, target.Stance, target.Measure == "damage",
-            progress, cancel, target.MinHit), target: target);
+        Fights(rates.TargetFights(target, progress, cancel), target: target);
 
     /// <summary>CombatSources checks access. Some listed enemies still have zero kills or no yield with this setup.</summary>
     public static IReadOnlyList<PlanRow> DropRows(IPlanRates rates, string item) =>
@@ -94,6 +93,7 @@ public static class WorldCombat
     private static IReadOnlyList<PlanRow> Fights(IEnumerable<PlanCombatSource> fights, string? item = null, CombatTarget? target = null)
     {
         var rows = new List<PlanRow>();
+        var seen = new HashSet<(string Enemy, string? Variant)>();
         foreach (var f in fights)
         {
             Add(f, null);
@@ -111,6 +111,10 @@ public static class WorldCombat
                     with { HitRates = f.HitRates };
                 double perHour = CombatSchedule.Rate(config, target);
                 if (!(perHour is > 0 and < double.PositiveInfinity)) return;
+                // The default and stocked variants keep their stable names. Extra loadouts for
+                // the same enemy must replay the specific gear that earned this rate.
+                if (!seen.Add((f.EnemyId, variant)) && f.Loadout is not null)
+                    row = row with { Variant = f.Loadout };
                 row = row with { FightProgressPerHour = perHour, FightLoadout = f.Loadout, FightConfig = config };
             }
             rows.Add(row);

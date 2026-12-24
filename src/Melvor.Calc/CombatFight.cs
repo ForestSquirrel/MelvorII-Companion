@@ -69,7 +69,14 @@ public sealed record FightResult(
     double FoodPerHour, double PrayerPointsPerHour, bool Immune, IReadOnlyList<EnemyAttackInfo> EnemyAttacks,
     IReadOnlyList<ItemRate> Drops, CombatantStats Player, CombatantStats Enemy, IReadOnlyList<StatBreakdown> Breakdown,
     double DeathsPerHour = 0, bool Simulated = false, IReadOnlyList<string>? EffectNotes = null, double SimulatedHours = 0,
-    IReadOnlyDictionary<string, double>? UsedPerHour = null, double PrayerXpPerHour = 0);
+    IReadOnlyDictionary<string, double>? UsedPerHour = null, double PrayerXpPerHour = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public FightMeasures? Measures { get; init; }
+}
+
+/// <summary>Measured in the seeded run with current gear. Used to shortlist enemies, never as an optimized loadout.</summary>
+public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPerHour, CombatHitRates? Hits);
 
 /// <summary>
 /// Combat calculator: player and enemy stats from <see cref="CombatModel"/>, then the fight run tick by tick
@@ -578,9 +585,10 @@ public static class CombatFight
     /// numbers, max hit and stat breakdowns from <paramref name="analytic"/>. Unlimited food.
     /// </summary>
     public static FightResult Simulate(FightResult analytic, CombatSetupInput input, long minKills, double maxHours, int seed = 12345,
-        CancellationToken cancel = default)
+        CancellationToken cancel = default, bool recordHits = false)
     {
         var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null }, seed);
+        if (recordHits) engine.Tally.HitsByDamage = [];
         long maxTicks = (long)(maxHours * CombatEngine.TicksPerHour);
         // A cancelled caller stops mid-fight: a long fight would otherwise keep a worker (and its memory) busy after the job was replaced.
         engine.Run(e => e.Tally.Kills >= minKills || cancel.IsCancellationRequested, maxTicks);
@@ -611,6 +619,8 @@ public static class CombatFight
             XpBySkill = t.Xp.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             EnemyHitChance = t.EnemyAttacks > 0 ? (double)t.EnemyHits / t.EnemyAttacks : 0,
             EnemyAttacksPerHour = t.EnemyAttacks / h,
+            Measures = new FightMeasures(t.EnemyHpDamage / h, (t.EnemyAttacks - t.EnemyHits) / h,
+                t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null),
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
             FoodPerHour = t.FoodEaten / h,

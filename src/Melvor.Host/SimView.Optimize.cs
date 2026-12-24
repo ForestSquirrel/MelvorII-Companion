@@ -75,15 +75,59 @@ internal sealed partial class SimView
     internal (OptimizeCandidateDto Loadout, RunSummary Run)? BestLoadout(string enemyId, Action<OptimizerProgress>? progress, CancellationToken cancel,
         string? style = null, string? stance = null, int? bigHitAt = null, IReadOnlySet<string>? exclude = null, PlanLoadoutDto? settings = null)
     {
-        var t = Target(enemyId);
-        if (t is null) return null;
-        var s = (settings ?? PlanLoadoutDto.Default).Normalized();
-        var ctx = PrepareOptimizer(new OptimizeRequest(enemyId, null, "owned", false, LockedSlotPins(), stance, style, null, s.Prayers, s.Imbuement,
-            s.NonConsumableToolbelt), t.Value.Enemy, t.Value.Area);
-        var input = exclude is { Count: > 0 } ? CombatOptimizer.Without(ctx.Input, exclude) : ctx.Input;
-        // The same cached task loadout can later be used for a second goal with another damage threshold.
-        var best = CombatOptimizer.Find(input with { BigHitAt = bigHitAt, RecordHits = true }, cancel, progress).Best.FirstOrDefault();
-        return best is null ? null : (CandidateDto(best, ctx), best.Run);
+        if (Target(enemyId) is not { } target) return null;
+        var search = new TaskSearch(this, target.Enemy, target.Area, settings ?? PlanLoadoutDto.Default);
+        return search.Find(target.Enemy, target.Area, progress, cancel, style, stance, bigHitAt, exclude, exploreEvades: false).Best;
+    }
+
+    internal sealed record TaskGear((OptimizeCandidateDto Loadout, RunSummary Run)? Best,
+        IReadOnlyDictionary<string, (OptimizeCandidateDto Loadout, RunSummary Run)?> Alternatives);
+
+    /// <summary>One plan's eligible gear. Each set of supply exclusions gets its own reusable pool.</summary>
+    internal sealed class TaskSearch
+    {
+        private readonly SimView _view;
+        private readonly OptimizerContext _context;
+        private readonly Dictionary<string, (OptimizerInput Input, PreparedOptimizerPool Pool)> _pools = new(StringComparer.Ordinal);
+        private string? _key;
+        internal string Key => _key ??= WorldFightSearch.GearKey(_context.Input);
+
+        internal TaskSearch(SimView view, GameObject enemy, GameObject? area, PlanLoadoutDto settings)
+        {
+            _view = view;
+            var s = settings.Normalized();
+            _context = view.PrepareOptimizer(new OptimizeRequest(enemy.Id, null, "owned", false, view.LockedSlotPins(), null, null, null,
+                s.Prayers, s.Imbuement, s.NonConsumableToolbelt), enemy, area);
+        }
+
+        internal TaskGear Find(GameObject enemy, GameObject? area, Action<OptimizerProgress>? progress, CancellationToken cancel,
+            string? style, string? stance, int? bigHitAt, IReadOnlySet<string>? exclude, bool exploreEvades)
+        {
+            cancel.ThrowIfCancellationRequested();
+            string key = exclude is null ? "" : string.Join(",", exclude.Order(StringComparer.Ordinal));
+            if (!_pools.TryGetValue(key, out var prepared))
+            {
+                var source = exclude is { Count: > 0 } ? CombatOptimizer.Without(_context.Input, exclude) : _context.Input;
+                _pools[key] = prepared = (source, PreparedOptimizerPool.Build(source));
+            }
+            var input = prepared.Input;
+            var fight = PreparedFight.Build(input.Data, enemy, area);
+            var options = new OptimizerSearchOptions(input.Pinned, input.Start, stance, style, input.SlayerTask, input.SlayerTargets,
+                BigHitAt: bigHitAt, StartStance: input.StartStance, StartSpell: input.StartSpell, RecordHits: true, ExploreEvades: exploreEvades);
+            var result = CombatOptimizer.Find(prepared.Pool, fight, options, cancel, progress);
+            // Keep the ordinary winner unchanged and cache the other measures from this same search.
+            // Damage and kills share a search. Threshold searches have their own cache key.
+            var alternatives = new Dictionary<string, (OptimizeCandidateDto Loadout, RunSummary Run)?>(StringComparer.Ordinal);
+            (OptimizeCandidateDto, RunSummary)? Gear(OptimizerCandidate? c) => c is null ? null : (_view.CandidateDto(c, _context), c.Run);
+            if (bigHitAt is not null) alternatives["hits"] = Gear(WorldFightSearch.Faster(result, "hits"));
+            else
+            {
+                alternatives["kills"] = Gear(WorldFightSearch.Faster(result, "kills"));
+                alternatives["damage"] = Gear(WorldFightSearch.Faster(result, "damage"));
+                if (exploreEvades) alternatives["evades"] = Gear(WorldFightSearch.Faster(result, "evades"));
+            }
+            return new TaskGear(Gear(result.Best.FirstOrDefault()), alternatives);
+        }
     }
 
     /// <summary>

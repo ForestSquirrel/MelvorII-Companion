@@ -336,8 +336,13 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.Equal(1111.0 / 20, fights.Sum(f => f.Kills), 6);
         Assert.All(fights, f => Assert.NotNull(f.Loadout));
         var expected = new WorldCombatProgressDto("damage", 1111, 0);
-        Assert.Equal(expected, w.Track().Combat);
-        Assert.Null(w.Track().TargetKills);
+        var current = w.Track();
+        Assert.Equal(expected, current.Combat);
+        Assert.Equal(damage.Next, current.CombatStep);
+        Assert.NotNull(current.CombatFight!.Loadout);
+        Assert.Contains(current.CombatFight.Loadout.Stance.Name, current.CombatStep!.What);
+        Assert.Equal(fights[0].Progress, current.CombatFight.Progress, 7);
+        Assert.Null(current.TargetKills);
         var hits = Wait(w, w.Start(req with { Measure = "hits", MinHit = 1, Count = 5 }));
         Assert.True(hits.Reached, hits.OutOfReach);
         Assert.False(hits.Tracking);

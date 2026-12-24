@@ -288,4 +288,5 @@ public sealed record OptimizerSearchOptions(
     int FinalTop = 8,
     bool ExcludeConsumableToolbelt = false,
     int? MaxParallelism = null,
-    bool RecordHits = false);
+    bool RecordHits = false,
+    bool ExploreEvades = false);

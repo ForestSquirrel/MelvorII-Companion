@@ -2,6 +2,7 @@ using System.Text.Json;
 using Melvor.Calc;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
+using Melvor.Host;
 using Xunit;
 
 namespace Melvor.Core.Tests;
@@ -777,6 +778,82 @@ public class CombatOptimizerFastPathTests
             var rates = Assert.IsType<CombatHitRates>(candidate.Run.HitRates);
             Assert.True(rates.AtLeast(1) > 0);
             if (threshold is { } hit) Assert.Equal(candidate.Run.BigHitsPerHour, rates.AtLeast(hit));
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void Evade_screening_keeps_the_ordinary_optimizer_and_is_stable_across_worker_counts(int enemy)
+    {
+        using var data = BuildSyntheticGameData(weaponCount: 6, itemsPerSlot: 5, enemyCount: 5);
+        var (tpl, targets) = BuildWorkload(data);
+        var pool = PreparedOptimizerPool.Build(tpl);
+        var fight = PreparedFight.Build(data, targets[enemy].Enemy, targets[enemy].Area);
+        var opts = new OptimizerSearchOptions(tpl.Pinned, tpl.Start, RecordHits: true, FinalTop: 2, FinalKills: 300, MaxParallelism: 1);
+        var normal = CombatOptimizer.Find(pool, fight, opts);
+        var withEvades = CombatOptimizer.Find(pool, fight, opts with { ExploreEvades = true });
+        var parallel = CombatOptimizer.Find(pool, fight, opts with { ExploreEvades = true, MaxParallelism = 4 });
+        Assert.NotEmpty(normal.Best);
+        Assert.Empty(normal.EvadeCandidates);
+        Assert.Equal(JsonSerializer.Serialize(normal.Best), JsonSerializer.Serialize(withEvades.Best));
+        Assert.Equal(JsonSerializer.Serialize(normal.Best), JsonSerializer.Serialize(parallel.Best));
+        Assert.Equal(JsonSerializer.Serialize(withEvades.EvadeCandidates), JsonSerializer.Serialize(parallel.EvadeCandidates));
+        Assert.Equal(normal.ScreenBest, withEvades.ScreenBest);
+        Assert.InRange(withEvades.Simulated - normal.Simulated, 0, 7);
+        Assert.All(withEvades.EvadeCandidates, c =>
+        {
+            Assert.True(c.Run.KillsPerHour > 0 && c.Run.EvadesPerHour > 0);
+            Assert.NotNull(c.Run.HitRates);
+        });
+    }
+
+    [Fact]
+    public void Task_cache_follows_available_gear_and_bonuses_without_invalidating_on_each_ammo_use()
+    {
+        using var data = BuildSyntheticGameData(weaponCount: 6, itemsPerSlot: 4, enemyCount: 2);
+        var (input, _) = BuildWorkload(data);
+        string ring = input.Slots.First(s => s.FitsType == "MelvorBase:Ring").Pool.First();
+        string ammo = input.Slots.Single(s => s.FitsType == "MelvorBase:Ammo").Pool.First();
+        OptimizerInput Stock(int rings, int arrows) => input with
+        {
+            Copies = new Dictionary<string, long> { [ring] = rings, [ammo] = arrows },
+        };
+        var before = Stock(2, 20);
+        string key = WorldFightSearch.GearKey(before);
+        Assert.Equal(key, WorldFightSearch.GearKey(Stock(2, 19)));
+        Assert.Equal(key, WorldFightSearch.GearKey(Stock(3, 19)));
+        Assert.NotEqual(key, WorldFightSearch.GearKey(Stock(1, 19)));
+        Assert.NotEqual(key, WorldFightSearch.GearKey(CombatOptimizer.Without(before, new HashSet<string> { "MelvorBase:Sword3" })));
+        Assert.NotEqual(key, WorldFightSearch.GearKey(before with { Spells = [] }));
+        Assert.NotEqual(key, WorldFightSearch.GearKey(before with { Pinned = new Dictionary<string, string?> { ["ring2"] = null } }));
+        var mods = new ModifierSet();
+        PlayerModifiers.AddEquipment(data, mods, input.Start.Values.ToHashSet());
+        Assert.NotEqual(key, WorldFightSearch.GearKey(before with { BaseMods = mods }));
+    }
+
+    [Fact]
+    public void Enemy_shortlist_rates_match_the_same_seeded_fight_and_keep_the_Combat_table_unchanged()
+    {
+        using var data = BuildSyntheticGameData(weaponCount: 6, itemsPerSlot: 4, enemyCount: 4);
+        var (tpl, targets) = BuildWorkload(data);
+        var loadout = new CombatLoadout(tpl.Start, "MelvorBase:Slash", null, [], null);
+        var mods = new ModifierSet();
+        PlayerModifiers.AddEquipment(data, mods, tpl.Start.Values.ToHashSet());
+        foreach (var t in targets.Skip(1))
+        {
+            var input = new CombatSetupInput(data, tpl.Levels, loadout, mods, t.Enemy, t.Area, null, BigHitAt: 4);
+            var analytic = CombatFight.Fight(data, t.Enemy, tpl.Levels, loadout, mods, t.Area, 1);
+            var ordinary = CombatFight.Simulate(analytic, input, 80, 5);
+            var table = CombatFight.Simulate(analytic, input, 80, 5, recordHits: true);
+            var exact = CombatFight.Summarize(input, 80, 5);
+            Assert.Equal(JsonSerializer.Serialize(ordinary), JsonSerializer.Serialize(table));
+            Assert.True(exact.KillsPerHour > 0);
+            Assert.Equal(exact.KillsPerHour, table.KillsPerHour);
+            Assert.Equal(exact.EvadesPerHour, table.Measures!.EvadesPerHour);
+            Assert.Equal(exact.EnemyHpDamagePerHour, table.Measures.EnemyHpDamagePerHour);
+            Assert.Equal(exact.BigHitsPerHour, table.Measures.Hits!.AtLeast(4));
         }
     }
 

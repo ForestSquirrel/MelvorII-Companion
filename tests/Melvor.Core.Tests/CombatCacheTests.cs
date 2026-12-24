@@ -29,4 +29,44 @@ public class CombatCacheTests
         Assert.NotEqual(Sig(Task("MelvorBase:Wyvern", 0)), Sig(Task("MelvorBase:Drake", 0)));
         Assert.NotEqual(Sig(), Sig(Task("MelvorBase:Wyvern", 0)));
     }
+
+    [Fact]
+    public void Equipment_spells_and_prayers_invalidate_even_with_identical_modifier_entries()
+    {
+        var empty = new CombatLoadout(new Dictionary<string, string>(), "stance", null, [], null);
+        string Key(CombatLoadout loadout) => CombatView.Signature(new CombatRequest(null, null, null, null, null),
+            new CombatView.Resolved(new Dictionary<string, int>(), loadout, [], new ModifierSet(), new ModifierSet(), null, null, null), 0);
+
+        Assert.NotEqual(Key(empty), Key(empty with { Equipment = new Dictionary<string, string> { ["weapon"] = "sword" } }));
+        Assert.NotEqual(Key(empty), Key(empty with { SpellId = "spell" }));
+        Assert.NotEqual(Key(empty), Key(empty with { Prayers = ["prayer"] }));
+    }
+
+    [GameDataFact]
+    public void Task_rows_simulate_only_missing_enemies_in_game_order_and_match_the_single_fight()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var combat = new CombatView(lk, new EnemyView(lk, new ItemView(lk, null)), null);
+        const string goblin = "MelvorBase:Golbin", vines = "MelvorBase:CreeperVines", dragon = "MelvorBase:RedDragon";
+        var ids = new HashSet<string> { vines, goblin };
+        var calls = new System.Collections.Concurrent.ConcurrentBag<(int, int)>();
+        var first = combat.TaskEnemies(ids, default, (n, total) => calls.Add((n, total)));
+        Assert.Equal([(0, 2), (1, 2), (2, 2)], calls.Order());
+        var enemy = TestEnv.Data.Get("Enemy", goblin)!;
+        var row = first.Single(r => r.Id == goblin);
+        Assert.NotNull(row.Measures?.Hits);
+        var single = combat.SingleEnemy(enemy, default)!.Row;
+        Assert.Equal(single.Values, row.Values);
+        Assert.Equal(single.Measures!.EnemyHpDamagePerHour, row.Measures.EnemyHpDamagePerHour);
+        Assert.Equal(single.Measures.EvadesPerHour, row.Measures.EvadesPerHour);
+
+        calls.Clear();
+        ids.Add(dragon);
+        var more = combat.TaskEnemies(ids, default, (n, total) => calls.Add((n, total)));
+        Assert.Equal([(0, 1), (1, 1)], calls.Order());
+        Assert.Equal(TestEnv.Data.OfType("Enemy").Select(e => e.Id).Where(ids.Contains), more.Select(r => r.Id));
+        Assert.Same(row, more.Single(r => r.Id == goblin));
+        Assert.Equal(more, combat.TaskEnemies(ids, default, (_, _) => Assert.Fail("Recomputed cached fight")));
+        Assert.Throws<OperationCanceledException>(() => combat.TaskEnemies(ids, new CancellationToken(true)));
+    }
 }

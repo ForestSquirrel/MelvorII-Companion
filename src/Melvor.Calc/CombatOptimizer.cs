@@ -32,7 +32,7 @@ public sealed record OptimizerInput(
     IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null,
     TrainingObjective? Objective = null, bool Simulate = true, int? BigHitAt = null,
     string? StartStance = null, string? StartSpell = null, int FinalKills = 1500, int FinalTop = 8,
-    IReadOnlyList<MixFight>? Mix = null, bool RecordHits = false);
+    IReadOnlyList<MixFight>? Mix = null, bool RecordHits = false, bool ExploreEvades = false);
 
 /// <summary>One fight of a <see cref="OptimizerInput.Mix"/>: an enemy in the area it is fought in.</summary>
 public sealed record MixFight(GameObject Enemy, GameObject? Area);
@@ -78,7 +78,11 @@ public sealed record MixPart(GameObject Enemy, GameObject? Area, RunSummary Run)
 /// <see cref="ScreenTop"/>: without simulating, the best screened loadouts.
 /// </summary>
 public sealed record OptimizerResult(IReadOnlyList<OptimizerCandidate> Best, int Screened, int Simulated, IReadOnlyList<string> Notes, double ScreenBest = 0,
-    IReadOnlyList<ScreenedLoadout>? ScreenTop = null);
+    IReadOnlyList<ScreenedLoadout>? ScreenTop = null)
+{
+    /// <summary>Additional full runs for evade goals. Kept out of the default gear ranking.</summary>
+    public IReadOnlyList<OptimizerCandidate> EvadeCandidates { get; init; } = [];
+}
 
 /// <summary>The search's progress: Phase "screening" (weapon × stance combos done) or "simulating" (finalists done), Done of Total.</summary>
 public sealed record OptimizerProgress(string Phase, int Done, int Total);
@@ -156,7 +160,7 @@ public static class CombatOptimizer
         var fight = PreparedFight.Build(input.Data, input.Enemy, input.Area, input.Mix);
         var opts = new OptimizerSearchOptions(input.Pinned, input.Start, input.Stance, input.Style,
             input.SlayerTask, input.SlayerTargets, input.Objective, input.Simulate, input.BigHitAt,
-            input.StartStance, input.StartSpell, input.FinalKills, input.FinalTop, RecordHits: input.RecordHits);
+            input.StartStance, input.StartSpell, input.FinalKills, input.FinalTop, RecordHits: input.RecordHits, ExploreEvades: input.ExploreEvades);
         return Find(pool, fight, opts, cancel, progress);
     }
 
@@ -180,7 +184,7 @@ public static class CombatOptimizer
         PreparedOptimizerPool pool, PreparedFight fight, ModifierSet combatBase, ConcurrentDictionary<string, ModifierSet> fightBases,
         Dictionary<string, string> gear, string stance, string? spell,
         bool slayerTask, IReadOnlyDictionary<string, IReadOnlyList<string>>? slayerTargets,
-        TrainingObjective? objective, int? bigHitAt, Dictionary<string, double>? dotPerSecond, ref int screened)
+        TrainingObjective? objective, int? bigHitAt, Dictionary<string, double>? dotPerSecond, ref int screened, bool evades = false)
     {
         Interlocked.Increment(ref screened);
         var data = pool.Data;
@@ -222,7 +226,7 @@ public static class CombatOptimizer
             if (tbItems is not null) foreach (var id in tbItems) dot += dotPerSecond.GetValueOrDefault(id);
         }
 
-        double cycle = 0, taken = 0, weightSum = 0, xp = 0, bigHits = 0;
+        double cycle = 0, taken = 0, weightSum = 0, xp = 0, bigHits = 0, misses = 0;
         foreach (var slice in fight.Slices)
         {
             var enemy = slice.Enemy;
@@ -268,6 +272,9 @@ public static class CombatOptimizer
             cycle += count * (killSec + spawn);
             taken += count * (killSec * 1000 / Math.Max(e.AttackInterval, 1)) * q * em;
             weightSum += count;
+            // A screening estimate only. A slower kill can leave more time for incoming attacks
+            // between spawns. The final rates always come from misses in the seeded engine.
+            if (evades) misses += count * (killSec * 1000 / Math.Max(e.AttackInterval, 1)) * (1 - q);
             if (objective is not null && hit > 0 && mean > 0)
                 xp += count * TrainingXpPerKill(data, objective, m, l, enemy.Id, stance, pStyle, e, hit, mean);
             if (bigHitAt is { } big && hit > 0 && mean > 0 && e.MaxHitpoints >= big)
@@ -278,6 +285,7 @@ public static class CombatOptimizer
             }
         }
         if (hopeless || cycle <= 0) return (0, 0, dark);
+        if (evades) return (misses / cycle * 3600, taken / cycle * 3600, 0);
         if (objective is not null) return (xp / cycle * 3600, taken / cycle * 3600, 0);
         if (bigHitAt is not null) return (bigHits / cycle * 3600, taken / cycle * 3600, 0);
         double perHour = 3600 / cycle * (fight.IsDungeon ? 1 : weightSum);
@@ -455,11 +463,12 @@ public static class CombatOptimizer
         else Parallel.For(0, combos.Count, po, ScreenAt);
         var results = screenedCombos.OfType<ScreenResult>().ToList();
 
-        (double Kph, double Taken, double Dark) Score(Dictionary<string, string> gear, string stance, string? spell) =>
+        (double Kph, double Taken, double Dark) Score(Dictionary<string, string> gear, string stance, string? spell, bool evades = false) =>
             ScoreCore(pool, fight, combatBase, fightBases, gear, stance, spell,
-                opts.SlayerTask, opts.SlayerTargets, opts.Objective, opts.BigHitAt, dotPerSecond, ref screened);
+                opts.SlayerTask, opts.SlayerTargets, opts.Objective, opts.BigHitAt, dotPerSecond, ref screened, evades);
 
-        ScreenResult? ScreenCombo((string? Weapon, string Stance, bool UsesSpells, IReadOnlyList<string> Spells) combo, Dictionary<string, string>? from = null)
+        ScreenResult? ScreenCombo((string? Weapon, string Stance, bool UsesSpells, IReadOnlyList<string> Spells) combo,
+            Dictionary<string, string>? from = null, bool evades = false)
         {
             var gear = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (slot, id) in from ?? start)
@@ -488,13 +497,13 @@ public static class CombatOptimizer
             bool magic = combo.UsesSpells;
             if (!magic) gear.Remove(ImbuementKey);
             var spells = combo.Spells;
-            double best = Score(gear, combo.Stance, spells.Count > 0 ? spells[0] : null).Kph;
+            double best = Score(gear, combo.Stance, spells.Count > 0 ? spells[0] : null, evades).Kph;
             if (spells.Count > 0)
             {
                 spell = spells[0];
-                for (int si = 1; si < spells.Count; si++) { double v = Score(gear, combo.Stance, spells[si]).Kph; if (v > best) { best = v; spell = spells[si]; } }
+                for (int si = 1; si < spells.Count; si++) { double v = Score(gear, combo.Stance, spells[si], evades).Kph; if (v > best) { best = v; spell = spells[si]; } }
             }
-            var cur = Score(gear, combo.Stance, spell);
+            var cur = Score(gear, combo.Stance, spell, evades);
             for (int pass = 0; pass < 2; pass++)
             {
                 bool changed = false;
@@ -515,7 +524,7 @@ public static class CombatOptimizer
                         }
                         var trial = new Dictionary<string, string>(gear);
                         if (id is null) trial.Remove(slot); else trial[slot] = id;
-                        var v = Score(trial, combo.Stance, spell);
+                        var v = Score(trial, combo.Stance, spell, evades);
                         if (Better(v, cur)) { gear = trial; cur = v; changed = true; }
                     }
                 }
@@ -683,6 +692,26 @@ public static class CombatOptimizer
             return new OptimizerResult([], screened, 0, notes, screenBest,
                 finals.Take(3).Select(f => new ScreenedLoadout(f.Gear, f.Stance, f.Spell, f.Kph)).ToList());
 
+        // Keep the ordinary shortlist and its order intact. Only an evade search spends time
+        // improving gear for incoming misses, starting with promising weapon/stance pairs.
+        int ordinaryFinals = finals.Count;
+        bool explore = opts.ExploreEvades && opts.Objective is null && opts.BigHitAt is null && !dungeon && !mix;
+        if (explore)
+        {
+            var seedsForEvades = ranked.DistinctBy(r => (r.Gear.GetValueOrDefault(Weapon), r.Stance))
+                .OrderByDescending(r => Score(r.Gear, r.Stance, r.Spell, evades: true).Kph)
+                .Take(4).ToList();
+            var improved = new ScreenResult?[seedsForEvades.Count];
+            Parallel.For(0, improved.Length, po, i =>
+            {
+                var seed = seedsForEvades[i];
+                var combo = combos.First(c => c.Weapon == seed.Gear.GetValueOrDefault(Weapon) && c.Stance == seed.Stance);
+                improved[i] = ScreenCombo(combo, seed.Gear, evades: true);
+            });
+            foreach (var r in improved.OfType<ScreenResult>().Where(r => r.Kph > 0))
+                AddFinal(r.Gear, r.Stance, r.Spell, Score(r.Gear, r.Stance, r.Spell).Kph);
+        }
+
         var sims = new OptimizerCandidate?[finals.Count];
         int finalsDone = 0;
         int plannedLong = Math.Min(opts.FinalTop, finals.Count) + (currentKey is null ? 0 : 1);
@@ -731,12 +760,22 @@ public static class CombatOptimizer
         Comparison<OptimizerCandidate> order = opts.Objective is { } objective ? (a, b) => CompareBy(r => objective.Of(r), a, b)
             : opts.BigHitAt is not null ? (a, b) => CompareBy(r => r.BigHitsPerHour, a, b) : Compare;
         var comparer = Comparer<OptimizerCandidate>.Create(order);
-        var simmed = Enumerable.Range(0, sims.Length).Where(i => sims[i] is not null)
+        var simmed = Enumerable.Range(0, ordinaryFinals).Where(i => sims[i] is not null)
             .Select(i => (C: sims[i]!, F: finals[i])).OrderBy(x => x.C, comparer).ToList();
         var longList = simmed.Take(opts.FinalTop).ToList();
         if (currentKey is not null && !longList.Any(x => FinalKey(x.F.Gear, x.F.Stance, x.F.Spell) == currentKey)
             && simmed.FirstOrDefault(x => FinalKey(x.F.Gear, x.F.Stance, x.F.Spell) == currentKey) is { C: not null } curSim)
             longList.Add(curSim);
+        int ordinaryLong = longList.Count;
+        if (explore)
+        {
+            var top = Enumerable.Range(0, sims.Length)
+                .Where(i => sims[i] is { Run.KillsPerHour: > 0, Run.EvadesPerHour: > 0 })
+                .OrderBy(i => sims[i]!.Run.DeathsPerHour > 0)
+                .ThenByDescending(i => sims[i]!.Run.EvadesPerHour).Take(3);
+            foreach (int i in top)
+                if (!longList.Any(x => ReferenceEquals(x.C, sims[i]))) longList.Add((sims[i]!, finals[i]));
+        }
         total = finals.Count + longList.Count;
         progress?.Invoke(new OptimizerProgress("simulating", finalsDone, total));
         var longSims = new (OptimizerCandidate? C, bool Current)[longList.Count];
@@ -747,13 +786,13 @@ public static class CombatOptimizer
                 var f = longList[i].F;
                 if (SimulateFinal(f, full: true) is { } c)
                 {
-                    var kept = DropIdleConsumables(c, f);
+                    var kept = DropIdleConsumables(c, f, i >= ordinaryLong);
                     longSims[i] = (kept, currentKey is not null && ReferenceEquals(kept, c) && FinalKey(f.Gear, f.Stance, f.Spell) == currentKey);
                 }
             }
             finally { progress?.Invoke(new OptimizerProgress("simulating", Interlocked.Increment(ref finalsDone), total)); }
         });
-        var ranked2 = longSims.Where(x => x.C is not null).OrderBy(x => x.C!, comparer).ToList();
+        var ranked2 = longSims.Take(ordinaryLong).Where(x => x.C is not null).OrderBy(x => x.C!, comparer).ToList();
         var best = ranked2.Select(x => x.C!).Where(c => Measure(c) > 0).Take(8).ToList();
         if (best.Count == 0 && ranked2.Count > 0)
             notes.Add(ranked.Count == 0 && darkness > 0
@@ -761,11 +800,15 @@ public static class CombatOptimizer
                 : "No loadout found wins a fight here: every one simulated died or got no kills.");
         if (best.Count > 0 && best[0].Run.DeathsPerHour > 0) notes.Add("Every loadout found dies in this fight (a single hit can kill between auto-eats).");
         if (ranked2.Count > 0 && ranked2[0].Current) notes.Add("Your current loadout is already the best one found.");
-        return new OptimizerResult(best, screened, finals.Count + longList.Count, notes, screenBest);
+        return new OptimizerResult(best, screened, finals.Count + longList.Count, notes, screenBest)
+        {
+            EvadeCandidates = [.. longSims.Skip(ordinaryLong).Select(x => x.C).OfType<OptimizerCandidate>()
+                .Where(c => c.Run.KillsPerHour > 0 && c.Run.EvadesPerHour > 0)],
+        };
 
         void Place(Dictionary<string, string> g, string slot, string id) => g[slot] = id;
 
-        OptimizerCandidate DropIdleConsumables(OptimizerCandidate c, (Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f)
+        OptimizerCandidate DropIdleConsumables(OptimizerCandidate c, (Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f, bool evades)
         {
             var gear = f.Gear;
             foreach (var key in gear.Keys.Where(k => k.StartsWith(ToolbeltPrefix) && !opts.Pinned.ContainsKey(k) && IsConsumableToolbelt(data, gear[k])).ToList())
@@ -773,7 +816,9 @@ public static class CombatOptimizer
                 var without = new Dictionary<string, string>(gear, StringComparer.Ordinal);
                 without.Remove(key);
                 if (SimulateFinal((without, f.Stance, f.Spell, f.Kph), full: true) is not { } bare) continue;
-                double with = Measure(c), plain = Measure(bare);
+                if (evades && !(bare.Run.KillsPerHour > 0)) continue;
+                double with = evades ? c.Run.EvadesPerHour : Measure(c);
+                double plain = evades ? bare.Run.EvadesPerHour : Measure(bare);
                 if (plain >= with * 0.99 && bare.Run.DeathsPerHour <= c.Run.DeathsPerHour) { c = bare; gear = without; }
             }
             return c;

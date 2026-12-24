@@ -1,4 +1,5 @@
 using Melvor.Calc;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Xunit.Abstractions;
 using Melvor.Core.Modifiers;
@@ -290,6 +291,35 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(0.1, crush.Chance, 9);
         Assert.True(crush.ToTarget);
         Assert.Empty(PlayerAppliers(mods, Gear("Slash", ("Weapon", "IronSword"))));
+    }
+
+    [GameDataFact]
+    public void Equipping_an_optimizer_candidate_and_reopening_it_give_the_same_seeded_effect_rolls()
+    {
+        var data = TestEnv.Data;
+        var loadout = Gear("Powerful", ("Weapon", "Rune2HThrowHammer"), ("RingSlot1", "PestilenceRing"));
+        var w = new WorldSnapshot();
+        var inputs = w.ModifierInputs(data) with
+        {
+            Astrology = w.Astrology.Add("MelvorBase:Terra", new([], ["MelvorBase:TerraMajor3"]))
+                .Add("MelvorBase:Syllia", new([], ["MelvorBase:SylliaMajor3", "MelvorBase:SylliaMajor4"])),
+        };
+        var worn = loadout.Equipment.Values.ToHashSet();
+        var equipped = PlayerModifiers.Build(data, inputs);
+        PlayerModifiers.AddEquipment(data, equipped, worn);
+        var reopened = PlayerModifiers.Build(data, inputs with { Worn = worn });
+        Assert.Contains(equipped.CombatEffects, e => e.Source.Kind == "Equipment");
+        Assert.Contains(equipped.CombatEffects, e => e.Source.Kind == "Astrology");
+        Assert.Equal(equipped.CombatEffects.Select(e => e.Key), reopened.CombatEffects.Select(e => e.Key));
+        var target = data.Get("Enemy", "MelvorBase:SavageDireWolf")!;
+        var input = new CombatSetupInput(data, Levels99(), loadout, equipped, target, null, null, BigHitAt: 140);
+        var expected = CombatFight.Summarize(input, 100, 8);
+        var actual = CombatFight.Summarize(input with { PlayerMods = reopened }, 100, 8);
+        Assert.True(expected.KillsPerHour > 0);
+        Assert.Equal(expected.KillsPerHour, actual.KillsPerHour);
+        Assert.Equal(expected.BigHitsPerHour, actual.BigHitsPerHour);
+        Assert.Equal(expected.EvadesPerHour, actual.EvadesPerHour);
+        Assert.Equal(expected.UsedPerHour, actual.UsedPerHour);
     }
 
     [GameDataFact]

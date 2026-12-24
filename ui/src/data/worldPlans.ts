@@ -103,7 +103,7 @@ export function combatTitle(result: WorldPlanResult): string {
 
 export function fightSetup(gear: OptimizeCandidate): string {
   const weapon = gear.items.find((item) => item.id === gear.equipment["MelvorBase:Weapon"]);
-  return [gear.stance.name, gear.spell?.name, weapon?.name].filter(Boolean).join(" · ");
+  return [gear.stance.name, gear.spell?.name, weapon?.name ?? "Unarmed"].filter(Boolean).join(" · ");
 }
 
 /** Where two plans differ, in plain sentences: the question, the first different step, the choices only one makes, the time. */

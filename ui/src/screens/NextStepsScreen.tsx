@@ -522,8 +522,20 @@ function PairProgress({ goals }: { goals: WorldPairGoal[] }) {
   );
 }
 
+const fightAmount = (n: number) => n > 0 && n < 0.01 ? "<0.01" : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+function FightRisk({ fight, name }: { fight?: WorldFight; name?: string }) {
+  const deaths = fight?.loadout?.deathsPerHour;
+  if (!deaths || deaths <= 0) return null;
+  return (
+    <p className="next-out" data-help="next.fightRisk">
+      {name && `${name} · `}{fightAmount(deaths)} simulated deaths per hour. Check the loadout and food before fighting.
+    </p>
+  );
+}
+
 function FightDetails({ fight, measure, goals }: { fight: WorldLoot | WorldFight; measure?: CombatMeasure; goals?: WorldPairGoal[] }) {
-  const amount = (n: number) => n > 0 && n < 0.01 ? "<0.01" : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  const amount = fightAmount;
   const item = (p: PlanQuantity) => `${amount(p.quantity)} × ${p.item.name}`;
   const loadout = "loadout" in fight ? fight.loadout : undefined;
   const drops = "target" in fight ? fight.otherDrops : fight.drops;
@@ -560,6 +572,8 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
   const completeCount = pairGoals?.filter((g) => g.progress >= g.max).length ?? 0;
   const alreadyDone = pairGoals ? completeCount === pairGoals.length : guild && guild.progress >= guild.max;
   const pairLabel = result.guildPair ? "tasks" : "goals";
+  const risk = result.stretches.find((s) => (s.fight?.loadout?.deathsPerHour ?? 0) > 0);
+  const evades = result.combat?.measure === "evades" || pairGoals?.some((g) => g.measure === "evades");
   const responses = result.confidence?.responses ?? [];
   const byLuck = result.confidence?.forked && result.confidence.responses !== undefined;
   const changes = useMemo(
@@ -619,6 +633,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             Out of reach: {result.outOfReach}
           </p>
         ) : null}
+        {risk && <FightRisk fight={risk.fight} name={risk.name} />}
         {result.next ? (
           <div className="next-do">
             <div className="next-do-k">Do this next</div>
@@ -668,7 +683,10 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           <div className="next-confidence">Combat estimates use average drop rates. Actual kills, supplies and time may vary.</div>
         )}
         {combat && result.reached && !alreadyDone && (
-          <div className="next-confidence">Combat estimates use average rates. Expand a fight to see the loadout, supplies, XP and loot.</div>
+          <div className="next-confidence">
+            Combat estimates use average rates. Expand a fight to see the loadout, supplies, XP and loot.
+            {evades && " Slower kills can give the enemy more chances to miss you between spawns."}
+          </div>
         )}
         {result.reached && result.combat?.trackingNote && <p className="planner-hint">{result.combat.trackingNote}</p>}
         {result.confidence && !combat && (!loot || result.confidence.forked) ? (
@@ -1028,7 +1046,12 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         {!complete && step?.kind === "run" && (
           <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
         )}
-        {!complete && fight && <FightDetails fight={fight} goals={goals} />}
+        {!complete && fight && (
+          <>
+            <FightRisk fight={fight} />
+            <FightDetails fight={fight} goals={goals} measure={track.combat?.measure} />
+          </>
+        )}
         <div className="next-do-sub">
           {!complete && <>{status} · {track.planHours != null && `${hrs(track.planHours)} left · `}</>}
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked

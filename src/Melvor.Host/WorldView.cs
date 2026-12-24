@@ -255,7 +255,7 @@ internal sealed class WorldView
             }
             if (drops || (fight is null && req.CombatSuppliers && !req.FreeInputs))
                 planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
-            var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
+            var rates = new WorldPlanRates(planner, new PlanRequestDto([]), combatResupply: fight is not null && !req.FreeInputs);
             if (fight is not null)
                 rates.PrepareTask(world, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
             var tools = new ToolbeltUpgrades(lk.Data);
@@ -416,17 +416,20 @@ internal sealed class WorldView
             : drops ? WorldCombat.DropPrefix + req.Item : WorldCombat.EnemyPrefix + req.Enemy;
         WorldGoal goal = fight is null ? new WorldGoal.Made(req.Item!, req.Quantity!.Value) : fight;
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
+        var rows = fight is null ? null : goal.Rows(rates, world, key);
+        if (rows is not null) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
-        var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
+        var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts, rows?.Count ?? 12);
         s = HorizonSearch.IncludeAlternatives(s, alts);
+        if (rows is not null) alts = WithGear(alts, rows);
         double best = s.Best.Reached ? s.Best.Hours : double.NaN;
         var e = task is not null ? task.Skill with { Name = tasks.Name(task.Id) } : drops ? lk.Ref("Item", req.Item!) : EnemyRef(req.Enemy!);
         var target = fight?.Target;
         string? outOfReach = s.Best.Reached ? null
-            : goal.Rows(rates, world, key).Count == 0 ? target?.Measure switch
+            : (rows ?? goal.Rows(rates, world, key)).Count == 0 ? target?.Measure switch
             {
                 null => "No accessible enemy yields this item with your current setup.",
                 "hits" => $"None of the loadouts checked produced a hit of at least {target.MinHit:N0} HP.",
@@ -455,8 +458,9 @@ internal sealed class WorldView
                 new WorldNextDto("done", "Both Guild tasks already complete", 0, ""), [], [], [], [], null, null, null, null,
                 world.Time.ToString("o"), 0, 0, false, GuildPair: new WorldGuildPairDto(guild, false, 0));
 
-        var rates = new WorldPlanRates(planner, new PlanRequestDto([]), pairResupply: !req.FreeInputs);
-        foreach (var target in pair.Goal.Searches)
+        var rates = new WorldPlanRates(planner, new PlanRequestDto([]), combatResupply: !req.FreeInputs);
+        // An evade search also populates the kill and damage choices for the same gear.
+        foreach (var target in pair.Goal.Searches.OrderByDescending(t => t.Measure == "evades"))
         {
             cancel.ThrowIfCancellationRequested();
             rates.PrepareTask(world, target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
@@ -475,13 +479,7 @@ internal sealed class WorldView
             blocked = $"The loadouts and supplies checked could not finish {string.Join(" and ", missing)}.";
         }
         var rows = pair.Goal.Rows(rates, world, pair.Key);
-        var alternatives = plan.Alternatives.Select(a =>
-        {
-            if (a.Step is SearchStep.Run r && rows.FirstOrDefault(x => x.RowId == r.RowId && x.Variant == r.Variant) is { } row
-                && planner.FightLoadout(row.FightLoadout) is { } gear)
-                return a with { Name = $"{a.Name} · {FightSetup(gear)}" };
-            return a;
-        }).DistinctBy(a => (a.Name, a.Hours, a.Reason)).ToList();
+        var alternatives = WithGear(plan.Alternatives, rows);
         bool tracking = best.Reached && pair.Goal.Trackable && Follow(save, world, rates, new AnyUpgrades(), pair.Key, plan.Goal, null,
             new RunnablePolicy(opts.Loop.IsFree), opts, s.Steps, cancel, pairGoals: pair.Goals);
         return new WorldPlanResultDto(pair.Mode, pair.Key, name, null, null, null, null, s.Baseline.Reached ? s.Baseline.Hours : null,
@@ -730,10 +728,9 @@ internal sealed class WorldView
             : t.Tracker.CombatGoal?.GuildTask is { } task ? tasks.Name(task.TaskId)
             : WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name
             : WorldCombat.DropOf(t.Skill) is { } item ? ItemName(item) : Skills.Name(EntityOf(t.Skill)!);
-        var pairedRun = t.PairGoals is not null && !t.Tracker.Complete ? t.Tracker.Run : null;
-        var step = pairedRun is null ? null : NextOf(pairedRun, t.Skill, t.PairGoals);
-        var nextFight = step?.Kind == "run" && pairedRun!.Merged().FirstOrDefault(s => s.Running) is { CombatAdvances: not null } next
-            ? Fight(next) : null;
+        var combatRun = !t.Tracker.Complete && (t.PairGoals is not null || t.Tracker.CombatGoal is not null) ? t.Tracker.Run : null;
+        var step = combatRun is null ? null : NextOf(combatRun, t.Skill, t.PairGoals);
+        var nextFight = step?.Kind == "run" && combatRun!.Merged().FirstOrDefault(s => s.Running) is { } next ? Fight(next) : null;
         var current = t.PairGoals is { } pair && t.Tracker.PairDone is { } counters
             ? pair.Select(g => g.At(counters[g.Id])).ToList() : null;
         var guild = CombatPair.GuildOnly(current);
@@ -783,8 +780,8 @@ internal sealed class WorldView
             });
         }
         var merged = run.Merged();
-        // Keep even short finishes for paired tasks so Following and the answer stop at the same counter.
-        int i0 = merged.ToList().FindIndex(s => s.Running && (goals is not null || s.To - s.From >= 1.0 / 3600));
+        // Keep short combat stretches so Following and the answer stop at the same supply or counter.
+        int i0 = merged.ToList().FindIndex(s => s.Running && (WorldCombat.IsTarget(key) || s.To - s.From >= 1.0 / 3600));
         if (i0 < 0) i0 = merged.ToList().FindIndex(s => s.Running);
         if (i0 < 0) return run.Reached ? new WorldNextDto("done", "Nothing: the goal is reached", 0, "") : null;
         var first = merged[i0];
@@ -815,15 +812,24 @@ internal sealed class WorldView
             _ => "the plan changes activity",
         };
         string what = Label(first, key);
-        if (goals is not null && first.CombatAdvances is not null && planner.FightLoadout(first.FightLoadout) is { } loadout)
+        if (WorldCombat.IsTarget(key) && planner.FightLoadout(first.FightLoadout) is { } loadout)
             what += " · " + FightSetup(loadout);
         return new WorldNextDto("run", what, to - first.From, until);
     }
 
+    private IReadOnlyList<Alternative> WithGear(IReadOnlyList<Alternative> alternatives, IReadOnlyList<PlanRow> rows) =>
+        alternatives.Select(a =>
+        {
+            if (a.Step is SearchStep.Run r && rows.FirstOrDefault(x => x.RowId == r.RowId && x.Variant == r.Variant) is { } row
+                && planner.FightLoadout(row.FightLoadout) is { } gear)
+                return a with { Name = $"{a.Name} · {FightSetup(gear)}" };
+            return a;
+        }).DistinctBy(a => (a.Name, a.Hours, a.Reason)).ToList();
+
     private static string FightSetup(OptimizeCandidateDto gear)
     {
         var weapon = gear.Equipment.GetValueOrDefault("MelvorBase:Weapon");
-        return string.Join(" · ", new[] { gear.Stance.Name, gear.Spell?.Name, gear.Items.FirstOrDefault(i => i.Id == weapon)?.Name }
+        return string.Join(" · ", new[] { gear.Stance.Name, gear.Spell?.Name, gear.Items.FirstOrDefault(i => i.Id == weapon)?.Name ?? "Unarmed" }
             .OfType<string>());
     }
 
