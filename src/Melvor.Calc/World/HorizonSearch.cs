@@ -415,7 +415,7 @@ public static class HorizonSearch
         WorldGoal.Xp x => x.Skill == entity ? r.XpPerHour : 0,
         WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
         WorldGoal.Actions => r.ActionsPerHour,
-        WorldGoal.Combat or GuildFights => r.FightProgressPerHour ?? 0,
+        WorldGoal.Combat or PairedFights => r.FightProgressPerHour ?? 0,
         WorldGoal.Made m => r.Gives.GetValueOrDefault(m.Item),
         _ => 0,
     };

@@ -70,7 +70,7 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
             return _drops.TryGetValue(item, out var rows) ? rows : _drops[item] = WorldCombat.DropRows(rates, item);
         if (WorldCombat.EnemyOf(skillKey) is { } enemy) return WorldCombat.EnemyRows(rates, enemy);
         // A task can only be searched through WorldGoal.Combat, with the proper restrictions.
-        if (skillKey.StartsWith(WorldCombat.TaskPrefix, StringComparison.Ordinal)) return [];
+        if (WorldCombat.IsTarget(skillKey)) return [];
         var xp = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var (k, v) in world.Xp) xp[k] = v.Value;
         if (rates.SkillEntity(skillKey) is null && WorldCombat.Entity(skillKey) is { } combat) return WorldCombat.Rows(rates, combat, xp);

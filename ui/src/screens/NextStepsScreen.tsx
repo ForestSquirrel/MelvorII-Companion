@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { iconUrl } from "../api/icons";
-import type { CombatMeasure, JobStatus, PlanQuantity, WorldAlt, WorldFight, WorldGuildTask, WorldLoot, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldThen, WorldTrack } from "../api/types";
+import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanQuantity, WorldAlt, WorldEnemyRequest, WorldFight,
+  WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldThen, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker } from "../components/IconPicker";
@@ -40,10 +41,72 @@ const guildSearch = (t: WorldGuildTask) => t.searchLimit < t.openEnemies
 const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
 const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : Math.abs(h) < 1 / 120 ? "same" : `${h > 0 ? "+" : "−"}${formatHours(Math.abs(h))}`);
 
+type FightChoice = WorldEnemyRequest & { minHit: number };
+const defaultFight: FightChoice = { measure: "kills", count: 100, minHit: 20 };
+const validFight = (f: FightChoice) => !!f.enemy && validCount(f.count) && (f.measure !== "hits" || validCount(f.minHit));
+const requestFight = (f: FightChoice): WorldEnemyRequest => ({ ...f, minHit: f.measure === "hits" ? f.minHit : undefined });
+
+function EnemyPicker({ enemies, stances, value, onChange, position }: {
+  enemies: EnemySummary[]; stances: CombatChoice[]; value: FightChoice; onChange: (choice: FightChoice) => void; position?: 1 | 2;
+}) {
+  const { enemy, measure, count, minHit, style, stance } = value;
+  const styles = [...new Set(stances.flatMap((s) => s.sub ? [s.sub] : []))];
+  const options = useMemo(() => enemies.map((e) => ({
+    id: e.id, name: e.name, icon: e.icon, sub: `Combat level ${e.combatLevel}`, group: e.areas[0] ?? "Elsewhere",
+  })), [enemies]);
+  const change = (patch: Partial<FightChoice>) => onChange({ ...value, ...patch });
+  const label = (name: string) => position === 2 ? `Second ${name.toLowerCase()}` : name;
+
+  return (
+    <div className="next-enemy">
+      <div className="field field--inline" data-help="next.enemy">
+        <span className="field-label">{position ? `Enemy ${position}` : "Enemy"}</span>
+        <IconPicker value={enemy} options={options} placeholder="Pick an enemy" onChange={(id) => change({ enemy: id })} />
+      </div>
+      <label className="field field--inline" data-help="next.measure">
+        <span className="field-label">Goal</span>
+        <Select aria-label={label("Combat goal")} value={measure} onChange={(v) => change({ measure: v as CombatMeasure })}>
+          <option value="kills">Kills</option>
+          <option value="damage">HP damage</option>
+          <option value="hits">Hits of at least…</option>
+          <option value="evades">Evades</option>
+        </Select>
+      </label>
+      {measure === "hits" && (
+        <label className="field field--inline" data-help="next.minHit">
+          <span className="field-label">Min HP per hit</span>
+          <input className="input next-num" type="number" min={1} aria-label={label("Min HP per hit")} value={minHit || ""}
+            onChange={(e) => change({ minHit: Number(e.target.value) })} />
+        </label>
+      )}
+      <label className="field field--inline" data-help="next.kills">
+        <span className="field-label">Target</span>
+        <input className="input next-target-count" type="number" min={1} aria-label={label("Target")} value={count || ""}
+          onChange={(e) => change({ count: Number(e.target.value) })} />
+      </label>
+      <label className="field field--inline" data-help="next.style">
+        <span className="field-label">Style</span>
+        <Select aria-label={label("Combat style")} value={style ?? ""} onChange={(v) =>
+          change({ style: String(v) || undefined, stance: v && !stances.some((s) => s.item.id === stance && s.sub === v) ? undefined : stance })}>
+          <option value="">Any style</option>
+          {styles.map((id) => <option key={id} value={id}>{id.split(":").pop()}</option>)}
+        </Select>
+      </label>
+      <label className="field field--inline" data-help="next.stance">
+        <span className="field-label">Stance</span>
+        <Select aria-label={label("Attack stance")} value={stance ?? ""} onChange={(v) => change({ stance: String(v) || undefined })}>
+          <option value="">Any stance</option>
+          {stances.filter((s) => !style || s.sub === style).map((s) => <option key={s.item.id} value={s.item.id}>{s.item.name}</option>)}
+        </Select>
+      </label>
+    </div>
+  );
+}
+
 const commonFights = (count: number) => count === 1 ? "1 possible shared enemy" : count > 0 ? `${count} possible shared enemies` : "Separate fights";
 
-function GuildPicker({ tasks, loading, value, onChange, first, paired }: {
-  tasks?: WorldGuildTask[]; loading: boolean; value?: string; onChange: (id?: string) => void; first?: string; paired?: boolean;
+function GuildPicker({ tasks, loading, value, onChange, first, paired, second }: {
+  tasks?: WorldGuildTask[]; loading: boolean; value?: string; onChange: (id?: string) => void; first?: string; paired?: boolean; second?: boolean;
 }) {
   const [skill, setSkill] = useState("");
   const guilds = useMemo(() => [...new Map(tasks?.filter((t) => t.id !== first).map((t) => [t.skill.id, t.skill.name]))], [tasks, first]);
@@ -65,7 +128,7 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired }: {
     <div className="next-guild">
       <label className="field field--inline" data-help="next.guildSkill">
         <span className="field-label">Guild</span>
-        <Select aria-label={first ? "Second Mastery Guild skill" : "Mastery Guild skill"} value={selected} onChange={(v) => {
+        <Select aria-label={second ? "Second Mastery Guild skill" : "Mastery Guild skill"} value={selected} onChange={(v) => {
           setSkill(String(v));
           onChange(undefined);
         }}>
@@ -74,7 +137,7 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired }: {
         </Select>
       </label>
       <div className="field field--inline next-guild-task" data-help="next.guildTask">
-        <span className="field-label">{first ? "Task 2" : paired ? "Task 1" : "Task"}</span>
+        <span className="field-label">{second ? "Task 2" : paired ? "Task 1" : "Task"}</span>
         <IconPicker value={value} options={options} onChange={onChange} disabled={!options.length || (!!first && loading && !value)}
           placeholder={loading && (!tasks || first) ? "Loading tasks…" : first ? "Pick a different task" : "Pick an unfinished combat task"} />
       </div>
@@ -92,26 +155,30 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
   const skills = useFetch(hostConnected ? api.worldSkills : null, "world-skills");
   const [mode, setMode] = useState<WorldPlanRequest["mode"]>("goal");
   const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
-  const [enemy, setEnemy] = useState<string>();
-  const [measure, setMeasure] = useState<CombatMeasure>("kills");
-  const [count, setCount] = useState(100);
-  const [minHit, setMinHit] = useState(20);
-  const [style, setStyle] = useState("");
-  const [stance, setStance] = useState("");
-  const wantsFight = hostConnected && mode === "kills";
-  const setup = useFetch(wantsFight ? () => api.combatSetup({}) : null, wantsFight ? "world-combat" : "");
-  const stances = setup.value?.allStances ?? [];
-  const styles = [...new Set(stances.flatMap((s) => s.sub ? [s.sub] : []))];
-  const invalidFight = !enemy || !validCount(count) || (measure === "hits" && !validCount(minHit));
+  const [primary, setPrimary] = useState(defaultFight);
+  const [secondary, setSecondary] = useState(defaultFight);
+  const [extra, setExtra] = useState<"task" | "kills">();
   const [taskId, setTaskId] = useState<string>();
-  const [paired, setPaired] = useState(false);
   const [secondTaskId, setSecondTaskId] = useState<string>();
-  const wantsTask = hostConnected && mode === "task";
-  const withTaskId = paired ? taskId : undefined;
+  const manual = [...(mode === "kills" ? [primary] : []), ...(extra === "kills" ? [secondary] : [])];
+  const wantsFight = hostConnected && manual.length > 0;
+  const setup = useFetch(wantsFight ? () => api.combatSetup({}) : null, wantsFight ? "world-combat" : "");
+  const picker = { enemies: enemies.value ?? [], stances: setup.value?.allStances ?? [] };
+  const wantsTask = hostConnected && (mode === "task" || extra === "task");
+  const withTaskId = mode === "task" && extra === "task" ? taskId : undefined;
   const tasks = useFetch(wantsTask ? () => api.worldCombatTasks(withTaskId) : null, wantsTask ? `world-tasks-${saveReadAt}-${withTaskId ?? ""}` : "");
-  const task = tasks.value?.find((t) => t.id === taskId);
-  const second = paired ? tasks.value?.find((t) => t.id === secondTaskId && t.id !== taskId) : undefined;
-  const invalidTask = !task || !!task.unavailable || !!tasks.error || (paired && (!second || !!second.unavailable));
+  const task = mode === "task" ? tasks.value?.find((t) => t.id === taskId) : undefined;
+  const second = extra === "task" ? tasks.value?.find((t) => t.id === secondTaskId && t.id !== withTaskId) : undefined;
+  const invalidTask = (mode === "task" && (!task || !!task.unavailable)) || (extra === "task" && (!second || !!second.unavailable))
+    || (wantsTask && !!tasks.error);
+  const estimate = manual.some((f) => f.measure === "hits" || f.style || f.stance);
+  const pairWith = (kind?: "task" | "kills") => {
+    setExtra(kind);
+    setSecondTaskId(undefined);
+    if (kind === "kills") setSecondary(mode === "kills"
+      ? { ...defaultFight, enemy: primary.enemy, measure: primary.measure === "kills" ? "damage" : "kills" }
+      : defaultFight);
+  };
   const drops = useFetch(hostConnected ? api.worldDrops : null, hostConnected ? "world-drops" : "");
   const [item, setItem] = useState<string>();
   const [quantity, setQuantity] = useState(100);
@@ -140,13 +207,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
 
   const ask = () => {
     const options = { luck, freeInputs: free, combatSuppliers: skilling && !free && fight };
+    const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
     let req: WorldPlanRequest;
     switch (mode) {
       case "goal": req = { mode, skill, targetLevel: goalLevel, ...options, then: then.length ? then : undefined }; break;
-      case "task": req = { mode, taskId, secondTaskId: second?.id, ...options }; break;
-      case "kills":
-        req = { mode, enemy, measure, count, minHit: measure === "hits" ? minHit : undefined, style: style || undefined, stance: stance || undefined, ...options };
-        break;
+      case "task": req = { mode, taskId, ...other, ...options }; break;
+      case "kills": req = { mode, ...requestFight(primary), ...other, ...options }; break;
       case "drops": req = { mode, item, quantity, ...options }; break;
       case "advance": req = { mode, hours, ...options, goals }; break;
     }
@@ -216,7 +282,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
                 role="radio"
                 aria-checked={mode === v}
                 className={mode === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
-                onClick={() => setMode(v)}
+                onClick={() => { if (v !== mode) { setMode(v); pairWith(); } }}
               >
                 {label}
               </button>
@@ -253,80 +319,34 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
                 />
               </label>
             </>
-          ) : mode === "kills" ? (
+          ) : mode === "kills" || mode === "task" ? (
             <>
-              <div className="field field--inline" data-help="next.enemy">
-                <span className="field-label">Enemy</span>
-                <IconPicker
-                  value={enemy}
-                  placeholder="Pick an enemy"
-                  options={(enemies.value ?? []).map((e) => ({
-                    id: e.id,
-                    name: e.name,
-                    icon: e.icon,
-                    sub: `Combat level ${e.combatLevel}`,
-                    group: e.areas[0] ?? "Elsewhere",
-                  }))}
-                  onChange={setEnemy}
-                />
-              </div>
-              <label className="field field--inline" data-help="next.measure">
-                <span className="field-label">Goal</span>
-                <Select aria-label="Combat goal" value={measure} onChange={(v) => setMeasure(v as CombatMeasure)}>
-                  <option value="kills">Kills</option>
-                  <option value="damage">HP damage</option>
-                  <option value="hits">Hits of at least…</option>
-                  <option value="evades">Evades</option>
-                </Select>
-              </label>
-              {measure === "hits" && (
-                <label className="field field--inline" data-help="next.minHit">
-                  <span className="field-label">Min HP per hit</span>
-                  <input className="input next-num" type="number" min={1} value={minHit || ""} onChange={(e) => setMinHit(Number(e.target.value))} />
-                </label>
+              {mode === "kills" ? (
+                <EnemyPicker {...picker} value={primary} onChange={setPrimary} position={extra ? 1 : undefined} />
+              ) : (
+                <GuildPicker tasks={tasks.value} loading={tasks.loading} value={taskId} paired={!!extra} onChange={(id) => {
+                  setTaskId(id);
+                  setSecondTaskId(undefined);
+                }} />
               )}
-              <label className="field field--inline" data-help="next.kills">
-                <span className="field-label">Target</span>
-                <input
-                  className="input next-target-count"
-                  type="number"
-                  min={1}
-                  value={count || ""}
-                  onChange={(e) => setCount(Number(e.target.value))}
-                />
-              </label>
-              <label className="field field--inline" data-help="next.style">
-                <span className="field-label">Style</span>
-                <Select aria-label="Combat style" value={style} onChange={(v) => {
-                  setStyle(String(v));
-                  if (v && !stances.some((s) => s.item.id === stance && s.sub === v)) setStance("");
-                }}>
-                  <option value="">Any style</option>
-                  {styles.map((id) => <option key={id} value={id}>{id.split(":").pop()}</option>)}
-                </Select>
-              </label>
-              <label className="field field--inline" data-help="next.stance">
-                <span className="field-label">Stance</span>
-                <Select aria-label="Attack stance" value={stance} onChange={(v) => setStance(String(v))}>
-                  <option value="">Any stance</option>
-                  {stances.filter((s) => !style || s.sub === style).map((s) => <option key={s.item.id} value={s.item.id}>{s.item.name}</option>)}
-                </Select>
-              </label>
-            </>
-          ) : mode === "task" ? (
-            <>
-              <GuildPicker tasks={tasks.value} loading={tasks.loading} value={taskId} paired={paired} onChange={(id) => {
-                setTaskId(id);
-                setSecondTaskId(undefined);
-              }} />
-              {paired && task && !task.unavailable && (
-                <GuildPicker key={task.id} tasks={tasks.value} loading={tasks.loading} value={secondTaskId} onChange={setSecondTaskId} first={task.id} />
+              {extra === "kills" && <EnemyPicker {...picker} value={secondary} onChange={setSecondary} position={2} />}
+              {extra === "task" && (mode === "kills" || (task && !task.unavailable)) && (
+                <GuildPicker key={withTaskId ?? "guild"} tasks={tasks.value} loading={tasks.loading} value={secondTaskId}
+                  onChange={setSecondTaskId} first={withTaskId} second />
               )}
-              {(paired || (task && !task.unavailable)) && (
-                <button type="button" className="btn btn--ghost btn--small" data-help="next.guildPair" aria-pressed={paired}
-                  onClick={() => { setPaired(!paired); setSecondTaskId(undefined); }}>
-                  {paired ? "Remove second task" : "Add a second task"}
+              {extra ? (
+                <button type="button" className="btn btn--ghost btn--small" data-help="next.combatPair" onClick={() => pairWith()}>
+                  {extra === "task" && mode === "task" ? "Remove second task" : "Remove second goal"}
                 </button>
+              ) : (mode === "kills" ? validFight(primary) : task && !task.unavailable) && (
+                <>
+                  <button type="button" className="btn btn--ghost btn--small" data-help="next.combatPair" onClick={() => pairWith("kills")}>
+                    {mode === "kills" ? "Add a second enemy goal" : "Add an enemy goal"}
+                  </button>
+                  <button type="button" className="btn btn--ghost btn--small" data-help="next.guildPair" onClick={() => pairWith("task")}>
+                    {mode === "kills" ? "Add a Guild task" : "Add a second task"}
+                  </button>
+                </>
               )}
             </>
           ) : mode === "drops" ? (
@@ -372,7 +392,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
             </label>
           )}
           <button type="button" className="btn btn--primary" data-help="next.go"
-            disabled={running || (mode === "kills" && invalidFight) || (mode === "drops" && !item) || (mode === "task" && invalidTask)}
+            disabled={running || manual.some((f) => !validFight(f)) || invalidTask || (mode === "drops" && !item)}
             onClick={ask}>
             {running ? "Planning…" : "Plan"}
           </button>
@@ -396,7 +416,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
               ? tasks.loading ? "Reading Guild progress…" : taskId ? "This task is no longer unfinished. Choose another task."
               : tasks.value?.length ? "Search by skill or requirement. Select a grey task to see why it is unavailable."
               : "No unfinished combat tasks."
-              : !paired ? `${formatNumber(task.max - task.progress)} ${units[task.measure]} left. ${guildSearch(task)} Following uses the Guild's saved progress.`
+              : extra !== "task" ? `${formatNumber(task.max - task.progress)} ${units[task.measure]} left. ${guildSearch(task)} Following uses the Guild's saved progress.`
               : tasks.loading ? "Checking for shared fights…"
               : !second ? secondTaskId ? "The second task is no longer unfinished. Choose another or remove it."
               : "Choose another task. Possible shared fights appear first."
@@ -404,13 +424,22 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
               : "These tasks need separate fights. The plan compares both orders using the same supplies.")}
           </p>
         )}
-        {mode === "kills" && (
+        {mode === "kills" && extra === "task" && (
+          <p className="planner-hint" aria-live="polite">
+            {tasks.error ?? second?.unavailable ?? (second
+              ? `${formatNumber(second.max - second.progress)} ${units[second.measure]} left on the Guild task. ${guildSearch(second)}`
+              : tasks.loading ? "Reading Guild progress…" : secondTaskId ? "Choose another unfinished task or remove the second goal."
+              : "Pick a Guild task. A compatible fight can advance both goals.")}
+          </p>
+        )}
+        {!!manual.length && (
           <p className="planner-hint">
-            {enemies.error ?? setup.error ?? (measure === "hits" || style || stance
+            {enemies.error ?? setup.error ?? (estimate
               ? "Estimate only. A hit threshold, style or stance prevents automatic tracking from saves."
-              : `Counts ${units[measure]} against this enemy from the starting save.`)}
-            {measure === "damage" || measure === "hits" ? " Only HP removed counts. Wards and overkill are excluded." : null}
-            {measure === "evades" && " Each enemy attack that misses you counts once."}
+              : extra ? "Enemy goals count from this save. A shared fight uses supplies once."
+              : `Counts ${units[primary.measure]} against this enemy from the starting save.`)}
+            {manual.some((f) => f.measure === "damage" || f.measure === "hits") && " Only HP removed counts. Wards and overkill are excluded."}
+            {manual.some((f) => f.measure === "evades") && " Each enemy attack that misses you counts once."}
           </p>
         )}
         {running && (job.status?.phase === "fighting" ? (
@@ -445,6 +474,7 @@ function DropAdvice({ responses }: { responses: WorldResponse[] }) {
 }
 
 function planTitle(result: WorldPlanResult): string {
+  if (result.combatPair) return result.combatPair.goals.map((g) => g.name).join(" + ");
   switch (result.mode) {
     case "kills": return combatTitle(result);
     case "task": return `Guild · ${result.skillName}`;
@@ -456,33 +486,52 @@ function planTitle(result: WorldPlanResult): string {
   }
 }
 
-function GuildProgress({ tasks }: { tasks: WorldGuildTask[] }) {
+const guildGoal = (t: WorldGuildTask): WorldPairGoal => ({
+  id: t.id, name: t.label, progress: t.progress, max: t.max, measure: t.measure, guild: t,
+});
+
+function PairProgress({ goals }: { goals: WorldPairGoal[] }) {
+  const guildOnly = goals.every((g) => g.guild);
   return (
     <ol className="next-guild-progress" data-help="next.guildProgress">
-      {tasks.map((t, i) => (
-        <li key={t.id}>
-          <div className="next-guild-label">
-            {t.skill.icon && <img className="planner-step-icon" src={iconUrl(t.skill.icon)} alt="" />}
-            <strong>Task {i + 1} · {t.skill.name}</strong>
-            <span>{t.progress >= t.max ? "Complete" : guildProgress(t)}</span>
-          </div>
-          <div>{t.label}</div>
-          <div className="planner-hint">{t.category} · {t.points} Guild {t.points === 1 ? "point" : "points"}</div>
-        </li>
-      ))}
+      {goals.map((g, i) => {
+        const ref = g.guild?.skill ?? g.enemy;
+        const c = g.combat;
+        return (
+          <li key={g.id}>
+            <div className="next-guild-label">
+              {ref?.icon && <img className="planner-step-icon" src={iconUrl(ref.icon)} alt="" />}
+              <strong>{guildOnly ? "Task" : "Goal"} {i + 1} · {ref?.name}</strong>
+              <span>{g.progress >= g.max ? "Complete" : `${formatNumber(g.progress)} / ${formatNumber(g.max)} ${units[g.measure]}`}</span>
+            </div>
+            {g.guild ? (
+              <>
+                <div>{g.guild.label}</div>
+                <div className="planner-hint">{g.guild.category} · {g.guild.points} Guild {g.guild.points === 1 ? "point" : "points"}</div>
+              </>
+            ) : c && (
+              <>
+                <div>{[c.minHit && `At least ${formatNumber(c.minHit)} HP per hit`, c.style, c.stance].filter(Boolean).join(" · ") || "Any style or stance"}</div>
+                <div className="planner-hint">{c.trackingNote ?? "Counts from the starting save"}</div>
+              </>
+            )}
+          </li>
+        );
+      })}
     </ol>
   );
 }
 
-function FightDetails({ fight, measure, tasks }: { fight: WorldLoot | WorldFight; measure?: CombatMeasure; tasks?: WorldGuildTask[] }) {
+function FightDetails({ fight, measure, goals }: { fight: WorldLoot | WorldFight; measure?: CombatMeasure; goals?: WorldPairGoal[] }) {
   const amount = (n: number) => n > 0 && n < 0.01 ? "<0.01" : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
   const item = (p: PlanQuantity) => `${amount(p.quantity)} × ${p.item.name}`;
   const loadout = "loadout" in fight ? fight.loadout : undefined;
   const drops = "target" in fight ? fight.otherDrops : fight.drops;
   const progress = "target" in fight ? item(fight.target)
     : measure && measure !== "kills" && fight.progress != null ? `${amount(fight.progress)} ${units[measure]}` : undefined;
-  const advances = "guildAdvances" in fight ? fight.guildAdvances : undefined;
-  const credits = tasks?.flatMap((t, i) => advances?.[t.id] ? [`Task ${i + 1} +${amount(advances[t.id])} ${units[t.measure]}`] : []);
+  const advances = "target" in fight ? undefined : fight.combatAdvances ?? fight.guildAdvances;
+  const label = goals?.every((g) => g.guild) ? "Task" : "Goal";
+  const credits = goals?.flatMap((t, i) => advances?.[t.id] ? [`${label} ${i + 1} +${amount(advances[t.id])} ${units[t.measure]}`] : []);
   return (
     <details className="next-loot" data-help="next.loot">
       <summary>
@@ -506,9 +555,11 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
   const loot = result.mode === "drops" || result.stretches.some((s) => s.loot);
   const combat = result.mode === "kills" || result.mode === "task";
   const guild = result.guildTask;
-  const pair = result.guildPair;
-  const completeCount = pair?.tasks.filter((t) => t.progress >= t.max).length ?? 0;
-  const alreadyDone = pair ? completeCount === pair.tasks.length : guild && guild.progress >= guild.max;
+  const pair = result.combatPair ?? result.guildPair;
+  const pairGoals = result.combatPair?.goals ?? result.guildPair?.tasks.map(guildGoal);
+  const completeCount = pairGoals?.filter((g) => g.progress >= g.max).length ?? 0;
+  const alreadyDone = pairGoals ? completeCount === pairGoals.length : guild && guild.progress >= guild.max;
+  const pairLabel = result.guildPair ? "tasks" : "goals";
   const responses = result.confidence?.responses ?? [];
   const byLuck = result.confidence?.forked && result.confidence.responses !== undefined;
   const changes = useMemo(
@@ -534,10 +585,10 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         <div className="planner-card-head">
           <h3>
             {result.skillIcon ? <img className="planner-step-icon" src={iconUrl(result.skillIcon)} alt="" /> : null}
-            {pair ? "Two Guild tasks" : planTitle(result)}
+            {result.guildPair ? "Two Guild tasks" : result.combatPair ? "Two combat goals" : planTitle(result)}
           </h3>
         </div>
-        {pair && <GuildProgress tasks={pair.tasks} />}
+        {pairGoals && <PairProgress goals={pairGoals} />}
         {guild && (
           <p className="planner-hint">
             {guildDetails(guild)} · {guildProgress(guild)} at the start
@@ -607,10 +658,10 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         </div>
         {pair && result.reached && !alreadyDone && (
           <div className="next-confidence" data-help="next.guildSharing">
-            {completeCount ? "One task is already complete. The estimate covers the remaining task."
-              : pair.sharedHours > 0 ? `${hrs(pair.sharedHours)} of fighting counts toward both tasks. Supplies, XP and loot count once.`
+            {completeCount ? "One Guild task is already complete. The estimate covers the remaining goal."
+              : pair.sharedHours > 0 ? `${hrs(pair.sharedHours)} of fighting counts toward both ${pairLabel}. Supplies, XP and loot count once.`
               : pair.canShare ? "The search found a shared fight, but separate fights were at least as fast."
-              : "No loadout checked could advance both tasks at once. The plan uses separate fights."}
+              : `No loadout checked could advance both ${pairLabel} at once. The plan uses separate fights.`}
           </div>
         )}
         {loot && result.reached && (
@@ -677,7 +728,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
                     {s.kind === "run" || s.kind === "detour" || s.kind === "get" ? s.name : "nothing (stalled)"}
                     {s.online ? "" : " · away"}
                     {s.loot && <FightDetails key={s.rowId} fight={s.loot} />}
-                    {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} tasks={pair?.tasks} />}
+                    {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} goals={pairGoals} />}
                   </td>
                   <td>{s.rowId?.startsWith("enemy:") && "HP "}{s.kind === "get" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
                   <td className="num">{s.kind === "run" ? formatNumber(Math.round(s.xpPerHour)) : ""}</td>
@@ -930,7 +981,10 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
   }, [refresh]);
   if (!track?.tracking) return null;
   const complete = track.status === "complete";
-  const goal = track.guildTasks ? "Two Guild tasks" : track.combat
+  const goals = track.combatGoals ?? track.guildTasks?.map(guildGoal);
+  const step = track.combatStep ?? track.guildStep;
+  const fight = track.combatFight ?? track.guildFight;
+  const goal = track.guildTasks ? "Two Guild tasks" : track.combatGoals ? "Two combat goals" : track.combat
     ? `${track.skillName} · ${formatNumber(track.combat.done)} / ${formatNumber(track.combat.target)} ${units[track.combat.measure]}`
     : track.targetKills != null
       ? `${track.skillName} · ${formatNumber(track.killsDone ?? 0)} / ${formatNumber(track.targetKills)} kills`
@@ -967,14 +1021,14 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
           {complete ? "Dismiss" : "Stop following"}
         </button>
       </div>
-      {track.guildTasks && <GuildProgress tasks={track.guildTasks} />}
+      {goals && <PairProgress goals={goals} />}
       <div className="next-do">
         <div className="next-do-k">{complete ? "Result" : "Now"}</div>
-        <div className="next-do-v">{complete ? "Goal reached" : track.guildStep?.what ?? track.next ?? "—"}</div>
-        {!complete && track.guildStep?.kind === "run" && (
-          <div className="next-do-sub">About {hrs(track.guildStep.untilHours)}, until {track.guildStep.until}</div>
+        <div className="next-do-v">{complete ? "Goal reached" : step?.what ?? track.next ?? "—"}</div>
+        {!complete && step?.kind === "run" && (
+          <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
         )}
-        {!complete && track.guildFight && <FightDetails fight={track.guildFight} tasks={track.guildTasks} />}
+        {!complete && fight && <FightDetails fight={fight} goals={goals} />}
         <div className="next-do-sub">
           {!complete && <>{status} · {track.planHours != null && `${hrs(track.planHours)} left · `}</>}
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked

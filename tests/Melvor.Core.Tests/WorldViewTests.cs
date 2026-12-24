@@ -281,6 +281,44 @@ public class WorldViewTests(ITestOutputHelper output)
     }
 
     [SaveFact]
+    public void Manual_pairs_follow_both_goals_and_an_estimate_keeps_the_tracked_pair()
+    {
+        var (w, watch) = Setup();
+        using var _ = watch;
+        const string enemy = "MelvorBase:Golbin";
+        var second = new WorldEnemyRequestDto(enemy, "damage", 400);
+        var req = new WorldPlanRequestDto("kills", Enemy: enemy, Count: 10, SecondFight: second);
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Reached, result.OutOfReach);
+        Assert.True(result.Tracking);
+        var pair = Assert.IsType<WorldCombatPairDto>(result.CombatPair);
+        Assert.Null(result.GuildPair);
+        Assert.Null(result.Combat);
+        Assert.True(pair.CanShare && pair.SharedHours > 0);
+        var fights = result.Stretches.Select(s => s.Fight).OfType<WorldFightDto>().ToList();
+        Assert.Equal(20, fights.Sum(f => f.Kills), 6);
+        Assert.All(fights, f => Assert.Null(f.GuildAdvances));
+        foreach (var g in pair.Goals)
+        {
+            Assert.Equal(0, g.Progress);
+            Assert.Equal(g.Max, fights.Sum(f => f.CombatAdvances!.GetValueOrDefault(g.Id)), 7);
+        }
+        var tracked = w.Track();
+        Assert.Equal(pair.Goals, tracked.CombatGoals);
+        Assert.Null(tracked.GuildTasks);
+        Assert.Equal(result.Next, tracked.CombatStep);
+        Assert.Equal(result.BestHours!.Value, tracked.PlanHours!.Value, 7);
+        Assert.Contains("Goal 1", result.Next!.Until);
+        Assert.NotNull(tracked.CombatFight!.Loadout);
+
+        var estimate = Wait(w, w.Start(req with { SecondFight = new WorldEnemyRequestDto(enemy, "hits", 10, 1) }));
+        Assert.True(estimate.Reached, estimate.OutOfReach);
+        Assert.False(estimate.Tracking);
+        Assert.NotNull(estimate.CombatPair!.Goals[1].Combat!.TrackingNote);
+        Assert.Equal(pair.Goals, w.Track().CombatGoals);
+    }
+
+    [SaveFact]
     public void A_damage_plan_follows_the_save_and_a_hit_estimate_does_not_replace_it()
     {
         var (w, watch) = Setup();

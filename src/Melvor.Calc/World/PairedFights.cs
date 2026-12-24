@@ -4,21 +4,22 @@ using Melvor.Core.Progress;
 namespace Melvor.Calc.World;
 
 /// <summary>
-/// Two Guild counters on one timeline. The search can choose any eligible loadout, including one
-/// optimized for the intersection. Each damage, kill or evade rate is tested against both tasks.
+/// Two combat goals on one timeline. The search can choose any eligible loadout, including one
+/// optimized for the intersection. Each damage, kill or evade rate is tested against both goals.
 /// </summary>
-public sealed record GuildFights : WorldGoal
+public sealed record PairedFights : WorldGoal
 {
     public IReadOnlyList<Combat> Tasks { get; private init; }
     public IReadOnlyList<CombatTarget> Searches { get; }
     private bool Separate { get; init; }
     private bool Ordered { get; init; }
 
-    public GuildFights(Combat first, Combat second)
+    public PairedFights(Combat first, Combat second)
     {
-        if (first.GuildTask?.TaskId != first.Target.GoalId || second.GuildTask?.TaskId != second.Target.GoalId ||
+        if (first.GuildTask is { } a && a.TaskId != first.Target.GoalId ||
+            second.GuildTask is { } b && b.TaskId != second.Target.GoalId ||
             first.Target.GoalId == second.Target.GoalId)
-            throw new ArgumentException("Choose two distinct combat Guild tasks.");
+            throw new ArgumentException("Each combat goal needs a distinct counter ID.");
         Tasks = [first, second];
         var searches = Tasks.Where(t => t.Target.Need > 0).Select(t => t.Target).ToList();
         if (searches.Count == 2)
@@ -80,18 +81,18 @@ public sealed record GuildFights : WorldGoal
     }
 
     // Both comparisons can pick any of the same loadouts, including one found for a different threshold.
-    internal GuildFights InOrder(bool reverse, bool separate) => this with
+    internal PairedFights InOrder(bool reverse, bool separate) => this with
     {
         Tasks = reverse ? [Tasks[1], Tasks[0]] : Tasks,
         Ordered = true,
         Separate = separate,
     };
 
-    public bool Complete(WorldSnapshot save) => Tasks.All(t => t.GuildTask!.Read(save.GuildTasks) >= t.Total);
+    public bool Trackable => Tasks.All(t => t.GuildTask is not null || WorldCombat.Counter(t.Target) is not null);
 
-    internal GuildFights Remaining(WorldSnapshot save) => this with
+    internal PairedFights Remaining(Func<Combat, double> done) => this with
     {
-        Tasks = [.. Tasks.Select(t => t.Remaining(t.GuildTask!.Read(save.GuildTasks)))],
+        Tasks = [.. Tasks.Select(t => t.Remaining(done(t)))],
     };
 
     // Inheritance is applied once on load. During play the game advances each active goal by
@@ -101,19 +102,22 @@ public sealed record GuildFights : WorldGoal
         var counters = save.GuildTasks;
         foreach (var t in Tasks)
         {
+            if (t.GuildTask is not { } guild) continue;
             var id = t.Target.GoalId;
-            double done = t.GuildTask!.Read(save.GuildTasks);
+            double done = guild.Read(save.GuildTasks);
             counters = counters.SetItem(id, new SavedMasteryTask(done, done >= t.Total, counters.GetValueOrDefault(id)?.TriggerMet ?? false));
         }
-        return save with { GuildTasks = counters };
+        // Manual targets are remaining amounts for this run. They never write the game's lifetime statistics.
+        return save with { GuildTasks = counters, CombatProgress = WorldSnapshot.Empty<double>() };
     }
 
-    private static double Left(WorldSnapshot w, Combat t) =>
-        Math.Max(0, t.Total - (w.GuildTasks.GetValueOrDefault(t.Target.GoalId)?.Progress ?? 0));
+    public static double Left(WorldSnapshot w, Combat t) => Math.Max(0, t.Total - (t.GuildTask is null
+        ? w.CombatProgress.GetValueOrDefault(t.Target.GoalId)
+        : w.GuildTasks.GetValueOrDefault(t.Target.GoalId)?.Progress ?? 0));
 
     internal bool Reached(WorldSnapshot w) => Tasks.All(t => Left(w, t) <= 1e-9);
 
-    /// <summary>Active counters' hourly rates in their own units. A supplier never earns Guild credit.</summary>
+    /// <summary>Active counters' hourly rates in their own units. A supplier never earns goal credit.</summary>
     internal IEnumerable<(Combat Task, double Left, double Rate)> Rates(WorldSnapshot w, PlanRow row)
     {
         if (row.Skill is not null || row.FightConfig is not { } config) yield break;
@@ -153,6 +157,7 @@ public sealed record GuildFights : WorldGoal
     {
         var advances = new Dictionary<string, double>(StringComparer.Ordinal);
         var counters = w.GuildTasks;
+        var manual = w.CombatProgress;
         foreach (var (task, left, rate) in Rates(w, row))
         {
             string id = task.Target.GoalId;
@@ -160,6 +165,11 @@ public sealed record GuildFights : WorldGoal
             if (left - amount <= 1e-9) amount = left;
             if (amount <= 0) continue;
             advances[id] = amount;
+            if (task.GuildTask is null)
+            {
+                manual = manual.SetItem(id, amount == left ? task.Total : manual.GetValueOrDefault(id) + amount);
+                continue;
+            }
             var old = counters[id];
             counters = counters.SetItem(id, old with
             {
@@ -167,6 +177,6 @@ public sealed record GuildFights : WorldGoal
                 GoalComplete = amount == left,
             });
         }
-        return (w with { GuildTasks = counters }, advances);
+        return (w with { GuildTasks = counters, CombatProgress = manual }, advances);
     }
 }

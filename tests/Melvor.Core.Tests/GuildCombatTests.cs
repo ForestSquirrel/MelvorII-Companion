@@ -134,6 +134,45 @@ public class GuildCombatTests
     }
 
     [GameDataFact]
+    public void Pair_requests_resolve_each_goal_separately_and_reject_ambiguous_or_invalid_seconds()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var tasks = new WorldCombatTasks(lk, Mastery(lk));
+        const string guild = "MelvorBase:AttackTask13", enemy = "MelvorBase:Golbin";
+        var world = new WorldSnapshot();
+        var second = new WorldEnemyRequestDto(enemy, "damage", 120);
+        var request = new WorldPlanRequestDto("kills", Enemy: enemy, Kills: 6, SecondFight: second);
+        var pair = tasks.ResolvePair(world, request);
+        Assert.True(pair.Goal.Trackable);
+        Assert.StartsWith(WorldCombat.PairPrefix, pair.Key);
+        Assert.Equal(["manual:1", "manual:2"], pair.Goals.Select(g => g.Id));
+        Assert.Equal([6.0, 120.0], pair.Goals.Select(g => g.Max));
+        Assert.Equal(["kills", "damage"], pair.Goals.Select(g => g.Measure));
+        Assert.All(pair.Goals, g => Assert.Equal(enemy, g.Enemy!.Id));
+        var restricted = tasks.ResolvePair(world, request with { SecondFight = second with { Stance = "MelvorBase:Powerful" } });
+        Assert.False(restricted.Goal.Trackable);
+        Assert.Equal("MelvorBase:Ranged", restricted.Goal.Tasks[1].Target.Style);
+        Assert.NotNull(restricted.Goals[1].Combat!.TrackingNote);
+
+        var later = world with { GuildTasks = world.GuildTasks.Add(guild, new(7, false, false)) };
+        foreach (var mixed in new[] { request with { SecondFight = null, SecondTaskId = guild },
+            new WorldPlanRequestDto("task", TaskId: guild, SecondFight: second) })
+        {
+            var resolved = tasks.ResolvePair(later, mixed);
+            Assert.True(resolved.Goal.Trackable);
+            Assert.Equal(mixed.Mode, resolved.Mode);
+            Assert.Equal(7, Assert.Single(resolved.Goals, g => g.Id == guild).Progress);
+            Assert.Equal(0, Assert.Single(resolved.Goals, g => g.Guild is null).Progress);
+        }
+        foreach (var invalid in new[] { request with { Mode = "advance" }, request with { TaskId = guild },
+            request with { SecondTaskId = guild }, request with { SecondFight = null },
+            request with { SecondFight = second with { Count = 0 } }, request with { SecondFight = second with { Enemy = "unknown" } },
+            request with { SecondFight = second with { Measure = "hits" } }, request with { SecondFight = second with { MinHit = 1 } },
+            request with { SecondFight = second with { Stance = "MelvorBase:Powerful", Style = "MelvorBase:Melee" } } })
+            Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, invalid));
+    }
+
+    [GameDataFact]
     public void Blocked_requirements_are_explained_and_cannot_turn_into_generic_fights()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);

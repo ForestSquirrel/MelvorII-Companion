@@ -50,7 +50,7 @@ public sealed record CombatRun(WorldSnapshot End, IReadOnlyList<CombatStretch> S
 }
 
 /// <summary>The selected goal and steps replay the winning route. The baseline runs the two tasks separately.</summary>
-public sealed record GuildFightPlan(GuildFights Goal, SearchResult Search, IReadOnlyList<Alternative> Alternatives, bool CanShare);
+public sealed record PairedFightPlan(PairedFights Goal, SearchResult Search, IReadOnlyList<Alternative> Alternatives, bool CanShare);
 
 /// <summary>Joint combat targets. Guild plans use the full event loop for XP, loot, supplies and the task counters.</summary>
 public static class CombatLoop
@@ -62,7 +62,7 @@ public static class CombatLoop
     /// Compare shared credit with doing the tasks one at a time in either order. Each comparison starts
     /// with the same inventory and uses one continuous run, including time making supplies between fights.
     /// </summary>
-    public static GuildFightPlan PlanGuild(WorldSnapshot start, IWorldRates rates, string key, GuildFights goal,
+    public static PairedFightPlan PlanPair(WorldSnapshot start, IWorldRates rates, string key, PairedFights goal,
         SearchOptions options, CancellationToken cancel = default)
     {
         var policy = new RunnablePolicy(options.Loop.IsFree);
@@ -97,7 +97,7 @@ public static class CombatLoop
             selected = ordered;
         }
         best = best with { Baseline = separate!, BaselineScore = Cost(separate!), Evaluated = evaluated };
-        return new GuildFightPlan(selected, best, alternatives, shared);
+        return new PairedFightPlan(selected, best, alternatives, shared);
 
         static double Cost(WorldRun run) => run.Reached ? run.Hours : double.PositiveInfinity;
     }

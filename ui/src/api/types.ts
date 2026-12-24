@@ -1988,7 +1988,16 @@ export interface WorldRefGoal {
 
 export type CombatMeasure = "kills" | "damage" | "hits" | "evades";
 
-/** A Next steps question about levels, a single enemy, a Guild task, combat drops or a time budget. */
+export interface WorldEnemyRequest {
+  enemy?: string;
+  measure: CombatMeasure;
+  count: number;
+  minHit?: number;
+  style?: string;
+  stance?: string;
+}
+
+/** A Next steps question about levels, combat goals, combat drops or a time budget. */
 export interface WorldPlanRequest {
   mode: "goal" | "advance" | "kills" | "task" | "drops";
   skill?: string;
@@ -2011,7 +2020,9 @@ export interface WorldPlanRequest {
   stance?: string;
   /** Guild task. Resolve the combat restrictions and remaining amount from this ID on every run. */
   taskId?: string;
+  /** At most one second goal. Either can follow a Guild task or a manual enemy goal. */
   secondTaskId?: string;
+  secondFight?: WorldEnemyRequest;
   /** Drops counts new combat loot since this save, even if subsequently spent. */
   item?: string;
   quantity?: number;
@@ -2033,6 +2044,27 @@ export interface WorldGuildTask {
   /** Shared open enemies with compatible style and stance, before loadout search. */
   commonEnemies?: number;
   unavailable?: string;
+}
+
+export interface WorldCombatGoal {
+  measure: CombatMeasure;
+  count: number;
+  minHit?: number;
+  style?: string;
+  stance?: string;
+  trackingNote?: string;
+}
+
+/** Progress is absolute for Guild tasks, relative to the starting save for enemy goals. */
+export interface WorldPairGoal {
+  id: string;
+  name: string;
+  progress: number;
+  max: number;
+  measure: CombatMeasure;
+  guild?: WorldGuildTask;
+  enemy?: ObjectRef;
+  combat?: WorldCombatGoal;
 }
 
 /** A skill a goal can name: skilling skills, then combat ones (trained by fighting at the best training spot). */
@@ -2089,6 +2121,7 @@ export interface WorldStretch {
 export interface WorldFight {
   progress?: number;
   guildAdvances?: Record<string, number>;
+  combatAdvances?: Record<string, number>;
   kills: number;
   supplies: PlanQuantity[];
   xp: { skill: ObjectRef; xp: number }[];
@@ -2198,15 +2231,9 @@ export interface WorldPlanResult {
   /** Absolute Guild progress on the starting save. The combat count is the amount left. */
   guildTask?: WorldGuildTask;
   guildPair?: { tasks: WorldGuildTask[]; canShare: boolean; sharedHours: number };
+  combatPair?: { goals: WorldPairGoal[]; canShare: boolean; sharedHours: number };
   /** Restrictions are display names. An absent save counter leaves the plan as an estimate. */
-  combat?: {
-    measure: CombatMeasure;
-    count: number;
-    minHit?: number;
-    style?: string;
-    stance?: string;
-    trackingNote?: string;
-  };
+  combat?: WorldCombatGoal;
   /** Drops mode: new items to collect in combat. */
   quantity?: number;
 }
@@ -2232,6 +2259,9 @@ export interface WorldTrack {
   guildTasks?: WorldGuildTask[];
   guildStep?: WorldNext;
   guildFight?: WorldFight;
+  combatGoals?: WorldPairGoal[];
+  combatStep?: WorldNext;
+  combatFight?: WorldFight;
   targetDrops?: number;
   dropsDone?: number;
   next?: string;

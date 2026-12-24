@@ -114,15 +114,24 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
   if (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel)
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
-  const fight = (p: NamedPlan) => p.request.mode === "kills" ? combatTitle(p.result) : "none";
+  const fight = (p: NamedPlan) => p.result.combatPair
+    ? p.result.combatPair.goals.filter((g) => g.combat).map((g) => g.name).join(" + ")
+    : p.request.mode === "kills" ? combatTitle(p.result) : "none";
   if (ra.enemy !== rb.enemy || fight(a) !== fight(b)) out.push(`Combat goals differ (${fight(a)} vs ${fight(b)}).`);
   const ta = a.result.guildTask;
   const tb = b.result.guildTask;
   if (ra.taskId !== rb.taskId || ra.secondTaskId !== rb.secondTaskId) {
-    const task = (p: NamedPlan) => p.request.taskId ? p.result.skillName : "none";
+    const task = (p: NamedPlan) => p.result.combatPair?.goals.find((g) => g.guild)?.name ?? (p.request.taskId ? p.result.skillName : "none");
     out.push(`Guild tasks differ (${task(a)} vs ${task(b)}).`);
   } else if (ta && tb && ta.progress !== tb.progress) {
     out.push(`Guild progress changed from ${formatNumber(ta.progress)} to ${formatNumber(tb.progress)} of ${formatNumber(tb.max)}.`);
+  } else if (a.result.combatPair && b.result.combatPair) {
+    for (const [index, g] of a.result.combatPair.goals.entries()) {
+      if (!g.guild) continue;
+      const current = b.result.combatPair.goals.find((x) => x.id === g.id);
+      if (current && g.progress !== current.progress)
+        out.push(`Goal ${index + 1} (${g.guild.skill.name}) changed from ${formatNumber(g.progress)} to ${formatNumber(current.progress)} of ${formatNumber(g.max)}.`);
+    }
   } else if (a.result.guildPair && b.result.guildPair) {
     for (const [index, t] of a.result.guildPair.tasks.entries()) {
       const current = b.result.guildPair.tasks.find((x) => x.id === t.id);

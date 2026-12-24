@@ -11,7 +11,7 @@ namespace Melvor.Host;
 /// reuses the planner's per-level row cache, and only a what-if (an upgrade) builds a new one.
 /// </summary>
 internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null,
-    bool guildResupply = false) : IWorldRates
+    bool pairResupply = false) : IWorldRates
 {
     private readonly ConcurrentDictionary<string, PlanRatesWorld> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTableCache _shapes = new();
@@ -61,7 +61,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return _byShape.GetOrAdd(shape, _ =>
         {
             string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
-            return new PlanRatesWorld(planner.RatesFor(world, request, bonus, guildResupply), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
+            return new PlanRatesWorld(planner.RatesFor(world, request, bonus, pairResupply), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
         });
     }
 
@@ -72,6 +72,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         Xp = WorldSnapshot.Empty<Flow>(),
         Bank = WorldSnapshot.Empty<Flow>(),
         GuildTasks = WorldSnapshot.Empty<Melvor.Core.Progress.SavedMasteryTask>(),
+        CombatProgress = WorldSnapshot.Empty<double>(),
         Currencies = WorldSnapshot.Empty<Flow>(),
         Techniques = WorldSnapshot.Empty<Flow>(),
         Plots = WorldSnapshot.Empty<Melvor.Core.Saves.FarmingPlotSave>(),

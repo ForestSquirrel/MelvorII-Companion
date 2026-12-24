@@ -202,7 +202,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
     /// </summary>
     internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null,
-        bool guildResupply = false)
+        bool pairResupply = false)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -213,7 +213,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, guildResupply);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, pairResupply);
     }
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
@@ -718,7 +718,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
         IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null, string? observedBonus = null,
-        bool guildResupply = false) : IPlanRates
+        bool pairResupply = false) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -1292,8 +1292,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
                 var primary = WithStocked(e, found, key, exclude => Retry(exclude, "bank supplies"));
                 list.Add(primary);
-                if (guildResupply && found is { } original)
-                    list.AddRange(Melvor.Calc.World.GuildFights.SupplyChoices(primary, stock, HasSource, exclude =>
+                if (pairResupply && found is { } original)
+                    list.AddRange(Melvor.Calc.World.PairedFights.SupplyChoices(primary, stock, HasSource, exclude =>
                     {
                         var omitted = exclude.Order(StringComparer.Ordinal).ToList();
                         string altKey = key + "|craft|" + string.Join(",", omitted);

@@ -16,11 +16,35 @@ public sealed record WorldGuildTaskDto(string Id, ObjectRefDto Skill, string Cat
 /// <summary>Both tasks in request order. SharedHours counts only fight time credited to both.</summary>
 public sealed record WorldGuildPairDto(IReadOnlyList<WorldGuildTaskDto> Tasks, bool CanShare, double SharedHours);
 
-internal sealed record GuildPair(GuildFights Goal, IReadOnlyList<WorldGuildTaskDto> Tasks)
+/// <summary>Manual progress starts at zero. Guild progress includes credit earned before the plan.</summary>
+public sealed record WorldPairGoalDto(string Id, double Progress, WorldGuildTaskDto? Guild = null,
+    ObjectRefDto? Enemy = null, WorldCombatGoalDto? Combat = null)
 {
-    public string Key => WorldCombat.TaskPrefix + string.Join("+", Tasks.Select(t => t.Id));
-    public static string Name(IReadOnlyList<WorldGuildTaskDto> tasks) =>
-        string.Join(" + ", tasks.Select(t => t.Skill.Name + " · " + t.Label));
+    public double Max => Guild?.Max ?? Combat!.Count;
+    public string Measure => Guild?.Measure ?? Combat!.Measure;
+    public string Name => Guild is { } g ? $"{g.Skill.Name} · {g.Label}" : $"{Enemy!.Name} · {Max:N0} {(Measure == "damage" ? "HP damage" : Measure)}" +
+        (Combat!.MinHit is { } hit ? $" of {hit:N0}+ HP" : "") +
+        ((Combat.Stance ?? Combat.Style) is { } restriction ? $" · {restriction}" : "");
+
+    internal WorldPairGoalDto At(double done) => this with
+    {
+        Progress = done, Guild = Guild is { } g ? g with { Progress = done } : null,
+    };
+}
+
+public sealed record WorldCombatPairDto(IReadOnlyList<WorldPairGoalDto> Goals, bool CanShare, double SharedHours);
+
+internal sealed record CombatPair(PairedFights Goal, IReadOnlyList<WorldPairGoalDto> Goals)
+{
+    public string Mode => Goals[0].Guild is null ? "kills" : "task";
+    public string Key => (Goals.All(g => g.Guild is not null) ? WorldCombat.TaskPrefix : WorldCombat.PairPrefix) +
+        string.Join("+", Goals.Select(g => g.Guild?.Id ?? $"{g.Enemy!.Id}:{g.Measure}"));
+
+    public static string Name(IReadOnlyList<WorldPairGoalDto> goals) => string.Join(" + ", goals.Select(g => g.Name));
+
+    // Preserve the original two-Guild-task response for saved plans and older clients.
+    public static IReadOnlyList<WorldGuildTaskDto>? GuildOnly(IReadOnlyList<WorldPairGoalDto>? goals) =>
+        goals is not null && goals.All(g => g.Guild is not null) ? [.. goals.Select(g => g.Guild!)] : null;
 }
 
 /// <summary>Only the definitions are cached. Resolve each named task against the save used for this run.</summary>
@@ -56,10 +80,7 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
     private CombatTarget Target(GuildCombatTask task, IReadOnlySet<string> open)
     {
         var f = task.Fight;
-        // A stance restricts the style even if the task does not name one.
-        string? style = f.Style;
-        if (style is null && f.Stance is { } id && lk.Data.Get("AttackStance", id) is { } stance)
-            style = Melvor.Calc.ActionCtx.Str(stance.Json, "CombatStyle");
+        string? style = EffectiveStyle(f.Style, f.Stance);
         return new CombatTarget(task.Counter.TaskId, task.Counter.Max, f.Measure,
             f.Enemies.Where(open.Contains).ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit);
     }
@@ -75,20 +96,47 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         {
             var t = list[i];
             if (t.Id != withTaskId && t.Unavailable is null)
-                list[i] = t with { CommonEnemies = GuildFights.CommonEnemies(first, Target(tasks[t.Id], open)) };
+                list[i] = t with { CommonEnemies = PairedFights.CommonEnemies(first, Target(tasks[t.Id], open)) };
         }
         return list;
     }
 
-    public GuildPair ResolvePair(WorldSnapshot world, WorldPlanRequestDto req)
+    // A stance restricts the style even if the request or task does not name one.
+    private string? EffectiveStyle(string? style, string? stance) =>
+        style ?? (stance is { } id && lk.Data.Get("AttackStance", id) is { } st
+            ? Melvor.Calc.ActionCtx.Str(st.Json, "CombatStyle") : null);
+
+    public CombatPair ResolvePair(WorldSnapshot world, WorldPlanRequestDto req)
     {
-        if (!string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase) || req.TaskId is null || req.SecondTaskId is null ||
-            req.SecondTaskId == req.TaskId)
+        bool guild = string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase);
+        if (!guild && (!string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase) || req.TaskId is not null))
+            throw new InvalidOperationException("Pair an enemy goal or a combat Guild task with one other combat goal.");
+        if ((req.SecondTaskId is null) == (req.SecondFight is null))
+            throw new InvalidOperationException("Choose one second combat goal.");
+        if (req.SecondTaskId is not null && req.SecondTaskId == req.TaskId)
             throw new InvalidOperationException("Choose two different combat Mastery Guild tasks.");
-        var open = Accessible(world);
-        var first = Resolve(world, req, open);
-        var second = Resolve(world, req with { TaskId = req.SecondTaskId }, open);
-        return new GuildPair(new GuildFights(first.Goal, second.Goal), [first.Info, second.Info]);
+
+        var open = guild || req.SecondTaskId is not null ? Accessible(world) : null;
+        var first = guild ? Guild(req) : Manual(req, "manual:1");
+        var second = req.SecondFight is { } f
+            ? Manual(new WorldPlanRequestDto("kills", Enemy: f.Enemy, Measure: f.Measure, Count: f.Count,
+                MinHit: f.MinHit, Style: f.Style, Stance: f.Stance), "manual:2")
+            : Guild(new WorldPlanRequestDto("task", TaskId: req.SecondTaskId));
+        return new CombatPair(new PairedFights(first.Goal, second.Goal), [first.Info, second.Info]);
+
+        (WorldGoal.Combat Goal, WorldPairGoalDto Info) Guild(WorldPlanRequestDto request)
+        {
+            var (goal, t) = Resolve(world, request, open!);
+            return (goal, new WorldPairGoalDto(t.Id, t.Progress, Guild: t));
+        }
+
+        (WorldGoal.Combat Goal, WorldPairGoalDto Info) Manual(WorldPlanRequestDto request, string id)
+        {
+            var t = WorldView.EnemyTarget(lk.Data, request);
+            var goal = new WorldGoal.Combat(t with { GoalId = id, Style = EffectiveStyle(t.Style, t.Stance) });
+            var enemy = lk.Ref("Enemy", request.Enemy!) with { Icon = lk.Data.Get("Enemy", request.Enemy!)?.Icon };
+            return (goal, new WorldPairGoalDto(id, 0, Enemy: enemy, Combat: WorldView.Describe(lk, goal)));
+        }
     }
 
     public (WorldGoal.Combat Goal, WorldGuildTaskDto Info) Resolve(WorldSnapshot world, WorldPlanRequestDto req) =>

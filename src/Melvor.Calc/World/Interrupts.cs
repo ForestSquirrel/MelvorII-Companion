@@ -264,6 +264,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private readonly string? _enemy = WorldCombat.EnemyOf(skillKey);
     private readonly string? _drop = WorldCombat.DropOf(skillKey);
     private double _initialCount;
+    private IReadOnlyDictionary<string, double>? _pairStart;
     private DateTime _reviewedAt;
     private readonly List<DriftEntry> _drift = [];
     private Observation? _base;
@@ -282,8 +283,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public int Searches { get; private set; }
     public bool Complete => _base is { } current && Met(current.World);
     public WorldGoal.Combat? CombatGoal => goal as WorldGoal.Combat;
-    public IReadOnlyDictionary<string, double>? GuildDone => goal is GuildFights tasks && _base is { } current
-        ? tasks.Tasks.ToDictionary(t => t.Target.GoalId, t => t.GuildTask!.Read(current.World.GuildTasks), StringComparer.Ordinal) : null;
+    public IReadOnlyDictionary<string, double>? PairDone => goal is PairedFights tasks && _base is { } current
+        ? tasks.Tasks.ToDictionary(t => t.Target.GoalId, t => PairCount(t, current.World), StringComparer.Ordinal) : null;
     public CombatTarget? CombatTarget => CombatGoal?.Target;
     public double? CombatDone => CombatGoal is { } c && _base is { } current ? Math.Min(c.Total, Count(current.World)) : null;
     public double? TargetKills => _enemy is null ? null : CombatTarget is { Measure: "kills" } t ? t.Need : goal is WorldGoal.Actions a ? a.Count : null;
@@ -291,17 +292,17 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public double? TargetDrops => goal is WorldGoal.Made m && m.Item == _drop ? m.Quantity : null;
     public double? DropsDone => TargetDrops is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
 
-    private double Lifetime(WorldSnapshot w)
+    private static double Lifetime(CombatTarget target, WorldSnapshot w)
     {
-        if (CombatTarget is { } target)
-        {
-            if (WorldCombat.Counter(target) is not { } stat)
-                throw new InvalidOperationException("This combat goal has no matching save counter.");
-            return target.Enemies.Sum(id => w.Statistics.GetValueOrDefault(stat + WorldSnapshot.StatisticKeySeparator + id));
-        }
-        return _enemy is not null ? WorldCombat.Kills(w, _enemy) : _drop is not null ? WorldCombat.Gained(w, _drop) : 0;
+        if (WorldCombat.Counter(target) is not { } stat)
+            throw new InvalidOperationException("This combat goal has no matching save counter.");
+        return target.Enemies.Sum(id => w.Statistics.GetValueOrDefault(stat + WorldSnapshot.StatisticKeySeparator + id));
     }
+    private double Lifetime(WorldSnapshot w) => CombatTarget is { } t ? Lifetime(t, w)
+        : _enemy is not null ? WorldCombat.Kills(w, _enemy) : _drop is not null ? WorldCombat.Gained(w, _drop) : 0;
     private double Count(WorldSnapshot w) => CombatGoal?.GuildTask?.Read(w.GuildTasks) ?? Math.Max(0, Lifetime(w) - _initialCount);
+    private double PairCount(WorldGoal.Combat t, WorldSnapshot w) => t.GuildTask?.Read(w.GuildTasks)
+        ?? Math.Clamp(Lifetime(t.Target, w) - _pairStart![t.Target.GoalId], 0, t.Total);
 
     // Counters are relative to the beginning of each simulated run. The user's target is relative
     // to the very first observed save, even across a deviation or a long offline interval.
@@ -309,13 +310,16 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         WorldGoal.Actions a when TargetKills is { } n => a with { Count = Math.Max(0, n - Count(w)) },
         WorldGoal.Combat c => c.Remaining(Count(w)),
-        GuildFights tasks => tasks.Remaining(w),
+        PairedFights tasks => tasks.Remaining(t => PairCount(t, w)),
         WorldGoal.Made m when TargetDrops is { } n => m with { Quantity = Math.Max(0, n - Count(w)) },
         _ => goal,
     };
 
     private void Begin(Observation first)
     {
+        if (goal is PairedFights pair)
+            _pairStart = pair.Tasks.Where(t => t.GuildTask is null).ToDictionary(t => t.Target.GoalId,
+                t => Lifetime(t.Target, first.World), StringComparer.Ordinal);
         _base = first;
         _reviewedAt = first.World.Time;
         _search = _o.Search;
@@ -457,27 +461,28 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             }
 
         // A real completion can come on either side of the estimate. The same save may settle both tasks.
-        bool guildDecision = false;
+        bool pairDecision = false;
         double planTime = dt;
-        if (goal is GuildFights guild)
+        if (goal is PairedFights pair)
         {
-            foreach (var task in guild.Tasks)
+            foreach (var task in pair.Tasks)
             {
-                var counter = task.GuildTask!;
-                if (counter.Read(b.GuildTasks) >= task.Total) continue;
-                if (counter.Read(w.GuildTasks) >= task.Total)
+                if (PairCount(task, b) >= task.Total) continue;
+                if (PairCount(task, w) >= task.Total)
                 {
-                    guildDecision = true;
-                    list.Add(new Interrupt(InterruptKind.Milestone, dt, $"completed Guild task {Local(counter.TaskId)}"));
+                    pairDecision = true;
+                    string name = task.GuildTask is { } counter ? $"Guild task {Local(counter.TaskId)}"
+                        : $"{Local(task.Target.Enemies.First())} · {task.Total:N0} {task.Target.Measure}";
+                    list.Add(new Interrupt(InterruptKind.Milestone, dt, $"completed {name}"));
                 }
-                else if (planned.Events.FirstOrDefault(e => e.Event is TargetComplete t && t.GoalId == counter.TaskId) is { } forecast)
+                else if (planned.Events.FirstOrDefault(e => e.Event is TargetComplete t && t.GoalId == task.Target.GoalId) is { } forecast)
                     planTime = Math.Min(planTime, Math.Max(0, forecast.Hours - 1e-8));
             }
-            if (StretchAt(planned, 0) is { GuildAdvances: not null } opening)
+            if (StretchAt(planned, 0) is { CombatAdvances: not null } opening)
                 foreach (string item in opening.Costs.Keys.Where(id => Value(b.Bank, id) > 1e-9 &&
                     Value(w.Bank, id) <= 1e-9 && !(_search.Loop.IsFree?.Invoke(id) ?? false)))
                 {
-                    guildDecision = true;
+                    pairDecision = true;
                     list.Add(new Interrupt(InterruptKind.Milestone, dt, $"{Local(item)} ran out"));
                 }
         }
@@ -521,7 +526,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (obs.Entity == _entity && !same && responses.Select(d => d.Next)
             .LastOrDefault(s => s is not null && obs.RowId == s.RowId && (obs.Variant is null || obs.Variant == s.Variant)) is { } next)
             list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {next.Name} as planned"));
-        else if (guildDecision) { } // The route after this decision is computed below from the new counters and inventory.
+        else if (pairDecision) { } // The route after this decision is computed below from the new counters and inventory.
         else if (obs.Entity is null && (stalled || response?.OnReturn == true)) { }
         else if (same && (stalled || response is not null || (obs.Entity == _entity &&
             observed?.Remaining.Miss?.Windows.Any(v => v.RowId == obs.RowId && v.From <= dt) == true))) { }
@@ -570,7 +575,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 LevelUp l when l.Skill == _entity && level >= l.Level => $"level {l.Level}",
                 GoalReached when Met(w) => "the goal is reached",
                 ActionTaken a when w.ShopPurchases.GetValueOrDefault(a.Id) > b.ShopPurchases.GetValueOrDefault(a.Id) => $"bought {a.Label}",
-                InputRunsOut r when !guildDecision && Value(w.Bank, r.Item) < 1 => $"{r.Item} ran out",
+                InputRunsOut r when !pairDecision && Value(w.Bank, r.Item) < 1 => $"{r.Item} ran out",
                 _ => null,
             };
             if (what is not null) list.Add(new Interrupt(InterruptKind.Milestone, e.Hours, what));
@@ -683,7 +688,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // Rebase on the save: the steps still ahead from the observed state.
         _base = obs;
         AdvanceClock(dt, returned, drops, supply);
-        if (guildDecision) _steps = [];
+        if (pairDecision) _steps = [];
         else if (response is not null) _steps = applied ? [.. response.Steps.Skip(1)] : response.Steps;
         else
         {
@@ -701,7 +706,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         var devs = list.Where(i => i.Kind == InterruptKind.Deviation).Select(i => i.What).Order(StringComparer.Ordinal).ToList();
         string devKey = string.Join("|", devs);
         // One search is enough when a deviation and the end of the forecast coincide.
-        if (!Complete && (guildDecision || due || (devs.Count > 0 && devKey != _deviation)))
+        if (!Complete && (pairDecision || due || (devs.Count > 0 && devKey != _deviation)))
         {
             replanned = true;
             if (due) _reviewedAt = w.Time;
@@ -710,8 +715,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             double challenger = s.BestScore;
             double horizon = double.IsFinite(_search.Loop.HorizonHours) ? _search.Loop.HorizonHours
                 : double.IsFinite(incumbent) ? Math.Max(incumbent, challenger) : challenger;
-            // At a Guild boundary we must choose the next fight anyway. No cost to changing course.
-            double need = guildDecision ? 0 : _o.SwitchHours(horizon);
+            // After a goal or supply runs out we must choose the next fight anyway.
+            double need = pairDecision ? 0 : _o.SwitchHours(horizon);
             double gain = incumbent - challenger;
             if (gain > need || (!double.IsFinite(incumbent) && double.IsFinite(challenger)))
             {
@@ -731,9 +736,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         if (step?.Skill != skillKey) yield break;
         if (CombatGoal is { GuildTask: not null } task) yield return task.Target;
-        if (goal is GuildFights tasks && step.GuildAdvances is { } credit)
+        if (goal is PairedFights tasks && step.CombatAdvances is { } credit)
             foreach (var t in tasks.Tasks)
-                if (credit.ContainsKey(t.Target.GoalId)) yield return t.Target;
+                if (t.GuildTask is not null && credit.ContainsKey(t.Target.GoalId)) yield return t.Target;
     }
 
     private SearchResult Solve(WorldSnapshot w)
@@ -871,7 +876,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
         WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
         WorldGoal.Combat c => Count(w) >= c.Total,
-        GuildFights tasks => tasks.Complete(w),
+        PairedFights tasks => tasks.Tasks.All(t => PairCount(t, w) >= t.Total),
         WorldGoal.Made when TargetDrops is { } quantity => Count(w) >= quantity,
         _ => false,
     };

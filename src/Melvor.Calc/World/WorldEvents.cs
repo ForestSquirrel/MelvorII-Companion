@@ -232,7 +232,7 @@ public abstract record WorldGoal
     public IReadOnlyList<PlanRow> Rows(IWorldRates rates, WorldSnapshot world, string key) => this switch
     {
         Combat c => rates.TaskRows(world, c.Target),
-        GuildFights g => g.Fights(rates, world),
+        PairedFights g => g.Fights(rates, world),
         _ => rates.Rows(world, key),
     };
 
@@ -243,7 +243,7 @@ public abstract record WorldGoal
         Technique t => $"technique:{t.Id}",
         Actions => "actions",
         Combat c => c.Target.Measure,
-        GuildFights => CombatLoop.GoalName,
+        PairedFights => CombatLoop.GoalName,
         Made m => $"made:{m.Item}",
         _ => "goal",
     };

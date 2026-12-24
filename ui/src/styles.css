@@ -8993,7 +8993,7 @@ button.sync-badge:focus-visible,
 .next-steps .screen-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; }
 .next-steps .screen-header .field { margin-left: auto; }
 .next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
-.next-guild { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
+.next-enemy, .next-guild { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
 .next-guild .ui-select { width: 8.25rem; }
 .next-guild-task { flex: 1 1 25rem; min-width: 0; max-width: 46rem; }
 .next-guild-task .icon-picker { flex: 1; }

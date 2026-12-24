@@ -49,6 +49,7 @@ public enum WorldInput
     SlayerTasks,
     Quests,
     Statistics,
+    CombatProgress,
 }
 
 /// <summary>Declared inputs: the key of a snapshot's values for a set of them, and the sets every calculator shares.</summary>
@@ -99,6 +100,7 @@ public static class DeclaredInputs
         WorldInput.SlayerTasks => s.SlayerTasks,
         WorldInput.Quests => s.Quests,
         WorldInput.Statistics => s.Statistics,
+        WorldInput.CombatProgress => s.CombatProgress,
         _ => throw new ArgumentOutOfRangeException(nameof(input), input, null),
     };
 

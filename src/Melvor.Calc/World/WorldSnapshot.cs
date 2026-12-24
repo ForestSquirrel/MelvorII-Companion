@@ -119,6 +119,8 @@ public sealed record WorldSnapshot
     /// Statistics: simple ones by id, keyed ones as "statistic|key" (kill counts per enemy, dungeon completions, …).
     /// </summary>
     public ImmutableSortedDictionary<string, double> Statistics { get; init; } = Empty<double>();
+    /// <summary>Projected gains per manual goal within a paired fight run. Empty on every real save.</summary>
+    public ImmutableSortedDictionary<string, double> CombatProgress { get; init; } = Empty<double>();
 
     public static ImmutableSortedDictionary<string, T> Empty<T>() => ImmutableSortedDictionary.Create<string, T>(StringComparer.Ordinal);
 
@@ -160,6 +162,8 @@ public sealed record WorldSnapshot
         v.Map("slayer", a.SlayerTasks, b.SlayerTasks);
         v.Map("quest", a.Quests, b.Quests);
         v.Map("stat", a.Statistics, b.Statistics);
+        if (a.CombatProgress.Count > 0 || b.CombatProgress.Count > 0)
+            v.Map("combatprogress", a.CombatProgress, b.CombatProgress);
     }
 
     /// <summary>

@@ -29,6 +29,9 @@ public static class WorldCombat
     /// <summary>A combat Guild task has its own counter and can admit several enemies.</summary>
     public const string TaskPrefix = "task:";
 
+    /// <summary>A pair containing at least one manual combat goal. The key does not identify a single enemy.</summary>
+    public const string PairPrefix = "pair:";
+
     /// <summary>A combat loot goal or supplier. Its rows fight enemies that drop this item with the current gear.</summary>
     public const string DropPrefix = "drop:";
 
@@ -60,7 +63,8 @@ public static class WorldCombat
     public static double Gained(WorldSnapshot w, string item) =>
         w.Statistics.GetValueOrDefault(CombatFight.Entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item);
 
-    public static bool IsTarget(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) || key.StartsWith(TaskPrefix, StringComparison.Ordinal);
+    public static bool IsTarget(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ||
+        key.StartsWith(TaskPrefix, StringComparison.Ordinal) || key.StartsWith(PairPrefix, StringComparison.Ordinal);
 
     public static string? Entity(string key) => IsTarget(key) || key.StartsWith(DropPrefix, StringComparison.Ordinal)
         ? Hitpoints : Skills.FirstOrDefault(s => s.Key == key).Entity;
