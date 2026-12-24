@@ -309,10 +309,7 @@ public static class CombatModel
     {
         double on = 0, off = 0, breaks = 0;
         int hi = Math.Max(min, max);
-        int n = Math.Max(1, hi - min + 1);
-        double invN = (1 - negation) / n;
-        double wNormal = (1 - critChance) * invN;
-        double wCrit = critChance * invN;
+        var (wNormal, wCrit) = HitWeights(hi - min + 1, critChance, negation);
         for (int x = min; x <= hi; x++)
         {
             if (wNormal > 0)
@@ -353,15 +350,20 @@ public static class CombatModel
         return hits;
     }
 
+    // Hoist both weights out of the roll loop, keeping the original multiply-then-divide order.
+    // Dividing first can shift the distribution and the expected number of attacks against high HP.
+    private static (double Normal, double Critical) HitWeights(int rolls, double critChance, double negation)
+    {
+        double landed = 1 - negation;
+        return ((1 - critChance) * landed / rolls, critChance * landed / rolls);
+    }
+
     /// <summary>Allocation-free mean of <see cref="HitDamage"/> for callers that do not need the full distribution.</summary>
     public static double MeanHitDamage(int min, int max, double critChance, double critMult,
         double negation, double factor, int armour)
     {
         int hi = Math.Max(min, max);
-        int n = Math.Max(1, hi - min + 1);
-        double invN = (1 - negation) / n;
-        double wNormal = (1 - critChance) * invN;
-        double wCrit = critChance * invN;
+        var (wNormal, wCrit) = HitWeights(hi - min + 1, critChance, negation);
         double mean = 0;
         for (int x = min; x <= hi; x++)
         {
@@ -381,10 +383,7 @@ public static class CombatModel
     {
         var dist = new Dictionary<int, double>();
         int hi = Math.Max(min, max);
-        int n = Math.Max(1, hi - min + 1);
-        double invN = (1 - negation) / n;
-        double wNormal = (1 - critChance) * invN;
-        double wCrit = critChance * invN;
+        var (wNormal, wCrit) = HitWeights(hi - min + 1, critChance, negation);
         for (int x = min; x <= hi; x++)
         {
             if (wNormal > 0)

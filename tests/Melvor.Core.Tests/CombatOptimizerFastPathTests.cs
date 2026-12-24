@@ -795,6 +795,61 @@ public class CombatOptimizerFastPathTests
         Assert.Equal(unpooled.ScreenBest, pooled.ScreenBest, 9);
     }
 
+    [Theory]
+    [InlineData(0, 100, 0.075, 1.65, 0.08, 0.82, 16)]
+    [InlineData(4, 362, 0.13, 1.5, 0.075, 1.12, 72)]
+    [InlineData(7, 7, 0.15, 2, 0.1, 0.7, 31)]
+    [InlineData(8, 24, 0, 1.8, 0, 1, 0)]
+    [InlineData(2, 33, 1, 1.55, 0.5, 0.94, 1)]
+    public void Hoisted_weights_preserve_hit_probabilities_and_thresholds(int min, int max, double crit, double multiplier,
+        double negate, double factor, int armour)
+    {
+        // Reference distribution before the fast path. Multiple rolls can reduce to the same damage.
+        var expected = new Dictionary<int, double>();
+        double sum = 0;
+        for (int x = min; x <= max; x++)
+            foreach (var (roll, chance) in new[] { (x, 1 - crit), ((int)(x * multiplier), crit) })
+            {
+                if (chance <= 0) continue;
+                double weight = chance * (1 - negate) / (max - min + 1);
+                int damage = (int)Math.Max(roll * factor - armour, 1);
+                expected[damage] = expected.GetValueOrDefault(damage) + weight;
+                sum += damage * weight;
+            }
+        var (mean, dist) = CombatModel.HitDamage(min, max, crit, multiplier, negate, factor, armour);
+        Assert.Equal(expected.OrderBy(p => p.Key).Select(p => (p.Key, p.Value)), dist);
+        Assert.Equal(expected.Sum(p => p.Key * p.Value), mean);
+        Assert.Equal(sum, CombatModel.MeanHitDamage(min, max, crit, multiplier, negate, factor, armour));
+        CombatModel.LandedHitsToKill(min, max, crit, multiplier, negate, factor, armour, 5, 2000, out double on);
+        Assert.Equal(sum, on);
+    }
+
+    [Fact]
+    public void Equal_fights_with_different_xp_keep_the_same_stance_order_across_worker_counts()
+    {
+        using var data = BuildSyntheticGameData(weaponCount: 6, itemsPerSlot: 4, enemyCount: 3);
+        var (tpl, targets) = BuildWorkload(data);
+        var pool = PreparedOptimizerPool.Build(tpl);
+        var fight = PreparedFight.Build(data, targets[1].Enemy, targets[1].Area);
+        var pins = new Dictionary<string, string?> { ["MelvorBase:Weapon"] = "MelvorBase:Sword3" };
+        var options = new OptimizerSearchOptions(pins, tpl.Start, Style: "MelvorBase:Melee", FinalKills: 50, MaxParallelism: 1);
+        var serial = CombatOptimizer.Find(pool, fight, options);
+        // Slash and Block use the same accuracy and evasion stats and train different skills.
+        var best = serial.Best.ToList();
+        var slash = best.First(c => c.Stance == "MelvorBase:Slash");
+        var block = best.First(c => c.Stance == "MelvorBase:Block");
+        Assert.Equal(slash.Run.KillsPerHour, block.Run.KillsPerHour);
+        Assert.True(slash.Run.XpBySkill["MelvorBase:Strength"] > 0);
+        Assert.True(block.Run.XpBySkill["MelvorBase:Defence"] > 0);
+        Assert.True(best.IndexOf(slash) < best.IndexOf(block));
+        var expected = JsonSerializer.Serialize(serial.Best);
+        foreach (int workers in new[] { 2, 4, 2 })
+        {
+            var parallel = CombatOptimizer.Find(pool, fight, options with { MaxParallelism = workers });
+            Assert.Equal(expected, JsonSerializer.Serialize(parallel.Best));
+        }
+    }
+
     [Fact]
     public void Shared_pool_and_fight_match_unpooled_mix_and_trainer_probe()
     {
