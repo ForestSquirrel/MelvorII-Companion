@@ -58,9 +58,13 @@ public sealed record WorldFightDto(
     IReadOnlyList<PlanQuantityDto> Drops, OptimizeCandidateDto? Loadout, IReadOnlyDictionary<string, double>? GuildAdvances = null,
     IReadOnlyDictionary<string, double>? CombatAdvances = null, WorldSlayerGainDto? Slayer = null);
 
-/// <summary>Expected totals for one fight stretch, whether for the goal itself or a skilling input.</summary>
+/// <summary>One fight stretch for the goal or an input. An explicit drop chance means whole rolls for the target.</summary>
 public sealed record WorldLootDto(PlanQuantityDto Target, double Kills, IReadOnlyList<PlanQuantityDto> Supplies,
-    IReadOnlyList<PlanSkillXpDto> Xp, IReadOnlyList<PlanQuantityDto> OtherDrops, WorldSlayerGainDto? Slayer = null);
+    IReadOnlyList<PlanSkillXpDto> Xp, IReadOnlyList<PlanQuantityDto> OtherDrops, WorldSlayerGainDto? Slayer = null,
+    double? ChancePerKill = null, int? MinStack = null, int? MaxStack = null, double DeathsPerHour = 0);
+
+/// <summary>Probability of reaching the goal with available supplies, and exposure to deaths on the example route.</summary>
+public sealed record WorldLootForecastDto(int Samples, double? ReachedChance, bool Approximate, double? DeathChance);
 
 /// <summary>Why: a choice of the plan that differs from today's planner, when, and the hours it saves against not taking it.</summary>
 public sealed record WorldChoiceDto(double AtHours, string What, double SavesHours);
@@ -97,7 +101,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     IReadOnlyList<WorldRefGoalResultDto>? ReferenceGoals, IReadOnlyList<WorldSkillPlanDto>? Skills,
     string SnapshotTime, double SearchMs, int Rollouts, bool Tracking, IReadOnlyList<WorldPartDto>? Parts = null, double? Kills = null,
     int? Quantity = null, WorldCombatGoalDto? Combat = null, WorldGuildTaskDto? GuildTask = null, WorldGuildPairDto? GuildPair = null,
-    WorldCombatPairDto? CombatPair = null, WorldSlayerPlanDto? Slayer = null);
+    WorldCombatPairDto? CombatPair = null, WorldSlayerPlanDto? Slayer = null, WorldLootForecastDto? LootForecast = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -279,12 +283,16 @@ internal sealed partial class WorldView
 
     private SearchOptions GoalOptions(SearchOptions options, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop, string key)
     {
-        if (WorldSims.EntityOf(key) is not { } entity) return options with { Odds = null, Fork = new ForkOptions() };
+        if (WorldSims.EntityOf(key) is not { } entity) return options with
+        {
+            Odds = options.Loop.CombatSuppliers ? options.Odds ?? new SimOdds(lk.Data) : null,
+            Fork = new ForkOptions { Cancellation = options.Fork.Cancellation },
+        };
         var watch = ForkOptions.UpgradeDrops(w, rates.Rows(w, key), shop.Available(w, entity));
         return options with
         {
             Odds = options.Odds ?? new SimOdds(lk.Data),
-            Fork = new ForkOptions { Watch = watch, WatchOnce = true },
+            Fork = new ForkOptions { Watch = watch, WatchOnce = true, Cancellation = options.Fork.Cancellation },
         };
     }
 
@@ -325,33 +333,26 @@ internal sealed partial class WorldView
         var goal = new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target));
         var luck = LuckOf(req.Luck);
         var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key);
+        opts = opts with { Fork = opts.Fork with { Cancellation = cancel } };
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
         if (opts.Odds is null) s = HorizonSearch.IncludeAlternatives(s, alts);
+        else if (opts.Loop.CombatSuppliers)
+            (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "confidence", 2, 3, 2 / 3.0, 0, false, null, null));
 
         var timeline = s.Timeline;
         bool reached = double.IsFinite(s.BestScore);
         double best = reached ? s.BestScore : double.NaN;
-        WorldConfidenceDto? confidence = null;
-        if (reached)
-        {
-            if (s.Tree is { } tree)
-            {
-                confidence = new WorldConfidenceDto(luck.ToString(), LuckLabel(luck), best, tree.HoursAt(0.5),
-                    [.. new[] { 1.0, 1.1, 1.25, 1.5 }.Select(f => new WorldChanceDto(best * f, tree.ChanceBy(best * f)))], tree.Forks > 0)
-                    { Responses = Responses(tree) };
-            }
-            else
-                confidence = new WorldConfidenceDto(luck.ToString(), LuckLabel(luck), best, best, [new WorldChanceDto(best, 1)], false);
-        }
+        var confidence = reached ? Confidence(s.Tree, luck, best) : null;
 
         string? outOfReach = null;
         if (target <= from) outOfReach = $"Already level {from}.";
+        else if (s.Tree is { LootIncomplete: true }) outOfReach = LootLimit;
         else if (!reached && s.Tree is { ReachedChance: > 0 } partial)
             outOfReach = $"This plan reaches the goal {partial.ReachedChance:P0} of the time, below the selected {luck.Quantile():P0}.";
         else if (!reached)
@@ -359,12 +360,14 @@ internal sealed partial class WorldView
                 ? $"Nothing gets there from what you have: {stuck.Why} at {Fmt(s.Best.Hours)} (level {ExperienceTable.LevelFromXp(Value(s.Best.End.Xp, entity), Planner.LevelCap)})."
                 : "Nothing gets there.";
 
+        bool incomplete = s.Tree is { LootIncomplete: true };
         var result = new WorldPlanResultDto("goal", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
             double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
-            NextOf(timeline, key), Stretches(timeline, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, s.Evaluated, false);
+            incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key), incomplete ? [] : Why(s.Choices),
+            Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
+            world.Time.ToString("o"), 0, s.Evaluated, false, LootForecast: LootOutlook(s));
         if (req.Then is { Count: > 0 } then) result = Then(result, s, world, rates, shop, req, then, opts, policy, cancel);
-        // A supply fight uses expected loot. A fixed rollout gives no probability for that wait.
+        // A guaranteed stack still uses simulated combat speed. Do not call the time exact.
         if (result.Confidence is { Forked: false } && result.Stretches.Any(x => x.Loot is not null))
             result = result with { Confidence = null };
         cancel.ThrowIfCancellationRequested();
@@ -410,6 +413,22 @@ internal sealed partial class WorldView
             t.Stance is null ? null : lk.NameOf("AttackStance", t.Stance), note);
     }
 
+    private const string LootLimit = "The combat loot forecast reached its time or event limit. Choose a smaller target.";
+
+    private WorldConfidenceDto Confidence(BranchTree? tree, LuckLevel luck, double best) => tree is null
+        ? new(luck.ToString(), LuckLabel(luck), best, best, [new WorldChanceDto(best, 1)], false)
+        : new(luck.ToString(), LuckLabel(luck), best, tree.HoursAt(0.5),
+            [.. new[] { 1.0, 1.1, 1.25, 1.5 }.Select(f => new WorldChanceDto(best * f, tree.ChanceBy(best * f)))], tree.Forks > 0)
+            { Responses = Responses(tree) };
+
+    private static WorldLootForecastDto? LootOutlook(SearchResult search)
+    {
+        if (search.Tree is not { LootSamples: > 0 } tree) return null;
+        if (tree.LootIncomplete) return new WorldLootForecastDto(0, null, false, null);
+        return new WorldLootForecastDto(tree.LootSamples, Math.Clamp(tree.ReachedChance, 0, 1), tree.ApproximateLoot || tree.FoldedChance > 0,
+            search.Timeline.LootDeathChance());
+    }
+
     /// <summary>Fight for a Guild task, a manual target, or combat drops.</summary>
     private WorldPlanResultDto CombatGoal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         WorldGoal.Combat? fight, WorldGuildTaskDto? task, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
@@ -419,6 +438,7 @@ internal sealed partial class WorldView
             : drops ? WorldCombat.DropPrefix + req.Item : WorldCombat.EnemyPrefix + req.Enemy;
         WorldGoal goal = fight is null ? new WorldGoal.Made(req.Item!, req.Quantity!.Value) : fight;
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
+        if (drops) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
         var rows = fight is null ? null : goal.Rows(rates, world, key);
         if (rows is not null) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
         var policy = new RunnablePolicy(opts.Loop.IsFree);
@@ -426,12 +446,17 @@ internal sealed partial class WorldView
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts, rows?.Count ?? 12);
-        s = HorizonSearch.IncludeAlternatives(s, alts);
+        if (drops) (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
+        else s = HorizonSearch.IncludeAlternatives(s, alts);
         if (rows is not null) alts = WithGear(alts, rows);
-        double best = s.Best.Reached ? s.Best.Hours : double.NaN;
+        bool reached = double.IsFinite(s.BestScore);
+        double best = reached ? s.BestScore : double.NaN;
+        var timeline = s.Timeline;
         var e = task is not null ? task.Skill with { Name = tasks.Name(task.Id) } : drops ? lk.Ref("Item", req.Item!) : EnemyRef(req.Enemy!);
         var target = fight?.Target;
-        string? outOfReach = s.Best.Reached ? null
+        string? outOfReach = reached ? null
+            : s.Tree is { LootIncomplete: true } ? LootLimit
+            : s.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of loot routes finish with these supplies. The requested chance is {opts.Luck.Quantile():P0}."
             : target?.RequiresSlayer == true && s.Best.Events.Any(e => e.Event is SlayerCompleted)
                 ? "The current assignments end before this Guild task is complete. Check the next draw for another qualifying enemy."
             : (rows ?? goal.Rows(rates, world, key)).Count == 0 ? target?.Measure switch
@@ -444,13 +469,16 @@ internal sealed partial class WorldView
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
         var combat = fight is null ? null : Describe(lk, fight);
         cancel.ThrowIfCancellationRequested();
-        bool tracking = s.Best.Reached && combat?.TrackingNote is null && Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel);
+        bool tracking = reached && combat?.TrackingNote is null && Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel, s.Tree);
+        var confidence = reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null;
+        bool incomplete = s.Tree is { LootIncomplete: true };
         return new WorldPlanResultDto(task is not null ? "task" : drops ? "drops" : "kills", key, e.Name, e.Icon, null, null, null,
-            s.Baseline.Reached ? s.Baseline.Hours : null, s.Best.Reached ? best : null, s.Baseline.Reached && s.Best.Reached ? s.SavedHours : 0, s.Best.Reached,
-            NextOf(s.Best, key), Stretches(s.Best, key), Why(s.Choices), Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, null, null, null,
+            double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
+            incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key), incomplete ? [] : Why(s.Choices),
+            Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, tracking)
             { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drops ? req.Quantity : null,
-                Combat = combat, GuildTask = task };
+                Combat = combat, GuildTask = task, LootForecast = LootOutlook(s) };
     }
 
     private WorldPlanResultDto PlanPair(SaveFile save, WorldSnapshot world, WorldPlanRequestDto req, CombatPair pair,
@@ -521,9 +549,12 @@ internal sealed partial class WorldView
         };
         var stretches = first.Stretches.ToList();
         var why = first.Why.ToList();
-        double at = first.BestHours ?? double.NaN, baseline = first.BaselineHours ?? double.NaN;
+        // If a leg is blocked, later entries still need a JSON-safe start time.
+        // Leave the clock at the last completed goal.
+        double at = first.BestHours ?? 0, baseline = first.BaselineHours ?? double.NaN;
         double atLuck = first.Confidence?.AtLuckHours ?? at, median = first.Confidence?.MedianHours ?? at;
         bool forked = first.Confidence?.Forked ?? false, reached = first.Reached;
+        var loot = first.LootForecast;
         int rollouts = first.Rollouts;
         var w = s.Timeline.End;
         double timelineAt = s.Timeline.Hours;
@@ -548,16 +579,26 @@ internal sealed partial class WorldView
             var r = HorizonSearch.Solve(w, rates, shop, g.Skill, goal, policy, GoalOptions(later, w, rates, shop, g.Skill));
             rollouts += r.Evaluated;
             bool done = double.IsFinite(r.BestScore);
-            double h = done ? r.BestScore : double.NaN;
-            string? why0 = done ? null
+            double h = done ? r.BestScore : 0;
+            string? why0 = done ? null : r.Tree is { LootIncomplete: true } ? LootLimit
+                : r.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of routes finish."
                 : r.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } st ? $"{st.Why} at {Fmt(r.Best.Hours)}" : "nothing gets there";
             parts.Add(new(g.Skill, Skills.Name(e), Skills.Icon(e), from, target, at, done ? h : null,
                 double.IsFinite(r.BaselineScore) ? r.BaselineScore : null, done, why0));
             var timeline = r.Timeline;
-            stretches.AddRange(Stretches(timeline, g.Skill).Select(x => x with { From = x.From + timelineAt, To = x.To + timelineAt }));
-            why.AddRange(Why(r.Choices).Select(x => x with { AtHours = x.AtHours + timelineAt }));
+            if (r.Tree is not { LootIncomplete: true })
+            {
+                stretches.AddRange(Stretches(timeline, g.Skill).Select(x => x with { From = x.From + timelineAt, To = x.To + timelineAt }));
+                why.AddRange(Why(r.Choices).Select(x => x with { AtHours = x.AtHours + timelineAt }));
+            }
             timelineAt += timeline.Hours;
             forked |= r.Tree is { Forks: > 0 };
+            if (LootOutlook(r) is { } more)
+            {
+                double death = 1 - (1 - (loot?.DeathChance ?? 0)) * (1 - (more.DeathChance ?? 0));
+                loot = new WorldLootForecastDto(more.Samples == 0 ? 0 : Math.Max(loot?.Samples ?? 0, more.Samples), null,
+                    more.Approximate || loot?.Approximate == true, death > 0 ? death : null);
+            }
             at += h;
             baseline += r.BaselineScore;
             atLuck += h;
@@ -579,6 +620,7 @@ internal sealed partial class WorldView
             Why = why,
             OutOfReach = first.OutOfReach ?? outOfReach,
             Confidence = confidence,
+            LootForecast = loot is null ? null : loot with { ReachedChance = null },
             Rollouts = rollouts,
             Parts = parts,
         };
@@ -592,7 +634,8 @@ internal sealed partial class WorldView
         var tracker = new PlanTracker(rates, shop, key, goal, policy,
             new TrackerOptions
             {
-                Search = opts with { Budget = TimeSpan.FromSeconds(2) }, ReviewHours = reviewHours, DriftLogPath = driftLog, Stocked = true,
+                Search = opts with { Budget = TimeSpan.FromSeconds(2), Fork = opts.Fork with { Cancellation = default } },
+                ReviewHours = reviewHours, DriftLogPath = driftLog, Stocked = true,
                 Lanes = () => new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)),
                 Fight = new CombatObservations(lk.Data).Rates,
                 SlayerPools = w => SimView.AssignmentPools(lk.Data, w),
@@ -622,13 +665,14 @@ internal sealed partial class WorldView
             ? [.. given.Where(g => LevelEntity(g.Skill) is not null).Select(g => new ReferenceGoal(g.Skill, LevelEntity(g.Skill)!, EffectiveLevel.Xp(g.Level)))]
             : generated;
         var opts = Options(rates, req, TimeSpan.FromSeconds(0.7));
+        if (opts.Loop.CombatSuppliers) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
         var policy = new RunnablePolicy(opts.Loop.IsFree);
         var r = AdvanceSearch.Solve(world, rates, shop, keys, hours, policy, opts, goals);
         cancel.ThrowIfCancellationRequested();
         var skills = r.Skills.OrderByDescending(p => p.Saved).Select(p =>
         {
             string e = EntityOf(p.SkillKey)!;
-            return new WorldSkillPlanDto(p.SkillKey, Skills.Name(e), Skills.Icon(e), p.Saved, p.BaselineSaved, NextOf(p.Search.Best, p.SkillKey)?.What, Why(p.Search.Choices));
+            return new WorldSkillPlanDto(p.SkillKey, Skills.Name(e), Skills.Icon(e), p.Saved, p.BaselineSaved, NextOf(p.Search.Timeline, p.SkillKey)?.What, Why(p.Search.Choices));
         }).ToList();
         var refs = goals.Select(g =>
         {
@@ -650,9 +694,10 @@ internal sealed partial class WorldView
         }
         return new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
             null, null, hours, best?.BaselineSaved ?? 0, best?.Saved ?? 0, best is null ? 0 : best.Saved - best.BaselineSaved, best is not null,
-            best is null ? null : NextOf(best.Search.Best, best.SkillKey), best is null ? [] : Stretches(best.Search.Best, best.SkillKey), best is null ? [] : Why(best.Search.Choices),
+            best is null ? null : NextOf(best.Search.Timeline, best.SkillKey), best is null ? [] : Stretches(best.Search.Timeline, best.SkillKey), best is null ? [] : Why(best.Search.Choices),
             [], [], best is null ? "No skill has anything to do." : null, null, refs, skills, world.Time.ToString("o"), 0,
-            r.Skills.Sum(p => p.Search.Evaluated), tracking);
+            r.Skills.Sum(p => p.Search.Evaluated), tracking,
+            LootForecast: best is not null && LootOutlook(best.Search) is { } loot ? loot with { ReachedChance = null } : null);
     }
 
     /// <summary>Skills a goal can name: the skilling skills (farming and ranching aside), then the combat skills; levels from the save.</summary>
@@ -753,7 +798,8 @@ internal sealed partial class WorldView
             t.Tracker.TargetDrops, t.Tracker.DropsDone)
         {
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],
-            ReachedChance = t.Tracker.Forecast is { Incomplete: true } ? null : t.Tracker.Forecast?.ReachedChance ?? t.Tracker.Tree?.ReachedChance,
+            ReachedChance = t.Tracker.Forecast is { Incomplete: true } || t.Tracker.Tree is { LootIncomplete: true }
+                ? null : t.Tracker.Forecast?.ReachedChance ?? t.Tracker.Tree?.ReachedChance,
             Slayer = slayer,
             Combat = t.Tracker.CombatGoal is { } fight && t.Tracker.CombatDone is { } done
                 ? new WorldCombatProgressDto(fight.Target.Measure, fight.Total, done) : null,
@@ -856,7 +902,8 @@ internal sealed partial class WorldView
         if (s.FightXp is not { } xp || WorldCombat.DropOf(s.Skill) is not { } item) return null;
         return new WorldLootDto(new PlanQuantityDto(lk.Ref("Item", item), s.Gives.GetValueOrDefault(item)), s.Actions, planner.Quantities(s.Costs),
             FightXp(xp),
-            [.. planner.Quantities(s.Gives).Where(q => q.Item.Id != item)], s.Slayer is { } gain ? SlayerGain(gain) : null);
+            [.. planner.Quantities(s.Gives).Where(q => q.Item.Id != item)], s.Slayer is { } gain ? SlayerGain(gain) : null,
+            s.Loot?.Chance, s.Loot?.Min, s.Loot?.Max, s.DeathsPerHour);
     }
 
     private List<PlanSkillXpDto> FightXp(IReadOnlyDictionary<string, double> xp) =>

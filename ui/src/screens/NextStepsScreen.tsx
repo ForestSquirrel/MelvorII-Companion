@@ -32,6 +32,11 @@ const chance = (p: number) => {
   if (p > 0.999 && p < 1) return ">99.9%";
   return `${Number((Math.min(p, 1) * 100).toFixed(1))}%`;
 };
+const perKillChance = (p: number) => {
+  if (p === 1) return "Every kill";
+  return p > 0.999 ? ">99.9% per kill" : `${Number((p * 100).toPrecision(4))}% per kill`;
+};
+const deathRisk = (p: number) => p > 0.999 ? "Over 99.9%" : p < 0.001 ? "Under 0.1%" : `About ${chance(p)}`;
 const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Earn ", get: "", run: "", done: "" };
 const units: Record<CombatMeasure, string> = { kills: "kills", damage: "HP damage", hits: "hits", evades: "evades" };
 const guildProgress = (t: WorldGuildTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${units[t.measure]}`;
@@ -270,7 +275,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {(mode === "goal" || mode === "advance" || mode === "slayer") && (
+        {(mode === "goal" || mode === "advance" || mode === "slayer" || mode === "drops") && (
           <label className="field field--inline" data-help="next.luck">
             <span className="field-label">Times quoted</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
@@ -393,7 +398,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
               <label className="field field--inline" data-help="next.quantity">
                 <span className="field-label">Quantity</span>
                 <input
-                  className="input next-num"
+                  className="input next-target-count"
                   type="number"
                   min={1}
                   max={2147483647}
@@ -443,7 +448,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
           <ThenEditor then={then} onChange={setThen} skills={skills.value ?? []} />
         ) : null}
         {mode === "drops" && (
-          <p className="planner-hint">{drops.error ?? "Counts new loot from any enemy since this save, even if you spend it. Estimates use your current combat setup."}</p>
+          <p className="planner-hint">{drops.error ?? "All new combat loot counts, even if you spend it. Luck sets the time estimate for random drops with your current setup."}</p>
         )}
         {mode === "task" && (
           <p className="planner-hint" aria-live="polite">
@@ -489,7 +494,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
         ) : asked?.mode === "kills" || asked?.mode === "task" ? (
           <BusyBar key="enemy" messages={["Checking owned loadouts and the supplies they need…"]} />
         ) : asked?.mode === "drops" ? (
-          <BusyBar key="loot" messages={["Comparing drop rates and time to gather supplies…"]} />
+          <BusyBar key="loot" messages={["Comparing drop chances, stack sizes and time to gather supplies…"]} />
         ) : <BusyBar key="search" messages={BUSY} />)}
         {job.error ? <p className="empty-inline">{job.error}</p> : null}
         {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
@@ -571,7 +576,7 @@ function FightRisk({ fight, name, deaths = fight?.loadout?.deathsPerHour }: { fi
   if (!deaths || deaths <= 0) return null;
   return (
     <p className="next-out" data-help="next.fightRisk">
-      {name && `${name} · `}{fightAmount(deaths)} simulated deaths per hour. Check the loadout and food before fighting.
+      {name && `${name} · `}{fightAmount(deaths)} simulated deaths per hour. Death stops combat. The estimate assumes immediate restarts with gear intact.
     </p>
   );
 }
@@ -581,6 +586,7 @@ function FightDetails({ fight, measure, goals }: { fight: WorldLoot | WorldFight
   const item = (p: PlanQuantity) => `${amount(p.quantity)} × ${p.item.name}`;
   const loadout = "loadout" in fight ? fight.loadout : undefined;
   const drops = "target" in fight ? fight.otherDrops : fight.drops;
+  const perKill = "target" in fight ? fight.chancePerKill : undefined;
   const progress = "target" in fight ? item(fight.target)
     : measure && measure !== "kills" && fight.progress != null ? `${amount(fight.progress)} ${units[measure]}` : undefined;
   const advances = "target" in fight ? undefined : fight.combatAdvances ?? fight.guildAdvances;
@@ -589,11 +595,16 @@ function FightDetails({ fight, measure, goals }: { fight: WorldLoot | WorldFight
   return (
     <details className="next-loot" data-help="next.loot">
       <summary>
-        Expected {credits?.length ? credits.join(" · ") : <>{progress && `${progress} · `}{amount(fight.kills)} {fight.kills === 1 ? "kill" : "kills"}</>}
+        {perKill != null ? "This route" : "Expected"} {credits?.length ? credits.join(" · ") : <>{progress && `${progress} · `}{amount(fight.kills)} {fight.kills === 1 ? "kill" : "kills"}</>}
         {fight.slayer && ` · +${amount(fight.slayer.coins)} Slayer coins`}
         {loadout && ` · ${fightSetup(loadout)}`}
       </summary>
       {!!credits?.length && <div><strong>Expected kills</strong> {amount(fight.kills)}</div>}
+      {"target" in fight && perKill != null && <div>
+        <strong>{fight.target.item.name}</strong> {perKillChance(perKill)}
+        {fight.minStack != null && ` · ${fight.minStack}${fight.minStack === fight.maxStack ? "" : `–${fight.maxStack}`} per drop`}
+      </div>}
+      {"target" in fight && !!fight.deathsPerHour && <div><strong>Risk</strong> {amount(fight.deathsPerHour)} simulated deaths per hour</div>}
       {fight.slayer && <div>
         <strong>Assignment progress</strong> {fight.slayer.credits.map((x) => `${x.master.name} +${amount(x.progress)}`).join(", ")}
         {Math.abs(fight.slayer.paidKills - fight.kills) > 1e-8 &&
@@ -613,6 +624,10 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
   const loot = result.mode === "drops" || result.stretches.some((s) => s.loot);
+  const outlook = result.lootForecast;
+  const lootSpent = result.mode === "drops" ? result.stretches.reduce((total, { loot: fight }) =>
+    total + (fight?.supplies.find((s) => s.item.id === fight.target.item.id)?.quantity ?? 0), 0) : 0;
+  const unavailable = outlook?.samples === 0;
   const slayer = result.slayer;
   const combat = result.mode === "kills" || result.mode === "task" || result.mode === "slayer";
   const guild = result.guildTask;
@@ -680,11 +695,23 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         ) : null}
         {result.outOfReach ? (
           <p className="next-out" data-help="next.outOfReach">
-            {slayer?.samples !== 0 && "Out of reach: "}{result.outOfReach}
+            {slayer?.samples !== 0 && outlook?.samples !== 0 && "Out of reach: "}{result.outOfReach}
           </p>
         ) : null}
         {slayer?.risk ? <FightRisk name={slayer.risk.enemy} deaths={slayer.risk.deathsPerHour} />
           : risk && <FightRisk fight={risk.fight} name={risk.name} />}
+        {outlook?.deathChance != null && (
+          <p className="next-out" data-help="next.fightRisk">
+            {deathRisk(outlook.deathChance)} chance of dying at least once over the fighting time shown, starting at full health.
+            Death stops combat and can cost equipment. The time estimate assumes immediate restarts with gear intact.
+          </p>
+        )}
+        {lootSpent > 0 && (
+          <p data-help="next.quantity">
+            These fights also use about <strong>{fightAmount(lootSpent)} × {result.skillName}</strong>.
+            {" "}The goal counts all drops before spending.{request.freeInputs && " This plan treats supplies as free."}
+          </p>
+        )}
         {result.next ? (
           <div className="next-do">
             <div className="next-do-k">Do this next</div>
@@ -718,12 +745,14 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             </>
           ) : goal ? (
             <>
-              <Kpi k="This plan" v={hrs(result.bestHours)} sub={byLuck ? `at ${result.confidence?.luck} luck` : "to the goal, as expected"} />
-              <Kpi k={pair ? "Separate fights" : combat || result.mode === "drops" ? "Default plan" : "Today's planner"} v={hrs(result.baselineHours)} sub={result.baselineHours == null ? "out of reach" : result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
+              <Kpi k="This plan" v={hrs(result.bestHours)}
+                sub={unavailable ? "forecast limit" : !result.reached ? "out of reach" : byLuck ? `at ${result.confidence?.luck} luck` : outlook ? "at average combat speed" : "to the goal, as expected"} />
+              <Kpi k={pair ? "Separate fights" : combat || result.mode === "drops" ? "Default plan" : "Today's planner"} v={hrs(result.baselineHours)}
+                sub={unavailable ? "forecast limit" : result.baselineHours == null ? "out of reach" : result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
             </>
           ) : (
             <>
-              <Kpi k="Saves" v={hrs(result.bestHours)} sub="on the reference goals" />
+              <Kpi k="Saves" v={hrs(result.bestHours)} sub={outlook && outlook.samples > 1 ? `at ${request.luck ?? "Practical"} luck` : "on the reference goals"} />
               <Kpi k="Today's pick" v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
@@ -738,7 +767,18 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               : `No loadout checked could advance both ${pairLabel} at once. The plan uses separate fights.`}
           </div>
         )}
-        {loot && result.reached && (
+        {outlook && outlook.samples > 0 ? (
+          <div className="next-confidence" data-help="next.lootForecast">
+            {outlook.samples > 1 || outlook.approximate ? <>
+              {outlook.reachedChance != null && (outlook.reachedChance >= 1 - 1e-12
+                ? "All sampled routes finished with these supplies. "
+                : `${chance(outlook.reachedChance)} estimated chance of finishing with these supplies. `)}
+              The timeline shows one example from up to {outlook.samples} loot samples{result.parts ? " per goal" : ""}.
+            </> : "The target drops in fixed stacks."}
+            {" "}Fight speed, costs and other loot use average rates.
+            {outlook.approximate && " Long or low-probability branches include approximations."}
+          </div>
+        ) : loot && result.reached && (
           <div className="next-confidence">Combat estimates use average drop rates. Actual kills, supplies and time may vary.</div>
         )}
         {combat && !slayer && result.reached && !alreadyDone && (
@@ -752,9 +792,10 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           <div className="next-confidence" data-help="next.confidence">
             {result.confidence.forked ? (
               <>
-                <strong>{hrs(result.confidence.atLuckHours)}</strong> {result.confidence.luckLabel.toLowerCase()}
+                {result.confidence.luckLabel} by <strong>{hrs(result.confidence.atLuckHours)}</strong>
                 {result.confidence.luck !== "Optimistic" ? ` · median ${hrs(result.confidence.medianHours)}` : ""}
-                {result.confidence.chances.filter((c) => c.hours !== result.confidence?.atLuckHours).map((c) => ` · ${chance(c.chance)} by ${hrs(c.hours)}`)}
+                {result.confidence.chances.filter((c) => c.hours !== result.confidence?.atLuckHours)
+                  .map((c) => ` · ${outlook && c.chance >= 1 - 1e-12 ? "all samples" : chance(c.chance)} by ${hrs(c.hours)}`)}
               </>
             ) : (
               <>No chance events in this plan: its time is exact.</>
@@ -783,11 +824,11 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
       {result.stretches.length > 0 ? (
         <section className="planner-card" data-help="next.stretches">
           <div className="planner-card-head">
-            <h3>{byLuck || (slayer && slayer.samples !== 1) ? "One possible timeline" : "The plan"}</h3>
+            <h3>{byLuck || (outlook && outlook.samples > 1) || (slayer && slayer.samples !== 1) ? "One possible timeline" : "The plan"}</h3>
           </div>
           {slayer && slayer.samples > 1 && <p className="planner-hint">This example spans {hrs(slayer.exampleHours)}. Check the actual enemy and loadout after each draw.</p>}
           {slayer?.moreSteps && <p className="planner-hint">Showing the first {result.stretches.length} steps. Totals include all simulated steps.</p>}
-          {byLuck ? <p className="planner-hint">The estimate above includes all modeled outcomes. This table shows one route through them.</p> : null}
+          {byLuck && !outlook ? <p className="planner-hint">The estimate above includes all modeled outcomes. This table shows one route through them.</p> : null}
           <table className="planner-table">
             <thead>
               <tr>

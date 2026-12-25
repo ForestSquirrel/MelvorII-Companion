@@ -1,5 +1,6 @@
 using Melvor.Calc.Planning;
 using Melvor.Core.Saves;
+using Stats = System.Collections.Immutable.ImmutableSortedDictionary<string, double>;
 
 namespace Melvor.Calc.World;
 
@@ -9,6 +10,25 @@ public sealed record SlayerGain(int PaidKills, double Xp, long Coins, IReadOnlyD
 /// <summary>Assignment boundaries within a fight. Damage and supplies flow continuously, but only a kill pays Slayer.</summary>
 internal static class WorldSlayer
 {
+    // Identical kills before a split or a redraw can occur in hundreds of loot samples.
+    // Reuse the immutable section so its (large) canonical hash is computed just once.
+    internal sealed class SharedStats
+    {
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Stats,
+            Dictionary<(string First, double A, string Second, double B), Stats>> _updates = new();
+
+        internal Stats Add(Stats before, string first, double a, string second, double b)
+        {
+            var changes = _updates.GetOrCreateValue(before);
+            var key = (first, a, second, b);
+            if (changes.TryGetValue(key, out var same)) return same;
+            return changes[key] = Award(before, first, a, second, b);
+        }
+    }
+
+    private static Stats Award(Stats stats, string first, double a, string second, double b) =>
+        stats.SetItem(first, stats.GetValueOrDefault(first) + a).SetItem(second, stats.GetValueOrDefault(second) + b);
+
     internal static bool Active(WorldSnapshot w, string enemy, string master) =>
         w.SlayerTasks.TryGetValue(master, out var t) && t.EnemyId == enemy && t.Progress < t.Length;
 
@@ -117,7 +137,7 @@ internal static class WorldSlayer
     }
 
     /// <summary>Advance every matching master independently. An unfinished fight buys no progress.</summary>
-    internal static (WorldSnapshot, SlayerGain?) Advance(WorldSnapshot w, PlanRow row, double actions, int sample)
+    internal static (WorldSnapshot, SlayerGain?) Advance(WorldSnapshot w, PlanRow row, double actions, int sample, SharedStats? shared)
     {
         if (row.Slayer.Count == 0 || row.EnemyId is not { } enemy) return (w, null);
         string key = WorldCombat.SlayerPrefix + enemy;
@@ -164,13 +184,12 @@ internal static class WorldSlayer
             SlayerTasks = tasks, CombatProgress = carry,
             Xp = w.Xp.SetItem(CombatEngine.SlayerEntity, new Flow(SlayerGoal.Experience(w) + xp, 0)),
             Currencies = w.Currencies.SetItem(CombatEngine.SlayerCoins, new Flow(SlayerGoal.Balance(w) + coins, 0)),
-            Statistics = w.Statistics.SetItem(gained, w.Statistics.GetValueOrDefault(gained) + coins)
-                .SetItem(killed, w.Statistics.GetValueOrDefault(killed) + credits),
+            Statistics = shared?.Add(w.Statistics, gained, coins, killed, credits) ?? Award(w.Statistics, gained, coins, killed, credits),
         }, new SlayerGain(kills, xp, coins, progress));
     }
 
     internal static (WorldSnapshot, SlayerCompleted) Complete(WorldSnapshot w, WorldSnapshot start, SlayerCompleted ev,
-        SlayerDraws? draws, string? area, string? focus)
+        SlayerDraws? draws, string? area, string? focus, SharedStats? shared)
     {
         string master = SlayerGoal.CompletedKey(ev.Master);
         string enemy = "MelvorBase:EnemyTasksCompleted|" + ev.Enemy;
@@ -183,8 +202,7 @@ internal static class WorldSlayer
         return (w with
         {
             SlayerTasks = w.SlayerTasks.SetItem(ev.Master, next ?? cleared),
-            Statistics = w.Statistics.SetItem(master, w.Statistics.GetValueOrDefault(master) + 1)
-                .SetItem(enemy, w.Statistics.GetValueOrDefault(enemy) + 1),
+            Statistics = shared?.Add(w.Statistics, master, 1, enemy, 1) ?? Award(w.Statistics, master, 1, enemy, 1),
         }, ev with { Next = next, AutoSelected = auto, Locked = locked, DrawLevel = level });
     }
 }

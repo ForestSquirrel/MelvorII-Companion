@@ -21,6 +21,8 @@ public sealed record ActivityOdds(IReadOnlyDictionary<string, double> MeanQuanti
     TimeDist? DeathTime = null)
 {
     public static readonly ActivityOdds None = new(new Dictionary<string, double>(), 0);
+    /// <summary>For a combat loot goal or supply fight, the requested item's exact table per kill.</summary>
+    public CombatDrop? Loot { get; init; }
 
     /// <summary>The chance of a death within <paramref name="hours"/> of starting at full health.</summary>
     public double DiedBy(double hours) =>
@@ -58,11 +60,26 @@ public sealed class NoOdds : IWorldOdds
 public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int seed = 1, int deaths = 400) : IWorldOdds
 {
     private readonly ConcurrentDictionary<string, ActivityOdds> _cache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Enemy, string? Item, CombatChances Chances), ActivityOdds> _combat = new();
+    private readonly ConcurrentDictionary<(string Enemy, string Item, double Double, double Bury), CombatDrop?> _drops = new();
 
     public int Measured { get; private set; }
 
     public ActivityOdds Odds(WorldSnapshot world, string skillKey, PlanRow row)
     {
+        if (row.EnemyId is { } enemy && row.Chances is { } chances)
+            return _combat.GetOrAdd((enemy, WorldCombat.DropOf(skillKey), chances), k =>
+            {
+                // A change in mortality or kill speed does not reroll a pending stack.
+                var drop = k.Item is null || !k.Chances.DropsLoot ? null :
+                    _drops.GetOrAdd((k.Enemy, k.Item, k.Chances.ItemDouble, k.Chances.BuryDouble),
+                        d => CombatDrop.For(data, d.Enemy, d.Item, k.Chances));
+                var means = new Dictionary<string, double>(StringComparer.Ordinal);
+                if (drop is not null) means[drop.Item] = drop.Mean / drop.Chance;
+                var life = k.Chances.Life?.Value;
+                return new ActivityOdds(means, k.Chances.DeathsPerHour, (life?.Count * life?.Mean) ?? 0, life?.Count ?? 0,
+                    life is { } t ? new TimeDist(t.Mean, t.Variance) : null) { Loot = drop };
+            });
         if (WorldSims.EntityOf(skillKey) is not { } entity) return ActivityOdds.None;
         string key = Key(world, skillKey, entity, row);
         return _cache.GetOrAdd(key, _ => Measure(world, skillKey, row));

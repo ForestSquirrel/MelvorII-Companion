@@ -6,7 +6,7 @@ using Melvor.Core.Saves;
 namespace Melvor.Core.Tests;
 
 /// <summary>Combat loot as a goal and as an ingredient in another skill's plan.</summary>
-public class CombatDropTests
+public partial class CombatDropTests
 {
     private const string Hp = "MelvorBase:Hitpoints", Magic = "MelvorBase:Magic", Craft = "T:Crafting";
     private const string Key = WorldCombat.DropPrefix + "hide";

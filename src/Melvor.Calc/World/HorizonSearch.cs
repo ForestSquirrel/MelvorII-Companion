@@ -46,8 +46,9 @@ public sealed record SearchOptions
     public CurrencyHours Money { get; init; } = CurrencyHours.Free;
     public LoopOptions Loop { get; init; } = new();
     /// <summary>
-    /// Goal mode at a luck level (§4.8): with odds given, the best <see cref="Beam"/> plans and the baseline are re-scored by
-    /// their forked run's time at <see cref="Luck"/> (<see cref="ForkLoop"/>), and the best of those wins.
+    /// With odds given, re-score the baseline and the finalists at <see cref="Luck"/> (§4.8).
+    /// Goal mode compares times to finish. Advance mode compares progress by the end of the window
+    /// when a fight supplies an ingredient.
     /// </summary>
     public IWorldOdds? Odds { get; init; }
     public LuckLevel Luck { get; init; } = World.Luck.Default;
@@ -72,13 +73,17 @@ public sealed record PlannedChoice(double Hours, SearchStep Step, string What, d
 public sealed record SearchResult(WorldRun Baseline, WorldRun Best, IReadOnlyList<SearchStep> Steps, IReadOnlyList<PlannedChoice> Choices,
     int Evaluated, int Pruned, int Transpositions, int Depth, TimeSpan Elapsed, bool OutOfTime)
 {
-    public double SavedHours => Tree is null ? Baseline.Hours - Best.Hours : BaselineScore - BestScore;
+    // A deterministic alternative can displace a sampled baseline. Both scores already
+    // use the requested objective, even when only the baseline needed a forecast.
+    public double SavedHours => BaselineScore == BestScore ? 0 : BaselineScore - BestScore;
     /// <summary>The objective of the baseline and of the best plan (lower is better: hours in goal mode, at the luck level when re-ranked; minus hours saved in advance mode).</summary>
     public double BaselineScore { get; init; }
     public double BestScore { get; init; }
     /// <summary>The selected distribution and the decisions behind it. Best is the deterministic rollout of the opening script.</summary>
     public BranchTree? Tree { get; init; }
-    public WorldRun Timeline => Tree?.Example ?? Best;
+    internal LuckLevel SelectedLuck { get; init; } = Luck.Default;
+    internal WorldRun? WindowExample { get; init; }
+    public WorldRun Timeline => WindowExample ?? Tree?.ExampleAt(SelectedLuck) ?? Best;
 }
 
 /// <summary>
@@ -166,6 +171,25 @@ public static class HorizonSearch
 
         double baselineScore = Score(root.Run), bestScore = Score(best.Run);
         BranchTree? tree = null;
+        WorldRun? windowExample = null;
+        static string Script(Node n) => string.Join("|", n.Steps.Reverse().SkipWhile(s => s is SearchStep.Default));
+
+        // Advance mode stops at the clock, usually long before the level cap. Even a route
+        // still waiting for its first drop is an outcome with a valid amount of progress.
+        bool window = !lucky && o.Loop.CombatSuppliers && o.Odds is not null;
+        (double Score, BranchTree? Tree, WorldRun Example) ScoreWindow(Node n)
+        {
+            if (!n.Run.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null)) return (Score(n.Run), null, n.Run);
+            var trials = ForkLoop.Run(start, rates, o.Odds!, skillKey, goal, Follow(n.Steps, policy.Branch(), upgrades, entity), o.Loop, o.Fork);
+            if (trials.LootIncomplete)
+                throw new InvalidOperationException("The combat loot forecast hit its time or event limit. Try a shorter planning window.");
+            double cumulative = 0;
+            foreach (var (leaf, value) in trials.Leaves.Select(l => (Leaf: l, Value: Score(l.Run))).OrderBy(x => x.Value))
+                if ((cumulative += leaf.Probability) >= o.Luck.Quantile() - 1e-12)
+                    return (value, trials, leaf.Run);
+            throw new InvalidOperationException("The combat loot forecast did not cover the requested chance.");
+        }
+
         if (lucky && o.Odds is { } odds)
         {
             // The unmodified default policy always competes, including when the search runs out of time.
@@ -199,7 +223,6 @@ public static class HorizonSearch
                 foreach (var n in finalists.OrderBy(n => Score(n.Run))) yield return n;
             }
 
-            static string Script(Node n) => string.Join("|", n.Steps.Reverse().SkipWhile(s => s is SearchStep.Default));
             foreach (var n in Contenders().DistinctBy(Script).Where(n => revisitDefault || Script(n).Length > 0).Take(o.Beam))
             {
                 if (Expired()) { outOfTime = true; break; }
@@ -207,6 +230,25 @@ public static class HorizonSearch
                 if (contender.OutOfTime) { outOfTime = true; break; }
                 double l = contender.HoursAt(o.Luck);
                 if (l < bestScore - 1e-9) { bestScore = l; best = n; tree = contender; }
+            }
+            outOfTime |= Expired();
+        }
+        else if (window)
+        {
+            var deterministic = best;
+            best = root;
+            (baselineScore, tree, windowExample) = ScoreWindow(root);
+            bestScore = baselineScore;
+            // Keep the deterministic winner in contention even when the beam spent the budget.
+            var candidates = finalists.OrderBy(n => Score(n.Run)).Prepend(deterministic)
+                .DistinctBy(Script).Where(n => Script(n).Length > 0).Take(o.Beam);
+            foreach (var n in candidates)
+            {
+                if (n != deterministic && Expired()) break;
+                var trial = ScoreWindow(n);
+                if (trial.Score >= bestScore - 1e-9) continue;
+                best = n;
+                (bestScore, tree, windowExample) = trial;
             }
             outOfTime |= Expired();
         }
@@ -226,7 +268,17 @@ public static class HorizonSearch
                 : best.Steps.Select((x, j) => j >= i && j <= end ? SearchStep.Same : x).ToList();
             var alt = Eval(without, 0);
             string what = Describe(s) + (end > i ? $" (kept over {end - i + 1} decision points)" : "");
-            choices.Add(new PlannedChoice(i < best.Points.Count ? best.Points[i] : double.NaN, s, what, Score(alt.Run) - Score(best.Run)));
+            double saving = Score(alt.Run) - Score(best.Run);
+            if (window)
+                saving = (without.All(x => x is SearchStep.Default) ? baselineScore : ScoreWindow(alt).Score) - bestScore;
+            else if (tree is { LootSamples: > 0 } && o.Odds is not null && double.IsFinite(bestScore))
+            {
+                double other = without.All(x => x is SearchStep.Default) ? baselineScore :
+                    ForkLoop.Run(start, rates, o.Odds, skillKey, goal, Follow(without, policy.Branch(), upgrades, entity), o.Loop, o.Fork)
+                        .HoursAt(o.Luck);
+                saving = other - bestScore;
+            }
+            choices.Add(new PlannedChoice(i < best.Points.Count ? best.Points[i] : double.NaN, s, what, saving));
             i = end;
         }
 
@@ -235,6 +287,8 @@ public static class HorizonSearch
             BaselineScore = baselineScore,
             BestScore = bestScore,
             Tree = tree,
+            SelectedLuck = o.Luck,
+            WindowExample = windowExample,
         };
 
         IEnumerable<SearchStep> Candidates(Node node, Choice c)
@@ -315,6 +369,44 @@ public static class HorizonSearch
         SearchStep.Run r => $"run {r.Name}",
         _ => "default",
     };
+
+    /// <summary>
+    /// Compare fixed first moves at the same percentile as the selected route. A lucky source can
+    /// have a lower mean yield but deliver the last stack sooner. Never substitute mean hours for
+    /// an unreachable percentile or discard the winning tree when promoting an alternative.
+    /// </summary>
+    public static (SearchResult Search, IReadOnlyList<Alternative> Alternatives) CompareLoot(SearchResult search,
+        IReadOnlyList<Alternative> alternatives, WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades,
+        string key, WorldGoal goal, IActivityPolicy policy, SearchOptions options)
+    {
+        if (options.Odds is null) return (IncludeAlternatives(search, alternatives), alternatives);
+        var entity = rates.SkillEntity(key)!;
+        var compared = new List<Alternative>(alternatives.Count);
+        foreach (var alt in alternatives)
+        {
+            options.Fork.Cancellation.ThrowIfCancellationRequested();
+            if (alt.Run is not { } run) { compared.Add(alt); continue; }
+            bool fight = run.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null);
+            if (!fight && options.Fork.Watch.Count > 0) { compared.Add(alt); continue; }
+            // A plain skilling alternative without a watch already has its exact time.
+            var tree = fight ? ForkLoop.Run(start, rates, options.Odds, key, goal,
+                Follow([alt.Step], policy.Branch(), upgrades, entity), options.Loop, options.Fork) : null;
+            double hours = tree?.HoursAt(options.Luck) ?? (run.Reached ? run.Hours : double.PositiveInfinity);
+            bool reached = double.IsFinite(hours);
+            string? why = reached ? null : tree is { LootIncomplete: true } ? "Combat loot forecast reached its time or event limit."
+                : tree is { ReachedChance: > 0 } ? $"Only {tree.ReachedChance:P1} of paths finish."
+                : alt.Reason ?? "The fight cannot supply enough loot.";
+            compared.Add(alt with { Hours = hours, Reached = reached, Reason = why });
+            if (!reached || hours >= search.BestScore - 1e-9) continue;
+            double saved = search.BaselineScore - hours;
+            search = search with
+            {
+                Best = run, BestScore = hours, Tree = tree, Steps = [alt.Step],
+                Choices = [new PlannedChoice(0, alt.Step, Describe(alt.Step), saved)],
+            };
+        }
+        return (search, compared);
+    }
 
     /// <summary>
     /// The comparison table tries more first moves than the beam has time for. A deterministic goal
@@ -440,7 +532,9 @@ public static class HorizonSearch
         {
             if (_point >= steps.Count && _point >= captureAt) return null;
             // A chosen activity holds until the next decision point.
-            if (!IsPoint(c, consume: true)) return null;
+            // After the final scripted step a decision already hands control back to the
+            // fallback. No later step can depend on the set of upgrades offered here.
+            if (!(captureAt < 0 && _point + 1 >= steps.Count && DecisionEvent(c)) && !IsPoint(c, consume: true)) return null;
             _run = null;
             _point++;
             Points.Add(c.Hours);
@@ -475,12 +569,14 @@ public static class HorizonSearch
 
         public bool IsDecision(Choice c) => IsPoint(c, consume: false);
 
+        private static bool DecisionEvent(Choice c) => c.Cause.Any(e => e.Kind == EventKind.Decision && e is not GoalReached);
+
         private bool IsPoint(Choice c, bool consume)
         {
             string offer = string.Join(",", upgrades.Ids(c.World, entity).Order(StringComparer.Ordinal));
             bool changed = offer != _offer;
             if (consume) _offer = offer;
-            return c.Cause.Count == 0 || changed || c.Cause.Any(e => e.Kind == EventKind.Decision && e is not GoalReached);
+            return c.Cause.Count == 0 || changed || DecisionEvent(c);
         }
     }
 }

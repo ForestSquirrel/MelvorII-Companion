@@ -22,6 +22,9 @@ public sealed record ForkOptions
     public double Epsilon { get; init; } = 1e-3;
     public int MaxDepth { get; init; } = 12;
     public int MaxNodes { get; init; } = 5_000;
+    /// <summary>Maximum paths for a combat loot wait. The same sample follows subsequent supply fights.</summary>
+    public int CombatSamples { get; init; } = 256;
+    public CancellationToken Cancellation { get; init; }
 
     /// <summary>Items an unlocked activity can drop that would pay the last outstanding unit of an upgrade.</summary>
     public static IReadOnlySet<string> UpgradeDrops(WorldSnapshot world, IReadOnlyList<PlanRow> rows, IReadOnlyList<Upgrade> upgrades)
@@ -55,6 +58,8 @@ public sealed record StochasticFire(double Hours, WorldEvent Event, double Proba
 public sealed record BranchLeaf(double Probability, WorldRun Run, TimeDist Time, IReadOnlyList<StochasticFire> Path, bool Folded)
 {
     public IReadOnlyList<ForkDecision> Decisions { get; init; } = [];
+    internal int LootSamples { get; init; }
+    internal bool ApproximateLoot { get; init; }
 }
 
 /// <summary>
@@ -68,6 +73,9 @@ public sealed record BranchTree(IReadOnlyList<BranchLeaf> Leaves, int Nodes, int
     public double ReachedChance => Leaves.Where(l => l.Run.Reached).Sum(l => l.Probability);
     public double FoldedChance => Leaves.Where(l => l.Folded).Sum(l => l.Probability);
     public int MaxDepth => Leaves.Count == 0 ? 0 : Leaves.Max(l => l.Path.Count);
+    public int LootSamples => Leaves.Count == 0 ? 0 : Leaves.Max(l => l.LootSamples);
+    public bool ApproximateLoot => Leaves.Any(l => l.ApproximateLoot);
+    public bool LootIncomplete => Leaves.Any(l => l.LootSamples > 0 && l.Run.Events.LastOrDefault()?.Event is Stuck { Why: Stuck.Limit or Stuck.DateLimit });
 
     /// <summary>The completion time given the goal is reached.</summary>
     public TimeDist Time => Leaves.Any(l => l.Run.Reached)
@@ -82,12 +90,46 @@ public sealed record BranchTree(IReadOnlyList<BranchLeaf> Leaves, int Nodes, int
     {
         double reached = ReachedChance;
         if (reached < p - 1e-12) return double.PositiveInfinity;
+        // A gamma fit across all sample paths would smear discrete rewards, even moving a
+        // percentile before the first kill. Keep these atoms and any within-path variance.
+        if (LootSamples > 0)
+        {
+            if (LootIncomplete) return double.PositiveInfinity;
+            double cumulative = 0;
+            var successful = Leaves.Where(l => l.Run.Reached).OrderBy(l => l.Time.Mean).ToList();
+            if (successful.All(l => l.Time.IsFixed))
+            {
+                foreach (var leaf in successful)
+                    if ((cumulative += leaf.Probability) >= p - 1e-12) return leaf.Time.Mean;
+                return double.PositiveInfinity;
+            }
+            double lo = 0, hi = successful.Max(l => l.Time.Quantile(1 - 1e-12));
+            for (int i = 0; i < 50; i++)
+            {
+                double mid = (lo + hi) / 2;
+                if (ChanceBy(mid) >= p - 1e-12) hi = mid;
+                else lo = mid;
+            }
+            return hi;
+        }
         return Time.Quantile(Math.Min(p / reached, 1 - 1e-12));
     }
 
     public double HoursAt(LuckLevel level) => HoursAt(level.Quantile());
 
-    public double ChanceBy(double hours) => ReachedChance > 0 ? ReachedChance * Time.Cdf(hours) : 0;
+    public double ChanceBy(double hours) => LootSamples > 0
+        ? Math.Clamp(Leaves.Where(l => l.Run.Reached).Sum(l => l.Probability * l.Time.Cdf(hours)), 0, 1)
+        : ReachedChance > 0 ? ReachedChance * Time.Cdf(hours) : 0;
+
+    /// <summary>A combat timeline at the requested percentile, or a typical success when too few paths finish.</summary>
+    public WorldRun? ExampleAt(LuckLevel luck)
+    {
+        if (LootSamples == 0) return Example;
+        double at = HoursAt(luck);
+        if (!double.IsFinite(at) && ReachedChance > 0) at = HoursAt(ReachedChance * 0.5);
+        return Leaves.Where(l => l.Run.Reached).MinBy(l => Math.Abs(l.Run.Hours - at))?.Run
+            ?? Leaves.MaxBy(l => l.Probability)?.Run;
+    }
 
     /// <summary>A real timeline to show next to the distribution. Prefer the route until a drop or death changes it.</summary>
     public WorldRun? Example => Leaves.Where(l => l.Run.Reached).OrderBy(l => l.Path.Count).ThenByDescending(l => l.Probability)
@@ -108,30 +150,40 @@ public static class ForkLoop
 {
     // Two equal snapshots from competing actions must be scored separately. A pending observation
     // also belongs to its own history until the player gets to act on it.
-    private readonly record struct Key(string State, List<BranchLeaf> Output, ImmutableList<DropWindow> Windows, IWorldRates Rates);
+    private readonly record struct Key(string State, List<BranchLeaf> Output, ImmutableList<DropWindow> Windows, IWorldRates Rates,
+        LootRolls? Rolls, StochasticFire? PendingDeath, int DeathGap, bool Folded);
 
     private sealed class Node(EventLoop.Runner runner, double probability, ImmutableList<StochasticFire> path,
         List<BranchLeaf> output)
     {
         public EventLoop.Runner R { get; } = runner;
         public double P { get; set; } = probability;
-        public ImmutableList<StochasticFire> Path { get; } = path;
+        public ImmutableList<StochasticFire> Path { get; private set; } = path;
         public bool Folded { get; set; }
         public Key Key { get; set; }
         public List<BranchLeaf> Output { get; set; } = output;
         public ImmutableList<DropWindow> Windows { get; set; } = [];
         public ForkPlan? Plan { get; set; }
         public int ChoiceDepth { get; set; }
-        /// <summary>A death drawn from the death-time distribution, due at this run hour (null: none scheduled).</summary>
-        public double? DeathAt { get; set; }
+        /// <summary>A possible death. It joins the history only if the fight lasts that long.</summary>
+        public StochasticFire? PendingDeath { get; set; }
         /// <summary>The gap whose death was already forked (<see cref="EventLoop.Runner.GapIndex"/>), -1: none.</summary>
         public int DeathGap { get; set; } = -1;
 
         public Node Branch(StochasticFire? fire = null) =>
             new(R.Clone(), P * (fire?.Probability ?? 1), fire is null ? Path : Path.Add(fire), Output)
             {
-                Windows = Windows, Plan = Plan, ChoiceDepth = ChoiceDepth, DeathGap = DeathGap, DeathAt = DeathAt,
+                Windows = Windows, Plan = Plan, ChoiceDepth = ChoiceDepth, DeathGap = DeathGap, PendingDeath = PendingDeath,
             };
+
+        public void Die(double hours, WorldGoal goal)
+        {
+            var death = PendingDeath!;
+            PendingDeath = null;
+            R.AdvanceBy(hours, true);
+            Path = Path.Add(death);
+            Fire(R, death.Event, 0, goal);
+        }
     }
 
     /// <summary>Equal-probability slices a gap's death time is forked into.</summary>
@@ -170,9 +222,11 @@ public static class ForkLoop
         IActivityPolicy policy, LoopOptions options, ForkOptions fo, ForkChoices? choices, ForkObservation? observed = null, double elapsed = 0)
     {
         var forked = new HashSet<string>(fo.Watch, StringComparer.Ordinal);
-        if (goal is WorldGoal.Made m) forked.Add(m.Item);
-        var split = new ForkedRates(rates, forked);
-        var root = new EventLoop.Runner(start, split, skillKey, goal, policy, options);
+        if (goal is WorldGoal.Made m && WorldCombat.DropOf(skillKey) is null) forked.Add(m.Item);
+        // For pure combat loot the underlying rows are unchanged. Reuse the same supplier
+        // tables across the search and the percentile comparisons of each opening action.
+        var split = forked.Count > 0 ? new ForkedRates(rates, forked) : rates;
+        var root = new EventLoop.Runner(start, split, skillKey, goal, policy, options) { SharedStats = new() };
 
         var leaves = new List<BranchLeaf>();
         var queue = new PriorityQueue<Node, (double, long)>();
@@ -183,9 +237,8 @@ public static class ForkLoop
 
         void Push(Node n)
         {
-            // Folded branches never meet unfolded ones: their rates differ.
-            string state = n.DeathAt?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" + n.DeathGap + "|" + n.R.StateKey();
-            n.Key = new Key(state, n.Output, n.Windows, n.R.Rates);
+            // Equal inventories can still have different sampled stacks waiting to arrive.
+            n.Key = new Key(n.R.StateKey(), n.Output, n.Windows, n.R.Rates, n.R.Rolls, n.PendingDeath, n.DeathGap, n.Folded);
             if (pending.TryGetValue(n.Key, out var same))
             {
                 same.P += n.P;
@@ -201,8 +254,11 @@ public static class ForkLoop
             if (n.Folded) return;
             n.Folded = true;
             n.R.StochasticPending = null;
-            n.R.Rates = rates;
-            n.R.Refresh();
+            if (n.R.Rates != rates)
+            {
+                n.R.Rates = rates;
+                n.R.Refresh();
+            }
         }
 
         // The stochastic events that can come now, with their rates per hour.
@@ -219,7 +275,7 @@ public static class ForkLoop
                         list.Add((new RareDrop(item, o.Quantity(item)), lambda, o.Quantity(item)));
             // Online a death only restarts the activity at once (no decision changes); in a gap it stops it until the return.
             if (fo.Deaths && !r.Online && o.DeathTime is null && o.DeathsPerHour > 0 && r.Entity is { } e)
-                list.Add((new Died(e), o.DeathsPerHour, 0));
+                list.Add((new Died(row.EnemyId is null ? e : CombatFight.Entity), o.DeathsPerHour, 0));
             return list;
         }
 
@@ -228,6 +284,41 @@ public static class ForkLoop
         Push(new Node(root, 1, [], leaves) { Plan = observed?.Remaining, Windows = observed?.Pending ?? [] });
 
         int Room() => fo.MaxNodes - nodes - queue.Count;
+
+        // Keep a supply fight's expected yield visible to the chooser. Only the chosen fight
+        // gets a discrete reward sequence. One split per path bounds the cost of long supply chains.
+        bool StartLoot(Node n)
+        {
+            var r = n.R;
+            r.CombatOdds = null;
+            if (r.Finished || r.Row is not { EnemyId: not null } row || WorldCombat.DropOf(row.Skill ?? skillKey) is not { } item
+                || !(row.Gives.GetValueOrDefault(item) > 0) || fo.CombatSamples < 1) return false;
+            var measured = odds.Odds(r.S, row.Skill ?? skillKey, row);
+            if (measured.Loot is not { } drop || drop.Item != item) return false;
+            r.CombatOdds = measured;
+            if (drop.Certain || r.Rolls is { Sample: >= 0 })
+            {
+                r.Rolls ??= new LootRolls();
+                return false;
+            }
+            int count = Math.Min(Room(), (int)Math.Ceiling(fo.CombatSamples * n.P));
+            if (n.Folded || count < 2)
+            {
+                // No room to split this path. One actual roll sequence still pays only whole
+                // stacks, even on a low-probability skilling branch with no other forks left.
+                r.Rolls = (r.Rolls ?? new LootRolls()) with { Sample = 0, Approximate = true };
+                return false;
+            }
+            forks++;
+            for (int i = 0; i < count; ++i)
+            {
+                var sample = n.Branch();
+                sample.P = n.P / count;
+                sample.R.Rolls = (r.Rolls ?? new LootRolls()) with { Sample = i, Count = count };
+                Push(sample);
+            }
+            return true;
+        }
 
         bool Watching(Node n) => n.Plan is { } plan ? plan.Choices.Count > 0 : choices?.CanChoose(n.ChoiceDepth) == true;
 
@@ -271,11 +362,13 @@ public static class ForkLoop
             var r = n.R;
             while (true)
             {
+                fo.Cancellation.ThrowIfCancellationRequested();
                 if (r.Decision is { } choice) Decide(n, choice);
                 // Finish already admitted branches with expected flows when the budget expires.
                 // Their probability is preserved, but this partial estimate cannot win the search.
                 outOfTime |= choices?.Expired == true;
                 if (!n.Folded && (outOfTime || n.P < fo.Epsilon || n.Path.Count >= fo.MaxDepth || Room() <= 0)) Fold(n);
+                if (StartLoot(n)) break;
                 var step = r.Prepare();
                 if (step is null)
                 {
@@ -283,40 +376,44 @@ public static class ForkLoop
                     break;
                 }
                 // A scheduled death is moot once the activity stops or the player is back.
-                if (n.DeathAt is not null && (!step.Running || r.Online)) n.DeathAt = null;
+                if (!step.Running || r.Online) n.PendingDeath = null;
                 // Going into a gap with an activity whose deaths wear health down: fork once on when the death comes.
-                if (!n.Folded && fo.Deaths && step.Running && !r.Online && n.DeathGap != r.GapIndex && n.DeathAt is null && r.Row is { } running
+                if (!n.Folded && fo.Deaths && step.Running && !r.Online && n.DeathGap != r.GapIndex && n.PendingDeath is null && r.Row is { } running
                     && odds.Odds(r.S, running.Skill ?? skillKey, running).DeathTime is { } deathTime)
                 {
                     n.DeathGap = r.GapIndex;
-                    double died = deathTime.Cdf(r.GapRunsUntil - r.T);
+                    double exposure = r.GapRunsUntil - r.T;
+                    if (step.Batch.Count == 0 || step.Batch.Any(e => e is GoalReached))
+                        exposure = Math.Min(exposure, step.Dt);
+                    double died = deathTime.Cdf(exposure);
                     if (died > 0)
                     {
-                        if (Room() < DeathSlices) { Fold(n); continue; }
+                        int slices = deathTime.IsFixed ? 1 : DeathSlices;
+                        if (Room() < slices) { Fold(n); continue; }
                         forks++;
-                        for (int j = 0; j < DeathSlices; j++)
+                        for (int j = 0; j < slices; j++)
                         {
-                            double lo = Q(deathTime, died * j / DeathSlices), hi = Q(deathTime, died * (j + 1) / DeathSlices);
-                            double at = r.T + Q(deathTime, died * (j + 0.5) / DeathSlices);
-                            var child = n.Branch(new StochasticFire(at, new Died(r.Entity!), died / DeathSlices)
-                                { TimeVariance = (hi - lo) * (hi - lo) / 12 });
-                            child.DeathAt = at;
+                            double lo = Q(deathTime, died * j / slices), hi = Q(deathTime, died * (j + 1) / slices);
+                            double at = r.T + Q(deathTime, died * (j + 0.5) / slices);
+                            var child = n.Branch();
+                            child.P *= died / slices;
+                            var ev = new Died(running.EnemyId is null ? r.Entity! : CombatFight.Entity);
+                            child.PendingDeath = new StochasticFire(at, ev, died / slices)
+                                { TimeVariance = deathTime.IsFixed ? 0 : (hi - lo) * (hi - lo) / 12 };
                             Push(child);
                         }
                         n.P *= 1 - died;
                         if (!(n.P > 0)) break;
                     }
                 }
-                bool deathFirst = n.DeathAt is { } due && due <= r.T + step.Dt;
-                double window = deathFirst ? Math.Max(0, n.DeathAt!.Value - r.T) : step.Dt;
+                bool deathFirst = n.PendingDeath is { } due && due.Hours <= r.T + step.Dt;
+                double window = deathFirst ? Math.Max(0, n.PendingDeath!.Hours - r.T) : step.Dt;
                 var can = n.Folded || !step.Running || window <= 0 ? [] : Forkable(r);
                 if (can.Count == 0)
                 {
                     if (deathFirst)
                     {
-                        r.AdvanceBy(window, true);
-                        Fire(r, new Died(r.Entity!), 0, goal);
-                        n.DeathAt = null;
+                        n.Die(window, goal);
                         continue;
                     }
                     if (double.IsPositiveInfinity(step.Dt))
@@ -365,12 +462,7 @@ public static class ForkLoop
                         n.Windows = n.Windows.Add(observation);
                         r.AwaitDecision = true;
                     }
-                    if (deathFirst)
-                    {
-                        r.AdvanceBy(window, true);
-                        Fire(r, new Died(r.Entity!), 0, goal);
-                        n.DeathAt = null;
-                    }
+                    if (deathFirst) n.Die(window, goal);
                     else r.Apply(step);
                     n.P *= f.None;
                     Push(n);
@@ -428,7 +520,11 @@ public static class ForkLoop
                 if (lambda > 0) var += (q / qty) / (lambda * lambda);
             }
         }
-        return new BranchLeaf(n.P, run, new TimeDist(run.Hours, var), path, n.Folded);
+        return new BranchLeaf(n.P, run, new TimeDist(run.Hours, var), path, n.Folded)
+        {
+            LootSamples = n.R.Rolls?.Count ?? 0,
+            ApproximateLoot = n.R.Rolls?.Approximate == true,
+        };
     }
 
     // At XP rates a before the drop and b afterwards, finishing takes t + (xp - a*t)/b.
@@ -467,8 +563,8 @@ public static class ForkLoop
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
         {
             var rows = inner.Rows(world, skillKey);
-            // Loot fights use mean rates. A watch on a skilling roll must not remove
-            // the same material from a combat supplier with no modeled drop event.
+            // Loot rolls are applied per kill. Keep the yield visible when pricing a supplier,
+            // even if the same item is also watched on a separate skilling activity.
             return WorldCombat.DropOf(skillKey) is not null ? rows : rows.Select(Strip).ToList();
         }
 

@@ -204,6 +204,7 @@ public sealed record SessionStarts : WorldEvent
 public sealed record Stuck(string Why) : WorldEvent
 {
     internal const string Limit = "too many events";
+    internal const string DateLimit = "forecast exceeds the supported date range";
     public override EventKind Kind => EventKind.Decision;
     public override int Order => 10;
     public override string Key => Why;
@@ -301,6 +302,8 @@ public sealed record LoopOptions
     public TechniqueEvents Techniques { get; init; } = TechniqueEvents.All;
     /// <summary>The run stops here even if the goal is not reached.</summary>
     public double HorizonHours { get; init; } = double.PositiveInfinity;
+    /// <summary>In advance mode, only gather what can be used before the window closes.</summary>
+    internal bool FitSuppliesToHorizon { get; init; }
     public int MaxEvents { get; init; } = 20_000;
     /// <summary>Lanes running beside the active action (farming plots, ranching), on their own clocks.</summary>
     public IReadOnlyList<ILane> Lanes { get; init; } = [];

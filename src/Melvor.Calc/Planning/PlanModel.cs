@@ -175,6 +175,7 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     /// <summary>Per-master kill awards with this gear. The world credits whole kills until each task ends.</summary>
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
+    public CombatChances? Chances { get; init; }
 
     /// <summary>Knowledge earned by studying this constellation.</summary>
     public double KnowledgePerHour { get; init; }
@@ -220,6 +221,7 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
     public PlanCombatSpot? Stocked { get; init; }
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
+    public CombatChances? Chances { get; init; }
 }
 
 /// <summary>
@@ -246,6 +248,7 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
     public CombatHitRates? HitRates { get; init; }
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
+    public CombatChances? Chances { get; init; }
 
     /// <summary>The rates of this particular loadout under the constraints it was searched with.</summary>
     public CombatConfig Config(string key, string? style, string? stance, int? minHit, double factor = 1) =>

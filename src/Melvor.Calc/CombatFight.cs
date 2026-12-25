@@ -45,6 +45,8 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     public CombatHitRates? HitRates { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatChances? Chances { get; init; }
 }
 
 /// <summary>Player damage events grouped by enemy HP actually lost, after ward and overkill.</summary>
@@ -81,6 +83,13 @@ public sealed record FightResult(
 public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPerHour, CombatHitRates? Hits)
 {
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+    public CombatChances? Chances { get; init; }
+}
+
+/// <summary>One simulated loadout. Item doubling is rolled once per kill, burial doubling once per eligible stack.</summary>
+public readonly record struct CombatChances(double DeathsPerHour, double ItemDouble, double BuryDouble, bool DropsLoot = true)
+{
+    internal Lazy<CombatLife?>? Life { get; init; }
 }
 
 /// <summary>
@@ -533,7 +542,8 @@ public static class CombatFight
     public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345, bool recordHits = false)
     {
         bool dungeon = input.Area?.Type == "Dungeon";
-        var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null }, seed);
+        input = input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null };
+        var engine = new CombatEngine(input, seed);
         if (recordHits) engine.Tally.HitsByDamage = [];
         engine.Run(e => (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
         var t = engine.Tally;
@@ -543,7 +553,10 @@ public static class CombatFight
             t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.ExpectedDrops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
-            { HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards };
+        {
+            HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards,
+            Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances,
+        };
     }
 
     /// <summary>
@@ -592,7 +605,8 @@ public static class CombatFight
     public static FightResult Simulate(FightResult analytic, CombatSetupInput input, long minKills, double maxHours, int seed = 12345,
         CancellationToken cancel = default, bool recordHits = false)
     {
-        var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null }, seed);
+        input = input with { Food = input.Food is { } f ? f with { Count = null } : null };
+        var engine = new CombatEngine(input, seed);
         if (recordHits) engine.Tally.HitsByDamage = [];
         long maxTicks = (long)(maxHours * CombatEngine.TicksPerHour);
         // A cancelled caller stops mid-fight: a long fight would otherwise keep a worker (and its memory) busy after the job was replaced.
@@ -601,7 +615,12 @@ public static class CombatFight
         var t = engine.Tally;
         double h = Math.Max(t.Hours, 1e-9);
         double kills = t.Kills / h;
-        var lootCtx = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Loot") };
+        var drops = engine.Chances.DropsLoot ? Drops(input.Enemy, kills, engine.BaseModifiers) : [];
+        // The analytic item table does not know which items can be buried. The engine includes
+        // that second doubling roll in its expected yield, even for an item never seen in the run.
+        if (engine.Chances.BuryDouble > 0)
+            drops = drops.Select(d => d with { PerHour = t.ExpectedDrops.GetValueOrDefault(d.ItemId) / h })
+                .OrderByDescending(d => d.PerHour).ToList();
         var notes = new List<string>();
         foreach (var (k, ticks) in t.Uptime.OrderByDescending(kv => kv.Value))
         {
@@ -625,12 +644,13 @@ public static class CombatFight
             EnemyHitChance = t.EnemyAttacks > 0 ? (double)t.EnemyHits / t.EnemyAttacks : 0,
             EnemyAttacksPerHour = t.EnemyAttacks / h,
             Measures = new FightMeasures(t.EnemyHpDamage / h, (t.EnemyAttacks - t.EnemyHits) / h,
-                t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null) { Slayer = engine.SlayerRewards },
+                t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null)
+                { Slayer = engine.SlayerRewards, Chances = CombatLife.Observe(engine, input, seed) },
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
             FoodPerHour = t.FoodEaten / h,
             PrayerPointsPerHour = t.PrayerPoints / h,
-            Drops = Drops(input.Enemy, kills, engine.BaseModifiers),
+            Drops = drops,
             DeathsPerHour = t.Deaths / h,
             Simulated = true,
             EffectNotes = notes,

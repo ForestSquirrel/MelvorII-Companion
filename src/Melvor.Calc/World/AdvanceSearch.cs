@@ -93,11 +93,12 @@ public static class AdvanceSearch
     {
         var keys = skillKeys.ToList();
         var o = options ?? new SearchOptions();
-        o = o with { Loop = o.Loop with { HorizonHours = hours } };
+        o = o with { Loop = o.Loop with { HorizonHours = hours, FitSuppliesToHorizon = true } };
         goals ??= Goals(start, rates, keys);
         var plans = new List<SkillPlan>();
         foreach (var key in keys)
         {
+            o.Fork.Cancellation.ThrowIfCancellationRequested();
             if (rates.SkillEntity(key) is not { } e || Planner.PickFastest(rates.Rows(start, key)) is null) continue;
             var goal = new WorldGoal.Xp(e, ExperienceTable.XpForLevel(Planner.LevelCap));
             var r = HorizonSearch.Search(start, rates, upgrades, key, goal, policy, o, run => -Saved(start, run.End, rates, goals), lucky: false);

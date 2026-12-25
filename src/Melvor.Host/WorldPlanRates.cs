@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 
@@ -13,8 +14,15 @@ namespace Melvor.Host;
 internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null,
     bool combatResupply = false) : IWorldRates
 {
-    private readonly ConcurrentDictionary<string, PlanRatesWorld> _byShape = new(StringComparer.Ordinal);
-    private readonly ConditionalWeakTableCache _shapes = new();
+    private sealed class Context(PlanRatesWorld rates)
+    {
+        public PlanRatesWorld Rates { get; } = rates;
+        public ConcurrentDictionary<(string Levels, string Item), IReadOnlyList<PlanRecipe>> Recipes { get; } = new();
+    }
+
+    private readonly ConcurrentDictionary<string, Context> _byShape = new(StringComparer.Ordinal);
+    private readonly ConditionalWeakTable<WorldSnapshot, string> _shapes = new();
+    private readonly ConditionalWeakTable<WorldSnapshot, string> _levels = new();
     private readonly Lazy<LazyHours> _units = new(() => new LazyHours(planner.Context(request).Rates.UnitHours));
 
     /// <summary>Prices at the solve's root, shared by task selection and upgrade detours.</summary>
@@ -26,8 +34,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     /// <summary>Discard what-if contexts and old statistics after a solve or save. Foods and technique caps use the root.</summary>
     internal void Retain(WorldSnapshot current)
     {
-        string shape = _shapes.Get(current, Shape);
-        string? root = _first is null ? null : _shapes.Get(_first, Shape);
+        string shape = _shapes.GetValue(current, Shape);
+        string? root = _first is null ? null : _shapes.GetValue(_first, Shape);
         foreach (string key in _byShape.Keys)
             if (key != shape && key != root) _byShape.TryRemove(key, out _);
     }
@@ -38,11 +46,18 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public IReadOnlyList<PlanFood> Foods() => For(null).Foods();
 
-    public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => For(world).Recipes(itemId, world);
+    // Sampled waits reach the same levels with different XP and inventory. Avoid rebuilding
+    // and sorting a full XP dictionary for every ingredient. Costs still use the current bank.
+    public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world)
+    {
+        var context = ContextFor(world);
+        return context.Recipes.GetOrAdd((SupplyLevels(world), itemId),
+            static (key, state) => state.Rates.Recipes(key.Item, state.World), (context.Rates, World: world));
+    }
 
     // Same dependency as PlannerView.Rates.Recipes. WorldSnapshot.Xp is sorted by entity.
-    public string SupplyLevels(WorldSnapshot world) => string.Join('|', world.Xp.Select(p =>
-        $"{p.Key}/{Melvor.Core.Saves.ExperienceTable.LevelFromXp(p.Value.Value)}"));
+    public string SupplyLevels(WorldSnapshot world) => _levels.GetValue(world, static w => string.Join('|', w.Xp.Select(p =>
+        $"{p.Key}/{Melvor.Core.Saves.ExperienceTable.LevelFromXp(p.Value.Value)}")));
 
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
 
@@ -60,16 +75,17 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     private WorldSnapshot? _first;
 
-    private PlanRatesWorld For(WorldSnapshot? world)
+    private PlanRatesWorld For(WorldSnapshot? world) => ContextFor(world).Rates;
+
+    private Context ContextFor(WorldSnapshot? world)
     {
         world ??= _first ?? throw new InvalidOperationException("No snapshot seen yet.");
         _first ??= world;
-        string shape = _shapes.Get(world, Shape);
-        return _byShape.GetOrAdd(shape, _ =>
-        {
-            string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
-            return new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
-        });
+        string shape = _shapes.GetValue(world, Shape);
+        if (_byShape.TryGetValue(shape, out var cached)) return cached;
+        string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
+        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
+        return _byShape.GetOrAdd(shape, new Context(rates));
     }
 
     /// <summary>The snapshot without what a plan moves: two snapshots of one shape give the same rows at the same levels.</summary>
@@ -86,11 +102,4 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         Pastures = WorldSnapshot.Empty<Melvor.Core.Saves.RanchingLandSave>(),
         RanchClock = null,
     }).Hash;
-
-    /// <summary>Memoises a snapshot's shape (snapshots are immutable).</summary>
-    private sealed class ConditionalWeakTableCache
-    {
-        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, string> _table = new();
-        public string Get(WorldSnapshot w, Func<WorldSnapshot, string> f) => _table.GetValue(w, x => f(x));
-    }
 }

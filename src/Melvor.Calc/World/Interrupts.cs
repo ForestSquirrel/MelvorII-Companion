@@ -335,6 +335,11 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         _steps = steps;
         _tree = tree;
         Replay();
+        if (tree is { LootSamples: > 0 }) _run = tree.ExampleAt(_search.Luck) ?? _run;
+        // A fixed-window choice is followed to its reference goal. Its sampled progress
+        // in that window cannot be reused as a time-to-goal distribution.
+        else if (tree is null && _search.Odds is not null && _run!.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null))
+            Reforecast(null, 0);
     }
 
     private double PlanHours => Complete ? 0 : Forecast?.Hours ?? _tree?.HoursAt(_search.Luck) ?? Hours(_run!);
@@ -877,8 +882,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
     private void Reforecast(ForkObservation? observed, double dt)
     {
-        if (_tree is null) return;
-        if (Complete || !(observed?.Remaining.HasFutureEvents ?? _tree.Forks > 0))
+        bool loot = _search.Odds is not null && (_drop is not null || _search.Loop.CombatSuppliers);
+        // A plan that initially used banked inputs can need a supply fight after the next save.
+        if (_tree is null && !loot) return;
+        if (Complete || (!loot && !(observed?.Remaining.HasFutureEvents ?? _tree?.Forks > 0)))
         {
             _tree = new BranchTree([new BranchLeaf(1, _run!, TimeDist.Fixed(_run!.Hours), [], false)], 1, 0, 0);
             return;
@@ -888,6 +895,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         _tree = observed is null
             ? ForkLoop.Run(w, rates, _search.Odds ?? NoOdds.Instance, skillKey, Remaining(w), follow, _search.Loop, _search.Fork)
             : ForkLoop.Replay(w, rates, upgrades, skillKey, Remaining(w), follow, _search, observed, dt);
+        if (_tree.LootSamples > 0) _run = _tree.ExampleAt(_search.Luck) ?? _run;
     }
 
     private static double Hours(WorldRun r) => r.Reached ? r.Hours : double.PositiveInfinity;

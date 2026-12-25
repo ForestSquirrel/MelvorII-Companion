@@ -20,6 +20,9 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public IReadOnlyDictionary<string, double>? FightXp { get; init; }
     public double? FightProgress { get; init; }
     public SlayerGain? Slayer { get; init; }
+    public double DeathsPerHour { get; init; }
+    internal ActivityOdds? CombatOdds { get; init; }
+    public CombatDrop? Loot => CombatOdds?.Loot;
     public string? FightLoadout { get; init; }
     public IReadOnlyDictionary<string, double>? CombatAdvances { get; init; }
     /// <summary>Stock the gathering row was asked to reach, including any already in the bank.</summary>
@@ -41,6 +44,22 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
     public WorldEvent? InitialAction() =>
         Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken or Converted)?.Event;
 
+    /// <summary>
+    /// Exposure to at least one death over this route's loot fights. Start each setup at
+    /// full health. A level boundary or a stop to gather ammunition does not refill health.
+    /// </summary>
+    public double? LootDeathChance()
+    {
+        double? logSurvival = null;
+        foreach (var group in Stretches.Where(s => s.CombatOdds is { DeathsPerHour: > 0 })
+            .GroupBy(s => (s.EnemyId, s.CombatOdds!.DeathsPerHour, s.CombatOdds.DeathTime)))
+        {
+            double died = group.First().CombatOdds!.DiedBy(group.Sum(s => s.Hours));
+            logSurvival = (logSurvival ?? 0) + double.LogP1(-died);
+        }
+        return logSurvival is { } log ? -double.ExpM1(log) : null;
+    }
+
     /// <summary>Consecutive stretches of the same setup, separated by any actions the player needs to take.</summary>
     public IReadOnlyList<WorldStretch> Merged()
     {
@@ -52,7 +71,8 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
         {
             if (s.Hours <= 0 && s.Actions <= 0) continue;
             if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
-                && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online)
+                && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online
+                && a.Loot == s.Loot && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime)
             {
                 double hours = a.Hours + s.Hours;
                 list[^1] = a with
@@ -150,6 +170,12 @@ public static class EventLoop
         /// <summary>The plan's own rows tagged as supplier rows (for the rows that make its own inputs: smelting).</summary>
         private (IReadOnlyList<PlanRow>? Source, List<PlanRow>? Tagged) _own;
 
+        // The same missing material can be priced dozens of times in each sampled route.
+        // Only rebuild the shared cache key when the supplier's inputs actually change.
+        private sealed record SupplierRows(IWorldRates Source, string? Entity, int Level,
+            ImmutableSortedDictionary<string, SlayerTask>? Tasks, List<PlanRow> Rows);
+        private readonly Dictionary<string, SupplierRows> _suppliers = new(StringComparer.Ordinal);
+
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IWorldRates,
             System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, System.Collections.Concurrent.ConcurrentDictionary<string, List<PlanRow>>>> s_supplierRows = new();
 
@@ -173,6 +199,31 @@ public static class EventLoop
         /// deterministic event is open-ended instead of stuck.
         /// </summary>
         public Func<Runner, bool>? StochasticPending { get; set; }
+
+        // Only ForkLoop supplies a roll sequence. Keep the table's mean in the chooser and
+        // supplier pricing, and replace the target's flow at the point where it actually pays.
+        internal LootRolls? Rolls { get; set; }
+        internal ActivityOdds? CombatOdds { get; set; }
+        private CombatDrop? Loot => CombatOdds?.Loot;
+        internal WorldSlayer.SharedStats? SharedStats { get; init; }
+        private LootRolls.Batch? _batch;
+
+        private LootRolls.Batch? Roll(double window)
+        {
+            if (Loot is not { } drop || Rolls is null || Row is not { EnemyId: { } enemy, ActionsPerHour: > 0 } row
+                || WorldCombat.DropOf(RowKey) != drop.Item) return null;
+            bool own = Goal is WorldGoal.Made && row.Skill is null;
+            double gap = own ? ((WorldGoal.Made)Goal).Quantity - Counter
+                : _gather is { } gathering ? gathering.Target - Value(S.Bank, drop.Item) : double.PositiveInfinity;
+            if (!double.IsFinite(gap) && !double.IsFinite(window)) return null;
+            double cost = own || _isFree(drop.Item) ? 0 : row.Costs.GetValueOrDefault(drop.Item) / row.ActionsPerHour;
+            LootRolls.Window? training = null;
+            if (O.FitSuppliesToHorizon && !own && cost == 0 && _supplying is { } consumer
+                && consumer.Costs.GetValueOrDefault(drop.Item) is var use and > 0)
+                training = new(O.HorizonHours - T, Value(S.Bank, drop.Item), use,
+                    O.WholeActions && consumer.ActionsPerHour > 0 ? use / consumer.ActionsPerHour : 0);
+            return Rolls.Roll(enemy, drop, row.ActionsPerHour, window, gap, cost, O.WholeActions, _phase, training);
+        }
 
         // A fork can ask to branch just before the next decision. Keep the opportunity open
         // through rate changes and offline ticks. Only Decide knows when the player can act.
@@ -303,16 +354,33 @@ public static class EventLoop
                 if (!ReferenceEquals(_own.Source, _rows)) _own = (_rows, _rows.Select(r => r with { Skill = key }).ToList());
                 return _own.Tagged!;
             }
+            if (_suppliers.TryGetValue(key, out var cached) && cached.Source == Rates
+                && (cached.Tasks is null || cached.Tasks == S.SlayerTasks)
+                && (cached.Entity is null || cached.Level == Level(Value(S.Xp, cached.Entity))))
+                return cached.Rows;
+            return LoadSupplier(key);
+        }
+
+        private List<PlanRow> LoadSupplier(string key)
+        {
             string? e = Rates.SkillEntity(key);
             double xp = e is null ? 0 : Value(S.Xp, e);
-            string cacheKey = key + "|" + Level(xp).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            int level = Level(xp);
+            string cacheKey = key + "|" + level.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            bool combat = WorldCombat.DropOf(key) is not null;
+            if (combat)
+                cacheKey += "|" + string.Join("|", S.SlayerTasks.Values.Where(t => t.EnemyId is not null && t.Progress < t.Length)
+                    .Select(t => t.MasterId + "=" + t.EnemyId));
             var byStart = s_supplierRows.GetValue(Rates, _ => new());
             var rows = byStart.GetValue(Start, _ => new(StringComparer.Ordinal));
-            return rows.GetOrAdd(cacheKey, _ =>
+            var tagged = rows.GetOrAdd(cacheKey, _ =>
             {
                 var at = e is null ? Start : Start with { Xp = Start.Xp.SetItem(e, new Flow(xp)) };
+                if (combat) at = at with { SlayerTasks = S.SlayerTasks };
                 return Rates.Rows(at, key).Select(r => r with { Skill = key }).ToList();
             });
+            _suppliers[key] = new SupplierRows(Rates, e, level, combat ? S.SlayerTasks : null, tagged);
+            return tagged;
         }
 
         /// <summary>
@@ -537,7 +605,27 @@ public static class EventLoop
                 foreach (var (_, left, rate) in tasks.Rates(S, want)) hours = Math.Min(hours, left / rate);
             if (Progress(Goal, S, Counter) is var (v, target) && GoalRate(Goal, want, entity, SkillKey) is var g and > 0)
                 hours = Math.Min(hours, (target - v) / g);
+            if (O.FitSuppliesToHorizon) hours = Math.Min(hours, WindowBatch(want));
             return Math.Max(0, Math.Min(hours, WorldSlayer.Next(S, want, Goal, O, _phase)));
+        }
+
+        // For h hours of skilling, reserve h plus the cost of each input shortfall.
+        // Each price starts to count when the stock would run out. Solving in that order
+        // avoids spending the entire window gathering for a distant unlock or the level cap.
+        private double WindowBatch(PlanRow want)
+        {
+            double budget = O.HorizonHours - T, perHour = 1;
+            var memo = new Prices();
+            foreach (var (item, use) in want.Costs.Where(k => k.Value > 0 && !_isFree(k.Key))
+                .OrderBy(k => Value(S.Bank, k.Key) / k.Value))
+            {
+                double have = Math.Max(0, Value(S.Bank, item));
+                if (have >= budget * use / perHour) break;
+                if (UnitHours(item, memo, CanFightForInputs && want.EnemyId is null) is not { } price) continue;
+                budget += have * price;
+                perHour += use * price;
+            }
+            return budget / perHour;
         }
 
         /// <summary>A choice with the gathering hours, when the run has suppliers.</summary>
@@ -623,6 +711,7 @@ public static class EventLoop
             Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _pending = r._pending;
             _gather = r._gather; _supplying = r._supplying; _own = r._own;
             AwaitDecision = r.AwaitDecision; _decision = r._decision;
+            Rolls = r.Rolls; CombatOdds = r.CombatOdds; _batch = r._batch; SharedStats = r.SharedStats;
         }
 
         /// <summary>A skill entity's key: the plan's, else the rates'.</summary>
@@ -669,6 +758,7 @@ public static class EventLoop
                     continue;
                 }
                 if (Goal is SlayerGoal slayer ? slayer.Met(S)
+                    : Goal is WorldGoal.Made made && Rolls is not null ? Counter >= made.Quantity
                     : Progress(Goal, S, Counter) is var (gv, target) && target - gv <= 1e-9 * Math.Max(1, Math.Abs(target)))
                 {
                     _events.Add(new TimedEvent(T, new GoalReached(Goal.Name), none));
@@ -702,12 +792,13 @@ public static class EventLoop
                     if (Goal is PairedFights tasks)
                         foreach (var (task, left, rate) in tasks.Rates(S, r))
                             due.Add((Until(left, rate, aph, O, _phase), new TargetComplete(task.Target.GoalId)));
-                    if (goalRate > 0 && Progress(Goal, S, Counter) is var (v, want))
+                    if (goalRate > 0 && !(Goal is WorldGoal.Made m && m.Item == Loot?.Item)
+                        && Progress(Goal, S, Counter) is var (v, want))
                         due.Add((Until(want - v, goalRate, aph, O, _phase), new GoalReached(Goal.Name)));
                     foreach (var (id, perHour) in r.Costs)
                         if (perHour > 0 && !_isFree(id))
                             due.Add((Lasts(Math.Max(0, Value(S.Bank, id)), perHour, aph, O, _phase), new InputRunsOut(id)));
-                    if (_gather is { } gat && gat.Target > Value(S.Bank, gat.Item)
+                    if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > Value(S.Bank, gat.Item)
                         && r.Gives.GetValueOrDefault(gat.Item) - r.Costs.GetValueOrDefault(gat.Item) is var net and > 0)
                         due.Add((Until(gat.Target - Value(S.Bank, gat.Item), net, aph, O, _phase), new StockReached(gat.Item)));
                 }
@@ -725,16 +816,21 @@ public static class EventLoop
                     if (!_session.Capped && _session.GapStart + O.OfflineCapHours < _session.GapEnd)
                         due.Add((Math.Max(0, _session.GapStart + O.OfflineCapHours - T), new OfflineCapReached()));
                 }
-                if (double.IsFinite(O.HorizonHours) && due.Count > 0 && due.Min(d => d.Dt) > O.HorizonHours - T)
+                _batch = null;
+                if (running && Loot is not null)
                 {
-                    // A watched drop can still arrive before the horizon.
-                    if (running && StochasticPending?.Invoke(this) == true)
-                        return new Step(O.HorizonHours - T, [], true, short0, view);
-                    // The horizon comes first: write the flows out to it and stop there.
-                    AdvanceBy(O.HorizonHours - T, running);
-                    Finished = true;
-                    break;
+                    double window = O.HorizonHours - T;
+                    foreach (var d in due) window = Math.Min(window, d.Dt);
+                    _batch = Roll(window);
+                    if (_batch is { Reached: true } paid)
+                        due.Add((paid.Hours, _gather is not null ? new StockReached(Loot.Item) : new GoalReached(Goal.Name)));
+                    else if (due.Count == 0 && double.IsFinite(window))
+                        return new Step(window, [], true, short0, view);
                 }
+                if (double.IsFinite(O.HorizonHours) && due.Count > 0 && due.Min(d => d.Dt) > O.HorizonHours - T)
+                    // Let the caller interrupt this last step for a watched drop or a scheduled
+                    // death. Apply closes the window if neither arrives before the horizon.
+                    return new Step(O.HorizonHours - T, [], running, short0, view);
                 if (due.Count == 0 && running && StochasticPending?.Invoke(this) == true)
                     // Only stochastic events can come (a forked drop the goal waits for): a step to the horizon, or open-ended.
                     return new Step(double.IsFinite(O.HorizonHours) ? O.HorizonHours - T : double.PositiveInfinity, [], running, short0, view);
@@ -746,6 +842,14 @@ public static class EventLoop
                 }
 
                 double dt = due.Min(d => d.Dt);
+                // Large quantities of a very rare drop can put the next kill that pays the
+                // goal thousands of years away, even if the opening estimate fits the clock.
+                if (Math.Round((T + dt) * TimeSpan.TicksPerHour) >= DateTime.MaxValue.Ticks - Start.Time.Ticks)
+                {
+                    _events.Add(new TimedEvent(T, new Stuck(Stuck.DateLimit), none));
+                    Finished = true;
+                    break;
+                }
                 var batch = due.Where(d => d.Dt - dt <= TieTolerance * Math.Max(1, dt)).Select(d => d.Event).ToList();
                 batch.Sort(WorldEvent.Compare);
                 return new Step(dt, batch, running, short0, view);
@@ -760,8 +864,13 @@ public static class EventLoop
         public void AdvanceBy(double hours, bool running)
         {
             var row = running ? Row : null;
+            // A competing death can cut a preview short. Commit only rolls through this instant.
+            var paid = row is null || Loot is null ? null : _batch?.Hours == hours ? _batch : Roll(hours);
+            if (paid is not null) Rolls = paid.Next;
+            _batch = null;
             (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, Done(row, hours, _phase, O), Goal, Counter,
-                row is null ? Entity! : RowEntity, _isFree, _stretches, SkillKey, _session.Online, T, _gather?.Target, O.Slayer?.Sample ?? 0);
+                row is null ? Entity! : RowEntity, _isFree, _stretches, SkillKey, _session.Online, T, _gather?.Target, O.Slayer?.Sample ?? 0,
+                paid, SharedStats, CombatOdds);
             if (row is not null) _phase = NextPhase(_phase, hours * row.ActionsPerHour);
             T += hours;
         }
@@ -850,7 +959,7 @@ public static class EventLoop
                 var ev = e is LevelUp lu ? lu with { Unlocks = KeyOf(lu.Skill) is { } lk ? Unlocks(Rates, S, lk, lu.Level) : [] } : e;
                 if (e is SlayerCompleted finished)
                 {
-                    (S, ev) = WorldSlayer.Complete(S, Start, finished, O.Slayer, fightArea, (Goal as SlayerGoal)?.Master);
+                    (S, ev) = WorldSlayer.Complete(S, Start, finished, O.Slayer, fightArea, (Goal as SlayerGoal)?.Master, SharedStats);
                     if (ev is SlayerCompleted { AutoSelected: true, Next.EnemyId: { } selected })
                         fightArea = O.Slayer!.Pools[finished.Master].First(selected)?.Area;
                     touched = ImmutableHashSet.Create(WorldInput.SlayerTasks, WorldInput.Statistics, WorldInput.Xp, WorldInput.Currencies);
@@ -906,6 +1015,11 @@ public static class EventLoop
         public void Inject(WorldEvent e, WorldSnapshot after, double goalProgress, bool stops, IReadOnlySet<WorldInput> touched)
         {
             S = after;
+            if (e is Died && Row?.EnemyId is { } enemy)
+            {
+                if (Rolls is not null) Rolls = Rolls with { Phase = 0 };
+                S = S with { CombatProgress = S.CombatProgress.Remove(WorldCombat.SlayerPrefix + enemy) };
+            }
             Counter += goalProgress;
             _events.Add(new TimedEvent(T, e, touched, !_session.Online && e.Kind == EventKind.Decision));
             if (goalProgress > 0 && Progress(Goal, S, Counter) is var (value, target) && value >= target) return;
@@ -1034,7 +1148,8 @@ public static class EventLoop
     /// </remarks>
     internal static (WorldSnapshot, double) Advance(WorldSnapshot s, WorldSnapshot start, double at, PlanRow? row, double hours, double actions, WorldGoal goal,
         double counter, string entity, Func<string, bool> isFree, List<WorldStretch> stretches, string skillKey, bool online, double from,
-        double? stockTarget = null, int slayerSample = 0)
+        double? stockTarget = null, int slayerSample = 0, LootRolls.Batch? paid = null, WorldSlayer.SharedStats? shared = null,
+        ActivityOdds? combatOdds = null)
     {
         var time = start.Time + TimeSpan.FromTicks((long)Math.Round(at * TimeSpan.TicksPerHour));
         if (row is null || hours <= 0)
@@ -1056,8 +1171,9 @@ public static class EventLoop
         var bank = s.Bank.ToBuilder();
         var gives = new Dictionary<string, double>(StringComparer.Ordinal);
         var costs = new Dictionary<string, double>(StringComparer.Ordinal);
+        string? rolled = paid?.Next.Drop?.Item;
         foreach (var (id, perHour) in row.Gives)
-            if (perHour * hours is var q and > 0)
+            if ((id == rolled ? paid!.Quantity : perHour * hours) is var q and > 0)
             {
                 gives[id] = q;
                 bank[id] = new Flow(Value(s.Bank, id) + q, perHour);
@@ -1084,12 +1200,13 @@ public static class EventLoop
         SlayerGain? slayer = null;
         if (discreteSlayer)
         {
-            (s, slayer) = WorldSlayer.Advance(s with { Xp = xpMap, Currencies = currencies }, row, actions, slayerSample);
+            (s, slayer) = WorldSlayer.Advance(s with { Xp = xpMap, Currencies = currencies }, row, actions, slayerSample, shared);
             xpMap = s.Xp;
             xp1 = Value(xpMap, entity);
             currencies = s.Currencies;
         }
-        if (goal is WorldGoal.Actions or WorldGoal.Made or WorldGoal.Combat) counter += GoalRate(goal, row, entity, skillKey) * hours;
+        if (goal is WorldGoal.Made m && m.Item == rolled) counter += paid!.Quantity;
+        else if (goal is WorldGoal.Actions or WorldGoal.Made or WorldGoal.Combat) counter += GoalRate(goal, row, entity, skillKey) * hours;
         string rowKey = row.Skill ?? skillKey;
         Dictionary<string, double>? fightXp = null;
         if (row.EnemyId is not null && (WorldCombat.DropOf(rowKey) is not null || row.FightProgressPerHour is not null))
@@ -1114,6 +1231,7 @@ public static class EventLoop
             row.ActionsPerHour > 0 ? actions : 0, gives, costs, online)
         {
             EnemyId = row.EnemyId, FightXp = fightXp, Slayer = slayer, StockTarget = stockTarget,
+            DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,
             FightProgress = fightProgress, FightLoadout = row.FightLoadout,
             CombatAdvances = combatAdvances,
         });

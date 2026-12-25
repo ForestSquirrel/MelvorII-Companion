@@ -2188,8 +2188,12 @@ export interface WorldFight {
   loadout?: OptimizeCandidate;
 }
 
-/** Expected totals for a fight that supplies the goal or another activity. */
+/** A fight for the goal or a supply. With chancePerKill, target.quantity holds actual stacks on this example route. */
 export interface WorldLoot {
+  chancePerKill?: number;
+  minStack?: number;
+  maxStack?: number;
+  deathsPerHour?: number;
   target: PlanQuantity;
   slayer?: WorldSlayerGain;
   kills: number;
@@ -2258,6 +2262,7 @@ export interface WorldSkillPlan {
 }
 
 export interface WorldPlanResult {
+  lootForecast?: { samples: number; reachedChance?: number; approximate: boolean; deathChance?: number };
   mode: WorldPlanRequest["mode"];
   skill?: string;
   skillName?: string;

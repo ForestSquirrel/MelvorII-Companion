@@ -296,10 +296,11 @@ entry appears before the stretch that consumes those supplies.
 
 For example, `{"mode":"drops","item":"MelvorBase:MagicCowhide","quantity":5}` asks for five
 new Magic Cowhides. The quantity must be a positive integer. The plan uses the Planner's
-accessible enemies and the current combat setup. It ranks fights by expected item yield
-including the time to gather supplies. The result includes `quantity` and uses `drop:<item id>`
-as its `skill`. The tracker subtracts the starting save's `CombatItemGained` statistic from
-the current one. Loot from any enemy counts even after a sale or use. Starting inventory
+accessible enemies and the current combat setup. Expected yield, including the cost of
+resupplying, seeds the search. It compares finish times at the requested `luck` level,
+including the first fights in the comparison table. The result includes `quantity` and
+uses `drop:<item id>` as its `skill`. The tracker subtracts the starting save's
+`CombatItemGained` statistic from the current one. Loot from any enemy counts even after a sale or use. Starting inventory
 and items obtained through skilling do not count.
 
 Set `combatSuppliers: true` to allow fights to supply missing skilling inputs in level and
@@ -307,10 +308,35 @@ advance plans. The default is off. `freeInputs` bypasses gathering. Combat can s
 recipe ingredient, but its own supplies must come from the bank, recipes or skilling.
 The first request may report phase `fighting` with `done` and `total` enemies.
 
-On either route a fight for loot has `stretches[].loot`. Its `target`, `kills`, `supplies`
-(including food), `xp` by skill and `otherDrops` are expected totals for that stretch.
-Levels and XP per hour on the stretch refer to Hitpoints. Drop goals omit `confidence`.
-When a skilling plan also models chance events, its probabilities assume average combat yield.
+On either route a fight for loot has `stretches[].loot`. When `chancePerKill` is present,
+`target.quantity` is the actual stack total on this example route, including any excess
+from the last kill. `minStack` and `maxStack` bound a positive payment, after doubling.
+A fight can consume the target too. The UI shows those costs separately. Direct goals
+count gross loot. A skill needs enough left in the bank. `kills` uses average speed and
+can include part of a kill at a level or supply boundary. `supplies` (including food),
+`xp` by skill and `otherDrops` use average rates. Levels on the stretch refer to Hitpoints.
+
+`lootForecast` describes the selected route. Older saved plans may omit it.
+
+- `samples` is 1 for fixed stacks or up to 256 for random loot. Branches with little
+  probability can get fewer samples. `approximate` flags a folded branch or a large
+  block of kills sampled with a normal approximation.
+- `reachedChance` is the estimated probability of finishing with these supplies. It is
+  null for a list of goals or a fixed time window. A single goal below the selected
+  probability returns `reached: false` and no finish time. Random drops can yield
+  `confidence` with median, selected time and chances by time. Fixed drops alone omit it.
+- `deathChance` estimates at least one death over the example’s fighting time from full
+  health. It is null if the simulator observed no deaths. Each stretch reports
+  `deathsPerHour`. The time estimate assumes immediate restarts with gear intact.
+  Death stops combat in the game and can cost equipment.
+- A time or event limit returns `samples: 0`, no ETA or partial timeline for that goal,
+  and leaves the existing tracker alone. A window that hits the limit reports a job error.
+
+With `combatSuppliers` in `advance`, a late delivery leaves less time to train. A skill's
+`savedHours` measures how much time the plan saves on the reference goals with at least
+the selected chance. The example timeline comes from that outcome. Following starts a
+separate estimate to the selected skill's reference level. It reviews the plan again
+after the requested window.
 
 ### Next steps and offline progress
 
@@ -331,7 +357,9 @@ For level goals, `bestHours`, `baselineHours` and `savedHours` compare both rout
 requested luck level. Thieving and Hunting can watch a drop that covers the last missing
 unit for an upgrade. The winning tree supplies `confidence`, including the probability of
 reaching the goal by each quoted time. `stretches` shows one possible timeline, preferring
-the route without drops or deaths. The first-move comparison tables use fixed rollouts.
+the route without drops or deaths for skilling alone. With sampled combat supplies, it
+shows an example near the selected time. First moves follow fixed opening scripts.
+Alternatives with combat loot account for the wait for their own drops.
 
 `confidence.responses` lists the first conditional actions. Older saved plans may omit it.
 Each entry gives the source `activity`, `item`, whether it `dropped`, the window end

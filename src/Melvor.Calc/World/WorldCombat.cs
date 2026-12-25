@@ -133,7 +133,7 @@ public static class WorldCombat
             f.Costs, variant)
         {
             XpTo = others,
-            Slayer = f.Slayer, FightArea = f.FightArea,
+            Slayer = f.Slayer, FightArea = f.FightArea, Chances = f.Chances,
             EnemyId = f.EnemyId,
             Eats = f.FoodHp is { PerHour: > 0 } food ? food : null,
         };
@@ -161,7 +161,7 @@ public static class WorldCombat
             spot.Gives ?? new Dictionary<string, double>(), spot.Costs ?? new Dictionary<string, double>(), variant)
         {
             XpTo = others,
-            EnemyId = spot.EnemyId, Slayer = spot.Slayer, FightArea = spot.FightArea,
+            EnemyId = spot.EnemyId, Slayer = spot.Slayer, FightArea = spot.FightArea, Chances = spot.Chances,
             Eats = spot.FoodHp is { PerHour: > 0 } f ? f : null,
         };
     }
