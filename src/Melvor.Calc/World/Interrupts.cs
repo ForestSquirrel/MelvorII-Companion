@@ -505,6 +505,19 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // Check the known fights and supply steps. Never diagnose a deviation by comparing the live
         // enemy with a sampled future draw, even if a save spans multiple expected completions.
         double planTime = dt;
+        // A projected level is a switch point only once the player actually
+        // reaches it. The save can fall on either side of the forecast time.
+        if (WorldCombat.IsTraining(skillKey))
+            foreach (var e in planned.Events)
+            {
+                if (e.Event is not LevelUp { ReviewTraining: true } up) continue;
+                if (ExperienceTable.LevelFromXp(Value(w.Xp, up.Skill), Planner.LevelCap) < up.Level)
+                {
+                    planTime = Math.Min(planTime, Math.Max(0, e.Hours - 1e-8));
+                    break;
+                }
+                planTime = Math.Max(planTime, e.Hours);
+            }
         if (goal is SlayerGoal && planned.Events.FirstOrDefault(e => e.Event is SlayerCompleted) is { } draw)
             planTime = Math.Min(dt, Math.Max(0, draw.Hours - 1e-8));
         // A real completion can come on either side of the estimate. The same save may settle both tasks.
@@ -568,6 +581,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // The skill the plan has running now: its own, or one it gathers an input with.
         string plannedEntity = plannedRow?.Skill is { } pk && pk != skillKey ? rates.SkillEntity(pk) ?? _entity : _entity;
         string? targetEnemy = plannedRow?.EnemyId ?? (plannedRow?.RowId is { } rid ? WorldCombat.EnemyOf(rid) : null);
+        bool trainingSetup = false;
         // A gap the activity stalled in is a milestone (above): the game could not follow the plan while closed.
         if (obs.Entity == _entity && !same && responses.Select(d => d.Next)
             .LastOrDefault(s => s is not null && obs.RowId == s.RowId && (obs.Variant is null || obs.Variant == s.Variant)) is { } next)
@@ -588,6 +602,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             else
             {
                 if (!same || combat is null || CombatObservations.Setup(b) != CombatObservations.Setup(w)) actual = _o.Fight?.Invoke(w, obs.Combat);
+                trainingSetup = plannedRow?.Training is { } training && actual?.Matches(w, training) == true;
                 // The current setup can tell the player what to change now. Only the Guild counter
                 // can establish which hits or kills qualified during the interval between saves.
                 var requirements = GuildRequirements(plannedRow).ToList();
@@ -599,6 +614,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"this loadout earns no {Local(target.Skill)} XP against {plannedRow!.Name}"));
                 else if (!same)
                     list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {plannedRow!.Name} as planned"));
+                else if (trainingSetup && CombatObservations.Setup(b) != CombatObservations.Setup(w))
+                    list.Add(new Interrupt(InterruptKind.Milestone, dt, $"using the planned loadout for {plannedRow!.Name}"));
                 else if (CombatObservations.Setup(b) != CombatObservations.Setup(w))
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, "the combat setup changed"));
             }
@@ -614,12 +631,14 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // The plan's decision events since the last save that really fired.
         int level = ExperienceTable.LevelFromXp(Value(w.Xp, _entity), Planner.LevelCap);
-        double through = goal is SlayerGoal ? planTime : dt;
+        double through = goal is SlayerGoal || WorldCombat.IsTraining(skillKey) ? planTime : dt;
         foreach (var e in planned.Events.Where(e => e.Hours > 1e-9 && e.Hours <= through + 1e-9 && e.Event.Kind == EventKind.Decision))
         {
             string? what = e.Event switch
             {
                 LevelUp l when l.Skill == _entity && level >= l.Level => $"level {l.Level}",
+                LevelUp { ReviewTraining: true } l when ExperienceTable.LevelFromXp(Value(w.Xp, l.Skill), Planner.LevelCap) >= l.Level =>
+                    $"{Local(l.Skill)} level {l.Level}",
                 GoalReached when Met(w) => "the goal is reached",
                 ActionTaken a when w.ShopPurchases.GetValueOrDefault(a.Id) > b.ShopPurchases.GetValueOrDefault(a.Id) => $"bought {a.Label}",
                 InputRunsOut r when !pairDecision && Value(w.Bank, r.Item) < 1 => $"{r.Item} ran out",
@@ -652,6 +671,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         {
             if (previous.Contains(c)) continue;
             if (expected.Contains(c)) { applied = true; continue; }
+            if (trainingSetup && (c.Section == "worn" || c is { Section: "toolbelt", Key: CombatFight.Entity }
+                || (c is { Section: "food", Key: CombatFight.Entity } && actual?.Food is { } food && plannedRow!.Costs.ContainsKey(food))))
+                continue;
             if (c.Section == "pets" && c.Kind == ChangeKind.Added)
             {
                 list.Add(new Interrupt(InterruptKind.Resolution, dt, $"pet {c.Key} found") { Key = c.Key });
@@ -734,7 +756,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // Rebase on the save: the steps still ahead from the observed state.
         _base = obs;
-        AdvanceClock(dt, returned, drops, supply);
+        AdvanceClock(dt, returned, drops, supply, trainingSetup ? plannedRow : null);
         if (pairDecision) _steps = [];
         else if (response is not null) _steps = applied ? [.. response.Steps.Skip(1)] : response.Steps;
         else
@@ -859,7 +881,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         return state;
     }
 
-    private void AdvanceClock(double dt, bool returned, IReadOnlySet<string> drops, WorldStretch? supply)
+    private void AdvanceClock(double dt, bool returned, IReadOnlySet<string> drops, WorldStretch? supply, WorldStretch? training)
     {
         var loop = _search.Loop;
         var away = new List<AwayPeriod>();
@@ -868,7 +890,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             double end = a.Start + a.Hours;
             if (end <= dt || (returned && a.Start < dt)) continue;
             var period = new AwayPeriod(Math.Max(0, a.Start - dt), a.Hours - Math.Max(0, dt - a.Start));
-            if (a.Start < dt && _base!.RowId is { } row && (_base.Entity == _entity || supply is not null
+            if (a.Start < dt && training?.RowId is { } fight)
+                period = period with { InProgress = (new HoldPolicy(fight, training.Variant), (a.InProgress?.Elapsed ?? 0) + dt - a.Start) };
+            else if (a.Start < dt && _base!.RowId is { } row && (_base.Entity == _entity || supply is not null
                 || ((WorldCombat.IsTarget(skillKey) || _drop is not null) && _base.Combat is not null)))
                 period = period with { InProgress = (new HoldPolicy(row, _base.Variant), (a.InProgress?.Elapsed ?? 0) + dt - a.Start) };
             away.Add(period);
@@ -877,7 +901,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (fork.WatchOnce && drops.Count > 0)
             fork = fork with { Watch = fork.Watch.Except(drops).ToHashSet(StringComparer.Ordinal) };
         double horizon = dt >= loop.HorizonHours ? _o.Search.Loop.HorizonHours : loop.HorizonHours - dt;
-        _search = _search with { Loop = loop with { Away = away, HorizonHours = horizon, SupplyFight = supply }, Fork = fork };
+        _search = _search with { Loop = loop with { Away = away, HorizonHours = horizon, SupplyFight = supply, TrainingFight = training }, Fork = fork };
     }
 
     private void Reforecast(ForkObservation? observed, double dt)

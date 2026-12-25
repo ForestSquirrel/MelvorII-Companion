@@ -1,3 +1,4 @@
+using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
@@ -266,7 +267,7 @@ internal sealed partial class WorldView
             if (fight is not null)
                 rates.PrepareTask(world, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
             var tools = new ToolbeltUpgrades(lk.Data);
-            IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools),
+            IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: fight is null && !drops),
                 new AstrologyUpgrades(lk.Data), new GuildUpgrades(lk.Data, rates, rates.UnitHours));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             var result = advance ? Advance(save, world, rates, shop, req, report, cancel)
@@ -285,7 +286,7 @@ internal sealed partial class WorldView
     {
         if (WorldSims.EntityOf(key) is not { } entity) return options with
         {
-            Odds = options.Loop.CombatSuppliers ? options.Odds ?? new SimOdds(lk.Data) : null,
+            Odds = options.Loop.CombatSuppliers && !WorldCombat.IsTraining(key) ? options.Odds ?? new SimOdds(lk.Data) : null,
             Fork = new ForkOptions { Cancellation = options.Fork.Cancellation },
         };
         var watch = ForkOptions.UpgradeDrops(w, rates.Rows(w, key), shop.Available(w, entity));
@@ -328,18 +329,36 @@ internal sealed partial class WorldView
     {
         string key = req.Skill!;
         string entity = EntityOf(key)!;
+        rates.Training.OnSave(world);
+        rates.Training.FreeInputs = req.FreeInputs;
+        rates.Training.Cancellation = cancel;
+        rates.Training.Progress = (phase, done, total) =>
+            report(new("", "training-" + phase, done, total, 0, 0, false, null, null));
         int from = ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap);
         int target = Math.Clamp(req.TargetLevel ?? from + 1, 1, Planner.LevelCap);
         var goal = new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target));
         var luck = LuckOf(req.Luck);
         var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key);
         opts = opts with { Fork = opts.Fork with { Cancellation = cancel } };
-        var policy = new RunnablePolicy(opts.Loop.IsFree);
-        var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
+        var policy = new RunnablePolicy(opts.Loop.IsFree, opts.MinGainHours);
+        bool training = WorldCombat.IsTraining(key);
+        bool complete = target <= from && training;
+        var empty = new WorldRun(world, world, [], [], true, 0);
+        var s = complete ? new SearchResult(empty, empty, [], [], 0, 0, 0, 0, TimeSpan.Zero, false)
+            : HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
-        var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts);
-        if (opts.Odds is null) s = HorizonSearch.IncludeAlternatives(s, alts);
+        // A list's Slayer leg can spend all known tasks in different orders. Keep its
+        // alternative openings to the beam width. Standalone Slayer uses the master search.
+        var alts = complete ? [] : HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts,
+            topRows: entity == TrainingObjective.Slayer ? opts.TopRows : 12);
+        int tried = s.Evaluated;
+        if (!complete && training)
+        {
+            tried += alts.Count(a => double.IsFinite(a.Hours));
+            alts = WithGear(alts, rates.Rows(world, key));
+        }
+        if (opts.Odds is null) s = HorizonSearch.IncludeAlternatives(s, alts, training ? opts.MinGainHours : 0);
         else if (opts.Loop.CombatSuppliers)
             (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
@@ -355,6 +374,7 @@ internal sealed partial class WorldView
         else if (s.Tree is { LootIncomplete: true }) outOfReach = LootLimit;
         else if (!reached && s.Tree is { ReachedChance: > 0 } partial)
             outOfReach = $"This plan reaches the goal {partial.ReachedChance:P0} of the time, below the selected {luck.Quantile():P0}.";
+        else if (!reached && AssignmentLimit(entity, target, s.Best) is { } limit) outOfReach = limit;
         else if (!reached)
             outOfReach = s.Best.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault() is { } stuck
                 ? $"Nothing gets there from what you have: {stuck.Why} at {Fmt(s.Best.Hours)} (level {ExperienceTable.LevelFromXp(Value(s.Best.End.Xp, entity), Planner.LevelCap)})."
@@ -365,15 +385,20 @@ internal sealed partial class WorldView
             double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
             incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, s.Evaluated, false, LootForecast: LootOutlook(s));
+            world.Time.ToString("o"), 0, tried, false, LootForecast: LootOutlook(s));
         if (req.Then is { Count: > 0 } then) result = Then(result, s, world, rates, shop, req, then, opts, policy, cancel);
         // A guaranteed stack still uses simulated combat speed. Do not call the time exact.
-        if (result.Confidence is { Forked: false } && result.Stretches.Any(x => x.Loot is not null))
+        if (result.Confidence is { Forked: false } && result.Stretches.Any(x => x.Loot is not null || x.Fight is not null))
             result = result with { Confidence = null };
         cancel.ThrowIfCancellationRequested();
         bool tracking = reached && target > from && Follow(save, world, rates, shop, key, goal, target, policy, opts, s.Steps, cancel, s.Tree);
         return result with { Tracking = tracking };
     }
+
+    private static string? AssignmentLimit(string entity, int target, WorldRun run) =>
+        entity == TrainingObjective.Slayer && run.End.SlayerTasks.Values.All(t => t.EnemyId is null || t.Progress >= t.Length)
+            ? $"The known assignments run out before level {target}. Choose Slayer and a master to plan future assignments."
+            : null;
 
     /// <summary>Validate before starting a job so a bad request cannot displace a running search.</summary>
     internal static CombatTarget EnemyTarget(GameData data, WorldPlanRequestDto req)
@@ -541,12 +566,12 @@ internal sealed partial class WorldView
         IUpgradeSource shop, WorldPlanRequestDto req, IReadOnlyList<WorldThenDto> then, SearchOptions opts, IActivityPolicy policy,
         CancellationToken cancel)
     {
-        string entity = EntityOf(first.Skill!)!;
         var parts = new List<WorldPartDto>
         {
             new(first.Skill!, first.SkillName!, first.SkillIcon, first.FromLevel ?? 0, first.TargetLevel ?? 0, 0, first.BestHours,
                 first.BaselineHours, first.Reached, first.OutOfReach),
         };
+        var next = first.Next;
         var stretches = first.Stretches.ToList();
         var why = first.Why.ToList();
         // If a leg is blocked, later entries still need a JSON-safe start time.
@@ -582,10 +607,12 @@ internal sealed partial class WorldView
             double h = done ? r.BestScore : 0;
             string? why0 = done ? null : r.Tree is { LootIncomplete: true } ? LootLimit
                 : r.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of routes finish."
+                : AssignmentLimit(e, target, r.Best) is { } limit ? limit
                 : r.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } st ? $"{st.Why} at {Fmt(r.Best.Hours)}" : "nothing gets there";
             parts.Add(new(g.Skill, Skills.Name(e), Skills.Icon(e), from, target, at, done ? h : null,
                 double.IsFinite(r.BaselineScore) ? r.BaselineScore : null, done, why0));
             var timeline = r.Timeline;
+            if (next?.Kind == "done") next = r.Tree is { LootIncomplete: true } ? null : NextOf(timeline, g.Skill);
             if (r.Tree is not { LootIncomplete: true })
             {
                 stretches.AddRange(Stretches(timeline, g.Skill).Select(x => x with { From = x.From + timelineAt, To = x.To + timelineAt }));
@@ -618,7 +645,8 @@ internal sealed partial class WorldView
             Reached = reached,
             Stretches = stretches,
             Why = why,
-            OutOfReach = first.OutOfReach ?? outOfReach,
+            Next = next,
+            OutOfReach = first.Reached ? outOfReach : first.OutOfReach ?? outOfReach,
             Confidence = confidence,
             LootForecast = loot is null ? null : loot with { ReachedChance = null },
             Rollouts = rollouts,
@@ -742,6 +770,7 @@ internal sealed partial class WorldView
             {
                 var world = Now(save);
                 if (world.Time <= t.Seen) return;
+                t.Rates.Training.OnSave(world);
                 var r = t.Tracker.Observe(Observation.Of(save, world, t.Rates, Keys));
                 t.Rates.Retain(world);
                 t.Seen = world.Time;
@@ -785,7 +814,7 @@ internal sealed partial class WorldView
             : t.Tracker.CombatGoal?.GuildTask is { } task ? tasks.Name(task.TaskId)
             : WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name
             : WorldCombat.DropOf(t.Skill) is { } item ? ItemName(item) : Skills.Name(EntityOf(t.Skill)!);
-        var combatRun = !t.Tracker.Complete && (t.PairGoals is not null || t.Tracker.CombatGoal is not null || slayer is not null) ? t.Tracker.Run : null;
+        var combatRun = !t.Tracker.Complete && (t.PairGoals is not null || t.Tracker.CombatGoal is not null || slayer is not null || WorldCombat.IsTraining(t.Skill)) ? t.Tracker.Run : null;
         var step = combatRun is null ? null : NextOf(combatRun, t.Skill, t.PairGoals);
         var nextFight = step?.Kind == "run" && combatRun!.Merged().FirstOrDefault(s => s.Running) is { } next ? Fight(next) : null;
         var current = t.PairGoals is { } pair && t.Tracker.PairDone is { } counters
@@ -840,7 +869,7 @@ internal sealed partial class WorldView
         }
         var merged = run.Merged();
         // Keep short combat stretches so Following and the answer stop at the same supply or counter.
-        int i0 = merged.ToList().FindIndex(s => s.Running && (WorldCombat.IsTarget(key) || s.To - s.From >= 1.0 / 3600));
+        int i0 = merged.ToList().FindIndex(s => s.Running && (WorldCombat.IsTarget(key) || s.Training is not null || s.To - s.From >= 1.0 / 3600));
         if (i0 < 0) i0 = merged.ToList().FindIndex(s => s.Running);
         if (i0 < 0) return run.Reached ? new WorldNextDto("done", "Nothing: the goal is reached", 0, "") : null;
         var first = merged[i0];
@@ -859,6 +888,7 @@ internal sealed partial class WorldView
             TargetComplete when run.Reached && to >= run.Hours - 1e-9 => guild ? "both Guild tasks are complete" : "both goals are complete",
             TargetComplete t when goals is not null => $"you finish {(guild ? "Task" : "Goal")} {(goals[0].Id == t.GoalId ? 1 : 2)}",
             TargetComplete t => $"you finish {tasks.Name(t.GoalId)}",
+            LevelUp { ReviewTraining: true } l => $"{Skills.Name(l.Skill)} reaches level {l.Level}",
             LevelUp l => $"level {l.Level} opens something better",
             InputRunsOut i => $"{ItemName(i.Item)} runs out",
             Converted c => $"you need more {ItemName(c.Item)}",
@@ -872,7 +902,7 @@ internal sealed partial class WorldView
             _ => "the plan changes activity",
         };
         string what = Label(first, key);
-        if (WorldCombat.IsTarget(key) && planner.FightLoadout(first.FightLoadout) is { } loadout)
+        if ((WorldCombat.IsTarget(key) || first.Training is not null) && planner.FightLoadout(first.FightLoadout, first.Training) is { } loadout)
             what += " · " + FightSetup(loadout);
         return new WorldNextDto("run", what, to - first.From, until);
     }
@@ -881,15 +911,15 @@ internal sealed partial class WorldView
         alternatives.Select(a =>
         {
             if (a.Step is SearchStep.Run r && rows.FirstOrDefault(x => x.RowId == r.RowId && x.Variant == r.Variant) is { } row
-                && planner.FightLoadout(row.FightLoadout) is { } gear)
+                && planner.FightLoadout(row.FightLoadout, row.Training) is { } gear)
                 return a with { Name = $"{a.Name} · {FightSetup(gear)}" };
             return a;
         }).DistinctBy(a => (a.Name, a.Hours, a.Reason)).ToList();
 
     private static string FightSetup(OptimizeCandidateDto gear)
     {
-        var weapon = gear.Equipment.GetValueOrDefault("MelvorBase:Weapon");
-        return string.Join(" · ", new[] { gear.Stance.Name, gear.Spell?.Name, gear.Items.FirstOrDefault(i => i.Id == weapon)?.Name ?? "Unarmed" }
+        string? Item(string slot) => gear.Items.FirstOrDefault(i => i.Id == gear.Equipment.GetValueOrDefault(slot))?.Name;
+        return string.Join(" · ", new[] { gear.Stance.Name, gear.Spell?.Name, Item("MelvorBase:Weapon") ?? "Unarmed", Item("MelvorBase:Ammo") }
             .OfType<string>());
     }
 
@@ -911,10 +941,10 @@ internal sealed partial class WorldView
 
     private WorldFightDto? Fight(WorldStretch s)
     {
-        if (s.FightProgress is null && s.CombatAdvances is null || s.FightXp is not { } xp) return null;
+        if (s.FightProgress is null && s.CombatAdvances is null && s.Training is null || s.FightXp is not { } xp) return null;
         bool guild = s.Skill.StartsWith(WorldCombat.TaskPrefix, StringComparison.Ordinal);
         return new WorldFightDto(s.FightProgress ?? 0, s.Actions, planner.Quantities(s.Costs), FightXp(xp),
-            planner.Quantities(s.Gives), planner.FightLoadout(s.FightLoadout), guild ? s.CombatAdvances : null,
+            planner.Quantities(s.Gives), planner.FightLoadout(s.FightLoadout, s.Training), guild ? s.CombatAdvances : null,
             guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null);
     }
 

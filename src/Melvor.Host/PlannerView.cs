@@ -494,7 +494,12 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new PlanTrackDto(r.Nodes, r.Goals, xp);
     }
 
-    internal OptimizeCandidateDto? FightLoadout(string? key) => key is null ? null : _loadoutCache.GetValueOrDefault(key)?.Loadout;
+    private readonly WorldTraining.Library _training = new();
+
+    internal WorldTraining Training(PlanLoadoutDto? settings) => new(sim, lk.Data, settings, _training);
+
+    internal OptimizeCandidateDto? FightLoadout(string? key, Melvor.Calc.OptimizerCandidate? training = null) =>
+        training is not null ? sim.CandidateDto(training) : key is null ? null : _loadoutCache.GetValueOrDefault(key)?.Loadout;
 
     private PlanStepDto Step(PlanStep s, Rates rates, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options) => new(
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,

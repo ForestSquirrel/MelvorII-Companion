@@ -102,8 +102,28 @@ export function combatTitle(result: WorldPlanResult): string {
 }
 
 export function fightSetup(gear: OptimizeCandidate): string {
-  const weapon = gear.items.find((item) => item.id === gear.equipment["MelvorBase:Weapon"]);
-  return [gear.stance.name, gear.spell?.name, weapon?.name ?? "Unarmed"].filter(Boolean).join(" · ");
+  const slot = (id: string) => gear.items.find((item) => item.id === gear.equipment[id])?.name;
+  return [gear.stance.name, gear.spell?.name, slot("MelvorBase:Weapon") ?? "Unarmed", slot("MelvorBase:Ammo")].filter(Boolean).join(" · ");
+}
+
+/** Manual changes between two fights. A new measured rate or a smaller stack needs no new instruction. */
+export function setupChanges(before?: OptimizeCandidate, after?: OptimizeCandidate): string[] {
+  if (!before || !after) return [];
+  const changes: string[] = [];
+  for (const [slots, items] of [["equipment", "items"], ["toolbelt", "toolbeltItems"]] as const) {
+    const name = (gear: OptimizeCandidate, id: string) => gear[items].find((item) => item.id === id)?.name ?? id;
+    for (const slot of new Set([...Object.keys(before[slots]), ...Object.keys(after[slots])])) {
+      const old = before[slots][slot];
+      const next = after[slots][slot];
+      if (next !== old) changes.push(next ? name(after, next) : `remove ${name(before, old)}`);
+    }
+  }
+  if (before.stance.id !== after.stance.id) changes.push(after.stance.name);
+  if (before.spell?.id !== after.spell?.id && after.spell) changes.push(after.spell.name);
+  if (before.imbuement?.id !== after.imbuement?.id) changes.push(after.imbuement?.name ?? "turn off imbuement");
+  for (const p of before.prayers) if (!after.prayers.some((q) => p.id === q.id)) changes.push(`turn off ${p.name}`);
+  for (const p of after.prayers) if (!before.prayers.some((q) => p.id === q.id)) changes.push(`turn on ${p.name}`);
+  return changes;
 }
 
 /** Where two plans differ, in plain sentences: the question, the first different step, the choices only one makes, the time. */
@@ -162,11 +182,14 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const sa = a.result.stretches;
   const sb = b.result.stretches;
   const action = (s: typeof sa[number]) => (s.name ?? "idle") + (s.fight?.loadout ? ` · ${fightSetup(s.fight.loadout)}` : "");
-  const i = sa.findIndex((s, k) => sb[k]?.kind !== s.kind || sb[k].rowId !== s.rowId || action(sb[k]) !== action(s));
+  const i = sa.findIndex((s, k) => sb[k]?.kind !== s.kind || sb[k].rowId !== s.rowId || action(sb[k]) !== action(s)
+    || setupChanges(s.fight?.loadout, sb[k].fight?.loadout).length > 0);
   if (i >= 0 || sa.length !== sb.length) {
     const k = i >= 0 ? i : Math.min(sa.length, sb.length);
     const step = (s: typeof sa[number] | undefined) => s ? `${action(s)} at ${hours(s.from)}` : "end of plan";
+    const changes = setupChanges(sa[k]?.fight?.loadout, sb[k]?.fight?.loadout);
     out.push(`Step ${k + 1} differs (${step(sa[k])} vs ${step(sb[k])}).`);
+    if (changes.length) out.push(`Loadout changes for step ${k + 1} include ${changes.join(", ")}.`);
   } else out.push("Same steps in the same order.");
   const wa = new Set(a.result.why.map((c) => c.what));
   const wb = new Set(b.result.why.map((c) => c.what));

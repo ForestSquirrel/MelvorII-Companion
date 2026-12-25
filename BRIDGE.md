@@ -111,7 +111,7 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
@@ -124,6 +124,40 @@ How to handle it:
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
+
+### Next steps and combat level goals
+
+Send `{"mode":"goal","skill":"ranged","targetLevel":75}` to train Ranged. Other keys are
+`attack`, `strength`, `defence`, `hitpoints`, `magic`, `prayer` and `slayer`. Append
+`"then":[{"skill":"attack","level":76}]` for an ordered list. Each leg starts with the
+previous leg's levels, supplies and known assignments. A Slayer leg can exhaust those
+assignments. Choose `mode: "slayer"` and a master to include future draws.
+
+The search checks enemies, spells, equipment in the bank and saved loadouts, toolbelts
+and slot requirements against the projected account. A simulated average equipment drop
+does not unlock the item. The first search normally simulates up to six leading enemies.
+A Slayer leg includes all eligible current assignments. Each combat level gained, including
+a secondary skill level, triggers a new measurement of the shortlisted setups. New equipment
+and enemies can trigger another loadout search. The leading two fights get a fresh equipment
+check at five-level boundaries. This bounded search can miss a better combination.
+
+Job phases `training-screening` and `training-simulating` report `done` out of `total`.
+During `training-rechecking`, `done` is the current level. The phases `training-equipment`
+and `training-done` can occur more than once in a plan.
+
+`baselineHours` measures the default route with ongoing setup checks. `bestHours` also
+considers alternative openings and upgrades. Estimates include gathering time unless
+`freeInputs` is true. The policy generally keeps a runnable setup when another change
+would save less than a minute. Fight speed, supplies and loot use average rates.
+A combat-only level plan omits `confidence`. Each training stretch has a row ID such as
+`fight:MelvorBase:Ranged`. Use `stretches[].fight.loadout` to identify the setup. The
+fight includes estimated kills, supplies, XP by skill, drops and any Slayer credit.
+The client highlights changes from the preceding fight.
+
+`GET /api/world/track` supplies `combatStep` and, while fighting, `combatFight` for the
+current plan. Following uses actual saved levels to recognize a recommended switch.
+Only the first goal in a list is followed. If that goal is already complete the result
+shows the next unfinished action and leaves any existing tracker alone.
 
 ### Next steps and single-enemy combat goals
 
@@ -151,7 +185,7 @@ attacks between spawns. A faster measured alternative must win fights and have n
 simulated death rate than the usual winner for that search. The final comparison includes
 time to obtain supplies. It can switch gear or make a scarce input.
 
-The next step and alternatives name the stance, spell if any and weapon (or Unarmed).
+The next step and alternatives name the stance, weapon (or Unarmed), spell and ammunition when applicable.
 `fight.loadout.deathsPerHour` is an average rate. A positive value prompts a warning even
 when the risky fight comes later. It does not predict the chance of dying during a given step.
 

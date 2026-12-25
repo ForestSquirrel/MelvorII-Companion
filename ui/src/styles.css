@@ -9047,6 +9047,8 @@ button.sync-badge:focus-visible,
 .next-loot summary { color: var(--accent); cursor: pointer; }
 .next-loot summary:hover { text-decoration: underline; }
 .next-loot strong { color: var(--text); margin-right: 0.35rem; }
+.next-step-level { white-space: nowrap; }
+.next-loot summary strong { color: var(--success, #4caf50); }
 .next-list { margin: 0.3rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
 .next-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; }
 .next-away td { opacity: 0.7; font-style: italic; }

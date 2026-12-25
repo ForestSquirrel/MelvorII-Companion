@@ -239,6 +239,43 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.Equal(skill.Level + 1, tracked.TargetLevel);
         Assert.Null(tracked.TargetKills);
         Assert.NotNull(tracked.Next);
+        Assert.Null(r.Confidence);
+        Assert.Equal(r.Next, tracked.CombatStep);
+        Assert.Equal(r.BestHours!.Value, tracked.PlanHours!.Value, 7);
+        var fights = r.Stretches.Where(s => s.RowId == "fight:MelvorBase:Attack").ToList();
+        foreach (var s in fights)
+        {
+            Assert.NotNull(s.Fight?.Loadout);
+            Assert.Empty(s.Fight.Loadout.NotOwned);
+            Assert.True(s.Fight.Kills > 0);
+            Assert.Equal(s.XpPerHour * (s.To - s.From), Assert.Single(s.Fight.Xp, x => x.Skill.Id == "MelvorBase:Attack").Xp, 5);
+        }
+        if (r.Next?.Kind == "run" && r.Stretches.First() == fights.First())
+        {
+            var first = fights[0].Fight!;
+            Assert.NotNull(tracked.CombatFight?.Loadout);
+            Assert.Equal(first.Loadout!.Equipment, tracked.CombatFight.Loadout.Equipment);
+            Assert.Equal(first.Supplies, tracked.CombatFight.Supplies);
+            Assert.Equal(first.Kills, tracked.CombatFight.Kills, 7);
+        }
+        var done = Wait(w, w.Start(new WorldPlanRequestDto("goal", Skill: "attack", TargetLevel: skill.Level)));
+        Assert.True(done.Reached);
+        Assert.False(done.Tracking);
+        Assert.Equal(0, done.Rollouts);
+        Assert.Empty(done.Stretches);
+        Assert.Equal(tracked.TargetLevel, w.Track().TargetLevel);
+
+        var later = Wait(w, w.Start(new WorldPlanRequestDto("goal", Skill: "attack", TargetLevel: skill.Level,
+            Then: [new WorldThenDto("attack", skill.Level + 1)])));
+        Assert.True(later.Reached, later.OutOfReach);
+        Assert.NotNull(later.Next);
+        Assert.NotEqual("done", later.Next.Kind);
+        Assert.Null(later.OutOfReach);
+        Assert.Equal(0, later.Parts![0].Hours);
+        Assert.Equal(later.Parts[1].Hours, later.BestHours);
+        Assert.NotEmpty(later.Stretches);
+        Assert.False(later.Tracking);
+        Assert.Equal(tracked.TargetLevel, w.Track().TargetLevel);
     }
 
     [SaveFact]

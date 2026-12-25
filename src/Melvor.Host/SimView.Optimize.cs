@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Saves;
@@ -167,7 +168,10 @@ internal sealed partial class SimView
     /// <summary>The loadout search's input for one fight, and what the result's DTOs need (owned items).</summary>
     private sealed record OptimizerContext(OptimizerInput Input, List<string> Notes, HashSet<string> Owned, bool NoSave);
 
-    private OptimizeCandidateDto CandidateDto(OptimizerCandidate c, OptimizerContext ctx) => new(
+    private OptimizeCandidateDto CandidateDto(OptimizerCandidate c, OptimizerContext ctx) =>
+        CandidateDto(c, ctx.NoSave ? null : ctx.Owned);
+
+    internal OptimizeCandidateDto CandidateDto(OptimizerCandidate c, IReadOnlySet<string>? owned = null) => new(
         c.Equipment, c.Equipment.Values.Select(Item).ToList(),
         lk.Ref("AttackStance", c.Stance) with { Icon = Data.Get("AttackStance", c.Stance)?.Icon },
         c.Spell is null ? null : lk.Ref("MagicSpell", c.Spell) with { Icon = Data.Get("MagicSpell", c.Spell)?.Icon },
@@ -177,24 +181,36 @@ internal sealed partial class SimView
         c.Run.KillsPerHour, c.Run.DungeonsPerHour, c.Run.XpPerHour, c.Run.DamageTakenPerHour, c.Run.FoodPerHour, c.AmmoPerHour,
         c.Run.DeathsPerHour, c.Run.PrayerPointsPerHour,
         c.Run.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null).Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, "used")).ToList(),
-        ctx.NoSave ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !ctx.Owned.Contains(id)).Select(Item).ToList());
+        owned is null ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList());
 
-    private OptimizerContext PrepareOptimizer(OptimizeRequest req, GameObject enemy, GameObject? area)
+    private OptimizerContext PrepareOptimizer(OptimizeRequest req, GameObject enemy, GameObject? area, WorldSnapshot? world = null)
     {
-        var r = combat.Resolve(req.Combat ?? new CombatRequest(null, null, null, null, null), req.Toolbelt);
-        var state = State;
-        var bank = Bank;
+        var live = world is null ? combat.Resolve(req.Combat ?? new CombatRequest(null, null, null, null, null), req.Toolbelt) : null;
+        var loadout = world?.ActiveLoadout(Data) ?? live!.Loadout;
+        string? food = loadout.FoodId;
+        var state = world?.State(Data) ?? State;
+        var bank = world?.BankCounts() ?? Bank;
         var notes = new List<string>();
 
         // Owned: bank, worn, saved loadouts.
         var copies = new Dictionary<string, long>(StringComparer.Ordinal);
         if (bank is not null) foreach (var (id, q) in bank) if (q > 0) copies[id] = q;
-        if (save?.Current?.ReadEquipment() is { } eq)
+        if (world is not null)
+        {
+            foreach (var (id, count) in world.StoredGear) copies[id] = copies.GetValueOrDefault(id) + count;
+            foreach (var slot in world.Worn.Values)
+                if (slot is { Item: { } id, IsOccupied: false })
+                    copies[id] = copies.GetValueOrDefault(id) + 1;
+            foreach (var belt in world.Toolbelts.Values)
+                foreach (var slot in belt.Values)
+                    copies[slot.Item] = copies.GetValueOrDefault(slot.Item) + 1;
+        }
+        else if (save?.Current?.ReadEquipment() is { } eq)
         {
             foreach (var sl in eq.Slots) if (sl.ItemId is not null && !sl.IsOccupied) copies[sl.ItemId] = copies.GetValueOrDefault(sl.ItemId) + 1;
             foreach (var lo in eq.Loadouts.Values) foreach (var sl in lo) if (sl.ItemId is not null && !sl.IsOccupied) copies[sl.ItemId] = copies.GetValueOrDefault(sl.ItemId) + 1;
         }
-        if (save?.Current?.ReadToolbelts() is { } allTb)
+        if (world is null && save?.Current?.ReadToolbelts() is { } allTb)
             foreach (var tbs in allTb.Values)
                 foreach (var kv in tbs) copies[kv.Value.Item] = copies.GetValueOrDefault(kv.Value.Item) + Math.Max(kv.Value.Quantity, 1);
         var owned = copies.Keys.ToHashSet(StringComparer.Ordinal);
@@ -215,12 +231,18 @@ internal sealed partial class SimView
                 .Select(x => x.Item.Id).ToList();
             slots.Add(new OptimizerSlot(slot.Id, fits, pool));
         }
-        var start = new Dictionary<string, string>(r.Loadout.Equipment, StringComparer.Ordinal);
+        var start = new Dictionary<string, string>(loadout.Equipment, StringComparer.Ordinal);
         var pinned = new Dictionary<string, string?>(req.Pinned ?? [], StringComparer.Ordinal);
 
         // Combat toolbelt: every item that fits each slot (potions and tools are assumed not to run out).
         var savedTb = new Dictionary<string, string?>(StringComparer.Ordinal);
-        foreach (var (slotId, (item, _)) in save?.Current?.ReadToolbelts().GetValueOrDefault(CombatFight.Entity) ?? []) savedTb[slotId] = item;
+        if (world is not null)
+        {
+            if (world.Toolbelts.TryGetValue(CombatFight.Entity, out var belt))
+                foreach (var (slotId, tool) in belt) savedTb[slotId] = tool.Item;
+        }
+        else
+            foreach (var (slotId, (item, _)) in save?.Current?.ReadToolbelts().GetValueOrDefault(CombatFight.Entity) ?? []) savedTb[slotId] = item;
         foreach (var (slotId, item) in req.Toolbelt ?? []) savedTb[slotId] = string.IsNullOrEmpty(item) ? null : item;
         foreach (var (slotId, slot) in ToolbeltSlots(CombatFight.Entity))
         {
@@ -242,7 +264,7 @@ internal sealed partial class SimView
         for (int i = 0; i < prayerSlots.Count; i++)
         {
             string key = $"{CombatOptimizer.PrayerPrefix}{i}";
-            string? mine = i < r.Loadout.Prayers.Count ? r.Loadout.Prayers[i] : null;
+            string? mine = i < loadout.Prayers.Count ? loadout.Prayers[i] : null;
             switch (req.Prayers)
             {
                 case "keep": pinned[key] = mine; break;
@@ -254,13 +276,14 @@ internal sealed partial class SimView
                     break;
             }
         }
+        string? imbuement = world is null ? live!.Imbuement : world.Spell.Imbuement;
         switch (req.Imbuement)
         {
-            case "keep": pinned[CombatOptimizer.ImbuementKey] = r.Imbuement; break;
+            case "keep": pinned[CombatOptimizer.ImbuementKey] = imbuement; break;
             case "none": pinned[CombatOptimizer.ImbuementKey] = null; break;
             default:
                 slots.Add(new OptimizerSlot(CombatOptimizer.ImbuementKey, "Imbuement", Data.OfType("Imbuement").Where(Unlock).Select(x => x.Id).ToList()));
-                if (r.Imbuement is not null) start[CombatOptimizer.ImbuementKey] = r.Imbuement;
+                if (imbuement is not null) start[CombatOptimizer.ImbuementKey] = imbuement;
                 break;
         }
 
@@ -270,16 +293,29 @@ internal sealed partial class SimView
         if (req.Spell is not null) spells = req.Spell.Length == 0 ? [] : [req.Spell];
 
         // Without gear and without the combat toolbelt: the search adds both.
-        var emptyTb = ToolbeltSlots(CombatFight.Entity).ToDictionary(x => x.Id, _ => (string?)null);
-        var baseMods = PlayerModifiers.Build(Data, save?.Current,
-            new Dictionary<string, IReadOnlyDictionary<string, string?>> { [CombatFight.Entity] = emptyTb }, new Dictionary<string, string>());
-        baseMods = SkillFood.With(baseMods, r.Food is null ? null : Data.Get("Item", r.Food), CombatFight.Entity);
+        ModifierSet baseMods;
+        if (world is null)
+        {
+            var emptyTb = ToolbeltSlots(CombatFight.Entity).ToDictionary(x => x.Id, _ => (string?)null);
+            baseMods = PlayerModifiers.Build(Data, save?.Current,
+                new Dictionary<string, IReadOnlyDictionary<string, string?>> { [CombatFight.Entity] = emptyTb }, new Dictionary<string, string>());
+        }
+        else
+        {
+            var inputs = world.ModifierInputs(Data, state);
+            baseMods = PlayerModifiers.Build(Data, inputs with
+            {
+                Worn = new HashSet<string>(),
+                Toolbelts = [.. inputs.Toolbelts.Where(t => t.Entity != CombatFight.Entity)],
+            });
+        }
+        baseMods = SkillFood.With(baseMods, food is null ? null : Data.Get("Item", food), CombatFight.Entity);
 
-        var input = new OptimizerInput(Data, r.Levels, baseMods, enemy, area, slots,
-            pinned, start, req.Stance, req.Style, r.Food, spells,
+        var input = new OptimizerInput(Data, world?.CombatLevels(Data) ?? live!.Levels, baseMods, enemy, area, slots,
+            pinned, start, req.Stance, req.Style, food, spells,
             // "Items I have": as many copies as you own; items you'd still get: no limit.
-            req.Scope == "owned" && !noSave ? copies : null, r.Loadout.SlayerTask, r.Loadout.SlayerTargets,
-            StartStance: r.Loadout.StanceId, StartSpell: r.Loadout.SpellId);
+            req.Scope == "owned" && !noSave ? copies : null, loadout.SlayerTask, loadout.SlayerTargets,
+            StartStance: loadout.StanceId, StartSpell: loadout.SpellId);
         return new OptimizerContext(input, notes, owned, noSave);
     }
 

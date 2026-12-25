@@ -14,6 +14,26 @@ namespace Melvor.Calc.World;
 /// </summary>
 public static class WorldPlayer
 {
+    /// <summary>The selected setup in this world, including the stance for the equipped weapon.</summary>
+    public static CombatLoadout ActiveLoadout(this WorldSnapshot world, GameData data)
+    {
+        var gear = world.Worn.Where(p => p.Value is { Item: not null, IsOccupied: false })
+            .ToDictionary(p => p.Key, p => p.Value.Item!, StringComparer.Ordinal);
+        string? food = world.Food.GetValueOrDefault(CombatFight.Entity);
+        var loadout = new CombatLoadout(gear, null, world.Spell.Spell, [.. world.Prayers.Values], food,
+            SlayerTargets: world.SlayerTasks.Values.SlayerTaskEnemies().ToDictionary(p => p.Key,
+                p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToList(), StringComparer.Ordinal));
+        var weapon = CombatFight.WeaponType(data, loadout);
+        if (weapon is not null) loadout = loadout with { StanceId = world.Stances.GetValueOrDefault(weapon.Id) };
+        return loadout with { StanceId = CombatFight.Stance(data, loadout) };
+    }
+
+    /// <summary>The combat level components at the snapshot's XP, also used to replay a real fight.</summary>
+    public static Dictionary<string, int> CombatLevels(this WorldSnapshot world, GameData data) =>
+        data.OfType("CombatLevel").ToDictionary(l => l.Id, l =>
+            l.Json.TryGetProperty("Component", out var c) && ActionCtx.Str(c, "Entity") is { } skill && world.Xp.TryGetValue(skill, out var xp)
+                ? ExperienceTable.LevelFromXp(xp.Value) : 99, StringComparer.Ordinal);
+
     /// <summary>Skill entity id → XP now (the flows' values at the snapshot's time).</summary>
     public static IReadOnlyDictionary<string, double> XpNow(this WorldSnapshot s) =>
         s.Xp.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);

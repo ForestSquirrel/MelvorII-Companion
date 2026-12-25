@@ -151,4 +151,21 @@ public class WorldUpgradeTests
         Assert.True(shortGoal.Run.Reached);
         Assert.Equal(0.5, shortGoal.Run.Hours);
     }
+
+    [GameDataFact]
+    public void Slayer_level_detours_skip_currency_only_gear_and_keep_damage_bonuses()
+    {
+        var tools = new ToolbeltUpgrades(TestEnv.Data);
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>()
+                .Add(TrainingObjective.Slayer, new Flow(ExperienceTable.XpForLevel(82)))
+                .Add(TrainingObjective.Hitpoints, new Flow(ExperienceTable.XpForLevel(60))),
+        };
+        var any = new GearUpgrades(TestEnv.Data, tools).Available(world, TrainingObjective.Slayer);
+        var levels = new GearUpgrades(TestEnv.Data, tools, forLevels: true).Available(world, TrainingObjective.Slayer);
+        Assert.Contains(any, u => u.Items.ContainsKey("MelvorBase:GoldRubyRing"));
+        Assert.DoesNotContain(levels, u => u.Items.ContainsKey("MelvorBase:GoldRubyRing"));
+        Assert.Contains(levels, u => u.Items.ContainsKey("MelvorBase:BeastslayerGloves"));
+    }
 }

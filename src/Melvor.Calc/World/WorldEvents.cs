@@ -44,7 +44,9 @@ public abstract record WorldEvent
 /// </summary>
 public sealed record LevelUp(string Skill, int Level, IReadOnlyList<string> Unlocks) : WorldEvent
 {
-    public override EventKind Kind => Unlocks.Count > 0 ? EventKind.Decision : EventKind.RateChange;
+    /// <summary>A combat skill can change the best enemy or equipment even without unlocking a skilling row.</summary>
+    public bool ReviewTraining { get; init; }
+    public override EventKind Kind => ReviewTraining || Unlocks.Count > 0 ? EventKind.Decision : EventKind.RateChange;
     public override int Order => 0;
     public override string Key => Skill;
 }
@@ -320,4 +322,6 @@ public sealed record LoopOptions
     internal bool HasSuppliers => Suppliers.Count > 0 || CombatSuppliers;
     /// <summary>A fight already gathering materials at the observed save.</summary>
     internal WorldStretch? SupplyFight { get; init; }
+    /// <summary>A recommended setup confirmed by the save. Recheck it before deciding to change equipment.</summary>
+    internal WorldStretch? TrainingFight { get; init; }
 }

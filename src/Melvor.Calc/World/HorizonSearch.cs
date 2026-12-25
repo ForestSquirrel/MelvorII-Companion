@@ -158,7 +158,9 @@ public static class HorizonSearch
                         transpositions++;
                         continue;
                     }
-                    if (Score(child.Run) < Score(best.Run) - 1e-9) best = child;
+                    if (Score(child.Run) < Score(best.Run) - 1e-9 &&
+                        (!lucky || !WorldCombat.IsTraining(skillKey) || WorthChanging(best.Run, child.Run, o.MinGainHours)))
+                        best = child;
                     next.Add(child);
                 }
                 if (outOfTime) break;
@@ -408,13 +410,27 @@ public static class HorizonSearch
         return (search, compared);
     }
 
-    /// <summary>
-    /// The comparison table tries more first moves than the beam has time for. A deterministic goal
-    /// should never recommend a slower plan than a completed rollout we already show next to it.
-    /// </summary>
-    public static SearchResult IncludeAlternatives(SearchResult search, IReadOnlyList<Alternative> alternatives)
+    // Keep elapsed times comparable. At near ties avoid an extra manual setup for a few
+    // seconds of progress. Gathering to refill the same weapon doesn't change the setup.
+    private static bool WorthChanging(WorldRun current, WorldRun other, double margin)
     {
-        var best = alternatives.Where(a => a.Run is { Reached: true }).MinBy(a => a.Hours);
+        if (!current.Reached || current.Hours - other.Hours >= margin) return true;
+        static int Setups(WorldRun r)
+        {
+            int count = 0;
+            string? last = null;
+            foreach (var s in r.Stretches)
+                if (s.Training is not null && s.Variant != last) { last = s.Variant; count++; }
+            return count;
+        }
+        return Setups(other) <= Setups(current);
+    }
+
+    /// <summary>The comparison table tries more first moves than the beam has time for.</summary>
+    public static SearchResult IncludeAlternatives(SearchResult search, IReadOnlyList<Alternative> alternatives, double minTrainingGain = 0)
+    {
+        var best = alternatives.Where(a => a.Run is { Reached: true } run &&
+            (minTrainingGain <= 0 || WorthChanging(search.Best, run, minTrainingGain))).MinBy(a => a.Hours);
         if (best?.Run is not { } run || (search.Best.Reached && run.Hours >= search.Best.Hours - 1e-9)) return search;
         double saved = search.Baseline.Reached ? search.Baseline.Hours - run.Hours : double.PositiveInfinity;
         return search with

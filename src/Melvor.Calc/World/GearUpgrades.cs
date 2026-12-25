@@ -8,7 +8,7 @@ namespace Melvor.Calc.World;
 /// Wearable skill bonuses and outfit thresholds. Skilling outfits in the current data are toolbelt items:
 /// try completing the set in one move even if no individual piece would justify the detour.
 /// </summary>
-public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools) : IUpgradeSource
+public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools, bool forLevels = false) : IUpgradeSource
 {
     private sealed record Piece(GameObject Item, JsonElement Equipment, GameObject Slot, string[] Occupies);
     private sealed record Outfit(GameObject Set, HashSet<string> Items, int Need);
@@ -53,6 +53,20 @@ public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools) : IUpgra
     private static bool Met(PlayerState state, JsonElement o, string key) =>
         !o.TryGetProperty(key, out var req) || state.AllMet(req) == true;
 
+    // A pure currency bonus cannot speed up Slayer XP. Still consider mixed pieces,
+    // attacks, combat stats and set members, and leave the full pool for coin goals.
+    private bool OnlySlayerCoins(string item, JsonElement equipment, JsonElement bonus)
+    {
+        static bool Any(JsonElement o, string key) =>
+            o.TryGetProperty(key, out var a) && a.ValueKind == JsonValueKind.Array && a.GetArrayLength() > 0;
+        return !Any(bonus, "Global") && !Any(bonus, "CombatEffect") && Any(bonus, "Component")
+            && bonus.GetProperty("Component").EnumerateArray().All(c => c.TryGetProperty("Stat", out var stat)
+                && ActionCtx.Str(stat, "StatsType") == "MelvorBase:SlayerTasks" && ActionCtx.Str(stat, "Name") == "PercentRewardCurrency")
+            && !Any(equipment, "Attacks") && equipment.TryGetProperty("Stats", out var stats) && stats.ValueKind == JsonValueKind.Object
+            && !Any(stats, "Stats") && !Any(stats, "PowerRatings") && !Any(stats, "ProtectionRatings")
+            && !CombatMeta.Of(data).AllSetItems.Contains(item);
+    }
+
     private (List<Piece>, List<Outfit>) For(string entity)
     {
         var worn = new List<Piece>();
@@ -64,6 +78,7 @@ public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools) : IUpgra
                 || !eq.TryGetProperty("Bonuses", out var bonus) || !Upgrades.Affects(bonus, entity)
                 || eq.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == JsonValueKind.True
                 || ActionCtx.Str(eq, "Type") is not { } type) continue;
+            if (forLevels && entity == TrainingObjective.Slayer && OnlySlayerCoins(item.Id, eq, bonus)) continue;
             string[] occupies = eq.TryGetProperty("OccupiesSlots", out var more) && more.ValueKind == JsonValueKind.Array
                 ? [.. more.EnumerateArray().Select(i => i.GetString()).OfType<string>()] : [];
             foreach (var slot in data.OfType("EquipmentSlot"))

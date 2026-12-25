@@ -77,7 +77,9 @@ internal static class WorldSlayer
         };
         bool coins = goal is SlayerGoal { Measure: SlayerMeasure.Coins };
         int level = 0;
-        if (goal is WorldGoal.Xp { Skill: CombatEngine.SlayerEntity })
+        // A Slayer level can unlock new gear during training for a different
+        // combat skill. Only completed kills pay that XP, including double credit.
+        if (goal is WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } || row.Training is not null)
         {
             int current = ExperienceTable.LevelFromXp(SlayerGoal.Experience(w), Planner.LevelCap);
             if (current < Planner.LevelCap && ExperienceTable.XpForLevel(current + 1) - SlayerGoal.Experience(w) is var edge && edge > 0 && edge < gap)

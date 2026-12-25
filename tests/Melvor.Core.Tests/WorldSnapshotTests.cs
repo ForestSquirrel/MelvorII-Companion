@@ -197,6 +197,9 @@ public class WorldSnapshotTests
         Assert.Equal(save.ReadExperience().OrderBy(k => k.Key, StringComparer.Ordinal), s.Xp.Select(kv => KeyValuePair.Create(kv.Key, kv.Value.Value)));
         Assert.All(s.Xp.Values, f => Assert.Equal(0, f.Rate));
         Assert.Equal(save.ReadBank().OrderBy(k => k.Key, StringComparer.Ordinal), s.Bank.Select(kv => KeyValuePair.Create(kv.Key, (long)kv.Value.Value)));
+        var stored = (save.ReadEquipment()?.Loadouts.Values.SelectMany(slots => slots) ?? [])
+            .Where(slot => !slot.IsOccupied && slot.ItemId is not null).CountBy(slot => slot.ItemId!);
+        Assert.Equal(stored.OrderBy(k => k.Key, StringComparer.Ordinal), s.StoredGear);
         Assert.Equal(save.Header.GP, (long)s.Currencies["MelvorBase:GoldPieces"].Value);
         Assert.Equal(save.ReadFoundItems().Order(StringComparer.Ordinal), s.Found.ToList());
         Assert.Equal(save.ReadShopPurchases().OrderBy(k => k.Key, StringComparer.Ordinal), s.ShopPurchases);

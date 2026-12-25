@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.World;
+using Melvor.Core.Progress;
+using Melvor.Core.Saves;
 using Melvor.Core.Data;
 
 namespace Melvor.Host;
@@ -135,9 +138,9 @@ internal sealed partial class SimView
     /// The enemies to consider: not dungeon-only, fought in an area you unlocked (and the enemy's own requirements met);
     /// with Slayer, only ones a master you unlocked can give as a task (those masters listed, lowest level first).
     /// </summary>
-    internal List<TrainingTarget> TrainingTargets(bool slayer)
+    internal List<TrainingTarget> TrainingTargets(bool slayer, PlayerState? projected = null)
     {
-        var state = State;
+        var state = projected ?? State;
         var list = new List<TrainingTarget>();
         foreach (var e in Data.OfType("Enemy"))
         {
@@ -155,7 +158,7 @@ internal sealed partial class SimView
 
     /// <summary>The training search's input for a request (throws InvalidOperationException on a bad skill pick).</summary>
     private (TrainingInput Input, OptimizerContext Ctx, List<TrainingTarget> Targets) PrepareTraining(TrainRequest req,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null, WorldSnapshot? world = null)
     {
         var skills = req.Skills.Select(s => GameData.Qualify("MelvorBase", s)).Distinct().ToList();
         if (skills.Count == 0) throw new InvalidOperationException("Pick at least one skill to train.");
@@ -163,14 +166,14 @@ internal sealed partial class SimView
         var objective = new TrainingObjective(skills);
         if (!Data.OfType("AttackStance").Any(st => objective.Allows(Data, st.Id)))
             throw new InvalidOperationException($"No attack style trains {string.Join(" and ", objective.StanceSkills.Select(Skills.Name))} together.");
-        var targets = TrainingTargets(skills.Contains(TrainingObjective.Slayer));
+        var targets = TrainingTargets(skills.Contains(TrainingObjective.Slayer), world?.State(Data));
         if (tasks is not null && skills.Contains(TrainingObjective.Slayer))
             targets = targets.Where(t => tasks.ContainsKey(t.Enemy.Id)).Select(t => t with { Masters = tasks[t.Enemy.Id] }).ToList();
 
         var opt = new OptimizeRequest("", req.Combat, req.Scope, req.IncludeRare, req.Pinned, null, null, req.Toolbelt,
             req.Prayers, req.Imbuement, req.NonConsumableToolbelt);
         var first = targets.FirstOrDefault();
-        var ctx = PrepareOptimizer(opt, first?.Enemy ?? Data.OfType("Enemy").First(), first?.Area);
+        var ctx = PrepareOptimizer(opt, first?.Enemy ?? Data.OfType("Enemy").First(), first?.Area, world);
         if (tasks is not null) ctx = ctx with { Input = ctx.Input with { SlayerTask = false, SlayerTargets = tasks } };
         return (new TrainingInput(ctx.Input, objective, targets, Math.Clamp(req.Simulate, 1, 40)) { UseAssignments = tasks is not null }, ctx, targets);
     }
@@ -199,20 +202,28 @@ internal sealed partial class SimView
         return best is null ? null : SpotDto(new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0), ctx);
     }
 
+    /// <summary>Owned candidates, open fights and modifiers at a projected combat training decision.</summary>
+    internal TrainingInput TrainingAt(WorldSnapshot world, string entity, PlanLoadoutDto? settings = null)
+    {
+        var tasks = world.SlayerTasks.Values.Where(t => t.Progress < t.Length).SlayerTaskEnemies()
+            .ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToArray(), StringComparer.Ordinal);
+        return PrepareTraining(PlanTrainRequest([entity], settings, world.State(Data)), tasks, world).Input;
+    }
+
     /// <summary>The planner's training search: items you own, locked slots pinned empty, the plan's loadout settings.</summary>
-    private TrainRequest PlanTrainRequest(IReadOnlyList<string> skills, PlanLoadoutDto? settings)
+    private TrainRequest PlanTrainRequest(IReadOnlyList<string> skills, PlanLoadoutDto? settings, PlayerState? projected = null)
     {
         var s = (settings ?? PlanLoadoutDto.Default).Normalized();
-        return new TrainRequest(skills, null, "owned", false, LockedSlotPins(), null, s.Prayers, s.Imbuement, s.NonConsumableToolbelt, Simulate: 6);
+        return new TrainRequest(skills, null, "owned", false, LockedSlotPins(projected), null, s.Prayers, s.Imbuement, s.NonConsumableToolbelt, Simulate: 6);
     }
 
     /// <summary>
     /// Pins (empty) for every equipment and combat toolbelt slot the save hasn't unlocked yet (Ring Slot 2, utility
     /// slots…), as the Combat sim pins them by default, so a search never fills a slot you can't use.
     /// </summary>
-    internal Dictionary<string, string?> LockedSlotPins()
+    internal Dictionary<string, string?> LockedSlotPins(PlayerState? projected = null)
     {
-        var state = State;
+        var state = projected ?? State;
         var pins = new Dictionary<string, string?>(StringComparer.Ordinal);
         if (state is null) return pins;
         foreach (var slot in Data.OfType("EquipmentSlot"))

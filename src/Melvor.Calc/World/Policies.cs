@@ -20,6 +20,9 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
     /// <summary>The row the last gathering step was supplying, refreshed at the new levels.</summary>
     public PlanRow? Supplying { get; init; }
 
+    /// <summary>XP left to the next combat level or the goal, whichever comes first.</summary>
+    public double? TrainingXp { get; init; }
+
     /// <summary>The level of a skill entity in <see cref="World"/>.</summary>
     public int Level(string entity) => ExperienceTable.LevelFromXp(World.Xp.TryGetValue(entity, out var f) ? f.Value : 0, Planner.LevelCap);
 }
@@ -100,18 +103,20 @@ public sealed class HoldPolicy(string rowId, string? variant) : IActivityPolicy
 /// The most XP (or requested combat progress or loot) per hour among rows that can run now. Null when none can (the run
 /// stops). The default for a plan on what the player owns, where today's Fastest pick may name a row with no inputs.
 /// </summary>
-public sealed class RunnablePolicy(Func<string, bool>? isFree = null) : IActivityPolicy
+public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double minTrainingGain = 0) : IActivityPolicy
 {
     public PlanRow? Choose(Choice c)
     {
         string? item = WorldCombat.DropOf(c.Skill);
         bool enemy = WorldCombat.IsTarget(c.Skill);
         var gather = c.Gather;
-        if (!enemy && item is null && gather is null) return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
+        if (!enemy && item is null && gather is null && c.TrainingXp is null)
+            return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
         // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper
         // for one step. Re-ranking here can spend the coal on arrows and repeat the same switch forever.
         if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
             || c.World.Bank.GetValueOrDefault(kv.Key).Value > 1e-9 || gather(kv.Key) is not null)) return want;
+        if (c.TrainingXp is > 0 and { } xp && Training(c, xp) is { } fight) return fight;
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
         // Yield per hour ÷ (1 + Σ input per hour × hours to gather one).
         PlanRow? best = null;
@@ -135,6 +140,35 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null) : IActivit
         // Nothing needs gathering: today's pick among the ready rows (its tie rules).
         return !enemy && item is null && best is not null && CanRun(best, c.World, isFree)
             ? Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList()) : best;
+    }
+
+    // A few arrows in the bank can make a very short switch look attractive.
+    // Compare the time to the next level including shortages, then let the loop
+    // pay the actual costs. If no setup lasts, still use the stock that can run.
+    private PlanRow? Training(Choice c, double xp)
+    {
+        PlanRow? best = null, current = null;
+        double fastest = double.PositiveInfinity, keep = double.PositiveInfinity;
+        foreach (var r in c.Rows)
+        {
+            if (!r.Unlocked || !(r.XpPerHour > 0) || r.Training is not { } setup) continue;
+            double hours = xp / r.XpPerHour, total = hours;
+            foreach (var (item, use) in r.Costs)
+            {
+                if (!(use > 0) || (isFree?.Invoke(item) ?? false)) continue;
+                double have = Math.Max(0, c.World.Bank.GetValueOrDefault(item).Value);
+                // Food can be replaced without changing gear when a stack runs out.
+                if (have > 1e-9 && r.Eats is not null && !setup.Run.UsedPerHour.ContainsKey(item)) continue;
+                double missing = hours * use - have;
+                if (missing <= 1e-9) continue;
+                if (c.Gather?.Invoke(item) is not { } price) { total = double.PositiveInfinity; break; }
+                total += price * missing;
+            }
+            if (!double.IsFinite(total)) continue;
+            if (r.Variant == c.Current?.Variant) { current = r; keep = total; }
+            if (total < fastest) { best = r; fastest = total; }
+        }
+        return current is not null && keep - fastest <= minTrainingGain && CanRun(current, c.World, isFree) ? current : best;
     }
 
     public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree) =>

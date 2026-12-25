@@ -24,6 +24,8 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     internal ActivityOdds? CombatOdds { get; init; }
     public CombatDrop? Loot => CombatOdds?.Loot;
     public string? FightLoadout { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public OptimizerCandidate? Training { get; init; }
     public IReadOnlyDictionary<string, double>? CombatAdvances { get; init; }
     /// <summary>Stock the gathering row was asked to reach, including any already in the bank.</summary>
     public double? StockTarget { get; init; }
@@ -258,9 +260,16 @@ public static class EventLoop
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
 
         /// <summary>The plan's skill's rows now, a fight's food picked from the bank (or one the plan can make).</summary>
-        private IReadOnlyList<PlanRow> OwnRows()
+        private IReadOnlyList<PlanRow> OwnRows(WorldStretch? continuing = null)
         {
-            var rows = Goal.Rows(Rates, S, SkillKey);
+            var rows = (Row?.Training ?? continuing?.Training) is { } setup && (Row?.EnemyId ?? continuing?.EnemyId) is { } enemy
+                ? Rates.TrainingRows(S, SkillKey, enemy, setup)
+                : Goal.Rows(Rates, S, SkillKey);
+            // A held setup may still be needed to replay an offline fight. When
+            // a choice is possible, prefer a surviving setup as the Trainer does.
+            if (Online && rows.Count > 0 && rows[0].Training is not null && rows.Any(r => r.Training is { Run.DeathsPerHour: 0 }) &&
+                rows.Any(r => r.Training is { Run.DeathsPerHour: > 0 }))
+                rows = [.. rows.Where(r => r.Training is not { Run.DeathsPerHour: > 0 })];
             return rows.Any(r => r.Eats is not null) ? rows.Select(Fed).ToList() : rows;
         }
 
@@ -600,7 +609,19 @@ public static class EventLoop
             int level = Level(xp);
             int next = _rows.Where(r => !r.Unlocked && r.LevelRequired > level).Select(r => r.LevelRequired).DefaultIfEmpty(int.MaxValue).Min();
             double hours = double.PositiveInfinity;
-            if (next <= Planner.LevelCap && want.XpPerHour > 0) hours = (ExperienceTable.XpForLevel(next) - xp) / want.XpPerHour;
+            if (want.Training is not null)
+            {
+                next = level + 1;
+                foreach (var (skill, rate) in want.XpTo ?? Empty)
+                {
+                    if (!(rate > 0) || skill == CombatEngine.SlayerEntity) continue;
+                    double side = Value(S.Xp, skill);
+                    int up = Level(side) + 1;
+                    if (up <= Planner.LevelCap) hours = Math.Min(hours, (ExperienceTable.XpForLevel(up) - side) / rate);
+                }
+            }
+            if (next <= Planner.LevelCap && want.XpPerHour > 0)
+                hours = Math.Min(hours, (ExperienceTable.XpForLevel(next) - xp) / want.XpPerHour);
             if (Goal is PairedFights tasks)
                 foreach (var (_, left, rate) in tasks.Rates(S, want)) hours = Math.Min(hours, left / rate);
             if (Progress(Goal, S, Counter) is var (v, target) && GoalRate(Goal, want, entity, SkillKey) is var g and > 0)
@@ -631,6 +652,13 @@ public static class EventLoop
         /// <summary>A choice with the gathering hours, when the run has suppliers.</summary>
         private Choice WithGather(Choice c)
         {
+            if (Goal is WorldGoal.Xp target && c.Rows.Count > 0 && c.Rows[0].Training is not null)
+            {
+                double xp = Value(c.World.Xp, target.Skill);
+                int next = Level(xp) + 1;
+                double until = next <= Planner.LevelCap ? Math.Min(target.Total, ExperienceTable.XpForLevel(next)) : target.Total;
+                c = c with { TrainingXp = until - xp };
+            }
             if (!O.HasSuppliers) return c;
             var memo = new Prices();
             return c with { Gather = item => UnitHours(item, memo, CanFightForInputs), Supplying = Resolve(_rows, _supplying) };
@@ -656,8 +684,10 @@ public static class EventLoop
                 Finished = true;
                 return;
             }
-            _rows = OwnRows();
-            var first = new Choice(S, 0, skillKey, _rows, null, [], LeavingAt(o, _session, 0));
+            _rows = OwnRows(o.TrainingFight);
+            var incumbent = o.TrainingFight is { } training
+                ? _rows.FirstOrDefault(r => r.RowId == training.RowId && r.Variant == training.Variant) : null;
+            var first = new Choice(S, 0, skillKey, _rows, incumbent, [], LeavingAt(o, _session, 0));
             if (CanFightForInputs && o.SupplyFight is { StockTarget: { } target } held && WorldCombat.DropOf(held.Skill) is { } item
                 && Tagged(held.Skill).FirstOrDefault(r => r.RowId == held.RowId && r.Variant == held.Variant) is { } raw)
             {
@@ -779,6 +809,15 @@ public static class EventLoop
                     double aph = r.ActionsPerHour;
                     if (level < Planner.LevelCap && r.XpPerHour > 0 && !(entity == CombatEngine.SlayerEntity && r.Slayer.Count > 0))
                         due.Add((Until(ExperienceTable.XpForLevel(level + 1) - xp, r.XpPerHour, aph, O, _phase), new LevelUp(entity, level + 1, [])));
+                    if (r.Training is not null && r.XpTo is { } others)
+                        foreach (var (skill, rate) in others)
+                        {
+                            if (!(rate > 0) || skill == entity || (skill == CombatEngine.SlayerEntity && r.Slayer.Count > 0)) continue;
+                            double other = Value(S.Xp, skill);
+                            int next = Level(other) + 1;
+                            if (next <= Planner.LevelCap)
+                                due.Add((Until(ExperienceTable.XpForLevel(next) - other, rate, aph, O, _phase), new LevelUp(skill, next, [])));
+                        }
                     foreach (var (tid, perHour) in r.Progress ?? new Dictionary<string, double>())
                     {
                         if (!(perHour > 0) || (O.Techniques == TechniqueEvents.GoalOnly && !(Goal is WorldGoal.Technique g && g.Id == tid))) continue;
@@ -956,7 +995,11 @@ public static class EventLoop
                     }
                     touched = changes.ToImmutable();
                 }
-                var ev = e is LevelUp lu ? lu with { Unlocks = KeyOf(lu.Skill) is { } lk ? Unlocks(Rates, S, lk, lu.Level) : [] } : e;
+                var ev = e is LevelUp lu ? lu with
+                {
+                    ReviewTraining = Row?.Training is not null,
+                    Unlocks = KeyOf(lu.Skill) is { } lk ? Unlocks(Rates, S, lk, lu.Level) : [],
+                } : e;
                 if (e is SlayerCompleted finished)
                 {
                     (S, ev) = WorldSlayer.Complete(S, Start, finished, O.Slayer, fightArea, (Goal as SlayerGoal)?.Master, SharedStats);
@@ -1035,7 +1078,7 @@ public static class EventLoop
 
     /// <summary>Row ids that unlock at <paramref name="level"/> of a skill (a level-up that unlocks something is a decision).</summary>
     private static List<string> Unlocks(IWorldRates rates, WorldSnapshot s, string skillKey, int level) =>
-        WorldCombat.IsTarget(skillKey) ? [] :
+        WorldCombat.IsTarget(skillKey) || WorldCombat.IsTraining(skillKey) ? [] :
             rates.Rows(s, skillKey).Where(x => x.Unlocked && x.LevelRequired == level).Select(x => x.RowId).Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>
@@ -1209,7 +1252,7 @@ public static class EventLoop
         else if (goal is WorldGoal.Actions or WorldGoal.Made or WorldGoal.Combat) counter += GoalRate(goal, row, entity, skillKey) * hours;
         string rowKey = row.Skill ?? skillKey;
         Dictionary<string, double>? fightXp = null;
-        if (row.EnemyId is not null && (WorldCombat.DropOf(rowKey) is not null || row.FightProgressPerHour is not null))
+        if (row.EnemyId is not null && (row.Training is not null || WorldCombat.DropOf(rowKey) is not null || row.FightProgressPerHour is not null))
         {
             fightXp = (row.XpTo ?? Empty).ToDictionary(kv => kv.Key, kv => kv.Value * hours, StringComparer.Ordinal);
             if (row.XpPerHour > 0) fightXp[entity] = row.XpPerHour * hours;
@@ -1232,7 +1275,7 @@ public static class EventLoop
         {
             EnemyId = row.EnemyId, FightXp = fightXp, Slayer = slayer, StockTarget = stockTarget,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,
-            FightProgress = fightProgress, FightLoadout = row.FightLoadout,
+            FightProgress = fightProgress, FightLoadout = row.FightLoadout, Training = row.Training,
             CombatAdvances = combatAdvances,
         });
         var astrology = s.Astrology;

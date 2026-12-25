@@ -169,6 +169,10 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     /// <summary>Key of the searched loadout used for this fight.</summary>
     public string? FightLoadout { get; init; }
 
+    /// <summary>The measured training setup for this snapshot, kept out of the static Planner's caches.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public OptimizerCandidate? Training { get; init; }
+
     /// <summary>The actual loadout's restrictions and measured rates for credit across Guild tasks.</summary>
     public CombatConfig? FightConfig { get; init; }
 

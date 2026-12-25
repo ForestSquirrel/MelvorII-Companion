@@ -10,7 +10,7 @@ import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
-import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, planDifferences, savePlan, useLuck, useNamedPlans, type NamedPlan } from "../data/worldPlans";
+import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, type NamedPlan } from "../data/worldPlans";
 import { formatHours, formatNumber } from "../lib/format";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
@@ -220,6 +220,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
   const [rerun, setRerun] = useState<NamedPlan>();
   const level = skills.value?.find((s) => s.key === skill)?.level ?? 1;
   const goalLevel = target ?? Math.min(120, level + 1);
+  const training = mode === "goal" && [skill, ...then.map((g) => g.skill)].some((k) => skills.value?.some((s) => s.key === k && s.combat));
   const skilling = mode === "advance" || (mode === "goal" &&
     [skill, ...then.map((g) => g.skill)].some((k) => skills.value?.some((s) => s.key === k && !s.combat)));
 
@@ -437,7 +438,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
             {running ? "Planning…" : "Plan"}
           </button>
           {running ? (
-            <button type="button" className="btn btn--ghost btn--small" onClick={() => void job.cancel()}>
+            <button type="button" className="btn btn--ghost btn--small" data-help="next.cancel" onClick={() => void job.cancel()}>
               Cancel
             </button>
           ) : null}
@@ -447,6 +448,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
         ) : mode === "goal" ? (
           <ThenEditor then={then} onChange={setThen} skills={skills.value ?? []} />
         ) : null}
+        {training && (
+          <p className="planner-hint" data-help="next.training">
+            Combat training compares enemies and gear you own, then checks them again as you gain levels.
+            {(skill === "slayer" || then.some((g) => g.skill === "slayer")) && " Level lists use current assignments only. Use Slayer for future draws."}
+          </p>
+        )}
         {mode === "drops" && (
           <p className="planner-hint">{drops.error ?? "All new combat loot counts, even if you spend it. Luck sets the time estimate for random drops with your current setup."}</p>
         )}
@@ -485,7 +492,13 @@ export function NextStepsScreen({ hostConnected, saveReadAt }: { hostConnected: 
             {manual.some((f) => f.measure === "evades") && " Each enemy attack that misses you counts once."}
           </p>
         )}
-        {running && (job.status?.phase === "fighting" ? (
+        {running && (job.status?.phase.startsWith("training-") ? (
+          <BusyBar key="training" messages={[job.status.phase === "training-screening"
+            ? `Comparing training spots… ${job.status.done} / ${job.status.total}`
+            : job.status.phase === "training-simulating" ? `Simulating the top fights… ${job.status.done} / ${job.status.total}`
+            : job.status.phase === "training-rechecking" ? `Checking setups at level ${job.status.done}…`
+            : "Comparing equipment and supplies for the next fight…"]} />
+        ) : job.status?.phase === "fighting" ? (
           <BusyBar key="fights" messages={[`Checking enemies with your current gear… ${job.status.done} / ${job.status.total}`]} />
         ) : asked?.mode === "slayer" ? (
           <BusyBar key="slayer" messages={[job.status?.phase === "confidence"
@@ -581,7 +594,9 @@ function FightRisk({ fight, name, deaths = fight?.loadout?.deathsPerHour }: { fi
   );
 }
 
-function FightDetails({ fight, measure, goals }: { fight: WorldLoot | WorldFight; measure?: CombatMeasure; goals?: WorldPairGoal[] }) {
+function FightDetails({ fight, measure, goals, changes }: {
+  fight: WorldLoot | WorldFight; measure?: CombatMeasure; goals?: WorldPairGoal[]; changes?: string[];
+}) {
   const amount = fightAmount;
   const item = (p: PlanQuantity) => `${amount(p.quantity)} × ${p.item.name}`;
   const loadout = "loadout" in fight ? fight.loadout : undefined;
@@ -595,10 +610,12 @@ function FightDetails({ fight, measure, goals }: { fight: WorldLoot | WorldFight
   return (
     <details className="next-loot" data-help="next.loot">
       <summary>
+        {!!changes?.length && <strong data-help="next.setupChange">Change setup</strong>}
         {perKill != null ? "This route" : "Expected"} {credits?.length ? credits.join(" · ") : <>{progress && `${progress} · `}{amount(fight.kills)} {fight.kills === 1 ? "kill" : "kills"}</>}
         {fight.slayer && ` · +${amount(fight.slayer.coins)} Slayer coins`}
         {loadout && ` · ${fightSetup(loadout)}`}
       </summary>
+      {!!changes?.length && <div><strong>Changes</strong> {changes.join(", ")}</div>}
       {!!credits?.length && <div><strong>Expected kills</strong> {amount(fight.kills)}</div>}
       {"target" in fight && perKill != null && <div>
         <strong>{fight.target.item.name}</strong> {perKillChance(perKill)}
@@ -630,6 +647,16 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
   const unavailable = outlook?.samples === 0;
   const slayer = result.slayer;
   const combat = result.mode === "kills" || result.mode === "task" || result.mode === "slayer";
+  const training = result.mode === "goal" && result.stretches.some((s) => s.fight?.loadout);
+  const gearChanges = useMemo(() => {
+    let previous: WorldFight["loadout"];
+    return result.stretches.map((s) => {
+      if (!training || !s.fight?.loadout) return [];
+      const changes = setupChanges(previous, s.fight.loadout);
+      previous = s.fight.loadout;
+      return changes;
+    });
+  }, [training, result.stretches]);
   const guild = result.guildTask;
   const pair = result.combatPair ?? result.guildPair;
   const pairGoals = result.combatPair?.goals ?? result.guildPair?.tasks.map(guildGoal);
@@ -687,15 +714,15 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
                     : `${hrs(p.hours ?? undefined)} from ${hrs(p.startHours)}`
                   : `out of reach (${p.outOfReach ?? "nothing gets there"})`}
                 {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
-                  ? <span className="planner-hint"> · {hrs(p.baselineHours - p.hours)} less than today's planner</span>
+                  ? <span className="planner-hint"> · {hrs(p.baselineHours - p.hours)} less than the default plan</span>
                   : null}
               </li>
             ))}
           </ol>
         ) : null}
         {result.outOfReach ? (
-          <p className="next-out" data-help="next.outOfReach">
-            {slayer?.samples !== 0 && outlook?.samples !== 0 && "Out of reach: "}{result.outOfReach}
+          <p className={result.reached ? "planner-hint" : "next-out"} data-help="next.outOfReach">
+            {!result.reached && slayer?.samples !== 0 && outlook?.samples !== 0 && "Out of reach: "}{result.outOfReach}
           </p>
         ) : null}
         {slayer?.risk ? <FightRisk name={slayer.risk.enemy} deaths={slayer.risk.deathsPerHour} />
@@ -724,7 +751,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <div className="next-do-sub">
                 {result.next.kind !== "run"
                   ? result.next.until
-                  : `${responses.length ? "up to" : combat || loot ? "about" : "for"} ${hrs(result.next.untilHours)}, until ${result.next.until}`}
+                  : `${responses.length ? "up to" : combat || loot || training ? "about" : "for"} ${hrs(result.next.untilHours)}, until ${result.next.until}`}
               </div>
             ) : null}
           </div>
@@ -746,8 +773,8 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           ) : goal ? (
             <>
               <Kpi k="This plan" v={hrs(result.bestHours)}
-                sub={unavailable ? "forecast limit" : !result.reached ? "out of reach" : byLuck ? `at ${result.confidence?.luck} luck` : outlook ? "at average combat speed" : "to the goal, as expected"} />
-              <Kpi k={pair ? "Separate fights" : combat || result.mode === "drops" ? "Default plan" : "Today's planner"} v={hrs(result.baselineHours)}
+                sub={unavailable ? "forecast limit" : !result.reached ? "out of reach" : byLuck ? `at ${result.confidence?.luck} luck` : outlook || training ? "at average combat speed" : "to the goal, as expected"} />
+              <Kpi k={pair ? "Separate fights" : combat || training || result.mode === "drops" ? "Default plan" : "Today's planner"} v={hrs(result.baselineHours)}
                 sub={unavailable ? "forecast limit" : result.baselineHours == null ? "out of reach" : result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
             </>
           ) : (
@@ -756,7 +783,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <Kpi k="Today's pick" v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
-          {!slayer && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} plans tried`} />}
+          {!slayer && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
         </div>
         {slayer && !alreadyDone && <SlayerOutlook plan={slayer} duration={hrs} />}
         {pair && result.reached && !alreadyDone && (
@@ -781,6 +808,12 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         ) : loot && result.reached && (
           <div className="next-confidence">Combat estimates use average drop rates. Actual kills, supplies and time may vary.</div>
         )}
+        {training && (
+          <div className="next-confidence" data-help="next.training">
+            Combat times use average rates. Expand each fight for its gear, supplies, XP and loot.
+            {result.bestWays.some((a) => (a.vsPlanHours ?? 0) < -1e-8) && " An extra setup change would save less than a minute."}
+          </div>
+        )}
         {combat && !slayer && result.reached && !alreadyDone && (
           <div className="next-confidence">
             Combat estimates use average rates. Expand a fight to see the loadout, supplies, XP and loot.
@@ -788,7 +821,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           </div>
         )}
         {result.reached && result.combat?.trackingNote && <p className="planner-hint">{result.combat.trackingNote}</p>}
-        {result.confidence && !combat && (!loot || result.confidence.forked) ? (
+        {result.confidence && !combat && ((!loot && !training) || result.confidence.forked) ? (
           <div className="next-confidence" data-help="next.confidence">
             {result.confidence.forked ? (
               <>
@@ -809,7 +842,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
       {result.why.length > 0 ? (
         <section className="planner-card" data-help="next.why">
           <div className="planner-card-head">
-            <h3>{combat || result.mode === "drops" ? "What saves time" : "Why not today's planner's way"}</h3>
+            <h3>{combat || training || result.mode === "drops" ? "What saves time" : "Why not today's planner's way"}</h3>
           </div>
           <ul className="next-list">
             {result.why.map((c, i) => (
@@ -853,10 +886,10 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
                     {s.kind === "run" || s.kind === "detour" || s.kind === "get" ? s.name : "nothing (stalled)"}
                     {s.online ? "" : " · away"}
                     {s.loot && <FightDetails key={s.rowId} fight={s.loot} />}
-                    {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} goals={pairGoals} />}
+                    {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} goals={pairGoals} changes={gearChanges[i]} />}
                   </td>
                   {slayer ? <SlayerRates step={s} /> : <>
-                    <td>{s.rowId?.startsWith("enemy:") && "HP "}{s.kind === "get" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
+                    <td className="next-step-level">{s.rowId?.startsWith("enemy:") && "HP "}{s.kind === "get" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
                     <td className="num">{s.kind === "run" ? formatNumber(Math.round(s.xpPerHour)) : ""}</td>
                   </>}
                 </tr>
@@ -1066,12 +1099,11 @@ function ThenEditor({
       <div className="next-ask-row">
         <span className="field-label">then</span>
         <Select value={addSkill} onChange={(v) => setAddSkill(String(v))} aria-label="Next goal skill">
-          {skills
-                        .map((s) => (
-              <option key={s.key} value={s.key}>
-                {`${s.name} (${s.level})`}
-              </option>
-            ))}
+          {skills.map((s) => (
+            <option key={s.key} value={s.key}>
+              {`${s.name} (${s.level})`}
+            </option>
+          ))}
         </Select>
         <input
           className="input next-num"

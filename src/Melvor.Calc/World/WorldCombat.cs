@@ -1,11 +1,12 @@
 using Melvor.Calc.Planning;
+using Melvor.Core.Data;
 
 namespace Melvor.Calc.World;
 
 /// <summary>
 /// Combat skills as world-model skills: a goal of Attack, Strength, Defence, Hitpoints, Ranged, Magic, Prayer or Slayer
-/// trains at the best training spot (<see cref="IPlanRates.CombatXpPerHour"/>, searched once from the save's levels and
-/// gear, as today's planner does), a row that gives XP to every skill the fight trains (<see cref="PlanRow.XpTo"/>), its
+/// trains at a spot selected for the projected levels and gear. The Planner adapter also supports a single fixed
+/// spot. Each row gives XP to every skill the fight trains (<see cref="PlanRow.XpTo"/>), puts its
 /// drops to the bank, takes its ammo, runes and potions, and eats food the loop picks (<see cref="PlanRow.Eats"/>).
 /// </summary>
 public static class WorldCombat
@@ -68,6 +69,8 @@ public static class WorldCombat
     public static bool IsTarget(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ||
         key.StartsWith(TaskPrefix, StringComparison.Ordinal) || key.StartsWith(PairPrefix, StringComparison.Ordinal) ||
         key.StartsWith(SlayerPrefix, StringComparison.Ordinal);
+
+    public static bool IsTraining(string key) => Skills.Any(s => s.Key == key);
 
     public static string? Entity(string key) => IsTarget(key) || key.StartsWith(DropPrefix, StringComparison.Ordinal)
         ? Hitpoints : Skills.FirstOrDefault(s => s.Key == key).Entity;
@@ -149,6 +152,37 @@ public static class WorldCombat
         if (Row(spot, entity, null) is { } plain) rows.Add(plain);
         if (spot.Stocked is { } stocked && Row(stocked, entity, Stocked) is { } alt) rows.Add(alt);
         return rows;
+    }
+
+    /// <summary>Stable across level changes. A different enemy or any manual setup change starts a new instruction.</summary>
+    public static string TrainingKey(TrainingSpot spot)
+    {
+        static string Slots(IReadOnlyDictionary<string, string> slots) =>
+            string.Join(",", slots.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value));
+        var gear = spot.Best;
+        return string.Join("|", spot.Target.Enemy.Id, spot.Target.Area?.Id, gear.Stance, gear.Spell, gear.Imbuement,
+            Slots(gear.Equipment), Slots(gear.Toolbelt), string.Join(",", gear.Prayers.Order(StringComparer.Ordinal)));
+    }
+
+    /// <summary>A finalist measured at this decision, with its own inputs and all side XP.</summary>
+    public static PlanRow? TrainingRow(GameData data, TrainingSpot training, string entity, IReadOnlyList<PlanFood> foods)
+    {
+        var run = training.Best.Run;
+        var xp = new Dictionary<string, double>(run.XpBySkill, StringComparer.Ordinal);
+        if (run.PrayerXpPerHour > 0) xp[TrainingObjective.Prayer] = run.PrayerXpPerHour;
+        Dictionary<string, double> Items(IReadOnlyDictionary<string, double> raw) =>
+            raw.Where(p => p.Value > 0 && double.IsFinite(p.Value) && data.Get("Item", p.Key) is not null)
+                .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        var food = run.FoodPerHour > 0 ? foods.FirstOrDefault(f => f.ItemId == run.Food && f.Hp > 0) : null;
+        var key = TrainingKey(training);
+        var enemy = training.Target.Enemy;
+        var spot = new PlanCombatSpot(xp, key, Items(run.DropsPerHour), Items(run.UsedPerHour),
+            food is null ? null : new PlanFoodNeed(food.Hp * run.FoodPerHour, food.ItemId, food.Hp))
+        {
+            EnemyId = enemy.Id, Enemy = enemy.DisplayName ?? enemy.Id, FightArea = training.Target.Area?.Id,
+            KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, Chances = run.Chances,
+        };
+        return Row(spot, entity, key) is { } row ? row with { Training = training.Best, FightLoadout = key } : null;
     }
 
     private static PlanRow? Row(PlanCombatSpot spot, string entity, string? variant)

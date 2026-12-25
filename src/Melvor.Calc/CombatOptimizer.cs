@@ -151,6 +151,25 @@ public static class CombatOptimizer
                 m.Add(new ModifierSource("Combat toolbelt", it.DisplayName ?? id), b);
     }
 
+    // The full simulator and a training replay must add the shortlisted items in the same order.
+    internal static ModifierSet LoadoutModifiers(GameData data, ModifierSet basis, IReadOnlyDictionary<string, string> equipment,
+        IReadOnlyDictionary<string, string> tools)
+    {
+        var mods = new ModifierSet();
+        mods.AddEntries(basis);
+        PlayerModifiers.AddEquipment(data, mods, equipment.Values.ToHashSet());
+        AddToolbelt(data, mods, tools.Values);
+        return mods;
+    }
+
+    // The full optimizer and the world model compare the same length of single-target fight.
+    internal static RunSummary MeasureFinal(CombatSetupInput setup, int finalKills, bool recordHits)
+    {
+        double scale = Math.Max(1, finalKills / 150.0);
+        return CombatFight.Summarize(setup, (long)Math.Round((setup.Area?.Type == "Dungeon" ? 20 : 150) * scale),
+            5 * scale, recordHits: recordHits);
+    }
+
     private static readonly HashSet<string> SpawnCtx = [ModifierSet.ComponentKey(CombatFight.Entity, "Action")];
     private static readonly ModifierSet EmptyMods = new();
 
@@ -728,27 +747,23 @@ public static class CombatOptimizer
             var worn = GearOf(f.Gear);
             var tb = ToolbeltOf(f.Gear);
             var l = new CombatLoadout(worn, f.Stance, f.Spell, PrayersOf(f.Gear), pool.Food, opts.SlayerTask, opts.SlayerTargets);
-            var mods = new ModifierSet();
-            mods.AddEntries(pool.BaseMods);
-            PlayerModifiers.AddEquipment(data, mods, worn.Values.ToHashSet());
-            AddToolbelt(data, mods, tb.Values);
+            var mods = LoadoutModifiers(data, pool.BaseMods, worn, tb);
             var food = pool.Food is null ? null : new CombatFood(pool.Food, null, mods);
             try
             {
-                double scale = full ? Math.Max(1.0, opts.FinalKills / 150.0) : 1;
                 RunSummary run;
                 List<MixPart>? parts = null;
                 if (mix)
                 {
+                    double scale = full ? Math.Max(1.0, opts.FinalKills / 150.0) : 1;
                     long each = Math.Max(15, (long)Math.Ceiling(150 * scale / fight.Slices.Count));
                     parts = fight.Slices.Select(fi => new MixPart(fi.Enemy, fi.Area, CombatFight.Summarize(new CombatSetupInput(data, pool.Levels, l, mods,
                         fi.Enemy, fi.Area, food, ImbOf(f.Gear), Toolbelt: tb, BigHitAt: opts.BigHitAt), each, 5 * scale))).ToList();
                     run = CombatFight.MergeMix(parts.Select(x => x.Run).ToList());
                 }
                 else
-                    run = CombatFight.Summarize(new CombatSetupInput(data, pool.Levels, l, mods, fight.PrimaryEnemy, fight.PrimaryArea, food, ImbOf(f.Gear),
-                            Toolbelt: tb, BigHitAt: opts.BigHitAt),
-                        (long)Math.Round((dungeon ? 20 : 150) * scale), 5 * scale, recordHits: full && opts.RecordHits);
+                    run = MeasureFinal(new CombatSetupInput(data, pool.Levels, l, mods, fight.PrimaryEnemy, fight.PrimaryArea, food, ImbOf(f.Gear),
+                        Toolbelt: tb, BigHitAt: opts.BigHitAt), full ? opts.FinalKills : 150, full && opts.RecordHits);
                 double ammo = worn.Values.Where(id => pool.GetInfo(id)?.AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
                 if (run.CantAttack is null)
                     return new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo, parts);

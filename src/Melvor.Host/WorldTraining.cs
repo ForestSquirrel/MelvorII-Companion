@@ -1,0 +1,244 @@
+using System.Security.Cryptography;
+using System.Text;
+using Melvor.Calc;
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
+using Melvor.Core.Data;
+
+namespace Melvor.Host;
+
+/// <summary>
+/// A combat level plan starts with the same six simulated targets as the Planner. Retain
+/// several enemies, not just the first winner. Levels change their relative value even
+/// when no new equipment opens. Recheck candidates with the same long seeded combat run.
+/// </summary>
+internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? settings, WorldTraining.Library library)
+{
+    internal sealed class Library
+    {
+        private readonly Dictionary<string, IReadOnlyList<TrainingSpot>> _searches = new(StringComparer.Ordinal);
+
+        // Only share complete optimizer outputs. A cancelled search cannot poison the next job.
+        internal IReadOnlyList<TrainingSpot> Find(string key, Func<IReadOnlyList<TrainingSpot>> build)
+        {
+            lock (_searches) if (_searches.TryGetValue(key, out var saved)) return saved;
+            var result = build();
+            lock (_searches)
+            {
+                if (_searches.Count >= 64) _searches.Remove(_searches.Keys.First());
+                _searches[key] = result;
+            }
+            return result;
+        }
+    }
+
+    private sealed record Study(int Level, string Gear, string Access, IReadOnlyList<TrainingSpot> Finalists,
+        IReadOnlyDictionary<string, string> Targets)
+    {
+        internal readonly Dictionary<string, IReadOnlyList<TrainingSpot>> Refreshes = new(StringComparer.Ordinal);
+        internal TrainingSpot? OpeningStock { get; set; }
+    }
+
+    // One measurement per distinct set of levels, modifiers, eligible gear and targets.
+    // Levels alone never invalidate the gear shortlist, but always invalidate its rates.
+    private sealed record Measurement(IReadOnlyList<TrainingSpot> Candidates)
+    {
+        internal readonly Dictionary<string, IReadOnlyList<TrainingSpot>> Extras = new(StringComparer.Ordinal);
+        internal readonly Dictionary<string, PlanRow> Rows = new(StringComparer.Ordinal);
+    }
+
+    private readonly Dictionary<string, Study> _studies = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Measurement> _measured = new(StringComparer.Ordinal);
+    private WorldSnapshot? _origin;
+    internal Action<string, int, int>? Progress { get; set; }
+    internal CancellationToken Cancellation { get; set; }
+    internal bool FreeInputs { get; set; }
+
+    internal void OnSave(WorldSnapshot world)
+    {
+        _origin = world;
+        if (_measured.Count > 128) _measured.Clear();
+    }
+
+    // Only the optimizer sees the starting copies of spent consumables. A fight in
+    // the event loop still needs to pay for every reload from the projected bank.
+    // Do not turn the mean flow of a rare drop into an owned equipment unlock.
+    private WorldSnapshot Inventory(WorldSnapshot w)
+    {
+        _origin ??= w;
+        if (ReferenceEquals(w.Bank, _origin.Bank)) return w;
+        var bank = w.Bank;
+        foreach (var (id, flow) in w.Bank)
+            if (flow.Rate != 0)
+            {
+                if (_origin.Bank.TryGetValue(id, out var original)) bank = bank.SetItem(id, original);
+                else bank = bank.Remove(id);
+            }
+        return w with { Bank = bank };
+    }
+
+    // Ownership is relevant to the optimizer only up to the number of copies it can
+    // equip. Enemy and slot access have already passed the snapshot's requirements.
+    private static string GearKey(TrainingInput input, WorldSnapshot w)
+    {
+        var t = input.Template;
+        var inventory = t.Slots.SelectMany(s => s.Pool).GroupBy(x => x, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1).Select(g => $"{g.Key}={Math.Min(g.Count(), t.Copies?.GetValueOrDefault(g.Key) ?? 0)}");
+        var signature = string.Join("|", string.Join(";", t.Slots.Select(s => s.SlotId + "=" + string.Join(",", s.Pool))),
+            string.Join(",", inventory), string.Join(",", t.Pinned), string.Join(",", t.Spells),
+            string.Join(",", t.Start), t.StartSpell, t.StartStance, t.Food,
+            string.Join(";", w.Toolbelts.Select(b => b.Key + "=" + string.Join(",", b.Value.Values.Select(v => v.Item)))),
+            DeclaredInputs.Key(w, [WorldInput.Pets, WorldInput.ShopPurchases, WorldInput.Astrology, WorldInput.Guild, WorldInput.Bonfire]));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature)), 0, 16);
+    }
+
+    // Completing a task changes that enemy's on-task bonuses, drops and credit.
+    // It does not change fights against unrelated enemies.
+    private static string FightKey(TrainingInput input, TrainingTarget target) =>
+        string.Join("/", target.Enemy.Id, target.Area?.Id,
+            string.Join(",", input.Template.SlayerTargets?.GetValueOrDefault(target.Enemy.Id) ?? []));
+
+    private IReadOnlyList<TrainingSpot> FindAll(TrainingInput input, string key) =>
+        library.Find("all|" + key, () => CombatTrainer.Run(input with { Top = input.Simulate },
+            p => Progress?.Invoke(p.Phase, p.Done, p.Total), Cancellation).Spots);
+
+    private IReadOnlyList<TrainingSpot> FindOne(TrainingInput input, string key, TrainingTarget target, IReadOnlySet<string>? exclude = null)
+    {
+        string skip = exclude is null ? "" : string.Join(",", exclude.Order(StringComparer.Ordinal));
+        return library.Find($"one|{key}|{target.Enemy.Id}|{skip}", () =>
+        {
+            Cancellation.ThrowIfCancellationRequested();
+            Progress?.Invoke("equipment", 0, 1);
+            var request = exclude is null ? input : input with { Template = CombatOptimizer.Without(input.Template, exclude) };
+            var best = CombatTrainer.Best(request, target, Cancellation);
+            return best is null ? [] : [new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0)];
+        });
+    }
+
+    internal IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string entity, IReadOnlyList<PlanFood> foods,
+        string? enemy = null, OptimizerCandidate? current = null)
+    {
+        Cancellation.ThrowIfCancellationRequested();
+        var projected = Inventory(w);
+        var input = sim.TrainingAt(projected, entity, settings);
+        if (input.Targets.Count == 0) return [];
+        // A list's Slayer leg can exhaust every known assignment. Simulate all its
+        // distinct enemies once to avoid another full search for each permutation.
+        if (entity == TrainingObjective.Slayer) input = input with { Simulate = input.Targets.Count };
+        string gear = GearKey(input, projected);
+        string access = gear + "|" + string.Join(";", input.Targets.Select(t => FightKey(input, t)));
+        int level = projected.State(data).Level(entity);
+        string levels = DeclaredInputs.Key(w, [WorldInput.Levels]);
+        string key = $"{entity}|{access}|{levels}";
+        if (!_studies.TryGetValue(entity, out var study))
+        {
+            var first = FindAll(input, key);
+            _studies[entity] = study = new Study(level, gear, access, first,
+                input.Targets.ToDictionary(t => t.Enemy.Id, t => FightKey(input, t), StringComparer.Ordinal));
+            _measured[key] = new Measurement(first);
+            if (!FreeInputs && first.Count > 0) study.OpeningStock = Stocked(_measured[key], first[0]);
+        }
+        if (!_measured.TryGetValue(key, out var measured))
+        {
+            Progress?.Invoke("rechecking", level, 0);
+            var replay = CombatTrainer.Replay(input, study.Finalists, Cancellation).ToList();
+            var decision = new Measurement(replay);
+            if (replay.Count == 0) replay.AddRange(FindAll(input, key));
+            else if (access != study.Access || level / 5 != study.Level / 5 || replay[0].Target.Enemy.Id != study.Finalists[0].Target.Enemy.Id)
+            {
+                int leaders = level / 5 != study.Level / 5 ? 2 : 1;
+                foreach (var leader in replay.Take(leaders).Select(s => s.Target).ToArray())
+                {
+                    // Every Slayer target already got its own search. Completing an unrelated
+                    // assignment does not change this target's modifiers or equipment choices.
+                    if (entity == TrainingObjective.Slayer && gear == study.Gear && level / 5 == study.Level / 5 &&
+                        study.Targets.GetValueOrDefault(leader.Enemy.Id) == FightKey(input, leader)) continue;
+                    replay.AddRange(Optimize(decision, leader));
+                }
+                var opened = input.Targets.Where(t => !study.Targets.ContainsKey(t.Enemy.Id)).ToList();
+                if (opened.Count > 0)
+                {
+                    string name = "opened|" + string.Join(";", opened.Select(t => FightKey(input, t)));
+                    replay.AddRange(Refresh(decision, name, () => FindAll(input with { Targets = opened }, name + "|" + key)));
+                }
+            }
+            if (study.OpeningStock is { } opening)
+                replay.AddRange(CombatTrainer.Replay(input, [opening], Cancellation));
+            if (_measured.Count >= 256) _measured.Remove(_measured.Keys.First());
+            _measured[key] = measured = decision;
+        }
+
+        // Retain a previous setup even after its opponent drops out of the shortlist.
+        // In particular, a level-up while offline cannot change the player's equipment.
+        var spots = measured.Candidates.ToList();
+        string? heldKey = null;
+        if (current is not null && input.Targets.FirstOrDefault(t => t.Enemy.Id == enemy) is { } target)
+        {
+            var held = new TrainingSpot(target, current, null, 0, 0);
+            heldKey = WorldCombat.TrainingKey(held);
+            if (spots.All(s => WorldCombat.TrainingKey(s) != heldKey))
+            {
+                if (!measured.Extras.TryGetValue(heldKey, out var kept))
+                    measured.Extras[heldKey] = kept = CombatTrainer.Replay(input, [held], Cancellation);
+                spots.AddRange(kept);
+            }
+        }
+        if (spots.Count == 0) return [];
+        var best = spots.OrderBy(s => s.Best.Run.DeathsPerHour > 0).ThenByDescending(s => s.XpPerHour).First();
+        if (!FreeInputs && Stocked(measured, best) is { } stocked) spots.Add(stocked);
+        var viable = spots.Where(f => f.XpPerHour > 0 && f.Best.Run.KillsPerHour > 0)
+            .DistinctBy(WorldCombat.TrainingKey).OrderByDescending(f => f.XpPerHour).ToList();
+        if (viable.Any(s => s.Best.Run.DeathsPerHour == 0))
+            viable.RemoveAll(s => s.Best.Run.DeathsPerHour > 0 && WorldCombat.TrainingKey(s) != heldKey);
+        var rows = new List<PlanRow>(viable.Count);
+        foreach (var f in viable)
+        {
+            string setup = WorldCombat.TrainingKey(f);
+            if (!measured.Rows.TryGetValue(setup, out var row))
+            {
+                if (WorldCombat.TrainingRow(data, f, entity, foods) is not { } found) continue;
+                measured.Rows[setup] = row = found;
+            }
+            rows.Add(row);
+        }
+        return rows;
+
+        IReadOnlyList<TrainingSpot> Optimize(Measurement m, TrainingTarget t, IReadOnlySet<string>? exclude = null)
+        {
+            string fight = FightKey(input, t);
+            string name = exclude is null ? fight : fight + "|" + string.Join(",", exclude.Order(StringComparer.Ordinal));
+            return Refresh(m, name, () => FindOne(input, $"{entity}|{gear}|{fight}|{levels}", t, exclude));
+        }
+
+        // Re-optimize the leaders at five-level boundaries, a new leader or
+        // an unlock. Between searches measure the same gear at the actual levels.
+        IReadOnlyList<TrainingSpot> Refresh(Measurement m, string name, Func<IReadOnlyList<TrainingSpot>> search)
+        {
+            if (m.Extras.TryGetValue(name, out var exact)) return exact;
+            string group = $"{gear}|{level / 5}|{name}";
+            if (study.Refreshes.TryGetValue(group, out var old))
+                return m.Extras[name] = CombatTrainer.Replay(input, old, Cancellation);
+            var fresh = search();
+            if (study.Refreshes.Count >= 64) study.Refreshes.Remove(study.Refreshes.Keys.First());
+            return m.Extras[name] = study.Refreshes[group] = fresh;
+        }
+
+        // Stocks can change between two decisions at the very same level. Check the
+        // bank again for each successive candidate, including its own requirements.
+        TrainingSpot? Stocked(Measurement m, TrainingSpot spot)
+        {
+            var exclude = new HashSet<string>(StringComparer.Ordinal);
+            for (int round = 0; round < 3; round++)
+            {
+                int before = exclude.Count;
+                foreach (var (item, use) in spot.Best.Run.UsedPerHour)
+                    if (use > 0 && double.IsFinite(use) && data.Get("Item", item) is not null && w.Bank.GetValueOrDefault(item).Value < use)
+                        exclude.Add(item);
+                if (exclude.Count == before) return before == 0 ? null : spot;
+                if (Optimize(m, spot.Target, exclude).FirstOrDefault() is not { } next) break;
+                spot = next;
+            }
+            return null;
+        }
+    }
+}

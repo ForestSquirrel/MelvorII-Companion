@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 
@@ -14,6 +15,8 @@ namespace Melvor.Host;
 internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null,
     bool combatResupply = false) : IWorldRates
 {
+    internal WorldTraining Training { get; } = planner.Training(request.Loadout);
+
     private sealed class Context(PlanRatesWorld rates)
     {
         public PlanRatesWorld Rates { get; } = rates;
@@ -34,6 +37,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     /// <summary>Discard what-if contexts and old statistics after a solve or save. Foods and technique caps use the root.</summary>
     internal void Retain(WorldSnapshot current)
     {
+        Training.Progress = null;
+        Training.Cancellation = default;
         string shape = _shapes.GetValue(current, Shape);
         string? root = _first is null ? null : _shapes.GetValue(_first, Shape);
         foreach (string key in _byShape.Keys)
@@ -61,7 +66,15 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
 
-    public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) => For(world).Rows(world, skillKey);
+    public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
+    {
+        if (!WorldCombat.IsTraining(skillKey)) return For(world).Rows(world, skillKey);
+        _first ??= world;
+        return Training.Rows(world, WorldCombat.Entity(skillKey)!, Foods());
+    }
+
+    public IReadOnlyList<PlanRow> TrainingRows(WorldSnapshot world, string skillKey, string enemy, OptimizerCandidate current) =>
+        Training.Rows(world, WorldCombat.Entity(skillKey)!, Foods(), enemy, current);
 
     public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => For(world).TaskRows(world, target);
 

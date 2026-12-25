@@ -182,6 +182,55 @@ public static class CombatTrainer
     public static OptimizerCandidate? Best(TrainingInput input, TrainingTarget t, CancellationToken cancel) =>
         CombatOptimizer.Find(For(input, t, simulate: true), cancel).Best.FirstOrDefault();
 
+    /// <summary>
+    /// Re-run owned finalists at the projected levels and modifiers. Never reuse their old XP,
+    /// supply rates or task credit. The current pools also decide which setups are still legal.
+    /// </summary>
+    public static IReadOnlyList<TrainingSpot> Replay(TrainingInput input, IEnumerable<TrainingSpot> finalists,
+        CancellationToken cancel = default)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var tpl = input.Template;
+        var pool = PreparedOptimizerPool.Build(tpl);
+        var targets = input.Targets.ToDictionary(t => t.Enemy.Id, StringComparer.Ordinal);
+        var eligible = finalists.Where(f => targets.ContainsKey(f.Target.Enemy.Id) && input.Objective.Allows(tpl.Data, f.Best.Stance)
+            && Eligible(tpl, f.Best)).ToList();
+        var result = new TrainingSpot?[eligible.Count];
+        Parallel.For(0, eligible.Count, new ParallelOptions { CancellationToken = cancel }, i =>
+        {
+            var old = eligible[i];
+            var target = targets[old.Target.Enemy.Id];
+            var c = old.Best;
+            var (slayer, tasks) = SlayerFor(input, target);
+            var gear = new CombatLoadout(c.Equipment, c.Stance, c.Spell, c.Prayers, tpl.Food, slayer, tasks);
+            var mods = CombatOptimizer.LoadoutModifiers(tpl.Data, tpl.BaseMods, c.Equipment, c.Toolbelt);
+            var food = tpl.Food is null ? null : new CombatFood(tpl.Food, null, mods);
+            var run = CombatOptimizer.MeasureFinal(new CombatSetupInput(tpl.Data, tpl.Levels, gear, mods, target.Enemy,
+                target.Area, food, c.Imbuement, Toolbelt: c.Toolbelt, BigHitAt: tpl.BigHitAt),
+                tpl.FinalKills, tpl.RecordHits);
+            if (run.CantAttack is not null || !(run.KillsPerHour > 0) || !(input.Objective.Of(run) > 0)) return;
+            double ammo = c.Equipment.Values.Where(id => pool.GetInfo(id)?.AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
+            result[i] = new TrainingSpot(target, c with { Run = run, AmmoPerHour = ammo }, null, input.Objective.Of(run), 0);
+        });
+        return Ranked(result.OfType<TrainingSpot>().ToList(), eligible.Count);
+    }
+
+    internal static bool Eligible(OptimizerInput tpl, OptimizerCandidate c)
+    {
+        if (tpl.Stance is not null && tpl.Stance != c.Stance) return false;
+        if (tpl.Style is not null && CombatMeta.Of(tpl.Data).Stances.GetValueOrDefault(c.Stance)?.StyleId != tpl.Style) return false;
+        var gear = new Dictionary<string, string>(c.Equipment, StringComparer.Ordinal);
+        foreach (var (slot, item) in c.Toolbelt) gear[CombatOptimizer.ToolbeltPrefix + slot] = item;
+        for (int i = 0; i < c.Prayers.Count; ++i) gear[CombatOptimizer.PrayerPrefix + i] = c.Prayers[i];
+        if (c.Imbuement is not null) gear[CombatOptimizer.ImbuementKey] = c.Imbuement;
+        if (tpl.Pinned.Any(p => gear.GetValueOrDefault(p.Key) != p.Value)) return false;
+        foreach (var (slot, item) in gear)
+            if (!tpl.Pinned.ContainsKey(slot) && !tpl.Slots.Any(s => s.SlotId == slot && s.Pool.Contains(item))) return false;
+        if (c.Spell is not null && !tpl.Spells.Contains(c.Spell)) return false;
+        return tpl.Copies is null || c.Equipment.Values.Concat(c.Toolbelt.Values).GroupBy(id => id, StringComparer.Ordinal)
+            .All(g => g.Count() <= tpl.Copies.GetValueOrDefault(g.Key));
+    }
+
     private static (bool SlayerTask, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets) SlayerFor(TrainingInput input, TrainingTarget t)
     {
         var tpl = input.Template;

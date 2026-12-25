@@ -17,6 +17,20 @@ public sealed record ObservedFight(PlanRow Row, string? Food, double FoodPerHour
     public double EvadesPerHour { get; init; }
     public string? Stance { get; init; }
     public string? Style { get; init; }
+    public string? Imbuement { get; init; }
+
+    /// <summary>A recommended change on the same enemy, ignoring stack sizes and slots occupied by two-handed gear.</summary>
+    internal bool Matches(WorldSnapshot w, OptimizerCandidate setup)
+    {
+        if (Stance != setup.Stance || Imbuement != setup.Imbuement || (setup.Spell is not null && w.Spell.Spell != setup.Spell))
+            return false;
+        var belt = w.Toolbelts.GetValueOrDefault(CombatFight.Entity);
+        return w.Worn.Count(p => p.Value is { Item: not null, IsOccupied: false }) == setup.Equipment.Count
+            && setup.Equipment.All(p => w.Worn.TryGetValue(p.Key, out var slot) && !slot.IsOccupied && slot.Item == p.Value)
+            && (belt?.Count ?? 0) == setup.Toolbelt.Count
+            && setup.Toolbelt.All(p => belt!.TryGetValue(p.Key, out var tool) && tool.Item == p.Value)
+            && w.Prayers.Values.Order(StringComparer.Ordinal).SequenceEqual(setup.Prayers.Order(StringComparer.Ordinal));
+    }
 
     public double Xp(string entity) => entity == WorldCombat.Hitpoints ? Row.XpPerHour : Row.XpTo?.GetValueOrDefault(entity) ?? 0;
 
@@ -71,18 +85,9 @@ public sealed class CombatObservations(GameData data)
             [WorldInput.Levels, WorldInput.ShopPurchases, WorldInput.Pets, WorldInput.Astrology, WorldInput.Bonfire,
              WorldInput.Guild, WorldInput.TechniqueLevels, WorldInput.JournalLevels, WorldInput.JournalCounts, WorldInput.Quests]));
         if (_key == key) return _last;
-        var gear = world.Worn.Where(p => p.Value is { Item: not null, IsOccupied: false })
-            .ToDictionary(p => p.Key, p => p.Value.Item!, StringComparer.Ordinal);
-        string? food = world.Food.GetValueOrDefault(CombatFight.Entity);
-        var loadout = new CombatLoadout(gear, null, world.Spell.Spell, [.. world.Prayers.Values], food,
-            SlayerTargets: world.SlayerTasks.Values.SlayerTaskEnemies().ToDictionary(p => p.Key,
-                p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToList(), StringComparer.Ordinal));
-        var weapon = CombatFight.WeaponType(data, loadout);
-        if (weapon is not null) loadout = loadout with { StanceId = world.Stances.GetValueOrDefault(weapon.Id) };
-        loadout = loadout with { StanceId = CombatFight.Stance(data, loadout) };
-        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, l =>
-            l.Json.TryGetProperty("Component", out var c) && ActionCtx.Str(c, "Entity") is { } skill && world.Xp.TryGetValue(skill, out var xp)
-                ? ExperienceTable.LevelFromXp(xp.Value) : 99, StringComparer.Ordinal);
+        var loadout = world.ActiveLoadout(data);
+        string? food = loadout.FoodId;
+        var levels = world.CombatLevels(data);
         var bare = world.Modifiers(data);
         if (aurora is not null && data.Get("RareBonusesEvent", aurora.EventId) is { } bonus)
             bare = AuroraRules.Apply(bonus, bare);
@@ -151,6 +156,7 @@ public sealed class CombatObservations(GameData data)
         return new ObservedFight(WorldCombat.Fight(source, null)!, input.Food?.ItemId, food, duration.Deviation(kills) * kills / hours)
         {
             Stance = input.Loadout.StanceId,
+            Imbuement = CombatFight.ActiveImbuement(input.Data, input.Loadout, input.ImbuementId)?.Id,
             Style = input.Loadout.StanceId is { } stance && input.Data.Get("AttackStance", stance) is { } st
                 ? ActionCtx.Str(st.Json, "CombatStyle") : null,
             EnemyHpDamagePerHour = samples[("damage", input.Enemy.Id)].Sum / hours,

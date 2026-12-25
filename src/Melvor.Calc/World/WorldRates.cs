@@ -14,6 +14,9 @@ public interface IWorldRates
     /// <summary>The skill's rows for the player in <paramref name="world"/>.</summary>
     IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey);
 
+    /// <summary>Re-measure the current training setup as well as today's alternatives.</summary>
+    IReadOnlyList<PlanRow> TrainingRows(WorldSnapshot world, string skillKey, string enemy, OptimizerCandidate current) => Rows(world, skillKey);
+
     /// <summary>Fights searched for a particular combat task, including its style and hit threshold.</summary>
     IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => [];
 

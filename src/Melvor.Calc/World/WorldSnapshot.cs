@@ -69,6 +69,8 @@ public sealed record WorldSnapshot
     public ImmutableSortedSet<string> Found { get; init; } = ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
     /// <summary>Equipment slot id → what is worn.</summary>
     public ImmutableSortedDictionary<string, WornSlot> Worn { get; init; } = Empty<WornSlot>();
+    /// <summary>Copies of equipment in other loadouts. Available to equip, outside the bank and currently worn set.</summary>
+    public ImmutableSortedDictionary<string, int> StoredGear { get; init; } = Empty<int>();
     /// <summary>Skill entity id → toolbelt slot id → tool.</summary>
     public ImmutableSortedDictionary<string, ImmutableSortedDictionary<string, ToolSlot>> Toolbelts { get; init; } = Empty<ImmutableSortedDictionary<string, ToolSlot>>();
     /// <summary>Shop purchase id → times bought.</summary>
@@ -138,6 +140,7 @@ public sealed record WorldSnapshot
         v.Map("currency", a.Currencies, b.Currencies);
         v.Set("found", a.Found, b.Found);
         v.Map("worn", a.Worn, b.Worn);
+        v.Map("storedGear", a.StoredGear, b.StoredGear);
         v.Map("toolbelt", a.Toolbelts, b.Toolbelts);
         v.Map("shop", a.ShopPurchases, b.ShopPurchases);
         v.Set("pets", a.Pets, b.Pets);
@@ -200,6 +203,7 @@ public sealed record WorldSnapshot
         var stances = data.OfType("AttackStance").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var stats = save.ReadAllStatistics();
         var spell = save.ReadSelectedSpell();
+        var equipment = save.ReadEquipment();
         var food = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var entity in save.Entities.Keys)
             if (save.ReadSelectedFood(entity) is { } f) food[entity] = f;
@@ -213,7 +217,10 @@ public sealed record WorldSnapshot
                 KeyValuePair.Create("MelvorBase:GoldPieces", (double)save.Header.GP),
                 KeyValuePair.Create("MelvorBase:SlayerCoins", (double)save.Header.SlayerCoins)]),
             Found = save.ReadFoundItems().ToImmutableSortedSet(StringComparer.Ordinal),
-            Worn = Sorted((save.ReadEquipment()?.Slots ?? []).Select(s => KeyValuePair.Create(s.SlotId, new WornSlot(s.ItemId, s.Quantity, s.IsOccupied)))),
+            Worn = Sorted((equipment?.Slots ?? []).Select(s => KeyValuePair.Create(s.SlotId, new WornSlot(s.ItemId, s.Quantity, s.IsOccupied)))),
+            StoredGear = Sorted((equipment?.Loadouts.Values.SelectMany(slots => slots) ?? [])
+                .Where(s => s.ItemId is not null && !s.IsOccupied).GroupBy(s => s.ItemId!, StringComparer.Ordinal)
+                .Select(g => KeyValuePair.Create(g.Key, g.Count()))),
             Toolbelts = Sorted(save.ReadToolbelts().Select(kv => KeyValuePair.Create(kv.Key,
                 Sorted(kv.Value.Select(s => KeyValuePair.Create(s.Key, new ToolSlot(s.Value.Item, s.Value.Quantity))))))),
             ShopPurchases = Sorted(save.ReadShopPurchases()),
