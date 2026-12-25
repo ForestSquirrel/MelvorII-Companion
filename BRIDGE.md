@@ -111,7 +111,7 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
@@ -371,6 +371,46 @@ With `combatSuppliers` in `advance`, a late delivery leaves less time to train. 
 the selected chance. The example timeline comes from that outcome. Following starts a
 separate estimate to the selected skill's reference level. It reviews the plan again
 after the requested window.
+
+### Next steps and combat references in Advance mode
+
+```json
+{"mode":"advance","hours":2,"goals":[{"skill":"ranged","level":75},{"skill":"hitpoints","level":87}]}
+```
+
+- Omit `goals` for the generated skilling set. To extend it, send the skill keys and
+  levels from `GET /api/world/goals` plus the extra references. Provide just combat
+  references to compare those skills alone. Mixed lists also consider skilling
+  activities that could help a reference indirectly. The window needs a positive
+  number of hours. An explicit list must be nonempty. Use levels from 1 to 120,
+  including fractional progress within a level. Repeated skills use the highest
+  target once. Farming, Ranching and Agility are unavailable as references.
+- Each requested combat skill adds a search for eligible enemies and equipment.
+  Training progress includes the optional display name `trainingSkill` on the job.
+  Skilling-only plans skip these searches. `combatSuppliers` applies to skilling
+  inputs. Training fights can use the bank and gather supplies outside combat.
+- `bestHours` measures total time saved across the references by the chosen plan.
+  `baselineHours` measures the default plan for that same skill. Top-level
+  `savedHours` is the difference. Each `referenceGoals[]` entry has its own
+  `savedHours` contributing to the total. `hoursNow` is the initial estimate, zero
+  for a completed reference and absent or null when no rate is available.
+- For combat, `combatXpPerHour` is the fastest eligible simulated rate at the
+  starting save. It is zero for a completed or unavailable reference. `creditedXp`
+  counts XP in that skill up to the target, including secondary XP from other
+  activities. Divide it by the positive starting rate for this reference's
+  contribution. One fight can advance several goals, so the sum can exceed the
+  window. Skilling also credits faster activities unlocked during the plan.
+- The example in `stretches` uses the actual projected setups and rates. A combat
+  route stops at its own target or the window, whichever comes first. `reached`
+  in this mode means the window makes progress. When no plan makes progress,
+  `outOfReach` explains why and Following keeps the previous plan.
+- Following works toward the selected reference, even if it takes longer than the
+  window. `referenceLevel` gives the effective level to one decimal place and
+  `targetLevel` its whole-level ceiling. `combatStep` and `combatFight` give the
+  next instruction and setup. A Slayer reference can earn credit from known
+  assignments while the next level still needs future tasks. In that case
+  `status` is `needs assignments` and `planHours` is absent or null until enough
+  tasks are known. Use mode `slayer` and a master for a forecast with future draws.
 
 ### Next steps and offline progress
 

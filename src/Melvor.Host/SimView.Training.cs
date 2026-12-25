@@ -41,7 +41,7 @@ public sealed record TrainStatusDto(string JobId, string Phase, int Done, int To
 /// Done of Total within the phase, Fraction of the whole job (0–1), Hours simulated (combat simulation), Result once finished.
 /// </summary>
 public sealed record JobStatusDto<T>(string JobId, string Phase, int Done, int Total, double Fraction, double ElapsedMs,
-    bool Finished, string? Error, T? Result, double Hours = 0) where T : class;
+    bool Finished, string? Error, T? Result, double Hours = 0, string? TrainingSkill = null) where T : class;
 
 /// <summary>
 /// One background job at a time (a new one cancels the running one): its latest status, polled by the UI.

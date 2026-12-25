@@ -95,11 +95,10 @@ public sealed record SearchResult(WorldRun Baseline, WorldRun Best, IReadOnlyLis
 /// </summary>
 public static class HorizonSearch
 {
-    /// <param name="ParentOffer">Upgrades on offer at the decision point this node's last step was taken at.</param>
-    private sealed record Node(IReadOnlyList<SearchStep> Steps, WorldRun Run, Choice? Next, double Saves, IReadOnlyList<double> Points)
-    {
-        public IReadOnlySet<string> ParentOffer { get; init; } = new HashSet<string>();
-    }
+    // A rollout's score is fixed. Keep it with the node so comparisons and beam
+    // sorting do not reprice every reference skill at the same end state.
+    private sealed record Node(IReadOnlyList<SearchStep> Steps, WorldRun Run, Choice? Next, double Score,
+        IReadOnlyList<double> Points, IReadOnlySet<string>? ParentOffer);
 
     public static SearchResult Solve(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey, WorldGoal goal,
         IActivityPolicy policy, SearchOptions? options = null) =>
@@ -116,26 +115,25 @@ public static class HorizonSearch
         string entity = rates.SkillEntity(skillKey) ?? throw new ArgumentException($"unknown skill {skillKey}", nameof(skillKey));
         int evaluated = 0, pruned = 0, transpositions = 0, depth = 0;
         bool outOfTime = false;
+        bool training = WorldCombat.IsTraining(skillKey);
         bool adaptive = lucky && o.Odds is not null && o.Fork.Watch.Count > 0 && o.MaxDepth > 0 && o.Beam > 1;
         // Reserve time to try the observed outcomes, even when pricing upgrades fills the deterministic beam.
         var beamBudget = adaptive ? o.Budget * 0.6 : o.Budget;
         bool Expired() => clock.Elapsed >= o.Budget;
 
-        Node Eval(IReadOnlyList<SearchStep> steps, double saves)
+        Node Eval(IReadOnlyList<SearchStep> steps, IReadOnlySet<string>? parentOffer = null)
         {
             evaluated++;
             var p = new SearchPolicy(steps, policy.Branch(), upgrades, entity, steps.Count);
             var run = EventLoop.Run(start, rates, skillKey, goal, p, o.Loop);
-            return new Node(steps, run, p.Captured, saves, p.Points);
+            return new Node(steps, run, p.Captured, score(run), p.Points, parentOffer);
         }
 
-        double Score(WorldRun r) => score(r);
-        HashSet<string> Offer(Choice c) => OfferOf(upgrades, c.World, entity);
         var speedUp = new Dictionary<string, double>(StringComparer.Ordinal);
         static string Gear(WorldSnapshot w) => DeclaredInputs.Key(w,
             [WorldInput.ShopPurchases, WorldInput.Toolbelts, WorldInput.Worn, WorldInput.Guild, WorldInput.Astrology]);
 
-        var root = Eval([], 0);
+        var root = Eval([]);
         var best = root;
         var frontier = new List<Node> { root };
         var finalists = new List<Node> { best };
@@ -147,46 +145,47 @@ public static class HorizonSearch
             foreach (var node in frontier)
             {
                 if (node.Next is not { } c) continue;
-                foreach (var step in Candidates(node, c))
+                if (clock.Elapsed >= beamBudget) { outOfTime = true; break; }
+                var offer = OfferOf(upgrades, c.World, entity);
+                foreach (var step in Candidates(node, c, offer))
                 {
                     if (clock.Elapsed >= beamBudget) { outOfTime = true; break; }
-                    var child = Eval([.. node.Steps, step], 0);
-                    child = child with { Saves = Score(node.Run) - Score(child.Run), ParentOffer = Offer(c) };
+                    var child = Eval([.. node.Steps, step], offer);
                     // The same snapshot at the same time, reached another way: one is enough.
                     if (child.Next is { } cn && !seen.Add(cn.World.Hash + "|" + cn.Hours.ToString("R", System.Globalization.CultureInfo.InvariantCulture)))
                     {
                         transpositions++;
                         continue;
                     }
-                    if (Score(child.Run) < Score(best.Run) - 1e-9 &&
-                        (!lucky || !WorldCombat.IsTraining(skillKey) || WorthChanging(best.Run, child.Run, o.MinGainHours)))
+                    double gain = best.Score - child.Score;
+                    if (gain > 1e-9 && (!training || WorthChanging(best.Run, child.Run, gain, o.MinGainHours)))
                         best = child;
                     next.Add(child);
                 }
                 if (outOfTime) break;
             }
             if (next.Count > 0) depth = Math.Max(depth, d + 1);
-            frontier = next.OrderBy(n => Score(n.Run)).ThenBy(n => n.Steps.Count(s => s is not SearchStep.Default)).Take(o.Beam).ToList();
+            frontier = next.OrderBy(n => n.Score).ThenBy(n => n.Steps.Count(s => s is not SearchStep.Default)).Take(o.Beam).ToList();
             finalists.AddRange(frontier);
             if (outOfTime) break;
         }
 
-        double baselineScore = Score(root.Run), bestScore = Score(best.Run);
+        double baselineScore = root.Score, bestScore = best.Score;
         BranchTree? tree = null;
         WorldRun? windowExample = null;
         static string Script(Node n) => string.Join("|", n.Steps.Reverse().SkipWhile(s => s is SearchStep.Default));
 
         // Advance mode stops at the clock, usually long before the level cap. Even a route
         // still waiting for its first drop is an outcome with a valid amount of progress.
-        bool window = !lucky && o.Loop.CombatSuppliers && o.Odds is not null;
+        bool window = !lucky && !training && o.Loop.CombatSuppliers && o.Odds is not null;
         (double Score, BranchTree? Tree, WorldRun Example) ScoreWindow(Node n)
         {
-            if (!n.Run.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null)) return (Score(n.Run), null, n.Run);
+            if (!n.Run.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null)) return (n.Score, null, n.Run);
             var trials = ForkLoop.Run(start, rates, o.Odds!, skillKey, goal, Follow(n.Steps, policy.Branch(), upgrades, entity), o.Loop, o.Fork);
             if (trials.LootIncomplete)
                 throw new InvalidOperationException("The combat loot forecast hit its time or event limit. Try a shorter planning window.");
             double cumulative = 0;
-            foreach (var (leaf, value) in trials.Leaves.Select(l => (Leaf: l, Value: Score(l.Run))).OrderBy(x => x.Value))
+            foreach (var (leaf, value) in trials.Leaves.Select(l => (Leaf: l, Value: score(l.Run))).OrderBy(x => x.Value))
                 if ((cumulative += leaf.Probability) >= o.Luck.Quantile() - 1e-12)
                     return (value, trials, leaf.Run);
             throw new InvalidOperationException("The combat loot forecast did not cover the requested chance.");
@@ -219,10 +218,10 @@ public static class HorizonSearch
                     {
                         if (Expired()) yield break;
                         if (r.RowId == pick?.RowId && r.Variant == pick.Variant) continue;
-                        yield return Eval([new SearchStep.Run(r.RowId, r.Variant, r.Name)], 0);
+                        yield return Eval([new SearchStep.Run(r.RowId, r.Variant, r.Name)]);
                     }
                 }
-                foreach (var n in finalists.OrderBy(n => Score(n.Run))) yield return n;
+                foreach (var n in finalists.OrderBy(n => n.Score)) yield return n;
             }
 
             foreach (var n in Contenders().DistinctBy(Script).Where(n => revisitDefault || Script(n).Length > 0).Take(o.Beam))
@@ -242,7 +241,7 @@ public static class HorizonSearch
             (baselineScore, tree, windowExample) = ScoreWindow(root);
             bestScore = baselineScore;
             // Keep the deterministic winner in contention even when the beam spent the budget.
-            var candidates = finalists.OrderBy(n => Score(n.Run)).Prepend(deterministic)
+            var candidates = finalists.OrderBy(n => n.Score).Prepend(deterministic)
                 .DistinctBy(Script).Where(n => Script(n).Length > 0).Take(o.Beam);
             foreach (var n in candidates)
             {
@@ -268,9 +267,9 @@ public static class HorizonSearch
             var without = s is SearchStep.Buy
                 ? best.Steps.Where((_, j) => j != i).ToList()
                 : best.Steps.Select((x, j) => j >= i && j <= end ? SearchStep.Same : x).ToList();
-            var alt = Eval(without, 0);
+            var alt = Eval(without);
             string what = Describe(s) + (end > i ? $" (kept over {end - i + 1} decision points)" : "");
-            double saving = Score(alt.Run) - Score(best.Run);
+            double saving = alt.Score - best.Score;
             if (window)
                 saving = (without.All(x => x is SearchStep.Default) ? baselineScore : ScoreWindow(alt).Score) - bestScore;
             else if (tree is { LootSamples: > 0 } && o.Odds is not null && double.IsFinite(bestScore))
@@ -293,7 +292,7 @@ public static class HorizonSearch
             WindowExample = windowExample,
         };
 
-        IEnumerable<SearchStep> Candidates(Node node, Choice c)
+        IEnumerable<SearchStep> Candidates(Node node, Choice c, IReadOnlySet<string> offer)
         {
             yield return SearchStep.Same;
             var pick = policy.Branch().Choose(c);
@@ -305,7 +304,6 @@ public static class HorizonSearch
             // Upgrades bought back to back: one canonical (id) order among those that were already on offer before the last
             // purchase (one it opened comes next whatever its id).
             string? after = c.Cause.OfType<DetourEnds>().Select(x => x.Id).LastOrDefault();
-            var offer = Offer(c);
             // Time left to gain on: the rest of the plan, or of the horizon.
             double left = (double.IsFinite(o.Loop.HorizonHours) ? o.Loop.HorizonHours : node.Run.Hours) - c.Hours;
             double now = c.Rows.Where(r => r.Unlocked).Select(Rate).DefaultIfEmpty(0).Max();
@@ -316,7 +314,7 @@ public static class HorizonSearch
             foreach (var u in upgrades.Available(c.World, entity).OrderBy(u => u.Id, StringComparer.Ordinal))
             {
                 if (clock.Elapsed >= beamBudget) { outOfTime = true; break; }
-                if (after is not null && string.CompareOrdinal(u.Id, after) <= 0 && node.ParentOffer.Contains(u.Id)) continue;
+                if (after is not null && string.CompareOrdinal(u.Id, after) <= 0 && node.ParentOffer?.Contains(u.Id) == true) continue;
                 if (o.Price(c.World, u) is not { } detour || detour >= left) { pruned++; continue; }
                 // Bound: the best rate after the upgrade, now, over all the time left, less the detour.
                 var bought = Upgrades.Buy(c.World, u);
@@ -356,9 +354,9 @@ public static class HorizonSearch
             // budget on unrelated siblings. Retain the single-step candidates for the normal search.
             if (seed is { } s && clock.Elapsed < beamBudget)
             {
-                var linked = Eval([s.First, s.Second], 0);
+                var linked = Eval([s.First, s.Second]);
                 depth = 2;
-                if (Score(linked.Run) < Score(best.Run) - 1e-9) best = linked;
+                if (linked.Score < best.Score - 1e-9) best = linked;
             }
             pruned += Math.Max(0, buys.Count - o.TopUpgrades);
             foreach (var b in buys.OrderByDescending(b => b.Bound).Take(o.TopUpgrades)) yield return b.Step;
@@ -412,9 +410,10 @@ public static class HorizonSearch
 
     // Keep elapsed times comparable. At near ties avoid an extra manual setup for a few
     // seconds of progress. Gathering to refill the same weapon doesn't change the setup.
-    private static bool WorthChanging(WorldRun current, WorldRun other, double margin)
+    // Gain is time to goal in level mode and time saved on the references in a window.
+    private static bool WorthChanging(WorldRun current, WorldRun other, double gain, double margin)
     {
-        if (!current.Reached || current.Hours - other.Hours >= margin) return true;
+        if (gain >= margin) return true;
         static int Setups(WorldRun r)
         {
             int count = 0;
@@ -430,7 +429,7 @@ public static class HorizonSearch
     public static SearchResult IncludeAlternatives(SearchResult search, IReadOnlyList<Alternative> alternatives, double minTrainingGain = 0)
     {
         var best = alternatives.Where(a => a.Run is { Reached: true } run &&
-            (minTrainingGain <= 0 || WorthChanging(search.Best, run, minTrainingGain))).MinBy(a => a.Hours);
+            (minTrainingGain <= 0 || !search.Best.Reached || WorthChanging(search.Best, run, search.Best.Hours - run.Hours, minTrainingGain))).MinBy(a => a.Hours);
         if (best?.Run is not { } run || (search.Best.Reached && run.Hours >= search.Best.Hours - 1e-9)) return search;
         double saved = search.Baseline.Reached ? search.Baseline.Hours - run.Hours : double.PositiveInfinity;
         return search with

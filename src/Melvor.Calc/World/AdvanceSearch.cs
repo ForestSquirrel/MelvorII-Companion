@@ -28,13 +28,16 @@ public static class EffectiveLevel
 }
 
 /// <summary>A reference goal: a skill's XP to reach (one effective-level step from now, by default).</summary>
-public sealed record ReferenceGoal(string SkillKey, string Entity, double Xp);
+public sealed record ReferenceGoal(string SkillKey, string Entity, double Xp)
+{
+    /// <summary>Value combat XP at the opening fight's rate throughout the comparison. Zero means no eligible fight.</summary>
+    public double? CombatXpPerHour { get; init; }
+}
 
 /// <summary>
 /// Advance mode (EVENT_WORLD_MODEL §4.8): with no goal, what to do for the next <c>H</c> hours — the plan whose end state
-/// saves the most hours on a fixed set of reference goals. A goal's leaf estimate is its XP left over the best XP per hour
-/// at the state (cached rows, no new combat search); hours saved are the estimates at the start less those at the end,
-/// summed. The set is finite and fixed for a solve (no "until the cap" inflation).
+/// saves the most hours on a fixed set of reference goals. Use cached skilling rates at each leaf. Combat XP gets a
+/// fixed price from the start, even if a fight exhausts the last assignment. No leaf needs a combat search.
 /// </summary>
 public static class AdvanceSearch
 {
@@ -55,30 +58,54 @@ public static class AdvanceSearch
         return list;
     }
 
-    /// <summary>Hours a goal still needs at the state's best XP per hour (infinite when nothing gives XP).</summary>
+    // Older lists can include several levels for one skill. Count that XP once.
+    private static IEnumerable<ReferenceGoal> Highest(IReadOnlyList<ReferenceGoal> goals) =>
+        goals.GroupBy(g => g.SkillKey, StringComparer.Ordinal).Select(group => group.MaxBy(g => g.Xp)!);
+
+    private static ReferenceGoal AtStart(WorldSnapshot start, IWorldRates rates, ReferenceGoal goal)
+    {
+        if (!WorldCombat.IsTraining(goal.SkillKey)) return goal;
+        double rate = start.Xp.GetValueOrDefault(goal.Entity).Value >= goal.Xp
+            ? 0 : Planner.PickFastest(rates.Rows(start, goal.SkillKey))?.XpPerHour ?? 0;
+        return goal with { CombatXpPerHour = double.IsFinite(rate) && rate > 0 ? rate : 0 };
+    }
+
+    /// <summary>Hours to the reference at its comparison rate, infinite when nothing gives XP.</summary>
     public static double Estimate(WorldSnapshot world, IWorldRates rates, ReferenceGoal g)
     {
         double xp = world.Xp.TryGetValue(g.Entity, out var f) ? f.Value : 0;
         if (xp >= g.Xp) return 0;
-        double rate = Planner.PickFastest(rates.Rows(world, g.SkillKey))?.XpPerHour ?? 0;
+        double rate = g.CombatXpPerHour ?? Planner.PickFastest(rates.Rows(world, g.SkillKey))?.XpPerHour ?? 0;
         return rate > 0 ? (g.Xp - xp) / rate : double.PositiveInfinity;
     }
 
-    /// <summary>Hours saved on the goals from <paramref name="from"/> to <paramref name="to"/> (goals with no rate at the start are left out).</summary>
+    /// <summary>XP credited to a combat reference. Extra XP above the target has no value here.</summary>
+    public static double CreditedXp(WorldSnapshot from, WorldSnapshot to, ReferenceGoal goal) =>
+        Math.Max(0, Math.Min(to.Xp.GetValueOrDefault(goal.Entity).Value, goal.Xp) - from.Xp.GetValueOrDefault(goal.Entity).Value);
+
+    /// <summary>One skill's contribution to a window result. Unavailable goals cannot earn credit.</summary>
+    public static double SavedOn(WorldSnapshot from, WorldSnapshot to, IWorldRates rates, ReferenceGoal g)
+    {
+        if (g.CombatXpPerHour is null) g = AtStart(from, rates, g);
+        return Contribution(from, to, rates, g, Estimate(from, rates, g));
+    }
+
+    private static double Contribution(WorldSnapshot from, WorldSnapshot to, IWorldRates rates, ReferenceGoal g, double opening)
+    {
+        if (!double.IsFinite(opening)) return 0;
+        if (g.CombatXpPerHour is { } rate) return rate > 0 ? CreditedXp(from, to, g) / rate : 0;
+        double b = Estimate(to, rates, g);
+        return double.IsFinite(b) ? opening - b : 0;
+    }
+
+    /// <summary>Sum the hours saved on the fixed set of references returned by the solve.</summary>
     public static double Saved(WorldSnapshot from, WorldSnapshot to, IWorldRates rates, IReadOnlyList<ReferenceGoal> goals)
     {
         double saved = 0;
-        foreach (var g in goals)
-        {
-            double a = Estimate(from, rates, g);
-            if (!double.IsFinite(a)) continue;
-            double b = Estimate(to, rates, g);
-            saved += double.IsFinite(b) ? a - b : 0;
-        }
+        foreach (var g in Highest(goals)) saved += SavedOn(from, to, rates, g);
         return saved;
     }
 
-    /// <summary>One skill's best plan for the horizon and the hours it saves on the reference goals.</summary>
     public sealed record SkillPlan(string SkillKey, SearchResult Search, double BaselineSaved, double Saved);
 
     /// <summary>The skill to train for the horizon, with every skill's plan, and the reference goals measured.</summary>
@@ -91,17 +118,40 @@ public static class AdvanceSearch
     public static Result Solve(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, IEnumerable<string> skillKeys, double hours,
         IActivityPolicy policy, SearchOptions? options = null, IReadOnlyList<ReferenceGoal>? goals = null)
     {
-        var keys = skillKeys.ToList();
+        var keys = skillKeys.Distinct(StringComparer.Ordinal).ToList();
         var o = options ?? new SearchOptions();
         o = o with { Loop = o.Loop with { HorizonHours = hours, FitSuppliesToHorizon = true } };
-        goals ??= Goals(start, rates, keys);
+        // Every candidate starts at the same save. Price that side of the comparison once.
+        var opening = new List<(ReferenceGoal Goal, double Hours)>();
+        foreach (var reference in Highest(goals ?? Goals(start, rates, keys)))
+        {
+            o.Fork.Cancellation.ThrowIfCancellationRequested();
+            var g = AtStart(start, rates, reference);
+            opening.Add((g, Estimate(start, rates, g)));
+        }
+        goals = [.. opening.Select(o => o.Goal)];
+        double Score(WorldRun run)
+        {
+            double saved = 0;
+            foreach (var (goal, value) in opening) saved += Contribution(start, run.End, rates, goal, value);
+            return -saved;
+        }
         var plans = new List<SkillPlan>();
         foreach (var key in keys)
         {
             o.Fork.Cancellation.ThrowIfCancellationRequested();
-            if (rates.SkillEntity(key) is not { } e || Planner.PickFastest(rates.Rows(start, key)) is null) continue;
-            var goal = new WorldGoal.Xp(e, ExperienceTable.XpForLevel(Planner.LevelCap));
-            var r = HorizonSearch.Search(start, rates, upgrades, key, goal, policy, o, run => -Saved(start, run.End, rates, goals), lucky: false);
+            if (rates.SkillEntity(key) is not { } e) continue;
+            double target = ExperienceTable.XpForLevel(Planner.LevelCap);
+            if (WorldCombat.IsTraining(key))
+            {
+                // A requested fight can train several skills. Stop at its own goal or the
+                // window, whichever happens first. Following uses this same XP target.
+                if (goals.FirstOrDefault(g => g.SkillKey == key) is not { CombatXpPerHour: > 0 } reference) continue;
+                target = reference.Xp;
+            }
+            else if (Planner.PickFastest(rates.Rows(start, key)) is null) continue;
+            var goal = new WorldGoal.Xp(e, target);
+            var r = HorizonSearch.Search(start, rates, upgrades, key, goal, policy, o, Score, lucky: false);
             plans.Add(new SkillPlan(key, r, -r.BaselineScore, -r.BestScore));
         }
         return new Result(plans.OrderByDescending(p => p.Saved).FirstOrDefault(), plans, goals);

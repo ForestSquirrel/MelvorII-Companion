@@ -89,7 +89,8 @@ public sealed record WorldConfidenceDto(string Luck, string LuckLabel, double At
 }
 
 /// <summary>An advance-mode reference goal: the skill, the level, hours it needs at today's best rate, and whether it was generated.</summary>
-public sealed record WorldRefGoalResultDto(string Skill, string SkillName, string SkillIcon, double Level, double? HoursNow, bool Generated);
+public sealed record WorldRefGoalResultDto(string Skill, string SkillName, string SkillIcon, double Level, double? HoursNow, bool Generated,
+    double? SavedHours = null, double? CombatXpPerHour = null, double? CreditedXp = null);
 
 /// <summary>Advance mode, one skill: hours its plan for the horizon saves on the reference goals (and today's planner's choice's), its first step.</summary>
 public sealed record WorldSkillPlanDto(string Skill, string SkillName, string SkillIcon, double SavedHours, double DefaultSavedHours, string? Next,
@@ -117,6 +118,8 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     string? Why, int Saves, int DriftEntries, string? DriftLog, double? TargetKills = null, double? KillsDone = null,
     double? TargetDrops = null, double? DropsDone = null)
 {
+    /// <summary>The effective level in an Advance comparison can be partway through a whole level.</summary>
+    public double? ReferenceLevel { get; init; }
     /// <summary>Conditional on the latest save. Times start at that save.</summary>
     public IReadOnlyList<WorldResponseDto> Responses { get; init; } = [];
     public double? ReachedChance { get; init; }
@@ -149,6 +152,7 @@ internal sealed partial class WorldView
         public WorldPlanRates Rates { get; } = rates;
         public string Skill { get; } = skill;
         public int? Target { get; } = target;
+        public double? ReferenceLevel { get; init; }
         public Guid Character { get; } = character;
         public DateTime Start { get; } = start;
         public double StartHours { get; } = hours;
@@ -242,7 +246,15 @@ internal sealed partial class WorldView
         if (drops && !(req.Quantity is >= 1)) throw new InvalidOperationException("A combat drop goal needs a positive quantity.");
         if (!advance && fight is null && pair is null && !drops && (req.Skill is null || LevelEntity(req.Skill) is null))
             throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
-        if (advance && !(req.Hours is > 0)) throw new InvalidOperationException("Advance mode needs a number of hours.");
+        if (advance)
+        {
+            if (req.Hours is not > 0 || !double.IsFinite(req.Hours.Value)) throw new InvalidOperationException("Choose a positive number of hours.");
+            if (req.Goals is { Count: 0 }) throw new InvalidOperationException("Add a reference goal or return to the generated set.");
+            if (req.Goals?.Any(g => g is null || string.IsNullOrWhiteSpace(g.Skill) || LevelEntity(g.Skill) is null ||
+                g.Skill is "agility" or "farming" or "ranching" || !double.IsFinite(g.Level) || g.Level is < 1 or > Planner.LevelCap) == true)
+                throw new InvalidOperationException($"Choose a reference skill from the list and a level between 1 and {Planner.LevelCap}.");
+            if (req.Goals?.All(g => WorldCombat.IsTraining(g.Skill)) == true) req = req with { CombatSuppliers = false };
+        }
         var job = _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, 3, 0, 0, false, null, null), (job, cancel, report) =>
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -264,13 +276,21 @@ internal sealed partial class WorldView
             if (drops || (fight is null && req.CombatSuppliers && !req.FreeInputs))
                 planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, new PlanRequestDto([]), combatResupply: fight is not null && !req.FreeInputs);
+            if (fight is null && !drops)
+            {
+                rates.Training.OnSave(world);
+                rates.Training.FreeInputs = req.FreeInputs;
+                rates.Training.Cancellation = cancel;
+                rates.Training.Progress = (entity, phase, done, total) =>
+                    report(new("", "training-" + phase, done, total, 0, 0, false, null, null, TrainingSkill: Skills.Name(entity)));
+            }
             if (fight is not null)
                 rates.PrepareTask(world, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
             var tools = new ToolbeltUpgrades(lk.Data);
             IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: fight is null && !drops),
                 new AstrologyUpgrades(lk.Data), new GuildUpgrades(lk.Data, rates, rates.UnitHours));
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
-            var result = advance ? Advance(save, world, rates, shop, req, report, cancel)
+            var result = advance ? Advance(save, world, rates, shop, req, cancel)
                 : fight is not null || drops ? CombatGoal(save, world, rates, shop, req, fight, task?.Info, report, cancel)
                 : Goal(save, world, rates, shop, req, report, cancel);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, result with { SearchMs = clock.Elapsed.TotalMilliseconds });
@@ -329,11 +349,6 @@ internal sealed partial class WorldView
     {
         string key = req.Skill!;
         string entity = EntityOf(key)!;
-        rates.Training.OnSave(world);
-        rates.Training.FreeInputs = req.FreeInputs;
-        rates.Training.Cancellation = cancel;
-        rates.Training.Progress = (phase, done, total) =>
-            report(new("", "training-" + phase, done, total, 0, 0, false, null, null));
         int from = ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap);
         int target = Math.Clamp(req.TargetLevel ?? from + 1, 1, Planner.LevelCap);
         var goal = new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target));
@@ -395,8 +410,11 @@ internal sealed partial class WorldView
         return result with { Tracking = tracking };
     }
 
+    private static bool OutOfAssignments(WorldSnapshot world) =>
+        world.SlayerTasks.Values.All(t => t.EnemyId is null || t.Progress >= t.Length);
+
     private static string? AssignmentLimit(string entity, int target, WorldRun run) =>
-        entity == TrainingObjective.Slayer && run.End.SlayerTasks.Values.All(t => t.EnemyId is null || t.Progress >= t.Length)
+        entity == TrainingObjective.Slayer && OutOfAssignments(run.End)
             ? $"The known assignments run out before level {target}. Choose Slayer and a master to plan future assignments."
             : null;
 
@@ -670,7 +688,11 @@ internal sealed partial class WorldView
             });
         var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast);
         rates.Retain(world);
-        var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours) { PairGoals = pairGoals };
+        var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours)
+        {
+            PairGoals = pairGoals,
+            ReferenceLevel = double.IsFinite(reviewHours) && goal is WorldGoal.Xp xp ? Math.Round(EffectiveLevel.Of(xp.Total), 1) : null,
+        };
         t.Status = StatusOf(t, first, 0);
         lock (_gate)
         {
@@ -684,17 +706,21 @@ internal sealed partial class WorldView
     }
 
     private WorldPlanResultDto Advance(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
-        Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
+        CancellationToken cancel)
     {
         double hours = req.Hours!.Value;
         var keys = Keys.Where(k => k != "agility").ToList();
         var generated = AdvanceSearch.Goals(world, rates, keys);
         IReadOnlyList<ReferenceGoal> goals = req.Goals is { } given
-            ? [.. given.Where(g => LevelEntity(g.Skill) is not null).Select(g => new ReferenceGoal(g.Skill, LevelEntity(g.Skill)!, EffectiveLevel.Xp(g.Level)))]
+            ? [.. given.Select(g => new ReferenceGoal(g.Skill, LevelEntity(g.Skill)!, EffectiveLevel.Xp(g.Level)))]
             : generated;
-        var opts = Options(rates, req, TimeSpan.FromSeconds(0.7));
-        if (opts.Loop.CombatSuppliers) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
-        var policy = new RunnablePolicy(opts.Loop.IsFree);
+        // The default comparison stays quick. Only run the expensive training searches
+        // for combat skills the player selected, once each even in old saved lists.
+        if (goals.All(g => WorldCombat.IsTraining(g.SkillKey) || Value(world.Xp, g.Entity) >= g.Xp)) keys.Clear();
+        keys.AddRange(goals.Select(g => g.SkillKey).Where(WorldCombat.IsTraining).Distinct(StringComparer.Ordinal));
+        var opts = Options(rates, req, TimeSpan.FromSeconds(0.7)) with { Fork = new ForkOptions { Cancellation = cancel } };
+        if (opts.Loop.CombatSuppliers) opts = opts with { Odds = new SimOdds(lk.Data) };
+        var policy = new RunnablePolicy(opts.Loop.IsFree, opts.MinGainHours);
         var r = AdvanceSearch.Solve(world, rates, shop, keys, hours, policy, opts, goals);
         cancel.ThrowIfCancellationRequested();
         var skills = r.Skills.OrderByDescending(p => p.Saved).Select(p =>
@@ -702,28 +728,37 @@ internal sealed partial class WorldView
             string e = EntityOf(p.SkillKey)!;
             return new WorldSkillPlanDto(p.SkillKey, Skills.Name(e), Skills.Icon(e), p.Saved, p.BaselineSaved, NextOf(p.Search.Timeline, p.SkillKey)?.What, Why(p.Search.Choices));
         }).ToList();
-        var refs = goals.Select(g =>
+        var best = r.Best is { Saved: > 1e-9 } winner ? winner : null;
+        var end = best?.Search.Timeline.End ?? world;
+        var refs = r.Goals.Select(g =>
         {
             double h = AdvanceSearch.Estimate(world, rates, g);
             bool gen = generated.Any(x => x.SkillKey == g.SkillKey && Math.Abs(x.Xp - g.Xp) < 1e-6);
             return new WorldRefGoalResultDto(g.SkillKey, Skills.Name(g.Entity), Skills.Icon(g.Entity), Math.Round(EffectiveLevel.Of(g.Xp), 1),
-                double.IsFinite(h) ? h : null, gen);
+                double.IsFinite(h) ? h : null, gen, AdvanceSearch.SavedOn(world, end, rates, g), g.CombatXpPerHour,
+                g.CombatXpPerHour is > 0 ? AdvanceSearch.CreditedXp(world, end, g) : null);
         }).ToList();
-        var best = r.Best;
         string? bestEntity = best is null ? null : EntityOf(best.SkillKey);
         // The chosen skill's plan is followed toward its reference goal (the goal its hours were measured on).
         bool tracking = false;
-        if (best is not null && bestEntity is not null && goals.FirstOrDefault(g => g.SkillKey == best.SkillKey) is { } refGoal
+        if (best is not null && bestEntity is not null && r.Goals.FirstOrDefault(g => g.SkillKey == best.SkillKey) is { } refGoal
             && refGoal.Xp > Value(world.Xp, bestEntity))
         {
             int level = Math.Clamp((int)Math.Ceiling(EffectiveLevel.Of(refGoal.Xp)), 1, Planner.LevelCap);
+            if (WorldCombat.IsTraining(best.SkillKey))
+                opts = opts with { Odds = null, Loop = opts.Loop with { CombatSuppliers = false } };
             tracking = Follow(save, world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts,
                 best.Search.Steps, cancel, reviewHours: hours);
         }
+        string? blocked = best is not null ? null
+            : r.Goals.Count == 0 || r.Goals.All(g => Value(world.Xp, g.Entity) >= g.Xp) ? "All reference levels are already reached."
+            : r.Goals.Where(g => Value(world.Xp, g.Entity) < g.Xp).All(g => g.SkillKey == "slayer") && OutOfAssignments(world)
+                ? "No current Slayer assignment. Get a task before comparing Slayer training."
+            : "No available activity makes progress on these goals in the chosen time.";
         return new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
             null, null, hours, best?.BaselineSaved ?? 0, best?.Saved ?? 0, best is null ? 0 : best.Saved - best.BaselineSaved, best is not null,
-            best is null ? null : NextOf(best.Search.Timeline, best.SkillKey), best is null ? [] : Stretches(best.Search.Timeline, best.SkillKey), best is null ? [] : Why(best.Search.Choices),
-            [], [], best is null ? "No skill has anything to do." : null, null, refs, skills, world.Time.ToString("o"), 0,
+            best is null ? null : NextOf(best.Search.Timeline, best.SkillKey, window: hours), best is null ? [] : Stretches(best.Search.Timeline, best.SkillKey), best is null ? [] : Why(best.Search.Choices),
+            [], [], blocked, null, refs, skills, world.Time.ToString("o"), 0,
             r.Skills.Sum(p => p.Search.Evaluated), tracking,
             LootForecast: best is not null && LootOutlook(best.Search) is { } loot ? loot with { ReachedChance = null } : null);
     }
@@ -807,6 +842,10 @@ internal sealed partial class WorldView
             }
             else if (!double.IsFinite(r.PlanHours)) status = "off track";
         }
+        // A useful Slayer window can end before the level is attainable. A future
+        // assignment will supply the missing information on the next save.
+        if (!t.Tracker.Complete && t.Skill == "slayer" && t.Tracker.Run is { Reached: false } known && OutOfAssignments(known.End))
+            status = "needs assignments";
         var slayer = t.Tracker.AssignmentGoal is { } g && t.Tracker.Run is { } run
             ? SlayerStatus(run.Start, g, t.Target, SimView.AssignmentPools(lk.Data, run.Start)) : null;
         string name = slayer is not null ? SlayerName(slayer)
@@ -826,6 +865,7 @@ internal sealed partial class WorldView
             r.Replanned, r.Switched, r.Why, saves, t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone,
             t.Tracker.TargetDrops, t.Tracker.DropsDone)
         {
+            ReferenceLevel = t.ReferenceLevel,
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],
             ReachedChance = t.Tracker.Forecast is { Incomplete: true } || t.Tracker.Tree is { LootIncomplete: true }
                 ? null : t.Tracker.Forecast?.ReachedChance ?? t.Tracker.Tree?.ReachedChance,
@@ -852,7 +892,7 @@ internal sealed partial class WorldView
 
     private static string Fmt(double h) => h < 1 ? $"{h * 60:0} min" : $"{h:0.#} h";
 
-    private WorldNextDto? NextOf(WorldRun run, string key, IReadOnlyList<WorldPairGoalDto>? goals = null)
+    private WorldNextDto? NextOf(WorldRun run, string key, IReadOnlyList<WorldPairGoalDto>? goals = null, double? window = null)
     {
         var initial = run.InitialAction();
         if (initial is Converted recipe)
@@ -899,6 +939,7 @@ internal sealed partial class WorldView
             StockReached sr => $"there is enough {ItemName(sr.Item)} for the plan",
             Stuck st => st.Why,
             AwayStarts => "you go away",
+            _ when window is { } h && to >= h - 1e-9 => "the planning window ends",
             _ => "the plan changes activity",
         };
         string what = Label(first, key);

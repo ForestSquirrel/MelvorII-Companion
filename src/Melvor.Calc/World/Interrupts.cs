@@ -327,6 +327,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         _base = first;
         _reviewedAt = first.World.Time;
         _search = _o.Search;
+        if (WorldCombat.IsTraining(skillKey) && double.IsFinite(_o.ReviewHours))
+            _search = _search with { Loop = _search.Loop with { TrainingWindowHours = _o.ReviewHours } };
         _initialCount = CombatGoal?.GuildTask is null ? Lifetime(first.World) : 0;
     }
 
@@ -745,7 +747,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         }
 
         bool returned = SaveClock.Spent(b, w, _entity).Offline > 0
-            || (WorldCombat.IsTarget(skillKey) || _drop is not null || supply is not null) && SaveClock.Spent(b, w, CombatFight.Entity).Offline > 0;
+            || (WorldCombat.IsTarget(skillKey) || WorldCombat.IsTraining(skillKey) || _drop is not null || supply is not null)
+                && SaveClock.Spent(b, w, CombatFight.Entity).Offline > 0;
         // Use the previous forecast before rebasing it. A long gap can pass the expected finish
         // without changing activity, for instance when the game stopped at the offline cap.
         bool pastFinish = (returned || dt * 3600 > _o.GapSeconds) && dt >= PlanHours;
@@ -901,7 +904,15 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (fork.WatchOnce && drops.Count > 0)
             fork = fork with { Watch = fork.Watch.Except(drops).ToHashSet(StringComparer.Ordinal) };
         double horizon = dt >= loop.HorizonHours ? _o.Search.Loop.HorizonHours : loop.HorizonHours - dt;
-        _search = _search with { Loop = loop with { Away = away, HorizonHours = horizon, SupplyFight = supply, TrainingFight = training }, Fork = fork };
+        _search = _search with
+        {
+            Loop = loop with
+            {
+                Away = away, HorizonHours = horizon, SupplyFight = supply, TrainingFight = training,
+                TrainingWindowHours = Math.Max(0, loop.TrainingWindowHours - dt),
+            },
+            Fork = fork,
+        };
     }
 
     private void Reforecast(ForkObservation? observed, double dt)

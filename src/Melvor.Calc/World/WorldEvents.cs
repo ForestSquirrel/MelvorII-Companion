@@ -306,6 +306,8 @@ public sealed record LoopOptions
     public double HorizonHours { get; init; } = double.PositiveInfinity;
     /// <summary>In advance mode, only gather what can be used before the window closes.</summary>
     internal bool FitSuppliesToHorizon { get; init; }
+    /// <summary>Following plays to the level but preserves the window's supply budget for the opening fights.</summary>
+    internal double TrainingWindowHours { get; init; }
     public int MaxEvents { get; init; } = 20_000;
     /// <summary>Lanes running beside the active action (farming plots, ranching), on their own clocks.</summary>
     public IReadOnlyList<ILane> Lanes { get; init; } = [];

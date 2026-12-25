@@ -1441,6 +1441,8 @@ export interface JobStatus<T> {
   error?: string;
   result?: T;
   hours: number;
+  /** Display name of the skill while a world training search is running. */
+  trainingSkill?: string;
 }
 
 /** "Find loadouts" for one Slayer master: the combat setup (food, levels); always items you own, locked slots kept empty. */
@@ -2254,6 +2256,10 @@ export interface WorldRefGoalResult {
   level: number;
   hoursNow?: number;
   generated: boolean;
+  /** Contribution to this window's score. Combat XP is priced once, at the save's rate. */
+  savedHours?: number;
+  combatXpPerHour?: number;
+  creditedXp?: number;
 }
 
 export interface WorldSkillPlan {
@@ -2323,6 +2329,8 @@ export interface WorldTrack {
   skill?: string;
   skillName?: string;
   targetLevel?: number;
+  /** Effective level for the selected Advance reference, including progress within a level. */
+  referenceLevel?: number;
   /** Kill plans count only defeats of this enemy since the first save of the plan. */
   targetKills?: number;
   killsDone?: number;
@@ -2337,7 +2345,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "complete";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

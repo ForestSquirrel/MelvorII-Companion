@@ -123,6 +123,26 @@ public static class EventLoop
         return r.Result();
     }
 
+    // Reserve time for the activity and each input shortfall. In order of depletion,
+    // solve budget = hours + sum(price * (hours * use - stock)) for the active costs.
+    // Both setup selection and actual gathering need the same estimate.
+    internal static double WindowBatch(WorldSnapshot world, PlanRow row, double budget,
+        Func<string, bool>? free, Func<string, double?>? priceOf)
+    {
+        if (priceOf is null || row.Costs.Count == 0) return budget;
+        double perHour = 1;
+        foreach (var (item, use) in row.Costs.Where(k => k.Value > 0 && free?.Invoke(k.Key) != true)
+            .OrderBy(k => Value(world.Bank, k.Key) / k.Value))
+        {
+            double have = Math.Max(0, Value(world.Bank, item));
+            if (have >= budget * use / perHour) break;
+            if (priceOf(item) is not { } price) continue;
+            budget += have * price;
+            perHour += use * price;
+        }
+        return budget / perHour;
+    }
+
     /// <summary>
     /// The next step of a run: <see cref="Dt"/> hours to the earliest deterministic events (<see cref="Batch"/>, in tie
     /// order), whether the activity runs until then, and the input it lacked at the start (null: none).
@@ -626,28 +646,17 @@ public static class EventLoop
                 foreach (var (_, left, rate) in tasks.Rates(S, want)) hours = Math.Min(hours, left / rate);
             if (Progress(Goal, S, Counter) is var (v, target) && GoalRate(Goal, want, entity, SkillKey) is var g and > 0)
                 hours = Math.Min(hours, (target - v) / g);
-            if (O.FitSuppliesToHorizon) hours = Math.Min(hours, WindowBatch(want));
+            double window = O.FitSuppliesToHorizon || want.Training is not null ? SupplyWindow : 0;
+            if (window > 1e-9)
+            {
+                var memo = new Prices();
+                hours = Math.Min(hours, WindowBatch(S, want, window, _isFree,
+                    item => UnitHours(item, memo, CanFightForInputs && want.EnemyId is null)));
+            }
             return Math.Max(0, Math.Min(hours, WorldSlayer.Next(S, want, Goal, O, _phase)));
         }
 
-        // For h hours of skilling, reserve h plus the cost of each input shortfall.
-        // Each price starts to count when the stock would run out. Solving in that order
-        // avoids spending the entire window gathering for a distant unlock or the level cap.
-        private double WindowBatch(PlanRow want)
-        {
-            double budget = O.HorizonHours - T, perHour = 1;
-            var memo = new Prices();
-            foreach (var (item, use) in want.Costs.Where(k => k.Value > 0 && !_isFree(k.Key))
-                .OrderBy(k => Value(S.Bank, k.Key) / k.Value))
-            {
-                double have = Math.Max(0, Value(S.Bank, item));
-                if (have >= budget * use / perHour) break;
-                if (UnitHours(item, memo, CanFightForInputs && want.EnemyId is null) is not { } price) continue;
-                budget += have * price;
-                perHour += use * price;
-            }
-            return budget / perHour;
-        }
+        private double SupplyWindow => (O.FitSuppliesToHorizon ? O.HorizonHours : O.TrainingWindowHours) - T;
 
         /// <summary>A choice with the gathering hours, when the run has suppliers.</summary>
         private Choice WithGather(Choice c)
@@ -657,7 +666,7 @@ public static class EventLoop
                 double xp = Value(c.World.Xp, target.Skill);
                 int next = Level(xp) + 1;
                 double until = next <= Planner.LevelCap ? Math.Min(target.Total, ExperienceTable.XpForLevel(next)) : target.Total;
-                c = c with { TrainingXp = until - xp };
+                c = c with { TrainingXp = until - xp, TrainingWindowHours = SupplyWindow };
             }
             if (!O.HasSuppliers) return c;
             var memo = new Prices();

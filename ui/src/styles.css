@@ -9042,6 +9042,15 @@ button.sync-badge:focus-visible,
 .next-do-sub { opacity: 0.8; }
 .next-out { color: var(--danger, #d9534f); font-weight: 600; }
 .next-confidence { margin-top: 0.6rem; }
+.next-reference { margin-top: 0.65rem; font-size: 0.88rem; }
+.next-reference summary { cursor: pointer; color: var(--accent); line-height: 1.65; }
+.next-reference summary span { display: inline-block; margin-left: 0.9rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.next-reference summary:hover { text-decoration: underline; }
+.next-reference .planner-hint { color: var(--text-muted); margin: 0.35rem 0 0; }
+.next-reference .planner-table { width: min(100%, 38rem); margin-top: 0.5rem; }
+.next-reference .planner-table th { padding: 0.15rem 0.6rem 0.25rem 0; text-align: left; }
+.next-reference .planner-table th.num { text-align: right; }
+.next-reference .planner-table td { border-top: 1px solid var(--border); padding-block: 0.25rem; }
 .next-answer h3 { display: flex; align-items: center; gap: 0.45rem; }
 .next-loot { margin-top: 0.15rem; color: var(--text-muted); font-size: 0.8rem; line-height: 1.55; }
 .next-loot summary { color: var(--accent); cursor: pointer; }

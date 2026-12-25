@@ -50,7 +50,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
     private readonly Dictionary<string, Study> _studies = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Measurement> _measured = new(StringComparer.Ordinal);
     private WorldSnapshot? _origin;
-    internal Action<string, int, int>? Progress { get; set; }
+    internal Action<string, string, int, int>? Progress { get; set; }
     internal CancellationToken Cancellation { get; set; }
     internal bool FreeInputs { get; set; }
 
@@ -100,7 +100,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
 
     private IReadOnlyList<TrainingSpot> FindAll(TrainingInput input, string key) =>
         library.Find("all|" + key, () => CombatTrainer.Run(input with { Top = input.Simulate },
-            p => Progress?.Invoke(p.Phase, p.Done, p.Total), Cancellation).Spots);
+            p => Progress?.Invoke(input.Objective.Skills[0], p.Phase, p.Done, p.Total), Cancellation).Spots);
 
     private IReadOnlyList<TrainingSpot> FindOne(TrainingInput input, string key, TrainingTarget target, IReadOnlySet<string>? exclude = null)
     {
@@ -108,7 +108,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         return library.Find($"one|{key}|{target.Enemy.Id}|{skip}", () =>
         {
             Cancellation.ThrowIfCancellationRequested();
-            Progress?.Invoke("equipment", 0, 1);
+            Progress?.Invoke(input.Objective.Skills[0], "equipment", 0, 1);
             var request = exclude is null ? input : input with { Template = CombatOptimizer.Without(input.Template, exclude) };
             var best = CombatTrainer.Best(request, target, Cancellation);
             return best is null ? [] : [new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0)];
@@ -140,7 +140,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         }
         if (!_measured.TryGetValue(key, out var measured))
         {
-            Progress?.Invoke("rechecking", level, 0);
+            Progress?.Invoke(entity, "rechecking", level, 0);
             var replay = CombatTrainer.Replay(input, study.Finalists, Cancellation).ToList();
             var decision = new Measurement(replay);
             if (replay.Count == 0) replay.AddRange(FindAll(input, key));

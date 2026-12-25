@@ -22,6 +22,8 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
 
     /// <summary>XP left to the next combat level or the goal, whichever comes first.</summary>
     public double? TrainingXp { get; init; }
+    /// <summary>Time left in the initial comparison window. After it ends, price the full level again.</summary>
+    internal double TrainingWindowHours { get; init; }
 
     /// <summary>The level of a skill entity in <see cref="World"/>.</summary>
     public int Level(string entity) => ExperienceTable.LevelFromXp(World.Xp.TryGetValue(entity, out var f) ? f.Value : 0, Planner.LevelCap);
@@ -149,10 +151,23 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
     {
         PlanRow? best = null, current = null;
         double fastest = double.PositiveInfinity, keep = double.PositiveInfinity;
+        double window = c.TrainingWindowHours;
+        double rate = window > 1e-9 ? c.Rows.Where(r => r.Unlocked).Max(r => (double?)r.XpPerHour) ?? 0 : 0;
         foreach (var r in c.Rows)
         {
             if (!r.Unlocked || !(r.XpPerHour > 0) || r.Training is not { } setup) continue;
             double hours = xp / r.XpPerHour, total = hours;
+            if (rate > 0)
+            {
+                // Charge supplies only for the time available. If the level is still
+                // ahead, price the remaining XP at one common rate for every setup.
+                double funded = EventLoop.WindowBatch(c.World, r, window, isFree, c.Gather);
+                if (funded < hours)
+                {
+                    hours = funded;
+                    total = hours + (xp - hours * r.XpPerHour) / rate;
+                }
+            }
             foreach (var (item, use) in r.Costs)
             {
                 if (!(use > 0) || (isFree?.Invoke(item) ?? false)) continue;

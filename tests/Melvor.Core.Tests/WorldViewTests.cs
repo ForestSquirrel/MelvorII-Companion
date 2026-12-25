@@ -276,6 +276,40 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.NotEmpty(later.Stretches);
         Assert.False(later.Tracking);
         Assert.Equal(tracked.TargetLevel, w.Track().TargetLevel);
+
+        // A window can spend less time than it would take to reach the reference. Following
+        // still works toward the same XP amount and starts with the proposed setup.
+        var window = new WorldPlanRequestDto("advance", Hours: 0.5, CombatSuppliers: true,
+            Goals: [new("attack", skill.Level + 1), new("attack", skill.Level)]);
+        var advance = Wait(w, w.Start(window));
+        Assert.True(advance.Reached, advance.OutOfReach);
+        Assert.True(advance.Tracking);
+        var reference = Assert.Single(advance.ReferenceGoals!);
+        Assert.Equal("attack", reference.Skill);
+        Assert.Equal(skill.Level + 1, reference.Level);
+        Assert.True(reference.CombatXpPerHour > 0);
+        Assert.Equal(advance.BestHours, reference.SavedHours);
+        Assert.Equal(reference.SavedHours!.Value, reference.CreditedXp!.Value / reference.CombatXpPerHour.Value, 7);
+        var xp = advance.Stretches.Where(s => s.Fight is not null).SelectMany(s => s.Fight!.Xp)
+            .Where(x => x.Skill.Id == "MelvorBase:Attack").Sum(x => x.Xp);
+        Assert.Equal(xp, reference.CreditedXp.Value, 5);
+        Assert.InRange(advance.Stretches[^1].To, 0, window.Hours!.Value + 1e-8);
+        var following = w.Track();
+        Assert.Equal(advance.Next!.What, following.CombatStep!.What);
+        Assert.Equal(reference.Level, following.ReferenceLevel);
+        Assert.Equal(reference.Level, following.TargetLevel!.Value);
+
+        // Completed, empty and invalid comparisons leave the current plan intact.
+        var reached = Wait(w, w.Start(window with { Goals = [new("attack", skill.Level)] }));
+        Assert.False(reached.Reached);
+        Assert.False(reached.Tracking);
+        Assert.Equal(0, reached.Rollouts);
+        Assert.Contains("already reached", reached.OutOfReach);
+        Assert.Throws<InvalidOperationException>(() => w.Start(window with { Goals = [] }));
+        Assert.Throws<InvalidOperationException>(() => w.Start(window with { Goals = [new("missing", 80)] }));
+        Assert.Throws<InvalidOperationException>(() => w.Start(window with { Goals = [new("attack", 121)] }));
+        Assert.Throws<InvalidOperationException>(() => w.Start(window with { Hours = double.PositiveInfinity }));
+        Assert.Equal(following.ReferenceLevel, w.Track().ReferenceLevel);
     }
 
     [SaveFact]

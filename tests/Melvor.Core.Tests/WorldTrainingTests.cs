@@ -312,7 +312,7 @@ public class WorldTrainingTests
         int searches = 0;
         var study = new WorldTraining(sim, TestEnv.Data, null, new WorldTraining.Library())
         {
-            FreeInputs = true, Progress = (phase, _, _) => { if (phase == "equipment") searches++; },
+            FreeInputs = true, Progress = (skill, phase, _, _) => { if (phase == "equipment" && skill == TrainingObjective.Slayer) searches++; },
         };
         var first = Assert.Single(study.Rows(world, TrainingObjective.Slayer, []));
         Assert.Equal(iron, first.Training!.Equipment[Weapon]);
@@ -344,5 +344,200 @@ public class WorldTrainingTests
         var found = library.Find("goal", () => []);
         Assert.Empty(found);
         Assert.Same(found, library.Find("goal", () => throw new InvalidOperationException()));
+    }
+
+    [Fact]
+    public void A_window_prices_each_combat_skill_once_and_caps_side_XP_at_its_target()
+    {
+        var world = Start;
+        var rates = new ReferenceRates();
+        ReferenceGoal[] refs = [new("ranged", Ranged, 10), new("hitpoints", Hp, 20), new("ranged", Ranged, 30)];
+        var r = AdvanceSearch.Solve(world, rates, new AnyUpgrades(), ["ranged", "hitpoints", "ranged"], 2,
+            new RunnablePolicy(), new SearchOptions { MaxDepth = 0 }, refs);
+        Assert.Equal(2, r.Goals.Count);
+        Assert.Equal(2, r.Skills.Count);
+        Assert.Equal("ranged", r.Best!.SkillKey);
+        Assert.Equal(30, r.Goals[0].Xp);
+        Assert.Equal(100, r.Goals[0].CombatXpPerHour!.Value, 8);
+        Assert.Equal(80, r.Goals[1].CombatXpPerHour!.Value, 8);
+        var run = r.Best.Search.Timeline;
+        Assert.True(run.Reached);
+        Assert.Equal(0.3, run.Hours, 8);
+        Assert.Equal(24, run.End.Xp[Hp].Value, 8);
+        Assert.Equal(20, AdvanceSearch.CreditedXp(world, run.End, r.Goals[1]));
+        Assert.Equal(0.3 + 0.25, r.Best.Saved, 8);
+        Assert.Equal(0.25, r.Skills.Single(s => s.SkillKey == "hitpoints").Saved, 8);
+        Assert.Equal(r.Best.Saved, AdvanceSearch.Saved(world, run.End, rates, refs), 8);
+        int calls = rates.Calls;
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.Equal(0, AdvanceSearch.Estimate(run.End, rates, r.Goals[1]));
+            Assert.Equal(r.Best.Saved, AdvanceSearch.Saved(world, run.End, rates, r.Goals), 8);
+        }
+        Assert.Equal(calls, rates.Calls);
+    }
+
+    private sealed class ReferenceRates : IWorldRates
+    {
+        public int Calls { get; private set; }
+        public string? SkillEntity(string key) => WorldCombat.Entity(key);
+        public int TechniqueCap(string id) => 1;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key)
+        {
+            Calls++;
+            return key switch
+            {
+                "ranged" => [Fight(speed: 100 / LevelTwo, side: 80)],
+                "hitpoints" => [Fight(speed: 80 / LevelTwo) with { RowId = "fight:" + Hp, XpTo = null }],
+                _ => [],
+            };
+        }
+    }
+
+    [Fact]
+    public void A_window_has_no_combat_search_for_a_finished_or_unrequested_skill()
+    {
+        var rates = new ReferenceRates();
+        var result = AdvanceSearch.Solve(Start, rates, new AnyUpgrades(), ["ranged", "hitpoints"], 1,
+            new RunnablePolicy(), goals: [new("ranged", Ranged, 0)]);
+        Assert.Null(result.Best);
+        Assert.Empty(result.Skills);
+        Assert.Equal(0, rates.Calls);
+        var none = AdvanceSearch.Solve(Start, rates, new AnyUpgrades(), ["slayer"], 1,
+            new RunnablePolicy(), goals: [new("slayer", TrainingObjective.Slayer, 100)]);
+        Assert.Null(none.Best);
+        Assert.Equal(0, Assert.Single(none.Goals).CombatXpPerHour);
+        Assert.True(double.IsPositiveInfinity(AdvanceSearch.Estimate(Start, rates, none.Goals[0])));
+        Assert.Equal(1, rates.Calls);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var options = new SearchOptions { Fork = new ForkOptions { Cancellation = cts.Token } };
+        Assert.ThrowsAny<OperationCanceledException>(() => AdvanceSearch.Solve(Start, rates, new AnyUpgrades(),
+            ["ranged"], 1, new RunnablePolicy(), options, [new("ranged", Ranged, 10)]));
+        Assert.Equal(1, rates.Calls);
+    }
+
+    [Fact]
+    public void A_window_rejects_an_extra_setup_for_a_few_seconds_of_credit()
+    {
+        var rates = new Rates(_ => [Fight(), Fight(Crossbow, 1.01, ammo: "bolts")]);
+        var world = Start with { Bank = Start.Bank.Add("bolts", new Flow(2)) };
+        AdvanceSearch.SkillPlan Pick(double margin) => AdvanceSearch.Solve(world, rates, new AnyUpgrades(), ["ranged"],
+            0.5, new RunnablePolicy(), new SearchOptions { MinGainHours = margin, MaxDepth = 1 },
+            [new("ranged", Ranged, 2 * LevelTwo)]).Best!;
+        var chosen = Pick(1.0 / 60);
+        var raw = Pick(0);
+        Assert.Single(chosen.Search.Timeline.Merged());
+        Assert.Equal(2, raw.Search.Timeline.Merged().Count);
+        // Both openings are valued at the fastest opening XP rate, even after the bolts run out.
+        Assert.Equal(0.5 / 1.01, chosen.Saved, 8);
+        Assert.Equal((0.02 * 1.01 + 0.48) / 1.01, raw.Saved, 8);
+    }
+
+    [Fact]
+    public void The_next_saved_assignment_can_make_a_window_reference_finishable()
+    {
+        const string master = "Test:Master", skill = TrainingObjective.Slayer, other = "Test:New";
+        var first = new SlayerTask(master, Enemy, 1, 0, false, false, []);
+        var world = Start with { Xp = Start.Xp.Add(skill, default), SlayerTasks = Start.SlayerTasks.Add(master, first) };
+        var rates = new Rates(w => w.SlayerTasks[master].EnemyId is { } enemy
+            ? [Fight(enemy: enemy) with
+            {
+                RowId = "fight:" + skill, XpPerHour = 100, XpTo = null, Slayer = [new SlayerReward(master, 10, 0, 0)],
+            }]
+            : []);
+        var tracker = new PlanTracker(rates, new AnyUpgrades(), "slayer", new WorldGoal.Xp(skill, 30),
+            new RunnablePolicy(), new TrackerOptions { ReviewHours = 0.1 });
+        var opening = tracker.Adopt(new Observation(world, null, null), []);
+        Assert.True(double.IsPositiveInfinity(opening.PlanHours));
+        Assert.Equal(Enemy, opening.Next);
+        var next = world with
+        {
+            Time = world.Time.AddHours(0.1),
+            Xp = world.Xp.SetItem(skill, new Flow(10)),
+            SlayerTasks = world.SlayerTasks.SetItem(master, first with { EnemyId = other, Length = 3 }),
+        };
+        var saved = new Observation(next, CombatFight.Entity, WorldCombat.EnemyPrefix + other)
+            { Combat = new CombatActivity("Test:Area", other, null, false) };
+        var updated = tracker.Observe(saved);
+        Assert.True(updated.Replanned);
+        Assert.Equal(other, updated.Next);
+        Assert.Equal(0.2, updated.PlanHours, 8);
+        Assert.Equal(other, tracker.Run!.Stretches[0].EnemyId);
+        Assert.Equal(1, tracker.Searches);
+        Assert.False(tracker.Observe(saved).Replanned);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_short_return_past_the_expected_finish_reads_the_combat_clock(bool offline)
+    {
+        var w = Start;
+        var fight = Fight(speed: 100 / LevelTwo);
+        var tracker = new PlanTracker(new Rates(_ => [fight]), new AnyUpgrades(), "ranged", new WorldGoal.Xp(Ranged, 1),
+            new RunnablePolicy());
+        Observation At(double hour) => new(w with
+        {
+            Time = w.Time.AddHours(hour), Xp = w.Xp.SetItem(Ranged, new Flow(hour * 50)),
+            Statistics = WorldSnapshot.Empty<double>()
+                .Add(CombatFight.Entity + "OnlineTimeSpent", offline ? 0 : hour * 3.6e6)
+                .Add(CombatFight.Entity + "OfflineTimeSpent", offline ? hour * 3.6e6 : 0),
+        }, CombatFight.Entity, WorldCombat.EnemyPrefix + Enemy) { Combat = new CombatActivity("Test:Area", Enemy, null, false) };
+        Assert.Equal(0.01, tracker.Adopt(At(0), []).PlanHours, 8);
+        var saved = At(0.012);
+        var report = tracker.Observe(saved);
+        Assert.Equal(offline, report.Interrupts.Any(i => i.What.Contains("estimated finish", StringComparison.Ordinal)));
+        Assert.Equal(offline, report.Replanned);
+        Assert.False(tracker.Observe(saved).Replanned);
+    }
+
+    [Fact]
+    public void A_short_window_uses_the_bolts_in_stock_and_following_keeps_the_same_opening()
+    {
+        const double window = 0.2;
+        var world = Start with { Bank = Start.Bank.Add("bolts", new Flow(25)) };
+        var rates = new Rates(_ => [Fight(), Fight(Crossbow, 2, ammo: "bolts")]);
+        var upgrades = new AnyUpgrades();
+        var policy = new RunnablePolicy();
+        var level = new WorldGoal.Xp(Ranged, LevelTwo);
+        var full = EventLoop.Run(world, rates, "ranged", level, policy);
+        Assert.Equal(Bow, Assert.Single(full.Merged()).Variant);
+
+        // No beam expansion. The window itself has enough bolts, unlike the whole level.
+        var pick = AdvanceSearch.Solve(world, rates, upgrades, ["ranged"], window, policy,
+            new SearchOptions { MaxDepth = 0 }, [new("ranged", Ranged, level.Total)]).Best!;
+        Assert.Equal(Crossbow, Assert.Single(pick.Search.Timeline.Merged()).Variant);
+        Assert.Equal(window, pick.Saved, 8);
+        var tracker = new PlanTracker(rates, upgrades, "ranged", level, policy, new TrackerOptions { ReviewHours = window });
+        var report = tracker.Adopt(new Observation(world, null, null), pick.Search.Steps);
+        Assert.Equal([Crossbow, Bow], tracker.Run!.Merged().Select(s => s.Variant));
+        Assert.Equal(0.75, report.PlanHours, 8);
+
+        // The next save has less stock. It still covers what remains of the original window.
+        var later = world with
+        {
+            Time = world.Time.AddHours(0.1),
+            Xp = world.Xp.SetItem(Ranged, new Flow(0.2 * LevelTwo)),
+            Bank = world.Bank.SetItem("bolts", new Flow(15)),
+            Worn = world.Worn.SetItem(Weapon, new WornSlot(Crossbow, 1, false)),
+        };
+        tracker.Observe(new Observation(later, CombatFight.Entity, WorldCombat.EnemyPrefix + Enemy)
+            { Combat = new CombatActivity("Test:Area", Enemy, null, false) });
+        Assert.Equal(Crossbow, tracker.Run.Merged()[0].Variant);
+        Assert.Equal(0.65, tracker.Run.Hours, 8);
+    }
+
+    [Theory]
+    [InlineData(0.001, Crossbow)]
+    [InlineData(0.03, Bow)]
+    public void A_short_window_includes_the_time_needed_to_refill_ammo(double price, string expected)
+    {
+        var world = Start with { Bank = Start.Bank.Add("bolts", new Flow(5)) };
+        var choice = new Choice(world, 0, "ranged", [Fight(), Fight(Crossbow, 2, ammo: "bolts")], null, [], false)
+        {
+            TrainingXp = LevelTwo, TrainingWindowHours = 0.2, Gather = item => item == "bolts" ? price : null,
+        };
+        Assert.Equal(expected, new RunnablePolicy().Choose(choice)!.Variant);
     }
 }

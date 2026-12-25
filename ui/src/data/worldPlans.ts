@@ -199,8 +199,21 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
     if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 3600 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
   } else if (a.result.mode === "advance" && b.result.mode === "advance") {
-    const d = (a.result.bestHours ?? 0) - (b.result.bestHours ?? 0);
-    out.push(`"${d >= 0 ? a.name : b.name}" saves ${hours(Math.abs(d))} more on the reference goals.`);
+    const refs = (p: NamedPlan) => (p.result.referenceGoals ?? []).map((g) => `${g.skillName} ${g.level}`).sort();
+    const left = refs(a), right = refs(b);
+    const same = left.join("|") === right.join("|");
+    if (ra.hours !== rb.hours) out.push(`The windows differ (${hours(ra.hours ?? 0)} vs ${hours(rb.hours ?? 0)}).`);
+    if (!same) {
+      const only = (p: NamedPlan, levels: string[]) => {
+        if (levels.length) out.push(`Only "${p.name}" measures ${levels.join(", ")}.`);
+      };
+      only(a, left.filter((g) => !right.includes(g)));
+      only(b, right.filter((g) => !left.includes(g)));
+    } else if (ra.hours === rb.hours) {
+      const d = (a.result.bestHours ?? 0) - (b.result.bestHours ?? 0);
+      out.push(Math.abs(d) < 1 / 3600 ? "Both plans save the same time on these goals."
+        : `"${d > 0 ? a.name : b.name}" saves ${hours(Math.abs(d))} more on the reference goals.`);
+    }
   }
   return out;
 }
