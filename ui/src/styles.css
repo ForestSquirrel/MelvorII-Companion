@@ -8994,6 +8994,11 @@ button.sync-badge:focus-visible,
 .next-steps .screen-header .field { margin-left: auto; }
 .next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
 .next-enemy, .next-guild, .next-slayer { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
+.next-production, .next-chosen { display: flex; flex-wrap: wrap; align-items: center; flex-basis: 100%; gap: 0.5rem 0.9rem; min-width: 0; }
+.next-production .ui-select { min-width: 11rem; }
+.next-production .next-guild-task { flex: 1 1 19rem; max-width: 27rem; }
+.next-chosen { gap: 0.4rem; }
+.next-chosen .btn { display: inline-flex; gap: 0.3rem; align-items: center; white-space: normal; }
 .next-enemy .icon-picker { width: 12rem; }
 .next-enemy .ui-select { min-width: 6.5rem; }
 .next-enemy [data-help="next.measure"] .ui-select { min-width: 9rem; }

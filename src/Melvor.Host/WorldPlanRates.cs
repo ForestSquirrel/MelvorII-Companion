@@ -39,13 +39,14 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     {
         Training.Progress = null;
         Training.Cancellation = default;
-        string shape = _shapes.GetValue(current, Shape);
-        string? root = _first is null ? null : _shapes.GetValue(_first, Shape);
+        string shape = _shapes.GetValue(current, RateShape);
+        string? root = _first is null ? null : _shapes.GetValue(_first, RateShape);
         foreach (string key in _byShape.Keys)
             if (key != shape && key != root) _byShape.TryRemove(key, out _);
     }
 
-    public string? SkillEntity(string skillKey) => CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity ?? WorldCombat.Entity(skillKey);
+    public string? SkillEntity(string skillKey) => skillKey == ProductGoal.Inventory ? ProductGoal.BankEntity
+        : CalcView.SkillKeys.FirstOrDefault(s => s.Key == skillKey).Entity ?? WorldCombat.Entity(skillKey);
 
     public string? SkillKey(string entity) => CalcView.SkillKeys.FirstOrDefault(s => s.Entity == entity).Key ?? WorldCombat.Key(entity);
 
@@ -94,12 +95,20 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     {
         world ??= _first ?? throw new InvalidOperationException("No snapshot seen yet.");
         _first ??= world;
-        string shape = _shapes.GetValue(world, Shape);
+        string shape = _shapes.GetValue(world, RateShape);
         if (_byShape.TryGetValue(shape, out var cached)) return cached;
         string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
-        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply), skillKeys: CalcView.SkillKeys.Select(s => s.Key));
+        // A forecast has suppliers. A replay only has the food on the observed save.
+        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply, fundFood: observedEntity is null),
+            skillKeys: CalcView.SkillKeys.Select(s => s.Key));
         return _byShape.GetOrAdd(shape, new Context(rates));
     }
+
+    // A replay can cross the last meal. Only the presence of the selected
+    // food affects its rates, not the exact quantity. Plans explicitly fund it.
+    private string RateShape(WorldSnapshot world) =>
+        observedEntity is not null && world.Food.TryGetValue(observedEntity, out var item)
+            && world.Bank.GetValueOrDefault(item).Value >= 1 ? Shape(world) + "|fed" : Shape(world);
 
     /// <summary>The snapshot without what a plan moves: two snapshots of one shape give the same rows at the same levels.</summary>
     public static string Shape(WorldSnapshot w) => (w with

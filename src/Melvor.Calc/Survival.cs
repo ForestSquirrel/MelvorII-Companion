@@ -45,6 +45,62 @@ public sealed record SurvivalInfo(int MaxHp, double Threshold, int AutoEatHp, st
     }
 
     /// <summary>
+    /// Long-run food spent per point of rolled damage in a skill. Thieving
+    /// and Agility both roll 1..maxHit. A lethal hit ends the run without
+    /// auto-eating. Start the next run at full HP, as the game does.
+    /// </summary>
+    public double FoodPerDamage(int maxHit, int healing, double limit, double preservation)
+    {
+        int eatAt = AutoEatHp - 1;
+        if (maxHit < 1 || eatAt <= 0 || preservation >= 1) return 0;
+        int missing = MaxHp - eatAt;
+        // No death and every food heals its full amount, even on a hit
+        // landing exactly on the threshold. Only preservation matters.
+        if (maxHit <= eatAt && healing <= missing) return (1 - preservation) / healing;
+
+        // Between meals the amount of missing HP only increases. Sweep it
+        // in ascending order, spreading each hit's probability uniformly
+        // over the next maxHit deficits with a running sum. Feed the HP
+        // left after each meal into the next cycle until the mix is stable.
+        var start = new double[MaxHp];
+        var next = new double[MaxHp];
+        var changes = new double[MaxHp + 1];
+        start[0] = 1;
+        double perHit = 0;
+        for (int cycle = 0; cycle < 64; cycle++)
+        {
+            double incoming = 0, hits = 0, food = 0;
+            Array.Clear(next);
+            Array.Clear(changes);
+            for (int lost = 0; lost < MaxHp; lost++)
+            {
+                incoming += changes[lost];
+                double hit = start[lost];
+                if (lost < missing) hit += incoming;
+                else if (incoming > 0)
+                {
+                    int count = Math.Max(1, (int)Math.Floor((limit * MaxHp - (MaxHp - lost)) / healing));
+                    food += incoming * count;
+                    next[Math.Max(0, lost - count * healing)] += incoming;
+                }
+                if (hit <= 0) continue;
+                hits += hit;
+                double p = hit / maxHit;
+                changes[lost + 1] += p;
+                int end = lost + maxHit + 1;
+                if (end < MaxHp) changes[end] -= p;
+                else next[0] += p * (end - MaxHp); // Death resets HP and spends no food.
+            }
+            perHit = food / hits;
+            double change = 0;
+            for (int i = 0; i < MaxHp; i++) change += Math.Abs(next[i] - start[i]);
+            if (change < 1e-10) break;
+            (start, next) = (next, start);
+        }
+        return perHit * (1 - preservation) / ((1 + maxHit) / 2.0);
+    }
+
+    /// <summary>
     /// Safe: max hit &lt; 90 % of the auto-eat HP. Careful: 90 % ≤ max hit ≤ auto-eat HP − 1.
     /// Deadly: max hit ≥ auto-eat HP, or no food selected in this skill. None: the hit can't happen.
     /// </summary>

@@ -151,6 +151,12 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
 {
     public const string NoPotion = "nopotion";
 
+    /// <summary>Entry requirements for a locked activity, including location and equipment.</summary>
+    public string? Requirement { get; init; }
+
+    /// <summary>Thieving or Agility food. Expected consumption is included in Costs.</summary>
+    public SkillMeal? Meal { get; init; }
+
     /// <summary>The skill (key) of a row run for another skill's plan (a gathering row); null: the plan's own skill.</summary>
     public string? Skill { get; init; }
 
@@ -180,6 +186,10 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
     public CombatChances? Chances { get; init; }
+
+    /// <summary>Per-attempt stats for the selected belt, including same-area targets. Used to price whole loot stacks.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ThievingStats? Thieving { get; init; }
 
     /// <summary>Knowledge earned by studying this constellation.</summary>
     public double KnowledgePerHour { get; init; }
@@ -273,6 +283,9 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
 /// simulated with (<see cref="Food"/>, worth <see cref="FoodItemHp"/> per item: the fallback when no other can be had).
 /// </summary>
 public sealed record PlanFoodNeed(double PerHour, string? Food, double FoodItemHp);
+
+/// <summary>Food for a skill. A damage-free bonus still requires one serving in the bank.</summary>
+public sealed record SkillMeal(string? Item, string? Risk, bool KeepOne = false);
 
 /// <summary>A combat food: HP one eaten item is worth (heal per food ÷ (1 − preservation chance)).</summary>
 public sealed record PlanFood(string ItemId, double Hp);

@@ -643,4 +643,25 @@ public partial class CombatDropTests
         Assert.Equal("plain", Assert.Single(result.Best.Search.Timeline.Stretches).RowId);
         Assert.Equal(0.4, Assert.Single(result.Best.Search.Choices).SavesHours, 8);
     }
+
+    [Theory]
+    [InlineData(false, false, 4, 6)]
+    [InlineData(true, false, 3, 5)]
+    [InlineData(false, true, 2, 6)]
+    public void A_product_from_fighting_can_target_bank_stock_or_new_drops(bool gain, bool free, int kills, int end)
+    {
+        // Spend a hide every kill to earn a stack of two. Bank targets advance
+        // by one per kill, gross targets by two. Free inputs stay in the bank.
+        var rates = new PlanRatesWorld(new Rates(Bare with { Costs = D(("hide", 10)) }));
+        var odds = new Rolls(new CombatDrop("hide", [(2, 1)]));
+        var goal = new ProductGoal("hide", 6, Gain: gain);
+        var options = new LoopOptions { IsFree = free ? _ => true : null, WholeActions = true };
+        var tree = ForkLoop.Run(Start(("hide", 2)), rates, odds, Key, goal, new ProductionPolicy(options.IsFree, goal), options);
+        var run = Assert.Single(tree.Leaves).Run;
+        Assert.True(run.Reached);
+        Assert.Equal(kills * 0.1, run.Hours, 8);
+        Assert.Equal(end, run.End.Bank["hide"].Value, 8);
+        Assert.Equal(kills * 2, run.Stretches.Sum(s => s.Gives.GetValueOrDefault("hide")), 8);
+        Assert.Equal(kills * 30, run.End.Xp[Hp].Value, 8);
+    }
 }

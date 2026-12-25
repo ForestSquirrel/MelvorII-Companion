@@ -132,6 +132,14 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const ra = a.request;
   const rb = b.request;
   if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
+  const actions = (r: WorldPlanRequest) => [...new Set(r.rows)].sort().join("|");
+  const differentActions = ra.mode === "actions" && rb.mode === "actions"
+    && (ra.skill !== rb.skill || ra.count !== rb.count || actions(ra) !== actions(rb));
+  if (differentActions) {
+    const work = (p: NamedPlan) => `${p.result.skillName} · ${formatNumber(p.request.count ?? 0)} × ${p.result.production?.name}`;
+    out.push(`The activities differ (${work(a)} vs ${work(b)}).`);
+  }
+  if (!!ra.fromScratch !== !!rb.fromScratch) out.push(`Only "${ra.fromScratch ? a.name : b.name}" sets aside starting stock.`);
   const saGoal = a.result.slayer?.status;
   const sbGoal = b.result.slayer?.status;
   if (saGoal && sbGoal) {
@@ -141,7 +149,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     if (task(saGoal) !== task(sbGoal)) out.push(`The assignment changed from ${task(saGoal)} to ${task(sbGoal)}.`);
     if (saGoal.coins !== sbGoal.coins)
       out.push(`The balance changed from ${formatNumber(saGoal.coins)} to ${formatNumber(sbGoal.coins)} Slayer coins.`);
-  } else if (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel)
+  } else if (!differentActions && (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel))
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
   const fight = (p: NamedPlan) => p.result.combatPair
     ? p.result.combatPair.goals.filter((g) => g.combat).map((g) => g.name).join(" + ")
@@ -168,11 +176,16 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
         out.push(`Task ${index + 1} (${t.skill.name}) changed from ${formatNumber(t.progress)} to ${formatNumber(current.progress)} of ${formatNumber(t.max)}.`);
     }
   }
-  if (ra.item !== rb.item || ra.quantity !== rb.quantity) {
-    const drop = (p: NamedPlan) => p.request.item ? `${p.request.quantity} × ${p.result.skillName}` : "none";
-    out.push(`Combat drops differ (${drop(a)} vs ${drop(b)}).`);
+  const differentItems = ra.item !== rb.item || ra.quantity !== rb.quantity;
+  if (differentItems) {
+    const item = (p: NamedPlan) => p.request.item ? `${formatNumber(p.request.quantity ?? 0)} × ${p.result.skillName}` : "none";
+    const what = ra.mode === "item" || rb.mode === "item" ? "Item goals" : "Combat drops";
+    out.push(`${what} differ (${item(a)} vs ${item(b)}).`);
+  } else if (ra.mode === "item" && rb.mode === "item" && !ra.fromScratch && !rb.fromScratch &&
+    a.result.production?.done !== b.result.production?.done) {
+    out.push(`Starting stock changed from ${formatNumber(a.result.production?.done ?? 0)} to ${formatNumber(b.result.production?.done ?? 0)}.`);
   }
-  if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for supplies.`);
+  if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for items.`);
   const thenText = (r: typeof ra) => (r.then ?? []).map((t) => `${t.skill} ${t.level}`).join(", ") || "none";
   if (thenText(ra) !== thenText(rb)) out.push(`Then: ${thenText(ra)} vs ${thenText(rb)}.`);
   if (!!ra.freeInputs !== !!rb.freeInputs) out.push(`Inputs: ${ra.freeInputs ? "free" : "from the bank"} vs ${rb.freeInputs ? "free" : "from the bank"}.`);
@@ -195,7 +208,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const wb = new Set(b.result.why.map((c) => c.what));
   for (const c of a.result.why) if (!wb.has(c.what)) out.push(`Only "${a.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
   for (const c of b.result.why) if (!wa.has(c.what)) out.push(`Only "${b.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
-  if (a.result.mode === b.result.mode && a.result.mode !== "advance") {
+  if (a.result.mode === b.result.mode && a.result.mode !== "advance" && !differentActions && !differentItems && !!ra.fromScratch === !!rb.fromScratch) {
     const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
     if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 3600 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
   } else if (a.result.mode === "advance" && b.result.mode === "advance") {

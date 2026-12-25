@@ -14,10 +14,16 @@ public abstract record SearchStep
         // A replay from a later save may already have some of the supplies, knowledge or task progress.
         internal Func<WorldSnapshot, Upgrade, double?>? Price { get; init; }
 
+        // An optional equipment change paid for by a projected Thieving drop.
+        // A miss must never silently turn into a detour to obtain the gear.
+        internal bool IfFound { get; init; }
+        internal string Label => IfFound ? Upgrade.Name + " if found" : Upgrade.Name;
+
         internal Buy? At(WorldSnapshot w, IUpgradeSource upgrades, string entity)
         {
             var u = upgrades.Available(w, entity).FirstOrDefault(x => x.Id == Upgrade.Id);
             if (u is null) return null;
+            if (IfFound && !u.HasItems(w)) return null;
             double? hours = Price is null ? DetourHours : Price(w, u);
             return hours is { } h ? this with { Upgrade = u, DetourHours = h } : null;
         }
@@ -43,6 +49,8 @@ public sealed record SearchOptions
     /// <summary>Upgrades tried at a decision point: those with the best bounds (several sources can offer dozens).</summary>
     public int TopUpgrades { get; init; } = 3;
     public IReadOnlyDictionary<string, double?> UnitHours { get; init; } = new Dictionary<string, double?>();
+    /// <summary>Do not use a time price to bypass an item that the plan must obtain explicitly.</summary>
+    public bool StockedUpgradesOnly { get; init; }
     public CurrencyHours Money { get; init; } = CurrencyHours.Free;
     public LoopOptions Loop { get; init; } = new();
     /// <summary>
@@ -54,7 +62,9 @@ public sealed record SearchOptions
     public LuckLevel Luck { get; init; } = World.Luck.Default;
     public ForkOptions Fork { get; init; } = new();
 
-    internal double? Price(WorldSnapshot w, Upgrade u) => Upgrades.DetourHours(w, u, UnitHours, Money);
+    internal double? Price(WorldSnapshot w, Upgrade u) =>
+        StockedUpgradesOnly && !u.HasItems(w)
+            ? null : Upgrades.DetourHours(w, u, UnitHours, Money);
 }
 
 /// <summary>Another first move: its time to the goal played out (NaN when it cannot be tried) and, if it does not get there, why.</summary>
@@ -123,6 +133,7 @@ public static class HorizonSearch
 
         Node Eval(IReadOnlyList<SearchStep> steps, IReadOnlySet<string>? parentOffer = null)
         {
+            o.Fork.Cancellation.ThrowIfCancellationRequested();
             evaluated++;
             var p = new SearchPolicy(steps, policy.Branch(), upgrades, entity, steps.Count);
             var run = EventLoop.Run(start, rates, skillKey, goal, p, o.Loop);
@@ -210,10 +221,10 @@ public static class HorizonSearch
                 if (adaptive && root.Next is { } c && o.TopRows > 0)
                 {
                     double Drops(PlanRow r) => o.Fork.Watch.Sum(item => r.Gives.GetValueOrDefault(item));
-                    var sources = c.Rows.Where(r => r.Unlocked && Drops(r) > 0 && GoalRate(goal, r, entity) > 0
-                        && (RunnablePolicy.CanRun(r, start, o.Loop.IsFree) || o.Loop.HasSuppliers)).ToList();
+                    var sources = c.Rows.Where(r => r.Unlocked && Drops(r) > 0 && GoalRate(goal, r, entity, o.Loop.IsFree) > 0
+                        && (RunnablePolicy.CanRun(r, start, o.Loop.IsFree, o.Loop.WholeActions) || o.Loop.HasSuppliers)).ToList();
                     var pick = policy.Branch().Choose(c);
-                    var seeds = new[] { sources.MaxBy(r => GoalRate(goal, r, entity)), sources.MaxBy(Drops) };
+                    var seeds = new[] { sources.MaxBy(r => GoalRate(goal, r, entity, o.Loop.IsFree)), sources.MaxBy(Drops) };
                     foreach (var r in seeds.OfType<PlanRow>().Distinct().Take(o.TopRows))
                     {
                         if (Expired()) yield break;
@@ -296,7 +307,7 @@ public static class HorizonSearch
         {
             yield return SearchStep.Same;
             var pick = policy.Branch().Choose(c);
-            double Rate(PlanRow r) => GoalRate(goal, r, entity);
+            double Rate(PlanRow r) => GoalRate(goal, r, entity, o.Loop.IsFree);
             foreach (var r in c.Rows.Where(r => r.Unlocked && Rate(r) > 0 && !(r.RowId == pick?.RowId && r.Variant == pick?.Variant))
                          .OrderByDescending(Rate).Take(o.TopRows))
                 yield return new SearchStep.Run(r.RowId, r.Variant, r.Name);
@@ -330,7 +341,11 @@ public static class HorizonSearch
                     return then > 0 && now > 0 ? left - Math.Max(0, left - xpHours) / then - hours : 0;
                 }
                 double alone = Bound(bought, detour);
-                var step = new SearchStep.Buy(u, detour) { Price = o.Price };
+                bool ifFound = c.Hours > 0 && detour == 0 && skillKey == WorldSims.Thieving && goal is ProductGoal product
+                    && Upgrades.Verb(u.Id) == "equip" && u.Items.Any(p => p.Key != product.Item
+                        && start.Bank.GetValueOrDefault(p.Key).Value < p.Value
+                        && node.Run.Stretches.Any(s => s.From < c.Hours && s.Skill == skillKey && s.Gives.ContainsKey(p.Key)));
+                var step = new SearchStep.Buy(u, detour) { Price = o.Price, IfFound = ifFound };
                 // A purchase may pay for itself only with what it opens. At the root also price the
                 // pair when both pieces help, so a short search can start with the whole chain.
                 double pair = double.NegativeInfinity;
@@ -365,7 +380,7 @@ public static class HorizonSearch
 
     public static string Describe(SearchStep step) => step switch
     {
-        SearchStep.Buy b => $"{Upgrades.Verb(b.Upgrade.Id)} {b.Upgrade.Name}" + (b.DetourHours > 0 ? $" ({Upgrades.Duration(b.DetourHours)} detour)" : ""),
+        SearchStep.Buy b => $"{Upgrades.Verb(b.Upgrade.Id)} {b.Label}" + (b.DetourHours > 0 ? $" ({Upgrades.Duration(b.DetourHours)} detour)" : ""),
         SearchStep.Run r => $"run {r.Name}",
         _ => "default",
     };
@@ -382,20 +397,22 @@ public static class HorizonSearch
         if (options.Odds is null) return (IncludeAlternatives(search, alternatives), alternatives);
         var entity = rates.SkillEntity(key)!;
         var compared = new List<Alternative>(alternatives.Count);
+        bool itemRolls = goal is ProductGoal p && options.Odds.StacksFor(key, p.Item) is not null;
         foreach (var alt in alternatives)
         {
             options.Fork.Cancellation.ThrowIfCancellationRequested();
             if (alt.Run is not { } run) { compared.Add(alt); continue; }
-            bool fight = run.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null);
-            if (!fight && options.Fork.Watch.Count > 0) { compared.Add(alt); continue; }
+            bool roll = itemRolls || run.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null
+                || s.Skill == WorldSims.Thieving && s.StockTarget.HasValue);
+            if (!roll && options.Fork.Watch.Count > 0) { compared.Add(alt); continue; }
             // A plain skilling alternative without a watch already has its exact time.
-            var tree = fight ? ForkLoop.Run(start, rates, options.Odds, key, goal,
+            var tree = roll ? ForkLoop.Run(start, rates, options.Odds, key, goal,
                 Follow([alt.Step], policy.Branch(), upgrades, entity), options.Loop, options.Fork) : null;
             double hours = tree?.HoursAt(options.Luck) ?? (run.Reached ? run.Hours : double.PositiveInfinity);
             bool reached = double.IsFinite(hours);
-            string? why = reached ? null : tree is { LootIncomplete: true } ? "Combat loot forecast reached its time or event limit."
+            string? why = reached ? null : tree is { LootIncomplete: true } ? "Loot forecast reached its time or event limit."
                 : tree is { ReachedChance: > 0 } ? $"Only {tree.ReachedChance:P1} of paths finish."
-                : alt.Reason ?? "The fight cannot supply enough loot.";
+                : alt.Reason ?? "This route cannot supply enough loot.";
             compared.Add(alt with { Hours = hours, Reached = reached, Reason = why });
             if (!reached || hours >= search.BestScore - 1e-9) continue;
             double saved = search.BaselineScore - hours;
@@ -490,25 +507,31 @@ public static class HorizonSearch
         var list = new List<Alternative>();
         Alternative Play(SearchStep step, string name)
         {
+            o.Fork.Cancellation.ThrowIfCancellationRequested();
             var run = Evaluate(start, rates, upgrades, skillKey, goal, policy, [step], o.Loop).Run;
             string? why = run.Reached ? null : run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why ?? "does not reach the goal";
             return new Alternative(step, name, run.Hours, run.Reached, why) { Run = run };
         }
         var rows = goal.Rows(rates, start, skillKey);
-        foreach (var r in rows.Where(r => r.Unlocked && GoalRate(goal, r, entity) > 0).OrderByDescending(r => GoalRate(goal, r, entity)).Take(topRows))
+        double Rate(PlanRow r) => GoalRate(goal, r, entity, o.Loop.IsFree);
+        foreach (var r in rows.Where(r => r.Unlocked && Rate(r) > 0).OrderByDescending(Rate).Take(topRows))
             // With suppliers a row short of an input is tried too: its run gathers the input first.
-            list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree) || o.Loop.HasSuppliers
+            list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree, o.Loop.WholeActions) || o.Loop.HasSuppliers
                 ? Play(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name)
                 : new Alternative(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name, double.NaN, false,
-                    "no " + string.Join(", ", r.Costs.Where(kv => kv.Value > 0 && !(start.Bank.TryGetValue(kv.Key, out var f) && f.Value > 1e-9)).Select(kv => kv.Key)) + " in the bank"));
+                    "no " + string.Join(", ", r.Costs.Where(kv => kv.Value > 0 && !(o.Loop.IsFree?.Invoke(kv.Key) ?? false)
+                        && !EventLoop.HasInput(start, kv.Key, kv.Value, r.ActionsPerHour, o.Loop.WholeActions)).Select(kv => kv.Key)) + " in the bank"));
         foreach (var r in rows.Where(r => !r.Unlocked && r.LevelRequired > 0).OrderBy(r => r.LevelRequired).Take(3))
-            list.Add(new Alternative(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name, double.NaN, false, $"needs level {r.LevelRequired}"));
+            list.Add(new Alternative(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name, double.NaN, false,
+                r.Requirement is { } requirement ? $"requires {requirement}" : $"needs level {r.LevelRequired}"));
         foreach (var u in upgrades.Available(start, entity))
         {
             if (o.Price(start, u) is { } detour)
                 list.Add(Play(new SearchStep.Buy(u, detour) { Price = o.Price }, u.Name));
             else
-                list.Add(new Alternative(new SearchStep.Buy(u, double.NaN), u.Name, double.NaN, false, "no known way to get what it costs"));
+                list.Add(new Alternative(new SearchStep.Buy(u, double.NaN), u.Name, double.NaN, false,
+                    o.StockedUpgradesOnly && !u.HasItems(start)
+                        ? "requires items outside the available stock" : "no known way to get what it costs"));
         }
         return list;
     }
@@ -517,12 +540,13 @@ public static class HorizonSearch
         upgrades.Ids(w, entity).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>How fast a row moves the goal (XP, actions, items made).</summary>
-    internal static double GoalRate(WorldGoal goal, PlanRow r, string entity) => goal switch
+    internal static double GoalRate(WorldGoal goal, PlanRow r, string entity, Func<string, bool>? free = null) => goal switch
     {
         WorldGoal.Xp x => x.Skill == entity ? r.XpPerHour : 0,
         WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
         WorldGoal.Actions => r.ActionsPerHour,
         WorldGoal.Combat or PairedFights => r.FightProgressPerHour ?? 0,
+        ProductGoal p => p.Rate(r, free),
         WorldGoal.Made m => r.Gives.GetValueOrDefault(m.Item),
         _ => 0,
     };
@@ -546,6 +570,7 @@ public static class HorizonSearch
         public WorldAction? Act(Choice c)
         {
             if (_point >= steps.Count && _point >= captureAt) return null;
+            if (Preparing(c)) return null;
             // A chosen activity holds until the next decision point.
             // After the final scripted step a decision already hands control back to the
             // fallback. No later step can depend on the set of upgrades offered here.
@@ -560,7 +585,7 @@ public static class HorizonSearch
                 case SearchStep.Buy b:
                     // Not on offer here (a plan replayed without what opened it, or from another save): the point passes.
                     if (b.At(c.World, upgrades, entity) is not { } buy) return null;
-                    return new WorldAction(buy.Upgrade.Id, buy.Upgrade.Name, buy.DetourHours, w => Upgrades.Buy(w, buy.Upgrade));
+                    return new WorldAction(buy.Upgrade.Id, buy.Label, buy.DetourHours, w => Upgrades.Buy(w, buy.Upgrade));
                 case SearchStep.Run r:
                     _run = r;
                     break;
@@ -582,7 +607,13 @@ public static class HorizonSearch
             return b;
         }
 
-        public bool IsDecision(Choice c) => IsPoint(c, consume: false);
+        // A named first move includes gathering its inputs. Switching at a
+        // supplier's stock event can otherwise finish a plan without ever
+        // doing the activity shown in the explanation or comparison.
+        private bool Preparing(Choice c) => fallback is ProductionPolicy && _run is { } r &&
+            c.Supplying is { Unlocked: true } held && r.RowId == held.RowId && r.Variant == held.Variant;
+
+        public bool IsDecision(Choice c) => !Preparing(c) && IsPoint(c, consume: false);
 
         private static bool DecisionEvent(Choice c) => c.Cause.Any(e => e.Kind == EventKind.Decision && e is not GoalReached);
 

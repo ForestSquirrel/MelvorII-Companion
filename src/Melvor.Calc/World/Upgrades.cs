@@ -7,6 +7,8 @@ namespace Melvor.Calc.World;
 /// <summary>An upgrade the player can buy: what it costs in items and currencies.</summary>
 public sealed record Upgrade(string Id, string Name, IReadOnlyDictionary<string, double> Items, IReadOnlyDictionary<string, double> Currencies)
 {
+    internal bool HasItems(WorldSnapshot w) => Items.All(p => w.Bank.GetValueOrDefault(p.Key).Value + 1e-9 >= p.Value);
+
     /// <summary>Time studying or doing tasks, in addition to the time to get any missing inputs.</summary>
     public double WorkHours { get; init; }
 
@@ -200,7 +202,8 @@ public sealed class ToolbeltUpgrades(GameData data) : IUpgradeSource
                 Apply = w =>
                 {
                     var old = w.Toolbelts.GetValueOrDefault(entity) is { } b && b.TryGetValue(slotId, out var t) ? t.Item : null;
-                    if (old is not null)
+                    // Equipped consumables are already in stock, or set aside for a from-scratch goal.
+                    if (old is not null && !WorldSims.ToolbeltConsumable(data, old))
                     {
                         var f = w.Bank.TryGetValue(old, out var x) ? x : Flow.Zero;
                         w = w with { Bank = w.Bank.SetItem(old, f with { Value = f.Value + 1 }) };

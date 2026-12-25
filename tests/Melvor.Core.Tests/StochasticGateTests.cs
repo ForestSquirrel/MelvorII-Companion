@@ -120,7 +120,7 @@ public class StochasticGateTests(ITestOutputHelper output)
                 var r = Thieving.Calculate(data, data.Get("ThievingRecipe", id)!, mods, level);
                 var items = r.Items.GroupBy(i => i.ItemId).ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour));
                 return new PlanRow(id, r.Name, r.Unlocked, r.LevelRequired, r.XpPerHour, r.CompletionsPerHour, items,
-                    new Dictionary<string, double>());
+                    new Dictionary<string, double>()) { Thieving = r.Stats };
             }).ToList();
         }
     }
@@ -187,7 +187,7 @@ public class StochasticGateTests(ITestOutputHelper output)
     /// <summary>
     /// Realistic goals on the live save: "get 3 of a rare Thieving drop" and "+3 Thieving levels watching every rare drop",
     /// with an 8 h away period. The tree stays within its caps, keeps all its probability, and runs in seconds; the
-    /// rare-drop goal's time at Practical luck is close to Erlang's.
+    /// wait for three items respects variable stacks and the time lost to offline deaths.
     /// </summary>
     [SaveFact]
     public void Trees_stay_within_their_caps_on_the_live_save()
@@ -213,18 +213,58 @@ public class StochasticGateTests(ITestOutputHelper output)
             var (row, item) = rows.OrderByDescending(r => r.XpPerHour)
                 .SelectMany(r => r.Gives.Where(kv => kv.Value is > 0.05 and < 3 && TestEnv.Data.Get("Item", kv.Key) is not null).Select(kv => (r, kv.Key)))
                 .First();
-            double lambda = odds.Odds(world, "thieving", row).DropRate(item, row.Gives[item]);
+            var table = Assert.IsType<StackDistribution>(odds.StacksFor("thieving", item)!(row));
+            Assert.Equal(row.Gives[item], table.Mean * row.ActionsPerHour, 7);
+            double lambda = table.Chance * row.ActionsPerHour;
             var away = new LoopOptions { Away = [new AwayPeriod(1, 8)], IsFree = _ => true };
 
             var clock = Stopwatch.StartNew();
-            var made = ForkLoop.Run(world, rates, odds, "thieving", new WorldGoal.Made(item, 3), new Fixed(row.RowId), away, options);
+            var goal = new WorldGoal.Made(item, 3);
+            var made = ForkLoop.Run(world, rates, odds, "thieving", goal, new Fixed(row.RowId), away, options);
+            // Keep the same stacks, changing levels, and session boundaries in the comparison.
+            // A Carpenter pickpocket at Stone Mason can give all three Magic Logs in one roll.
+            var safe = ForkLoop.Run(world, rates, odds, "thieving", goal, new Fixed(row.RowId), away, options with { Deaths = false });
             double tMade = clock.Elapsed.TotalSeconds;
-            output.WriteLine($"{row.Name}: 3 × {item} at {lambda:G3}/h: {made.Nodes} nodes, {made.Forks} forks, {made.Leaves.Count} leaves, depth {made.MaxDepth}, " +
-                $"folded {made.FoldedChance:P1}, {tMade:F2} s; Practical {made.HoursAt(LuckLevel.Practical):F2} h vs Erlang {Erlang.Quantile(3, lambda, 0.84):F2} h");
+            double actual = made.HoursAt(LuckLevel.Practical), uninterrupted = safe.HoursAt(LuckLevel.Practical);
+            output.WriteLine($"{row.Name}: 3 × {item} at {lambda:G3} drops/h, stacks {table.Min}–{table.Max}: {made.Nodes} nodes, " +
+                $"{made.Forks} forks, {made.Leaves.Count} leaves, depth {made.MaxDepth}, folded {made.FoldedChance:P1}, " +
+                $"{tMade:F2} s; Practical {actual:F2} h vs {uninterrupted:F2} h without deaths");
             Assert.Equal(1, made.TotalProbability, 6);
             Assert.InRange(made.Nodes, 1, options.MaxNodes);
-            // Deaths in the gap may cost time, never save it.
-            Assert.True(made.HoursAt(LuckLevel.Practical) >= Erlang.Quantile(3, lambda, 0.84) * 0.9);
+            Assert.True(made.LootSamples > 1 || table.Certain);
+            Assert.True(double.IsFinite(uninterrupted));
+            // Independent check, one completed action at a time. Only totals 0, 1
+            // and 2 can still be short. Carry partial actions across level changes.
+            double zero = 1, one = 0, two = 0, phase = 0, before = 0;
+            foreach (var s in safe.ExampleAt(LuckLevel.Practical)!.Stretches.Where(s => s.Running))
+            {
+                var at = world with { Xp = world.Xp.SetItem(Thieving.Entity, new Flow(ExperienceTable.XpForLevel(s.FromLevel))) };
+                var current = rates.Rows(at, "thieving").First(r => r.RowId == s.RowId && r.Variant == s.Variant);
+                var stacks = odds.StacksFor("thieving", item)!(current)!;
+                double miss = 1 - stacks.Chance;
+                double single = stacks.Chance * stacks.Outcomes.Where(o => o.Stack == 1).Sum(o => o.P);
+                double pair = stacks.Chance * stacks.Outcomes.Where(o => o.Stack == 2).Sum(o => o.P);
+                phase += s.Actions;
+                while (phase >= 1 - 1e-8)
+                {
+                    before = 1 - zero - one - two;
+                    two = two * miss + one * single + zero * pair;
+                    one = one * miss + zero * single;
+                    zero *= miss;
+                    phase--;
+                }
+            }
+            double chance = 1 - zero - one - two;
+            output.WriteLine($"Per-action check: {chance:P2} by the Practical estimate without deaths.");
+            Assert.InRange(LuckLevel.Practical.Quantile(), before - 0.02, chance + 0.02);
+            Assert.All(made.Leaves.Where(leaf => leaf.Run.Reached), leaf =>
+            {
+                double got = leaf.Run.Stretches.Sum(s => s.Gives.GetValueOrDefault(item));
+                Assert.Equal(Math.Round(got), got, 8);
+                Assert.True(got >= 3);
+            });
+            // An offline death can delay completion. It cannot provide an earlier drop.
+            Assert.True(actual + 1e-8 >= uninterrupted);
 
             int entityLevel = ExperienceTable.LevelFromXp(world.Xp[Thieving.Entity].Value);
             var rare = rows.SelectMany(r => r.Gives).Where(kv => kv.Value < 1 && TestEnv.Data.Get("Item", kv.Key) is not null).Select(kv => kv.Key).ToHashSet();
@@ -241,4 +281,32 @@ public class StochasticGateTests(ITestOutputHelper output)
         finally { watch.Dispose(); }
     }
 
+    [GameDataFact]
+    public void Three_logs_from_a_same_area_pickpocket_match_the_tick_simulator()
+    {
+        const string mason = "MelvorBase:StoneMason", item = "MelvorBase:MagicLog";
+        // Ko adds same-area pickpocketing. The Carpenter can pay 1–5 logs.
+        var world = World(99, "MelvorBase:Shark") with
+        {
+            Astrology = WorldSnapshot.Empty<ConstellationNodes>().Add("MelvorBase:Ko", new([], ["MelvorBase:KoMajor2"])),
+        };
+        var rates = new ThievingRows();
+        var odds = new SimOdds(TestEnv.Data);
+        var row = rates.Rows(world, "thieving").Single(r => r.RowId == mason);
+        var table = Assert.IsType<StackDistribution>(odds.StacksFor("thieving", item)!(row));
+        Assert.Equal(1, table.Min);
+        Assert.Equal(5, table.Max);
+        Assert.All(table.Outcomes, z => Assert.Equal(0.2, z.P, 10));
+        var tree = ForkLoop.Run(world, rates, odds, "thieving", new WorldGoal.Made(item, 3), new Fixed(mason));
+        double hours = tree.HoursAt(LuckLevel.Practical);
+        Assert.True(double.IsFinite(hours));
+        Assert.Contains(tree.Leaves, leaf => leaf.Run.End.Bank[item].Value > 3);
+        var sample = Sample(world, mason, hours, unlimited: true);
+        Assert.DoesNotContain(sample, s => s.Occurrences.ContainsKey("death"));
+        double byQuantity = sample.Count(s => s.Gained.GetValueOrDefault(item) >= 3) / (double)Runs;
+        double byRoll = sample.Count(s => s.Occurrences.GetValueOrDefault(item) >= 3) / (double)Runs;
+        output.WriteLine($"By {hours:F2} h, {byQuantity:P1} got three logs and {byRoll:P1} got three rolls.");
+        Near(0.84, byQuantity, "three Magic Logs");
+        Assert.True(byRoll < byQuantity - 0.1);
+    }
 }

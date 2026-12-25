@@ -20,6 +20,11 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
     /// <summary>The row the last gathering step was supplying, refreshed at the new levels.</summary>
     public PlanRow? Supplying { get; init; }
 
+    /// <summary>Units still needed from a production run, to price only the missing supplies.</summary>
+    internal double AmountLeft { get; init; }
+    internal bool WholeActions { get; init; }
+    internal Func<string, double, double?>? BatchUnitHours { get; init; }
+
     /// <summary>XP left to the next combat level or the goal, whichever comes first.</summary>
     public double? TrainingXp { get; init; }
     /// <summary>Time left in the initial comparison window. After it ends, price the full level again.</summary>
@@ -128,6 +133,11 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             double output = enemy ? r.FightProgressPerHour ?? r.ActionsPerHour : item is null ? r.XpPerHour : r.Gives.GetValueOrDefault(item);
             if (!r.Unlocked || !(output > 0)) continue;
             double extra = 0;
+            if (EventLoop.MissingMeal(r, c.World, isFree) is { } meal)
+            {
+                if (gather?.Invoke(meal) is not { } price) continue;
+                extra += price;
+            }
             bool ok = true;
             foreach (var (id, perHour) in r.Costs)
             {
@@ -186,6 +196,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         return current is not null && keep - fastest <= minTrainingGain && CanRun(current, c.World, isFree) ? current : best;
     }
 
-    public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree) =>
-        r.Unlocked && r.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false) || (w.Bank.TryGetValue(kv.Key, out var f) && f.Value > 1e-9));
+    public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree, bool wholeActions = false) =>
+        r.Unlocked && EventLoop.MissingMeal(r, w, isFree) is null && r.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
+            || EventLoop.HasInput(w, kv.Key, kv.Value, r.ActionsPerHour, wholeActions));
 }

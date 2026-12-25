@@ -284,6 +284,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public IReadOnlyList<DriftEntry> Drift => _drift;
     public int Searches { get; private set; }
     public bool Complete => _base is { } current && Met(current.World);
+    public ActionProgress? Actions { get; private set; }
+    public double? ProductDone => goal is ProductGoal p && _base is { } current
+        ? Math.Min(p.Quantity, p.Current(current.World, Count(current.World))) : null;
     public WorldGoal.Combat? CombatGoal => goal as WorldGoal.Combat;
     public SlayerGoal? AssignmentGoal => goal as SlayerGoal;
     public SlayerForecast? Forecast { get; private set; }
@@ -302,7 +305,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             throw new InvalidOperationException("This combat goal has no matching save counter.");
         return target.Enemies.Sum(id => w.Statistics.GetValueOrDefault(stat + WorldSnapshot.StatisticKeySeparator + id));
     }
-    private double Lifetime(WorldSnapshot w) => CombatTarget is { } t ? Lifetime(t, w)
+    private double Lifetime(WorldSnapshot w) => goal is ProductGoal p ? p.Found(w)
+        : CombatTarget is { } t ? Lifetime(t, w)
         : _enemy is not null ? WorldCombat.Kills(w, _enemy) : _drop is not null ? WorldCombat.Gained(w, _drop) : 0;
     private double Count(WorldSnapshot w) => CombatGoal?.GuildTask?.Read(w.GuildTasks) ?? Math.Max(0, Lifetime(w) - _initialCount);
     private double PairCount(WorldGoal.Combat t, WorldSnapshot w) => t.GuildTask?.Read(w.GuildTasks)
@@ -313,8 +317,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private WorldGoal Remaining(WorldSnapshot w) => goal switch
     {
         WorldGoal.Actions a when TargetKills is { } n => a with { Count = Math.Max(0, n - Count(w)) },
+        WorldGoal.Actions a when Actions is { } progress => a with { Count = Math.Max(0, a.Count - progress.Done) },
         WorldGoal.Combat c => c.Remaining(Count(w)),
         PairedFights tasks => tasks.Remaining(t => PairCount(t, w)),
+        ProductGoal { Gain: true } p => p with { Quantity = Math.Max(0, p.Quantity - Count(w)) },
         WorldGoal.Made m when TargetDrops is { } n => m with { Quantity = Math.Max(0, n - Count(w)) },
         _ => goal,
     };
@@ -330,6 +336,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (WorldCombat.IsTraining(skillKey) && double.IsFinite(_o.ReviewHours))
             _search = _search with { Loop = _search.Loop with { TrainingWindowHours = _o.ReviewHours } };
         _initialCount = CombatGoal?.GuildTask is null ? Lifetime(first.World) : 0;
+        Actions = goal is WorldGoal.Actions { RowIds: not null } ? new ActionProgress() : null;
     }
 
     private void Keep(IReadOnlyList<SearchStep> steps, BranchTree? tree)
@@ -547,10 +554,14 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 }
         }
 
-        // A player can stop or switch enemies immediately after finishing, before the next save.
-        if (WorldCombat.Entity(skillKey) is not null && Met(w))
+        // A player can stop or change activities immediately after finishing.
+        // Keep the original tally for Project() until we rebase onto this save.
+        var actions = goal is WorldGoal.Actions work ? Actions?.Observe(work, skillKey, rates, _base, obs) : null;
+        if ((goal is ProductGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
+            || goal is WorldGoal.Actions targetActions && actions?.Done >= targetActions.Count)
         {
             if (!Complete) list.Add(new Interrupt(InterruptKind.Milestone, dt, "the goal is reached"));
+            Actions = actions;
             _base = obs;
             _steps = [];
             _points = [];
@@ -699,7 +710,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // not explain is the player's (bought, sold, made elsewhere).
         // A combat loot goal reads the lifetime gain counter. Selling the loot matters only
         // if the item is itself a supply the plan needs.
-        var reads = goal.Rows(rates, b, skillKey).SelectMany(r => r.Costs.Keys).Append(goal is WorldGoal.Made m && _drop is null ? m.Item : null)
+        string? owned = goal is ProductGoal { Gain: false } p ? p.Item : goal is WorldGoal.Made m && _drop is null ? m.Item : null;
+        var reads = goal.Rows(rates, b, skillKey).SelectMany(r => r.Costs.Keys.Append(r.Meal?.Item)).Append(owned)
             .OfType<string>().Where(k => !checkedKeys.Contains(k) && !drops.Contains(k) && !(_search.Loop.IsFree?.Invoke(k) ?? false))
             .ToHashSet(StringComparer.Ordinal);
         // Only while on the plan's activity: off it, the activity deviation already says why its items moved differently.
@@ -758,6 +770,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             ? "the planning window ended with work remaining" : "the estimated finish passed with work remaining"));
 
         // Rebase on the save: the steps still ahead from the observed state.
+        Actions = actions;
         _base = obs;
         AdvanceClock(dt, returned, drops, supply, trainingSetup ? plannedRow : null);
         if (pairDecision) _steps = [];
@@ -917,8 +930,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
     private void Reforecast(ForkObservation? observed, double dt)
     {
-        bool loot = _search.Odds is not null && (_drop is not null || _search.Loop.CombatSuppliers);
-        // A plan that initially used banked inputs can need a supply fight after the next save.
+        bool loot = _search.Odds is not null && (_drop is not null || _search.Loop.CombatSuppliers
+            || (goal is ProductGoal or WorldGoal.Actions { RowIds: not null }) && _search.Loop.Suppliers.Contains(WorldSims.Thieving)
+            || goal is ProductGoal p && _search.Odds.StacksFor(skillKey, p.Item) is not null);
+        // A bank-funded plan can need a supply fight or a Thieving drop after the next save.
         if (_tree is null && !loot) return;
         if (Complete || (!loot && !(observed?.Remaining.HasFutureEvents ?? _tree?.Forks > 0)))
         {
@@ -959,14 +974,15 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private string? Next()
     {
         if (_run is null) return null;
-        if (_run.Reached && _run.Hours <= 1e-9) return "done";
+        if (Complete) return "done";
         switch (_run.InitialAction())
         {
             case Converted c: return c.Description();
             case ActionTaken a: return $"{Upgrades.Verb(a.Id)} {a.Label}";
         }
+        if (_run.Reached && _run.Hours <= 1e-9) return "done";
         return _run.Stretches.FirstOrDefault(s => s.Running) is { } s
-            ? (s.Name ?? s.RowId) + (s.Skill != skillKey && rates.SkillEntity(s.Skill) is { } e ? $" ({(s.EnemyId is null ? Local(e) : "Combat")})" : "")
+            ? (s.Name ?? s.RowId) + ((s.Skill != skillKey || goal is ProductGoal) && rates.SkillEntity(s.Skill) is { } e ? $" ({(s.EnemyId is null ? Local(e) : "Combat")})" : "")
             : null;
     }
 
@@ -978,9 +994,11 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
         WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
+        WorldGoal.Actions a => Actions?.Done >= a.Count,
         WorldGoal.Combat c => Count(w) >= c.Total,
         SlayerGoal s => s.Met(w),
         PairedFights tasks => tasks.Tasks.All(t => PairCount(t, w) >= t.Total),
+        ProductGoal p => p.Current(w, Count(w)) >= p.Quantity,
         WorldGoal.Made when TargetDrops is { } quantity => Count(w) >= quantity,
         _ => false,
     };

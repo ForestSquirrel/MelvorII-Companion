@@ -1,13 +1,13 @@
 namespace Melvor.Calc.World;
 
 /// <summary>
-/// First kill that collects a given quantity. Separate positive stacks from the wait for them.
-/// For j paying kills keep the probability the target still needs more. Mixing that with the
-/// binomial count of paying kills gives the finish CDF, without enumerating all the misses.
+/// First action that collects a given quantity. Separate positive stacks from the wait for them.
+/// For j paying actions keep the probability the target still needs more. Mixing that with the
+/// binomial count of paying actions gives the finish CDF, without enumerating all the misses.
 /// </summary>
-internal sealed class LootWait(CombatDrop drop, int target, double[] missing, List<double[]> sums)
+internal sealed class LootWait(StackDistribution drop, int target, double[] missing, List<double[]> sums)
 {
-    internal static LootWait? Build(CombatDrop drop, int target)
+    internal static LootWait? Build(StackDistribution drop, int target)
     {
         if (drop.FixedStack)
         {
@@ -45,28 +45,28 @@ internal sealed class LootWait(CombatDrop drop, int target, double[] missing, Li
 
     // Binomial PMF through the largest relevant number of successes. Log recurrence also
     // works for a very rare drop with millions of attempts, without subtracting log factorials.
-    private void Successes(long kills, Span<double> mass)
+    private void Successes(long actions, Span<double> mass)
     {
         if (drop.Chance == 1)
         {
             mass.Clear();
-            if (kills < mass.Length) mass[(int)kills] = 1;
+            if (actions < mass.Length) mass[(int)actions] = 1;
             return;
         }
-        double log = kills * double.LogP1(-drop.Chance);
+        double log = actions * double.LogP1(-drop.Chance);
         double odds = drop.Chance / (1 - drop.Chance);
         for (int i = 0; i < mass.Length; ++i)
         {
-            mass[i] = i <= kills ? Math.Exp(log) : 0;
-            if (i < kills) log += Math.Log((kills - i) * odds / (i + 1));
+            mass[i] = i <= actions ? Math.Exp(log) : 0;
+            if (i < actions) log += Math.Log((actions - i) * odds / (i + 1));
         }
     }
 
-    internal double ChanceBy(long kills)
+    internal double ChanceBy(long actions)
     {
-        if (kills <= 0) return 0;
+        if (actions <= 0) return 0;
         Span<double> mass = stackalloc double[missing.Length];
-        Successes(kills, mass);
+        Successes(actions, mass);
         double before = 0;
         for (int i = 0; i < mass.Length; ++i) before += missing[i] * mass[i];
         return Math.Clamp(1 - before, 0, 1);
@@ -87,8 +87,8 @@ internal sealed class LootWait(CombatDrop drop, int target, double[] missing, Li
 
     internal readonly record struct Hit(long Wait, int Stack);
 
-    // Reconstruct a real history conditional on this finish kill. If a potion runs out, the
-    // bank must receive only the stacks from kills actually completed before that interruption.
+    // Reconstruct a real history conditional on this finish action. If a potion runs out, the
+    // bank must receive only the stacks from actions actually completed before that interruption.
     internal Hit[] History(double p, Func<double> random)
     {
         long last = Quantile(p);
@@ -97,7 +97,7 @@ internal sealed class LootWait(CombatDrop drop, int target, double[] missing, Li
         {
             Span<double> mass = stackalloc double[missing.Length];
             Successes(last - 1, mass);
-            // P(j successes before the last kill) × P(the (j+1)th stack completes the target).
+            // P(j successes before the last action) × P(the (j+1)th stack completes the target).
             for (int i = 0; i < mass.Length; ++i)
                 mass[i] *= missing[i] - (i + 1 < missing.Length ? missing[i + 1] : 0);
             prior = Pick(mass, random());
@@ -135,7 +135,7 @@ internal sealed class LootWait(CombatDrop drop, int target, double[] missing, Li
             }
         }
 
-        // Conditional on the number, earlier successful kills are a uniform subset.
+        // Conditional on the number, earlier successful actions are a uniform subset.
         var times = new HashSet<long>();
         for (long i = last - prior; i < last; ++i)
             if (!times.Add(1 + (long)(random() * i))) times.Add(i);

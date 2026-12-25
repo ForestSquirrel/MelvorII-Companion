@@ -143,6 +143,9 @@ public sealed record Converted(string Id, string Label, string Item, double Uses
     public override EventKind Kind => EventKind.RateChange;
     public override int Order => 4;
     public override string Key => "convert|" + Id;
+    public IReadOnlyDictionary<string, double>? Costs { get; init; }
+    public IReadOnlyDictionary<string, double>? Gives { get; init; }
+    public IReadOnlyDictionary<string, double>? Currencies { get; init; }
 
     public string Description()
     {
@@ -219,8 +222,11 @@ public abstract record WorldGoal
     public sealed record Xp(string Skill, double Total) : WorldGoal;
     /// <summary>An Agility technique reaches an XP total.</summary>
     public sealed record Technique(string Id, double Total) : WorldGoal;
-    /// <summary>This many actions done in the run.</summary>
-    public sealed record Actions(double Count) : WorldGoal;
+    /// <summary>This many actions done in the run. When rows are specified, any listed row or its variants count.</summary>
+    public sealed record Actions(double Count) : WorldGoal
+    {
+        public IReadOnlySet<string>? RowIds { get; init; }
+    }
     /// <summary>Additional kills, HP damage, qualifying hits or evades in the requested fights.</summary>
     public sealed record Combat(CombatTarget Target, GuildTaskCounter? GuildTask = null) : WorldGoal
     {
@@ -238,6 +244,9 @@ public abstract record WorldGoal
         Combat c => WorldSlayer.TaskRows(rates, world, c.Target),
         SlayerGoal s => s.Fights(rates, world),
         PairedFights g => g.Fights(rates, world),
+        ProductGoal { Recipe: not null } => [],
+        ProductGoal g => [.. rates.Rows(world, key).Where(r => r.Gives.GetValueOrDefault(g.Item) > 0)],
+        Actions { RowIds: { } ids } => [.. rates.Rows(world, key).Where(r => ids.Contains(r.RowId))],
         _ => rates.Rows(world, key),
     };
 
@@ -250,6 +259,7 @@ public abstract record WorldGoal
         Combat c => c.Target.Measure,
         SlayerGoal s => s.Key,
         PairedFights => CombatLoop.GoalName,
+        ProductGoal p => $"{(p.Gain ? "gain" : "stock")}:{p.Item}",
         Made m => $"made:{m.Item}",
         _ => "goal",
     };

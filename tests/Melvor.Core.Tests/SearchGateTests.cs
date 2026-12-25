@@ -39,12 +39,18 @@ public class SearchGateTests(ITestOutputHelper output)
     public void Snapshot_rates_give_the_planners_rows()
     {
         using var env = Setup();
-        var mine = new WorldPlanRates(env.Planner, new PlanRequestDto([]));
-        var theirs = new PlanRatesWorld(env.Ctx.Rates);
+        var request = new PlanRequestDto([]);
+        var plan = new WorldPlanRates(env.Planner, request);
+        var live = new PlanRatesWorld(env.Ctx.Rates);
+        // A world plan funds auto-eat. The legacy Planner uses the selected
+        // food only while stocked. Compare every field in both modes.
+        var baseline = new PlanRatesWorld(env.Planner.RatesFor(env.World, request));
+        var funded = new PlanRatesWorld(env.Planner.Context(request, fundFood: true).Rates);
         foreach (var (key, _) in CalcView.SkillKeys)
         {
             if (key is "farming" or "ranching") continue;
-            Assert.Equal(JsonSerializer.Serialize(theirs.Rows(env.World, key)), JsonSerializer.Serialize(mine.Rows(env.World, key)));
+            Assert.Equal(JsonSerializer.Serialize(live.Rows(env.World, key)), JsonSerializer.Serialize(baseline.Rows(env.World, key)));
+            Assert.Equal(JsonSerializer.Serialize(funded.Rows(env.World, key)), JsonSerializer.Serialize(plan.Rows(env.World, key)));
         }
     }
 

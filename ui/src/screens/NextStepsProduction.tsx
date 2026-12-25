@@ -1,0 +1,129 @@
+import { api } from "../api/client";
+import { iconUrl } from "../api/icons";
+import type { PlanQuantity, WorldGoalSkill, WorldProduction, WorldProductionStep } from "../api/types";
+import { IconPicker } from "../components/IconPicker";
+import { ItemPicker } from "../components/PlannerItemPicker";
+import { Select } from "../components/Select";
+import { useFetch } from "../data/useFetch";
+import { formatNumber } from "../lib/format";
+
+export interface ActionChoice {
+  skill: string;
+  rows: string[];
+  count: number | "";
+}
+
+export function ActionInputs({ value, onChange, skills, saveReadAt }: {
+  value: ActionChoice;
+  onChange: (choice: ActionChoice) => void;
+  skills: WorldGoalSkill[];
+  saveReadAt?: string;
+}) {
+  const { skill, rows, count } = value;
+  const table = useFetch(() => api.calc(skill, {}), `next-actions-${skill}-${saveReadAt}`);
+  const choices = table.value?.skill === skill ? table.value.rows : [];
+  const selected = rows.map((id) => choices.find((r) => r.id === id));
+  const options = choices.filter((r) => !rows.includes(r.id)).map((r) => ({
+    id: r.id, name: r.name, icon: r.icon, dim: !r.unlocked,
+    sub: [r.group, `Level ${r.levelRequired}`, r.unlocked ? undefined : "Locked"].filter(Boolean).join(" · "),
+  }));
+  return (
+    <div className="next-production">
+      <label className="field field--inline" data-help="next.actionSkill">
+        <span className="field-label">Skill</span>
+        <Select aria-label="Action skill" value={skill} onChange={(v) => onChange({ ...value, skill: String(v), rows: [] })}>
+          {skills.filter((s) => !s.combat).map((s) => <option key={s.key} value={s.key}>{`${s.name} (${s.level})`}</option>)}
+        </Select>
+      </label>
+      <div className="field field--inline next-guild-task" data-help="next.actionRows">
+        <span className="field-label">Activity</span>
+        <IconPicker key={skill} placeholder={table.loading ? "Loading…" : rows.length ? "Add another choice" : "Choose an activity"}
+          disabled={!options.length} options={options} onChange={(id) => id && onChange({ ...value, rows: [...rows, id] })} />
+      </div>
+      <label className="field field--inline" data-help="next.actionCount">
+        <span className="field-label">Actions</span>
+        <input aria-label="Actions" type="number" className="input next-target-count" min={1} max={2147483647} step={1} value={count}
+          onChange={(e) => onChange({ ...value, count: e.target.value === "" ? "" : Number(e.target.value) })} />
+      </label>
+      {table.error && <p className="next-out">{table.error}</p>}
+      {rows.length > 0 && (
+        <div className="next-chosen" data-help="next.actionRemove">
+          <span className="planner-hint">{rows.length > 1 ? "Any of these count" : "Count only"}</span>
+          {rows.map((id, i) => {
+            const row = selected[i];
+            return (
+              <button key={id} type="button" className="btn btn--ghost btn--small" aria-label={`Remove ${row?.name ?? id}`}
+                onClick={() => onChange({ ...value, rows: rows.filter((r) => r !== id) })}>
+                {row?.icon && <img className="planner-step-icon" alt="" src={iconUrl(row.icon)} />}
+                {row?.name ?? id}{row && !row.unlocked ? " · locked" : ""} ×
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {selected.map((r) => r && !r.unlocked && r.requirement &&
+        <p key={r.id} className="planner-hint">{r.name} requires {r.requirement}.</p>)}
+    </div>
+  );
+}
+
+export interface ItemChoice {
+  item?: string;
+  quantity: number | "";
+}
+
+export function ItemInputs({ value, onChange, scratch }: {
+  value: ItemChoice;
+  onChange: (choice: ItemChoice) => void;
+  scratch: boolean;
+}) {
+  return (
+    <div className="next-production">
+      <div className="field field--inline" data-help="next.product">
+        <span className="field-label">Item</span>
+        <ItemPicker value={value.item} onChange={(item) => onChange({ ...value, item })} />
+      </div>
+      <label className="field field--inline" data-help="next.productQuantity">
+        <span className="field-label">{scratch ? "Gain" : "Have"}</span>
+        <input aria-label="Item quantity" type="number" className="input next-target-count" min={1} max={2147483647}
+          value={value.quantity} step={1} onChange={(e) => onChange({ ...value, quantity: e.target.value === "" ? "" : Number(e.target.value) })} />
+      </label>
+    </div>
+  );
+}
+
+export function productTitle(goal: WorldProduction, progress = false): string {
+  const count = `${progress ? `${formatNumber(goal.done)} / ` : ""}${formatNumber(goal.target)}`;
+  if (goal.item) return `${goal.fromScratch ? "Gain" : "Have"} ${count} × ${goal.name}`;
+  if (progress) return `${goal.name} · ${goal.trackingNote ? "about " : ""}${count} actions`;
+  return `${count} × ${goal.name}`;
+}
+
+export function ProductionNote({ goal }: { goal: WorldProduction }) {
+  return (
+    <>
+      {goal.trackingNote && <p className="planner-hint" data-help="next.actionTracking">{goal.trackingNote}</p>}
+      {goal.uncertain && <p className="next-out">Some activity between saves could not be matched to the chosen rows. The count excludes it.</p>}
+    </>
+  );
+}
+
+function quantities(items: PlanQuantity[]) {
+  return items.map(({ item, quantity }) => `${quantity < 0.01 ? "<0.01" : formatNumber(Number(quantity.toFixed(2)))} × ${item.name}`).join(", ");
+}
+
+export function ProductionDetails({ step }: { step: WorldProductionStep }) {
+  const unit = step.conversion ? "use" : "action";
+  const label = `${step.main ? "Goal" : "Supplies"} · ${formatNumber(step.actions)} ${unit}${step.actions === 1 ? "" : "s"}`;
+  const rolled = step.rolledItem;
+  const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
+  if (!rolled && !step.products.length && !step.supplies.length) return <div className="planner-hint">{label}</div>;
+  return (
+    <details className="next-loot" data-help="next.materials">
+      <summary>{label} · Materials</summary>
+      {!!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
+      {rolled && <div><strong>In this example</strong> {formatNumber(step.products.find((q) => q.item.id === rolled.id)?.quantity ?? 0)} × {rolled.name}</div>}
+      {!!expected.length && <div><strong>Expected output</strong> {quantities(expected)}</div>}
+    </details>
+  );
+}

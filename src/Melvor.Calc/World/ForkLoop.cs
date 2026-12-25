@@ -22,7 +22,7 @@ public sealed record ForkOptions
     public double Epsilon { get; init; } = 1e-3;
     public int MaxDepth { get; init; } = 12;
     public int MaxNodes { get; init; } = 5_000;
-    /// <summary>Maximum paths for a combat loot wait. The same sample follows subsequent supply fights.</summary>
+    /// <summary>Maximum samples for a loot wait. The same sample follows subsequent supply fights.</summary>
     public int CombatSamples { get; init; } = 256;
     public CancellationToken Cancellation { get; init; }
 
@@ -222,7 +222,15 @@ public static class ForkLoop
         IActivityPolicy policy, LoopOptions options, ForkOptions fo, ForkChoices? choices, ForkObservation? observed = null, double elapsed = 0)
     {
         var forked = new HashSet<string>(fo.Watch, StringComparer.Ordinal);
-        if (goal is WorldGoal.Made m && WorldCombat.DropOf(skillKey) is null) forked.Add(m.Item);
+        var target = goal switch { WorldGoal.Made m => m.Item, ProductGoal p => p.Item, _ => null };
+        var stacks = target is null ? null : odds.StacksFor(skillKey, target);
+        var equipment = stacks is null ? [] : HorizonSearch.PendingSteps(policy).OfType<SearchStep.Buy>()
+            .Where(s => s.IfFound).SelectMany(s => s.Upgrade.Items.Keys).Where(id => id != target)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+            .Select(id => odds.StacksFor(skillKey, id) is { } table ? new LootRolls.Gear(id, table) : null)
+            .OfType<LootRolls.Gear>().ToArray();
+        if (stacks is not null) forked.Remove(target!);
+        else if (goal is WorldGoal.Made && WorldCombat.DropOf(skillKey) is null) forked.Add(target!);
         // For pure combat loot the underlying rows are unchanged. Reuse the same supplier
         // tables across the search and the percentile comparisons of each opening action.
         var split = forked.Count > 0 ? new ForkedRates(rates, forked) : rates;
@@ -285,18 +293,35 @@ public static class ForkLoop
 
         int Room() => fo.MaxNodes - nodes - queue.Count;
 
-        // Keep a supply fight's expected yield visible to the chooser. Only the chosen fight
-        // gets a discrete reward sequence. One split per path bounds the cost of long supply chains.
+        // Keep expected yields visible for pricing. Only the chosen action
+        // gets a discrete reward sequence. One split per path bounds the cost.
         bool StartLoot(Node n)
         {
             var r = n.R;
             r.CombatOdds = null;
-            if (r.Finished || r.Row is not { EnemyId: not null } row || WorldCombat.DropOf(row.Skill ?? skillKey) is not { } item
-                || !(row.Gives.GetValueOrDefault(item) > 0) || fo.CombatSamples < 1) return false;
-            var measured = odds.Odds(r.S, row.Skill ?? skillKey, row);
-            if (measured.Loot is not { } drop || drop.Item != item) return false;
-            r.CombatOdds = measured;
-            if (drop.Certain || r.Rolls is { Sample: >= 0 })
+            r.SkillingLoot = null;
+            if (r.Finished || r.Row is not { } row || fo.CombatSamples < 1) return false;
+            StackDistribution? drop;
+            if (row.EnemyId is not null && WorldCombat.DropOf(row.Skill ?? skillKey) is { } item)
+            {
+                if (!(row.Gives.GetValueOrDefault(item) > 0)) return false;
+                var measured = odds.Odds(r.S, row.Skill ?? skillKey, row);
+                if (measured.Loot is not { } loot || loot.Item != item) return false;
+                r.CombatOdds = measured;
+                drop = loot;
+            }
+            else
+            {
+                var supply = r.ThievingSupply;
+                var table = supply is not null ? odds.StacksFor(WorldSims.Thieving, supply) : row.Skill is null ? stacks : null;
+                if (table is null || !(row.Gives.GetValueOrDefault(supply ?? target!) > 0)) return false;
+                drop = table(row);
+                if (drop is null) return false;
+                r.SkillingLoot = drop;
+                if (equipment.Length > 0 && r.Rolls?.Equipment is null)
+                    r.Rolls = (r.Rolls ?? new LootRolls()) with { Equipment = equipment };
+            }
+            if ((drop.Certain && equipment.Length == 0) || r.Rolls is { Sample: >= 0 })
             {
                 r.Rolls ??= new LootRolls();
                 return false;

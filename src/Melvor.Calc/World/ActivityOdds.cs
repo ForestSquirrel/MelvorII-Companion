@@ -39,6 +39,9 @@ public sealed record ActivityOdds(IReadOnlyDictionary<string, double> MeanQuanti
 public interface IWorldOdds
 {
     ActivityOdds Odds(WorldSnapshot world, string skillKey, PlanRow row);
+
+    /// <summary>Whole stacks per completed skilling action when the exact table is available.</summary>
+    Func<PlanRow, StackDistribution?>? StacksFor(string skillKey, string item) => null;
 }
 
 /// <summary>No odds beyond the flows: every drop is one item, nobody dies.</summary>
@@ -64,6 +67,17 @@ public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int
     private readonly ConcurrentDictionary<(string Enemy, string Item, double Double, double Bury), CombatDrop?> _drops = new();
 
     public int Measured { get; private set; }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ThievingStats,
+        ConcurrentDictionary<string, StackDistribution?>> _theft = new();
+
+    public Func<PlanRow, StackDistribution?>? StacksFor(string skillKey, string item) =>
+        skillKey == WorldSims.Thieving ? row =>
+        {
+            if (row.Thieving is not { } stats || data.Get("ThievingRecipe", row.RowId) is not { } recipe) return null;
+            return _theft.GetValue(stats, static _ => new(StringComparer.Ordinal))
+                .GetOrAdd(item, id => ThievingDrop.For(recipe, stats, id));
+        } : null;
 
     public ActivityOdds Odds(WorldSnapshot world, string skillKey, PlanRow row)
     {

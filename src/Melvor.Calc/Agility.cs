@@ -90,10 +90,12 @@ public static class Agility
                 : Math.Max(0, difficulty - tl + 1) is var d && d > 0 ? Math.Clamp(Math.Pow(0.95, d / 2), 0, 1) : 1;
             double t = shortcut ? 0 : Math.Floor((ActionCtx.Num(j, "BaseInterval") + a.Q("FlatInterval", "GlobalFlatActionInterval").Total)
                 * (1 + a.Q("PercentInterval", "GlobalPercentActionInterval").Total));
-            double dmg = ActionCtx.Num(j, "Damage") <= 0 ? 0 : Math.Max(1, Math.Floor(ActionCtx.Num(j, "Damage") * (1 + a.Q("PercentDamageTaken").Total)));
+            double dmg = Math.Max(1, Math.Floor(ActionCtx.Num(j, "Damage") * (1 + a.Q("PercentDamageTaken").Total)));
             double avoid = Math.Clamp(a.Q("AvoidDamageChance").Total, 0, 1);
+            // DamagePlayer rolls uniformly from 1 through GetDamage. The
+            // maximum belongs in the risk check, the mean in the food rate.
             obstacles.Add((o, p, t, Math.Clamp(a.Q("SkipObstacleChance").Total, 0, 1), Math.Clamp(a.Q("RepeatFailedObstacleChance").Total, 0, 1),
-                dmg * (1 - avoid), a.Q("KeepObstacleRewardOnFail").Total, ObstacleReward(a, baseRewards),
+                (1 + dmg) / 2 * (1 - avoid), a.Q("KeepObstacleRewardOnFail").Total, ObstacleReward(a, baseRewards),
                 new AgilityObstacleResult(o.Id, o.DisplayName ?? o.Id, tech?.DisplayName, tl, difficulty, p, t, dmg, shortcut)));
         }
 

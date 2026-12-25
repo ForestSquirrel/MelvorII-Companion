@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Melvor.Calc.World;
 using Melvor.Core.Progress;
+using Melvor.Core.Saves;
 using Melvor.Host;
 using Xunit;
 using Xunit.Abstractions;
@@ -9,10 +11,12 @@ namespace Melvor.Core.Tests;
 /// <summary>The "Next steps" engine API (EVENT_WORLD_MODEL Phase 8) on the live save.</summary>
 public class WorldViewTests(ITestOutputHelper output)
 {
-    private static (WorldView View, SaveWatcher Watch) Setup(string? driftLog = null)
+    private static (WorldView View, SaveWatcher Watch) Setup(string? driftLog = null) => Setup(out _, driftLog);
+
+    private static (WorldView View, SaveWatcher Watch) Setup(out PlannerView planner, string? driftLog = null, SaveWatcher? source = null)
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = TestEnv.Watch();
+        var watch = source ?? TestEnv.Watch();
         var view = new ItemView(lk, watch);
         var enemies = new EnemyView(lk, view);
         var calc = new CalcView(lk, watch);
@@ -20,7 +24,7 @@ public class WorldViewTests(ITestOutputHelper output)
         var combat = new CombatView(lk, enemies, watch);
         var sim = new SimView(lk, watch, combat, enemies) { Calc = calc };
         var mastery = new MasteryView(lk, watch, enemies);
-        var planner = new PlannerView(lk, watch, calc, view, sim, mastery, combat);
+        planner = new PlannerView(lk, watch, calc, view, sim, mastery, combat);
         return (new WorldView(lk, watch, calc, planner, mastery, driftLog), watch);
     }
 
@@ -173,7 +177,16 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.True(r.Tracking);
         var t = w.Track();
         Assert.True(t.Tracking);
-        Assert.Equal(r.Next!.What, t.Next);
+        // The plan UI supplies the verb from Kind, while Following receives
+        // a single instruction. A conversion already includes its own verb.
+        string instruction = r.Next!.Kind switch
+        {
+            "buy" or "equip" or "unlock" or "earn" => $"{r.Next.Kind} {r.Next.What}",
+            "get" or "run" => r.Next.What,
+            "done" => "done",
+            _ => throw new InvalidOperationException($"Unexpected next step {r.Next.Kind}"),
+        };
+        Assert.Equal(instruction, t.Next);
         w.StopTracking();
         Assert.False(w.Track().Tracking);
     }
@@ -496,5 +509,112 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.False(done.Tracking);
         Assert.Equal(previous, world.Track());
         Assert.DoesNotContain("Infinity", JsonSerializer.Serialize(answer, JsonSerializerOptions.Web));
+    }
+
+    [SaveFact]
+    public void Named_actions_and_item_quantities_use_different_units_and_keep_the_previous_tracker_on_invalid_requests()
+    {
+        var (world, watch) = Setup();
+        using var _ = watch;
+        const string stone = "MelvorBase:Stone";
+        var action = new WorldPlanRequestDto("actions", "mining", Rows: [stone], Count: 25, FreeInputs: true);
+        foreach (var bad in new[]
+        {
+            action with { Rows = [] }, action with { Rows = [" "] }, action with { Skill = "attack" },
+            action with { Count = 0 }, action with { Count = null }, action with { SecondTaskId = "bad" },
+            action with { Then = [new WorldThenDto("mining", 2)] },
+            new WorldPlanRequestDto("item", Item: "MelvorBase:Missing", Quantity: 10),
+            new WorldPlanRequestDto("item", Item: stone, Quantity: 0), new WorldPlanRequestDto("item", Quantity: 1),
+        })
+            Assert.Throws<InvalidOperationException>(() => world.Start(bad));
+
+        var plan = Wait(world, world.Start(action));
+        Assert.True(plan.Tracking && plan.Reached, plan.OutOfReach);
+        Assert.Equal(25, plan.Production!.Target);
+        Assert.NotNull(plan.Production.TrackingNote);
+        var work = plan.Stretches.Where(s => s.Production?.Main == true).ToList();
+        Assert.All(work, step => Assert.Equal(stone, step.RowId));
+        Assert.Equal(25, work.Sum(step => step.Production!.Actions), 8);
+        Assert.Equal(plan.Production, world.Track().Production);
+        Assert.Equal(plan.BestHours!.Value, world.Track().PlanHours!.Value, 7);
+
+        var item = new WorldPlanRequestDto("item", Item: stone, Quantity: 25, FromScratch: true);
+        var gain = Wait(world, world.Start(item));
+        Assert.True(gain.Tracking && gain.Reached, gain.OutOfReach);
+        Assert.Equal(stone, gain.Production!.Item);
+        Assert.Equal(0, gain.Production.Done);
+        Assert.True(gain.Stretches.Sum(s => s.Production?.Products.Where(p => p.Item.Id == stone).Sum(p => p.Quantity) ?? 0) >= 25 - 1e-8);
+        Assert.Equal(gain.Production, world.Track().Production);
+        Assert.Equal(gain.BestHours!.Value, world.Track().PlanHours!.Value, 7);
+
+        var bank = new CalcView(new Lookups(TestEnv.Data, TestEnv.Index), watch).Live!.Bank;
+        if (bank.FirstOrDefault(e => e.Value.Value >= 1 && TestEnv.Data.Get("Item", e.Key) is not null).Key is { } held)
+        {
+            var enough = Wait(world, world.Start(item with { Item = held, Quantity = 1, FromScratch = false }));
+            Assert.True(enough.Reached);
+            Assert.Equal(0, enough.BestHours);
+            Assert.False(enough.Tracking);
+            Assert.Empty(enough.Stretches);
+            Assert.Equal(gain.Production, world.Track().Production);
+        }
+    }
+
+    [SaveFact]
+    public void Planner_and_world_require_lockpicks_except_for_the_equipped_keys_own_chest()
+    {
+        var (_, watch) = Setup(out var planner);
+        using var lifetime = watch;
+        const string thieving = "MelvorBase:Thieving", pick = "MelvorBase:Lockpick";
+        var high = new Flow(ExperienceTable.XpForLevel(99));
+        var world = new WorldSnapshot { Xp = WorldSnapshot.Empty<Flow>().Add(thieving, high).Add("MelvorBase:Hunting", high) };
+        string[] chests = ["Thug", "Ranchers", "Bank", "Beast"];
+        foreach (var tool in chests.Select(c => "MelvorBase:" + c + "ChestKey").Append(pick).Append(null))
+        {
+            var s = world.WithToolbelt(thieving, new Dictionary<string, string?> { ["MelvorBase:ThievingTool"] = tool });
+            var rows = planner.RatesFor(s, new PlanRequestDto([])).Rows("thieving", s.XpNow());
+            foreach (string chest in chests)
+            {
+                var row = Assert.Single(rows, r => r.RowId == "MelvorBase:Locked" + chest + "Chest");
+                Assert.True(row.Unlocked, row.Name);
+                if (tool == "MelvorBase:" + chest + "ChestKey") Assert.False(row.Costs.ContainsKey(pick));
+                else Assert.True(row.Costs.GetValueOrDefault(pick) >= row.ActionsPerHour - 1e-8, row.Name);
+            }
+        }
+    }
+
+    [GameDataFact]
+    public void Plans_fund_the_selected_food_and_only_replay_applies_the_bank_check_to_rates()
+    {
+        const string skill = "MelvorBase:Thieving", food = "MelvorBase:CodSushi", id = "MelvorBase:StoneMason";
+        var path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path, TimeSpan.FromHours(1));
+        try
+        {
+            File.WriteAllBytes(path, FormatTests.SyntheticSave());
+            Assert.True(SpinWait.SpinUntil(() => { watch.Poll(); return watch.Current is not null; }, TimeSpan.FromSeconds(5)));
+        }
+        finally { File.Delete(path); }
+        Setup(out var planner, source: watch);
+        var plan = new WorldPlanRates(planner, new PlanRequestDto([]));
+        var replay = new WorldPlanRates(planner, new PlanRequestDto([]), skill);
+        var empty = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().Add(skill, new Flow(ExperienceTable.XpForLevel(78))),
+            Food = WorldSnapshot.Empty<string>().Add(skill, food),
+        };
+        var fed = empty with { Bank = empty.Bank.Add(food, new Flow(34)) };
+        var bare = replay.Rows(empty, "thieving").Single(r => r.RowId == id);
+        var full = replay.Rows(fed, "thieving").Single(r => r.RowId == id);
+        Assert.True(full.ActionsPerHour > bare.ActionsPerHour);
+        Assert.Equal(bare.ActionsPerHour, replay.Rows(empty, "thieving").Single(r => r.RowId == id).ActionsPerHour);
+        var charge = plan.Rows(empty, "thieving").Single(r => r.RowId == id);
+        Assert.Equal(full.ActionsPerHour, charge.ActionsPerHour);
+        Assert.Equal(food, charge.Meal?.Item);
+        Assert.True(charge.Costs[food] > 0);
+        Assert.Equal(charge.ActionsPerHour, plan.Rows(fed, "thieving").Single(r => r.RowId == id).ActionsPerHour);
+        Assert.Equal(1, plan.Contexts);
+        var safe = plan.Rows(empty, "thieving").Where(r => r.RowId == "MelvorBase:Citizen").ToList();
+        Assert.Contains(safe, r => r.Meal?.KeepOne == true && !r.Costs.ContainsKey(food));
+        Assert.Contains(safe, r => r.Meal is null && r.Thieving?.SuccessChance == 1);
     }
 }

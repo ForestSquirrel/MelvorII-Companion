@@ -172,4 +172,34 @@ public class WorldRatesTests
         Assert.NotEqual(DeclaredInputs.Key(a, [WorldInput.Xp]), DeclaredInputs.Key(sameLevel, [WorldInput.Xp]));
         Assert.Equal(DeclaredInputs.Key(a, [WorldInput.Bank, WorldInput.Levels]), DeclaredInputs.Key(a, [WorldInput.Levels, WorldInput.Bank, WorldInput.Bank]));
     }
+
+    [GameDataFact]
+    public void Thieving_checks_the_selected_tool_as_well_as_the_location_and_recipe()
+    {
+        const string thieving = "MelvorBase:Thieving";
+        var calc = new CalcView(new Lookups(TestEnv.Data, TestEnv.Index), null);
+        var high = new Flow(ExperienceTable.XpForLevel(99));
+        var world = new WorldSnapshot().WithToolbelt(thieving, new Dictionary<string, string?> { ["MelvorBase:ThievingTool"] = "MelvorBase:Lockpick" });
+        world = world with { Xp = world.Xp.SetItem(thieving, high) };
+        CalcRowDto Row(WorldSnapshot w, string name, string? tool = null)
+        {
+            var options = new Dictionary<string, string?> { ["tb:MelvorBase:ThievingTool"] = tool };
+            return calc.Table("thieving", options, w.State(TestEnv.Data), w)!.Rows.Single(r => r.Id == "MelvorBase:" + name);
+        }
+        Assert.True(Row(world, "LockedThugChest").Unlocked);
+        Assert.False(Row(world, "LockedThugChest", "none").Unlocked);
+        Assert.False(Row(world, "LockedThugChest", "MelvorBase:BankChestKey").Unlocked);
+        Assert.True(Row(world, "LockedThugChest", "MelvorBase:ThugChestKey").Unlocked);
+        Assert.False(Row(world, "LockedBeastChest").Unlocked);
+        Assert.True(Row(world with { Xp = world.Xp.SetItem("MelvorBase:Hunting", high) }, "LockedBeastChest").Unlocked);
+
+        var locked = Row(world, "WizardScholar");
+        Assert.False(locked.Unlocked);
+        Assert.Contains("Fire Wizard Hat", locked.Requirement);
+        Assert.Contains("Fire Wizard Robe", locked.Requirement);
+        world = world.WithToolbelt(thieving, new Dictionary<string, string?> { ["MelvorBase:ThievingHelmet"] = "MelvorBase:FireWizardHat" });
+        Assert.False(Row(world, "WizardScholar").Unlocked);
+        world = world.WithToolbelt(thieving, new Dictionary<string, string?> { ["MelvorBase:ThievingTorso"] = "MelvorBase:FireWizardRobes" });
+        Assert.True(Row(world, "WizardScholar").Unlocked);
+    }
 }

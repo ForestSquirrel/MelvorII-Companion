@@ -2004,9 +2004,13 @@ export interface WorldEnemyRequest {
   stance?: string;
 }
 
-/** A Next steps question about levels, combat goals, combat drops or a time budget. */
+/** A Next steps question about levels, skilling, combat, or a time budget. */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance" | "kills" | "task" | "drops" | "slayer";
+  mode: "goal" | "advance" | "kills" | "task" | "drops" | "slayer" | "actions" | "item";
+  /** Any selected row in the named skill contributes to count. */
+  rows?: string[];
+  /** Set aside the initial bank for this goal and its inputs. */
+  fromScratch?: boolean;
   skill?: string;
   targetLevel?: number;
   hours?: number;
@@ -2032,7 +2036,7 @@ export interface WorldPlanRequest {
   /** At most one second goal. Either can follow a Guild task or a manual enemy goal. */
   secondTaskId?: string;
   secondFight?: WorldEnemyRequest;
-  /** Drops counts new combat loot since this save, even if subsequently spent. */
+  /** In item mode quantity means stock, or new receipts from scratch. Drops counts new combat loot. */
   item?: string;
   quantity?: number;
   /** Consider fighting for missing skilling inputs with the current combat setup. */
@@ -2163,7 +2167,34 @@ export interface WorldNext {
   until: string;
 }
 
+export interface WorldProduction {
+  name: string;
+  target: number;
+  done: number;
+  fromScratch: boolean;
+  trackingNote?: string;
+  uncertain: boolean;
+  item?: string;
+}
+
+export interface WorldProductionStep {
+  actions: number;
+  conversion: boolean;
+  rolledItem?: ObjectRef;
+  main: boolean;
+  supplies: PlanQuantity[];
+  products: PlanQuantity[];
+}
+
 export interface WorldStretch {
+  production?: WorldProductionStep;
+  meal?: {
+    skill: "agility" | "thieving";
+    food?: ObjectRef;
+    quantity: number;
+    risk?: "safe" | "careful" | "deadly";
+    keepOne: boolean;
+  };
   from: number;
   to: number;
   kind: "run" | "detour" | "idle" | "get";
@@ -2273,6 +2304,7 @@ export interface WorldSkillPlan {
 }
 
 export interface WorldPlanResult {
+  production?: WorldProduction;
   lootForecast?: { samples: number; reachedChance?: number; approximate: boolean; deathChance?: number };
   mode: WorldPlanRequest["mode"];
   skill?: string;
@@ -2325,6 +2357,7 @@ export interface WorldInterrupt {
 
 /** The tracked plan against the saves. */
 export interface WorldTrack {
+  production?: WorldProduction;
   tracking: boolean;
   skill?: string;
   skillName?: string;

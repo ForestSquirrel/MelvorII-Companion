@@ -350,6 +350,50 @@ public class SkillCalcTests
     }
 
     [GameDataFact]
+    public void Agility_uses_the_mean_of_the_damage_roll_and_keeps_the_maximum_for_danger()
+    {
+        var data = TestEnv.Data;
+        var course = data.Get("AgilityCourse", "MelvorBase:Climb1")!;
+        var path = data.Get("AgilityCoursePath", "MelvorBase:Climb1SimplePath")!;
+        var run = Agility.Calculate(data, course, path, new ModifierSet(), 1, new Dictionary<string, double>());
+        Assert.All(run.Obstacles, o => Assert.Equal(25, o.Damage));
+        Assert.True(run.FailsPerRun > 0);
+        Assert.Equal(13 * run.FailsPerRun * run.RunsPerHour, run.DamagePerHour, 8);
+        // The food calculation assumes the same damage range for every hit on a path.
+        foreach (var p in data.OfType("AgilityCoursePath"))
+            Assert.Single(p.Json.GetProperty("Obstacles").EnumerateArray().Select(id =>
+                data.Get("AgilityObstacle", id.GetString()!)!.Json.GetProperty("Damage").GetInt32()).Distinct());
+    }
+
+    [Theory]
+    [InlineData(860, 301, 195, 367, 1, 0.12)]
+    [InlineData(860, 301, 195, 1295, 1, 0.12)]
+    [InlineData(860, 301, 195, 600, 1, 0)]
+    [InlineData(100, 25, 72, 15, 0.8, 0.25)]
+    [InlineData(100, 25, 72, 300, 1, 0.25)]
+    public void Skill_food_matches_individual_hits_with_preservation_overhealing_and_death(
+        int maxHp, int threshold, int hit, int heal, double limit, double preserve)
+    {
+        var survival = new SurvivalInfo(maxHp, (double)threshold / maxHp, threshold + 1, "meal");
+        var rng = new Random(992);
+        int hp = maxHp;
+        long damage = 0, spent = 0;
+        for (int i = 0; i < 1_000_000; i++)
+        {
+            int amount = rng.Next(1, hit + 1);
+            damage += amount;
+            hp -= amount;
+            if (hp <= 0) { hp = maxHp; continue; }
+            if (hp > threshold) continue;
+            int count = Math.Max(1, (int)Math.Floor((limit * maxHp - hp) / heal));
+            hp = Math.Min(maxHp, hp + count * heal);
+            if (rng.NextDouble() >= preserve) spent += count;
+        }
+        double expected = survival.FoodPerDamage(hit, heal, limit, preserve) * damage;
+        Assert.InRange(spent, expected * 0.99, expected * 1.01);
+    }
+
+    [GameDataFact]
     public void Agility_obstacle_rewards_use_each_obstacles_technique_bonuses()
     {
         var course = TestEnv.Data.Get("AgilityCourse", "MelvorBase:Climb1")!;

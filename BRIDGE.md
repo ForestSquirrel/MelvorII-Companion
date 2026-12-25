@@ -111,12 +111,12 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, one or two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an action or item goal, an unrestricted kill, damage or evade goal, one or two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -124,6 +124,66 @@ How to handle it:
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
+
+### Next steps for actions and items
+
+Send `{"mode":"actions","skill":"mining","rows":["MelvorBase:Stone"],"count":1000}`
+to break 1,000 rocks. Use row IDs from the skill calculator. Multiple IDs share
+one count. Every completion of a selected action counts, even when it supplies
+another selected action. Other activities can supply materials. Mining counts
+broken rocks, Fishing counts casts including junk, and a multi-stage Thieving
+target counts once on completion.
+
+Send `{"mode":"item","item":"MelvorBase:Stone","quantity":1000}` to have 1,000
+Stone. Owned stock includes consumables on toolbelts and worn ammunition.
+An already met target takes zero time and leaves any existing tracker alone.
+The search compares skilling sources, purchases, opening containers and item
+upgrades. Set `combatSuppliers` to include direct combat and supply fights.
+Use `mode: "drops"` for additional drops specifically from combat.
+
+Both modes accept `fromScratch`. This reserves the starting item stacks across
+saves. The plan can still use currency and equipped tools, plus any stock above
+the starting amounts. An item target then counts new finds even after use or
+sale. `freeInputs` skips paying for materials. Purchases still cost currency
+and respect limits. Optional upgrades require the items in available stock
+when the plan equips or buys them. Each plan uses whole actions and whole conversions. The
+plan chooses one primary source and can switch actions within that skill.
+Tracking stays with that source. These modes take one goal per request.
+
+For items and supplies from Thieving, `luck` prices the wait for whole stacks
+even with combat off. `lootForecast` and `confidence` describe the selected route. Each
+completed job rolls its stages, any other eligible targets in the same area,
+and its completion table. Fortune rounds down before doubling. The example
+timeline keeps the entire final stack. A supply stop preserves the sampled
+wait for the main item. Combat uses the same sampling scheme per kill.
+Action speed, other receipts, consumable use and ordinary skilling yields use
+average rates. Equipment marked “if found” uses separate rolls for side drops,
+an approximation when the tables share events. The plan checks location entry,
+equipment and any required consumable. A matching equipped chest key replaces
+lockpicks only for its own chest.
+
+Thieving and Agility stretches can include `meal` with the skill key, selected
+food, expected `quantity` spent, hit `risk` and `keepOne`. Expected use is
+already included in supplies. The food rate uses the whole damage range,
+the HP cap and preservation. A fatal hit uses no meal. Risk uses the maximum
+possible hit. A bonus can require one unspent serving.
+A safe action can also run without the bonus when its recalculated rates
+rule out damage. Timings assume survival. A missing food selection or a hit
+that can beat auto-eat is flagged as deadly. Replay uses actual stock.
+
+`WorldPlanResult.production` and `WorldTrack.production` give the target, progress,
+name and any note about how progress is measured. The tracker uses the bank
+or its item-found counter. For actions it uses per-animal and per-constellation
+counts where available. Other counters cover an entire skill or course, so it
+uses the activity at each save to infer the selected action. Herblore and
+Thieving use estimates from XP, with successful stages as a limit for Thieving.
+An ambiguous interval can set `uncertain` and leave progress unchanged.
+Each non-combat stretch includes `production` with the action count, whether
+it contributes directly to the goal, supplies and products. For a Thieving
+step, `rolledItem` names the product paid in whole stacks in the example
+timeline. A missing entry for it in `products` means zero. A conversion can
+take zero time. A fight carries its combat details. The production DTOs
+live in `WorldView.Production.cs`.
 
 ### Next steps and combat level goals
 
@@ -337,8 +397,8 @@ uses `drop:<item id>` as its `skill`. The tracker subtracts the starting save's
 `CombatItemGained` statistic from the current one. Loot from any enemy counts even after a sale or use. Starting inventory
 and items obtained through skilling do not count.
 
-Set `combatSuppliers: true` to allow fights to supply missing skilling inputs in level and
-advance plans. The default is off. `freeInputs` bypasses gathering. Combat can supply a
+Set `combatSuppliers: true` to allow fights to supply missing skilling inputs in level,
+action, item and advance plans. The default is off. `freeInputs` bypasses gathering. Combat can supply a
 recipe ingredient, but its own supplies must come from the bank, recipes or skilling.
 The first request may report phase `fighting` with `done` and `total` enemies.
 

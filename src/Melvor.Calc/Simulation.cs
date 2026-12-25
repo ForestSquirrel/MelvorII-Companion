@@ -266,6 +266,7 @@ public sealed class ThievingSim : SkillSim
     private readonly List<(string Item, int Min, int Max, int Weight)> _common, _rare, _completion;
     private readonly Func<string, string> _name;
     private readonly SimFood? _food;
+    private readonly Action? _foodDepleted;
     private long _foodLeft;
     private readonly int _maxHp, _autoEatAt;
     private int _hp;
@@ -274,7 +275,7 @@ public sealed class ThievingSim : SkillSim
     private readonly IReadOnlyList<SimToolbeltSlot> _toolbelt;
 
     public ThievingSim(GameObject recipe, Func<int, bool, ThievingStats> statsAt, double startXp, SurvivalInfo survival, SimFood? food,
-        IReadOnlyList<SimToolbeltSlot> toolbelt, Func<string, string> name, SimStop stop, int? seed)
+        IReadOnlyList<SimToolbeltSlot> toolbelt, Func<string, string> name, SimStop stop, int? seed, Action? foodDepleted = null)
         : base(startXp, stop, seed)
     {
         _statsAt = statsAt;
@@ -284,6 +285,7 @@ public sealed class ThievingSim : SkillSim
         _completion = DropTable(recipe.Json, "CompletionDropTable");
         _name = name;
         _food = food;
+        _foodDepleted = foodDepleted;
         _foodLeft = food?.Count ?? 0;
         _maxHp = survival.MaxHp;
         _autoEatAt = (int)Math.Round(survival.Threshold * survival.MaxHp, MidpointRounding.ToEven);
@@ -370,7 +372,7 @@ public sealed class ThievingSim : SkillSim
         if (table.Count == 0) return;
         var st = stats ?? _s;
         var d = RollWeighted(table, x => x.Weight);
-        int q = (int)Math.Floor(NextInclusive(d.Min, d.Max) * (1 + st.Fortune / 100));
+        int q = Thieving.FortuneQuantity(NextInclusive(d.Min, d.Max), st.Fortune);
         if (Roll(st.Doubling)) q *= 2;
         Gain(d.Item, q);
         Occur(d.Item, kind, $"{(kind == "rare" ? "Rare drop" : "Completion drop")}: {q} × {_name(d.Item)}", log);
@@ -396,7 +398,12 @@ public sealed class ThievingSim : SkillSim
         {
             _foodLeft -= n;
             Spend(_food.ItemId, n);
-            if (_foodLeft <= 0) RanOut(_food.ItemId);
+            if (_foodLeft <= 0)
+            {
+                RanOut(_food.ItemId);
+                _foodDepleted?.Invoke();
+                OnStatsChanged();
+            }
             Count("Food eaten", n);
         }
         else Count("Meals preserved");

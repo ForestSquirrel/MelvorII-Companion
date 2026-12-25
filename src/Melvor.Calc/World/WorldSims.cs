@@ -51,6 +51,12 @@ public static class WorldSims
     public static JsonElement? ToolbeltCap(GameObject i) =>
         i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty("MelvorBase:Toolbelt", out var t) ? t : null;
 
+    /// <summary>Stackable supplies already counted in the planner's stock while equipped.</summary>
+    public static bool ToolbeltConsumable(GameData data, string itemId) =>
+        data.Get("Item", itemId) is { } item && ToolbeltCap(item) is { ValueKind: JsonValueKind.Object } tb
+        && tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == JsonValueKind.True
+        && tb.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == JsonValueKind.Array && on.GetArrayLength() > 0;
+
     public static JsonElement? FoodCap(GameObject i) =>
         i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty("MelvorBase:Food", out var f) ? f : null;
 
@@ -127,7 +133,11 @@ public static class WorldSims
         if (EntityOf(key) is not { } entity) return null;
         var bank = world?.BankCounts();
         string? foodId = FoodOf(world, entity, l);
-        var (mods, state) = Loadout(data, world, entity, l.Toolbelt, foodId);
+        long count = l.Unlimited ? long.MaxValue / 4 : l.FoodCount ?? (foodId is null ? 0 : bank?.GetValueOrDefault(foodId) ?? 0);
+        // FoodComponent.LoadBonuses and InventoryItemQuantityChangedHandler
+        // apply a selected food's bonuses only while the bank has some.
+        string? activeFood = count > 0 ? foodId : null;
+        var (mods, state) = Loadout(data, world, entity, l.Toolbelt, activeFood);
         double xp = state?.Xp.GetValueOrDefault(entity) ?? ExperienceTable.XpForLevel(99);
         int level = ExperienceTable.LevelFromXp(xp);
         string Name(string id) => data.Get("Item", id)?.DisplayName ?? Skills.Name(id);
@@ -142,12 +152,11 @@ public static class WorldSims
                 var otherReqs = RecipeRequirements.OtherThanLevel(state);
                 ThievingStats At(int lv, bool au) => cache.TryGetValue((lv, au), out var s) ? s : cache[(lv, au)] = Melvor.Calc.Thieving.Calculate(data, recipe, au ? auroraMods : mods, lv, otherReqs).Stats!;
                 var (expected, expectedXp) = Expected(data, world, key, l.Action, mods, state, level, HuntingSetup.Default);
-                var survival = SurvivalInfo.For(mods, entity, state?.Level("MelvorBase:Hitpoints") ?? 10, foodId);
+                var survival = SurvivalInfo.For(mods, entity, state?.Level("MelvorBase:Hitpoints") ?? 10, activeFood);
                 SimFood? food = null;
                 long? foodAtStart = null;
                 if (foodId is not null && data.Get("Item", foodId) is { } fo && FoodCap(fo) is not null)
                 {
-                    long count = l.Unlimited ? long.MaxValue / 4 : l.FoodCount ?? bank?.GetValueOrDefault(foodId) ?? 0;
                     var (heal, limit, pres) = SurvivalInfo.FoodStats(mods, entity, fo);
                     food = new SimFood(foodId, count, heal, limit, pres);
                     foodAtStart = l.Unlimited ? null : count;
@@ -166,15 +175,16 @@ public static class WorldSims
                     return new SimToolbeltSlot(s.Id, eq.Item, Math.Max(eq.Quantity, 1), canQty);
                 }).ToList();
                 var overrideNow = new Dictionary<string, string?>(l.Toolbelt ?? new Dictionary<string, string?>(), StringComparer.Ordinal);
-                void Depleted(string slot)
+                void Refresh()
                 {
-                    overrideNow[slot] = null;
-                    mods = Loadout(data, world, entity, overrideNow, foodId).Mods;
+                    mods = Loadout(data, world, entity, overrideNow, activeFood).Mods;
                     auroraMods = AuroraRules.Sim(data, entity, mods, state).WithBonuses;
                     cache.Clear();
                 }
-                var sim = new ThievingSim(recipe, At, xp, survival, food, slots, Name, stop, seed).WithAurora(aurora)
-                    .WithTools(Tools(data, world, entity, l, mods, recipe), Depleted, Name);
+                void NoFood() { activeFood = null; Refresh(); }
+                void NoTool(string slot) { overrideNow[slot] = null; Refresh(); }
+                var sim = new ThievingSim(recipe, At, xp, survival, food, slots, Name, stop, seed, NoFood).WithAurora(aurora)
+                    .WithTools(Tools(data, world, entity, l, mods, recipe), NoTool, Name);
                 return new SimBuild(sim, expected, expectedXp, survival, foodId, foodAtStart);
             }
             case Hunting:

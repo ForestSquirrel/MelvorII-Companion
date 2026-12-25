@@ -174,7 +174,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         IReadOnlyDictionary<string, double> Techniques, PlanLists Lists);
 
     /// <summary>The rates and starting state a plan request runs on (what <see cref="Start"/> hands the planner).</summary>
-    internal PlanContext Context(PlanRequestDto req)
+    internal PlanContext Context(PlanRequestDto req, bool fundFood = false)
     {
         if (save?.Current is null || calc.State is not { } state)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -192,7 +192,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, fundFood: fundFood);
         var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
         return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), lists);
     }
@@ -202,7 +202,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
     /// </summary>
     internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null,
-        bool combatResupply = false)
+        bool combatResupply = false, bool fundFood = false)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -213,7 +213,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood);
     }
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
@@ -271,11 +271,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// <summary>A toolbelt item spent as it is used (a potion): stackable with ConsumesOn triggers.</summary>
     private bool Consumable(string itemId) => Consumable(lk, itemId);
 
-    internal static bool Consumable(Lookups lk, string itemId) =>
-        lk.Data.Get("Item", itemId) is { } it && it.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
-        && c.TryGetProperty("MelvorBase:Toolbelt", out var tb) && tb.ValueKind == System.Text.Json.JsonValueKind.Object
-        && tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == System.Text.Json.JsonValueKind.True
-        && tb.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == System.Text.Json.JsonValueKind.Array && on.GetArrayLength() > 0;
+    internal static bool Consumable(Lookups lk, string itemId) => Melvor.Calc.World.WorldSims.ToolbeltConsumable(lk.Data, itemId);
 
     public JobStatusDto<PlanResultDto>? Status(string id) => _job.Get(id) is { } job ? job.Status() : null;
 
@@ -723,7 +719,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
         IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null, string? observedBonus = null,
-        bool combatResupply = false) : IPlanRates
+        bool combatResupply = false, bool fundFood = false) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -763,9 +759,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (skillKey == "farming")
                 return _rows[key] = FarmTables(xp).Select(t => FarmRow(t.Table, t.Bare)).OfType<PlanRow>().ToList();
             if (skillKey == "ranching") return _rows[key] = RanchRow(xp) is { } rr ? [rr] : [];
-            // A consumable toolbelt item a row requires (a Sightings Log for a Fallen Star) is an input like any other, not a lock.
-            var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal), canEquip: item => Consumable(lk, item));
-            var table = calc.Table(skillKey, Opts(options), who, world, observedBonus);
+            // Check the actual belt first. WithRequiredTools can then price a missing consumable and leave a matching permanent key in place.
+            var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
+            var table = calc.Table(skillKey, Opts(options), who, world, observedBonus, fundFood: fundFood);
             if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
             var rows = table is null ? [] : table.Rows.Select(r =>
             {
@@ -785,13 +781,22 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     foreach (var slot in slots) bare["tb:" + slot] = "none";
                     var withTools = table.Rows.Where(r => r.Costs.Any(c => c.When.StartsWith("toolbelt", StringComparison.Ordinal))).Select(r => r.Id)
                         .ToHashSet(StringComparer.Ordinal);
-                    // Not a row that can't be done without the item (a Fallen Star without its Sightings Log).
+                    // A chest with neither Lockpick nor its key cannot be opened. Keep unrelated locked rows for later levels.
                     string? type = calc.SourceType(skillKey);
                     withTools.RemoveWhere(id => type is not null && RequiredTools(type, id, entity).Any());
-                    if (withTools.Count > 0 && calc.Table(skillKey, Opts(bare), who, world, observedBonus) is { } plain)
-                        rows.AddRange(plain.Rows.Where(r => withTools.Contains(r.Id))
-                            .Select(r => ToRow(r) with { Name = r.Name + " (no consumables)", Variant = PlanRow.NoPotion }));
+                    if (withTools.Count > 0 && calc.Table(skillKey, Opts(bare), who, world, observedBonus, withTools, fundFood) is { } plain)
+                        rows.AddRange(plain.Rows.Select(r => ToRow(r) with { Name = r.Name + " (no consumables)", Variant = PlanRow.NoPotion }));
                 }
+            }
+            // A safe target can help make the selected food itself (for example
+            // picking up Sushi Base at the Cooking Stall). Recalculate without
+            // the bonus and only allow this alternative if no hit can land.
+            if (fundFood && rows.Any(r => r.Meal is { KeepOne: true }))
+            {
+                var plain = new Dictionary<string, string>(options ?? new Dictionary<string, string>(), StringComparer.Ordinal) { ["food"] = "none" };
+                var held = rows.Where(r => r.Meal is { KeepOne: true }).Select(r => (r.RowId, r.Variant)).ToHashSet();
+                rows.AddRange(Rows(skillKey, xp, plain).Where(r => r.Meal is null && held.Contains((r.RowId, r.Variant)))
+                    .Select(r => r with { Name = r.Name + " (without food bonus)", Variant = "nofood" + r.Variant }));
             }
             return _rows[key] = rows;
         }
@@ -804,17 +809,19 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             if (SkillEntity(skillKey) is not { } entity || calc.SourceType(skillKey) is not { } type) return;
             var gated = new List<(string RowId, string Slot, string Item)>();
-            foreach (var r in table.Rows)
+            foreach (var r in table.Rows.Where(r => !r.Unlocked))
                 foreach (var (slot, item) in RequiredTools(type, r.Id, entity))
                     if (!r.Costs.Any(c => c.Item.Id == item)) gated.Add((r.Id, slot, item));
             foreach (var g in gated.GroupBy(x => (x.Slot, x.Item)))
             {
                 var with = new Dictionary<string, string>(options ?? new Dictionary<string, string>(), StringComparer.Ordinal) { ["tb:" + g.Key.Slot] = g.Key.Item };
-                if (calc.Table(skillKey, Opts(with), who, world) is not { } t) continue;
+                var targets = g.Select(x => x.RowId).ToHashSet(StringComparer.Ordinal);
+                if (calc.Table(skillKey, Opts(with), who, world, observedBonus, targets, fundFood) is not { } t) continue;
                 foreach (var (rowId, _, _) in g)
                 {
                     int at = rows.FindIndex(x => x.RowId == rowId && x.Variant is null);
-                    if (at >= 0 && t.Rows.FirstOrDefault(x => x.Id == rowId) is { } r) rows[at] = ToRow(r);
+                    if (at >= 0 && t.Rows.FirstOrDefault(x => x.Id == rowId) is { } r
+                        && r.Costs.Any(c => c.Item.Id == g.Key.Item)) rows[at] = ToRow(r);
                 }
             }
         }
@@ -822,13 +829,16 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         /// <summary>The consumable toolbelt items an action requires equipped (ToolbeltItemEquipped), with the skill's slot each fits.</summary>
         private IEnumerable<(string Slot, string Item)> RequiredTools(string type, string rowId, string entity)
         {
-            if (lk.Data.Get(type, rowId) is not { } action || !action.Json.TryGetProperty("Requirements", out var reqs)
-                || reqs.ValueKind != System.Text.Json.JsonValueKind.Array) yield break;
-            foreach (var req in reqs.EnumerateArray())
+            if (lk.Data.Get(type, rowId) is not { } action) yield break;
+            foreach (string key in new[] { "Requirements", "AccessRequirements" })
             {
-                if (Melvor.Calc.ActionCtx.Str(req, "Type") != "MelvorBase:ToolbeltItemEquipped" || !req.TryGetProperty("Data", out var d)
-                    || Melvor.Calc.ActionCtx.Str(d, "Item") is not { } item || !Consumable(lk, item)) continue;
-                if (ToolSlot(entity, item) is { } slot) yield return (slot, item);
+                if (!action.Json.TryGetProperty(key, out var reqs) || reqs.ValueKind != System.Text.Json.JsonValueKind.Array) continue;
+                foreach (var req in reqs.EnumerateArray())
+                {
+                    if (Melvor.Calc.ActionCtx.Str(req, "Type") != "MelvorBase:ToolbeltItemEquipped" || !req.TryGetProperty("Data", out var d)
+                        || Melvor.Calc.ActionCtx.Str(d, "Item") is not { } item || !Consumable(lk, item)) continue;
+                    if (ToolSlot(entity, item) is { } slot) yield return (slot, item);
+                }
             }
         }
 
@@ -859,8 +869,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             double V(string k) => r.Values.TryGetValue(k, out var v) && v is { } d && double.IsFinite(d) ? d : 0;
             double xp = V("xp");
-            double xpPer = r.Breakdown.FirstOrDefault(b => b.Name is "XP per action" or "XP per tree")?.Value ?? 0;
-            double actions = V("crafts") > 0 ? V("crafts") : V("runs") > 0 ? V("runs") : xpPer > 0 ? xp / xpPer : 0;
+            double actions = r.CompletionsPerHour ?? (V("crafts") > 0 ? V("crafts") : V("runs"));
             var gives = r.Items.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             // Toolbelt consumables (potions) are inputs too: equipped ones joined the plan's bank, more get made or bought.
@@ -874,7 +883,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs,
                 Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null)
-                { KnowledgePerHour = V("knowledge") };
+                { KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal };
         }
 
         public (string Name, int Cap)? Technique(string techniqueId) =>

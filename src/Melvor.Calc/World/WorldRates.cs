@@ -40,7 +40,7 @@ public interface IWorldRates
     IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => [];
 
     /// <summary>
-    /// With the setup fixed at the start of a Slayer forecast, which levels determine the supplier rows
+    /// With the setup fixed between upgrades, which levels determine the supplier rows
     /// and recipe lists? Return null if these also depend on inventory, exact XP or other moving inputs.
     /// </summary>
     string? SupplyLevels(WorldSnapshot world) => null;
@@ -72,7 +72,8 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
 
     public string? SkillKey(string entity) => _keyOf.GetValueOrDefault(entity) ?? WorldCombat.Key(entity);
 
-    public string? SkillEntity(string skillKey) => rates.SkillEntity(skillKey) ?? WorldCombat.Entity(skillKey);
+    public string? SkillEntity(string skillKey) => skillKey == ProductGoal.Inventory ? ProductGoal.BankEntity
+        : rates.SkillEntity(skillKey) ?? WorldCombat.Entity(skillKey);
 
     public IReadOnlyList<PlanFood> Foods() => rates.Foods();
 

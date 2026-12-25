@@ -38,9 +38,19 @@ public static class Thieving
     private const double BaseStunInterval = 2000; // ThievingActionComponent.BaseStunInterval
 
     /// <param name="otherRequirements">Requirements other than the level for a same-area target (e.g. read from the save); null: none.</param>
-    public static IReadOnlyList<ThievingResult> All(GameData data, Skills skills, ModifierSet mods, int level, Func<GameObject, bool>? otherRequirements = null) =>
-        ActionCtx.Recipes(data, skills, "ThievingRecipe", Entity)
-            .Select(r => Calculate(data, r, mods, level, otherRequirements)).OrderBy(r => r.LevelRequired).ToList();
+    /// <param name="targets">Only calculate these primary targets. Same-area rolls still consider every eligible neighbour.</param>
+    public static IReadOnlyList<ThievingResult> All(GameData data, Skills skills, ModifierSet mods, int level,
+        Func<GameObject, bool>? otherRequirements = null, IReadOnlySet<string>? targets = null)
+    {
+        // Several NPCs can pickpocket the same neighbour. Its own roll ignores
+        // same-area loot and depends only on this table's level and modifiers.
+        var neighbours = new Dictionary<string, ThievingResult>(StringComparer.Ordinal);
+        ThievingResult Direct(GameObject target) => neighbours.TryGetValue(target.Id, out var cached) ? cached
+            : neighbours[target.Id] = Calculate(data, target, mods, level, sameArea: false);
+        return ActionCtx.Recipes(data, skills, "ThievingRecipe", Entity)
+            .Where(r => targets is null || targets.Contains(r.Id))
+            .Select(r => CalculateCore(data, r, mods, level, otherRequirements, Direct)).OrderBy(r => r.LevelRequired).ToList();
+    }
 
     /// <summary>The other recipes a same-area pickpocket at <paramref name="recipe"/> rolls: same location and type, unlocked at this level.</summary>
     public static IEnumerable<GameObject> SameAreaRecipes(GameData data, GameObject recipe, int level, Func<GameObject, bool>? otherRequirements = null)
@@ -53,7 +63,12 @@ public static class Thieving
     }
 
     public static ThievingResult Calculate(GameData data, GameObject recipe, ModifierSet mods, int level,
-        Func<GameObject, bool>? otherRequirements = null, bool sameArea = true)
+        Func<GameObject, bool>? otherRequirements = null, bool sameArea = true) =>
+        CalculateCore(data, recipe, mods, level, otherRequirements,
+            sameArea ? target => Calculate(data, target, mods, level, sameArea: false) : null);
+
+    private static ThievingResult CalculateCore(GameData data, GameObject recipe, ModifierSet mods, int level,
+        Func<GameObject, bool>? otherRequirements, Func<GameObject, ThievingResult>? direct)
     {
         var j = recipe.Json;
         string? category = ActionCtx.Str(j, "Category");
@@ -155,11 +170,11 @@ public static class Thieving
         double sameChance = Math.Clamp(sameQ.Total, 0, 1);
         var targets = new List<SameAreaTarget>();
         var sameItems = new Dictionary<string, (double PerHour, int Qty)>(StringComparer.Ordinal);
-        if (sameArea && sameChance > 0)
+        if (direct is not null && sameChance > 0)
         {
             foreach (var o in SameAreaRecipes(data, recipe, level, otherRequirements))
             {
-                var or = Calculate(data, o, mods, level, null, sameArea: false);
+                var or = direct(o);
                 targets.Add(new SameAreaTarget(o, or.Stats!));
                 double oSuccesses = or.AttemptsPerHour * or.SuccessChance;
                 if (oSuccesses <= 0) continue;
@@ -206,12 +221,14 @@ public static class Thieving
         return e[stages];
     }
 
+    internal static int FortuneQuantity(int quantity, double fortune) => (int)Math.Floor(quantity * (1 + fortune / 100));
+
     /// <summary>Average of floor(q × (1 + fortune/100)) for q uniform in [min, max].</summary>
     public static double AverageFortuneQuantity(int min, int max, double fortune)
     {
         if (max < min) max = min;
         double sum = 0;
-        for (int q = min; q <= max; q++) sum += Math.Floor(q * (1 + fortune / 100));
+        for (int q = min; q <= max; q++) sum += FortuneQuantity(q, fortune);
         return sum / (max - min + 1);
     }
 }
