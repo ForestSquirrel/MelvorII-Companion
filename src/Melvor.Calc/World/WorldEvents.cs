@@ -18,7 +18,7 @@ public enum EventKind { RateChange, Decision, Gap }
 /// <item>an input running out (<see cref="InputRunsOut"/>);</item>
 /// <item>lane events (<see cref="LaneEvent"/>: a crop grown, a harvest, a ranching tick), by lane id, then
 /// <see cref="InputAvailable"/> (what a lane brought lets a stalled activity run again);</item>
-/// <item>a joint combat target reaching its count (<see cref="TargetComplete"/>), then the goal being reached
+/// <item>Slayer completions in master order and joint combat targets reaching their counts (<see cref="TargetComplete"/>), then the goal being reached
 /// (<see cref="GoalReached"/>), so it sees the new level and the harvest;</item>
 /// <item>the offline cap (<see cref="OfflineCapReached"/>), an away period starting (<see cref="AwayStarts"/>),
 /// the player coming back (<see cref="SessionStarts"/>);</item>
@@ -203,6 +203,7 @@ public sealed record SessionStarts : WorldEvent
 /// <summary>Nothing can run and nothing is scheduled: the run ends short of its goal.</summary>
 public sealed record Stuck(string Why) : WorldEvent
 {
+    internal const string Limit = "too many events";
     public override EventKind Kind => EventKind.Decision;
     public override int Order => 10;
     public override string Key => Why;
@@ -231,7 +232,8 @@ public abstract record WorldGoal
     /// <summary>Only the main activity uses the target's search constraints. Suppliers use ordinary rows.</summary>
     public IReadOnlyList<PlanRow> Rows(IWorldRates rates, WorldSnapshot world, string key) => this switch
     {
-        Combat c => rates.TaskRows(world, c.Target),
+        Combat c => WorldSlayer.TaskRows(rates, world, c.Target),
+        SlayerGoal s => s.Fights(rates, world),
         PairedFights g => g.Fights(rates, world),
         _ => rates.Rows(world, key),
     };
@@ -243,6 +245,7 @@ public abstract record WorldGoal
         Technique t => $"technique:{t.Id}",
         Actions => "actions",
         Combat c => c.Target.Measure,
+        SlayerGoal s => s.Key,
         PairedFights => CombatLoop.GoalName,
         Made m => $"made:{m.Item}",
         _ => "goal",
@@ -287,6 +290,8 @@ public sealed record LoopOptions
     /// and an input lasts <c>⌊stock / cost per action⌋</c>. False: fractional actions, as today's planner.
     /// </summary>
     public bool WholeActions { get; init; }
+    /// <summary>One sample of future assignments. Absent for plans that only credit known tasks.</summary>
+    public SlayerDraws? Slayer { get; init; }
     /// <summary>Declared away periods, in run hours (sorted by start, not overlapping).</summary>
     public IReadOnlyList<AwayPeriod> Away { get; init; } = [];
     /// <summary>Offline progress stops after this long in a gap (see <see cref="OfflineCap.Hours"/>).</summary>

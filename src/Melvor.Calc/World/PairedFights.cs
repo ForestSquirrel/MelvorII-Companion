@@ -26,7 +26,7 @@ public sealed record PairedFights : WorldGoal
         {
             foreach (var target in Joint(searches[0], searches[1]))
                 if (!searches.Any(t => t.Style == target.Style && t.Stance == target.Stance && t.MinHit == target.MinHit &&
-                    t.Measure == target.Measure && t.Enemies.SetEquals(target.Enemies)))
+                    t.Measure == target.Measure && t.RequiresSlayer == target.RequiresSlayer && t.Enemies.SetEquals(target.Enemies)))
                     searches.Add(target);
         }
         Searches = searches;
@@ -77,7 +77,8 @@ public sealed record PairedFights : WorldGoal
         // The intersection can have a different best evade, damage or hit loadout. Keep
         // both objectives, even when their style, stance and set of enemies coincide.
         foreach (var t in new[] { a, b })
-            yield return new CombatTarget("joint", 1, t.Measure, enemies, a.Style ?? b.Style, a.Stance ?? b.Stance, t.MinHit);
+            yield return new CombatTarget("joint", 1, t.Measure, enemies, a.Style ?? b.Style, a.Stance ?? b.Stance, t.MinHit)
+                { RequiresSlayer = a.RequiresSlayer || b.RequiresSlayer };
     }
 
     // Both comparisons can pick any of the same loadouts, including one found for a different threshold.
@@ -125,7 +126,7 @@ public sealed record PairedFights : WorldGoal
         {
             double left = Left(w, t);
             if (left <= 1e-9) continue;
-            double rate = CombatSchedule.Rate(config, t.Target);
+            double rate = t.Target.RequiresSlayer && !WorldSlayer.Qualifies(w, row) ? 0 : CombatSchedule.Rate(config, t.Target);
             if (rate is > 0 and < double.PositiveInfinity) yield return (t, left, rate);
             if (Separate) yield break;
         }
@@ -138,7 +139,7 @@ public sealed record PairedFights : WorldGoal
         var focus = Ordered ? Tasks.FirstOrDefault(t => Left(w, t) > 1e-9) : null;
         foreach (var search in Searches)
         {
-            foreach (var row in rates.TaskRows(w, search))
+            foreach (var row in WorldSlayer.TaskRows(rates, w, search))
             {
                 if (row.FightConfig is not { } c) continue;
                 // The same enemy can have multiple stances and both normal and bank-supplied loadouts.
@@ -146,7 +147,7 @@ public sealed record PairedFights : WorldGoal
                 if (!seen.Add((row.RowId, variant))) continue;
                 // Only the choice of activity uses the normalized score. Never add unlike units to a counter.
                 double score = focus is null ? Rates(w, row).Sum(r => r.Rate / Math.Max(1, r.Task.Target.Need))
-                    : CombatSchedule.Rate(c, focus.Target);
+                    : focus.Target.RequiresSlayer && !WorldSlayer.Qualifies(w, row) ? 0 : CombatSchedule.Rate(c, focus.Target);
                 rows.Add(row with { Variant = variant, FightProgressPerHour = score, Unlocked = row.Unlocked && score is > 0 and < double.PositiveInfinity });
             }
         }

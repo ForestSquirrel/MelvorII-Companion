@@ -119,7 +119,7 @@ public sealed record WorldSnapshot
     /// Statistics: simple ones by id, keyed ones as "statistic|key" (kill counts per enemy, dungeon completions, …).
     /// </summary>
     public ImmutableSortedDictionary<string, double> Statistics { get; init; } = Empty<double>();
-    /// <summary>Projected gains per manual goal within a paired fight run. Empty on every real save.</summary>
+    /// <summary>Manual goals in a paired fight and partial kills awaiting Slayer credit. Empty on real saves.</summary>
     public ImmutableSortedDictionary<string, double> CombatProgress { get; init; } = Empty<double>();
 
     public static ImmutableSortedDictionary<string, T> Empty<T>() => ImmutableSortedDictionary.Create<string, T>(StringComparer.Ordinal);

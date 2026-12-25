@@ -8993,7 +8993,7 @@ button.sync-badge:focus-visible,
 .next-steps .screen-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; }
 .next-steps .screen-header .field { margin-left: auto; }
 .next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
-.next-enemy, .next-guild { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
+.next-enemy, .next-guild, .next-slayer { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
 .next-enemy .icon-picker { width: 12rem; }
 .next-enemy .ui-select { min-width: 6.5rem; }
 .next-enemy [data-help="next.measure"] .ui-select { min-width: 9rem; }
@@ -9009,6 +9009,25 @@ button.sync-badge:focus-visible,
 .next-guild-label { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0.4rem; margin-bottom: 0.15rem; }
 .next-guild-label span { margin-left: auto; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
 .next-guild-progress .planner-hint { margin: 0.15rem 0 0; }
+.next-slayer .next-guild-task { flex: 1 1 16rem; max-width: 24rem; }
+.next-slayer .ui-select { min-width: 11rem; }
+.next-slayer > .planner-hint { flex-basis: 100%; margin: 0; }
+.next-assignment { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem 0.85rem; flex-basis: 100%; border-left: 2px solid var(--accent); padding-left: 0.75rem; margin: 0.35rem 0 0.6rem; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+.next-assignment > img { width: 2.4rem; height: 2.4rem; object-fit: contain; }
+.next-assignment > div:first-of-type { flex: 1 1 16rem; max-width: 29rem; }
+.next-assignment-title, .next-slayer-gains { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.2rem 0.85rem; }
+.next-assignment-title span, .next-assignment-account div { color: var(--text-muted); font-size: 0.82rem; }
+.next-assignment-title strong:last-child { color: var(--accent); margin-left: auto; }
+.next-assignment progress { display: block; width: 100%; height: 0.48rem; accent-color: var(--accent); margin-top: 0.32rem; }
+.next-assignment-account { line-height: 1.5; margin-left: 0.65rem; }
+.next-slayer-outlook { margin-top: 0.85rem; font-size: 0.88rem; line-height: 1.45; }
+.next-slayer-outlook p { margin: 0.4rem 0; }
+.next-slayer-gains { font-variant-numeric: tabular-nums; }
+.next-draws { margin-top: 0.55rem; }
+.next-draws summary { cursor: pointer; color: var(--accent); }
+.next-draws ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 0.45rem 1.25rem; padding: 0; margin: 0.65rem 0; }
+.next-draws li { display: flex; align-items: center; gap: 0.4rem; }
+.next-draws li strong { margin-left: auto; font-variant-numeric: tabular-nums; }
 .next-ask-row .segmented { flex-wrap: wrap; }
 .next-track .planner-card-head h3 { min-width: 0; }
 .next-track .planner-card-head button { flex-shrink: 0; }

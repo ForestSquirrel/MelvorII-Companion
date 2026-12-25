@@ -1999,7 +1999,7 @@ export interface WorldEnemyRequest {
 
 /** A Next steps question about levels, combat goals, combat drops or a time budget. */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance" | "kills" | "task" | "drops";
+  mode: "goal" | "advance" | "kills" | "task" | "drops" | "slayer";
   skill?: string;
   targetLevel?: number;
   hours?: number;
@@ -2013,7 +2013,9 @@ export interface WorldPlanRequest {
   /** Single-enemy goals. Older named plans specify kills without a measure or count. */
   enemy?: string;
   kills?: number;
-  measure?: CombatMeasure;
+  /** For Slayer, count means additional assignments or an absolute wallet balance. */
+  masterId?: string;
+  measure?: CombatMeasure | SlayerMeasure;
   count?: number;
   minHit?: number;
   style?: string;
@@ -2030,6 +2032,55 @@ export interface WorldPlanRequest {
   combatSuppliers?: boolean;
 }
 
+export type SlayerMeasure = "tasks" | "coins" | "level";
+
+export interface WorldAssignment {
+  master: ObjectRef;
+  enemy?: ObjectRef;
+  progress: number;
+  length: number;
+  autoSlayer: boolean;
+  extended: boolean;
+  locked: boolean;
+  completed: number;
+  shared: ObjectRef[];
+  blocked: ObjectRef[];
+  draws: { enemy: ObjectRef; chance: number; locked: boolean }[];
+}
+
+export interface WorldAssignments {
+  level: number;
+  coins: number;
+  assignments: WorldAssignment[];
+}
+
+export interface WorldSlayerStatus {
+  assignment: WorldAssignment;
+  level: number;
+  coins: number;
+  measure: SlayerMeasure;
+  /** Lifetime assignments for this master, wallet balance or level. */
+  target: number;
+}
+
+export interface WorldSlayerPlan {
+  status: WorldSlayerStatus;
+  samples: number;
+  reachedChance?: number;
+  medianHours?: number;
+  exampleHours: number;
+  coinsGained: number;
+  xpGained: number;
+  kills: number;
+  supplies: PlanQuantity[];
+  minLength?: number;
+  maxLength?: number;
+  autoSelected?: boolean;
+  firstDrawHours?: number;
+  moreSteps?: boolean;
+  risk?: { enemy: string; deathsPerHour: number };
+}
+
 export interface WorldGuildTask {
   id: string;
   skill: ObjectRef;
@@ -2041,6 +2092,7 @@ export interface WorldGuildTask {
   max: number;
   openEnemies: number;
   searchLimit: number;
+  requiresSlayer?: boolean;
   /** Shared open enemies with compatible style and stance, before loadout search. */
   commonEnemies?: number;
   unavailable?: string;
@@ -2118,10 +2170,17 @@ export interface WorldStretch {
   fight?: WorldFight;
 }
 
+export interface WorldSlayerGain {
+  paidKills: number;
+  coins: number;
+  credits: { master: ObjectRef; progress: number }[];
+}
+
 export interface WorldFight {
   progress?: number;
   guildAdvances?: Record<string, number>;
   combatAdvances?: Record<string, number>;
+  slayer?: WorldSlayerGain;
   kills: number;
   supplies: PlanQuantity[];
   xp: { skill: ObjectRef; xp: number }[];
@@ -2132,6 +2191,7 @@ export interface WorldFight {
 /** Expected totals for a fight that supplies the goal or another activity. */
 export interface WorldLoot {
   target: PlanQuantity;
+  slayer?: WorldSlayerGain;
   kills: number;
   supplies: PlanQuantity[];
   xp: { skill: ObjectRef; xp: number }[];
@@ -2229,6 +2289,7 @@ export interface WorldPlanResult {
   /** Kill mode: the kills planned. */
   kills?: number;
   /** Absolute Guild progress on the starting save. The combat count is the amount left. */
+  slayer?: WorldSlayerPlan;
   guildTask?: WorldGuildTask;
   guildPair?: { tasks: WorldGuildTask[]; canShare: boolean; sharedHours: number };
   combatPair?: { goals: WorldPairGoal[]; canShare: boolean; sharedHours: number };
@@ -2262,6 +2323,7 @@ export interface WorldTrack {
   combatGoals?: WorldPairGoal[];
   combatStep?: WorldNext;
   combatFight?: WorldFight;
+  slayer?: WorldSlayerStatus;
   targetDrops?: number;
   dropsDone?: number;
   next?: string;

@@ -6,7 +6,10 @@ namespace Melvor.Calc.Planning;
 /// <see cref="MinHit"/> when set.
 /// </summary>
 public sealed record CombatTarget(string GoalId, double Need, string Measure, IReadOnlySet<string> Enemies, string? Style, string? Stance,
-    int? MinHit = null);
+    int? MinHit = null)
+{
+    public bool RequiresSlayer { get; init; }
+}
 
 /// <summary>
 /// A fight configuration: an enemy fought with a style, stance and loadout, and its rates per hour for every measure.
@@ -18,6 +21,7 @@ public sealed record CombatConfig(string Key, string EnemyId, string? Style, str
     double HitsPerHour, double EvadesPerHour, double Factor = 1)
 {
     public CombatHitRates? HitRates { get; init; }
+    public bool OnSlayerTask { get; init; }
 }
 
 /// <summary>Hours of one configuration and what it advances per goal id (in each goal's measure).</summary>
@@ -36,6 +40,7 @@ public static class CombatSchedule
 {
     public static bool Admits(CombatConfig c, CombatTarget t) =>
         t.Enemies.Contains(c.EnemyId)
+        && (!t.RequiresSlayer || c.OnSlayerTask)
         && (t.Style is null || t.Style == c.Style)
         && (t.Stance is null || t.Stance == c.Stance)
         && (t.MinHit is null || t.MinHit == c.MinHit || c.HitRates is not null);

@@ -13,7 +13,11 @@ public sealed record TrainingTarget(GameObject Enemy, GameObject? Area, IReadOnl
 /// the full (simulated) search; <see cref="Top"/>: how many spots to return.
 /// </summary>
 public sealed record TrainingInput(OptimizerInput Template, TrainingObjective Objective, IReadOnlyList<TrainingTarget> Targets,
-    int Simulate = 12, int Top = 5);
+    int Simulate = 12, int Top = 5)
+{
+    /// <summary>For a world plan only real assignments pay, including every master on the same enemy.</summary>
+    public bool UseAssignments { get; init; }
+}
 
 /// <summary>
 /// One place to train: the enemy, its best loadout for the objective (simulated) and the runner-up, the objective's
@@ -182,7 +186,7 @@ public static class CombatTrainer
     {
         var tpl = input.Template;
         bool isSlayer = input.Objective.Skills.Contains(TrainingObjective.Slayer);
-        var targets = isSlayer && t.Masters.Count > 0
+        var targets = isSlayer && !input.UseAssignments && t.Masters.Count > 0
             ? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [t.Enemy.Id] = [t.Masters[0]] }
             : tpl.SlayerTargets;
         return (tpl.SlayerTask && !isSlayer, targets);

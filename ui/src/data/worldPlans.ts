@@ -112,7 +112,16 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const ra = a.request;
   const rb = b.request;
   if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
-  if (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel)
+  const saGoal = a.result.slayer?.status;
+  const sbGoal = b.result.slayer?.status;
+  if (saGoal && sbGoal) {
+    if (ra.masterId !== rb.masterId || saGoal.measure !== sbGoal.measure || saGoal.target !== sbGoal.target)
+      out.push(`The Slayer goals differ (${a.result.skillName} vs ${b.result.skillName}).`);
+    const task = (s: typeof saGoal) => `${s.assignment.enemy?.name ?? "No assignment"} (${s.assignment.progress}/${s.assignment.length})`;
+    if (task(saGoal) !== task(sbGoal)) out.push(`The assignment changed from ${task(saGoal)} to ${task(sbGoal)}.`);
+    if (saGoal.coins !== sbGoal.coins)
+      out.push(`The balance changed from ${formatNumber(saGoal.coins)} to ${formatNumber(sbGoal.coins)} Slayer coins.`);
+  } else if (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel)
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
   const fight = (p: NamedPlan) => p.result.combatPair
     ? p.result.combatPair.goals.filter((g) => g.combat).map((g) => g.name).join(" + ")

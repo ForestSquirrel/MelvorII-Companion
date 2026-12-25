@@ -92,12 +92,15 @@ internal sealed partial class SimView
         private string? _key;
         internal string Key => _key ??= WorldFightSearch.GearKey(_context.Input);
 
-        internal TaskSearch(SimView view, GameObject enemy, GameObject? area, PlanLoadoutDto settings)
+        internal TaskSearch(SimView view, GameObject enemy, GameObject? area, PlanLoadoutDto settings,
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null)
         {
             _view = view;
             var s = settings.Normalized();
             _context = view.PrepareOptimizer(new OptimizeRequest(enemy.Id, null, "owned", false, view.LockedSlotPins(), null, null, null,
                 s.Prayers, s.Imbuement, s.NonConsumableToolbelt), enemy, area);
+            if (tasks is not null)
+                _context = _context with { Input = _context.Input with { SlayerTask = false, SlayerTargets = tasks } };
         }
 
         internal TaskGear Find(GameObject enemy, GameObject? area, Action<OptimizerProgress>? progress, CancellationToken cancel,
@@ -123,6 +126,11 @@ internal sealed partial class SimView
             else
             {
                 alternatives["kills"] = Gear(WorldFightSearch.Faster(result, "kills"));
+                if (input.SlayerTargets?.ContainsKey(enemy.Id) == true)
+                {
+                    alternatives["slayerCoins"] = Gear(WorldFightSearch.Faster(result, "slayerCoins"));
+                    alternatives["slayerXp"] = Gear(WorldFightSearch.Faster(result, "slayerXp"));
+                }
                 alternatives["damage"] = Gear(WorldFightSearch.Faster(result, "damage"));
                 if (exploreEvades) alternatives["evades"] = Gear(WorldFightSearch.Faster(result, "evades"));
             }

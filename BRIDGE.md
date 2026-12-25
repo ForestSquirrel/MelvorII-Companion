@@ -111,11 +111,12 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with today's planner, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals (`goals`, else generated). `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
+| `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, one or two combat Mastery Guild tasks, a combat drop goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an unrestricted kill, damage or evade goal, one or two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -164,13 +165,64 @@ Style, stance and minimum damage cannot be established from the per-enemy counte
 For these estimates `combat.trackingNote` explains why `tracking` is false. Any previous
 tracker stays active. Opening a named result also leaves tracking unchanged.
 
+### Next steps and Slayer assignments
+
+`GET /api/world/slayer` reads the save for the picker. Each active assignment includes its
+master and enemy, progress, length, extension, Auto Slayer, current access, completed count,
+other masters sharing this enemy, blocks and the next draw probabilities. Repeated entries
+add their probability to the same enemy. An inaccessible enemy can still be drawn.
+
+Send `{"mode":"slayer","masterId":"MelvorBase:Allevia","measure":"tasks","count":2}`
+to finish the current assignment and one more at Allevia. Use an active master from the picker.
+
+| Measure | Target in the request | Target in `slayer.status` |
+|---|---|---|
+| `tasks` (default) | Positive `count` of additional completions, default 1 | Lifetime completions at that master |
+| `coins` | Positive `count` for the desired wallet balance | The same balance |
+| `level` | `targetLevel` from 1 through 120 | The same level |
+
+The plan accepts one master and one measure. It cannot be combined with a second goal,
+`then`, an enemy, or style and stance overrides. Set `freeInputs` to skip restocking.
+Otherwise the route spends bank supplies and can gather, make or buy more. The forecast
+uses current access, gear and combat rates throughout. It assumes the player follows
+each draw and does not buy rerolls, extensions or blocks.
+
+- `bestHours` uses the requested luck percentile. `slayer.samples` is 1 for a known
+  assignment with fixed progress. Random cases use at least 128 reproducible samples,
+  with equal representation per entry on the first draw. `slayer.reachedChance` is the
+  fraction finishing, including blocked paths in the denominator. `medianHours` and
+  `bestHours` are absent when the corresponding percentile falls short. If the event
+  limit interrupts the calculation, `samples` is 0 and there is no chance estimate.
+- `stretches` shows up to 32 steps from a single example at the selected percentile,
+  or a successful example when that percentile is unreachable but some paths finish.
+  `slayer.moreSteps` indicates a preview. The example's hours, kills, XP, coins, combat
+  supplies and highest simulated death rate (`risk`, when positive) cover the full
+  example. The example may end early when every route stops. `firstDrawHours`,
+  `autoSelected`, `minLength` and `maxLength` describe the first completion when applicable.
+- `fight.slayer` and `loot.slayer` report `paidKills`, coins and per-master progress when a
+  kill pays. Combat rates can split a kill across two steps. The step that finishes the
+  kill receives the credit. Each step's `xp` includes any Slayer XP earned.
+  A shared kill pays each eligible master. A double on the last kill pays
+  both points. Ordinary combat plans give credit through the current assignments and
+  wait for a save to establish the next ones.
+- `GET /api/world/track` returns the observed `slayer` status and the current
+  `combatStep` and `combatFight`. It reforecasts from actual progress and the wallet
+  on each save. Spending coins can increase the time left. A reroll earns no completion.
+  A completed draw can give the same enemy again. Already satisfied, incomplete and
+  unreachable requests leave the previous tracker in place.
+
 ### Next steps and combat Mastery Guild tasks
 
 Send `{"mode":"task","taskId":"MelvorBase:StrengthTask78"}` to `POST /api/world/plan`. A named plan
 keeps the ID. Each run reads the current save, resolves the target and selects eligible enemies
 from the task definition. Supplying manual combat overrides with the task returns HTTP 400.
 The picker includes blocked tasks so the client can show `unavailable`. Examples include active
-prayer costs, a Slayer assignment, a dungeon-only fight or no matching enemy in an open area.
+prayer costs, a dungeon-only fight or no matching enemy in an open area.
+
+For `requiresSlayer` tasks, `openEnemies` and `commonEnemies` include only active assignments
+meeting the enemy and area restrictions. The requested combat style still applies. If all
+matching assignments finish before the Guild task does, the plan reports the shortfall.
+Following uses the actual Guild counter and checks new assignments on each save.
 
 - `guildTask` in the result captures the starting `progress` and `max`. Each linked tier takes
   the greater of its own and the previous tier's progress, capped at its maximum. A completed

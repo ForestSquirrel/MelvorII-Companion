@@ -52,6 +52,8 @@ internal static class WorldFightSearch
             "damage" => c.Run.EnemyHpDamagePerHour,
             "evades" => c.Run.EvadesPerHour,
             "hits" => c.Run.BigHitsPerHour,
+            "slayerCoins" => c.Run.Slayer.Sum(r => r.Coins * (1 + r.DoubleChance)) * c.Run.KillsPerHour,
+            "slayerXp" => c.Run.Slayer.Sum(r => r.Xp * (1 + r.DoubleChance)) * c.Run.KillsPerHour,
             _ => c.Run.KillsPerHour,
         };
         var first = result.Best.FirstOrDefault();

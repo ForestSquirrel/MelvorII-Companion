@@ -193,4 +193,39 @@ public class GuildCombatTests
             Assert.Equal(done.Info.Max, done.Info.Progress);
         }
     }
+
+    [GameDataFact]
+    public void On_task_damage_needs_an_active_assignment_in_range_and_the_games_combat_style()
+    {
+        const string master = "MelvorBase:Kuren", enemy = "MelvorBase:JackOLantern";
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var mastery = Mastery(lk);
+        var tasks = new WorldCombatTasks(lk, mastery);
+        var assigned = mastery.CombatTasks().Values.Where(t => t.Fight.RequiresSlayer).ToList();
+        Assert.Equal(54, assigned.Count);
+        Assert.All(assigned, t =>
+        {
+            Assert.Null(t.Unsupported);
+            Assert.Equal("damage", t.Fight.Measure);
+            Assert.Contains(t.Fight.Style, new[] { "MelvorBase:Melee", "MelvorBase:Ranged", "MelvorBase:Magic" });
+            Assert.Contains("while on a slayer task", mastery.CombatGoal(t.Counter.TaskId)!.Unplanned);
+        });
+        var empty = new WorldSnapshot();
+        var active = empty with { SlayerTasks = empty.SlayerTasks.Add(master, new(master, enemy, 15, 13, false, false, [])) };
+        var options = tasks.Unfinished(active).ToDictionary(t => t.Id);
+        foreach (var t in assigned)
+        {
+            var info = options[t.Counter.TaskId];
+            Assert.True(info.RequiresSlayer);
+            Assert.Equal(t.Fight.Enemies.Contains(enemy) ? 1 : 0, info.OpenEnemies);
+            Assert.Equal(info.OpenEnemies == 0, info.Unavailable is not null);
+        }
+        var pick = assigned.First(t => options[t.Counter.TaskId].OpenEnemies == 1);
+        var req = new WorldPlanRequestDto("task", TaskId: pick.Counter.TaskId);
+        var target = tasks.Resolve(active, req).Goal.Target;
+        Assert.True(target.RequiresSlayer);
+        Assert.Equal(pick.Fight.Style, target.Style);
+        var finished = active with { SlayerTasks = active.SlayerTasks.SetItem(master, active.SlayerTasks[master] with { Progress = 15 }) };
+        Assert.Throws<InvalidOperationException>(() => tasks.Resolve(finished, req));
+    }
 }

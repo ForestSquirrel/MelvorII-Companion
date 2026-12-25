@@ -29,6 +29,8 @@ public static class WorldCombat
     /// <summary>A combat Guild task has its own counter and can admit several enemies.</summary>
     public const string TaskPrefix = "task:";
 
+    public const string SlayerPrefix = "slayer:";
+
     /// <summary>A pair containing at least one manual combat goal. The key does not identify a single enemy.</summary>
     public const string PairPrefix = "pair:";
 
@@ -49,7 +51,7 @@ public static class WorldCombat
     /// </summary>
     public static string? Counter(CombatTarget target)
     {
-        if (target.Style is not null || target.Stance is not null || target.MinHit is not null) return null;
+        if (target.RequiresSlayer || target.Style is not null || target.Stance is not null || target.MinHit is not null) return null;
         return target.Measure switch
         {
             "kills" => CombatFight.Entity + "EnemyKilled",
@@ -64,7 +66,8 @@ public static class WorldCombat
         w.Statistics.GetValueOrDefault(CombatFight.Entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item);
 
     public static bool IsTarget(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ||
-        key.StartsWith(TaskPrefix, StringComparison.Ordinal) || key.StartsWith(PairPrefix, StringComparison.Ordinal);
+        key.StartsWith(TaskPrefix, StringComparison.Ordinal) || key.StartsWith(PairPrefix, StringComparison.Ordinal) ||
+        key.StartsWith(SlayerPrefix, StringComparison.Ordinal);
 
     public static string? Entity(string key) => IsTarget(key) || key.StartsWith(DropPrefix, StringComparison.Ordinal)
         ? Hitpoints : Skills.FirstOrDefault(s => s.Key == key).Entity;
@@ -108,7 +111,7 @@ public static class WorldCombat
             if (target is not null)
             {
                 var config = f.Config(f.Loadout ?? row.RowId, f.Style ?? target.Style, f.Stance ?? target.Stance, target.MinHit)
-                    with { HitRates = f.HitRates };
+                    with { HitRates = f.HitRates, OnSlayerTask = f.Slayer.Count > 0 };
                 double perHour = CombatSchedule.Rate(config, target);
                 if (!(perHour is > 0 and < double.PositiveInfinity)) return;
                 // The default and stocked variants keep their stable names. Extra loadouts for
@@ -126,10 +129,11 @@ public static class WorldCombat
         if (!(f.KillsPerHour is > 0 and < double.PositiveInfinity)) return null;
         var others = f.XpPerHour.Where(kv => kv.Key != Hitpoints && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         return new PlanRow(EnemyPrefix + f.EnemyId, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
-            f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour, f.Gives.Where(kv => kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
+            f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour, f.Gives.Where(kv => kv.Value > 0 && kv.Key != CombatEngine.SlayerCoins).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
             f.Costs, variant)
         {
             XpTo = others,
+            Slayer = f.Slayer, FightArea = f.FightArea,
             EnemyId = f.EnemyId,
             Eats = f.FoodHp is { PerHour: > 0 } food ? food : null,
         };
@@ -157,7 +161,7 @@ public static class WorldCombat
             spot.Gives ?? new Dictionary<string, double>(), spot.Costs ?? new Dictionary<string, double>(), variant)
         {
             XpTo = others,
-            EnemyId = spot.EnemyId,
+            EnemyId = spot.EnemyId, Slayer = spot.Slayer, FightArea = spot.FightArea,
             Eats = spot.FoodHp is { PerHour: > 0 } f ? f : null,
         };
     }

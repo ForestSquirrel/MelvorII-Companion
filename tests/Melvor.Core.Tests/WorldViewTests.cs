@@ -375,4 +375,55 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.Equal(r.BestHours!.Value, tracked.PlanHours!.Value, 6);
         Assert.Throws<InvalidOperationException>(() => w.Start(new WorldPlanRequestDto("kills", Enemy: "MelvorBase:NoSuchEnemy", Kills: 1)));
     }
+
+    [SaveFact]
+    public void Slayer_requests_start_at_the_saved_assignment_and_an_already_met_target_preserves_tracking()
+    {
+        var (world, watch) = Setup();
+        using var _ = watch;
+        var current = watch.Current!;
+        var list = world.SlayerAssignments();
+        Assert.Equal(current.Header.SlayerCoins, list.Coins);
+        var tasks = Melvor.Core.Saves.SlayerReader.ReadSlayerTasks(current);
+        foreach (var a in list.Assignments)
+        {
+            var t = tasks.Single(t => t.MasterId == a.Master.Id);
+            Assert.Equal(t.EnemyId, a.Enemy?.Id);
+            Assert.Equal(t.Length - t.Progress, a.Length - a.Progress);
+            Assert.Equal(t.Extended, a.Extended);
+            Assert.Equal(t.AutoSlayer, a.AutoSlayer);
+            Assert.DoesNotContain(a.Draws, d => t.BlockedEnemies.Contains(d.Enemy.Id));
+            if (a.Draws.Count > 0) Assert.Equal(1, a.Draws.Sum(d => d.Chance), 9);
+        }
+        Assert.Throws<InvalidOperationException>(() => world.Start(new("slayer", MasterId: "unknown")));
+        var pick = list.Assignments.Where(a => !a.Locked).MinBy(a => a.Length - a.Progress);
+        if (pick is null) return;
+        var req = new WorldPlanRequestDto("slayer", MasterId: pick.Master.Id, Count: 1, Measure: "tasks");
+        foreach (var bad in new[] { req with { Count = 0 }, req with { Measure = "level" }, req with { Measure = "damage" },
+            req with { TaskId = "other" }, req with { Enemy = pick.Enemy?.Id }, req with { Mode = "task" } })
+            Assert.Throws<InvalidOperationException>(() => world.Start(bad));
+        var answer = Wait(world, world.Start(req));
+        var plan = Assert.IsType<WorldSlayerPlanDto>(answer.Slayer);
+        Assert.Equal(pick.Completed + 1, plan.Status.Target);
+        Assert.Equal(list.Coins, plan.Status.Coins);
+        Assert.Equal(pick.Enemy?.Id, plan.Status.Assignment.Enemy?.Id);
+        if (answer.Reached)
+        {
+            Assert.True(answer.Tracking);
+            Assert.True(plan.CoinsGained > 0);
+            Assert.True(plan.XpGained > 0);
+            Assert.Equal(plan.CoinsGained, answer.Stretches.Sum(s => s.Fight?.Slayer?.Coins ?? 0), 6);
+            Assert.True(plan.Kills <= pick.Length - pick.Progress + 1e-7);
+            Assert.Equal(pick.Progress, world.Track().Slayer!.Assignment.Progress);
+            Assert.Equal(pick.Master.Id, world.Track().Slayer!.Assignment.Master.Id);
+            Assert.Equal(answer.BestHours, world.Track().PlanHours);
+        }
+        var previous = world.Track();
+        var done = Wait(world, world.Start(req with { Measure = "level", Count = null, TargetLevel = list.Level }));
+        Assert.True(done.Reached);
+        Assert.Equal(0d, done.BestHours);
+        Assert.False(done.Tracking);
+        Assert.Equal(previous, world.Track());
+        Assert.DoesNotContain("Infinity", JsonSerializer.Serialize(answer, JsonSerializerOptions.Web));
+    }
 }

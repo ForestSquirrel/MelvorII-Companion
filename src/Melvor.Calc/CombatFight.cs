@@ -43,6 +43,8 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatHitRates? HitRates { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
 }
 
 /// <summary>Player damage events grouped by enemy HP actually lost, after ward and overkill.</summary>
@@ -76,7 +78,10 @@ public sealed record FightResult(
 }
 
 /// <summary>Measured in the seeded run with current gear. Used to shortlist enemies, never as an optimized loadout.</summary>
-public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPerHour, CombatHitRates? Hits);
+public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPerHour, CombatHitRates? Hits)
+{
+    public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+}
 
 /// <summary>
 /// Combat calculator: player and enemy stats from <see cref="CombatModel"/>, then the fight run tick by tick
@@ -538,7 +543,7 @@ public static class CombatFight
             t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.ExpectedDrops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
-            { HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null };
+            { HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards };
     }
 
     /// <summary>
@@ -620,7 +625,7 @@ public static class CombatFight
             EnemyHitChance = t.EnemyAttacks > 0 ? (double)t.EnemyHits / t.EnemyAttacks : 0,
             EnemyAttacksPerHour = t.EnemyAttacks / h,
             Measures = new FightMeasures(t.EnemyHpDamage / h, (t.EnemyAttacks - t.EnemyHits) / h,
-                t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null),
+                t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null) { Slayer = engine.SlayerRewards },
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
             FoodPerHour = t.FoodEaten / h,

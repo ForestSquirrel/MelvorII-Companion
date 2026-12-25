@@ -225,6 +225,8 @@ public sealed record TrackerOptions
     public Func<SaveLanes>? Lanes { get; init; }
     /// <summary>A fight with the observed loadout. Never runs a training spot or equipment search.</summary>
     public Func<WorldSnapshot, CombatActivity, ObservedFight?>? Fight { get; init; }
+    /// <summary>Re-read blocks, access and the available masters when a new save arrives.</summary>
+    public Func<WorldSnapshot, IReadOnlyDictionary<string, SlayerPool>>? SlayerPools { get; init; }
     /// <summary>True when the host already counted equipped consumables in observed bank quantities.</summary>
     public bool Stocked { get; init; }
 
@@ -283,6 +285,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public int Searches { get; private set; }
     public bool Complete => _base is { } current && Met(current.World);
     public WorldGoal.Combat? CombatGoal => goal as WorldGoal.Combat;
+    public SlayerGoal? AssignmentGoal => goal as SlayerGoal;
+    public SlayerForecast? Forecast { get; private set; }
     public IReadOnlyDictionary<string, double>? PairDone => goal is PairedFights tasks && _base is { } current
         ? tasks.Tasks.ToDictionary(t => t.Target.GoalId, t => PairCount(t, current.World), StringComparer.Ordinal) : null;
     public CombatTarget? CombatTarget => CombatGoal?.Target;
@@ -333,22 +337,31 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         Replay();
     }
 
-    private double PlanHours => Complete ? 0 : _tree?.HoursAt(_search.Luck) ?? Hours(_run!);
+    private double PlanHours => Complete ? 0 : Forecast?.Hours ?? _tree?.HoursAt(_search.Luck) ?? Hours(_run!);
 
     /// <summary>The first plan, searched from the first save.</summary>
     public SyncReport Start(Observation first)
     {
         Begin(first);
-        var s = Solve(first.World);
-        Keep(s.Steps, s.Tree);
+        if (goal is SlayerGoal) Replay();
+        else
+        {
+            var s = Solve(first.World);
+            Keep(s.Steps, s.Tree);
+        }
         return new SyncReport(first.World.Time, 0, [], Next(), true, true, null, PlanHours);
     }
 
     /// <summary>Starts from a plan already searched from <paramref name="first"/> (no second search).</summary>
-    public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps, BranchTree? tree = null)
+    public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps, BranchTree? tree = null, SlayerForecast? forecast = null)
     {
         Begin(first);
-        Keep(steps, tree);
+        if (goal is SlayerGoal && forecast is not null)
+        {
+            Forecast = forecast;
+            _run = forecast.Example;
+        }
+        else Keep(steps, tree);
         return new SyncReport(first.World.Time, 0, [], Next(), false, false, null, PlanHours);
     }
 
@@ -460,9 +473,36 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 Compare(f, ranch ? "ranching" : "farming", ranch ? RanchLane.LaneId : "plots", new TimeSpent(dt - passiveOffline, passiveOffline), true);
             }
 
-        // A real completion can come on either side of the estimate. The same save may settle both tasks.
+        bool assignmentChanged = false;
+        bool walletSpent = false;
+        if (goal is SlayerGoal slayer)
+        {
+            var old = b.SlayerTasks.GetValueOrDefault(slayer.Master);
+            var current = w.SlayerTasks.GetValueOrDefault(slayer.Master);
+            double finished = slayer.Completed(w) - slayer.Completed(b);
+            string rerolled = "MelvorBase:SlayerMasterTasksRerolled|" + slayer.Master;
+            bool reroll = w.Statistics.GetValueOrDefault(rerolled) > b.Statistics.GetValueOrDefault(rerolled);
+            assignmentChanged = finished > 0 || reroll || old?.EnemyId != current?.EnemyId || old?.Length != current?.Length
+                || old?.Progress > current?.Progress || old?.AutoSlayer != current?.AutoSlayer || old?.Extended != current?.Extended
+                || !(old?.BlockedEnemies ?? []).SequenceEqual(current?.BlockedEnemies ?? []);
+            if (finished > 0)
+                list.Add(new Interrupt(InterruptKind.Milestone, dt, $"completed {finished:N0} assignment{(finished == 1 ? "" : "s")} for {Local(slayer.Master)}"));
+            if (assignmentChanged)
+            {
+                string assignment = current?.EnemyId is { } id ? $"{Local(id)} ({current.Progress}/{current.Length})" : "no active task";
+                list.Add(new Interrupt(InterruptKind.Resolution, dt, $"{Local(slayer.Master)}{(reroll ? " rerolled" : "")} · {assignment}"));
+            }
+            walletSpent = SlayerGoal.Balance(w) < SlayerGoal.Balance(b);
+            if (walletSpent)
+                list.Add(new Interrupt(InterruptKind.Resolution, dt, $"Slayer coin balance is now {SlayerGoal.Balance(w):N0}"));
+        }
         bool pairDecision = false;
+        // Check the known fights and supply steps. Never diagnose a deviation by comparing the live
+        // enemy with a sampled future draw, even if a save spans multiple expected completions.
         double planTime = dt;
+        if (goal is SlayerGoal && planned.Events.FirstOrDefault(e => e.Event is SlayerCompleted) is { } draw)
+            planTime = Math.Min(dt, Math.Max(0, draw.Hours - 1e-8));
+        // A real completion can come on either side of the estimate. The same save may settle both tasks.
         if (goal is PairedFights pair)
         {
             foreach (var task in pair.Tasks)
@@ -495,6 +535,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             _steps = [];
             _points = [];
             _run = new WorldRun(w, w, [], [], true, 0);
+            Forecast = null;
             return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), Next(), false, false, null, 0);
         }
 
@@ -526,7 +567,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (obs.Entity == _entity && !same && responses.Select(d => d.Next)
             .LastOrDefault(s => s is not null && obs.RowId == s.RowId && (obs.Variant is null || obs.Variant == s.Variant)) is { } next)
             list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {next.Name} as planned"));
-        else if (pairDecision) { } // The route after this decision is computed below from the new counters and inventory.
+        else if (pairDecision || assignmentChanged) { } // The route after this decision is computed below from the new counters and inventory.
         else if (obs.Entity is null && (stalled || response?.OnReturn == true)) { }
         else if (same && (stalled || response is not null || (obs.Entity == _entity &&
             observed?.Remaining.Miss?.Windows.Any(v => v.RowId == obs.RowId && v.From <= dt) == true))) { }
@@ -568,7 +609,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // The plan's decision events since the last save that really fired.
         int level = ExperienceTable.LevelFromXp(Value(w.Xp, _entity), Planner.LevelCap);
-        foreach (var e in planned.Events.Where(e => e.Hours > 1e-9 && e.Hours <= dt + 1e-9 && e.Event.Kind == EventKind.Decision))
+        double through = goal is SlayerGoal ? planTime : dt;
+        foreach (var e in planned.Events.Where(e => e.Hours > 1e-9 && e.Hours <= through + 1e-9 && e.Event.Kind == EventKind.Decision))
         {
             string? what = e.Event switch
             {
@@ -633,7 +675,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             .ToHashSet(StringComparer.Ordinal);
         // Only while on the plan's activity: off it, the activity deviation already says why its items moved differently.
         bool onPlan = !list.Any(i => i.Kind == InterruptKind.Deviation && i.What.StartsWith("doing ", StringComparison.Ordinal));
-        if (reads.Count > 0 && onPlan && (targetEnemy is null || combat is not null))
+        if (!assignmentChanged && reads.Count > 0 && onPlan && (targetEnemy is null || combat is not null))
         {
             var atNow = combat is null ? Project(dt, responses) : null;
             foreach (var item in reads.Order(StringComparer.Ordinal))
@@ -706,7 +748,16 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         var devs = list.Where(i => i.Kind == InterruptKind.Deviation).Select(i => i.What).Order(StringComparer.Ordinal).ToList();
         string devKey = string.Join("|", devs);
         // One search is enough when a deviation and the end of the forecast coincide.
-        if (!Complete && (pairDecision || due || (devs.Count > 0 && devKey != _deviation)))
+        if (goal is SlayerGoal)
+        {
+            var oldStep = planned.Stretches.FirstOrDefault(s => s.Running);
+            var after = _run?.Stretches.FirstOrDefault(s => s.Running);
+            switched = (oldStep?.RowId, oldStep?.Variant, oldStep?.FightLoadout) != (after?.RowId, after?.Variant, after?.FightLoadout);
+            replanned = assignmentChanged || walletSpent || switched || due || devs.Count > 0;
+            if (due) _reviewedAt = w.Time;
+            if (replanned) why = "Updated the forecast from the saved assignments, inventory and Slayer coin balance.";
+        }
+        else if (!Complete && (pairDecision || due || (devs.Count > 0 && devKey != _deviation)))
         {
             replanned = true;
             if (due) _reviewedAt = w.Time;
@@ -750,6 +801,15 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private void Replay()
     {
         var w = _base!.World;
+        if (goal is SlayerGoal slayer)
+        {
+            if (_o.SlayerPools is { } pools)
+                _search = _search with { Loop = _search.Loop with { Slayer = new SlayerDraws(pools(w)) } };
+            Searches++;
+            Forecast = SlayerForecast.Solve(w, rates, slayer, _search);
+            _run = Forecast.Example;
+            return;
+        }
         (_run, _points) = HorizonSearch.Evaluate(w, rates, upgrades, skillKey, Remaining(w), policy, _steps, _search.Loop);
     }
 
@@ -876,6 +936,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
         WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
         WorldGoal.Combat c => Count(w) >= c.Total,
+        SlayerGoal s => s.Met(w),
         PairedFights tasks => tasks.Tasks.All(t => PairCount(t, w) >= t.Total),
         WorldGoal.Made when TargetDrops is { } quantity => Count(w) >= quantity,
         _ => false,

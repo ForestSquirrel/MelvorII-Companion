@@ -17,6 +17,10 @@ public interface IWorldRates
     /// <summary>Fights searched for a particular combat task, including its style and hit threshold.</summary>
     IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => [];
 
+    /// <summary>A cancellable search for a fight encountered while sampling future assignments.</summary>
+    IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel)
+        => TaskRows(world, target);
+
     /// <summary>Use the saved timed bonus of the activity being checked. Ordinary plans keep their usual rates.</summary>
     IWorldRates ForObservation(string entity) => this;
 
@@ -31,6 +35,12 @@ public interface IWorldRates
 
     /// <summary>Upgrades, openables and shop purchases that give the item, checked against the player in <paramref name="world"/>.</summary>
     IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => [];
+
+    /// <summary>
+    /// With the setup fixed at the start of a Slayer forecast, which levels determine the supplier rows
+    /// and recipe lists? Return null if these also depend on inventory, exact XP or other moving inputs.
+    /// </summary>
+    string? SupplyLevels(WorldSnapshot world) => null;
 }
 
 /// <summary>
@@ -44,14 +54,16 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
         .Where(x => x.Entity is not null).GroupBy(x => x.Entity!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.Ordinal);
     // The Planner simulates a fixed setup once. Reuse its fights across rollouts and level changes.
     private readonly Dictionary<string, IReadOnlyList<PlanRow>> _drops = new(StringComparer.Ordinal);
-    private readonly Dictionary<CombatTarget, IReadOnlyList<PlanRow>> _tasks = [];
+    private readonly Dictionary<(CombatTarget Target, string Enemies), IReadOnlyList<PlanRow>> _tasks = [];
+    private static readonly IReadOnlySet<string> NoEnemies = new HashSet<string>();
 
     public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => TaskRows(target, null, default);
 
     public IReadOnlyList<PlanRow> TaskRows(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel)
     {
         // A replan can change the remaining amount without changing which loadouts qualify.
-        var key = target with { Need = 0 };
+        // Redraws can recreate an equivalent set with a different object identity.
+        var key = (target with { Need = 0, Enemies = NoEnemies }, string.Join("|", target.Enemies.Order(StringComparer.Ordinal)));
         return _tasks.TryGetValue(key, out var rows) ? rows : _tasks[key] = WorldCombat.TaskRows(rates, target, progress, cancel);
     }
 

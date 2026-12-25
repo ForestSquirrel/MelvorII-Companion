@@ -40,11 +40,18 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) => For(world).Recipes(itemId, world);
 
+    // Same dependency as PlannerView.Rates.Recipes. WorldSnapshot.Xp is sorted by entity.
+    public string SupplyLevels(WorldSnapshot world) => string.Join('|', world.Xp.Select(p =>
+        $"{p.Key}/{Melvor.Core.Saves.ExperienceTable.LevelFromXp(p.Value.Value)}"));
+
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) => For(world).Rows(world, skillKey);
 
     public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => For(world).TaskRows(world, target);
+
+    public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
+        For(world).TaskRows(target, progress, cancel);
 
     internal void PrepareTask(WorldSnapshot world, CombatTarget target, Action<string, int, int> progress, CancellationToken cancel) =>
         For(world).TaskRows(target, progress, cancel);

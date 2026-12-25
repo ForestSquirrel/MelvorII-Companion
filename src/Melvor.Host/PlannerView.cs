@@ -1133,7 +1133,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return reachable
                 .Select(e => bestFor.Contains(e.Id) || searched.Contains(e.Id) ? Best(e) : new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
                     e.XpBySkill ?? new Dictionary<string, double>(),
-                    Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood())))
+                    Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood()))
+                { Slayer = e.Measures?.Slayer ?? [], FightArea = lk.Locations.AreasOf(e.Id).FirstOrDefault()?.Id })
                 .ToList();
 
             // The enemy's rates with the best loadout you own (searched once per enemy and combat setup).
@@ -1244,13 +1245,17 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food))
             {
                 EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour,
-                Stance = stance, HitRates = run.HitRates,
+                Stance = stance, HitRates = run.HitRates, Slayer = run.Slayer, FightArea = sim.Target(e.Id)?.Area?.Id,
                 Style = lk.Data.Get("AttackStance", stance) is { } st ? Melvor.Calc.ActionCtx.Str(st.Json, "CombatStyle") : null,
             };
 
             static Dictionary<string, double> Zero(IEnumerable<ItemRateDto> rates) =>
                 rates.GroupBy(r => r.Item.Id).ToDictionary(g => g.Key, _ => 0.0, StringComparer.Ordinal);
         }
+
+        private readonly IReadOnlyDictionary<string, IReadOnlyList<string>>? _assignments =
+            world?.SlayerTasks.Values.Where(t => t.Progress < t.Length).SlayerTaskEnemies()
+                .ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToArray(), StringComparer.Ordinal);
 
         private SimView.TaskSearch? _taskSearch;
         private sealed record TaskChoice(string Key, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Best,
@@ -1261,7 +1266,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             FindFights(enemyIds, style, stance, damage, progress, cancel, minHit, null);
 
         public IReadOnlyList<PlanCombatSource> TargetFights(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
-            FindFights([.. target.Enemies], target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit, target.Measure);
+            FindFights([.. target.Enemies.Where(id => !target.RequiresSlayer || _assignments?.ContainsKey(id) == true)],
+                target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit, target.Measure);
 
         private IReadOnlyList<PlanCombatSource> FindFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure)
@@ -1282,13 +1288,15 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             else
                 candidates = combat.TaskEnemies(wanted, cancel,
                     progress is null ? null : (done, total) => progress("fighting", done, total));
+            if (_assignments is not null && wanted.Count > 1 && _fights is null)
+                candidates = combat.ProjectTasks(candidates.ToList(), _assignments, cancel);
             var picks = WorldFightSearch.Enemies(candidates, damage, minHit, measure);
             var list = new List<PlanCombatSource>();
             for (int i = 0; i < picks.Count; i++)
             {
                 var e = picks[i];
                 if (sim.Target(e.Id) is not { } target) continue;
-                var gear = _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout);
+                var gear = _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout, _assignments);
                 string key = $"{e.Id}|{target.Area?.Id}|{style}|{stance}|{minHit}|{gear.Key}";
                 int at = i;
                 TaskChoice Search(IReadOnlySet<string>? exclude = null, string? reason = null)
@@ -1348,7 +1356,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 void AddMeasured(TaskChoice choice)
                 {
                     if (choice.Faster is not { } faster || !Offer(faster.Loadout)) return;
-                    string kind = measure switch { "evades" => "more evades", "damage" => "more HP damage", "hits" => "more qualifying hits", _ => "faster kills" };
+                    string kind = measure switch
+                    {
+                        "evades" => "more evades", "damage" => "more HP damage", "hits" => "more qualifying hits",
+                        "slayerCoins" => "more Slayer coins", "slayerXp" => "more Slayer XP", _ => "faster kills",
+                    };
                     list.Add(FromRun(e, faster, choice.Key + "|rate|" + measure) with { Name = $"{e.Name} ({kind})" });
                 }
             }
@@ -1367,6 +1379,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             {
                 _fights = combat.Compute(new CombatRequest(null, null, null, null, null), cancel,
                     progress is null ? null : (done, total) => progress("fighting", done, total));
+                if (_assignments is not null)
+                    _fights = _fights with { Enemies = combat.ProjectTasks(_fights.Enemies, _assignments, cancel) };
                 return true;
             }
             catch (OperationCanceledException) { throw; }
@@ -1391,7 +1405,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var gives = run.DropsPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
             return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food))
-                { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id, KillsPerHour = run.KillsPerHour };
+                { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id, KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, FightArea = spot.Target?.Area?.Id };
         }
 
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,
@@ -1400,15 +1414,17 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             // The training search works from the save's levels and gear, so one search per skill set and combat setup
             // serves every level and every later plan run until that setup changes.
             string key = string.Join(",", skills.Order(StringComparer.Ordinal)) + "|" + combatSignature;
+            if (_assignments is not null)
+                key += "|tasks|" + string.Join(";", _assignments.Select(p => p.Key + "=" + string.Join(",", p.Value)));
             if (!combatCache.TryGetValue(key, out var spot))
-                combatCache[key] = spot = sim.TrainingSpot(skills, progress is null ? null : (phase, done, total) => progress("training", done, total), cancel, loadout);
+                combatCache[key] = spot = sim.TrainingSpot(skills, progress is null ? null : (phase, done, total) => progress("training", done, total), cancel, loadout, _assignments);
             if (spot is null) return null;
             var plain = Spot(spot, key);
             if (spot.Run is not { } run || spot.Target is not { } target) return plain;
             // The bank short of the spot's consumables: the same enemy again with what it has.
             string altKey = key + "|stocked";
             if (!combatCache.TryGetValue(altKey, out var alt))
-                combatCache[altKey] = alt = StockedSearch(run, ex => sim.TrainingSpotWithout(skills, target, ex, cancel, loadout), d => d.Run);
+                combatCache[altKey] = alt = StockedSearch(run, ex => sim.TrainingSpotWithout(skills, target, ex, cancel, loadout, _assignments), d => d.Run);
             return alt is null ? plain : plain with { Stocked = Spot(alt, altKey) };
         }
     }

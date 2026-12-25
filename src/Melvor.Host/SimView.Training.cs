@@ -154,7 +154,8 @@ internal sealed partial class SimView
     }
 
     /// <summary>The training search's input for a request (throws InvalidOperationException on a bad skill pick).</summary>
-    private (TrainingInput Input, OptimizerContext Ctx, List<TrainingTarget> Targets) PrepareTraining(TrainRequest req)
+    private (TrainingInput Input, OptimizerContext Ctx, List<TrainingTarget> Targets) PrepareTraining(TrainRequest req,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null)
     {
         var skills = req.Skills.Select(s => GameData.Qualify("MelvorBase", s)).Distinct().ToList();
         if (skills.Count == 0) throw new InvalidOperationException("Pick at least one skill to train.");
@@ -163,12 +164,15 @@ internal sealed partial class SimView
         if (!Data.OfType("AttackStance").Any(st => objective.Allows(Data, st.Id)))
             throw new InvalidOperationException($"No attack style trains {string.Join(" and ", objective.StanceSkills.Select(Skills.Name))} together.");
         var targets = TrainingTargets(skills.Contains(TrainingObjective.Slayer));
+        if (tasks is not null && skills.Contains(TrainingObjective.Slayer))
+            targets = targets.Where(t => tasks.ContainsKey(t.Enemy.Id)).Select(t => t with { Masters = tasks[t.Enemy.Id] }).ToList();
 
         var opt = new OptimizeRequest("", req.Combat, req.Scope, req.IncludeRare, req.Pinned, null, null, req.Toolbelt,
             req.Prayers, req.Imbuement, req.NonConsumableToolbelt);
         var first = targets.FirstOrDefault();
         var ctx = PrepareOptimizer(opt, first?.Enemy ?? Data.OfType("Enemy").First(), first?.Area);
-        return (new TrainingInput(ctx.Input, objective, targets, Math.Clamp(req.Simulate, 1, 40)), ctx, targets);
+        if (tasks is not null) ctx = ctx with { Input = ctx.Input with { SlayerTask = false, SlayerTargets = tasks } };
+        return (new TrainingInput(ctx.Input, objective, targets, Math.Clamp(req.Simulate, 1, 40)) { UseAssignments = tasks is not null }, ctx, targets);
     }
 
     /// <summary>
@@ -176,9 +180,9 @@ internal sealed partial class SimView
     /// base), with its enemy, loadout and XP per hour per skill (Prayer included); null when there is no spot.
     /// </summary>
     internal TrainSpotDto? TrainingSpot(IReadOnlyList<string> skills, Action<string, int, int>? progress, CancellationToken cancel,
-        PlanLoadoutDto? settings = null)
+        PlanLoadoutDto? settings = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null)
     {
-        var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings));
+        var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings), tasks);
         var best = CombatTrainer.Run(input, progress is null ? null : p => progress(p.Phase, p.Done, p.Total), cancel).Spots.FirstOrDefault();
         return best is null ? null : SpotDto(best, ctx);
     }
@@ -188,9 +192,9 @@ internal sealed partial class SimView
     /// null when nothing fights it then.
     /// </summary>
     internal TrainSpotDto? TrainingSpotWithout(IReadOnlyList<string> skills, TrainingTarget target, IReadOnlySet<string> exclude, CancellationToken cancel,
-        PlanLoadoutDto? settings = null)
+        PlanLoadoutDto? settings = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null)
     {
-        var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings));
+        var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings), tasks);
         var best = CombatTrainer.Best(input with { Template = CombatOptimizer.Without(input.Template, exclude) }, target, cancel);
         return best is null ? null : SpotDto(new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0), ctx);
     }

@@ -11,6 +11,7 @@ public sealed record WorldGuildTaskDto(string Id, ObjectRefDto Skill, string Cat
 {
     public int SearchLimit => Math.Min(OpenEnemies, WorldFightSearch.Limit(Measure));
     public int? CommonEnemies { get; init; }
+    public bool RequiresSlayer { get; init; }
 }
 
 /// <summary>Both tasks in request order. SharedHours counts only fight time credited to both.</summary>
@@ -68,21 +69,28 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
 
     private static WorldGuildTaskDto Describe(GuildCombatTask task, WorldSnapshot world, IReadOnlySet<string> open)
     {
-        int count = task.Fight.Enemies.Count(open.Contains);
+        int count = task.Fight.Enemies.Count(id => open.Contains(id) && (!task.Fight.RequiresSlayer || Assigned(world, id)));
         double progress = task.Counter.Read(world.GuildTasks);
         var skill = new ObjectRefDto(task.Skill, "Skill", Skills.Name(task.Skill), Skills.Icon(task.Skill));
         string? reason = progress >= task.Counter.Max ? null
-            : task.Unsupported ?? (count == 0 ? "No matching enemy is in an area you can enter now." : null);
+            : task.Unsupported ?? (count > 0 ? null : task.Fight.RequiresSlayer
+                ? "No active Slayer assignment matches this task in an area you can enter now."
+                : "No matching enemy is in an area you can enter now.");
         return new WorldGuildTaskDto(task.Counter.TaskId, skill, task.Category, task.Points, task.Label, task.Fight.Measure,
-            progress, task.Counter.Max, count, reason);
+            progress, task.Counter.Max, count, reason) { RequiresSlayer = task.Fight.RequiresSlayer };
     }
 
-    private CombatTarget Target(GuildCombatTask task, IReadOnlySet<string> open)
+    private static bool Assigned(WorldSnapshot world, string enemy) =>
+        world.SlayerTasks.Values.Any(t => t.EnemyId == enemy && t.Progress < t.Length);
+
+    // Keep the full eligible set when following. A later save may assign another enemy.
+    private CombatTarget Target(GuildCombatTask task, IReadOnlySet<string> open, WorldSnapshot? current = null)
     {
         var f = task.Fight;
         string? style = EffectiveStyle(f.Style, f.Stance);
         return new CombatTarget(task.Counter.TaskId, task.Counter.Max, f.Measure,
-            f.Enemies.Where(open.Contains).ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit);
+            f.Enemies.Where(id => open.Contains(id) && (current is null || !f.RequiresSlayer || Assigned(current, id)))
+                .ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit) { RequiresSlayer = f.RequiresSlayer };
     }
 
     public IReadOnlyList<WorldGuildTaskDto> Unfinished(WorldSnapshot world, string? withTaskId = null)
@@ -91,12 +99,12 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         var tasks = _tasks.Value;
         var list = tasks.Values.Select(t => Describe(t, world, open)).Where(t => t.Progress < t.Max).ToList();
         if (withTaskId is null || !list.Any(t => t.Id == withTaskId && t.Unavailable is null)) return list;
-        var first = Target(tasks[withTaskId], open);
+        var first = Target(tasks[withTaskId], open, world);
         for (int i = 0; i < list.Count; i++)
         {
             var t = list[i];
             if (t.Id != withTaskId && t.Unavailable is null)
-                list[i] = t with { CommonEnemies = PairedFights.CommonEnemies(first, Target(tasks[t.Id], open)) };
+                list[i] = t with { CommonEnemies = PairedFights.CommonEnemies(first, Target(tasks[t.Id], open, world)) };
         }
         return list;
     }

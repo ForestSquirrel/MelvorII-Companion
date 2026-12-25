@@ -256,6 +256,20 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         return WithTaskProgress(eligible.Select(e => available.GetValueOrDefault(e.Id)).OfType<CombatEnemyRowDto>().ToList(), resolved.SlayerTasks);
     }
 
+    /// <summary>Reuse the seeded table apart from enemies whose on-task modifiers changed during a projection.</summary>
+    internal IReadOnlyList<CombatEnemyRowDto> ProjectTasks(IReadOnlyList<CombatEnemyRowDto> rows,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> targets, CancellationToken cancel)
+    {
+        var changed = rows.Where(r => !targets.GetValueOrDefault(r.Id, []).ToHashSet(StringComparer.Ordinal)
+            .SetEquals((r.SlayerTasks ?? []).Select(t => t.Master.Id))).Select(r => Data.Get("Enemy", r.Id)!).ToList();
+        if (changed.Count == 0) return rows;
+        var live = Resolve(new CombatRequest(null, null, null, null, null));
+        var projected = live with { Loadout = live.Loadout with { SlayerTargets = targets, SlayerTask = false } };
+        var (_, _, survival) = PlayerStats(projected);
+        var fresh = SimulateEnemies(projected, changed, survival, cancel, null).ToDictionary(r => r.Id);
+        return rows.Select(r => fresh.GetValueOrDefault(r.Id, r)).ToList();
+    }
+
     private List<CombatEnemyRowDto> SimulateEnemies(Resolved resolved, IReadOnlyList<GameObject> enemyList, SurvivalInfo survival,
         CancellationToken cancel, Action<int, int>? progress)
     {
