@@ -162,7 +162,7 @@ internal sealed partial class WorldView
                 ReservedBank: Reserved(w), Sources: selected, Shopping: forecast.Incomplete ? null : Shopping(run, rates),
                 Passive: forecast.Incomplete ? null : Passive(run, rates));
             return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null,
-                WithCombatRisk(result, w, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds });
+                WithCombatRisk(result, w, options.Luck, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
     }

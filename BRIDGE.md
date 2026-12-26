@@ -873,6 +873,31 @@ The check uses 16–256 seeded trials, selected from the estimated work before s
 Missing health or setup data, a truncated route or exhausting the 200,000 event or 1,024
 encounter budget omits the estimate. The replay does not change the rate tables or ETA.
 
+`combatStock` checks the **first combat stretch** of the example or the next active
+fight in Following. It replays the stated `kills` when present, otherwise the duration.
+Unlike first-death risk, this check restarts immediately with intact gear. Missing HP,
+no paid inputs, an incomplete set of trials or exceeding 600,000 events omits the check.
+It is separate from route selection, ETA and the chance of finishing a loot goal.
+
+- `covered` of `samples` trials could pay every cost and retain setup bonuses with the
+  stock available at the start. `coveredWithRefills` allows manually equipping ammunition
+  dropped earlier in that fight. The game places loot in the bank. Earlier drops can
+  fund later casts and auto-eating directly. A fight for that same item takes no credit
+  for it here, since the example already used a particular roll history for its length.
+- For each entry in `items`, `available` is spendable stock at the start, including
+  equipment and toolbelt stacks after protecting bank copies. Free items are omitted.
+  `ready` is the proposed starting quantity. Equip it when `equip` is true. Optional
+  `withRefills` is a smaller ammunition stack that requires reloading from drops.
+  `reserve` is included in `ready` to keep bonuses active. It covers one charge for
+  each active prayer or one copy of a food or charged item that grants bonuses.
+- `prepared` counts trials covered by **all** proposed quantities together. It reaches
+  the requested `chance` in the sample. This is a sample estimate. Attacks require
+  their ammunition or rune costs even if the preservation roll succeeds. Auto-eating
+  checks each entire batch. Stock and luck changes can reuse the same payment traces.
+- If coverage falls short, `targets` supplies absolute item goals for **Plan extra
+  supplies**. Each adds the shortfall to the quantity already owned, including
+  protected copies. Prayer Points stay a separate wallet requirement.
+
 For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
 `combat: {measure, target, done}`. Progress uses the change since the first save, including
 offline combat and partial fights. Kills retain `targetKills` and `killsDone` for older clients.

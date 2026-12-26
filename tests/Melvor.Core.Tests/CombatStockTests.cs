@@ -1,0 +1,218 @@
+using Melvor.Calc;
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
+using Melvor.Core.Modifiers;
+using Xunit;
+
+namespace Melvor.Core.Tests;
+
+public partial class CombatDropTests
+{
+    [Fact]
+    public void The_full_cost_must_be_present_before_preservation_and_only_previous_drops_can_pay()
+    {
+        var trace = new CombatSupplyTrace();
+        var tally = new CombatTally();
+        trace.Check(tally, "arrow", 1);
+        tally.Used["arrow"] = 1;
+        trace.Check(tally, "arrow", 1); // Preserved. Still needed the second one ready.
+        tally.Drops["arrow"] = 11;
+        for (int i = 0; i < 10; i++)
+        {
+            trace.Check(tally, "arrow", 1);
+            tally.Used["arrow"]++;
+        }
+        Assert.Equal(11, trace.For("arrow").Gross);
+        Assert.Equal(2, trace.For("arrow").Net);
+
+        tally.Used["rune"] = 3;
+        trace.Runes(tally, [new("rune", 4)]);
+        tally.Drops["rune"] = 100;
+        trace.Runes(tally, [new("rune", 4)]);
+        Assert.Equal(7, trace.For("rune").Net);
+        tally.FoodEaten = 2;
+        trace.Check(tally, "meal", 3, food: true);
+        Assert.Equal(5, trace.For("meal").Net);
+        trace.Keep("meal", tally.FoodEaten, 1);
+        Assert.Equal(5, trace.For("meal").Gross);
+
+        var stock = new Dictionary<string, long> { ["arrow"] = 2, ["rune"] = 7, ["meal"] = 5 };
+        var s = CombatStock.Estimate([trace], 1, 0.84, stock, "arrow", null)!;
+        Assert.Equal(0, s.Covered);
+        Assert.Equal(1, s.CoveredWithRefills);
+        Assert.Equal(2, s.Items.Single(x => x.Item == "arrow").WithRefills);
+        var target = CombatStock.Estimate([trace], 1, 0.84, stock, "arrow", "arrow")!;
+        Assert.Equal(0, target.CoveredWithRefills);
+        Assert.Null(target.Items.Single(x => x.Item == "arrow").WithRefills);
+    }
+
+    [Fact]
+    public void The_stock_target_covers_all_supplies_in_the_same_trials_and_only_real_drops_can_help()
+    {
+        var trials = new CombatSupplyTrace[100];
+        for (int i = 0; i < trials.Length; i++)
+        {
+            // Each item alone lasts 85% of the time. Together they last only 70%.
+            var t = trials[i] = new();
+            t.Check(new(), "ammo", i < 15 ? 10 : 1);
+            t.Check(new(), "meal", i >= 85 ? 4 : 1);
+        }
+        var have = new Dictionary<string, long> { ["ammo"] = 1, ["meal"] = 1 };
+        var q = Assert.IsType<CombatStock>(CombatStock.Estimate(trials, null, 0.84, have, "ammo", null));
+        Assert.Equal(70, q.Covered);
+        Assert.Equal(70, q.CoveredWithRefills);
+        Assert.Equal(85, q.Prepared);
+        Assert.All(q.Items, x => Assert.Null(x.WithRefills));
+        var ready = q.Items.ToDictionary(x => x.Item, x => x.Ready);
+        Assert.Equal(q.Prepared, CombatStock.Estimate(trials, null, 0.84, ready, "ammo", null)!.Covered);
+        Assert.Equal(100, CombatStock.Estimate(trials, null, 0.95, have, "ammo", null)!.Prepared);
+    }
+
+    [GameDataFact]
+    public void Red_slime_arrows_need_reloading_and_the_legacy_allowance_falls_short()
+    {
+        const string arrow = "MelvorBase:IronArrows", enemy = "MelvorBase:RedSlime";
+        var bow = BowFight();
+        var input = bow with { Enemy = bow.Data.Get("Enemy", enemy)! };
+        var run = CombatFight.Summarize(input, 500, 20);
+        const int kills = 50;
+        double hours = kills / run.KillsPerHour;
+        var source = new PlanCombatSource(enemy, "Red Slime", run.KillsPerHour, run.XpBySkill, run.DropsPerHour, run.UsedPerHour);
+        long old = (long)Math.Ceiling(Planner.FightSupplies(source, hours).Single(x => x.Id == arrow).Need);
+        var step = Encounter(input, 3600 * hours, kills) with
+        {
+            Replay = run.Replay, OpeningSupplies = new Dictionary<string, long> { [arrow] = old },
+        };
+        var s = Assert.IsType<CombatStock>(CombatStock.Measure(990, step, LuckLevel.Practical));
+        var arrows = Assert.Single(s.Items);
+        Assert.True(arrows.Equip);
+        Assert.Equal(old, arrows.Available);
+        Assert.InRange(arrows.WithRefills!.Value, old + 1, arrows.Ready - 1);
+        Assert.True(s.Covered < s.CoveredWithRefills);
+        Assert.True(s.CoveredWithRefills < s.Prepared && s.Prepared >= s.Chance * s.Samples);
+
+        // Independent, unlimited simulations. Count shots before adding each kill's loot.
+        int loaded = 0, refill = 0, legacy = 0;
+        const int n = 384;
+        for (int i = 0; i < n; i++)
+        {
+            var e = new CombatEngine(input, 85271 + i * 19603);
+            double bank = 0, need = 0;
+            e.Run(f =>
+            {
+                need = Math.Max(need, f.Tally.Used.GetValueOrDefault(arrow) - bank);
+                bank = f.Tally.Drops.GetValueOrDefault(arrow);
+                return f.Tally.Kills >= kills;
+            }, (long)CombatEngine.TicksPerHour);
+            Assert.Equal(kills, e.Tally.Kills);
+            if (e.Tally.Used[arrow] <= arrows.Ready) loaded++;
+            if (need <= arrows.WithRefills.Value) refill++;
+            if (need <= old) legacy++;
+        }
+        Assert.InRange((double)loaded / n, 0.76, 0.92);
+        Assert.InRange((double)refill / n, 0.76, 0.92);
+        Assert.True(legacy < n * 0.6);
+
+        var stocked = step with { OpeningSupplies = new Dictionary<string, long> { [arrow] = arrows.Ready } };
+        Assert.Equal(s.Prepared, CombatStock.Measure(990, stocked, LuckLevel.Practical)!.Covered);
+        Assert.True(CombatStock.Measure(990, stocked, LuckLevel.VerySafe)!.Items.Single().Ready > arrows.Ready);
+        Assert.Null(CombatStock.Measure(990, step with { OpeningSupplies = null }, Luck.Default));
+        Assert.Null(CombatStock.Measure(null, step, Luck.Default));
+        Assert.Throws<OperationCanceledException>(() => CombatStock.Measure(990, step, Luck.Default, new CancellationToken(true)));
+    }
+
+    [GameDataFact]
+    public void A_cast_uses_the_bank_and_a_drop_on_a_kill_cannot_fund_that_kill()
+    {
+        const string rune = "MelvorBase:AirRune", mind = "MelvorBase:MindRune";
+        var data = TestEnv.Data;
+        var gear = new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:EarthStaff" };
+        var mods = new ModifierSet();
+        PlayerModifiers.AddEquipment(data, mods, gear.Values.ToHashSet());
+        var setup = BowFight() with
+        {
+            PlayerMods = mods, Loadout = new(gear, "MelvorBase:Offensive", "MelvorBase:AirStrike", [], null),
+            Enemy = data.Get("Enemy", "MelvorBase:MindGolbin")!,
+        };
+        var run = CombatFight.Summarize(setup, 500, 20);
+        var world = new WorldSnapshot { Bank = WorldSnapshot.Empty<Flow>().Add(rune, new(197)).Add(mind, new(900)) };
+        var fight = Encounter(setup, 3600 * 100 / run.KillsPerHour, 100) with
+        {
+            Replay = run.Replay, OpeningSupplies = CombatStock.Opening(world, run.Replay!, null, id => id == mind),
+        };
+        var result = Assert.IsType<CombatStock>(CombatStock.Measure(990, fight, LuckLevel.Practical));
+        var line = Assert.Single(result.Items);
+        Assert.False(line.Equip);
+        Assert.Null(line.WithRefills);
+        Assert.Equal(result.Covered, result.CoveredWithRefills);
+        Assert.Equal(197, line.Available);
+        Assert.InRange(line.Ready, 210, 242);
+        Assert.True(line.Ready < fight.Hours * run.UsedPerHour[rune]);
+        Assert.Null(CombatStock.Opening(world, run.Replay!, null, _ => true));
+
+        // Two Air Runes and one Mind Rune are due on every non-preserved cast.
+        var engine = new CombatEngine(setup, 113);
+        var spent = engine.RunForSupplies(0, 10000, default, 100);
+        Assert.Equal(100, engine.Tally.Kills);
+        Assert.Equal(2 * engine.Tally.Used[mind], engine.Tally.Used[rune]);
+        Assert.Equal((long)engine.Tally.Used[rune], spent.For(rune).Gross);
+        Assert.True(spent.For(rune).Net < spent.For(rune).Gross);
+        Assert.True(spent.For(rune).Net >= engine.Tally.Used[rune] - engine.Tally.Drops[rune]);
+    }
+
+    [GameDataFact]
+    public void The_final_feather_is_spent_at_fight_start_and_bonus_stock_includes_one_more()
+    {
+        const string feather = "MelvorBase:SeaGriffinFeather", food = "MelvorBase:Lasagna", ammo = "MelvorBase:IronArrows";
+        var bow = BowFight();
+        var tools = new Dictionary<string, string> { ["MelvorBase:CombatUtility1"] = feather };
+        var without = CombatOptimizer.LoadoutModifiers(bow.Data, new(), bow.Loadout.Equipment, tools);
+        var input = bow with
+        {
+            Enemy = bow.Data.Get("Enemy", "MelvorBase:RedSlime")!, Toolbelt = tools,
+            Loadout = bow.Loadout with { StanceId = "MelvorBase:Powerful", FoodId = food, Prayers = ["MelvorBase:ProtectItem"] },
+            Food = new(food, null, without), PlayerMods = SkillFood.With(without, bow.Data.Get("Item", food), CombatFight.Entity),
+        };
+        var engine = new CombatEngine(input, 5678);
+        var trace = engine.RunForSupplies(0, 10000, default, 18);
+        var t = engine.Tally;
+        Assert.Equal(18, t.Kills);
+        Assert.Equal(18, t.Used[feather]);
+        Assert.Equal(new CombatSupplyTrace.Need(19, 19, 1, true), trace.For(feather));
+        Assert.Equal(t.FoodEaten + 1, trace.For(food).Gross);
+        Assert.Equal(1, trace.For(food).Reserve);
+        int activation = engine.PrayerRates(t.Hours).ActivationCost;
+        Assert.True(activation > 0);
+        Assert.Equal(t.PrayerPoints + activation, trace.For(PrayerRules.Points).Gross);
+        Assert.Equal(activation, trace.For(PrayerRules.Points).Reserve);
+        var atStart = new CombatEngine(input with { Supplies = new Dictionary<string, long> { [feather] = 18, [ammo] = 2000 } }, 5678);
+        atStart.Run(e => e.SuppliesLeft![feather] == 0, (long)CombatEngine.TicksPerHour);
+        Assert.Equal(17, atStart.Tally.Kills);
+        Assert.Equal(0, atStart.SuppliesLeft![feather]);
+        var ample = new CombatEngine(input with { Supplies = new Dictionary<string, long> { [feather] = 19, [ammo] = 2000 } }, 5678);
+        ample.Run(e => e.Tally.Kills == 18, (long)CombatEngine.TicksPerHour);
+        Assert.Equal(1, ample.SuppliesLeft![feather]);
+        Assert.Equal(t.Ticks, ample.Tally.Ticks);
+        Assert.Equal(t.Used[ammo], ample.Tally.Used[ammo]);
+    }
+
+    [GameDataFact]
+    public void Stock_replays_stop_at_the_last_allowed_tick_and_include_restarts_for_kill_goals()
+    {
+        var input = BowFight();
+        var first = new CombatEngine(input, 183, 15);
+        first.Run(e => e.Tally.PlayerAttacks > 0, (long)CombatEngine.TicksPerHour);
+        Assert.True(first.Tick > 1);
+        var early = new CombatEngine(input, 183, 15);
+        var before = early.RunForSupplies(first.Tick - 1, 10000, default, null);
+        const string arrow = "MelvorBase:IronArrows";
+        Assert.Equal(0, before.For(arrow).Gross);
+        var full = new CombatEngine(input, 183, 15);
+        var supply = full.RunForSupplies(0, 10000, default, 12);
+        Assert.True(full.Tally.Deaths > 0);
+        Assert.Equal(12, full.Tally.Kills);
+        Assert.Equal(full.Tally.Used[arrow], supply.For(arrow).Gross);
+        Assert.Equal(full.Tally.PlayerAttacks, supply.For(arrow).Gross);
+        Assert.Equal(full.Tick, full.Tally.Ticks);
+    }
+}

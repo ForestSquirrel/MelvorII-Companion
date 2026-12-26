@@ -1,0 +1,157 @@
+using System.Runtime.CompilerServices;
+
+namespace Melvor.Calc.World;
+
+/// <summary>Starting quantities for a fight. Only equipped ammunition can require manual refills from drops.</summary>
+public sealed record CombatStockLine(string Item, bool Equip, long Available, long Ready, int Reserve, long? WithRefills);
+
+/// <summary>
+/// How often all checked items lasted together. The check is conditional on the example fight.
+/// The selected luck level applies to the whole list, including items spent together on a cast.
+/// </summary>
+public sealed record CombatStock(double Chance, int Samples, long? Kills, int Covered, int CoveredWithRefills, int Prepared,
+    IReadOnlyList<CombatStockLine> Items)
+{
+    // Capture only the inputs at the start of a stretch. A merged stretch keeps the opening
+    // stock, before any kills pay. The world has already set aside reserves and included ammo.
+    internal static IReadOnlyDictionary<string, long>? Opening(WorldSnapshot world, CombatReplay replay, string? meal, Func<string, bool> free)
+    {
+        Dictionary<string, long>? stock = null;
+        void Include(string? id)
+        {
+            if (id is null || free(id)) return;
+            stock ??= new(StringComparer.Ordinal);
+            stock[id] = Math.Max(0, (long)Math.Floor(world.Stock(id) + 1e-8));
+        }
+        Include(replay.Ammo);
+        Include(meal ?? replay.Input.Food?.ItemId);
+        if (replay.PrayerActivation > 0) Include(PrayerRules.Points);
+        foreach (var id in replay.Charges) Include(id);
+        foreach (var r in replay.Runes) Include(r.ItemId);
+        foreach (var r in replay.ImbuementRunes) Include(r.ItemId);
+        return stock;
+    }
+
+    // One trace set per setup. A changed bank balance, reserve or luck level only needs a recount.
+    private sealed record Measurement(int Hp, CombatWindow Window, CombatSupplyTrace[]? Trials);
+    private sealed class Last { public volatile Measurement? Value; }
+    private static readonly ConditionalWeakTable<CombatSetupInput, Last> Cache = new();
+
+    public static CombatStock? Measure(int? savedHp, WorldStretch step, LuckLevel luck, CancellationToken cancel = default)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (savedHp is not > 0 || step.OpeningSupplies is not { Count: > 0 } stock || step.Replay is not { } replay ||
+            step.CombatSetup is not { Supplies: null } setup || setup.Food?.Count is not null || CombatWindow.For(step) is not { } window) return null;
+        var last = Cache.GetOrCreateValue(setup);
+        var m = last.Value;
+        if (m is null || m.Hp != savedHp || m.Window != window)
+        {
+            var runs = Simulate(setup, savedHp.Value, window, replay.EventsPerHour * step.Hours, cancel);
+            last.Value = m = new(savedHp.Value, window, runs);
+        }
+        return m.Trials is { } trials ? Estimate(trials, window.Kills, luck.Quantile(), stock, replay.Ammo, step.Loot?.Item) : null;
+    }
+
+    private static CombatSupplyTrace[]? Simulate(CombatSetupInput setup, int hp, CombatWindow window, double events, CancellationToken cancel)
+    {
+        // Count complete paths, including immediate restarts after death. Taking just the paths
+        // that fit would bias the sample toward fights with fewer attacks and lower use.
+        const long budget = 600_000;
+        int n = 256;
+        while (n > 16 && events * n > budget * 0.8) n /= 2;
+        long left = budget;
+        var trials = new CombatSupplyTrace[n];
+        for (int i = 0; i < n; i++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (left <= 0) return null;
+            var engine = new CombatEngine(setup, 2389 + i * 8191, hp);
+            trials[i] = engine.RunForSupplies(window.Ticks, left, cancel, window.Kills);
+            left -= engine.Tally.Events;
+            if (engine.OutOfSupplies || (window.Kills is { } count ? engine.Tally.Kills < count : engine.Tick < window.Ticks)) return null;
+        }
+        return trials;
+    }
+
+    internal static CombatStock? Estimate(CombatSupplyTrace[] trials, long? kills, double chance,
+        IReadOnlyDictionary<string, long> stock, string? ammo, string? target)
+    {
+        int n = trials.Length, wanted = (int)Math.Ceiling(n * chance);
+        var rows = new List<(string Id, long Have, long[] Need, long[] Sorted)>();
+        long[]? refill = null;
+        foreach (var (id, have) in stock.OrderBy(x => x.Key, StringComparer.Ordinal))
+        {
+            // Loot plans have already sampled the target to determine the length of this fight.
+            // A second independent roll of that same drop cannot be used to fund the example.
+            var need = trials.Select(t => id == ammo || id == target ? t.For(id).Gross : t.For(id).Net).ToArray();
+            if (need.All(q => q == 0)) continue;
+            rows.Add((id, have, need, need.Order().ToArray()));
+            if (id == ammo && id != target) refill = trials.Select(t => t.For(id).Net).ToArray();
+        }
+        if (rows.Count == 0) return null;
+
+        int CoveredAt(int rank, bool reload = false, long[]? quantities = null)
+        {
+            int ok = 0;
+            for (int i = 0; i < n; i++)
+            {
+                bool enough = true;
+                for (int j = 0; j < rows.Count; j++)
+                {
+                    var r = rows[j];
+                    long q = reload && r.Id == ammo && refill is not null ? refill[i] : r.Need[i];
+                    if (q <= (quantities is not null ? quantities[j] : rank < 0 ? r.Have : r.Sorted[rank])) continue;
+                    enough = false;
+                    break;
+                }
+                if (enough) ok++;
+            }
+            return ok;
+        }
+
+        // Find the lowest common marginal rank that covers the requested fraction jointly.
+        // Simply taking each item's 84th percentile can leave far fewer than 84% of runs funded.
+        int lo = wanted - 1, hi = n - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (CoveredAt(mid) >= wanted) hi = mid;
+            else lo = mid + 1;
+        }
+        // Remove rounding slack one item at a time, keeping the other thresholds fixed.
+        // Compare reloading against the same set of qualifying trials as preloading.
+        var limits = rows.Select(r => r.Sorted[lo]).ToArray();
+        for (int j = 0; j < rows.Count; j++)
+        {
+            var eligible = Eligible(j);
+            limits[j] = eligible.Select(i => rows[j].Need[i]).Order().ElementAt(wanted - 1);
+        }
+
+        IEnumerable<int> Eligible(int skip)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                int j = 0;
+                while (j < rows.Count && (j == skip || rows[j].Need[i] <= limits[j])) j++;
+                if (j == rows.Count) yield return i;
+            }
+        }
+
+        int covered = CoveredAt(-1);
+        var lines = new List<CombatStockLine>(rows.Count);
+        for (int j = 0; j < rows.Count; j++)
+        {
+            var r = rows[j];
+            long ready = limits[j];
+            long? reduced = null;
+            if (r.Id == ammo && refill is not null)
+            {
+                long topUp = Eligible(j).Select(i => refill[i]).Order().ElementAt(wanted - 1);
+                if (topUp < ready) reduced = topUp;
+            }
+            var first = trials[0].For(r.Id);
+            lines.Add(new(r.Id, r.Id == ammo || first.Equip, r.Have, ready, first.Reserve, reduced));
+        }
+        return new(chance, n, kills, covered, refill is null ? covered : CoveredAt(-1, true), CoveredAt(-1, quantities: limits), lines);
+    }
+}

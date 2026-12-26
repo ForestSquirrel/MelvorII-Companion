@@ -2365,6 +2365,19 @@ export interface WorldCombatRisk {
   lossChance?: number;
 }
 
+/** Supplies checked together in tick replays of the opening fight. */
+export interface WorldCombatStock {
+  enemy: string;
+  chance: number;
+  samples: number;
+  kills?: number;
+  covered: number;
+  coveredWithRefills: number;
+  prepared: number;
+  items: { item: ObjectRef; equip: boolean; available: number; ready: number; reserve: number; withRefills?: number }[];
+  targets: PlanQuantity[];
+}
+
 export interface WorldFight extends WorldFightRisk {
   progress?: number;
   prayerBaseCost?: number;
@@ -2496,6 +2509,7 @@ export interface WorldPlanResult {
   production?: WorldProduction;
   lootForecast?: { samples: number; reachedChance?: number; approximate: boolean; deathChance?: number };
   combatRisk?: WorldCombatRisk;
+  combatStock?: WorldCombatStock;
   mode: WorldPlanRequest["mode"];
   skill?: string;
   skillName?: string;
@@ -2588,6 +2602,7 @@ export interface WorldTrack {
   combatFight?: WorldFight;
   combatLoot?: WorldLoot;
   combatRisk?: WorldCombatRisk;
+  combatStock?: WorldCombatStock;
   slayer?: WorldSlayerStatus;
   targetDrops?: number;
   dropsDone?: number;

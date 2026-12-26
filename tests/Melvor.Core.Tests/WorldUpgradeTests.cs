@@ -168,4 +168,30 @@ public class WorldUpgradeTests
         Assert.DoesNotContain(levels, u => u.Items.ContainsKey("MelvorBase:GoldRubyRing"));
         Assert.Contains(levels, u => u.Items.ContainsKey("MelvorBase:BeastslayerGloves"));
     }
+
+    [Fact]
+    public void Replacing_a_lantern_does_not_duplicate_charges_already_counted_in_stock()
+    {
+        using var data = new GameData();
+        data.AddPackage("""
+          {"Namespace":"Test","Objects":{
+            "EquipmentSlot":[{"Id":"Offhand"}],
+            "Item":[{"Id":"Lantern","Capabilities":{"MelvorBase:Equipment":{
+              "Type":"Test:Offhand","CanEquipQuantity":true,"ConsumesOn":[{"Type":"MelvorBase:CharacterDefended"}]
+            }}},{"Id":"Sickle","Capabilities":{"MelvorBase:Equipment":{
+              "Type":"Test:Offhand","Bonuses":{"Global":[{"StatGroup":"GlobalPercentXpGained","Value":0.1}]}
+            }}}]}}
+          """u8.ToArray());
+        var world = new WorldSnapshot
+        {
+            Worn = WorldSnapshot.Empty<WornSlot>().Add("Test:Offhand", new("Test:Lantern", 17, false)),
+            Bank = WorldSnapshot.Empty<Flow>().Add("Test:Lantern", new(24)),
+        };
+        var pooled = new GearUpgrades(data, new ToolbeltUpgrades(data), wornCounted: true);
+        var separate = new GearUpgrades(data, new ToolbeltUpgrades(data));
+        var after = Upgrades.Buy(world, Assert.Single(pooled.Available(world, Wood)));
+        Assert.Equal(24, after.Stock("Test:Lantern"));
+        Assert.Equal("Test:Sickle", after.Worn["Test:Offhand"].Item);
+        Assert.Equal(41, Upgrades.Buy(world, Assert.Single(separate.Available(world, Wood))).Stock("Test:Lantern"));
+    }
 }

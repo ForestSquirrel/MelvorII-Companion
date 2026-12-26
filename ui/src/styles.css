@@ -9128,6 +9128,8 @@ button.sync-badge:focus-visible,
 .next-loot strong { color: var(--text); margin-right: 0.35rem; }
 .next-step-level { white-space: nowrap; }
 .next-loot summary strong { color: var(--success, #4caf50); }
+.next-combat-stock { margin-block: 0.6rem; font-size: 0.875rem; }
+.next-combat-stock .btn { margin-top: 0.35rem; }
 .next-list { margin: 0.3rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
 .next-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
 .next-columns .planner-table { width: 100%; }

@@ -7,6 +7,11 @@ public sealed class CombatReplay
 
     internal CombatSetupInput Input { get; }
     internal double EventsPerHour { get; }
+    internal string? Ammo { get; init; }
+    internal int PrayerActivation { get; init; }
+    internal IReadOnlyList<string> Charges { get; init; } = [];
+    internal IReadOnlyList<CombatCost> Runes { get; init; } = [];
+    internal IReadOnlyList<CombatCost> ImbuementRunes { get; init; } = [];
 
     // The world may pay for healing with another meal. Keep one substitution so Following
     // can reuse its last measurement. The optimizer's base can already include the old food.

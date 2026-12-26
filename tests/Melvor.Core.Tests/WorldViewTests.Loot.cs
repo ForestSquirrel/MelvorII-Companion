@@ -80,10 +80,10 @@ public partial class WorldViewTests
         Assert.ThrowsAny<OperationCanceledException>(() => rates.Rows(world, key));
     }
 
-    private static byte[] SavedBow() => FormatTests.Region(w =>
+    private static byte[] SavedBow(int arrows = 100_000) => FormatTests.Region(w =>
     {
         w.Write(2);
-        foreach (var (slot, item, count) in new[] { ("Weapon", "OakBow", 1), ("Ammo", "IronArrows", 100_000) })
+        foreach (var (slot, item, count) in new[] { ("Weapon", "OakBow", 1), ("Ammo", "IronArrows", arrows) })
         {
             w.Write("MelvorBase:" + slot);
             var part = FormatTests.Region(s => { s.Write(count); s.Write(false); s.Write(true); s.Write("MelvorBase:" + item); });
@@ -174,6 +174,69 @@ public partial class WorldViewTests
             Assert.Equal(drop.CombatRisk.DeathChance, drop.LootForecast!.DeathChance);
             Assert.Equal(2, fight.DeathPenalty!.Items.Count);
             Assert.Equal(JsonSerializer.Serialize(fight, Json), JsonSerializer.Serialize(w.Track().CombatLoot, Json));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Following_rechecks_unlocked_ammo_on_save_and_the_top_up_keeps_protected_copies()
+    {
+        const string arrow = "MelvorBase:IronArrows";
+        var character = Guid.NewGuid();
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int minute, int arrows)
+        {
+            var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
+            var combat = new Dictionary<string, byte[]>
+            {
+                ["Equipment"] = SavedBow(51),
+                ["Player"] = FormatTests.Region(w => { w.Write(4); w.Write(990); }),
+            };
+            File.WriteAllBytes(path, ListSave(99, new() { [arrow] = arrows }, new HashSet<string> { arrow },
+                character, time, combat));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 4);
+            var (w, _) = Setup(out _, source: watch);
+            var request = new WorldPlanRequestDto("kills", Enemy: "MelvorBase:RedSlime", Kills: 50, Loadout: new("none"),
+                ProtectLocked: true, Luck: "VerySafe");
+            var plan = Wait(w, w.Start(request));
+            Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+            var check = Assert.IsType<WorldCombatStockDto>(plan.CombatStock);
+            Assert.Equal(0.95, check.Chance);
+            Assert.Equal(50, check.Kills);
+            Assert.Equal(0, check.Covered);
+            Assert.True(check.CoveredWithRefills > 0);
+            var ammo = Assert.Single(check.Items);
+            Assert.Equal(arrow, ammo.Item.Id);
+            Assert.True(ammo.Equip);
+            Assert.Equal(51, ammo.Available);
+            Assert.True(ammo.Ready > ammo.WithRefills && ammo.WithRefills > 51);
+            Assert.Equal(ammo.Ready + 4, Assert.Single(check.Targets).Quantity);
+            Assert.Equal(JsonSerializer.Serialize(check, Json), JsonSerializer.Serialize(w.Track().CombatStock, Json));
+
+            // Keep the four protected at departure. A larger stack on return can fund the next fight.
+            Load(1, 200);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(15)));
+            var updated = Assert.IsType<WorldCombatStockDto>(w.Track().CombatStock);
+            Assert.Equal(247, Assert.Single(updated.Items).Available);
+            Assert.Empty(updated.Targets);
+            Assert.Equal(updated.Samples, updated.Covered);
+            Assert.Equal(check.Chance, updated.Chance);
+            Assert.Equal(ammo.Ready, updated.Items[0].Ready);
+            Assert.Equal(0, w.Track().KillsDone);
+
+            var all = Wait(w, w.Start(request with { ProtectLocked = false }));
+            Assert.Equal(251, Assert.Single(all.CombatStock!.Items).Available);
+            var free = Wait(w, w.Start(request with { FreeInputs = true }));
+            Assert.Null(free.CombatStock);
+            Assert.Null(w.Track().CombatStock);
+            Assert.NotNull(free.CombatRisk);
         }
         finally { File.Delete(path); }
     }

@@ -57,6 +57,13 @@ public static class WorldSims
         && tb.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == JsonValueKind.True
         && tb.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == JsonValueKind.Array && on.GetArrayLength() > 0;
 
+    /// <summary>Ammunition (including thrown weapons) and charged equipment such as lit lanterns.</summary>
+    public static bool WornConsumable(GameData data, string itemId) =>
+        data.Get("Item", itemId) is { } item && item.Json.TryGetProperty("Capabilities", out var caps) && caps.ValueKind == JsonValueKind.Object
+        && caps.TryGetProperty("MelvorBase:Equipment", out var gear) && gear.ValueKind == JsonValueKind.Object
+        && (ActionCtx.Str(gear, "AmmoType") is not null || gear.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == JsonValueKind.True
+            && gear.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == JsonValueKind.Array && on.GetArrayLength() > 0);
+
     public static JsonElement? FoodCap(GameObject i) =>
         i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty("MelvorBase:Food", out var f) ? f : null;
 

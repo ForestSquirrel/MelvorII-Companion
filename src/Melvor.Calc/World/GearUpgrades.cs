@@ -8,7 +8,7 @@ namespace Melvor.Calc.World;
 /// Wearable skill bonuses and outfit thresholds. Skilling outfits in the current data are toolbelt items:
 /// try completing the set in one move even if no individual piece would justify the detour.
 /// </summary>
-public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools, bool forLevels = false) : IUpgradeSource
+public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools, bool forLevels = false, bool wornCounted = false) : IUpgradeSource
 {
     private sealed record Piece(GameObject Item, JsonElement Equipment, GameObject Slot, string[] Occupies);
     private sealed record Outfit(GameObject Set, HashSet<string> Items, int Need);
@@ -104,7 +104,7 @@ public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools, bool for
                 yield return [pieces[i], .. rest];
     }
 
-    private static WorldSnapshot Equip(WorldSnapshot w, Piece piece)
+    private WorldSnapshot Equip(WorldSnapshot w, Piece piece)
     {
         var displaced = piece.Occupies.Append(piece.Slot.Id).Select(slot => w.Worn.GetValueOrDefault(slot).Item)
             .OfType<string>().ToHashSet(StringComparer.Ordinal);
@@ -113,7 +113,7 @@ public sealed class GearUpgrades(GameData data, ToolbeltUpgrades tools, bool for
         foreach (var (slot, old) in w.Worn)
         {
             if (old.Item is not { } id || !displaced.Contains(id)) continue;
-            if (!old.IsOccupied)
+            if (!old.IsOccupied && !(wornCounted && WorldSims.WornConsumable(data, id)))
             {
                 var f = bank.GetValueOrDefault(id);
                 bank = bank.SetItem(id, f with { Value = f.Value + Math.Max(1, old.Quantity) });

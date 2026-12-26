@@ -85,6 +85,10 @@ public sealed record WorldDungeonDto(ObjectRefDto Area, ObjectRefDto Boss, int S
 public sealed record WorldLossSlotDto(string Slot, ObjectRefDto Item, bool Stack);
 public sealed record WorldDeathPenaltyDto(int Slots, bool Protected, IReadOnlyList<WorldLossSlotDto> Items);
 
+public sealed record WorldCombatStockLineDto(ObjectRefDto Item, bool Equip, long Available, long Ready, int Reserve, long? WithRefills);
+public sealed record WorldCombatStockDto(string Enemy, double Chance, int Samples, long? Kills, int Covered,
+    int CoveredWithRefills, int Prepared, IReadOnlyList<WorldCombatStockLineDto> Items, IReadOnlyList<PlanQuantityDto> Targets);
+
 /// <summary>One measure or separate credits by goal ID. Kills, XP, supplies and loot cover the same fight.</summary>
 public sealed record WorldFightDto(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -154,7 +158,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     WorldProductionDto? Production = null, IReadOnlyDictionary<string, long>? ReservedBank = null,
     IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null,
     WorldMergeDto? Merge = null, IReadOnlyList<WorldPassiveDto>? Passive = null,
-    IReadOnlyList<PlanQuantityDto>? StockTargets = null, CombatRisk? CombatRisk = null);
+    IReadOnlyList<PlanQuantityDto>? StockTargets = null, CombatRisk? CombatRisk = null, WorldCombatStockDto? CombatStock = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -189,6 +193,7 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     public WorldFightDto? CombatFight { get; init; }
     public WorldLootDto? CombatLoot { get; init; }
     public CombatRisk? CombatRisk { get; init; }
+    public WorldCombatStockDto? CombatStock { get; init; }
     public WorldSlayerStatusDto? Slayer { get; init; }
     public WorldProductionDto? Production { get; init; }
 }
@@ -252,10 +257,10 @@ internal sealed partial class WorldView
 
     private SaveFile Current => watcher?.Current ?? throw new InvalidOperationException("Next steps needs a save: none is loaded.");
 
-    /// <summary>Count toolbelt consumables and worn ammunition once, just as in the planner.</summary>
     private static IReadOnlyDictionary<string, long>? Reserved(WorldSnapshot world) =>
         world.ReservedBank.Count == 0 ? null : world.ReservedBank;
 
+    /// <summary>Reserve bank copies before adding usable toolbelt and equipment stacks.</summary>
     private WorldSnapshot Now(SaveFile? read = null, bool protectLocked = false, IReadOnlyDictionary<string, long>? keep = null)
     {
         var world = calc.Snapshot(read ?? Current).ReserveStock(protectLocked, keep);
@@ -265,8 +270,8 @@ internal sealed partial class WorldView
                 if (slot.Quantity > 0 && PlannerView.Consumable(lk, slot.Item))
                     bank = bank.SetItem(slot.Item, new Flow((bank.TryGetValue(slot.Item, out var f) ? f.Value : 0) + slot.Quantity));
         foreach (var slot in world.Worn.Values)
-            if (slot is { Item: { } ammo, IsOccupied: false, Quantity: > 0 } && planner.Ammo(ammo))
-                bank = bank.SetItem(ammo, new Flow(bank.GetValueOrDefault(ammo).Value + slot.Quantity));
+            if (slot is { Item: { } id, IsOccupied: false, Quantity: > 0 } && WorldSims.WornConsumable(lk.Data, id))
+                bank = bank.SetItem(id, new Flow(bank.GetValueOrDefault(id).Value + slot.Quantity));
         return world with { Bank = bank };
     }
 
@@ -344,7 +349,7 @@ internal sealed partial class WorldView
     private IUpgradeSource UpgradeSources(WorldPlanRates rates, bool forLevels, bool guild)
     {
         var tools = new ToolbeltUpgrades(lk.Data);
-        var offers = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: forLevels),
+        var offers = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: forLevels, wornCounted: true),
             new AstrologyUpgrades(lk.Data), guild ? new GuildUpgrades(lk.Data, rates, rates.UnitHours, rates.Lists.Free) : new AnyUpgrades());
         return rates.Lists.Banned.Count == 0 ? offers : new AllowedUpgrades(offers, rates.Lists.Banned);
     }
@@ -457,7 +462,7 @@ internal sealed partial class WorldView
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             JobStatusDto<WorldPlanResultDto> Finish(WorldPlanResultDto plan) => new("", "done", 3, 3, 1, 0, true, null,
-                WithCombatRisk(plan, world, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+                WithCombatRisk(plan, world, LuckOf(req.Luck), cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
             if (skillTask is { } finishedSkill && finishedSkill.Info.Progress >= finishedSkill.Info.Max)
                 return Finish(NoTaskRun(world, finishedSkill, true, "Guild task already complete"));
             if (skillTask is { Info.Unavailable: { } blocked })
@@ -700,10 +705,21 @@ internal sealed partial class WorldView
             [.. new[] { 1.0, 1.1, 1.25, 1.5 }.Select(f => new WorldChanceDto(best * f, tree.ChanceBy(best * f)))], tree.Forks > 0)
             { Responses = Responses(tree) };
 
-    /// <summary>Replay the selected route once after assembling the goals, without sampling every search candidate.</summary>
-    private WorldPlanResultDto WithCombatRisk(WorldPlanResultDto plan, WorldSnapshot world, CancellationToken cancel)
+    private WorldCombatStockDto? StockForFight(WorldSnapshot world, WorldStretch step, LuckLevel luck, CancellationToken cancel)
     {
-        if (!plan.Stretches.Any(s => s.Encounter is not null)) return plan;
+        if (step.EnemyId is not { } id || CombatStock.Measure(world.CurrentHitpoints, step, luck, cancel) is not { } check) return null;
+        var items = check.Items.Select(x => new WorldCombatStockLineDto(planner.ItemRef(x.Item), x.Equip, x.Available, x.Ready, x.Reserve, x.WithRefills)).ToList();
+        // Item goals use absolute quantities. Add the shortfall to everything already owned,
+        // including protected copies. Stock available at the fight includes earlier supply steps.
+        var targets = check.Covered >= check.Chance * check.Samples ? [] : items.Where(x => x.Ready > x.Available && x.Item.Id != PrayerRules.Points)
+            .Select(x => new PlanQuantityDto(x.Item, world.OwnedStock(x.Item.Id) + x.Ready - x.Available)).ToList();
+        return new(EnemyRef(id).Name, check.Chance, check.Samples, check.Kills, check.Covered, check.CoveredWithRefills, check.Prepared, items, targets);
+    }
+
+    /// <summary>Replay the selected route once after assembling the goals, without sampling every search candidate.</summary>
+    private WorldPlanResultDto WithCombatRisk(WorldPlanResultDto plan, WorldSnapshot world, LuckLevel luck, CancellationToken cancel)
+    {
+        if (plan.Stretches.FirstOrDefault(s => s.Encounter is not null)?.Encounter is not { } first) return plan;
         var risk = plan.Slayer?.MoreSteps == true || plan.LootForecast is { Samples: 0 } ? null
             : CombatRisk.Measure(world.CurrentHitpoints, plan.Stretches.Select(s => s.Encounter).OfType<WorldStretch>(), cancel);
         int index = 0;
@@ -721,6 +737,7 @@ internal sealed partial class WorldView
         return plan with
         {
             CombatRisk = risk, Stretches = [.. plan.Stretches.Select(Finish)],
+            CombatStock = plan.LootForecast is { Samples: 0 } || plan.Slayer is { Samples: 0 } ? null : StockForFight(world, first, luck, cancel),
             LootForecast = risk is not null && plan.LootForecast is { } loot ? loot with { DeathChance = risk.DeathChance } : plan.LootForecast,
         };
     }
@@ -1139,7 +1156,8 @@ internal sealed partial class WorldView
             ? combatRun.Merged().FirstOrDefault(s => s.Running) : null;
         var risk = first?.EnemyId is not null ? CombatRisk.Measure(world.CurrentHitpoints, [first], cancel) : null;
         if (risk?.PenaltyAt(0) is { } penalty && first is { DeathPenalty: null }) first = first with { DeathPenalty = penalty };
-        bool showLoot = first is not null && (t.Rates.SearchLoot || first.DeathsPerHour > 0 || risk is not null)
+        var stock = first?.EnemyId is not null ? StockForFight(world, first, t.Tracker.SelectedLuck, cancel) : null;
+        bool showLoot = first is not null && (t.Rates.SearchLoot || first.DeathsPerHour > 0 || risk is not null || stock is not null)
             && WorldCombat.DropOf(first.Skill) is not null;
         var step = combatRun is not null && (showLoot || combat)
             ? NextOf(combatRun, t.Skill, t.PairGoals, production: t.Product, pet: t.Production?.Guild?.Pet?.Name) : null;
@@ -1176,6 +1194,7 @@ internal sealed partial class WorldView
             CombatFight = guild is null ? nextFight : null,
             CombatLoot = showLoot && step?.Kind == "run" ? Loot(first!) : null,
             CombatRisk = step?.Kind == "run" ? risk : null,
+            CombatStock = step?.Kind == "run" ? stock : null,
         };
     }
 

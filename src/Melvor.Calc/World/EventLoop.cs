@@ -35,6 +35,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     internal CombatReplay? Replay { get; init; }
     internal string? FightFood { get; init; }
     internal CombatSetupInput? CombatSetup => Replay?.WithFood(FightFood);
+    internal IReadOnlyDictionary<string, long>? OpeningSupplies { get; init; }
     internal bool CountKills { get; init; }
     internal ActivityOdds? CombatOdds { get; init; }
     public CombatDrop? Loot => CombatOdds?.Loot;
@@ -2029,6 +2030,7 @@ public static class EventLoop
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,
             DeathPenalty = row.Chances?.Penalty, Replay = row.Replay, FightFood = row.FightFood,
+            OpeningSupplies = row.Replay is { } replay ? CombatStock.Opening(s, replay, row.FightFood, isFree) : null,
             CountKills = row.EnemyId is not null && (paid?.Next.Drop is not null || row.Skill is null &&
                 (goal is WorldGoal.Combat { Target: { Measure: "kills", Dungeon: null } } ||
                 goal is PairedFights pair && pair.Tasks.All(t => t.Target is { Measure: "kills", Dungeon: null }))),

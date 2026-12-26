@@ -7,7 +7,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTit
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
-  WorldCombatMeasure, WorldCombatRisk, WorldFarmChoice, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldFarmChoice, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
@@ -445,7 +445,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         )}
       </div>
 
-      <TrackCard refresh={finished} />
+      <TrackCard refresh={finished} onItems={prepareItems} />
 
       <section className="planner-card next-ask" ref={askCard}>
         <div className="planner-card-head">
@@ -930,6 +930,35 @@ function HealthReplay({ risk, following }: { risk: WorldCombatRisk; following?: 
   );
 }
 
+function CombatSupplies({ stock, onItems }: { stock: WorldCombatStock; onItems: (targets: PlanQuantity[]) => void }) {
+  const short = stock.covered < stock.chance * stock.samples;
+  const count = stock.kills == null ? "planned duration" : `${stock.kills.toLocaleString()} ${stock.kills === 1 ? "kill" : "kills"}`;
+  return (
+    <details className="next-loot next-combat-stock" data-help="next.combatStock" open={short}>
+      <summary>
+        <span className={short ? "next-out" : undefined}>{short ? "Check supplies" : "Starting supplies"}</span>
+        {" · "}{stock.enemy} · {count} · stock covered costs and bonuses in {stock.covered} of {stock.samples} replays
+      </summary>
+      <div>For the {chance(stock.chance)} target, these starting quantities covered {stock.prepared} of {stock.samples} replays together.</div>
+      {stock.items.map(x => (
+        <div key={x.item.id}>
+          <strong>{x.equip ? "Equip" : "Have"} {x.ready.toLocaleString()} × {x.item.name}</strong>
+          {" "}{x.available.toLocaleString()} available at the start
+          {short && x.ready > x.available && <span className="next-out"> · {(x.ready - x.available).toLocaleString()} short</span>}
+          {x.reserve > 0 && ` · includes ${x.reserve.toLocaleString()} to keep bonuses active`}
+          {x.withRefills != null && <div>Or equip {x.withRefills.toLocaleString()} and reload from drops during the fight.</div>}
+        </div>
+      ))}
+      {stock.coveredWithRefills > stock.covered &&
+        <div>With manual refills, available stock covered {stock.coveredWithRefills} of {stock.samples} replays.</div>}
+      {short && <div>Extra supplies and time to refill are outside the estimate.</div>}
+      {stock.targets.length > 0 &&
+        <button type="button" className="btn btn--ghost btn--small" data-help="next.combatTopUp"
+          onClick={() => onItems(stock.targets)}>Plan extra supplies</button>}
+    </details>
+  );
+}
+
 function SkillFood({ stretches }: Pick<WorldPlanResult, "stretches">) {
   const meals = stretches.flatMap((s) => s.meal ? [s.meal] : []);
   if (!meals.length) return null;
@@ -1255,6 +1284,7 @@ function PlanView({ request, result, since, saved, onItems }: {
             {!risk && !slayer?.risk && " Death stops combat. The estimate assumes immediate restarts with gear intact."}
           </p>
         )}
+        {result.combatStock && <CombatSupplies stock={result.combatStock} onItems={onItems} />}
         {lootSpent > 0 && (
           <p data-help="next.quantity">
             These fights also use about <strong>{fightAmount(lootSpent)} × {result.skillName}</strong>.
@@ -1634,7 +1664,7 @@ function AltTable({ title, alts, empty, pet }: { title: string; alts: WorldAlt[]
 }
 
 /** Ordered goals after the first level. */
-function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
+function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (targets: PlanQuantity[]) => void }) {
   const [track, setTrack] = useState<WorldTrack>();
   useEffect(() => {
     let alive = true;
@@ -1744,6 +1774,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
           <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
         )}
         {!complete && track.combatRisk && <HealthReplay risk={track.combatRisk} following />}
+        {!complete && track.combatStock && <CombatSupplies stock={track.combatStock} onItems={onItems} />}
         {!complete && track.combatLoot && (
           <>
             <FightRisk fight={track.combatLoot} />

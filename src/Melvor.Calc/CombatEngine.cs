@@ -252,6 +252,13 @@ public sealed class CombatEngine
     public long Tick { get; private set; }
     internal int CurrentHitpoints => _p.Hp;
     internal int MaxHitpoints => _s.P.MaxHitpoints;
+    internal CombatReplay Replay(double hours) => new(_in, Tally.Events / hours)
+    {
+        Ammo = _ammo?.Item, Runes = _runes, ImbuementRunes = _imbuementRunes,
+        PrayerActivation = _prayerActivationCost,
+        Charges = _consumables.Count == 0 ? [] : [.. _consumables.Select(c => c.ItemId).Distinct(StringComparer.Ordinal)],
+    };
+    private CombatSupplyTrace? _trace;
 
     // Changing fights can reduce the maximum. A larger maximum does not heal the player.
     internal CombatEngine(CombatSetupInput input, int seed, int hitpoints) : this(input, seed)
@@ -598,12 +605,37 @@ public sealed class CombatEngine
     public void Run(Func<CombatEngine, bool> stop, long maxTicks) => Run(stop, maxTicks, false);
 
     /// <summary>A timed replay cannot count an attack after the player would have switched activities.</summary>
-    internal void RunUntilDeath(long maxTicks, long maxEvents, CancellationToken cancel, long? kills = null)
+    internal void RunUntilDeath(long maxTicks, long maxEvents, CancellationToken cancel, long? kills = null) =>
+        ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: true);
+
+    /// <summary>Track payments through the entire fight, with the same immediate restarts as the rate run.</summary>
+    internal CombatSupplyTrace RunForSupplies(long maxTicks, long maxEvents, CancellationToken cancel, long? kills)
+    {
+        var trace = _trace = new();
+        try { ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: false); }
+        finally { _trace = null; }
+        if (_prayerActivationCost > 0) trace.Keep(PrayerRules.Points, Tally.PrayerPoints, _prayerActivationCost);
+        foreach (var c in _consumables)
+        {
+            // Some triggers only spend an item (e.g. Warped Cacti Water). They
+            // need enough for the final payment, without a spare for bonuses.
+            bool keep = c.Worn || _data.Get("Item", c.ItemId)?.Json is { } itemJson
+                && itemJson.GetProperty("Capabilities").GetProperty("MelvorBase:Toolbelt").TryGetProperty("Bonuses", out var bonus)
+                && bonus.ValueKind == JsonValueKind.Object
+                && bonus.EnumerateObject().Any(x => x.Value.ValueKind == JsonValueKind.Array && x.Value.GetArrayLength() > 0);
+            trace.Keep(c.ItemId, Tally.Used.GetValueOrDefault(c.ItemId), keep ? 1 : 0, equip: true);
+        }
+        if (_in.Food is { } meal && _data.Get("Item", meal.ItemId) is { } item && SkillFood.AffectsSkill(item, CombatFight.Entity))
+            trace.Keep(meal.ItemId, Tally.FoodEaten, 1);
+        return trace;
+    }
+
+    private void ReplayUntil(long maxTicks, long maxEvents, CancellationToken cancel, long? kills, bool stopOnDeath)
     {
         Run(e =>
         {
             if ((e.Tally.Events & 1023) == 0) cancel.ThrowIfCancellationRequested();
-            return e.Tally.Deaths != 0 || e.Tally.Kills >= kills || e.Tally.Events >= maxEvents || e.OutOfSupplies;
+            return stopOnDeath && e.Tally.Deaths != 0 || e.Tally.Kills >= kills || e.Tally.Events >= maxEvents || e.OutOfSupplies;
         }, kills is null ? maxTicks : long.MaxValue, true);
     }
 
@@ -1061,9 +1093,11 @@ public sealed class CombatEngine
     {
         if (!f.IsPlayer) return true;
         if (OutOfSupplies) return false;
+        if (_trace is not null && _ammo is { } ammo) _trace.Check(Tally, ammo.Item, 1);
         if (totalAttacks == 0 && _usesSpells && _runes.Count > 0)
         {
             // MagicSpellsComponent.TryConsumeAttackRuneCosts: no cast without every rune.
+            _trace?.Runes(Tally, _runes);
             if (_supply is not null && _runes.Any(r => _supply.GetValueOrDefault(r.ItemId) < r.Quantity))
             {
                 NoSupplies($"Out of {string.Join(", ", _runes.Where(r => _supply.GetValueOrDefault(r.ItemId) < r.Quantity).Select(r => _data.Get("Item", r.ItemId)?.DisplayName ?? r.ItemId))}");
@@ -1082,6 +1116,7 @@ public sealed class CombatEngine
             Tally.PlayerAttackUse[a.Id] = Tally.PlayerAttackUse.GetValueOrDefault(a.Id) + 1;
             if (_imbuementRunes.Count > 0 && !_imbuementGone)
             {
+                _trace?.Runes(Tally, _imbuementRunes);
                 if (_supply is not null && _imbuementRunes.Any(r => _supply.GetValueOrDefault(r.ItemId) < r.Quantity))
                 {
                     // Can't afford it: the imbuement's bonuses end (MagicSpellsComponent.UnbufferImbuement).
@@ -1285,6 +1320,7 @@ public sealed class CombatEngine
         if (_foodLeft <= 0) return;
         int n = (int)Math.Max(1, Math.Floor((fd.Limit * max - _p.Hp) / fd.Heal));
         n = (int)Math.Min(n, _foodLeft);
+        if (_trace is not null && _in.Food is { } meal) _trace.Check(Tally, meal.ItemId, n, food: true);
         Tally.FoodHealed += Heal(_p, n * fd.Heal, "Food");
         Consume("FoodEaten");
         if (!Roll(fd.Preservation))
@@ -1334,7 +1370,9 @@ public sealed class CombatEngine
             }
             if (trigger == "EnemyKilled" && ActionCtx.Str(d, "Enemy") is { } want && want != _enemyObj?.Id) continue;
             if (!ConsumeConditionsMet(d)) continue;
-            if (!Roll(c.Chance) || Roll(c.Preservation)) continue;
+            if (!Roll(c.Chance)) continue;
+            _trace?.Check(Tally, c.ItemId, 1);
+            if (Roll(c.Preservation)) continue;
             Use(c.ItemId, 1);
             if (_supply is not null && _supply.GetValueOrDefault(c.ItemId) <= 0)
             {

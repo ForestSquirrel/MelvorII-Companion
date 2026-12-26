@@ -618,7 +618,7 @@ public static class CombatFight
             Guild = t.GuildRates(h),
             Dungeon = t.BossKills is { } kills ? new DungeonRates(input.Area!.Id, kills, h) : null,
             Prayer = engine.PrayerRates(h),
-            Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances, Replay = new(input, t.Events / h),
+            Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances, Replay = engine.Replay(h),
         };
     }
 
@@ -714,7 +714,7 @@ public static class CombatFight
                 t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null)
                 {
                     Prayer = engine.PrayerRates(h), Guild = t.GuildRates(h), Slayer = engine.SlayerRewards,
-                    Chances = CombatLife.Observe(engine, input, seed), Replay = new(input, t.Events / h),
+                    Chances = CombatLife.Observe(engine, input, seed), Replay = engine.Replay(h),
                 },
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,

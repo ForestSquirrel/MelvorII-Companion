@@ -2,6 +2,19 @@ using System.Runtime.CompilerServices;
 
 namespace Melvor.Calc.World;
 
+/// <summary>One replay stops on its exact kill count or immediately after the final allowed tick.</summary>
+internal readonly record struct CombatWindow(long Ticks, long? Kills)
+{
+    internal static CombatWindow? For(WorldStretch s)
+    {
+        double ticks = Math.Floor(s.Hours * CombatEngine.TicksPerHour + 1e-8);
+        if (!double.IsFinite(ticks) || ticks >= long.MaxValue || ticks < 0) return null;
+        long? kills = s.CountKills && s.Actions >= 1 - 1e-8 && s.Actions <= int.MaxValue &&
+            Math.Abs(s.Actions - Math.Round(s.Actions)) < 1e-8 ? (long)Math.Round(s.Actions) : null;
+        return new((long)ticks, kills);
+    }
+}
+
 /// <summary>
 /// First deaths in a fixed example route. LossChance includes surviving trials in the
 /// denominator. Each fatal trial contributes the exact chance of a loss with that gear.
@@ -38,11 +51,8 @@ public sealed record CombatRisk(int SavedHp, int StartHp, int MaxHp, int Steps, 
         {
             if (s.EnemyId is null) continue;
             if (s.CombatSetup is not { Supplies: null } setup || fights.Count >= maxStarts) return null;
-            double ticks = Math.Floor(s.Hours * CombatEngine.TicksPerHour + 1e-8);
-            if (!double.IsFinite(ticks) || ticks >= long.MaxValue || ticks < 0) return null;
-            long? kills = s.CountKills && s.Actions >= 1 - 1e-8 && s.Actions <= int.MaxValue &&
-                Math.Abs(s.Actions - Math.Round(s.Actions)) < 1e-8 ? (long)Math.Round(s.Actions) : null;
-            fights.Add(new(setup, (long)ticks, kills, s.DeathPenalty));
+            if (CombatWindow.For(s) is not { } window) return null;
+            fights.Add(new(setup, window.Ticks, window.Kills, s.DeathPenalty));
             events += s.Replay!.EventsPerHour * (s.DeathsPerHour > 0 ? Math.Min(s.Hours, 2 / s.DeathsPerHour) : s.Hours);
         }
         if (fights.Count == 0) return null;
