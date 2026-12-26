@@ -13,21 +13,25 @@ public sealed record SupplyChange(string Label, bool Manual, IReadOnlyDictionary
 /// can wait for a particular input and let other work cover the wait.
 /// </summary>
 public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, IFarmRates farm, IRanchRates ranch,
-    PlanLists lists, Func<string, string> itemName, Func<string, string> plotName)
+    PlanLists lists, Func<string, string> itemName, Func<string, string> plotName,
+    IReadOnlyDictionary<string, PlotChoice>? choices = null)
 {
-    public const string Plots = "farm:saved", Pastures = "ranch:saved";
-    public static bool IsSource(string? key) => key is Plots or Pastures;
+    public const string Plots = "farm:saved", ChosenPlots = "farm:choose", Pastures = "ranch:saved";
+    public static bool IsPlotSource(string? key) => key is Plots or ChosenPlots;
+    public static bool IsSource(string? key) => IsPlotSource(key) || key == Pastures;
     public bool Supplies(string item) => IsSource(sources.GetValueOrDefault(item)) && !lists.Banned.Contains(item);
-    internal bool Grows(string item) => sources.GetValueOrDefault(item) == Plots && !lists.Banned.Contains(item);
-    internal bool HasPlots { get; } = sources.Values.Contains(Plots);
+    internal bool Grows(string item) => IsPlotSource(sources.GetValueOrDefault(item)) && !lists.Banned.Contains(item);
+    internal bool HasPlots { get; } = sources.Values.Any(IsPlotSource);
     private readonly bool _hasPastures = sources.Values.Contains(Pastures);
     private readonly RanchLane _herd = new(ranch);
 
     internal sealed record Order(string Item, double Missing);
-    internal string WaitFor(string item) => sources[item] == Plots
+    internal string WaitFor(string item) => IsPlotSource(sources[item])
         ? $"Wait for {itemName(item)} to grow" : $"Wait for {itemName(item)} from the pastures";
 
-    public static string Shortfall(string? source, string name) => source == Plots
+    public static string Shortfall(string? source, string name) => source == ChosenPlots
+        ? $"The chosen plots cannot supply enough {name}. Check the current crop, Farming level, seeds and requested compost."
+        : source == Plots
         ? $"The saved plots cannot supply enough {name}. Check the current crop, seeds and available planting materials."
         : $"The saved pastures cannot supply enough {name}. Check the animals, feed and enclosure maintenance.";
 
@@ -38,18 +42,25 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         var lanes = new List<ILane>();
         if (HasPlots)
             foreach (var (id, p) in start.Plots)
-                if (p.State != FarmingPlotSave.Locked && (p.Recipe is not null || p.Selected is not null))
-                    lanes.Add(new FarmLane(id, farm) { SavedActions = true });
+                if (p.State != FarmingPlotSave.Locked && (p.Recipe is not null || p.Selected is not null || choices?.ContainsKey(id) == true))
+                    lanes.Add(Lane(id));
         if (_hasPastures) lanes.Add(_herd);
         return lanes;
     }
 
+    private FarmLane Lane(string id) => new(id, farm) { SavedActions = true, Choice = choices?.GetValueOrDefault(id) };
+
     private FarmCycle? Crop(WorldSnapshot w, FarmingPlotSave p)
     {
+        var choice = choices?.GetValueOrDefault(p.Plot);
+        if (p.State == FarmingPlotSave.Locked || choice?.Accepts(p) == false) return null;
         bool empty = p.State == FarmingPlotSave.Empty;
+        if (choice is not null && empty) p = choice.ForPlanting(p);
         var id = empty ? p.Selected : p.Recipe;
-        return id is null || p.State == FarmingPlotSave.Locked ? null
-            : farm.Cycle(w, p.Plot, id, p.Compost ?? (empty ? p.SelectedCompost : null));
+        if (id is null || farm.Cycle(w, p.Plot, id, p.Compost ?? (empty ? p.SelectedCompost : null))
+            is not { IsFlower: false, Product: { } item } cycle) return null;
+        bool matches = choice is null ? sources.GetValueOrDefault(item) == Plots : choice.Item == item;
+        return matches && Grows(item) ? cycle : null;
     }
 
     // Only a ranking estimate. The actual run waits for the events, so
@@ -71,9 +82,9 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         double first = double.PositiveInfinity, perHour = 0, batch = 0;
         foreach (var p in w.Plots.Values)
         {
-            if (Crop(w, p) is not { IsFlower: false } c || c.Product != item) continue;
+            if (Crop(w, p) is not { } c || c.Product != item) continue;
             bool empty = p.State == FarmingPlotSave.Empty;
-            if (empty && new FarmLane(p.Plot, farm) { SavedActions = true }.Next(new(Funded(w), 0, w.Time, true)) is null) continue;
+            if (empty && Lane(p.Plot).Next(new(Funded(w), 0, w.Time, true)) is null) continue;
             double wait = empty ? c.GrowHours : p.State == FarmingPlotSave.Grown ? 0
                 : p.Due is { } due ? Math.Max(0, (due - w.Time).TotalHours) : double.PositiveInfinity;
             if (!double.IsFinite(wait)) continue;
@@ -115,9 +126,11 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         string? source = waiting is null ? null : sources[waiting];
         if (!busy && source == Pastures && UnitHours(view.World, waiting!, order!.Missing) is null) return null;
         (double At, LaneEvent Event)? best = null;
-        void Consider((double At, LaneEvent Event)? candidate)
+        bool advancing = busy || source == Pastures;
+        void Consider((double At, LaneEvent Event)? candidate, bool needed = true)
         {
             if (candidate is not { } next) return;
+            advancing |= needed;
             if (best is null || next.At < best.Value.At ||
                 next.At == best.Value.At && WorldEvent.Compare(next.Event, best.Value.Event) < 0) best = next;
         }
@@ -125,15 +138,20 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         // A running supplier can overlap the growth of a second
         // ingredient. Only plant the amount existing plots won't cover.
         Dictionary<string, double>? growing = null;
-        Dictionary<string, LaneEvent>? plant = null;
+        Dictionary<string, LaneEvent>? prepare = null;
         foreach (var lane in lanes)
         {
-            if (lane is not FarmLane) continue;
+            if (lane is not FarmLane plot) continue;
             var p = view.World.Plots[lane.Id];
-            if (Crop(view.World, p) is not { IsFlower: false, Product: { } item } c || !Grows(item)) continue;
+            if (Crop(view.World, p) is not { Product: { } item } c) continue;
             if (lane.Next(paid) is not { } next) continue;
             bool wanted = item == waiting;
             bool preparing = crops?.ContainsKey(item) == true;
+            if (view.Online && (wanted || preparing) && plot.Choice is { } choice &&
+                choice.BeforeHarvest(p, c, itemName, plotName(p.Plot), paid.World.Stock) is { } setup)
+            {
+                return (view.Hours, setup);
+            }
             if ((wanted || preparing) && p.State != FarmingPlotSave.Empty)
             {
                 growing ??= [];
@@ -143,23 +161,26 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             switch (next.Event)
             {
                 case PlotPlanted { Auto: false }:
-                    if (wanted || preparing) (plant ??= []).TryAdd(item, next.Event);
+                    if (wanted || preparing) (prepare ??= []).TryAdd(item, next.Event);
                     continue;
                 case PlotHarvested { Auto: false } when !wanted:
+                    // Harvest early only if a further cycle is needed.
+                    if (preparing) (prepare ??= []).TryAdd(item, next.Event);
                     continue;
             }
-            if (wanted || preparing || busy || source == Pastures) Consider(next);
+            // While another crop grows, all selected plots still reach their
+            // timers and run paid automation. Don't hand-harvest them early.
+            Consider(next, wanted || preparing);
         }
-        if (plant is not null)
-            foreach (var (item, action) in plant)
+        if (prepare is not null)
+            foreach (var (item, action) in prepare)
             {
                 double need = item == waiting ? order!.Missing : crops![item] - view.World.Stock(item);
                 if ((growing?.GetValueOrDefault(item) ?? 0) + 1e-9 < need) Consider((view.Hours, action));
             }
-        // An unrelated pasture must never keep an impossible plot order
-        // alive. Timed pasture output still accrues while the crop grows.
-        if (_hasPastures && (busy || source == Pastures || best is not null))
-            Consider(_herd.Next(paid));
+        // Neither another plot nor a pasture can keep a blocked order alive.
+        if (!advancing) return null;
+        if (_hasPastures) Consider(_herd.Next(paid));
         return best;
     }
 
@@ -169,8 +190,10 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     internal LaneEvent? AfterChange(ILane lane, LaneEvent e, LaneView view)
     {
         if (lane is not FarmLane plot || e is not (PlotGrown or PlotHarvested { Emptied: true } or PlotComposted)) return null;
-        if (Crop(view.World, view.World.Plots[plot.Id]) is not { IsFlower: false, Product: { } item } || !Grows(item)) return null;
-        return plot.AfterChange(view with { World = Funded(view.World) });
+        var p = view.World.Plots[plot.Id];
+        if (Crop(view.World, p) is null || p.State == FarmingPlotSave.Empty && plot.Choice is { } choice && p.Selected != choice.Recipe)
+            return null;
+        return plot.AfterChange(view with { World = Funded(view.World) }, e is PlotComposted);
     }
 
     internal LaneOutcome Fire(ILane lane, LaneEvent e, LaneView view, out SupplyChange? change)
@@ -194,7 +217,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             next = next with { Bank = bank };
             outcome = outcome with { World = next };
         }
-        if (e is not (PlotPlanted or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied)) return outcome;
+        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied)) return outcome;
         Dictionary<string, double> gives = [], costs = [], currencies = [];
         if (e is PlotHarvested { Item: { } product, Quantity: > 0 } picked) gives[product] = picked.Quantity;
         if (e is RanchProduced tick)
@@ -209,8 +232,10 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
                     currencies[id] = flow.Value - next.Currencies.GetValueOrDefault(id).Value;
         string? label = e switch
         {
-            PlotPlanted p => $"Plant {itemName(Crop(next, next.Plots[p.Plot])!.Product!)} on {plotName(p.Plot)}" +
+            PlotConfigured setup => setup.Label,
+            PlotPlanted p => $"Plant {choices?.GetValueOrDefault(p.Plot)?.CropName ?? itemName(Crop(next, next.Plots[p.Plot])!.Product!)} on {plotName(p.Plot)}" +
                 (p.AddCompost ? $" with {itemName(p.Compost!)}" : ""),
+            PlotComposted { Applied: false } c => $"Auto Compost on {plotName(c.Plot)} ran out of {itemName(c.Compost)}",
             PlotComposted c => $"Apply {itemName(c.Compost)} on {plotName(c.Plot)}",
             PlotHarvested { Item: { } id } h => $"Harvest {itemName(id)} on {plotName(h.Plot)}",
             RanchProduced when gives.Count > 0 => "Pasture production",
@@ -220,7 +245,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             _ => null,
         };
         if (label is not null)
-            change = new(label, e is PlotPlanted { Auto: false } or PlotHarvested { Auto: false }, gives, costs, currencies);
+            change = new(label, e is PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false }, gives, costs, currencies);
         return outcome;
     }
 

@@ -64,10 +64,14 @@ public class SavedSupplyTests
         Bank = WorldSnapshot.Empty<Flow>().Add("grain", 6),
     };
 
-    private static WorldRun Run(WorldSnapshot w, WorldGoal g, PlanLists? lists = null, LoopOptions? loop = null)
+    private static WorldRun Run(WorldSnapshot w, WorldGoal g, PlanLists? lists = null, LoopOptions? loop = null,
+        PlotChoice? choice = null, bool otherCrop = false)
     {
         var rates = new Rates();
-        var passive = new SavedSupplies(Selected, rates, rates, lists ?? PlanLists.None, x => x, x => x);
+        var sources = choice is null ? Selected : new Dictionary<string, string>(Selected) { [choice.Item] = SavedSupplies.ChosenPlots };
+        if (otherCrop) sources = new Dictionary<string, string>(sources) { ["other"] = SavedSupplies.Plots };
+        var passive = new SavedSupplies(sources, rates, rates, lists ?? PlanLists.None, x => x, x => x,
+            choice is null ? null : new Dictionary<string, PlotChoice> { ["P"] = choice });
         return EventLoop.Run(w, rates, g is ProductGoal ? ProductGoal.Inventory : "cook", g, new ProductionPolicy(product: g as ProductGoal),
             (loop ?? new()) with { WholeActions = true, Suppliers = ["cook", "well"], Passive = passive });
     }
@@ -319,5 +323,142 @@ public class SavedSupplyTests
         var stocked = Run(w with { Bank = w.Bank.Add("veg", 3) }, Cook("stew", 3));
         Assert.Equal(1, stocked.End.Stock("seed"));
         Assert.DoesNotContain(stocked.Events, e => e.Event is PlotPlanted);
+    }
+
+    [Theory]
+    [InlineData(false, "compost", "turn off Auto Plant", 2, 13)]
+    [InlineData(true, "none", "turn off Auto Compost", 3, 10)]
+    [InlineData(true, "compost", "select compost", 4, 13)]
+    public void The_player_gets_a_setup_step_before_automatic_harvest_and_replanting(bool autoCompost, string compost,
+        string expected, int payments, int yield)
+    {
+        var p = Plot() with { AutoCompost = autoCompost, AutoPlant = true, AutoHarvest = true, SelectedCompost = "old" };
+        var w = World(p);
+        w = w with { Bank = w.Bank.Add("seed", 1).Add("old", 1).Add("compost", 1).Add("wine", 4) };
+        var r = Run(w, new ProductGoal("veg", 10), choice: new("veg", "crop", compost));
+        Assert.True(r.Reached);
+        Assert.Equal(3.5, r.Hours, 9);
+        Assert.Equal(($"On P, {expected} before harvesting", 0d), r.FirstSupply());
+        var setup = Assert.Single(r.Events, e => e.Event is PlotConfigured);
+        Assert.True(setup.Supply!.Manual);
+        Assert.Empty(setup.Supply.Costs);
+        Assert.Equal(4 - payments, r.End.Stock("wine"));
+        Assert.Equal(yield, r.End.Stock("veg"));
+        Assert.Equal(0, r.End.Stock("seed"));
+        Assert.Equal(compost == PlotChoice.None ? 1 : 0, r.End.Stock("compost"));
+        Assert.Equal(1, r.End.Stock("old"));
+        Assert.Equal(p, w.Plots["P"]);
+    }
+
+    [Fact]
+    public void A_chosen_crop_keeps_paid_compost_and_the_previous_crop_until_the_plot_is_free()
+    {
+        var p = new FarmingPlotSave("P", FarmingPlotSave.Empty, null, 0, 0) { Compost = "old" };
+        var w = World(p);
+        w = w with { Bank = w.Bank.Add("seed", 1).Add("old", 1).Add("compost", 1) };
+        var choice = new PlotChoice("veg", "crop", "compost");
+        var goal = new ProductGoal("veg", 8);
+        var r = Run(w, goal, choice: choice);
+        Assert.True(r.Reached);
+        Assert.Equal(("Plant veg on P", 0d), r.FirstSupply());
+        Assert.Equal(1, r.End.Stock("old"));
+        Assert.Equal(1, r.End.Stock("compost"));
+        Assert.Equal(8, r.End.Stock("veg"));
+        var taken = Plot() with { Recipe = "other" };
+        var blocked = Run(w with { Plots = w.Plots.SetItem("P", taken) }, goal, choice: choice);
+        Assert.False(blocked.Reached);
+        Assert.Equal(taken, blocked.End.Plots["P"]);
+        Assert.Null(blocked.FirstSupply());
+    }
+
+    [Fact]
+    public void The_last_orchard_regrowth_can_require_a_selection_before_automatic_harvest()
+    {
+        var p = Plot() with { State = FarmingPlotSave.Regrowing, RegrowsLeft = 1, AutoHarvest = true, AutoPlant = true, Selected = "other" };
+        var w = World(p);
+        w = w with { Bank = w.Bank.Add("seed", 1).Add("wine", 3) };
+        var r = Run(w, new ProductGoal("veg", 10), choice: new("veg", "crop", null));
+        Assert.True(r.Reached);
+        Assert.Equal(("On P, select veg before harvesting", 0d), r.FirstSupply());
+        Assert.Equal(0, r.End.Stock("wine"));
+        Assert.Single(r.Events, e => e.Event is PlotPlanted { Auto: true });
+        Assert.Equal(3.5, r.Hours, 9);
+    }
+
+    [Fact]
+    public void Replant_while_using_the_first_harvest_for_the_active_recipe()
+    {
+        var p = Plot() with { State = FarmingPlotSave.Grown, Due = null, Product = "veg", ProductQuantity = 5 };
+        var w = World(p);
+        w = w with { Bank = w.Bank.Add("seed", 1) };
+        var r = Run(w, Cook("soup", 8), choice: new("veg", "crop", null));
+        Assert.True(r.Reached);
+        Assert.Equal(("Harvest veg on P", 0d), r.FirstSupply());
+        Assert.Equal(0, Assert.Single(r.Events, e => e.Event is PlotPlanted).Hours);
+        Assert.Equal(2.3, r.Hours, 8);
+        Assert.Equal(1.5, r.Stretches.Where(s => !s.Running).Sum(s => s.Hours), 8);
+        Assert.Equal(8, r.End.Stock("soup"));
+        Assert.Equal(2, r.End.Stock("veg"));
+        var shortOrder = Run(w, Cook("soup", 4), choice: new("veg", "crop", null));
+        Assert.Equal(1, shortOrder.End.Stock("seed"));
+        Assert.DoesNotContain(shortOrder.Events, e => e.Event is PlotPlanted);
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(3, true)]
+    public void Missing_compost_still_costs_one_automation_attempt_before_replanting(int wine, bool replanted)
+    {
+        var p = Plot() with { AutoCompost = true, SelectedCompost = "compost", AutoHarvest = true, AutoPlant = true };
+        var w = World(p);
+        w = w with { Bank = w.Bank.Add("seed", 1).Add("wine", wine) };
+        var r = Run(w, new ProductGoal("veg", 5));
+        Assert.True(r.Reached);
+        var attempt = Assert.Single(r.Events, e => e.Event is PlotComposted { Applied: false });
+        Assert.Equal(1, attempt.Supply!.Costs["wine"]);
+        Assert.False(attempt.Supply.Costs.ContainsKey("compost"));
+        Assert.Null(r.End.Plots["P"].Compost);
+        Assert.Equal(replanted, r.End.Plots["P"].State == FarmingPlotSave.Growing);
+        Assert.Equal(replanted ? 0 : 1, r.End.Stock("seed"));
+        Assert.Equal(0, r.End.Stock("wine"));
+    }
+
+    [Fact]
+    public void Other_selected_crops_keep_growing_and_replanting_during_a_wait_but_cannot_unblock_a_missing_crop()
+    {
+        var other = Plot("B") with { Recipe = "other", Selected = "other", AutoHarvest = true, AutoPlant = true };
+        var w = World(Plot() with { Due = Start.AddHours(5) }, other);
+        w = w with { Bank = w.Bank.Add("seed", 1).Add("wine", 3) };
+        var goal = new ProductGoal("veg", 5);
+        var r = Run(w, goal, otherCrop: true);
+        Assert.True(r.Reached);
+        Assert.Equal(5, r.Hours);
+        Assert.Equal(new[] { 1.5, 3.5 }, r.Events.Where(e => e.Event is PlotHarvested { Item: "other" }).Select(e => e.Hours));
+        Assert.Equal(10, r.End.Stock("other"));
+        Assert.Equal(0, r.End.Stock("wine"));
+        var blocked = Run(w with { Plots = w.Plots.Remove("P") }, goal, otherCrop: true);
+        Assert.False(blocked.Reached);
+        Assert.Equal(0, blocked.Hours);
+        Assert.Equal(3, blocked.End.Stock("wine"));
+        var manual = Run(w with { Plots = w.Plots.SetItem("B", other with { AutoHarvest = false }) }, goal, otherCrop: true);
+        Assert.Equal(FarmingPlotSave.Grown, manual.End.Plots["B"].State);
+        Assert.Equal(0, manual.End.Stock("other"));
+        Assert.Equal(3, manual.End.Stock("wine"));
+    }
+
+    [Fact]
+    public void Without_spare_wine_give_the_manual_planting_instruction_with_the_crop_name()
+    {
+        var p = Plot() with { AutoPlant = true, AutoHarvest = true, Selected = "other" };
+        var w = World(p);
+        w = w with { Bank = w.Bank.Add("seed", 1).Add("wine", 1) };
+        var r = Run(w, new ProductGoal("veg", 10), choice: new("veg", "crop", null, "Veg Tree"));
+        Assert.True(r.Reached);
+        Assert.Equal(("Wait for veg to grow", 1.5), r.FirstSupply());
+        var plant = Assert.Single(r.Events, e => e.Event is PlotPlanted { Auto: false });
+        Assert.Equal(1.5, plant.Hours);
+        Assert.Equal("Plant Veg Tree on P", plant.Supply!.Label);
+        Assert.DoesNotContain(r.Events, e => e.Event is PlotConfigured);
+        Assert.Equal(0, r.End.Stock("wine"));
     }
 }

@@ -23,8 +23,9 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool AlwaysBestLoadout = false,
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
-    bool MergeShared = false)
+    bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null)
 {
+    internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
 }
 
@@ -286,7 +287,7 @@ internal sealed partial class WorldView
                 CombatSuppliers = !req.FreeInputs && req.CombatSuppliers,
                 Passive = req.Sources?.Values.Any(SavedSupplies.IsSource) == true
                     ? new SavedSupplies(req.Sources, new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
-                        rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id)) : null,
+                        rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders) : null,
             },
             Luck = LuckOf(req.Luck),
         };
@@ -365,7 +366,8 @@ internal sealed partial class WorldView
         if (string.IsNullOrWhiteSpace(req.Mode)) throw new InvalidOperationException("Choose a planning mode.");
         req = CheckLists(req);
         var world = Now(save, req.ProtectLocked, req.Keep);
-        var selected = CheckSources(req, save);
+        var selected = CheckSources(req, save, out var plots);
+        req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
         if (mode == "sequence" || mode == "goal" && req.Then is { Count: > 0 })
             return StartSequence(save, world, req, selected);

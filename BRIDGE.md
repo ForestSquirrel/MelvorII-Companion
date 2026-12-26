@@ -506,6 +506,42 @@ such yield in hours from the start (`firstHours`, when present), idle
 and payments include incidental outputs and upkeep. The tracking report
 covers the remaining work of the active goal on the latest save.
 
+### Choosing plots in Next steps
+
+`farm:choose` (kind `farm`) selects specific plots for a harvestable item.
+The item selects the recipe. A request can apply this to a goal, a supply
+or both. For example, to grow 12 more Corn on Allotment 2, use
+
+```json
+{
+  "mode": "item", "item": "MelvorBase:Corn", "quantity": 12, "fromScratch": true,
+  "sources": { "MelvorBase:Corn": "farm:choose" },
+  "farming": {
+    "MelvorBase:Corn": {
+      "plots": ["MelvorBase:Allotment2"],
+      "compost": "MelvorBase:Fertiliser"
+    }
+  }
+}
+```
+
+In the sources menu, `farm` on this option gives the `recipe`, required
+Farming `level`, compatible unlocked `plots` and `composts` with bank
+quantities. Each plot gives `id`, `name`, `available`, a readable `state`
+and optional names for the `applied` and `selected` compost. Choose at
+least one plot per item. Each plot can appear only once across a request.
+An occupied plot stays unavailable for a different crop until freed.
+
+Omit `compost` to use each saved selection when available. Use `"none"`
+to skip fresh applications or an item ID to require that compost.
+Omit the field for a category without compost. Compost already applied
+stays in place for the current planting, even when the new choice differs.
+The plan can include a `manual` step to change the selection or turn off
+conflicting automation before a harvest. Auto Compost spends the automation
+cost before attempting to take the item. The result names the chosen plots
+and compost in `sources`. Farming summaries flag `chosenPlots`. Following
+reuses the order and checks current plot states on every new save.
+
 ### Shopping for Next steps
 
 The explicit source key `buy` has kind `outside`. For example,

@@ -4,7 +4,7 @@ namespace Melvor.Host;
 
 /// <summary>Totals for one saved source on the chosen path. Wait is only time no activity could cover.</summary>
 public sealed record WorldPassiveDto(string Skill, int Batches, int Manual, double? FirstHours, double WaitHours,
-    IReadOnlyList<PlanQuantityDto> Supplies, IReadOnlyList<PlanQuantityDto> Products, int? GoalNumber = null);
+    IReadOnlyList<PlanQuantityDto> Supplies, IReadOnlyList<PlanQuantityDto> Products, int? GoalNumber = null, bool ChosenPlots = false);
 
 internal sealed partial class WorldView
 {
@@ -17,6 +17,8 @@ internal sealed partial class WorldView
         foreach (var group in run.Events.Where(e => e.Supply is not null).GroupBy(e =>
             e.Event is LaneEvent { Lane: RanchLane.LaneId } ? SavedSupplies.Pastures : SavedSupplies.Plots))
         {
+            bool Selected(string id) => group.Key == SavedSupplies.Plots ? SavedSupplies.IsPlotSource(sources.GetValueOrDefault(id))
+                : sources.GetValueOrDefault(id) == SavedSupplies.Pastures;
             var costs = new Dictionary<string, double>(StringComparer.Ordinal);
             var products = new Dictionary<string, double>(StringComparer.Ordinal);
             int batches = 0, manual = 0;
@@ -25,7 +27,7 @@ internal sealed partial class WorldView
             {
                 var change = e.Supply!;
                 if (change.Manual) manual++;
-                if (change.Gives.Keys.Any(item => sources.GetValueOrDefault(item) == group.Key))
+                if (change.Gives.Keys.Any(Selected))
                 {
                     batches++;
                     first ??= e.Hours;
@@ -33,10 +35,11 @@ internal sealed partial class WorldView
                 foreach (var (id, count) in change.Gives) products[id] = products.GetValueOrDefault(id) + count;
                 foreach (var (id, count) in change.Costs.Concat(change.Currencies)) costs[id] = costs.GetValueOrDefault(id) + count;
             }
-            double waited = run.Stretches.Where(s => !s.Running && s.SupplyItem is { } id && sources.GetValueOrDefault(id) == group.Key)
+            double waited = run.Stretches.Where(s => !s.Running && s.SupplyItem is { } id && Selected(id))
                 .Sum(s => s.Hours);
             reports.Add(new(group.Key == SavedSupplies.Plots ? "farming" : "ranching", batches, manual, first, waited,
-                planner.Quantities(costs), planner.Quantities(products)));
+                planner.Quantities(costs), planner.Quantities(products),
+                ChosenPlots: group.Key == SavedSupplies.Plots && sources.Values.Contains(SavedSupplies.ChosenPlots)));
         }
         return reports.Count > 0 ? reports : null;
     }

@@ -9,6 +9,8 @@ namespace Melvor.Core.Tests;
 public partial class WorldViewTests
 {
     private const string Corn = "MelvorBase:Corn", CornSeed = "MelvorBase:CornSeed", Milk = "MelvorBase:Milk";
+    private const string Allotment1 = "MelvorBase:Allotment1", Allotment2 = "MelvorBase:Allotment2", Allotment3 = "MelvorBase:Allotment3";
+    private const string Fertiliser = "MelvorBase:Fertiliser", Watermelon = "MelvorBase:Watermelon";
 
     // Complete version-34 save components. Poll the same character at known instants so
     // both the reader and the tracker see the real timer, bank and find-counter formats.
@@ -19,10 +21,10 @@ public partial class WorldViewTests
         private readonly SaveWatcher _watch;
         public WorldView View { get; }
 
-        public SupplySaves(int state = FarmingPlotSave.Growing, int seeds = 0, bool locked = false)
+        public SupplySaves(int state = FarmingPlotSave.Growing, int seeds = 0, bool locked = false, bool extraPlots = false)
         {
             _watch = new SaveWatcher(() => _path);
-            Load(0, state, seeds: seeds, locked: locked);
+            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots);
             (View, _) = Setup(out _, source: _watch);
         }
 
@@ -42,12 +44,12 @@ public partial class WorldViewTests
             parent.Write(data);
         }
 
-        private static byte[] Farming(int state) => Region(w =>
+        private static byte[] Farming(int state, bool extraPlots) => Region(w =>
         {
             w.Write(false);
             w.Write(1000L);
-            w.Write(1);
-            Nested(w, "MelvorBase:Allotment1", p =>
+            w.Write(extraPlots ? 3 : 1);
+            Nested(w, Allotment1, p =>
             {
                 for (int i = 0; i < 5; i++) p.Write(false);
                 p.Write(true); p.Write(Corn);
@@ -62,6 +64,22 @@ public partial class WorldViewTests
                 {
                     p.Write(Corn); p.Write(7); p.Write(Corn); p.Write(0);
                 }
+            });
+            if (!extraPlots) return;
+            Nested(w, Allotment2, p =>
+            {
+                for (int i = 0; i < 5; i++) p.Write(false);
+                p.Write(true); p.Write(Watermelon);
+                p.Write(true); p.Write(Fertiliser);
+                p.Write(false); p.Write(FarmingPlotSave.Empty);
+            });
+            Nested(w, Allotment3, p =>
+            {
+                for (int i = 0; i < 5; i++) p.Write(false);
+                p.Write(true); p.Write(Corn);
+                p.Write(false); p.Write(false);
+                p.Write(FarmingPlotSave.Grown); p.Write(Watermelon);
+                p.Write(9); p.Write(Watermelon); p.Write(0);
             });
         });
 
@@ -95,20 +113,22 @@ public partial class WorldViewTests
             });
         });
 
-        public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0)
+        public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0,
+            bool extraPlots = false)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
             foreach (string skill in new[] { "Farming", "Ranching", "Mining", "Cooking" })
             {
                 var parts = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(ExperienceTable.XpForLevel(95)) };
-                if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state);
+                if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots);
                 if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching();
                 entities["MelvorBase:" + skill] = parts;
             }
             var bank = new Dictionary<string, int> { [Corn] = corn };
             if (seeds > 0) bank[CornSeed] = seeds;
             if (milk > 0) bank[Milk] = milk;
+            if (extraPlots) bank[Fertiliser] = 1;
             File.WriteAllBytes(_path, FormatTests.SyntheticSave(version: 34, character: _id, timestamp: time,
                 bankItems: bank, components: entities, locked: locked ? new HashSet<string> { CornSeed } : null,
                 found: new Dictionary<string, double> { [Corn] = finds }));
@@ -254,5 +274,131 @@ public partial class WorldViewTests
         Assert.Equal(2, plot.GoalNumber);
         Assert.Equal(1, plot.Manual);
         Assert.All(result.Passive!, x => Assert.Equal(0, x.WaitHours));
+    }
+
+    private static WorldPlanRequestDto ChooseCorn(string[] plots, string? compost = null) =>
+        new("item", Item: Corn, Quantity: 11, Sources: Via(Corn, SavedSupplies.ChosenPlots),
+            Farming: new Dictionary<string, WorldFarmChoiceDto> { [Corn] = new(plots, compost) });
+
+    [GameDataFact]
+    public void Chosen_plots_offer_compatible_slots_and_do_not_spend_or_replace_an_unselected_crop()
+    {
+        using var saves = new SupplySaves(FarmingPlotSave.Grown, seeds: 3, extraPlots: true);
+        var w = saves.View;
+        var source = Assert.Single(w.ItemSources(Corn), s => s.Key == SavedSupplies.ChosenPlots);
+        Assert.True(source.Available, source.Reason);
+        var menu = source.Farm!;
+        Assert.Equal(Corn, menu.Recipe);
+        Assert.Equal(3, menu.Plots.Count);
+        Assert.Equal([Allotment1, Allotment2], menu.Plots.Where(p => p.Available).Select(p => p.Id));
+        var taken = Assert.Single(menu.Plots, p => !p.Available);
+        Assert.Equal(Allotment3, taken.Id);
+        Assert.Contains("Watermelon", taken.State);
+        Assert.Contains(menu.Composts, c => c.Item.Id == Fertiliser && c.Quantity == 1);
+        Assert.DoesNotContain(w.ItemSources("MelvorBase:NormalLog"), s => s.Kind == "farm");
+
+        // The first field already has enough Corn. An explicit order on the
+        // second still needs the entire planting cycle and its own materials.
+        var request = ChooseCorn([Allotment2], Fertiliser);
+        var result = Wait(w, w.Start(request));
+        Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+        Assert.Equal("Plant Corn on Allotment 2 with Fertiliser", result.Next!.What);
+        Assert.Equal(result.Next.What, saves.Seen(0).Next);
+        Assert.True(result.BestHours > 0);
+        Assert.Equal("Farming · Allotment 2 · Fertiliser", result.Sources![Corn].Name);
+        var report = Assert.Single(result.Passive!);
+        Assert.True(report.ChosenPlots);
+        Assert.Equal((1, 2), (report.Batches, report.Manual));
+        Assert.Equal(result.BestHours, report.WaitHours);
+        Assert.Equal(result.BestHours, report.FirstHours);
+        Assert.Contains(report.Supplies, s => s.Item.Id == Fertiliser && s.Quantity == 1);
+        Assert.Contains(report.Supplies, s => s.Item.Id == CornSeed && s.Quantity == 3);
+        Assert.All(result.Stretches.Where(s => s.Kind == "manual"), s => Assert.Contains("Allotment 2", s.Name));
+
+        var blocked = Wait(w, w.Start(ChooseCorn([Allotment3])));
+        Assert.False(blocked.Reached || blocked.Tracking);
+        Assert.False(blocked.Sources![Corn].Available);
+        Assert.Contains("chosen plots", blocked.OutOfReach);
+        Assert.Equal(result.Next.What, saves.Seen(0).Next);
+        var ready = Wait(w, w.Start(ChooseCorn([Allotment1, Allotment2])));
+        Assert.Equal(0, ready.BestHours);
+        Assert.Equal("Harvest Corn on Allotment 1", ready.Next!.What);
+        Assert.Empty(Assert.Single(ready.Passive!).Supplies);
+    }
+
+    [GameDataFact]
+    public void Chosen_plots_require_selected_compost_unless_already_applied_and_follow_stock_rules()
+    {
+        using var saves = new SupplySaves(seeds: 3, extraPlots: true);
+        var w = saves.View;
+        var reserve = new Dictionary<string, long> { [Fertiliser] = 1 };
+        var chosen = ChooseCorn([Allotment2], Fertiliser);
+        foreach (var req in new[] { chosen with { Keep = reserve }, chosen with { Blacklist = [Fertiliser] },
+            chosen with { FromScratch = true }, ChooseCorn([Allotment2], "MelvorBase:SuperCompost") })
+        {
+            var blocked = Wait(w, w.Start(req));
+            Assert.False(blocked.Reached || blocked.Tracking);
+            Assert.Contains("compost", blocked.OutOfReach);
+        }
+        foreach (var req in new[] { ChooseCorn([Allotment2], PlotChoice.None), ChooseCorn([Allotment2]) with { Keep = reserve } })
+        {
+            var result = Wait(w, w.Start(req));
+            Assert.True(result.Reached, result.OutOfReach);
+            Assert.Equal("Plant Corn on Allotment 2", result.Next!.What);
+            Assert.DoesNotContain(Assert.Single(result.Passive!).Supplies, x => x.Item.Id == Fertiliser);
+        }
+        var saved = Wait(w, w.Start(ChooseCorn([Allotment2])));
+        Assert.Contains("with Fertiliser", saved.Next!.What);
+        var free = Wait(w, w.Start(chosen with { Keep = reserve, Whitelist = [Fertiliser] }));
+        Assert.True(free.Reached);
+        Assert.Equal(saved.Next.What, free.Next!.What);
+        Assert.DoesNotContain(Assert.Single(free.Passive!).Supplies, x => x.Item.Id == Fertiliser);
+    }
+
+    [GameDataFact]
+    public void Chosen_plots_validate_every_order_before_replacing_following()
+    {
+        using var saves = new SupplySaves(seeds: 3, extraPlots: true);
+        var w = saves.View;
+        var req = ChooseCorn([Allotment2]);
+        Assert.True(Wait(w, w.Start(req)).Tracking);
+        var original = saves.Seen(0);
+        foreach (var bad in new[]
+        {
+            req with { Farming = null }, req with { Sources = null }, req with { Sources = Via(Corn, SavedSupplies.Plots) },
+            ChooseCorn([]), ChooseCorn([Allotment2, Allotment2]), ChooseCorn(["MelvorBase:Allotment4"]),
+            ChooseCorn(["MelvorBase:Orchard1"]), ChooseCorn([Allotment1], CornSeed),
+            req with
+            {
+                Sources = new Dictionary<string, string> { [Corn] = SavedSupplies.ChosenPlots, [Watermelon] = SavedSupplies.ChosenPlots },
+                Farming = new Dictionary<string, WorldFarmChoiceDto> { [Corn] = new([Allotment2]), [Watermelon] = new([Allotment2]) },
+            },
+        })
+            Assert.Throws<InvalidOperationException>(() => w.Start(bad));
+        Assert.Equal(original, w.Track());
+    }
+
+    [GameDataFact]
+    public void Chosen_plots_stay_with_the_list_and_recheck_the_current_plot_on_each_save()
+    {
+        using var saves = new SupplySaves(FarmingPlotSave.Empty, extraPlots: true);
+        var w = saves.View;
+        string[] fields = [Allotment1];
+        var req = ChooseCorn(fields);
+        var list = new WorldPlanRequestDto("sequence", Sequence: [Have(Corn, 10), Have(Corn, 11)],
+            Sources: req.Sources, Farming: req.Farming, Whitelist: [CornSeed]);
+        var result = Wait(w, w.Start(list));
+        Assert.True(result.Reached && result.Tracking, result.OutOfReach);
+        Assert.Equal(2, Assert.Single(result.Passive!).GoalNumber);
+        Assert.Equal("Plant Corn on Allotment 1", result.Next!.What);
+        fields[0] = Allotment2;
+        saves.Load(1, FarmingPlotSave.Growing, extraPlots: true);
+        var growing = saves.Seen(1);
+        Assert.Equal(.25, growing.WaitHours);
+        Assert.Equal(2, growing.Sequence!.Position);
+        saves.Load(16, FarmingPlotSave.Grown, extraPlots: true);
+        Assert.Equal("Harvest Corn on Allotment 1", saves.Seen(2).Next);
+        saves.Load(17, FarmingPlotSave.Empty, corn: 17, finds: 57, extraPlots: true);
+        Assert.Equal("complete", saves.Seen(3).Status);
     }
 }

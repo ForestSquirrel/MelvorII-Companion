@@ -208,7 +208,9 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     out.push(`Starting stock changed from ${formatNumber(a.result.production?.done ?? 0)} to ${formatNumber(b.result.production?.done ?? 0)}.`);
   }
   for (const id of new Set([...Object.keys(ra.sources ?? {}), ...Object.keys(rb.sources ?? {})])) {
-    if (ra.sources?.[id] !== rb.sources?.[id]) {
+    const plots = (r: WorldPlanRequest) => r.farming?.[id]?.plots.slice().sort().join("|");
+    if (ra.sources?.[id] !== rb.sources?.[id] || plots(ra) !== plots(rb) ||
+      ra.farming?.[id]?.compost !== rb.farming?.[id]?.compost) {
       const via = (p: NamedPlan) => p.result.sources?.[id]?.name ?? p.request.sources?.[id] ?? "automatic";
       const name = a.result.sources?.[id]?.itemName ?? b.result.sources?.[id]?.itemName ?? id;
       out.push(`The source for ${name} changed from ${via(a)} to ${via(b)}.`);

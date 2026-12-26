@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { PlanShopping, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
+import type { PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
@@ -11,9 +11,67 @@ import { formatNumber } from "../lib/format";
 import { Quantities } from "./PlannerCommon";
 
 type Choices = Record<string, string>;
+type FarmChoices = Record<string, WorldFarmChoice>;
 
-function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt }: {
+function PlotPicker({ item, name, menu, farming, onFarming }: {
+  item: string; name: string; menu: WorldFarmMenu; farming: FarmChoices; onFarming: (value: FarmChoices) => void;
+}) {
+  const { lookup } = useGameData();
+  const choice = farming[item] ?? { plots: [] };
+  const update = (patch: Partial<WorldFarmChoice>) => onFarming({ ...farming, [item]: { ...choice, ...patch } });
+  const assigned = new Map(Object.entries(farming).filter(([id]) => id !== item)
+    .flatMap(([id, c]) => c.plots.map(p => [p, lookup(id, "Item")?.name ?? id] as const)));
+  const open = menu.plots.filter(p => p.available && !assigned.has(p.id));
+  const all = open.length > 0 && open.every(p => choice.plots.includes(p.id));
+  return (
+    <fieldset className="next-plots" data-help="next.plots">
+      <legend>{name} · Farming {menu.level} · {choice.plots.length} selected</legend>
+      <div className="next-ask-row">
+        <button type="button" className="btn btn--ghost btn--small" data-help="next.allPlots"
+          disabled={!open.length && !choice.plots.length}
+          onClick={() => update({ plots: all || !open.length ? [] : open.map(p => p.id) })}>
+          {all || !open.length ? "Clear plots" : "Use all available"}
+        </button>
+        {menu.composts.length > 0 && (
+          <label data-help="next.plotCompost">New plantings{" "}
+            <Select aria-label={`Compost for ${name}`} value={choice.compost ?? ""}
+              onChange={v => update({ compost: v ? String(v) : undefined })}>
+              <option value="">Saved compost if available</option>
+              <option value="none">No new compost</option>
+              {menu.composts.map(c => <option key={c.item.id} value={c.item.id}>
+                {c.item.name} · {formatNumber(c.quantity)} in bank
+              </option>)}
+            </Select>
+          </label>
+        )}
+      </div>
+      <div className="next-plot-list">
+        {menu.plots.map(p => {
+          const used = assigned.get(p.id);
+          const selected = choice.plots.includes(p.id);
+          return (
+            <label key={p.id} data-help="next.plot" className="next-plot">
+              <input type="checkbox" checked={selected} disabled={!selected && (!p.available || !!used)}
+                aria-label={`Use ${p.name} for ${name}`}
+                onChange={() => update({ plots: selected ? choice.plots.filter(id => id !== p.id) : [...choice.plots, p.id] })} />
+              <span><strong>{p.name}</strong>
+                <small>{used ? `Used for ${used}` : p.state}
+                  {p.applied && ` · ${p.applied} applied`}
+                  {!choice.compost && p.selected && p.selected !== p.applied && ` · ${p.selected} selected`}
+                </small>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      <p className="planner-hint">Current crops and applied compost stay in place. A named compost is required for new plantings.</p>
+    </fieldset>
+  );
+}
+
+function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming }: {
   item: string; value?: string; onChange: (choice: string) => void;
+  farming: FarmChoices; onFarming: (value: FarmChoices) => void;
   dropsOnly: boolean; fight: boolean; canClear: boolean; saveReadAt?: string;
 }) {
   const { lookup } = useGameData();
@@ -40,7 +98,8 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
       <button type="button" className="btn btn--ghost btn--small" data-help="next.removeSource" disabled={!canClear}
         aria-label={`Clear source of ${name}`} onClick={() => onChange("")}>Clear</button>
       {error || unavailable ? <span className="sim-error">{error ?? "Review this source or switch to Automatic."}</span> : null}
-      {selected?.available && (selected.kind === "farm" || selected.kind === "ranch") && (
+      {selected?.farm && <PlotPicker item={item} name={name} menu={selected.farm} farming={farming} onFarming={onFarming} />}
+      {selected?.available && !selected.farm && (selected.kind === "farm" || selected.kind === "ranch") && (
         <span className="planner-hint" data-help="next.passive">
           {selected.kind === "farm" ? "Uses planted crops and the selected seeds. Check the timeline for manual work."
             : "Uses the herd, feed and automatic replacements on this save."}
@@ -50,8 +109,9 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   );
 }
 
-export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt }: {
+export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming }: {
   choices: Choices; onChange: (choices: Choices) => void;
+  farming: FarmChoices; onFarming: (value: FarmChoices) => void;
   target?: string; laterItems?: string[]; drop?: string; fight: boolean; saveReadAt?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -62,6 +122,11 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
     const next = { ...choices };
     if (key) next[id] = key;
     else delete next[id];
+    if (key !== "farm:choose" && farming[id]) {
+      const remaining = { ...farming };
+      delete remaining[id];
+      onFarming(remaining);
+    }
     if (extra === id) setExtra(undefined);
     onChange(next);
   };
@@ -71,13 +136,14 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
       {open && <div className="next-source-body">
         <p className="planner-hint">Bank stock and incidental drops still count. Choose “Get outside the plan” to list the shortfall separately.</p>
         {ids.map((id) => <SourceRow key={id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
+          farming={farming} onFarming={onFarming}
           dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id))} saveReadAt={saveReadAt} />)}
         <div className="next-ask-row">
           <label data-help="next.addSource">Choose another item{" "}
             <ItemPicker key={extra} label="Choose an item source" autoFocus={false} onChange={setExtra} />
           </label>
           <button type="button" data-help="next.clearSources" className="btn btn--ghost btn--small" disabled={!picked.length}
-            onClick={() => { onChange({}); setExtra(undefined); }}>Reset sources</button>
+            onClick={() => { onChange({}); onFarming({}); setExtra(undefined); }}>Reset sources</button>
         </div>
       </div>}
     </details>
@@ -106,7 +172,7 @@ export function PassiveReport({ lines, shared, duration, following }: {
         <details key={`${p.goalNumber ?? 0}-${p.skill}`} className="next-loot">
           <summary>
             {p.goalNumber != null && `${orderLabel(p.goalNumber, shared)} · `}
-            <strong>{p.skill === "farming" ? "Saved plots" : "Saved pastures"}</strong>
+            <strong>{p.skill === "ranching" ? "Saved pastures" : p.chosenPlots ? "Farming plots" : "Saved plots"}</strong>
             {following && " · remaining"}
             {p.firstHours != null && ` · first yield ${p.firstHours === 0 ? "now" : "at " + duration(p.firstHours)}`}
             {p.waitHours > 0 ? ` · ${duration(p.waitHours)} waiting` : " · no extra wait"}
@@ -117,7 +183,7 @@ export function PassiveReport({ lines, shared, duration, following }: {
           <div className="planner-hint">
             {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"} for the selected items. `}
             {p.skill === "ranching" ? "Totals include other products and upkeep for all occupied pastures." :
-              "Manual steps assume you plant and harvest at the times shown."}
+              "Follow the manual steps at the times shown, including any changes to automation."}
           </div>
         </details>
       ))}

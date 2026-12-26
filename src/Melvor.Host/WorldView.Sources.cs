@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Saves;
@@ -6,7 +7,8 @@ using Melvor.Core.Saves;
 namespace Melvor.Host;
 
 /// <summary>A potential way to acquire an item, using the same stable key as the Planner.</summary>
-public sealed record WorldItemSourceDto(string Key, string Name, string Kind, bool Available, string? Reason = null, string? ItemName = null);
+public sealed record WorldItemSourceDto(string Key, string Name, string Kind, bool Available, string? Reason = null,
+    string? ItemName = null, WorldFarmMenuDto? Farm = null);
 
 internal sealed partial class WorldView
 {
@@ -51,14 +53,9 @@ internal sealed partial class WorldView
         foreach (var r in rates.Recipes(item, world))
             choices.Add(new(r.Key, r.Name, r.Kind, r.Available, r.Why));
         var producers = lk.Index.SourcesOf(item).ToList();
-        var plants = producers.Where(e => e.SourceType == "FarmingRecipe").Select(e => e.SourceId).ToHashSet(StringComparer.Ordinal);
-        if (plants.Count > 0)
-        {
-            bool selected = world.Plots.Values.Any(p => p.State != FarmingPlotSave.Locked &&
-                (p.State == FarmingPlotSave.Empty ? p.Selected : p.Recipe) is { } r && plants.Contains(r));
-            choices.Add(new(SavedSupplies.Plots, "Saved plots · Farming", "farm", selected,
-                selected ? null : "Select this crop on an empty unlocked plot or finish the current crop first."));
-        }
+        foreach (var plant in producers.Where(e => e.SourceType == "FarmingRecipe"))
+            if (lk.Data.Get("FarmingRecipe", plant.SourceId) is { } recipe && !Farming.IsFlower(recipe))
+                PlotSources(choices, world, recipe);
         var animals = producers.Where(e => e.SourceType == "RanchingAnimal").Select(e => e.SourceId).ToHashSet(StringComparer.Ordinal);
         if (animals.Count > 0)
         {
@@ -104,17 +101,24 @@ internal sealed partial class WorldView
         }).OrderByDescending(p => p.Quantity)];
     }
 
-    private IReadOnlyDictionary<string, WorldItemSourceDto>? CheckSources(WorldPlanRequestDto req, SaveFile save)
+    private IReadOnlyDictionary<string, WorldItemSourceDto>? CheckSources(WorldPlanRequestDto req, SaveFile save,
+        out IReadOnlyDictionary<string, PlotChoice>? plots)
     {
+        plots = null;
+        if (req.Farming?.Keys.Any(id => req.Sources?.GetValueOrDefault(id) != SavedSupplies.ChosenPlots) == true)
+            throw new InvalidOperationException("Use Choose plots for each item with custom Farming settings.");
         if (req.Sources is null) return null;
         var selected = new Dictionary<string, WorldItemSourceDto>(StringComparer.Ordinal);
+        var orders = new Dictionary<string, PlotChoice>(StringComparer.Ordinal);
         foreach (var (id, key) in req.Sources)
         {
             var source = ItemSources(id, save).FirstOrDefault(s => s.Key == key);
             if (source is null)
                 throw new InvalidOperationException($"The chosen source is unavailable for {ItemName(id)}. Select another source or clear the choice.");
+            if (key == SavedSupplies.ChosenPlots) source = ChoosePlots(id, source, req.Farming?.GetValueOrDefault(id), orders);
             selected[id] = source with { ItemName = ItemName(id) };
         }
+        if (orders.Count > 0) plots = orders;
         return selected;
     }
 }

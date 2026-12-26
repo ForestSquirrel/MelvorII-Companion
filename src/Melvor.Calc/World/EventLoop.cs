@@ -925,28 +925,31 @@ public static class EventLoop
                 // A recipe is paid in whole uses even when activities run at fractional rates.
                 // A fraction of its ingredient left by an earlier activity cannot fund a use.
                 bool recipe = !ReferenceEquals(row, real) || (depth == 0 && recipeUses is not null);
-                if (ShortOf(row, S, O, recipe ? RecipeFree : _isFree, recipe) is not { } item) return real;
-                if (depth == 0 && item == PrayerRules.Points && CanFundPrayers) fights = true;
-                double use = row.Costs.GetValueOrDefault(item);
-                double perAction = item == PrayerRules.Points ? row.PrayerActivation :
-                    row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
-                    row.ActionsPerHour > 0 ? use / row.ActionsPerHour : use;
+                string? shortage = ShortOf(row, S, O, recipe ? RecipeFree : _isFree, recipe);
+                var plots = O.Passive is { HasPlots: true } farm ? farm : null;
+                if (shortage is null && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
                 // Round the consumer's batch before subtracting its existing stock.
                 // Two logs already held toward a three-log craft leave one to gather.
                 if (O.WholeActions && row.ActionsPerHour > 0 && double.IsFinite(hours))
                     hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
-                // Start any needed planting before leaving to gather the other
-                // materials. Keep the demand for the entire order, including
-                // nested recipes, until the policy chooses a new batch.
-                if (O.Passive is { HasPlots: true } passive && row.Costs.Count > 1)
+                // Start planting while gathering other ingredients or working
+                // through existing stock. Waiting until the last serving is
+                // spent can delay the next harvest by an entire craft batch.
+                if (plots is not null)
                     foreach (var (crop, consumption) in row.Costs)
                     {
-                        if (crop == item || consumption <= 0 || !passive.Grows(crop) || RecipeFree(crop)) continue;
+                        if (crop == shortage || consumption <= 0 || !plots.Grows(crop) || RecipeFree(crop)) continue;
                         double minimum = row.ActionsPerHour > 0 ? consumption / row.ActionsPerHour : consumption;
                         double target = Math.Max(minimum, consumption * (double.IsFinite(hours) ? hours : 1));
                         if (target > S.Stock(crop) + 1e-9) (_crops ??= [])[crop] = target;
                     }
+                if (shortage is not { } item) return real;
+                if (depth == 0 && item == PrayerRules.Points && CanFundPrayers) fights = true;
+                double use = row.Costs.GetValueOrDefault(item);
+                double perAction = item == PrayerRules.Points ? row.PrayerActivation :
+                    row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
+                    row.ActionsPerHour > 0 ? use / row.ActionsPerHour : use;
                 double qty = Math.Max(perAction, use * (double.IsFinite(hours) ? hours : 1));
                 double have = Math.Max(0, S.Stock(item));
                 if (O.Passive?.Supplies(item) == true)

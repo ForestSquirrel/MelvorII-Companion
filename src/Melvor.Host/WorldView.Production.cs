@@ -463,7 +463,13 @@ internal sealed partial class WorldView
         if (route.Source.Goal is ProductGoal p && SavedSupplies.IsSource(p.Recipe))
         {
             double hours = route.Search.BestScore;
-            return new WorldAltDto("row", p.Recipe!, p.Recipe == SavedSupplies.Plots ? "Saved plots · Farming" : "Saved pastures · Ranching",
+            string passiveLabel = p.Recipe switch
+            {
+                SavedSupplies.ChosenPlots => "Chosen plots · Farming",
+                SavedSupplies.Plots => "Saved plots · Farming",
+                _ => "Saved pastures · Ranching",
+            };
+            return new WorldAltDto("row", p.Recipe!, passiveLabel,
                 double.IsFinite(hours) ? hours : null, double.IsFinite(hours) ? hours - best : null, null, route.Blocked);
         }
         var step = route.Search.Timeline.Stretches.FirstOrDefault(x => x.Skill == key && x.Running

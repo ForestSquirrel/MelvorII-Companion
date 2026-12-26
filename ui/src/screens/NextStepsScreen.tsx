@@ -7,7 +7,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTit
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
-  WorldCombatMeasure, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatMeasure, WorldFarmChoice, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
@@ -256,6 +256,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [protectLocked, setProtectLocked] = useState(true);
   const [keep, setKeep] = useState<Record<string, number>>({});
   const [sources, setSources] = useState<Record<string, string>>({});
+  const [farming, setFarming] = useState<Record<string, WorldFarmChoice>>({});
   const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
   const [goals, setGoals] = useState<WorldRefGoal[]>();
   const [queue, setQueue] = useState<QueuedGoal[]>([]);
@@ -276,6 +277,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
   const observationTask = mode === "skilltask" && !!skillTask?.observationTask;
   const invalidReserve = !nodeTask && !observationTask && Object.values(keep).some((n) => !validCount(n));
+  const missingPlot = !nodeTask && !observationTask && Object.entries(sources)
+    .some(([id, key]) => key === "farm:choose" && !farming[id]?.plots.length);
   const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
     : findItem || mode === "actions" || (mode === "skilltask" && !nodeTask && !observationTask &&
@@ -314,6 +317,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       keep: Object.keys(keep).length ? keep : undefined,
       mergeShared: then.length && !free && mergeShared ? true : undefined,
       sources: Object.keys(sources).length ? sources : undefined,
+      farming: Object.keys(farming).length ? farming : undefined,
     };
     const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
     let req: WorldPlanRequest;
@@ -603,7 +607,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             </label>
           )}
           <button type="button" className="btn btn--primary" data-help="next.go"
-            disabled={running || atLimit || invalidReserve || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidProduct || (mode === "drops" && !item)
+            disabled={running || atLimit || invalidReserve || missingPlot || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidProduct || (mode === "drops" && !item)
               || (mode === "advance" && goals?.length === 0)}
             onClick={ask}>
             {running ? "Planning…" : "Plan"}
@@ -617,10 +621,11 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {!nodeTask && !observationTask && <ItemLists lists={lists} onChange={setLists} free={free} keep={keep} onKeep={setKeep} />}
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
         {!nodeTask && !observationTask && (
-          <SourceChoices choices={sources} onChange={setSources} saveReadAt={saveReadAt} fight={combatSuppliers}
+          <SourceChoices choices={sources} onChange={setSources} farming={farming} onFarming={setFarming} saveReadAt={saveReadAt} fight={combatSuppliers}
             target={mode === "item" ? product.item : skillTask?.equipItem?.id} laterItems={laterItems}
             drop={mode === "drops" ? item : skillTask?.combatItem?.id} />
         )}
+        {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each chosen crop.</p>}
         {searchGear && (
           <details className="next-loadout">
             <summary data-help="next.loadout">Combat loadout · {loadoutSummary(loadout)}{!customLoadout && " (recommended)"}</summary>

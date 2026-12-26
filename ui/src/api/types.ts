@@ -2046,6 +2046,8 @@ export interface WorldPlanRequest {
   keep?: Record<string, number>;
   /** Item ID to a Planner source key, including supplies nested under the target. */
   sources?: Record<string, string>;
+  /** One selection per item using farm:choose. Omit compost to keep the saved preference. */
+  farming?: Record<string, WorldFarmChoice>;
   /** Advance mode's goals (absent: the generated set). */
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */
@@ -2162,12 +2164,26 @@ export interface WorldPairGoal {
   combat?: WorldCombatGoal;
 }
 
+export interface WorldFarmChoice {
+  plots: string[];
+  /** "none" skips new applications. A compost item ID requires that item on fresh plantings. */
+  compost?: string;
+}
+
+export interface WorldFarmMenu {
+  recipe: string;
+  level: number;
+  plots: { id: string; name: string; available: boolean; state: string; applied?: string; selected?: string }[];
+  composts: PlanQuantity[];
+}
+
 /** An item source in Next steps. Only an explicit choice adds it to the shopping list. */
 export interface WorldItemSource {
   key: string;
   name: string;
   kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside" | "farm" | "ranch";
   itemName?: string;
+  farm?: WorldFarmMenu;
   available: boolean;
   reason?: string;
 }
@@ -2404,6 +2420,7 @@ export interface WorldSkillPlan {
 
 export interface WorldPassive {
   skill: "farming" | "ranching";
+  chosenPlots?: boolean;
   batches: number;
   manual: number;
   firstHours?: number;
