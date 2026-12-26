@@ -207,14 +207,10 @@ public static class CombatTrainer
             var c = old.Best;
             var (slayer, tasks) = SlayerFor(input, target);
             var gear = new CombatLoadout(c.Equipment, c.Stance, c.Spell, c.Prayers, tpl.Food, slayer, tasks);
-            var mods = CombatOptimizer.LoadoutModifiers(tpl.Data, tpl.BaseMods, c.Equipment, c.Toolbelt);
-            var food = tpl.Food is null ? null : new CombatFood(tpl.Food, null, mods);
-            var run = CombatOptimizer.MeasureFinal(new CombatSetupInput(tpl.Data, tpl.Levels, gear, mods, target.Enemy,
-                target.Area, food, c.Imbuement, Toolbelt: c.Toolbelt, BigHitAt: tpl.BigHitAt),
-                tpl.FinalKills, tpl.RecordHits);
-            if (run.CantAttack is not null || !(run.KillsPerHour > 0) || !(input.Objective.Of(run) > 0)) return;
-            double ammo = c.Equipment.Values.Where(id => pool.GetInfo(id)?.AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
-            result[i] = new TrainingSpot(target, c with { Run = run, AmmoPerHour = ammo }, null, input.Objective.Of(run), 0);
+            var replay = pool.Replay(target.Enemy, target.Area, gear, c.Toolbelt, c.Imbuement, tpl.BigHitAt, tpl.FinalKills, tpl.RecordHits);
+            if (replay is null || !(input.Objective.Of(replay.Run) > 0)) return;
+            result[i] = new TrainingSpot(target, c with { Run = replay.Run, AmmoPerHour = replay.AmmoPerHour },
+                null, input.Objective.Of(replay.Run), 0);
         });
         return Ranked(result.OfType<TrainingSpot>().ToList(), eligible.Count);
     }

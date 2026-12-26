@@ -18,9 +18,10 @@ public partial class CombatMeasureTests
         return world with { Currencies = world.Currencies.Add(Points, new Flow(points)) };
     }
 
-    private sealed class PrayerRates(PlanCombatSource source, bool bury = false, bool burn = false, PlanCombatSource? supplier = null) : IWorldRates
+    private sealed class PrayerRates(PlanCombatSource source, bool bury = false, bool burn = false, PlanCombatSource? supplier = null,
+        PlanCombatSource? alternative = null) : IWorldRates
     {
-        private readonly Rates _rates = new(source);
+        private readonly Rates _rates = alternative is null ? new(source) : new(source, alternative);
         public string? SkillEntity(string key) => key == "firemaking" ? "T:Firemaking" : WorldCombat.Entity(key);
         public int TechniqueCap(string id) => 1;
         public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot w, string item, CancellationToken cancel = default) =>
@@ -276,5 +277,78 @@ public partial class CombatMeasureTests
         Assert.Contains(sync.Interrupts, i => i.Kind == InterruptKind.Deviation && i.What.Contains("requires at least 14"));
         Assert.Equal(1000, tracker.CombatDone);
         Assert.Equal(0.5, sync.PlanHours, 6);
+    }
+
+    [Theory]
+    [InlineData(0, 1.25, 0)]
+    [InlineData(400, 1.125, 400)]
+    [InlineData(800, 1, 800)]
+    public void Optional_prayers_compare_whole_routes_and_replay_the_same_wallet_limit(int points, double expected, int spent)
+    {
+        var world = Wallet(points, ("log", 1000));
+        var goal = Goal("kills", 10);
+        var bare = Golem with { Loadout = "bare", KillsPerHour = 8 };
+        var rates = new PrayerRates(Praying, burn: true, alternative: bare);
+        var shop = new AnyUpgrades();
+        var loop = new LoopOptions { Suppliers = ["firemaking"] };
+        var rows = goal.Rows(rates, world, Key);
+        var policy = new RunnablePolicy();
+        var original = EventLoop.Run(world, new PrayerRates(Praying, burn: true), Key, goal, policy, loop);
+        var search = new SearchResult(original, original, [], [], 1, 0, 0, 0, TimeSpan.Zero, false)
+            { BestScore = original.Hours, BaselineScore = original.Hours };
+        var plan = CombatLoop.ComparePrayers(world, rates, shop, Key, goal, rows, loop, search, [], policy, default);
+        Assert.True(plan.Search.Best.Reached);
+        Assert.Equal(expected, plan.Search.BestScore, 8);
+        Assert.Equal(1000, plan.Search.Best.End.Stock("log"));
+        Assert.Equal(spent, plan.Search.Best.Stretches.Sum(s => s.Costs.GetValueOrDefault(Points)), 7);
+        Assert.Equal(points > 0 ? 2 : 1, plan.Alternatives.Count);
+        var replay = HorizonSearch.Evaluate(world, rates, shop, Key, goal, plan.Policy, plan.Search.Steps, loop).Run;
+        Assert.Equal(plan.Search.Best.End.Hash, replay.End.Hash);
+        Assert.Equal(plan.Search.Best.Hours, replay.Hours);
+        var required = goal with { Target = goal.Target with { MinPrayerCost = 1 } };
+        Assert.Same(search, CombatLoop.ComparePrayers(world, rates, shop, Key, required, rows, loop, search, [], policy, default).Search);
+        Assert.Same(search, CombatLoop.ComparePrayers(world, rates, shop, Key, goal, rows, loop with { IsFree = _ => true },
+            search, [], policy, default).Search);
+    }
+
+    [Fact]
+    public void The_extra_gear_search_uses_remaining_Guild_credit_and_respects_required_prayers_and_deaths()
+    {
+        var target = Guild("A", 600, "bleed").Target;
+        var paid = Praying with { Guild = new(0, 0, 200, 0, 0), Chances = new CombatChances(0, 0, 0) };
+        var kills = paid with { KillsPerHour = 50, Guild = default };
+        var risky = paid with { Guild = new(0, 0, 999, 0, 0), Chances = new CombatChances(1, 0, 0) };
+        var slower = paid with { Prayer = default, Guild = new(0, 0, 120, 0, 0) };
+        PlanCombatSource[] offers = [kills, risky, slower, paid];
+        Assert.Same(paid, WorldFightSearch.PrayerRetry(target, offers, 2399));
+        Assert.Null(WorldFightSearch.PrayerRetry(target, offers, 2400));
+        Assert.Null(WorldFightSearch.PrayerRetry(target with { Need = 200 }, offers, 800));
+        Assert.Null(WorldFightSearch.PrayerRetry(target with { MinPrayerCost = 1 }, offers, 0));
+        Assert.Null(WorldFightSearch.PrayerRetry(target with { Measure = "prayerPoints" }, offers, 0));
+        Assert.Null(WorldFightSearch.PrayerRetry(target, [kills], 0));
+        var preserved = paid with { Prayer = paid.Prayer with { SpentPerHour = 0 } };
+        Assert.Same(preserved, WorldFightSearch.PrayerRetry(target, [preserved], 7));
+        Assert.Null(WorldFightSearch.PrayerRetry(target, [preserved], 8));
+    }
+
+    [Fact]
+    public void Shared_fights_only_advance_the_prayer_restricted_counter_while_prayers_are_active()
+    {
+        var a = Guild("A", 5);
+        var b = Guild("B", 1800, "damage");
+        var pair = new PairedFights(a with { Target = a.Target with { MinPrayerCost = 14 } }, b);
+        var bare = Golem with { Loadout = "bare", KillsPerHour = 8 };
+        var plan = SolvePair(pair, Wallet(400), Praying, bare);
+        Assert.True(plan.Search.Best.Reached);
+        var fights = plan.Search.Best.Merged();
+        var active = Assert.Single(fights, f => f.Prayer.BaseCost > 0);
+        Assert.Equal(5, active.CombatAdvances!["A"], 7);
+        Assert.Equal(1000, active.CombatAdvances["B"], 7);
+        Assert.Equal(400, active.Costs[Points], 7);
+        var other = Assert.Single(fights, f => f.Prayer.BaseCost == 0);
+        Assert.Equal(800, other.CombatAdvances!["B"], 7);
+        Assert.DoesNotContain("A", other.CombatAdvances.Keys);
+        Assert.DoesNotContain(Points, other.Costs.Keys);
+        Assert.DoesNotContain(plan.Alternatives, x => x.Name.Contains("throughout"));
     }
 }

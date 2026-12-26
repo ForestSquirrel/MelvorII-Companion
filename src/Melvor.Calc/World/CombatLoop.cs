@@ -50,13 +50,71 @@ public sealed record CombatRun(WorldSnapshot End, IReadOnlyList<CombatStretch> S
 }
 
 /// <summary>The selected goal and steps replay the winning route. The baseline runs the two tasks separately.</summary>
-public sealed record PairedFightPlan(PairedFights Goal, SearchResult Search, IReadOnlyList<Alternative> Alternatives, bool CanShare);
+public sealed record PairedFightPlan(PairedFights Goal, SearchResult Search, IReadOnlyList<Alternative> Alternatives,
+    bool CanShare, IActivityPolicy Policy);
 
 /// <summary>Joint combat targets. Guild plans use the full event loop for XP, loot, supplies and the task counters.</summary>
 public static class CombatLoop
 {
     private const double TieTolerance = 1e-9;
     public const string GoalName = "combat";
+
+    // Choosing an opening fight without prayers does not stop a later supply decision
+    // from spending hours gathering bones. Compare the full route under each rule.
+    private sealed class LimitPrayers(IActivityPolicy fallback, bool wallet) : IActivityPolicy
+    {
+        public PlanRow? Choose(Choice c)
+        {
+            bool Allowed(PlanRow r) => r.FightConfig is null || r.PrayerActivation == 0 ||
+                wallet && !EventLoop.MissingPrayer(r, c.World, null) &&
+                (!r.Costs.TryGetValue(PrayerRules.Points, out double rate) ||
+                 EventLoop.HasInput(c.World, PrayerRules.Points, rate, r.ActionsPerHour, c.WholeActions));
+            return fallback.Choose(c with
+            {
+                Rows = c.Rows.Where(Allowed).ToList(),
+                Supplying = c.Supplying is { } held && Allowed(held) ? held : null
+            });
+        }
+
+        public IActivityPolicy Branch() => new LimitPrayers(fallback.Branch(), wallet);
+    }
+
+    public static (SearchResult Search, IReadOnlyList<Alternative> Alternatives, IActivityPolicy Policy) ComparePrayers(
+        WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string key, WorldGoal goal,
+        IReadOnlyList<PlanRow> rows, LoopOptions options, SearchResult search, IReadOnlyList<Alternative> alternatives,
+        IActivityPolicy fallback, CancellationToken cancel)
+    {
+        if (options.IsFree?.Invoke(PrayerRules.Points) == true ||
+            !rows.Any(r => r.Unlocked && r.PrayerActivation > 0) || !rows.Any(r => r.Unlocked && r.PrayerActivation == 0) ||
+            goal is WorldGoal.Combat { Target.MinPrayerCost: > 0 } ||
+            goal is PairedFights pair && pair.Tasks.Any(t => t.Target.MinPrayerCost > 0))
+            return (search, alternatives, fallback);
+
+        var offers = alternatives.ToList();
+        var best = search;
+        var policy = fallback;
+        foreach (bool wallet in new[] { false, true })
+        {
+            if (wallet && start.Stock(PrayerRules.Points) <= 0) continue;
+            cancel.ThrowIfCancellationRequested();
+            var limited = new LimitPrayers(fallback, wallet);
+            var run = HorizonSearch.Evaluate(start, rates, upgrades, key, goal, limited, [], options).Run;
+            best = best with { Evaluated = best.Evaluated + 1 };
+            if (!run.Reached || run.Stretches.FirstOrDefault(s => s.Skill == key && s.EnemyId is not null)
+                is not { RowId: { } id, Name: { } name } first) continue;
+            string rule = wallet ? "Use only available Prayer Points" : "Keep prayers off throughout";
+            var step = new SearchStep.Run(id, first.Variant, name);
+            offers.Add(new Alternative(step, $"{name} · {rule}", run.Hours, true, null));
+            if (run.Hours >= best.BestScore - TieTolerance) continue;
+            policy = limited;
+            best = best with
+            {
+                Best = run, BestScore = run.Hours, Steps = [],
+                Choices = [new PlannedChoice(0, step, rule, search.BaselineScore - run.Hours)]
+            };
+        }
+        return (best, offers, policy);
+    }
 
     /// <summary>
     /// Compare shared credit with doing the tasks one at a time in either order. Each comparison starts
@@ -76,6 +134,7 @@ public static class CombatLoop
         var alternatives = HorizonSearch.Alternatives(initial, rates, upgrades, key, goal, policy, opts, rows.Count);
         best = HorizonSearch.IncludeAlternatives(best, alternatives);
         var selected = goal;
+        IActivityPolicy selectedPolicy = policy;
         int evaluated = best.Evaluated + alternatives.Count;
         WorldRun? separate = null;
         foreach (bool reverse in new[] { false, true })
@@ -83,6 +142,8 @@ public static class CombatLoop
             cancel.ThrowIfCancellationRequested();
             var oneAtATime = goal.InOrder(reverse, separate: true);
             var isolated = HorizonSearch.Solve(start, rates, upgrades, key, oneAtATime, policy, opts with { Budget = opts.Budget / 2 });
+            var trial = ComparePrayers(start, rates, upgrades, key, oneAtATime, rows, opts.Loop, isolated, [], policy, cancel);
+            isolated = trial.Search;
             evaluated += isolated.Evaluated;
             if (separate is null || isolated.BestScore < Cost(separate)) separate = isolated.Best;
             if (isolated.BestScore >= best.BestScore - 1e-9) continue;
@@ -90,14 +151,17 @@ public static class CombatLoop
             // A greedy joint pick can use scarce supplies on the wrong task. Try the cheaper order,
             // but still credit all qualifying events and stop as soon as both counters are full.
             var ordered = goal.InOrder(reverse, separate: false);
-            var run = HorizonSearch.Evaluate(start, rates, upgrades, key, ordered, policy, isolated.Steps, opts.Loop).Run;
+            var run = HorizonSearch.Evaluate(start, rates, upgrades, key, ordered, trial.Policy, isolated.Steps, opts.Loop).Run;
             evaluated++;
             if (Cost(run) >= best.BestScore - 1e-9) continue;
             best = best with { Best = run, BestScore = run.Hours, Steps = isolated.Steps, Choices = [] };
             selected = ordered;
+            selectedPolicy = trial.Policy;
         }
         best = best with { Baseline = separate!, BaselineScore = Cost(separate!), Evaluated = evaluated };
-        return new PairedFightPlan(selected, best, alternatives, shared);
+        var joint = ComparePrayers(start, rates, upgrades, key, goal, rows, opts.Loop, best, alternatives, policy, cancel);
+        if (joint.Search.BestScore < best.BestScore) (selected, selectedPolicy) = (goal, joint.Policy);
+        return new PairedFightPlan(selected, joint.Search, joint.Alternatives, shared, selectedPolicy);
 
         static double Cost(WorldRun run) => run.Reached ? run.Hours : double.PositiveInfinity;
     }

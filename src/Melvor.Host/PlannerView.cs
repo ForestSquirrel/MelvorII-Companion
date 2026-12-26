@@ -1395,11 +1395,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 return LoadoutFights([pick], target.Style, target.Stance, progress, cancel, null, target.Measure, target.MinPrayerCost);
             }
             return FindFights([.. target.Enemies.Where(id => !target.RequiresSlayer || _assignments?.ContainsKey(id) == true)],
-                target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit, target.Measure, target.MinPrayerCost);
+                target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit, target.Measure, target.MinPrayerCost, target);
         }
 
         private IReadOnlyList<PlanCombatSource> FindFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
-            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost = 0)
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost = 0, CombatTarget? target = null)
         {
             cancel.ThrowIfCancellationRequested();
             var wanted = enemyIds.Where(id => !lk.Locations.IsDungeonOnly(id) && (sim.Unlocks?.Enemy(id) ?? Access.Open) != Access.Locked)
@@ -1419,8 +1419,29 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     progress is null ? null : (done, total) => progress("fighting", done, total));
             if (_assignments is not null && wanted.Count > 1 && _fights is null)
                 candidates = combat.ProjectTasks(candidates.ToList(), _assignments, cancel);
-            var picks = WorldFightSearch.Enemies(candidates, damage, minHit, measure);
-            return LoadoutFights([.. picks.Select(FightPick.From)], style, stance, progress, cancel, minHit, measure, minPrayerCost);
+            var picks = WorldFightSearch.Enemies(candidates, damage, minHit, measure).Select(FightPick.From).ToList();
+            var offers = LoadoutFights(picks, style, stance, progress, cancel, minHit, measure, minPrayerCost);
+            if (!combatResupply || target is null || world is null || loadout.Prayers == "none") return offers;
+            static IEnumerable<PlanCombatSource> Setups(IReadOnlyList<PlanCombatSource> list) =>
+                list.SelectMany(f => f.Stocked is { } stocked ? new[] { f, stocked } : [f]);
+            var setups = Setups(offers).ToList();
+            if (WorldFightSearch.PrayerRetry(target, setups, world.Stock(Melvor.Calc.PrayerRules.Points)) is not { } leading)
+                return offers;
+            var pick = picks.First(p => p.Id == leading.EnemyId);
+            var alternatives = LoadoutFights([pick], target.Style, target.Stance, progress, cancel, target.MinHit, target.Measure,
+                0, prayersOff: true);
+            var result = offers.ToList();
+            var seen = setups.Where(f => f.EnemyId == pick.Id && f.Loadout is not null)
+                .Select(f => loadoutCache.GetValueOrDefault(f.Loadout!)?.Loadout).OfType<OptimizeCandidateDto>().ToList();
+            foreach (var alt in Setups(alternatives))
+            {
+                if (alt.Loadout is not { } key || loadoutCache.GetValueOrDefault(key) is not { } entry ||
+                    entry.Run.DeathsPerHour > (leading.Chances?.DeathsPerHour ?? 0) ||
+                    seen.Any(s => WorldFightSearch.SameSetup(s, entry.Loadout))) continue;
+                seen.Add(entry.Loadout);
+                result.Add(alt with { Stocked = null });
+            }
+            return result;
         }
 
         private IReadOnlyList<PlanCombatSource> LoadoutFights(IReadOnlyList<FightPick> picks, string? style, string? stance,
@@ -1473,6 +1494,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     ? StockedSearch(normal.Run, ex => Search(ex, "bank supplies"), b => b.Best?.Run) : null;
                 if (bank?.Best is { Run.KillsPerHour: > 0 } stocked)
                     primary = primary with { Stocked = FromRun(e, stocked, bank.Key) with { BankSupplies = true } };
+                int first = list.Count;
                 list.Add(primary);
                 var offered = new List<OptimizeCandidateDto>();
                 if (direct.Best is { } winner) offered.Add(winner.Loadout);
@@ -1494,11 +1516,35 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     foreach (var alt in Melvor.Calc.World.PairedFights.SupplyChoices(primary, stock, HasSource, Without))
                         if (alt.Loadout is { } id && loadoutCache[id] is { } supply && Offer(supply.Loadout))
                             list.Add(alt);
+
+                    // A fast kill or event rate can cost hours of gathering Prayer Points.
+                    // Keep the paid offers, then replay each distinct setup without prayers.
+                    if (minPrayerCost == 0 && !spendPrayer)
+                    {
+                        int end = list.Count;
+                        for (int j = first; j < end; j++) WithoutPrayers(list[j]);
+                        if (primary.Stocked is { } fromBank) WithoutPrayers(fromBank);
+                    }
                 }
+
+                void WithoutPrayers(PlanCombatSource source)
+                {
+                    if (source.Loadout is not { } id || loadoutCache.GetValueOrDefault(id) is not { } paid ||
+                        paid.Loadout.Prayers.Count == 0 || !Offerable(paid.Loadout with { Prayers = [] })) return;
+                    cancel.ThrowIfCancellationRequested();
+                    string bareKey = id + "|no-prayers";
+                    var bare = loadoutCache.GetOrAdd(bareKey,
+                        _ => gear.WithoutPrayers(target.Enemy, target.Area, paid.Loadout, minHit));
+                    if (bare is not { } found || found.Run.DeathsPerHour > paid.Run.DeathsPerHour) return;
+                    offered.Add(found.Loadout);
+                    list.Add(FromRun(e, found, bareKey));
+                }
+
+                bool Offerable(OptimizeCandidateDto gear) => !offered.Any(other => WorldFightSearch.SameSetup(gear, other));
 
                 bool Offer(OptimizeCandidateDto gear)
                 {
-                    if (offered.Any(other => WorldFightSearch.SameSetup(gear, other))) return false;
+                    if (!Offerable(gear)) return false;
                     offered.Add(gear);
                     return true;
                 }

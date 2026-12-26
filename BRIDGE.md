@@ -763,6 +763,17 @@ rejects `"prayers":"none"`. Named plans keep
 explicit restrictions when rerun. Omitting `loadout` selects the recommended
 settings for the goal, normally both searches on and any owned tool allowed.
 
+For `kills` and combat Guild tasks where prayers are optional, the paid search
+replays leading setups with prayers off. It measures damage, supplies and
+task credit again and rejects a replay with more deaths per hour. If the
+leading setup would run out of Prayer Points, it can also search for different
+gear without prayers on that enemy. This extra search excludes dungeons.
+When both kinds of setup earn credit, `bestWays` can include entire routes
+using only available Prayer Points or keeping prayers off throughout. These
+comparisons apply to a pair when both goals allow it. Following uses the
+selected rule. The explicit `"prayers":"none"` setting still excludes prayers
+on every fight. Free inputs skip the resupply comparisons.
+
 The search checks enemies, spells, equipment in the bank and saved loadouts, toolbelts
 and slot requirements against the projected account. A simulated average equipment drop
 does not unlock the item. The first search normally simulates up to six leading enemies.

@@ -23,7 +23,7 @@ public partial class CombatMeasureTests
     {
         var opts = new SearchOptions { Loop = new LoopOptions { Suppliers = ["runecraft"] } };
         var plan = CombatLoop.PlanPair(save, rates, PairKey, tasks, opts);
-        var replay = HorizonSearch.Evaluate(save, rates, new AnyUpgrades(), PairKey, plan.Goal, new RunnablePolicy(), plan.Search.Steps, opts.Loop).Run;
+        var replay = HorizonSearch.Evaluate(save, rates, new AnyUpgrades(), PairKey, plan.Goal, plan.Policy, plan.Search.Steps, opts.Loop).Run;
         Assert.Equal(plan.Search.Best.Reached, replay.Reached);
         Assert.Equal(plan.Search.Best.Hours, replay.Hours, 8);
         Assert.Equal(plan.Search.Best.End.Hash, replay.End.Hash);

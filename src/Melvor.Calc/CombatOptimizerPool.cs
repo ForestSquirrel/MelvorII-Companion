@@ -193,6 +193,21 @@ public sealed class PreparedOptimizerPool
         };
     }
 
+    /// <summary>Measure a known legal setup again, including changes to prayers, supplies and hit thresholds.</summary>
+    public OptimizerCandidate? Replay(GameObject enemy, GameObject? area, CombatLoadout gear,
+        IReadOnlyDictionary<string, string> tools, string? imbuement, int? bigHitAt, int finalKills, bool recordHits)
+    {
+        if (gear.StanceId is not { } stance) return null;
+        var mods = CombatOptimizer.LoadoutModifiers(Data, BaseMods, gear.Equipment, tools);
+        var food = gear.FoodId is null ? null : new CombatFood(gear.FoodId, null, mods);
+        var run = CombatOptimizer.MeasureFinal(new CombatSetupInput(Data, Levels, gear, mods, enemy, area, food,
+            imbuement, Toolbelt: tools, BigHitAt: bigHitAt), finalKills, recordHits);
+        if (run.CantAttack is not null || !(run.KillsPerHour > 0)) return null;
+        double ammo = gear.Equipment.Values.Where(id => GetInfo(id)?.AmmoType is not null)
+            .Sum(id => run.UsedPerHour.GetValueOrDefault(id));
+        return new OptimizerCandidate(gear.Equipment, tools, gear.Prayers, imbuement, stance, gear.SpellId, run, 0, ammo);
+    }
+
     public static PreparedOptimizerPool Build(OptimizerInput template) => new(template);
 }
 

@@ -84,4 +84,41 @@ public class GuildLoadoutTests
         Assert.NotEmpty(best);
         Assert.All(best, c => Assert.True(c.Run.Guild.Ward > 0 && !c.Equipment.ContainsKey("MelvorBase:Offhand")));
     }
+
+    [GameDataFact]
+    public void Replaying_the_same_bow_without_prayers_remeasures_damage_ammunition_food_and_Guild_credit()
+    {
+        var input = Input();
+        const string arrow = "MelvorBase:BlackFangArrow";
+        var gear = new Dictionary<string, string>
+        {
+            ["MelvorBase:Weapon"] = "MelvorBase:HarpyBow",
+            ["MelvorBase:Ammo"] = arrow,
+            ["MelvorBase:Amulet"] = "MelvorBase:WolfFangAmulet"
+        };
+        var tools = new Dictionary<string, string>();
+        var active = new CombatLoadout(gear, "MelvorBase:LongRange", null,
+            ["MelvorBase:Deadeye", "MelvorBase:BroadPrecision"], input.Food);
+        var bare = active with { Prayers = [] };
+        var pool = PreparedOptimizerPool.Build(input);
+        var first = pool.Replay(input.Enemy, null, active, tools, null, 50, 300, true)!;
+        var second = pool.Replay(input.Enemy, null, bare, tools, null, 50, 300, true)!;
+        Assert.True(first.Run.Prayer.SpentPerHour > 0);
+        Assert.Equal(default, second.Run.Prayer);
+        Assert.Empty(second.Prayers);
+        Assert.NotEqual(first.Run.KillsPerHour, second.Run.KillsPerHour);
+        Assert.NotEqual(first.Run.Guild, second.Run.Guild);
+        Assert.NotEqual(first.AmmoPerHour, second.AmmoPerHour);
+        var mods = CombatOptimizer.LoadoutModifiers(input.Data, input.BaseMods, gear, tools);
+        var exact = CombatFight.Summarize(new CombatSetupInput(input.Data, input.Levels, bare, mods, input.Enemy, null,
+            new CombatFood(input.Food!, null, mods), Toolbelt: tools, BigHitAt: 50), 300, 10, recordHits: true);
+        Assert.True(exact.Guild.Lifesteal > 0 && exact.FoodPerHour > 0);
+        Assert.Equal(exact.KillsPerHour, second.Run.KillsPerHour);
+        Assert.Equal(exact.Guild, second.Run.Guild);
+        Assert.Equal(exact.FoodPerHour, second.Run.FoodPerHour);
+        Assert.Equal(exact.UsedPerHour[arrow], second.AmmoPerHour);
+        Assert.Equal(exact.BigHitsPerHour, second.Run.BigHitsPerHour);
+        Assert.Equal(exact.HitRates!.AtLeast(70), second.Run.HitRates!.AtLeast(70));
+        Assert.Equal(exact.DeathsPerHour, second.Run.DeathsPerHour);
+    }
 }

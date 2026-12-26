@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.Planning;
 
 namespace Melvor.Host;
 
@@ -14,6 +15,20 @@ internal static class WorldFightSearch
         "evades" => 2,
         _ => 1,
     });
+
+    // When the leading setup will exhaust the wallet, try a separate gear search
+    // for that enemy. Turning off prayers can also change the best weapon or tools.
+    internal static PlanCombatSource? PrayerRetry(CombatTarget goal, IEnumerable<PlanCombatSource> offers, double wallet)
+    {
+        if (goal.MinPrayerCost > 0 || goal.Measure == "prayerPoints" || goal.Dungeon is not null || goal.Need <= 0) return null;
+        var (fight, rate) = offers.Where(f => f.KillsPerHour > 0 && f.Loadout is not null)
+            .Select(f => (Fight: f, Rate: CombatSchedule.Rate(f.Config(f.Loadout!, f.Style, f.Stance, goal.MinHit)
+                with { OnSlayerTask = f.Slayer.Count > 0, HitRates = f.HitRates }, goal)))
+            .Where(x => x.Rate > 0).OrderBy(x => x.Fight.Chances?.DeathsPerHour > 0).ThenByDescending(x => x.Rate)
+            .FirstOrDefault();
+        return fight is { Prayer.ActivationCost: > 0 } &&
+            Math.Max(fight.Prayer.ActivationCost, fight.Prayer.SpentPerHour * goal.Need / rate) > wallet + 1e-9 ? fight : null;
+    }
 
     /// <summary>The actual owned-gear search space. Finding an item once does not mean we still own it.</summary>
     internal static string GearKey(OptimizerInput input)

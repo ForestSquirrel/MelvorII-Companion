@@ -713,13 +713,18 @@ internal sealed partial class WorldView
         if (drop is not null) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
         var rows = fight is null && !rates.SearchLoot ? null : goal.Rows(rates, world, key);
         if (rows is not null) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
-        var policy = new RunnablePolicy(opts.Loop.IsFree);
+        IActivityPolicy policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts, rows?.Count ?? 12);
         if (drop is not null) (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
-        else s = HorizonSearch.IncludeAlternatives(s, alts);
+        else
+        {
+            s = HorizonSearch.IncludeAlternatives(s, alts);
+            if (rows is not null)
+                (s, alts, policy) = CombatLoop.ComparePrayers(world, rates, shop, key, goal, rows, opts.Loop, s, alts, policy, cancel);
+        }
         if (rows is not null) alts = WithGear(alts, rows);
         bool reached = double.IsFinite(s.BestScore);
         double best = reached ? s.BestScore : double.NaN;
@@ -811,7 +816,7 @@ internal sealed partial class WorldView
         var rows = pair.Goal.Rows(rates, world, pair.Key);
         var alternatives = WithGear(plan.Alternatives, rows);
         bool tracking = best.Reached && pair.Goal.Trackable && Follow(save, world, rates, new AnyUpgrades(), pair.Key, plan.Goal, null,
-            new RunnablePolicy(opts.Loop.IsFree), opts, s.Steps, cancel, pairGoals: pair.Goals);
+            plan.Policy, opts, s.Steps, cancel, pairGoals: pair.Goals);
         return new WorldPlanResultDto(pair.Mode, pair.Key, name, null, null, null, null, s.Baseline.Reached ? s.Baseline.Hours : null,
             best.Reached ? best.Hours : null, s.Baseline.Reached && best.Reached ? s.SavedHours : 0, best.Reached,
             NextOf(best, pair.Key, pair.Goals), Stretches(best, pair.Key), Why(s.Choices), Alts(alternatives, s.BestScore, "row"), [],

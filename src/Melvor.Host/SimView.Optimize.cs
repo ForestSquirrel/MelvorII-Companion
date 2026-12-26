@@ -118,6 +118,23 @@ internal sealed partial class SimView
                 _context = _context with { Input = _context.Input with { SlayerTask = false, SlayerTargets = tasks } };
         }
 
+        private (OptimizerInput Input, PreparedOptimizerPool Pool) Prepare(string key, IReadOnlySet<string>? exclude)
+        {
+            if (_pools.TryGetValue(key, out var prepared)) return prepared;
+            var source = exclude is { Count: > 0 } ? CombatOptimizer.Without(_context.Input, exclude) : _context.Input;
+            return _pools[key] = (source, PreparedOptimizerPool.Build(source));
+        }
+
+        internal (OptimizeCandidateDto Loadout, RunSummary Run)? WithoutPrayers(GameObject enemy, GameObject? area,
+            OptimizeCandidateDto original, int? bigHitAt)
+        {
+            var (input, pool) = Prepare("", null);
+            var gear = new CombatLoadout(original.Equipment, original.Stance.Id, original.Spell?.Id, [], input.Food,
+                input.SlayerTask, input.SlayerTargets);
+            return Gear(pool.Replay(enemy, area, gear, original.Toolbelt, original.Imbuement?.Id,
+                bigHitAt, input.FinalKills, recordHits: true));
+        }
+
         internal TaskGear Find(GameObject enemy, GameObject? area, Action<OptimizerProgress>? progress, CancellationToken cancel,
             string? style, string? stance, int? bigHitAt, IReadOnlySet<string>? exclude, bool exploreEvades,
             int minPrayerCost = 0, bool spendPrayer = false, DungeonTarget? dungeon = null, string? guildMeasure = null)
@@ -133,11 +150,7 @@ internal sealed partial class SimView
                 if (guildMeasure is not null && _view._guildRuns.TryGetValue(cached, out var shared))
                     return GuildGear(guildMeasure, shared.For(guildMeasure, cancel, progress));
             }
-            if (!_pools.TryGetValue(key, out var prepared))
-            {
-                var source = exclude is { Count: > 0 } ? CombatOptimizer.Without(_context.Input, exclude) : _context.Input;
-                _pools[key] = prepared = (source, PreparedOptimizerPool.Build(source));
-            }
+            var prepared = Prepare(key, exclude);
             var input = prepared.Input;
             var fight = PreparedFight.Build(input.Data, enemy, area);
             var options = new OptimizerSearchOptions(input.Pinned, input.Start, stance, style, input.SlayerTask, input.SlayerTargets,
