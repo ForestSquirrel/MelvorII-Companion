@@ -20,6 +20,24 @@ public static class BankReader
         return result;
     }
 
+    internal static void ReadStacks(BinaryReader r, int version, Dictionary<string, long> totals,
+        Dictionary<string, long>? locked = null)
+    {
+        // StackableInventory.ReadFrom
+        r.ReadInt32(); r.ReadInt32(); r.ReadInt32(); // MaxStacks, MinStackQuantity, MaxStackQuantity
+        r.ReadBoolean(); r.ReadBoolean();            // AllowStackCombining, AllowSameItemStacks
+        int stacks = r.ReadInt32();
+        for (int s = 0; s < stacks; s++)
+        {
+            int quantity = r.ReadInt32();
+            r.ReadBoolean(); // IsPlaceholder
+            bool isLocked = version >= SaveFile.VersionAlpha0_4_4 && r.ReadBoolean();
+            string item = r.ReadString();
+            if (isLocked && quantity > 0 && locked is not null) locked[item] = locked.GetValueOrDefault(item) + quantity;
+            totals[item] = totals.GetValueOrDefault(item) + quantity;
+        }
+    }
+
     /// <summary>
     /// Item id → total quantity in the bank (BankInventoryComponent.ReadFrom → tabs →
     /// StackableInventory.ReadFrom). The placeholder flag only means "keep the slot when it reaches
@@ -39,19 +57,7 @@ public static class BankReader
         var totals = new Dictionary<string, long>(StringComparer.Ordinal);
         for (int t = 0; t < tabs; t++)
         {
-            // StackableInventory.ReadFrom
-            r.ReadInt32(); r.ReadInt32(); r.ReadInt32(); // MaxStacks, MinStackQuantity, MaxStackQuantity
-            r.ReadBoolean(); r.ReadBoolean();            // AllowStackCombining, AllowSameItemStacks
-            int stacks = r.ReadInt32();
-            for (int s = 0; s < stacks; s++)
-            {
-                int quantity = r.ReadInt32();
-                r.ReadBoolean(); // IsPlaceholder
-                bool isLocked = save.Version >= SaveFile.VersionAlpha0_4_4 && r.ReadBoolean();
-                string item = r.ReadString();
-                if (isLocked && quantity > 0) locked[item] = locked.GetValueOrDefault(item) + quantity;
-                totals[item] = totals.GetValueOrDefault(item) + quantity;
-            }
+            ReadStacks(r, save.Version, totals, locked);
             // BankTabInventory.ReadFrom: label, associated tags (Alpha0_8_0+), then an optional
             // tab icon item (Alpha0_11_7+: bool hasIcon, item id)
             r.ReadString();

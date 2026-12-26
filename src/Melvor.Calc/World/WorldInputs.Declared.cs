@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Melvor.Core.Saves;
@@ -51,6 +52,7 @@ public enum WorldInput
     Statistics,
     CombatProgress,
     StoredGear,
+    GrainMill,
 }
 
 /// <summary>Declared inputs: the key of a snapshot's values for a set of them, and the sets every calculator shares.</summary>
@@ -103,7 +105,23 @@ public static class DeclaredInputs
         WorldInput.Statistics => s.Statistics,
         WorldInput.CombatProgress => s.CombatProgress,
         WorldInput.StoredGear => s.StoredGear,
+        WorldInput.GrainMill => s.GrainMill,
         _ => throw new ArgumentOutOfRangeException(nameof(input), input, null),
+    };
+
+    // A mill batch updates XP and stock every few minutes. Build a derived
+    // level map once per immutable input section, including across lanes.
+    // Keep distinct caches even when XP and techniques share an empty map.
+    private static readonly ConditionalWeakTable<object, byte[]> Levels = new();
+    private static readonly ConditionalWeakTable<object, byte[]> TechniqueLevels = new();
+    private static readonly ConditionalWeakTable<object, byte[]> JournalLevels = new();
+
+    private static byte[] Section(WorldSnapshot s, WorldInput input) => input switch
+    {
+        WorldInput.Levels => Levels.GetValue(s.Xp, _ => Canon.HashOf(ValueOf(s, input))),
+        WorldInput.TechniqueLevels => TechniqueLevels.GetValue(s.Techniques, _ => Canon.HashOf(ValueOf(s, input))),
+        WorldInput.JournalLevels => JournalLevels.GetValue(s.Journal, _ => Canon.HashOf(ValueOf(s, input))),
+        _ => Canon.HashOf(ValueOf(s, input)),
     };
 
     /// <summary>
@@ -116,7 +134,7 @@ public static class DeclaredInputs
         foreach (var input in inputs.Distinct().Order())
         {
             h.AppendData(Encoding.UTF8.GetBytes(input.ToString() + "="));
-            h.AppendData(Canon.HashOf(ValueOf(s, input)));
+            h.AppendData(Section(s, input));
         }
         return Convert.ToHexString(h.GetHashAndReset(), 0, 16);
     }

@@ -14,6 +14,7 @@ public partial class WorldViewTests
     private const string Fertiliser = "MelvorBase:Fertiliser", Watermelon = "MelvorBase:Watermelon";
     private sealed record AnimalState(double CowHours = 0, int Ready = 0, int Pets = 0, int? NextTick = 900,
         int Cows = 3, long Gold = 0, bool HerdMet = false);
+    private sealed record MillState(int Wheat, int? Ticks, int Grain = 0);
 
     // Complete version-34 save components. Poll the same character at known instants so
     // both the reader and the tracker see the real timer, bank and find-counter formats.
@@ -25,10 +26,10 @@ public partial class WorldViewTests
         public WorldView View { get; }
 
         public SupplySaves(int state = FarmingPlotSave.Growing, int seeds = 0, bool locked = false, bool extraPlots = false,
-            int cornGained = 0, int hidesGained = 0, AnimalState? animals = null)
+            int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null)
         {
             _watch = new SaveWatcher(() => _path);
-            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots, cornGained: cornGained, hidesGained: hidesGained, animals: animals);
+            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots, cornGained: cornGained, hidesGained: hidesGained, animals: animals, mill: mill);
             (View, _) = Setup(out _, source: _watch);
         }
 
@@ -128,7 +129,7 @@ public partial class WorldViewTests
         });
 
         public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0,
-            bool extraPlots = false, int cornGained = 0, int hidesGained = 0, AnimalState? animals = null)
+            bool extraPlots = false, int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -136,6 +137,7 @@ public partial class WorldViewTests
             {
                 var parts = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(ExperienceTable.XpForLevel(95)) };
                 if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots);
+                if (skill == "Farming" && mill is not null) GrainMillTests.AddMill(parts, mill.Wheat, mill.Ticks);
                 if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching(animals);
                 if (skill == "Ranching" && animals is not null)
                 {
@@ -164,6 +166,11 @@ public partial class WorldViewTests
             var bank = new Dictionary<string, int> { [Corn] = corn };
             if (seeds > 0) bank[CornSeed] = seeds;
             if (milk > 0) bank[Milk] = milk;
+            if (mill is not null)
+            {
+                bank[GrainMillTests.Grain] = mill.Grain;
+                bank[GrainMillTests.Wheat] = 100;
+            }
             if (extraPlots) bank[Fertiliser] = 1;
             File.WriteAllBytes(_path, FormatTests.SyntheticSave(version: 34, character: _id, timestamp: time,
                 wallet: animals is null ? null : new Dictionary<string, long> { [UnitCosts.Gold] = animals.Gold },
@@ -187,6 +194,46 @@ public partial class WorldViewTests
             _watch.Dispose();
             File.Delete(_path);
         }
+    }
+
+    [GameDataFact]
+    public void The_running_mill_tracks_remaining_batches_and_recovers_only_after_a_saved_restart()
+    {
+        const string item = GrainMillTests.Grain;
+        using var saves = new SupplySaves(mill: new(21, 7200));
+        var w = saves.View;
+        var source = Assert.Single(w.ItemSources(item), s => s.Kind == "mill");
+        Assert.True(source.Available);
+        Assert.Contains("40", source.Name);
+        Assert.False(Assert.Single(w.ItemSources("MelvorBase:Sugar"), s => s.Kind == "mill").Available);
+        var req = new WorldPlanRequestDto("item", Item: item, Quantity: 21, Sources: Via(item, SavedSupplies.Mill));
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Reached && result.Tracking, result.OutOfReach);
+        Assert.Equal(7.0 / 60, result.BestHours!.Value, 9);
+        var mill = Assert.Single(result.Passive!);
+        Assert.True(mill.GrainMill);
+        Assert.Equal(("farming", 2, 0), (mill.Skill, mill.Batches, mill.Manual));
+        Assert.Equal(2.0 / 60, mill.FirstHours!.Value, 9);
+        Assert.Equal(7.0 / 60, mill.WaitHours, 9);
+        Assert.Equal(40, Assert.Single(mill.Products).Quantity);
+        Assert.Equal(20, Assert.Single(mill.Supplies).Quantity);
+        Assert.Contains("Grain Mill", saves.Seen(0).Next);
+        var shortfall = Wait(w, w.Start(req with { Quantity = 41 }));
+        Assert.False(shortfall.Reached || shortfall.Tracking);
+        Assert.Contains("9 × Wheat", shortfall.OutOfReach);
+        saves.Load(2, FarmingPlotSave.Growing, mill: new(11, 18000, 20));
+        var next = saves.Seen(1);
+        Assert.Equal(5.0 / 60, next.WaitHours!.Value, 9);
+        Assert.Equal(1, Assert.Single(next.Passive!).Batches);
+        saves.Load(3, FarmingPlotSave.Growing, mill: new(11, null, 20));
+        var stopped = saves.Seen(2);
+        Assert.Equal("off track", stopped.Status);
+        Assert.Contains("Grain Mill", stopped.Next);
+        Assert.False(Assert.Single(w.ItemSources(item), s => s.Kind == "mill").Available);
+        saves.Load(4, FarmingPlotSave.Growing, mill: new(11, 18000, 20));
+        Assert.Equal(5.0 / 60, saves.Seen(3).WaitHours!.Value, 9);
+        saves.Load(9, FarmingPlotSave.Growing, mill: new(1, null, 40));
+        Assert.Equal("complete", saves.Seen(4).Status);
     }
 
     [GameDataFact]

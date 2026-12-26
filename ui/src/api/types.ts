@@ -2183,7 +2183,7 @@ export interface WorldFarmMenu {
 export interface WorldItemSource {
   key: string;
   name: string;
-  kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside" | "farm" | "ranch";
+  kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside" | "farm" | "ranch" | "mill";
   itemName?: string;
   farm?: WorldFarmMenu;
   planting?: PlanQuantity[];
@@ -2428,6 +2428,7 @@ export interface WorldSkillPlan {
 
 export interface WorldPassive {
   skill: "farming" | "ranching";
+  grainMill?: boolean;
   taskProgress?: number;
   chosenPlots?: boolean;
   batches: number;

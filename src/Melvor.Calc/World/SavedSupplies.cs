@@ -8,7 +8,7 @@ public sealed record SupplyChange(string Label, bool Manual, IReadOnlyDictionary
     IReadOnlyDictionary<string, double> Costs, IReadOnlyDictionary<string, double> Currencies, double? TaskProgress = null);
 
 /// <summary>
-/// A per-item choice of the saved plots or the saved herd. The existing
+/// A per-item choice of plots, the running Grain Mill or the saved herd. The existing
 /// lanes own every timer, harvest, replant, animal and payment. Each run
 /// can wait for a particular input and let other work cover the wait.
 /// </summary>
@@ -16,9 +16,9 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     PlanLists lists, Func<string, string> itemName, Func<string, string> plotName,
     IReadOnlyDictionary<string, PlotChoice>? choices = null)
 {
-    public const string Plots = "farm:saved", ChosenPlots = "farm:choose", Pastures = "ranch:saved";
+    public const string Plots = "farm:saved", ChosenPlots = "farm:choose", Pastures = "ranch:saved", Mill = "mill:saved";
     public static bool IsPlotSource(string? key) => key is Plots or ChosenPlots;
-    public static bool IsSource(string? key) => IsPlotSource(key) || key == Pastures;
+    public static bool IsSource(string? key) => IsPlotSource(key) || key is Pastures or Mill;
     public bool Supplies(string item) => IsSource(sources.GetValueOrDefault(item)) && !lists.Banned.Contains(item);
     /// <summary>Acquire missing planting materials through the ordinary supply search.</summary>
     public bool GatherPlanting { get; init; }
@@ -26,7 +26,9 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     internal bool HasPlots { get; } = sources.Values.Any(IsPlotSource);
     private readonly bool _hasSavedPlots = sources.Values.Contains(Plots);
     private readonly bool _hasPastures = sources.Values.Contains(Pastures);
+    private readonly bool _hasMill = sources.Values.Contains(Mill);
     private readonly RanchLane _herd = new(ranch);
+    private readonly GrainMillLane _mill = new(farm);
 
     internal SavedSupplies HerdForRun() => new(sources, farm, ranch.ForHerdForecast(), lists, itemName, plotName);
     internal PlanLists Lists => lists;
@@ -48,27 +50,40 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         return missing.Count == 0 ? null : $"Auto Buy ran short. One replacement needs {string.Join(", ", missing)}.";
     }
 
-    internal (double At, LaneEvent Event)? NextRanch(LaneView view) =>
-        _herd.Next(view with { World = Funded(view.World) });
+    internal (double At, LaneEvent Event)? NextRanch(LaneView view)
+    {
+        var next = _herd.Next(view with { World = Funded(view.World) });
+        return next is { } herd && _mill.Next(view) is { } mill && mill.At <= herd.At ? mill : next;
+    }
 
     internal LaneOutcome FireRanch(LaneEvent e, LaneView view, out SupplyChange? change) =>
-        Fire(_herd, e, view, out change);
+        Fire(e is MillTimerFired ? _mill : _herd, e, view, out change);
 
     internal bool Pettable(WorldSnapshot w, string land, RanchingAnimalSave a) =>
         ranch.Animal(w, land, a.Animal, a.Variant)?.RequiresPets == true;
 
     internal sealed record Order(string Item, double Missing, string? HarvestRecipe = null);
     internal string WaitFor(string item) => IsPlotSource(sources[item])
-        ? $"Wait for {itemName(item)} to grow" : $"Wait for {itemName(item)} from the pastures";
+        ? $"Wait for {itemName(item)} to grow" : sources[item] == Mill
+        ? $"Wait for {itemName(item)} from the Grain Mill" : $"Wait for {itemName(item)} from the pastures";
 
     public static string Shortfall(string? source, string name) => source == ChosenPlots
         ? $"The chosen plots cannot supply enough {name}. Check the current crop, Farming level, seeds and requested compost."
         : source == Plots
         ? $"The saved plots cannot supply enough {name}. Check the current crop, seeds and available planting materials."
+        : source == Mill
+        ? $"The Grain Mill cannot supply enough {name}. Load its storage and start the matching recipe."
         : $"The saved pastures cannot supply enough {name}. Check the animals, feed and enclosure maintenance.";
 
     public string Shortfall(string item, WorldSnapshot? world = null)
     {
+        if (sources[item] == Mill && world?.GrainMill is { Recipe: { } recipe } mill &&
+            farm.Mill(world, recipe) is { } batch && batch.Product == item)
+        {
+            var missing = batch.Costs.Where(kv => mill.Storage.GetValueOrDefault(kv.Key) < kv.Value)
+                .Select(kv => $"{kv.Value - mill.Storage.GetValueOrDefault(kv.Key)} × {itemName(kv.Key)}").ToList();
+            if (missing.Count > 0) return $"For another batch of {itemName(item)}, deposit {string.Join(", ", missing)} in the Grain Mill and restart it.";
+        }
         if (world is not null && sources[item] == Pastures && PastureProblem(world, item) is { } problem)
             return $"The saved pastures cannot supply enough {itemName(item)}. {problem}";
         if (world is not null && Materials(world, item, 1) is { } order)
@@ -117,6 +132,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
                     _hasSavedPlots && (p.Recipe is not null || p.Selected is not null)))
                     lanes.Add(Lane(id));
         if (_hasPastures) lanes.Add(_herd);
+        if ((_hasMill || _hasPastures) && start.GrainMill?.Due is not null) lanes.Add(_mill);
         return lanes;
     }
 
@@ -198,6 +214,12 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     internal double? UnitHours(WorldSnapshot w, string item, double quantity)
     {
         double need = quantity > 0 ? quantity : 1;
+        if (sources[item] == Mill)
+        {
+            if (w.GrainMill?.Due is not { } due || _mill.Available(w) is not { } recipe || recipe.Product != item) return null;
+            double wait = Math.Max(0, (due - w.Time).TotalHours) + (Math.Ceiling(need / recipe.Quantity) - 1) * recipe.IntervalTicks / 216000.0;
+            return Math.Max(1e-9, wait / need);
+        }
         if (sources[item] == Pastures)
         {
             if (w.RanchClock?.Product is not { } at) return null;
@@ -245,7 +267,8 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             {
                 if (Producer(w, id, a, item) is not { } r) continue;
                 if (a.GrowsAt is not null || a.Hunger < 1 && r.FoodKeep < 1 && w.RanchClock?.Food is not null &&
-                    r.Eats.All(e => !lists.Banned.Contains(e.Key) && (w.Stock(e.Key) >= e.Value || lists.Free.Contains(e.Key)))) return true;
+                    r.Eats.All(e => !lists.Banned.Contains(e.Key) && (w.Stock(e.Key) >= e.Value || lists.Free.Contains(e.Key) ||
+                        _mill.Available(w)?.Product == e.Key))) return true;
             }
         }
         return false;
@@ -259,9 +282,9 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         if (order is null && !busy) return null;
         string? waiting = order?.Item;
         string? source = waiting is null ? null : sources[waiting];
-        if (!busy && source == Pastures && UnitHours(view.World, waiting!, order!.Missing) is null) return null;
+        if (!busy && source is Pastures or Mill && UnitHours(view.World, waiting!, order!.Missing) is null) return null;
         (double At, LaneEvent Event)? best = null;
-        bool advancing = busy || source == Pastures;
+        bool advancing = busy || source is Pastures or Mill;
         void Consider((double At, LaneEvent Event)? candidate, bool needed = true)
         {
             if (candidate is not { } next) return;
@@ -316,6 +339,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             }
         // Neither another plot nor a pasture can keep a blocked order alive.
         if (!advancing) return null;
+        if (_hasMill || _hasPastures) Consider(_mill.Next(view));
         if (_hasPastures) Consider(_herd.Next(paid));
         return best;
     }
@@ -339,6 +363,16 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
 
     internal LaneOutcome Fire(ILane lane, LaneEvent e, LaneView view, out SupplyChange? change)
     {
+        if (lane is GrainMillLane mill)
+        {
+            // Lists alter what the plan may spend from the bank. They
+            // cannot add ingredients to an already loaded mill.
+            var result = mill.Complete(view, out var batch);
+            change = batch is null ? null : new("Grain Mill", false,
+                new Dictionary<string, double> { [batch.Product] = batch.Quantity },
+                batch.Costs.ToDictionary(c => c.Key, c => (double)c.Value), new Dictionary<string, double>());
+            return result;
+        }
         var w = view.World;
         var funded = Funded(w);
         var outcome = lane.Fire(e, view with { World = funded, ReportCosts = true });

@@ -208,6 +208,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         Currencies = WorldSnapshot.Empty<Flow>(),
         Techniques = WorldSnapshot.Empty<Flow>(),
         Plots = WorldSnapshot.Empty<Melvor.Core.Saves.FarmingPlotSave>(),
+        GrainMill = null,
         Pastures = WorldSnapshot.Empty<Melvor.Core.Saves.RanchingLandSave>(),
         RanchClock = null,
     }).Hash;

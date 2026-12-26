@@ -77,6 +77,7 @@ public class WorldRatesTests
         WorldInput.Currencies => s with { Currencies = WorldSnapshot.Empty<Flow>() },
         WorldInput.Found => s with { Found = [] },
         WorldInput.Plots => s with { Plots = WorldSnapshot.Empty<FarmingPlotSave>() },
+        WorldInput.GrainMill => s with { GrainMill = null },
         WorldInput.Pastures => s with { Pastures = WorldSnapshot.Empty<RanchingLandSave>() },
         WorldInput.Overgrowth => s with { Overgrowth = WorldSnapshot.Empty<ImmutableSortedDictionary<string, int>>() },
         WorldInput.FishingPriorities => s with { FishingPriorities = WorldSnapshot.Empty<string>() },
@@ -152,6 +153,22 @@ public class WorldRatesTests
             Assert.Equal(3, calc.TableCacheStats.Misses);
         }
         finally { watch.Dispose(); }
+    }
+
+    [Fact]
+    public void Reusing_immutable_level_maps_keeps_technique_skill_and_journal_thresholds_separate()
+    {
+        var shared = WorldSnapshot.Empty<Flow>().Add("x", 100);
+        var journal = WorldSnapshot.Empty<JournalEntry>().Add("y", new(false, MoreProgressReader.JournalXpFor(2) - 1));
+        var w = new WorldSnapshot { Xp = shared, Techniques = shared, Journal = journal };
+        string Key(WorldSnapshot state) => DeclaredInputs.Key(state, DeclaredInputs.Player);
+        var before = Key(w);
+        Assert.Equal(before, Key(w with { Techniques = shared.SetItem("x", 99) }));
+        Assert.Equal(before, Key(w with { Xp = shared.SetItem("x", 99) }));
+        Assert.NotEqual(before, Key(w with { Techniques = shared.SetItem("x", MoreProgressReader.TechniqueXpFor(2)) }));
+        Assert.NotEqual(before, Key(w with { Journal = journal.SetItem("y", new(true, journal["y"].Xp)) }));
+        Assert.NotEqual(before, Key(w with { Journal = journal.SetItem("y", new(false, MoreProgressReader.JournalXpFor(2))) }));
+        Assert.Equal(before, Key(w));
     }
 
     [Fact]

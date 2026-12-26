@@ -6,7 +6,7 @@ namespace Melvor.Host;
 /// <summary>Totals for one saved source on the chosen path. Wait is only time no activity could cover.</summary>
 public sealed record WorldPassiveDto(string Skill, int Batches, int Manual, double? FirstHours, double WaitHours,
     IReadOnlyList<PlanQuantityDto> Supplies, IReadOnlyList<PlanQuantityDto> Products, int? GoalNumber = null, bool ChosenPlots = false,
-    double? TaskProgress = null);
+    double? TaskProgress = null, bool GrainMill = false);
 
 internal sealed partial class WorldView
 {
@@ -35,18 +35,22 @@ internal sealed partial class WorldView
         };
     }
 
-    // One summary per skill. Thousands of automatic feed and production
+    // One summary per source. Thousands of automatic feed and production
     // events must not crowd the manual instructions out of the timeline.
     private IReadOnlyList<WorldPassiveDto>? Passive(WorldRun? run, WorldPlanRates rates, bool ranchTask = false)
     {
         var sources = rates.Sources;
         if (run is null || !ranchTask && sources?.Values.Any(SavedSupplies.IsSource) != true) return null;
         var reports = new List<WorldPassiveDto>();
-        foreach (var group in run.Events.Where(e => e.Supply is not null).GroupBy(e =>
-            e.Event is LaneEvent { Lane: RanchLane.LaneId } ? SavedSupplies.Pastures : SavedSupplies.Plots))
+        foreach (var group in run.Events.Where(e => e.Supply is not null).GroupBy(e => e.Event switch
+        {
+            LaneEvent { Lane: RanchLane.LaneId } => SavedSupplies.Pastures,
+            MillTimerFired => SavedSupplies.Mill,
+            _ => SavedSupplies.Plots,
+        }))
         {
             bool Selected(string id) => group.Key == SavedSupplies.Plots ? SavedSupplies.IsPlotSource(sources?.GetValueOrDefault(id))
-                : ranchTask || sources?.GetValueOrDefault(id) == SavedSupplies.Pastures;
+                : group.Key == SavedSupplies.Pastures && ranchTask || sources?.GetValueOrDefault(id) == group.Key;
             var costs = new Dictionary<string, double>(StringComparer.Ordinal);
             var products = new Dictionary<string, double>(StringComparer.Ordinal);
             int batches = 0, manual = 0;
@@ -56,7 +60,7 @@ internal sealed partial class WorldView
                 var change = e.Supply!;
                 if (change.TaskProgress is { } amount) credit = (credit ?? 0) + amount;
                 if (change.Manual) manual++;
-                if (change.Gives.Keys.Any(Selected))
+                if (group.Key == SavedSupplies.Mill || change.Gives.Keys.Any(Selected))
                 {
                     batches++;
                     first ??= e.Hours;
@@ -66,10 +70,10 @@ internal sealed partial class WorldView
             }
             double waited = run.Stretches.Where(s => !s.Running && s.SupplyItem is { } id && Selected(id))
                 .Sum(s => s.Hours);
-            reports.Add(new(group.Key == SavedSupplies.Plots ? "farming" : "ranching", batches, manual, first, waited,
+            reports.Add(new(group.Key == SavedSupplies.Pastures ? "ranching" : "farming", batches, manual, first, waited,
                 planner.Quantities(costs), planner.Quantities(products),
                 ChosenPlots: group.Key == SavedSupplies.Plots && sources?.Values.Contains(SavedSupplies.ChosenPlots) == true,
-                TaskProgress: credit));
+                TaskProgress: credit, GrainMill: group.Key == SavedSupplies.Mill));
         }
         return reports.Count > 0 ? reports : null;
     }

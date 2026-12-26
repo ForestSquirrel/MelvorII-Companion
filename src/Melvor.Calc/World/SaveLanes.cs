@@ -42,6 +42,7 @@ public sealed class LaneCheck
         _from = from;
         _to = to;
         if (rates.Farming is { } farm)
+        {
             foreach (var (id, p) in from.Plots)
             {
                 // In the game automation fires on a state change. It doesn't retry every empty
@@ -49,6 +50,9 @@ public sealed class LaneCheck
                 if (p.State is FarmingPlotSave.Growing or FarmingPlotSave.Regrowing or FarmingPlotSave.ProvidingBonus)
                     _lanes.Add(new ObservedLane(new FarmLane(id, farm), _farm, this));
             }
+            if (from.GrainMill?.Due is not null)
+                _lanes.Add(new ObservedLane(new GrainMillLane(farm), _farm, this));
+        }
         if (rates.Ranching is { } ranch && from.RanchClock is not null && from.Pastures.Values.Any(p => p.Animals.Count > 0))
             _lanes.Add(new ObservedLane(new RanchLane(ranch), _ranch, this));
     }

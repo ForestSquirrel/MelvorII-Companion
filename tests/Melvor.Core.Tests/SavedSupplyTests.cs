@@ -36,6 +36,8 @@ public class SavedSupplyTests
         };
 
         string IFarmRates.Skill => "farm";
+        public GrainBatch? Mill(WorldSnapshot world, string recipe) => recipe == "mill"
+            ? new("grain", 20, 3, 18000, new Dictionary<string, int> { ["wheat"] = 10 }) : null;
         public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
         {
             var cost = recipe == "recycle" ? Qty("veg") : Qty("seed", recipe == "keep" ? 1.5 : 1);
@@ -83,6 +85,62 @@ public class SavedSupplyTests
     }
 
     private static WorldGoal Cook(string row, int n) => new WorldGoal.Actions(n) { RowIds = new HashSet<string> { row } };
+
+    [Fact]
+    public void The_mill_supplies_feed_before_the_due_meal_and_never_uses_protected_bank_ingredients()
+    {
+        var w = World();
+        var pen = w.Pastures["pen"];
+        w = w with
+        {
+            Pastures = w.Pastures.SetItem("pen", pen with { Animals = [pen.Animals[0] with { Hunger = 0 }] }),
+            GrainMill = new("mill", Start.AddHours(.5), WorldSnapshot.Empty<long>().Add("wheat", 19)),
+            Bank = w.Bank.Add("wheat", 500),
+        };
+        w = w.ReserveStock(false, new Dictionary<string, long> { ["grain"] = 6, ["wheat"] = 500 });
+        var goal = new ProductGoal("egg", 2);
+        Assert.False(Run(w with { GrainMill = null }, goal).Reached);
+        var run = Run(w, goal);
+        Assert.True(run.Reached);
+        Assert.Equal(1.5, run.Hours, 9);
+        Assert.Equal([typeof(MillTimerFired), typeof(RanchProduced), typeof(RanchFed), typeof(RanchWorn)],
+            run.Events.Where(e => e.Hours == .5 && e.Event is LaneEvent).Select(e => e.Event.GetType()));
+        var batch = Assert.Single(run.Events, e => e.Event is MillTimerFired).Supply!;
+        Assert.Equal(20, batch.Gives["grain"]);
+        Assert.Equal(10, batch.Costs["wheat"]);
+        Assert.False(batch.Manual);
+        Assert.Equal(18, run.End.Stock("grain"));
+        Assert.Equal(24, run.End.OwnedStock("grain"));
+        Assert.Equal(500, run.End.OwnedStock("wheat"));
+        Assert.Equal(9, run.End.GrainMill!.Storage["wheat"]);
+        Assert.Null(run.End.GrainMill.Due);
+        Assert.Equal(3, run.End.Xp["farm"].Value);
+        Assert.Equal(19, w.GrainMill!.Storage["wheat"]);
+        var failed = Run(w with { GrainMill = w.GrainMill with { Storage = WorldSnapshot.Empty<long>() } },
+            goal, new(new HashSet<string> { "wheat" }, new HashSet<string>()));
+        Assert.False(failed.Reached);
+        Assert.Equal(0, failed.End.Xp.GetValueOrDefault("farm").Value);
+    }
+
+    [Fact]
+    public void The_mill_pauses_at_the_offline_cap_and_finishes_the_remaining_partial_batch_on_return()
+    {
+        var w = World() with { GrainMill = new("mill", Start.AddMinutes(2), WorldSnapshot.Empty<long>().Add("wheat", 30)) };
+        var rates = new Rates();
+        var gap = new AwayPeriod(0, 3) { InProgress = (new HoldPolicy("cook", null), 0) };
+        var r = EventLoop.Run(w, rates, "cook", new WorldGoal.Xp("cook", 1e12), new HoldPolicy("cook", null),
+            new LoopOptions { Lanes = [new GrainMillLane(rates)], Away = [gap], OfflineCapHours = .1, HorizonHours = 3.2 });
+        var ticks = r.Events.Where(e => e.Event is MillTimerFired).Select(e => Math.Round(e.Hours * 60, 6));
+        Assert.Equal([2d, 181, 186], ticks);
+        Assert.Equal(66, r.End.Stock("grain"));
+        Assert.Equal(9, r.End.Xp["farm"].Value);
+        Assert.Null(r.End.GrainMill!.Due);
+        var empty = w with { GrainMill = w.GrainMill! with { Storage = WorldSnapshot.Empty<long>().Add("wheat", 9) } };
+        var stopped = new GrainMillLane(rates).Fire(new MillTimerFired(), new(empty, 2.0 / 60, Start, true));
+        Assert.Null(stopped.World.GrainMill!.Due);
+        Assert.Same(empty.Bank, stopped.World.Bank);
+        Assert.Same(empty.Xp, stopped.World.Xp);
+    }
 
     [Fact]
     public void A_harvest_manual_or_automated_pays_for_a_recipe_once()

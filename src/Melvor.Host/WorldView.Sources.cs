@@ -56,6 +56,20 @@ internal sealed partial class WorldView
         foreach (var plant in producers.Where(e => e.SourceType == "FarmingRecipe"))
             if (lk.Data.Get("FarmingRecipe", plant.SourceId) is { } recipe && !Farming.IsFlower(recipe))
                 PlotSources(choices, world, recipe);
+        if (lk.Data.OfType("GrainMillRecipe").Any(r => ActionCtx.Str(r.Json.GetProperty("Product"), "Item") == item))
+        {
+            string label = "Grain Mill · Farming";
+            bool running = false;
+            if (world.GrainMill is { Due: not null, Recipe: { } recipeId } mill &&
+                lk.Data.Get("GrainMillRecipe", recipeId) is { } recipe && Farming.Mill(recipe, calc.Modifiers(world)) is { } batch &&
+                batch.Product == item && batch.Batches(mill.Storage) is > 0 and var count)
+            {
+                running = true;
+                label += $" · {count * batch.Quantity:N0} available from storage";
+            }
+            choices.Add(new(SavedSupplies.Mill, label, "mill", running,
+                running ? null : "Load the Grain Mill and start a recipe for this item."));
+        }
         var animals = producers.Where(e => e.SourceType == "RanchingAnimal").Select(e => e.SourceId).ToHashSet(StringComparer.Ordinal);
         if (animals.Count > 0)
         {

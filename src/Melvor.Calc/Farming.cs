@@ -26,6 +26,13 @@ public sealed record FarmingResult(
     public bool IsFlower { get; init; }
 }
 
+/// <summary>One Grain Mill cycle. Only ingredients in mill storage can pay for a batch.</summary>
+public sealed record GrainBatch(string Product, int Quantity, double Xp, int IntervalTicks, IReadOnlyDictionary<string, int> Costs)
+{
+    public long Batches(IReadOnlyDictionary<string, long> storage) =>
+        Costs.Count == 0 ? 0 : Costs.Min(c => storage.GetValueOrDefault(c.Key) / c.Value);
+}
+
 /// <summary>
 /// Farming, ported from FarmingActionStats / ActiveFarmingPlot (0.11.6), per plot. One planting grows
 /// for Interval, then regrows Regrows times (RegrowInterval each); every harvest gives the product
@@ -35,7 +42,7 @@ public sealed record FarmingResult(
 /// planting unless preserved. Flowers (recipes with BonusesWhenGrown) are never harvested: they grow for
 /// Interval giving their bonuses × PercentBonusesWhileGrowing (only if &gt; 0), then give them in full for
 /// GrownInterval and empty the plot; no product, no XP. Active flowers (<see cref="FlowerBonus"/>) add their
-/// bonuses to every farming row. Not modelled: automation (wine) costs, the grain mill.
+/// bonuses to every farming row.
 /// </summary>
 /// <summary>A flower plot's bonuses at <paramref name="Multiplier"/> (1 while providing, the growing % while growing).</summary>
 public sealed record FlowerBonus(GameObject Recipe, double Multiplier, string Label);
@@ -93,6 +100,27 @@ public static class Farming
         }
         return ActionCtx.Recipes(data, skills, "FarmingRecipe", Entity)
             .Select(r => Calculate(data, r, mods, level, compost, water)).OrderBy(r => r.LevelRequired).ThenBy(r => r.Name).ToList();
+    }
+
+    // GrainMillStats and FarmingGrainMillComponent.GrainTimerFiredHandler.
+    // The timer pays the full item transaction, with no preservation or doubling rolls.
+    public static GrainBatch Mill(GameObject recipe, ModifierSet mods)
+    {
+        var a = new ActionCtx(mods, Entity, "MelvorBase:GrainMill", "GrainMill", ("Recipe", recipe.Id));
+        var j = recipe.Json;
+        var product = j.GetProperty("Product");
+        int quantity = Math.Max(1, (int)((ActionCtx.Num(product, "Quantity") + a.Q("FlatProductQuantity").Total) *
+            (1 + a.Q("PercentProductQuantity").Total)));
+        double ms = Math.Floor((300_000 + a.Q("FlatInterval").Total) * (1 + a.Q("PercentInterval").Total));
+        int ticks = Math.Max(1, (int)Math.Round(ms / (1000.0 / 60)));
+        double price = 1 + a.Q("PercentIngredientCost").Total;
+        var costs = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var ingredient in j.GetProperty("Ingredients").GetProperty("Items").EnumerateArray())
+        {
+            string item = ingredient.GetProperty("Item").GetString()!;
+            costs[item] = costs.GetValueOrDefault(item) + Math.Max(1, (int)(ActionCtx.Num(ingredient, "Quantity") * price));
+        }
+        return new(product.GetProperty("Item").GetString()!, quantity, a.Xp(ActionCtx.Num(j, "BaseExperience")), ticks, costs);
     }
 
     public static FarmingResult Calculate(GameData data, GameObject recipe, ModifierSet baseMods, int level, string? compost, bool water)

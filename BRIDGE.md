@@ -515,12 +515,21 @@ recheck their availability.
 
 ### Saved plots and pastures
 
-The source keys `farm:saved` (kind `farm`) and `ranch:saved` (kind
-`ranch`) opt in to the production timers in the save. For example,
+The source keys `farm:saved` (kind `farm`), `mill:saved` (kind `mill`) and
+`ranch:saved` (kind `ranch`) opt in to the production timers in the save.
+For example,
 `{"mode":"actions","skill":"cooking","rows":["MelvorBase:Cheese"],"count":12,"sources":{"MelvorBase:Milk":"ranch:saved"}}`
 uses available Milk first, then waits for pasture production if needed.
 Automatic source selection and stored requests without these keys keep
 their existing behavior.
+
+The Grain Mill source uses the time left on the running recipe and only
+the ingredients deposited in its storage. Each batch adds the full product
+to the bank and grants Farming XP once. The mill stops when any ingredient
+runs short. A pasture forecast also runs the mill so animals can eat Grain
+in time for their feed tick. Mill events have their own `passive` entry
+with `skill: "farming"` and `grainMill: true`. Its `supplies` come from
+mill storage, independent of bank reserves, exclusions and free inputs.
 
 Plots use the planted recipe or the selection on an empty unlocked plot.
 A ready harvest has its saved quantity. Planting needs the full seed

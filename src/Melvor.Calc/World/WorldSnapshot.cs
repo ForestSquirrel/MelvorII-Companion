@@ -146,6 +146,7 @@ public sealed record WorldSnapshot
     public JournalCounts JournalCounts { get; init; }
     /// <summary>Farming plot id → its state (a lane).</summary>
     public ImmutableSortedDictionary<string, FarmingPlotSave> Plots { get; init; } = Empty<FarmingPlotSave>();
+    public GrainMillSave? GrainMill { get; init; }
     /// <summary>Ranching land id → its pasture (a lane).</summary>
     public ImmutableSortedDictionary<string, RanchingLandSave> Pastures { get; init; } = Empty<RanchingLandSave>();
     /// <summary>The Ranching timers all pastures share (when each next fires), or null without Ranching.</summary>
@@ -207,6 +208,7 @@ public sealed record WorldSnapshot
         v.Map("journal", a.Journal, b.Journal);
         v.Value("journalcount", a.JournalCounts, b.JournalCounts);
         v.Map("plot", a.Plots, b.Plots);
+        v.Value("mill", a.GrainMill, b.GrainMill);
         v.Map("pasture", a.Pastures, b.Pastures);
         v.Value("ranchclock", a.RanchClock, b.RanchClock);
         v.Map("overgrowth", a.Overgrowth, b.Overgrowth);
@@ -293,6 +295,7 @@ public sealed record WorldSnapshot
             Journal = Sorted(save.ReadHuntingJournal().Select(kv => KeyValuePair.Create(kv.Key, new JournalEntry(kv.Value.Discovered, kv.Value.Xp)))),
             JournalCounts = save.ReadHuntingJournalCounts() is var jc ? new JournalCounts(jc.RareSpecies, jc.Collectables) : default,
             Plots = Sorted(save.ReadFarmingPlots().Select(p => KeyValuePair.Create(p.Plot, p))),
+            GrainMill = save.ReadGrainMill(),
             Pastures = Sorted(save.ReadRanching().Select(l => KeyValuePair.Create(l.Land, l))),
             RanchClock = save.ReadRanchingClock(),
             Overgrowth = Sorted(save.ReadOvergrowth().Select(kv => KeyValuePair.Create(kv.Key, Sorted(kv.Value)))),

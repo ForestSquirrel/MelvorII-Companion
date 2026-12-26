@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text;
 
 namespace Melvor.Core.Saves;
@@ -30,10 +31,37 @@ public sealed record FarmingPlotSave(string Plot, int State, string? Recipe, int
     public DateTime? Due { get; init; }
 }
 
+/// <summary>Ingredients already deposited in the mill are separate from bank stock. A stopped mill has no due time.</summary>
+public sealed record GrainMillSave(string? Recipe, DateTime? Due, ImmutableSortedDictionary<string, long> Storage);
+
 public static class FarmingReader
 {
     public const string FarmingEntity = "MelvorBase:Farming";
     public const string ComponentId = "Passive";
+
+    public static GrainMillSave? ReadGrainMill(this SaveFile save)
+    {
+        if (!save.HasComponent(FarmingEntity, "GrainMill") || !save.HasComponent(FarmingEntity, "GrainMillInventory"))
+            return null;
+        try
+        {
+            using var r = save.OpenComponent(FarmingEntity, "GrainMill");
+            bool active = r.ReadBoolean();
+            r.ReadBoolean(); // TickTimer.AutoRestart
+            bool running = r.ReadInt32() == 2;
+            r.ReadInt32(); // full interval in ticks
+            long left = Math.Max(0, r.ReadInt32());
+            string? recipe = r.ReadBoolean() ? r.ReadString() : null;
+            // Legacy ReadyToCollect follows. It isn't mill storage or a new batch.
+            using var inventory = save.OpenComponent(FarmingEntity, "GrainMillInventory");
+            var storage = new Dictionary<string, long>(StringComparer.Ordinal);
+            BankReader.ReadStacks(inventory, save.Version, storage);
+            DateTime? due = active && running && recipe is not null
+                ? save.Header.UtcTimestamp.AddTicks(left * TimeSpan.TicksPerSecond / 60) : null;
+            return new(recipe, due, storage.ToImmutableSortedDictionary(StringComparer.Ordinal));
+        }
+        catch (EndOfStreamException) { return null; }
+    }
 
     /// <summary>
     /// FarmingPassiveComponent.WriteTo: bool hasCategory [category id], TimerQueue { long CurrentTick }, int plots ×

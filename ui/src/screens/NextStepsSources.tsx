@@ -115,9 +115,10 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
             <span key={m.item.id}>{formatNumber(m.quantity)} × {m.item.name}</span>)}
         </div>
       )}
-      {selected?.available && !selected.farm && (selected.kind === "farm" || selected.kind === "ranch") && (
+      {selected?.available && !selected.farm && (selected.kind === "farm" || selected.kind === "ranch" || selected.kind === "mill") && (
         <span className="planner-hint" data-help="next.passive">
           {selected.kind === "farm" ? "Uses planted crops and the selected seeds. Check the timeline for manual work."
+            : selected.kind === "mill" ? "Uses only ingredients already loaded in the Grain Mill."
             : "Uses the herd, feed and automatic replacements on this save."}
         </span>
       )}
@@ -204,21 +205,22 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
   return (
     <div className="next-passive" data-help="next.passive">
       {lines.map((p) => (
-        <details key={`${p.goalNumber ?? 0}-${p.skill}`} className="next-loot">
+        <details key={`${p.goalNumber ?? 0}-${p.grainMill ? "mill" : p.skill}`} className="next-loot">
           <summary>
             {p.goalNumber != null && `${orderLabel(p.goalNumber, shared)} · `}
-            <strong>{unit === "herd" ? "Herd setup" : p.skill === "ranching" ? "Saved pastures" : p.chosenPlots ? "Farming plots" : "Saved plots"}</strong>
+            <strong>{p.grainMill ? "Grain Mill" : unit === "herd" ? "Herd setup" : p.skill === "ranching" ? "Saved pastures" : p.chosenPlots ? "Farming plots" : "Saved plots"}</strong>
             {following && " · remaining"}
             {p.taskProgress != null && credit(p.taskProgress)}
             {p.firstHours != null && ` · first yield ${p.firstHours === 0 ? "now" : "at " + duration(p.firstHours)}`}
             {p.waitHours > 0 ? ` · ${duration(p.waitHours)} waiting` : " · no extra wait"}
             {p.manual > 0 && ` · ${p.manual} manual ${p.manual === 1 ? "step" : "steps"}`}
           </summary>
-          {!!p.supplies.length && <div><strong>Uses</strong> <Quantities list={p.supplies} /></div>}
+          {!!p.supplies.length && <div><strong>{p.grainMill ? "From mill storage" : "Uses"}</strong> <Quantities list={p.supplies} /></div>}
           {!!p.products.length && <div><strong>Expected output</strong> <Quantities list={p.products} /></div>}
           <div className="planner-hint">
-            {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"}${unit === "animals petted" || unit === "animal hours" ? "" : " for the selected items"}. `}
-            {unit === "herd" ? "Costs include land, construction and animals as needed, plus any treats eaten on purchase." :
+            {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"}${p.grainMill || unit === "animals petted" || unit === "animal hours" ? "" : " for the selected items"}. `}
+            {p.grainMill ? "The running recipe stops when its stored ingredients run out. Output goes to the bank." :
+              unit === "herd" ? "Costs include land, construction and animals as needed, plus any treats eaten on purchase." :
               p.skill === "ranching" ? "Totals include other products and upkeep for all occupied pastures." :
               "Follow the manual steps at the times shown, including any changes to automation."}
           </div>

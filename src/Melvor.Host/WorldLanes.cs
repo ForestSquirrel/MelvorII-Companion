@@ -21,8 +21,13 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
     private readonly HashSet<string> _flowers = Farming.Flowers(lk.Data).Select(f => f.Id).ToHashSet(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<ImmutableSortedDictionary<string, FarmingPlotSave>, string> _bonuses = new();
     private readonly RateCache<FarmCycle?> _cycles = new();
+    private readonly RateCache<GrainBatch?> _mill = new();
 
     public string Skill => Farming.Entity;
+
+    public GrainBatch? Mill(WorldSnapshot world, string recipe) =>
+        _mill.GetOrAdd(world, recipe, DeclaredInputs.Player, () => lk.Data.Get("GrainMillRecipe", recipe) is { } r
+            ? Farming.Mill(r, calc.Modifiers(world)) : null);
 
     public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
     {
@@ -60,29 +65,30 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
 
     public string Skill => Ranching.Entity;
 
-    // Within this one forecast only Ranching XP can change a declared
-    // player input. Avoid recomputing a character key for every animal
-    // and feed tick. A new save always gets a fresh cache.
+    // Pastures and the Grain Mill can level their respective skills.
+    // Avoid recomputing a character key for every animal and feed tick.
+    // A new save always gets a fresh cache.
     public IRanchRates ForHerdForecast() => new HerdRates(this);
 
     private sealed class HerdRates(WorldRanchRates source) : IRanchRates
     {
-        private readonly Dictionary<(int Level, string Animal, string? Variant), RanchAnimal?> _variants = [];
-        private readonly Dictionary<int, (double FoodHours, double MaintenanceHours, double Skip)> _timers = [];
+        private readonly Dictionary<((int, int) Levels, string Animal, string? Variant), RanchAnimal?> _variants = [];
+        private readonly Dictionary<(int, int), (double FoodHours, double MaintenanceHours, double Skip)> _timers = [];
         public string Skill => source.Skill;
-        private int Level(WorldSnapshot w) => ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value);
+        private (int, int) Levels(WorldSnapshot w) => (ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value),
+            ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Farming.Entity).Value));
 
         public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant)
         {
-            var key = (Level(world), animal, variant);
+            var key = (Levels(world), animal, variant);
             if (!_variants.TryGetValue(key, out var value)) _variants[key] = value = source.Animal(world, land, animal, variant);
             return value;
         }
 
         private (double FoodHours, double MaintenanceHours, double Skip) Clock(WorldSnapshot w)
         {
-            int level = Level(w);
-            if (!_timers.TryGetValue(level, out var value)) _timers[level] = value = source.Clock(w);
+            var levels = Levels(w);
+            if (!_timers.TryGetValue(levels, out var value)) _timers[levels] = value = source.Clock(w);
             return value;
         }
 
