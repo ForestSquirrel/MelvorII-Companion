@@ -24,7 +24,7 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
-    bool RepairPastures = false, bool GatherUpkeep = false)
+    bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
@@ -335,7 +335,7 @@ internal sealed partial class WorldView
             "skilltask" when task is { Combat: true, CombatItem: null, EquipItem: null } => [task.Key],
             "slayer" => ["slayer"],
             "task" or "kills" => [],
-            "item" or "actions" or "skilltask" or "drops" when loot => [],
+            "item" or "actions" or "technique" or "skilltask" or "drops" when loot => [],
             _ => throw new InvalidOperationException("Loadout settings need a combat training, fight or Slayer goal."),
         };
         if (!loot && mode is ("goal" or "advance" or "sequence") && !goals.Any(WorldCombat.IsTraining))
@@ -402,6 +402,8 @@ internal sealed partial class WorldView
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
+        if (mode == "technique") req = req with { Mode = mode, Skill = req.Skill ?? "agility" };
+        else if (req.Technique is not null) throw new InvalidOperationException("Choose a technique goal to train a specific Agility technique.");
         if (mode == "sequence" || mode == "goal" && req.Then is { Count: > 0 })
             return StartSequence(save, world, req, selected);
         if (req.MergeShared) throw new InvalidOperationException("Add a second goal to group shared supplies.");
@@ -414,7 +416,7 @@ internal sealed partial class WorldView
             return StartSlayer(save, world, req, selected, slayer);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
         bool item = string.Equals(req.Mode, "item", StringComparison.OrdinalIgnoreCase);
-        bool production = item || string.Equals(req.Mode, "actions", StringComparison.OrdinalIgnoreCase);
+        bool production = item || mode is "actions" or "technique";
         if (production) ValidateProduction(req, item);
         if (skillTask?.Equipment is { Target: var equip })
         {
@@ -481,6 +483,8 @@ internal sealed partial class WorldView
                     Combat: Describe(lk, finished.Goal), GuildTask: finished.Info);
                 return Finish(done);
             }
+            if (req.Technique is not null && CompletedTechnique(world, req) is { } doneTechnique)
+                return Finish(doneTechnique);
             if (item && skillTask is null && !req.FromScratch && world.OwnedStock(req.Item!) >= req.Quantity!.Value)
                 return Finish(NoItemRun(world, req, true, [], "You already have enough."));
             // Training has its own search. Prayer supplies use a separate projection
@@ -1283,6 +1287,8 @@ internal sealed partial class WorldView
             },
             GoalReached when production is ProductGoal { Equip: { } gear } => $"you have {gear.Name} to equip",
             GoalReached when pet is not null => $"you unlock {pet} or finish the planned XP",
+            GoalReached when production is WorldGoal.Technique t =>
+                $"{lk.Ref("AgilityTechnique", t.Id).Name} reaches level {MoreProgressReader.TechniqueLevel(t.Total, TechniqueCap(t.Id))}",
             GoalReached when production is ObservationGoal => "the saved sighting count reaches the target",
             GoalReached => "the goal is reached",
             SlayerCompleted t => $"you finish {lk.Ref("SlayerMaster", t.Master).Name}’s assignment",

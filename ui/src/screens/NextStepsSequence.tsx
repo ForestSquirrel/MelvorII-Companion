@@ -2,9 +2,9 @@ import { useState } from "react";
 import type { WorldGoalSkill, WorldSequenceGoal } from "../api/types";
 import { Select } from "../components/Select";
 import { useGameData } from "../data/GameDataContext";
-import { validCount } from "../data/worldPlans";
+import { techniqueGoal, validCount, type TechniqueChoice } from "../data/worldPlans";
 import { formatLevel, formatNumber, VIRTUAL_CAP } from "../lib/format";
-import { ActionInputs, ItemInputs, type ActionChoice, type ItemChoice } from "./NextStepsProduction";
+import { ActionInputs, ItemInputs, TechniqueInputs, type ActionChoice, type ItemChoice } from "./NextStepsProduction";
 
 export interface QueuedGoal {
   step: WorldSequenceGoal;
@@ -26,6 +26,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
   const [level, setLevel] = useState<number | "">();
   const [product, setProduct] = useState<ItemChoice>({ quantity: 100 });
   const [activity, setActivity] = useState<ActionChoice>({ skill: "mining", rows: [], count: 100 });
+  const [technique, setTechnique] = useState<TechniqueChoice>();
   const [names, setNames] = useState<string[]>([]);
   const [scratch, setScratch] = useState(false);
   const current = skills.find((s) => s.key === skill)?.level ?? 1;
@@ -35,6 +36,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
     switch (step.mode) {
       case "goal": return skillName(step.skill) + " " + formatLevel(step.targetLevel);
       case "item": return (step.fromScratch ? "Gain " : "Have ") + formatNumber(step.quantity) + " × " + (lookup(step.item, "Item")?.name ?? step.item);
+      case "technique": return `${names[0]} · level ${step.targetLevel}${step.fromScratch && !free ? " · from scratch" : ""}`;
       case "actions": return skillName(step.skill) + " · " + formatNumber(step.count) + " × " + names.join(" / ") + (step.fromScratch && !free ? " · from scratch" : "");
     }
   };
@@ -44,6 +46,8 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
     } else if (kind === "item") {
       if (product.item && product.quantity && validCount(product.quantity))
         return { mode: kind, item: product.item, quantity: product.quantity, fromScratch: scratch };
+    } else if (kind === "technique") {
+      return techniqueGoal(technique, scratch && !free);
     } else if (activity.rows.length && activity.count && validCount(activity.count)) {
       return { mode: kind, ...activity, count: activity.count, fromScratch: scratch && !free };
     }
@@ -82,6 +86,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
           <option value="goal">Reach a level</option>
           <option value="item">Get an item</option>
           <option value="actions">Do an action</option>
+          <option value="technique">Agility technique</option>
         </Select>
         {kind === "goal" ? <>
           <Select value={skill} onChange={(v) => { setSkill(String(v)); setLevel(undefined); }} aria-label="Next goal skill" data-help="next.skill">
@@ -91,15 +96,16 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
             min={Math.min(VIRTUAL_CAP, current + 1)} max={VIRTUAL_CAP} value={target}
             onChange={(e) => setLevel(e.target.value === "" ? "" : Number(e.target.value))} />
         </> : kind === "item" ? <ItemInputs value={product} onChange={setProduct} scratch={scratch} next /> :
+          kind === "technique" ? <TechniqueInputs value={technique} onChange={setTechnique} saveReadAt={saveReadAt} next /> :
           <ActionInputs value={activity} onChange={(v, n) => { setActivity(v); setNames(n); }} skills={skills} saveReadAt={saveReadAt} next />}
-        {(kind === "item" || (kind === "actions" && !free)) && (
+        {(kind === "item" || ((kind === "actions" || kind === "technique") && !free)) && (
           <label className="toggle" data-help="next.scratch">
             <input type="checkbox" checked={scratch} onChange={(e) => setScratch(e.target.checked)} />
             Start this goal from scratch
           </label>
         )}
         <button type="button" className="btn btn--ghost btn--small" data-help="next.addGoal" disabled={!add}
-          onClick={() => add && onChange([...goals, { step: add, names: kind === "actions" ? names : [] }])}>
+          onClick={() => add && onChange([...goals, { step: add, names: kind === "actions" ? names : kind === "technique" && technique ? [technique.name] : [] }])}>
           Add goal
         </button>
       </div>

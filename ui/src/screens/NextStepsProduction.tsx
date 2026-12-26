@@ -6,7 +6,47 @@ import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
-import { taskProgress, taskUnit as goalUnit } from "../data/worldPlans";
+import { taskProgress, taskUnit as goalUnit, techniqueGoal, type TechniqueChoice } from "../data/worldPlans";
+
+export function TechniqueInputs({ value, onChange, saveReadAt, next }: {
+  value?: TechniqueChoice;
+  onChange: (choice: TechniqueChoice) => void;
+  saveReadAt?: string;
+  next?: boolean;
+}) {
+  const table = useFetch(() => api.calc("agility", {}), `next-techniques-${saveReadAt}`);
+  const techniques = new Map<string, { id: string; name: string; level: number; cap: number }>();
+  for (const row of table.value?.rows ?? []) for (const p of row.progress ?? []) {
+    if (p.target.type === "AgilityTechnique") techniques.set(p.target.id, { id: p.target.id, name: p.target.name, level: p.level, cap: p.cap });
+  }
+  const selected = value && techniques.get(value.id);
+  return (
+    <div className="next-production">
+      <label className="field field--inline" data-help="next.technique">
+        <span className="field-label">Technique</span>
+        <Select aria-label={next ? "Next Agility technique" : "Agility technique"} value={value?.id ?? ""} onChange={(v) => {
+          const t = techniques.get(String(v));
+          if (t) onChange({ id: t.id, name: t.name, cap: t.cap, target: Math.min(t.cap, t.level + 1) });
+        }}>
+          {!value && <option value="">{table.loading ? "Loading…" : "Choose a technique"}</option>}
+          {value && !selected && <option value={value.id}>{value.name}</option>}
+          {[...techniques.values()].sort((a, b) => a.name.localeCompare(b.name)).map((t) =>
+            <option key={t.id} value={t.id}>{t.name} ({t.level} / {t.cap})</option>)}
+        </Select>
+      </label>
+      {value && <label className="field field--inline" data-help="next.techniqueLevel">
+        <span className="field-label">to level</span>
+        <input aria-label={next ? "Next technique level" : "Technique level"} className="input next-num" type="number"
+          min={1} max={value.cap} step={1} value={value.target}
+          onChange={(e) => onChange({ ...value, target: e.target.value === "" ? "" : Number(e.target.value) })} />
+      </label>}
+      {table.error && <p className="next-out">{table.error}</p>}
+      {value && !techniqueGoal(value, false) && <span className="next-out">Enter a whole level from 1 to {value.cap}.</span>}
+      {selected && value && value.target !== "" && value.target <= selected.level && value.target >= 1 &&
+        <span className="planner-hint">Already at level {selected.level}.</span>}
+    </div>
+  );
+}
 
 export interface ActionChoice {
   skill: string;
@@ -104,6 +144,12 @@ export function productTitle(goal: WorldProduction, progress = false): string {
     if (goal.guild.herdSize) return progress ? `${name} · ${taskProgress(goal.guild)}` : name;
     return progress ? `${name} · ${count} ${goalUnit(goal.guild)}` : name;
   }
+  if (goal.technique) {
+    const { level, targetLevel } = goal.technique;
+    if (!progress) return `${goal.name} · level ${targetLevel}`;
+    return level >= targetLevel ? `${goal.name} · level ${level} · ${formatNumber(goal.done)} XP`
+      : `${goal.name} · level ${level} → ${targetLevel} · ${count} XP`;
+  }
   if (goal.item) return `${goal.fromScratch ? "Gain" : "Have"} ${count} × ${goal.name}`;
   if (progress) return `${goal.name} · ${goal.trackingNote ? "about " : ""}${count} actions`;
   return `${count} × ${goal.name}`;
@@ -127,7 +173,7 @@ export function studyChance(p: number) {
   return p.toLocaleString(undefined, { style: "percent", maximumSignificantDigits: 4 });
 }
 
-export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProductionStep; unit?: string }) {
+export function ProductionDetails({ step, unit: taskUnit, technique }: { step: WorldProductionStep; unit?: string; technique?: string }) {
   if (step.hunt) {
     const h = step.hunt;
     return (
@@ -151,7 +197,9 @@ export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProduct
   const techniques = step.techniqueCredit;
   const creditUnit = step.taskProgress === 1 && taskUnit === "harvests" ? "harvest"
     : step.taskProgress === 1 && taskUnit === "animals petted" ? "animal petted" : taskUnit ?? "credit";
-  const credit = step.taskProgress != null && step.taskProgress > 0
+  const focused = technique && techniques?.find((c) => c.item.id === technique);
+  const credit = focused ? ` · +${formatNumber(Number(focused.quantity.toFixed(2)))} ${focused.item.name} XP`
+    : step.taskProgress != null && step.taskProgress > 0
     ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : creditUnit}` : "";
   const odds = step.observationChance ? ` · ${studyChance(step.observationChance)} per study` : "";
   const label = step.knowledge
@@ -163,7 +211,7 @@ export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProduct
   return (
     <details className="next-loot" data-help="next.materials">
       <summary>{label} · {techniques?.length ? "Technique XP & materials" : "Materials"}</summary>
-      {!!techniques?.length && <div><strong>Toward the task</strong> {techniques.map(({ item, quantity }) =>
+      {!!techniques?.length && <div><strong>{technique ? "Technique XP" : "Toward the task"}</strong> {techniques.map(({ item, quantity }) =>
         `${item.name} +${formatNumber(Number(quantity.toFixed(2)))} XP`).join(", ")}</div>}
       {!!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
       {rolled && <div><strong>In this example</strong> {formatNumber(step.products.find((q) => q.item.id === rolled.id)?.quantity ?? 0)} × {rolled.name}</div>}

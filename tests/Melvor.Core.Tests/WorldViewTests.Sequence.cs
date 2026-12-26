@@ -144,7 +144,8 @@ public partial class WorldViewTests
             (View, _) = Setup(out _, source: _watch);
         }
 
-        public void Load(int hour, int mining, int coal, int found, int studies, int trails = 50, int steel = 0)
+        public void Load(int hour, int mining, int coal, int found, int studies, int trails = 50, int steel = 0,
+            IReadOnlyDictionary<string, double>? techniques = null)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddHours(hour);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -158,6 +159,19 @@ public partial class WorldViewTests
                 if (skill == "Agility")
                     parts["Statistics"] = FormatTests.KeyedStatistics("MelvorBase:AgilityCourseCompleted",
                         new Dictionary<string, double> { ["MelvorBase:DenseCaveTrail"] = trails });
+                if (skill == "Agility" && techniques is not null)
+                {
+                    using var bytes = new MemoryStream();
+                    using var writer = new BinaryWriter(bytes);
+                    writer.Write(techniques.Count);
+                    foreach (var (id, xp) in techniques)
+                    {
+                        writer.Write(id);
+                        writer.Write(sizeof(double));
+                        writer.Write(xp);
+                    }
+                    parts["Techniques"] = bytes.ToArray();
+                }
                 entities["MelvorBase:" + skill] = parts;
             }
             var bank = new Dictionary<string, int> { [Coal] = coal, [IronOre] = 40 };
@@ -302,5 +316,117 @@ public partial class WorldViewTests
             Assert.Equal(target, final.Sequence!.Goals[1].Production!.Done);
             Assert.Equal(95, final.Sequence.Goals[2].Level);
         }
+    }
+
+    [GameDataFact]
+    public void A_technique_goal_uses_saved_fractional_xp_and_rejects_invalid_targets_before_replacing_a_plan()
+    {
+        const string climb = "MelvorBase:Climbing";
+        const double xp = 223207.75;
+        using var saves = new SequenceSaves();
+        saves.Load(1, 94, 40, 1000, 40, techniques: new Dictionary<string, double> { [climb] = xp });
+        var w = saves.View;
+        var request = new WorldPlanRequestDto("technique", Technique: climb, TargetLevel: 30, FromScratch: true);
+        var result = Wait(w, w.Start(request));
+        Assert.True(result.Reached && result.Tracking, result.OutOfReach);
+        Assert.Equal("technique", result.Mode);
+        Assert.Equal("agility", result.Skill);
+        var goal = result.Production!;
+        Assert.True(goal.FromScratch);
+        Assert.Equal(xp, goal.Done);
+        Assert.Equal(252356, goal.Target);
+        Assert.Equal(new WorldTechniqueDto(climb, 29, 30, 40), goal.Technique);
+        Assert.Equal(goal, w.Track().Production);
+        Assert.Equal(result.BestHours!.Value, w.Track().PlanHours!.Value, 7);
+        var runs = result.Stretches.Where(s => s.Production?.Main == true).ToArray();
+        Assert.NotEmpty(runs);
+        double total = xp;
+        foreach (var run in runs)
+        {
+            var step = run.Production!;
+            Assert.Equal(Math.Round(step.Actions), step.Actions, 7);
+            Assert.Null(step.TaskProgress);
+            total += Assert.Single(step.TechniqueCredit!, c => c.Item.Id == climb).Quantity;
+        }
+        Assert.True(total >= goal.Target);
+        var last = runs[^1].Production!;
+        Assert.True(total - last.TechniqueCredit!.Single(c => c.Item.Id == climb).Quantity / last.Actions < goal.Target);
+        var before = w.Track();
+        foreach (var invalid in new[] { request with { Technique = null }, request with { Technique = "missing" },
+            request with { TargetLevel = 0 }, request with { TargetLevel = 41 }, request with { TargetLevel = null },
+            request with { Skill = "mining" }, request with { Count = 2 }, request with { Mode = "goal" },
+            request with { Then = [new("mining", 95)] } })
+            Assert.Throws<InvalidOperationException>(() => w.Start(invalid));
+        foreach (var invalid in new WorldSequenceGoalDto[] { new("technique", Technique: climb, TargetLevel: 41),
+            new("technique", "mining", 20, Technique: climb), new("technique", TargetLevel: 5), Level("mining", 95) with { Technique = climb } })
+            Assert.Throws<InvalidOperationException>(() => w.Start(new("sequence", Sequence: [Have(Coal, 10), invalid])));
+        var done = Wait(w, w.Start(request with { TargetLevel = 29 }));
+        Assert.True(done.Reached);
+        Assert.False(done.Tracking);
+        Assert.Equal(0, done.BestHours);
+        Assert.Empty(done.Stretches);
+        Assert.Equal(before, w.Track());
+    }
+
+    [GameDataFact]
+    public void A_technique_in_a_list_uses_other_courses_in_preview_and_actual_xp_at_each_handoff()
+    {
+        const string climb = "MelvorBase:Climbing", rappel = "MelvorBase:Rappelling";
+        double climbing = MoreProgressReader.TechniqueXpFor(30), rappelling = MoreProgressReader.TechniqueXpFor(32);
+        using var saves = new SequenceSaves();
+        var w = saves.View;
+        void Observe(int hour, double c, double r, int mining = 94) =>
+            saves.Load(hour, mining, 40, 1000, 40, techniques: new Dictionary<string, double> { [climb] = c, [rappel] = r });
+        Observe(1, 223207.75, rappelling - 1);
+        var first = new WorldSequenceGoalDto("technique", Technique: climb, TargetLevel: 30);
+        var second = new WorldSequenceGoalDto("technique", Technique: rappel, TargetLevel: 32, FromScratch: true);
+        var plan = Wait(w, w.Start(new("sequence", FreeInputs: true, Sequence: [first, second, Level("mining", 95)])));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        double earned = plan.Stretches.Where(s => s.GoalNumber == 1)
+            .Sum(s => s.Production?.TechniqueCredit?.SingleOrDefault(c => c.Item.Id == rappel)?.Quantity ?? 0);
+        Assert.True(earned > 1);
+        Assert.Equal(0, plan.Parts![1].Hours);
+        Assert.Equal(rappelling - 1 + earned, plan.Parts[1].Production!.Done, 7);
+        Assert.Equal(rappelling - 1, saves.Seen(0, 1).Sequence!.Goals[1].Production!.Done);
+
+        // A different path left a fraction to go. Use that save even past the predicted finish.
+        Observe(300, climbing - .25, rappelling - 1);
+        var partial = saves.Seen(1, 1);
+        Assert.Equal(climbing - .25, partial.Production!.Done);
+        Assert.Equal(29, partial.Production.Technique!.Level);
+        Observe(301, climbing, rappelling - 1);
+        var next = saves.Seen(2, 2);
+        Assert.Equal(rappel, next.Production!.Technique!.Id);
+        Assert.Equal(rappelling - 1, next.Production.Done);
+        Assert.True(next.PlanHours > 0);
+        Observe(302, climbing, rappelling, 95);
+        Assert.Equal("complete", saves.Seen(3, 3).Status);
+
+        // Already met technique levels leave a completed tracker intact.
+        var existing = Wait(w, w.Start(new("sequence", Sequence: [first, second])));
+        Assert.False(existing.Tracking);
+        Assert.True(existing.Reached);
+        Assert.Equal(0, existing.BestHours);
+    }
+
+    [GameDataFact]
+    public void Mixed_lists_skip_techniques_earned_early_even_with_starting_stock_set_aside()
+    {
+        const string id = "MelvorBase:Jumping";
+        using var saves = new SequenceSaves();
+        var w = saves.View;
+        var jump = new WorldSequenceGoalDto("technique", Technique: id, TargetLevel: 20, FromScratch: true);
+        var result = Wait(w, w.Start(new("sequence", Sequence: [Level("mining", 95), jump, Work("smithing", Steel, 2)])));
+        Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+        Assert.True(result.Parts![1].Hours > 0);
+        Assert.Equal("mining", saves.Seen(0, 1).Skill);
+        double xp = MoreProgressReader.TechniqueXpFor(21) + .75;
+        saves.Load(20, 95, 40, 1000, 40, techniques: new Dictionary<string, double> { [id] = xp });
+        var next = saves.Seen(1, 3);
+        Assert.Equal("smithing", next.Skill);
+        Assert.Equal(0, next.Production!.Done);
+        var skipped = next.Sequence!.Goals[1].Production!;
+        Assert.Equal(xp, skipped.Done);
+        Assert.Equal(21, skipped.Technique!.Level);
     }
 }

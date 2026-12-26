@@ -2019,13 +2019,15 @@ export interface WorldEnemyRequest {
 
 /** A Next steps question about levels, skilling, combat, or a time budget. */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "item" | "sequence";
+  mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "technique" | "item" | "sequence";
   /** All goals in order, including the first. Preferences apply to the entire sequence. */
   sequence?: WorldSequenceGoal[];
   /** Compare making common ingredients at the start with making them as needed. */
   mergeShared?: boolean;
   /** Restrictions on combat loadout searches. Omit for the recommended settings. */
   loadout?: PlanLoadout;
+  /** Agility technique ID. targetLevel is capped by the technique. */
+  technique?: string;
   /** Any selected row in the named skill contributes to count. */
   rows?: string[];
   /** Set aside the initial bank for this goal and its inputs. */
@@ -2211,6 +2213,7 @@ export interface WorldGoalSkill {
 export type WorldSequenceGoal =
   | { mode: "goal"; skill: string; targetLevel: number }
   | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
+  | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
   | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean };
 
 /** A goal after the first: a skill to a level. */
@@ -2286,6 +2289,8 @@ export interface WorldProduction {
   uncertain: boolean;
   item?: string;
   guild?: WorldSkillTask;
+  /** done and target are absolute XP in this technique only. */
+  technique?: { id: string; level: number; targetLevel: number; cap: number };
   /** Time estimates refer to the XP. Only a saved unlock gives credit. */
   pet?: { chance: number; additionalXp: number; scaleFactor: number; loadout?: PlanLoadout };
   passiveXp?: { from: number; to: number; target: number; level: number; hours: number; petChance?: number; truncated: boolean };

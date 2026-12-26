@@ -10,10 +10,13 @@ namespace Melvor.Host;
 /// <summary>Pet odds given a fixed XP budget. Time and supply forecasts refer to earning this XP.</summary>
 public sealed record WorldPetDto(double Chance, double AdditionalXp, double ScaleFactor, PlanLoadoutDto? Loadout);
 
-/// <summary>A named activity or item goal, including progress since its first save.</summary>
+/// <summary>Shown levels for a technique goal. Its production target and progress are absolute technique XP.</summary>
+public sealed record WorldTechniqueDto(string Id, int Level, int TargetLevel, int Cap);
+
+/// <summary>A named activity, technique or item goal, including progress since its first save.</summary>
 public sealed record WorldProductionDto(string Name, double Target, double Done, bool FromScratch,
     string? TrackingNote = null, bool Uncertain = false, string? Item = null, WorldSkillTaskDto? Guild = null, WorldPetDto? Pet = null,
-    WorldPassiveXpDto? PassiveXp = null);
+    WorldPassiveXpDto? PassiveXp = null, WorldTechniqueDto? Technique = null);
 
 public sealed record WorldHuntStepDto(double FromXp, double ToXp, int FromLevel, int ToLevel, int Tracks, int Attempts,
     ObjectRefDto? Trap, long RequiredTraps, ObjectRefDto? Found, bool Training);
@@ -29,7 +32,20 @@ internal sealed partial class WorldView
     private void ValidateProduction(WorldPlanRequestDto req, bool item)
     {
         if (req.SecondTaskId is not null || req.SecondFight is not null || req.Then is { Count: > 0 })
-            throw new InvalidOperationException("Run the activity or item goal on its own.");
+            throw new InvalidOperationException("Use an ordered list to combine activities, techniques and items.");
+        if (req.Mode == "technique")
+        {
+            int cap = string.IsNullOrWhiteSpace(req.Technique) ? 0 : TechniqueCap(req.Technique);
+            if (req.Skill != "agility" || cap <= 0)
+                throw new InvalidOperationException("Choose a known Agility technique.");
+            if (req.TargetLevel is not >= 1 || req.TargetLevel > cap)
+                throw new InvalidOperationException($"Choose a technique level between 1 and {cap}.");
+            if (req.Item is not null || req.Quantity is not null || req.Count is not null || req.Rows is not null ||
+                req.Enemy is not null || req.Kills is not null || req.TaskId is not null || req.Goals is not null || req.Hours is not null ||
+                req.Measure is not null || req.Style is not null || req.Stance is not null || req.MinHit is not null)
+                throw new InvalidOperationException("Choose a technique and its target level only.");
+            return;
+        }
         if (item)
         {
             if (string.IsNullOrWhiteSpace(req.Item) || lk.Data.Get("Item", req.Item) is null)
@@ -41,6 +57,35 @@ internal sealed partial class WorldView
         if (req.Count is not >= 1) throw new InvalidOperationException("Enter a positive number of actions.");
         if (req.Rows is not { Count: > 0 } || req.Rows.Any(string.IsNullOrWhiteSpace))
             throw new InvalidOperationException("Choose at least one action.");
+    }
+
+    private int TechniqueCap(string id) => lk.Data.Get("AgilityTechnique", id) is { } technique
+        ? (int)ActionCtx.Num(technique.Json, "LevelCap") : 0;
+
+    private static WorldProductionDto TechniqueProgress(WorldProductionDto info, WorldSnapshot w)
+    {
+        var t = info.Technique!;
+        double xp = Value(w.Techniques, t.Id);
+        return info with { Done = xp, Technique = t with { Level = MoreProgressReader.TechniqueLevel(xp, t.Cap) } };
+    }
+
+    private WorldProductionDto TechniqueInfo(WorldSnapshot w, WorldPlanRequestDto req)
+    {
+        string id = req.Technique!;
+        int target = req.TargetLevel!.Value;
+        return TechniqueProgress(new(lk.Ref("AgilityTechnique", id).Name, MoreProgressReader.TechniqueXpFor(target),
+            0, req.FromScratch, Technique: new(id, 1, target, TechniqueCap(id))), w);
+    }
+
+    // A rerun after completion must not replace the plan already being followed.
+    private WorldPlanResultDto? CompletedTechnique(WorldSnapshot w, WorldPlanRequestDto req)
+    {
+        var info = TechniqueInfo(w, req);
+        if (info.Done < info.Target) return null;
+        string skill = EntityOf("agility")!;
+        return new("technique", "agility", Skills.Name(skill), Skills.Icon(skill), null, null, null,
+            0, 0, 0, true, new("done", $"Already at {info.Name} level {info.Technique!.Level}", 0, ""),
+            [], [], [], [], null, null, null, null, w.Time.ToString("o"), 0, 0, false, Production: info);
     }
 
     private static WorldGoal.Actions RequestedActions(WorldPlanRequestDto req) =>
@@ -156,6 +201,12 @@ internal sealed partial class WorldView
                     : NoTaskRun(world, task, false, why) with { BestWays = ways });
             }
         }
+        else if (req.Technique is { } technique)
+        {
+            info = TechniqueInfo(world, req);
+            var objective = new WorldGoal.Technique(technique, info.Target);
+            sources.Add(new Source("agility", objective, objective.Rows(rates, world, "agility")));
+        }
         else
         {
             string k = req.Skill!;
@@ -214,7 +265,8 @@ internal sealed partial class WorldView
         var steps = incomplete ? [] : Stretches(timeline, key, production: goal);
         if (reached && task?.Equipment is { Target: var target })
             steps.Add(EquipmentStep(target, timeline.End, timeline.Hours));
-        var result = new WorldPlanResultDto(task is not null ? "skilltask" : item ? "item" : "actions", key, name?.Name ?? Skills.Name(EntityOf(key)!),
+        string mode = task is not null ? "skilltask" : item ? "item" : info.Technique is not null ? "technique" : "actions";
+        var result = new WorldPlanResultDto(mode, key, name?.Name ?? Skills.Name(EntityOf(key)!),
             item ? name!.Icon : Skills.Icon(EntityOf(key)!), null, null, null, double.IsFinite(baseline) ? baseline : null,
             reached ? best : null, reached && double.IsFinite(baseline) ? Math.Max(0, baseline - best) : 0, reached,
             reached ? NextOf(timeline, key, production: goal) : null, steps, incomplete ? [] : Why(s.Choices),
@@ -328,7 +380,7 @@ internal sealed partial class WorldView
             opts = opts with { Odds = new SimOdds(lk.Data) };
         bool compareGear = rates.SearchLoot && WorldCombat.DropOf(key) is not null;
         if (compareGear) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
-        var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal, goal.Work);
+        var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal, goal.Work, goal as WorldGoal.Technique);
         var s = HorizonSearch.Solve(w, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         var alts = recipe is not null || saved ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
@@ -502,6 +554,7 @@ internal sealed partial class WorldView
     }
 
     private static WorldProductionDto? Progress(Tracked t, WorldSnapshot w) => t.Production is not { } p ? null
+        : p.Technique is not null ? TechniqueProgress(p, w)
         : p.Guild is { } task && t.Tracker.GuildDone is { } done ? p with
         {
             Done = done, Guild = task with { Progress = done, LargestHerd = WorldHerd.Largest(w, task) }, Pet = done >= p.Target ? null : p.Pet,
@@ -513,6 +566,7 @@ internal sealed partial class WorldView
     private WorldProductionStepDto ProductionStep(WorldStretch s, string key, WorldGoal goal) =>
         new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.ObservationChance > 0 || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
             : goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
+            : goal is WorldGoal.Technique t ? s.TechniqueCredit?.GetValueOrDefault(t.Id) > 0
             : goal is WorldGoal.Xp ? s.Skill == key && s.ForUpgrade is null
             : s.Skill == key && goal is WorldGoal.Actions { RowIds: { } rows } && rows.Contains(s.RowId!),
             planner.Quantities(s.Costs), planner.Quantities(s.Gives),

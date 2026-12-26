@@ -111,14 +111,14 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more levels in `then`. Mode `sequence` combines level, item and action goals in order. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more levels in `then`. Mode `sequence` combines skill levels, techniques, items and actions in order. Mode `technique` trains an Agility technique to its level target. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting and Hunting journal Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
 | `GET /api/world/sources?item=` | [Item sources](#next-steps-item-sources) with stable Planner keys, access and lock reasons for the current save (`WorldItemSource[]`). |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an action or item goal, an unrestricted kill, damage or evade goal, one skilling or up to two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or an ordered list of level goals. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an Agility technique, an action or item goal, an unrestricted kill, damage or evade goal, one skilling or up to two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or an ordered list of levels, techniques, actions and items. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -146,6 +146,23 @@ levels, up to 120.
   levels. A plan for a virtual level still needs the full XP. A character
   that has already reached 120 can still plan action counts and items.
 
+### Next steps for Agility techniques
+
+Send `{"mode":"technique","technique":"MelvorBase:Climbing","targetLevel":30}`.
+Choose the ID and cap from the Agility calculator’s `progress` entries of
+type `AgilityTechnique`. The optional skill is `agility`. The target must be
+a whole level from 1 through that technique’s cap. A completed goal takes
+zero time and preserves the existing tracker.
+
+The result and Following use `production.technique` for `id`, `level`,
+`targetLevel` and `cap`. The outer `production.done` and `production.target`
+measure absolute XP in this technique. They include saved progress even
+with `fromScratch`, which sets aside the starting items. A course awards
+technique XP on completion. The timeline counts whole runs and reports
+each technique’s full gain in `production.techniqueCredit`. Agility levels
+and XP per hour on that row refer to the skill. Paths are priced again as
+techniques level up, including changes in the cost of auto-eat food.
+
 ### Next steps for an ordered goal list
 
 Send an array of goals in `sequence`. For example, collect 20 more Coal,
@@ -168,20 +185,22 @@ Each entry specifies one objective. The outer request sets luck, bank
 reserves, sources, item lists, supplies and combat equipment for every goal.
 `fromScratch` sets aside the available stock at that goal’s start. The next
 goal regains access to it. XP, purchases, earned supplies and costs carry
-forward. The legacy `goal` plus `then` form still accepts level goals only.
+forward. A `technique` entry can benefit from secondary technique XP on
+an earlier path. The legacy `goal` plus `then` form accepts skill levels only.
 
 The result’s `parts` follow request order. Each part gives its own start and
-duration. Its optional `production` holds item or action counts. Timeline
-entries carry a one-based `goalNumber`. Expand `production` for materials,
-including materials used and produced during level training. Time estimates
+duration. Its optional `production` holds item counts, action counts or
+technique XP. Timeline entries carry a one-based `goalNumber`. Expand
+`production` for materials, including inputs and outputs from level training.
+Time estimates
 add each goal’s selected percentile. The timeline carries forward one
 example inventory, so its clock can differ from the estimated total.
 
 Following reports `sequence.position` and `sequence.goals`. The current
 position is one-based. Timing refers to the active goal. When a save
-finishes it, the tracker skips consecutive levels and stock targets already
-met, then plans the next goal from that save. Counts of actions and new
-finds start at the handoff. A blocked later item can report
+finishes it, the tracker skips consecutive skill levels, technique levels and
+stock targets already met, then plans the next goal from that save. Counts
+of actions and new finds start at the handoff. A blocked later item can report
 `waiting for source` with no ETA. Each save can satisfy the goal, unlock
 a route or advance the count while the source stays blocked. A blocked
 first goal or a fully satisfied list leaves any previous tracker alone.

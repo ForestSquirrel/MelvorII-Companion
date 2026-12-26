@@ -358,7 +358,7 @@ public static class EventLoop
         private IReadOnlyList<PlanFood>? _foods;
         // A named recipe may depend on several other crafts. Give these goals
         // the Planner's eight tiers without widening every training rollout.
-        private bool Production => _equipment is not null || Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique { Work: not null } or TechniqueSet;
+        private bool Production => _equipment is not null || Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet;
         // Combat training compares many setups against the same snapshot.
         // Reuse the eligible suppliers and recipes without changing the pricing
         // depth or treating a training plan as a whole-action production goal.
@@ -1127,7 +1127,21 @@ public static class EventLoop
             return Math.Min(batch, Math.Max(minimum, count * net / row.ActionsPerHour));
         }
 
-        /// <summary>Hours the chosen row runs until its skill's next decision: a row unlocking, or the goal.</summary>
+        // Technique levels can make a path safe. Price and gather for the
+        // next level so reaching it can drop a food cost before the next order.
+        private (double Value, double Target) BatchProgress()
+        {
+            var (value, target) = Progress(Goal, S, Counter);
+            if (Goal is WorldGoal.Technique t)
+            {
+                int cap = Rates.TechniqueCap(t.Id);
+                int level = MoreProgressReader.TechniqueLevel(value, cap);
+                if (level < cap) target = Math.Min(target, MoreProgressReader.TechniqueXpFor(level + 1));
+            }
+            return (value, target);
+        }
+
+        /// <summary>Hours until the next supply decision or the goal.</summary>
         private double HoursToDecision(PlanRow want)
         {
             string entity = Entity!;
@@ -1154,7 +1168,7 @@ public static class EventLoop
                 foreach (var (id, rate) in progress)
                     if (rate > 0 && set.Targets.GetValueOrDefault(id) - Value(S.Techniques, id) is var left and > 0)
                         hours = Math.Min(hours, left / rate);
-            if (Progress(Goal, S, Counter) is var (v, target) && GoalRate(Goal, want, entity, SkillKey, _isFree) is var g and > 0)
+            if (BatchProgress() is var (v, target) && GoalRate(Goal, want, entity, SkillKey, _isFree) is var g and > 0)
                 hours = Math.Min(hours, (target - v) / g);
             double window = O.FitSuppliesToHorizon || want.Training is not null ? SupplyWindow : 0;
             if (window > 1e-9)
@@ -1173,7 +1187,7 @@ public static class EventLoop
         {
             if (Production)
             {
-                var (progress, targetAmount) = Progress(Goal, S, Counter);
+                var (progress, targetAmount) = BatchProgress();
                 c = c with { AmountLeft = Math.Max(0, targetAmount - progress), WholeActions = O.WholeActions };
             }
             else if (O.WholeActions) c = c with { WholeActions = true };
@@ -1896,7 +1910,7 @@ public static class EventLoop
     {
         WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } when r.Slayer.Count > 0 => 0,
         WorldGoal.Xp x => x.Skill == entity ? r.XpPerHour : 0,
-        WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
+        WorldGoal.Technique t => t.Rate(r),
         TechniqueSet => r.Guild?.TechniqueXp ?? 0,
         // A recipe that also supplies another selected row still counts once.
         WorldGoal.Actions { RowIds: { } ids } a => (r.Skill is null || r.Skill == skillKey) && ids.Contains(r.RowId) ? a.Rate(r) : 0,
@@ -2020,7 +2034,11 @@ public static class EventLoop
                 SlayerMeasure.Level => slayer?.Xp ?? 0,
                 _ => slayer?.Progress.GetValueOrDefault(g.Master) ?? 0,
             };
-        var techniqueCredit = (goal as TechniqueSet)?.Credit(s, row, hours);
+        // A manual goal shows all XP the course awards, including progress toward
+        // later goals. A Guild task credits only its outstanding requirements.
+        var techniqueCredit = goal is WorldGoal.Technique { Work: null }
+            ? row.Progress?.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => p.Value * hours, StringComparer.Ordinal)
+            : (goal as TechniqueSet)?.Credit(s, row, hours);
         stretches.Add(new WorldStretch(rowKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
             row.ActionsPerHour > 0 ? actions : 0, gives!, costs!, online)
         {
@@ -2037,7 +2055,7 @@ public static class EventLoop
             FightProgress = fightProgress, FightLoadout = row.FightLoadout, Training = row.Training,
             Prayer = row.Prayer,
             TechniqueCredit = techniqueCredit,
-            TaskProgress = techniqueCredit is not null ? techniqueCredit.Values.Sum() : goal.Work is null ? null : goal is WorldGoal.Technique or WorldGoal.Xp
+            TaskProgress = goal is TechniqueSet ? techniqueCredit!.Values.Sum() : goal.Work is null ? null : goal is WorldGoal.Technique or WorldGoal.Xp
                 ? GoalRate(goal, row, entity, skillKey) * hours : counter - before,
             CombatAdvances = combatAdvances,
         });

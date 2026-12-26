@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { LuckLevel, OptimizeCandidate, WorldPlanRequest, WorldPlanResult, WorldSkillTask } from "../api/types";
+import type { LuckLevel, OptimizeCandidate, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
 import { formatNumber } from "../lib/format";
 
@@ -13,6 +13,18 @@ export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = 
 ];
 
 export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
+
+export interface TechniqueChoice {
+  id: string;
+  name: string;
+  cap: number;
+  target: number | "";
+}
+
+export function techniqueGoal(choice: TechniqueChoice | undefined, scratch: boolean): WorldSequenceGoal | undefined {
+  if (!choice?.target || !validCount(choice.target) || choice.target > choice.cap) return;
+  return { mode: "technique", technique: choice.id, targetLevel: choice.target, fromScratch: scratch };
+}
 
 export function taskUnit(task: WorldSkillTask, amount = task.max) {
   if (amount !== 1) return task.unit;
@@ -162,6 +174,14 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const actions = (r: WorldPlanRequest) => [...new Set(r.rows)].sort().join("|");
   const differentActions = ra.mode === "actions" && rb.mode === "actions"
     && (ra.skill !== rb.skill || ra.count !== rb.count || actions(ra) !== actions(rb));
+  const techniques = ra.mode === "technique" && rb.mode === "technique";
+  const differentTechniques = techniques && (ra.technique !== rb.technique || ra.targetLevel !== rb.targetLevel);
+  if (differentTechniques) {
+    const target = (p: NamedPlan) => `${p.result.production?.name} level ${p.request.targetLevel}`;
+    out.push(`The technique goals differ (${target(a)} vs ${target(b)}).`);
+  } else if (techniques && a.result.production && b.result.production && a.result.production.done !== b.result.production.done) {
+    out.push(`${b.result.production.name} XP changed from ${formatNumber(a.result.production.done)} to ${formatNumber(b.result.production.done)}.`);
+  }
   if (differentActions) {
     const work = (p: NamedPlan) => `${p.result.skillName} · ${formatNumber(p.request.count ?? 0)} × ${p.result.production?.name}`;
     out.push(`The activities differ (${work(a)} vs ${work(b)}).`);
@@ -178,7 +198,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     if (task(saGoal) !== task(sbGoal)) out.push(`The assignment changed from ${task(saGoal)} to ${task(sbGoal)}.`);
     if (saGoal.coins !== sbGoal.coins)
       out.push(`The balance changed from ${formatNumber(saGoal.coins)} to ${formatNumber(sbGoal.coins)} Slayer coins.`);
-  } else if (!differentActions && (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel))
+  } else if (!differentActions && !techniques && (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel))
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
   const fight = (p: NamedPlan) => p.result.combatPair
     ? p.result.combatPair.goals.filter((g) => g.combat).map((g) => g.name).join(" + ")
@@ -256,15 +276,18 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   if (!!ra.mergeShared !== !!rb.mergeShared) out.push(`Only "${ra.mergeShared ? a.name : b.name}" compares shared supplies.`);
   if (!!a.result.merge?.applied !== !!b.result.merge?.applied)
     out.push(`Only "${a.result.merge?.applied ? a.name : b.name}" makes shared supplies first.`);
+  let differentLists = false;
   if (ra.sequence || rb.sequence) {
     const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify(
       g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.mode, g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
+        : g.mode === "technique" ? [g.mode, g.technique, g.targetLevel, !!g.fromScratch]
         : [g.mode, g.skill, g.targetLevel]));
     const one = ids(ra), two = ids(rb);
     const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)
       .filter(i => one[i] !== two[i]).map(i => i + 1);
-    if (changed.length) out.push(`The lists differ at ${changed.length === 1 ? "goal" : "goals"} ${changed.join(", ")}.`);
+    differentLists = changed.length > 0;
+    if (differentLists) out.push(`The lists differ at ${changed.length === 1 ? "goal" : "goals"} ${changed.join(", ")}.`);
   }
   const thenText = (r: typeof ra) => (r.then ?? []).map((t) => `${t.skill} ${t.level}`).join(", ") || "none";
   if (thenText(ra) !== thenText(rb)) out.push(`Then: ${thenText(ra)} vs ${thenText(rb)}.`);
@@ -300,7 +323,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const wb = new Set(b.result.why.map((c) => c.what));
   for (const c of a.result.why) if (!wb.has(c.what)) out.push(`Only "${a.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
   for (const c of b.result.why) if (!wa.has(c.what)) out.push(`Only "${b.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
-  if (a.result.mode === b.result.mode && a.result.mode !== "advance" && !differentActions && !differentItems && !!ra.fromScratch === !!rb.fromScratch) {
+  if (a.result.mode === b.result.mode && a.result.mode !== "advance" && !differentLists && !differentTechniques && !differentActions && !differentItems && !!ra.fromScratch === !!rb.fromScratch) {
     const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
     if (pa && b.result.production?.guild?.pet && !pb && b.result.reached && b.result.bestHours === 0)
       out.push(`${b.result.production.guild.pet.name} is now unlocked.`);

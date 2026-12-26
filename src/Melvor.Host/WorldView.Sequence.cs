@@ -8,14 +8,15 @@ namespace Melvor.Host;
 
 /// <summary>One ordered objective. Supply, luck, equipment and bank settings belong to the list.</summary>
 public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int? TargetLevel = null,
-    string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false)
+    string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false,
+    string? Technique = null)
 {
     internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
-        new(Mode, Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
+        new(Mode, Mode == "technique" && Skill is null ? "agility" : Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
             CombatSuppliers: list.CombatSuppliers, Count: Count, Rows: Rows, FromScratch: FromScratch, Loadout: list.Loadout,
             Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout,
             ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources,
-            GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep)
+            GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique)
             { PlotOrders = list.PlotOrders };
 }
 
@@ -73,7 +74,11 @@ internal sealed partial class WorldView
                 var part = Parts[i];
                 if (part.Production is { } work)
                 {
-                    if (work.Item is null || work.FromScratch || w.OwnedStock(work.Item) < work.Target) return i;
+                    if (work.Technique is { } technique)
+                    {
+                        if (Value(w.Techniques, technique.Id) < work.Target) return i;
+                    }
+                    else if (work.Item is null || work.FromScratch || w.OwnedStock(work.Item) < work.Target) return i;
                 }
                 else if (Value(w.Xp, LevelEntity(part.Skill)!) < ExperienceTable.XpForLevel(part.TargetLevel)) return i;
             }
@@ -104,6 +109,8 @@ internal sealed partial class WorldView
             {
                 if (part.Production is { } work)
                 {
+                    if (work.Technique is not null)
+                        return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, TechniqueProgress(work, w), part.SharedFor);
                     if (Skipped is not null && Skipped.TryGetValue(i, out var saved))
                         return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, work with { Done = saved }, part.SharedFor, true);
                     double done = complete || i < Index ? work.Target
@@ -123,7 +130,7 @@ internal sealed partial class WorldView
         if (request.SecondFight is not null || request.SecondTaskId is not null || request.TaskId is not null || request.MasterId is not null ||
             request.Enemy is not null || request.Kills is not null || request.Goals is not null || request.Hours is not null ||
             request.Rows is not null || request.Count is not null || request.Item is not null || request.Quantity is not null || request.FromScratch)
-            throw new InvalidOperationException("Choose only levels, items and activities for a goal list.");
+            throw new InvalidOperationException("Choose only levels, techniques, items and activities for a goal list.");
         bool legacy = string.Equals(request.Mode, "goal", StringComparison.OrdinalIgnoreCase);
         WorldSequenceGoalDto[] goals;
         if (legacy)
@@ -150,14 +157,15 @@ internal sealed partial class WorldView
             switch (goal)
             {
                 case { Mode: "goal", Skill: { } key, TargetLevel: >= 1 and <= Planner.LevelCap, FromScratch: false,
-                    Item: null, Quantity: null, Rows: null, Count: null } when LevelEntity(key) is not null:
+                    Item: null, Quantity: null, Rows: null, Count: null, Technique: null } when LevelEntity(key) is not null:
                     break;
-                case { Mode: "actions", TargetLevel: null, Item: null, Quantity: null }:
-                case { Mode: "item", TargetLevel: null, Skill: null, Rows: null, Count: null }:
+                case { Mode: "technique" }:
+                case { Mode: "actions", TargetLevel: null, Item: null, Quantity: null, Technique: null }:
+                case { Mode: "item", TargetLevel: null, Skill: null, Rows: null, Count: null, Technique: null }:
                     ValidateProduction(goal.Request(request), goal.Mode == "item");
                     break;
                 default:
-                    throw new InvalidOperationException($"Choose an item, an activity or a skill level from 1 to {Planner.LevelCap}.");
+                    throw new InvalidOperationException($"Choose an item, an activity, an Agility technique or a skill level from 1 to {Planner.LevelCap}.");
             }
         }
         var req = request with { Mode = "sequence", Then = null, Sequence = goals };
@@ -176,6 +184,7 @@ internal sealed partial class WorldView
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel,
         IReadOnlyDictionary<string, Flow>? held = null)
     {
+        if (req.Technique is not null && CompletedTechnique(w, req) is { } done) return new(done);
         bool item = req.Mode == "item";
         if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
             return new(NoItemRun(w, req, true, [], "You already have enough."));
@@ -358,6 +367,8 @@ internal sealed partial class WorldView
         }
         var skill = req.Skill!;
         string entity = LevelEntity(skill)!;
+        if (req.Mode == "technique")
+            return new(skill, Skills.Name(entity), Skills.Icon(entity), 0, 0, at, null, null, false, reason, TechniqueInfo(world, req));
         if (req.Mode == "actions")
         {
             var rates = new WorldPlanRates(planner, req.RateSettings());

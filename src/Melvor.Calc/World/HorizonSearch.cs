@@ -591,7 +591,7 @@ public static class HorizonSearch
     internal static double GoalRate(WorldGoal goal, PlanRow r, string entity, Func<string, bool>? free = null) => goal switch
     {
         WorldGoal.Xp x => x.Skill == entity ? r.XpPerHour : 0,
-        WorldGoal.Technique t => r.Progress?.GetValueOrDefault(t.Id) ?? 0,
+        WorldGoal.Technique t => t.Rate(r),
         TechniqueSet => r.Guild?.TechniqueXp ?? 0,
         WorldGoal.Actions a => a.Rate(r),
         WorldGoal.Combat or PairedFights => r.FightProgressPerHour ?? 0,

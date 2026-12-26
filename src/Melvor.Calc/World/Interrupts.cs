@@ -1044,7 +1044,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         bool loot = _search.Odds is not null && (_drop is not null || _search.Loop.CombatSuppliers
             || HasEquipmentRolls
-            || (goal is ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique { Work: not null } or TechniqueSet)
+            || (goal is ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet)
                 && _search.Loop.Suppliers.Contains(WorldSims.Thieving)
             || goal is ProductGoal p && _search.Odds.StacksFor(skillKey, p.Item) is not null);
         // A bank-funded plan can need a supply fight or a Thieving drop after the next save.

@@ -228,7 +228,10 @@ public abstract record WorldGoal
     /// <summary>A skill (entity) reaches an XP total.</summary>
     public sealed record Xp(string Skill, double Total) : WorldGoal;
     /// <summary>An Agility technique reaches an XP total.</summary>
-    public sealed record Technique(string Id, double Total) : WorldGoal;
+    public sealed record Technique(string Id, double Total) : WorldGoal
+    {
+        internal double Rate(PlanRow row) => row.Progress?.GetValueOrDefault(Id) ?? 0;
+    }
     /// <summary>This many actions done in the run. When rows are specified, any listed row or its variants count.</summary>
     public sealed record Actions(double Count) : WorldGoal
     {
@@ -263,7 +266,7 @@ public abstract record WorldGoal
         ProductGoal { Recipe: not null } or Stock => [],
         ProductGoal g => [.. rates.Rows(world, key).Where(r => r.Gives.GetValueOrDefault(g.Item) > 0 && rates.AllowsSource(g.Item, key, r))],
         Actions { RowIds: { } ids } => [.. rates.Rows(world, key).Where(r => ids.Contains(r.RowId))],
-        Technique { Work: { } work } => [.. rates.Rows(world, key).Where(r => work.Rate(r) > 0)],
+        Technique t => [.. rates.Rows(world, key).Where(r => t.Rate(r) > 0)],
         TechniqueSet set => set.Paths(world, rates.Rows(world, key)),
         _ => rates.Rows(world, key),
     };

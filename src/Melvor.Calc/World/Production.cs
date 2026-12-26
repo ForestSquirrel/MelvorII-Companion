@@ -28,12 +28,13 @@ public sealed record ProductGoal(string Item, double Quantity, bool Gain = false
 }
 
 /// <summary>Compare the time to finish the requested work, including only input shortfalls.</summary>
-public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoal? product = null, GuildWork? work = null) : IActivityPolicy
+public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoal? product = null, GuildWork? work = null,
+    WorldGoal.Technique? technique = null) : IActivityPolicy
 {
     public PlanRow? Choose(Choice c)
     {
         double Rate(PlanRow row) => row.Unlocked && row.ActionsPerHour > 0
-            ? product?.Rate(row, free) ?? work?.Rate(row) ?? row.ActionsPerHour : 0;
+            ? product?.Rate(row, free) ?? technique?.Rate(row) ?? work?.Rate(row) ?? row.ActionsPerHour : 0;
         double Price(PlanRow row, double rate, double fastest, bool firstAvailable = false, bool oneAction = false)
         {
             double hours = oneAction ? 1 / row.ActionsPerHour : c.AmountLeft / rate;
