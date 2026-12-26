@@ -416,6 +416,10 @@ public static class CombatOptimizer
         }
         foreach (var (k, id) in opts.Pinned) if (!pools.ContainsKey(k) && k != Weapon) pools[k] = [id];
 
+        var prayers = opts.MinPrayerCost > 0 ? new PrayerChoices(data, pools, opts.MinPrayerCost) : null;
+        if (prayers is { Starts.Count: 0 })
+            return new OptimizerResult([], 0, 0, ["No allowed prayers reach the required base cost."], 0);
+
         var combatBase = opts.Objective is not null ? pool.TrainingCombatBase : pool.CombatBase;
         var fightBases = fight.FightBasesFor(combatBase);
         int screened = 0;
@@ -511,6 +515,7 @@ public static class CombatOptimizer
             }
             var blocked = wi?.Occupies ?? [];
             foreach (var b in blocked) gear.Remove(b);
+            if (prayers is not null && !prayers.Meets(gear)) prayers.Apply(gear, prayers.Starts[0]);
 
             string? spell = null;
             bool magic = combo.UsesSpells;
@@ -543,6 +548,7 @@ public static class CombatOptimizer
                         }
                         var trial = new Dictionary<string, string>(gear);
                         if (id is null) trial.Remove(slot); else trial[slot] = id;
+                        if (prayers is not null && slot.StartsWith(PrayerPrefix, StringComparison.Ordinal) && !prayers.Meets(trial)) continue;
                         var v = Score(trial, combo.Stance, spell, evades);
                         if (Better(v, cur)) { gear = trial; cur = v; changed = true; }
                     }
@@ -654,6 +660,7 @@ public static class CombatOptimizer
             $"{st}|{sp}|{string.Join(",", g.Select(kv => (IsGear(kv.Key) ? "" : kv.Key[..Math.Min(3, kv.Key.Length)]) + kv.Value).Order(StringComparer.Ordinal))}";
         void AddFinal(Dictionary<string, string> g, string st, string? sp, double kph)
         {
+            if (prayers is not null && !prayers.Meets(g)) return;
             if (seen.Add(FinalKey(g, st, sp))) finals.Add((g, st, sp, kph));
         }
 
@@ -710,6 +717,17 @@ public static class CombatOptimizer
         if (!opts.Simulate)
             return new OptimizerResult([], screened, 0, notes, screenBest,
                 finals.Take(3).Select(f => new ScreenedLoadout(f.Gear, f.Stance, f.Spell, f.Kph)).ToList());
+
+        // A fast kill can give the enemy no attack turns at all. Try both turn directions
+        // on the leading weapon/stance pairs, then rank them by actual base points credited.
+        if (prayers is not null && opts.SpendPrayer)
+            foreach (var seed in ranked.DistinctBy(r => (r.Gear.GetValueOrDefault(Weapon), r.Stance)).Take(4))
+                foreach (var choice in prayers.Starts)
+                {
+                    var gear = new Dictionary<string, string>(seed.Gear, StringComparer.Ordinal);
+                    prayers.Apply(gear, choice);
+                    AddFinal(gear, seed.Stance, seed.Spell, Score(gear, seed.Stance, seed.Spell).Kph);
+                }
 
         // Keep the ordinary shortlist and its order intact. Only an evade search spends time
         // improving gear for incoming misses, starting with promising weapon/stance pairs.
@@ -772,7 +790,9 @@ public static class CombatOptimizer
             return null;
         }
 
-        Comparison<OptimizerCandidate> order = opts.Objective is { } objective ? (a, b) => CompareBy(r => objective.Of(r), a, b)
+        static double PrayerRate(RunSummary r) => r.KillsPerHour > 0 ? r.Prayer.CreditPerHour : 0;
+        Comparison<OptimizerCandidate> order = opts.SpendPrayer ? (a, b) => CompareBy(PrayerRate, a, b)
+            : opts.Objective is { } objective ? (a, b) => CompareBy(r => objective.Of(r), a, b)
             : opts.BigHitAt is not null ? (a, b) => CompareBy(r => r.BigHitsPerHour, a, b) : Compare;
         var comparer = Comparer<OptimizerCandidate>.Create(order);
         var simmed = Enumerable.Range(0, ordinaryFinals).Where(i => sims[i] is not null)
@@ -839,7 +859,8 @@ public static class CombatOptimizer
             return c;
         }
 
-        double Measure(OptimizerCandidate c) => opts.Objective is { } o ? o.Of(c.Run) : opts.BigHitAt is not null ? c.Run.BigHitsPerHour
+        double Measure(OptimizerCandidate c) => opts.SpendPrayer ? PrayerRate(c.Run)
+            : opts.Objective is { } o ? o.Of(c.Run) : opts.BigHitAt is not null ? c.Run.BigHitsPerHour
             : dungeon ? c.Run.DungeonsPerHour : c.Run.KillsPerHour;
     }
 

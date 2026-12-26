@@ -1,3 +1,5 @@
+using Melvor.Calc;
+using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Progress;
 using Melvor.Host;
@@ -34,12 +36,13 @@ public class GuildCombatTests
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
         var tasks = Mastery(lk).CombatTasks();
-        Assert.Equal(801, tasks.Count);
-        Assert.Equal(561, tasks.Values.Count(t => t.Counter.Linked is not null));
+        Assert.Equal(852, tasks.Count);
+        Assert.Equal(597, tasks.Values.Count(t => t.Counter.Linked is not null));
         Assert.Equal(514, tasks.Values.Count(t => t.Fight.Measure == "kills"));
         Assert.Equal(182, tasks.Values.Count(t => t.Fight.Measure == "damage"));
         Assert.Equal(34, tasks.Values.Count(t => t.Fight.Measure == "hits"));
         Assert.Equal(71, tasks.Values.Count(t => t.Fight.Measure == "evades"));
+        Assert.Equal(51, tasks.Values.Count(t => t.Fight.Measure == "prayerPoints"));
         Assert.All(tasks.Values.Where(t => t.Unsupported is null), t => Assert.Empty(t.Fight.Unplanned));
 
         var kills = tasks["MelvorBase:AttackTask9"];
@@ -170,6 +173,57 @@ public class GuildCombatTests
             request with { SecondFight = second with { Measure = "hits" } }, request with { SecondFight = second with { MinHit = 1 } },
             request with { SecondFight = second with { Stance = "MelvorBase:Powerful", Style = "MelvorBase:Melee" } } })
             Assert.Throws<InvalidOperationException>(() => tasks.ResolvePair(world, invalid));
+    }
+
+    [GameDataFact]
+    public void Prayer_tasks_filter_the_enemy_and_require_unlocked_slots_and_distinct_active_prayers()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var mastery = Mastery(lk);
+        var tasks = new WorldCombatTasks(lk, mastery);
+        var prayers = mastery.CombatTasks().Values.Where(t => t.Skill == "MelvorBase:Prayer").ToArray();
+        Assert.Equal(91, prayers.Length);
+        Assert.Equal(20, prayers.Count(t => t.Fight.Damage && t.Fight.MinPrayerCost >= 2));
+        Assert.Equal(20, prayers.Count(t => t.Fight.Evades && t.Fight.MinPrayerCost >= 2));
+        Assert.All(prayers.Where(t => t.Fight.SpendPrayer), t =>
+        {
+            Assert.Null(t.Fight.Style);
+            Assert.Equal(1, t.Fight.MinPrayerCost);
+            Assert.Null(mastery.CombatGoal(t.Counter.TaskId));
+        });
+        const string spend = "MelvorBase:PrayerTask9", damage = "MelvorBase:PrayerTask70", high = "MelvorBase:PrayerTask99";
+        Assert.Contains("with prayers active", mastery.CombatGoal(damage)!.Unplanned);
+        var empty = new WorldSnapshot();
+        var world = empty with
+        {
+            Xp = empty.Xp.Add("MelvorBase:Prayer", new Flow(1800000)).Add("MelvorBase:Slayer", new Flow(14000000)),
+            ShopPurchases = empty.ShopPurchases.Add("MelvorBase:CopperSlayerPermit", 1).Add("MelvorBase:SilverSlayerPermit", 1),
+            GuildTasks = empty.GuildTasks.Add(spend, new(400, false, false)),
+        };
+        Assert.Equal(1, PrayerRules.MaxBaseCost(lk.Data, empty.State(lk.Data)));
+        Assert.Equal(15, PrayerRules.MaxBaseCost(lk.Data, world.State(lk.Data)));
+        var list = tasks.Unfinished(world).ToDictionary(t => t.Id);
+        Assert.Contains("18 base points", list[high].Unavailable);
+        Assert.Null(list[damage].Unavailable);
+        Assert.Null(list[spend].Unavailable);
+        var pair = tasks.ResolvePair(world, new("task", TaskId: spend, SecondTaskId: damage));
+        var a = pair.Goal.Tasks[0].Target;
+        var b = pair.Goal.Tasks[1].Target;
+        Assert.Equal(2600, a.Need);
+        Assert.Equal(14, b.MinPrayerCost);
+        Assert.Contains(pair.Goal.Searches, t => t.Measure == "prayerPoints" && t.MinPrayerCost == 14);
+        Assert.Null(WorldCombat.Counter(a));
+        Assert.Null(WorldCombat.Counter(b));
+        var enemy = a.Enemies.Intersect(b.Enemies).First();
+        var fight = new CombatConfig("test", enemy, "MelvorBase:Melee", null, null, 10, 500, 0, 0)
+            { Prayer = new(13, 7, 1200, 500) };
+        Assert.Equal(1200, CombatSchedule.Rate(fight, a));
+        Assert.Equal(0, CombatSchedule.Rate(fight, b));
+        Assert.Equal(500, CombatSchedule.Rate(fight with { Prayer = new(14, 8, 1200, 0) }, b));
+        Assert.Equal(0, CombatSchedule.Rate(fight with { Prayer = default }, a));
+        Assert.Equal(0, CombatSchedule.Rate(fight with { EnemyId = "MelvorBase:Golbin" }, a));
+        var full = world with { Xp = world.Xp.SetItem("MelvorBase:Prayer", new Flow(14000000)) };
+        Assert.Equal(19, PrayerRules.MaxBaseCost(lk.Data, full.State(lk.Data)));
     }
 
     [GameDataFact]

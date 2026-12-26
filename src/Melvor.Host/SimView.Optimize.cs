@@ -105,7 +105,8 @@ internal sealed partial class SimView
         }
 
         internal TaskGear Find(GameObject enemy, GameObject? area, Action<OptimizerProgress>? progress, CancellationToken cancel,
-            string? style, string? stance, int? bigHitAt, IReadOnlySet<string>? exclude, bool exploreEvades)
+            string? style, string? stance, int? bigHitAt, IReadOnlySet<string>? exclude, bool exploreEvades,
+            int minPrayerCost = 0, bool spendPrayer = false)
         {
             cancel.ThrowIfCancellationRequested();
             string key = exclude is null ? "" : string.Join(",", exclude.Order(StringComparer.Ordinal));
@@ -117,7 +118,8 @@ internal sealed partial class SimView
             var input = prepared.Input;
             var fight = PreparedFight.Build(input.Data, enemy, area);
             var options = new OptimizerSearchOptions(input.Pinned, input.Start, stance, style, input.SlayerTask, input.SlayerTargets,
-                BigHitAt: bigHitAt, StartStance: input.StartStance, StartSpell: input.StartSpell, RecordHits: true, ExploreEvades: exploreEvades);
+                BigHitAt: bigHitAt, StartStance: input.StartStance, StartSpell: input.StartSpell, RecordHits: true, ExploreEvades: exploreEvades,
+                MinPrayerCost: minPrayerCost, SpendPrayer: spendPrayer);
             var result = CombatOptimizer.Find(prepared.Pool, fight, options, cancel, progress);
             // Keep the ordinary winner unchanged and cache the other measures from this same search.
             // Damage and kills share a search. Threshold searches have their own cache key.
@@ -133,6 +135,7 @@ internal sealed partial class SimView
                     alternatives["slayerXp"] = Gear(WorldFightSearch.Faster(result, "slayerXp"));
                 }
                 alternatives["damage"] = Gear(WorldFightSearch.Faster(result, "damage"));
+                if (spendPrayer) alternatives["prayerPoints"] = Gear(WorldFightSearch.Faster(result, "prayerPoints"));
                 if (exploreEvades) alternatives["evades"] = Gear(WorldFightSearch.Faster(result, "evades"));
             }
             return new TaskGear(Gear(result.Best.FirstOrDefault()), alternatives);
@@ -259,8 +262,7 @@ internal sealed partial class SimView
         }
 
         // Prayers per prayer slot you unlocked; the imbuements you unlocked.
-        bool Unlock(GameObject o) => state is null || !o.Json.TryGetProperty("UnlockRequirements", out var u) || u.ValueKind != JsonValueKind.Array || state.AllMet(u) != false;
-        var prayerSlots = Data.OfType("PrayerSlot").Where(ps => ActionCtx.Str(ps.Json, "FitsType") == "MelvorBase:CombatPrayer" && Unlock(ps)).ToList();
+        var prayerSlots = Data.OfType("PrayerSlot").Where(ps => ActionCtx.Str(ps.Json, "FitsType") == PrayerRules.Slot && PrayerRules.Unlocked(ps, state)).ToList();
         for (int i = 0; i < prayerSlots.Count; i++)
         {
             string key = $"{CombatOptimizer.PrayerPrefix}{i}";
@@ -270,12 +272,13 @@ internal sealed partial class SimView
                 case "keep": pinned[key] = mine; break;
                 case "none": pinned[key] = null; break;
                 default:
-                    slots.Add(new OptimizerSlot(key, "MelvorBase:CombatPrayer",
-                        Data.OfType("Prayer").Where(pr => ActionCtx.Str(pr.Json, "FitsInSlot") == "MelvorBase:CombatPrayer" && Unlock(pr)).Select(pr => pr.Id).ToList()));
+                    slots.Add(new OptimizerSlot(key, PrayerRules.Slot,
+                        Data.OfType("Prayer").Where(pr => PrayerRules.BaseCost(pr) > 0 && PrayerRules.Unlocked(pr, state)).Select(pr => pr.Id).ToList()));
                     if (mine is not null) start[key] = mine;
                     break;
             }
         }
+        bool Unlock(GameObject o) => state is null || !o.Json.TryGetProperty("UnlockRequirements", out var u) || u.ValueKind != JsonValueKind.Array || state.AllMet(u) != false;
         string? imbuement = world is null ? live!.Imbuement : world.Spell.Imbuement;
         switch (req.Imbuement)
         {
@@ -288,8 +291,7 @@ internal sealed partial class SimView
         }
 
         // Spells you can cast (unlock requirements met).
-        var spells = Data.OfType("MagicSpell").Where(s => state is null || !s.Json.TryGetProperty("UnlockRequirements", out var u)
-            || u.ValueKind != JsonValueKind.Array || state.AllMet(u) != false).Select(s => s.Id).ToList();
+        var spells = Data.OfType("MagicSpell").Where(Unlock).Select(s => s.Id).ToList();
         if (req.Spell is not null) spells = req.Spell.Length == 0 ? [] : [req.Spell];
 
         // Without gear and without the combat toolbelt: the search adds both.

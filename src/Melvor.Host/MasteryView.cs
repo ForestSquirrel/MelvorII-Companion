@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Melvor.Calc;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
 using Melvor.Core.Progress;
@@ -177,7 +178,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
 
     // Several tiers of a task share the same enemy requirements. Cache these matches only while
     // building the catalogue. Access, remaining amounts and owned loadouts depend on the save.
-    private CombatTaskGoal? CombatGoal(string taskId, Dictionary<string, IReadOnlyList<string>>? matches, bool allowSlayer = false)
+    private CombatTaskGoal? CombatGoal(string taskId, Dictionary<string, IReadOnlyList<string>>? matches, bool world = false)
     {
         if (Data.Get("MasteryGuildTask", taskId) is not { } task || !task.Json.TryGetProperty("Goal", out var goal) || goal.ValueKind != JsonValueKind.Object
             || !goal.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object
@@ -185,7 +186,9 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         bool damage = Str(goal, "Type") == "MelvorBase:CombatDamageEnemy";
         bool evades = Str(goal, "Type") == "MelvorBase:CombatEvadeAttacks";
         int? minHit = Str(goal, "Type") == "MelvorBase:CombatSingleHitDamage" && Num(d, "MinDamage") is > 0 and var md ? (int)md : null;
-        if (!damage && !evades && minHit is null && Str(goal, "Type") != "MelvorBase:CombatKillEnemy") return null;
+        bool spend = world && Str(goal, "Type") == "MelvorBase:SpendPrayerCurrency" && Str(comp, "Component") == "Prayer"
+            && Str(d, "Currency") == PrayerRules.Points && Bool(d, "UseBaseCost");
+        if (!damage && !evades && !spend && minHit is null && Str(goal, "Type") != "MelvorBase:CombatKillEnemy") return null;
         var conds = d.TryGetProperty("Conditions", out var c) && c.ValueKind == JsonValueKind.Array ? c : default;
         IReadOnlyList<string> Eligible() => EligibleEnemies(d).Select(e => e.Id).ToList();
         IReadOnlyList<string> eligible;
@@ -200,6 +203,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         // KillEnemyGoal's own PlayerCombatStyle / PlayerStance ("kill N enemies using Ranged"); conditions may narrow them too.
         string? style = Str(d, "PlayerCombatStyle"), stance = Str(d, "PlayerStance");
         bool slayer = false;
+        int prayer = spend ? 1 : 0;
         var other = new List<string>();
         if (conds.ValueKind == JsonValueKind.Array)
             foreach (var cond in conds.EnumerateArray())
@@ -219,19 +223,26 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
                     case "MelvorBase:CharacterUsingStance" when Str(cd, "Stance") is { } sn && (stance is null || stance == sn): stance = sn; break;
                     case "MelvorBase:FightingSlayerTask":
                         slayer = true;
-                        if (!allowSlayer) other.Add("while on a slayer task");
+                        if (!world) other.Add("while on a slayer task");
                         if (Str(cd, "PlayerStyle") is { } required)
                         {
                             if (style is not null && style != required) other.Add("conflicting combat styles");
                             style = required;
                         }
                         break;
-                    case "MelvorBase:TotalPrayerCostActive": other.Add("with prayers active"); break;
+                    case "MelvorBase:TotalPrayerCostActive":
+                        if (world && Str(cd, "PrayerCurrency") == PrayerRules.Points && cd.TryGetProperty("Component", out var owner)
+                            && Str(owner, "Entity") == "MelvorBase:Combat" && Str(owner, "Component") == "Prayer"
+                            && cd.TryGetProperty("MinBaseTotalCost", out var min) && min.ValueKind == JsonValueKind.Number
+                            && min.TryGetInt32(out int cost) && cost > 0) prayer = Math.Max(prayer, cost);
+                        else other.Add("with prayers active");
+                        break;
                     case { } t: other.Add(Skills.Name(t)); break;
                     default: other.Add("an unknown condition"); break;
                 }
             }
-        return new CombatTaskGoal(eligible, style, stance, damage, other) { MinHit = minHit, Evades = evades, RequiresSlayer = slayer };
+        return new CombatTaskGoal(eligible, style, stance, damage, other)
+            { MinHit = minHit, Evades = evades, RequiresSlayer = slayer, MinPrayerCost = prayer, SpendPrayer = spend };
     }
 
     /// <summary>Configured combat goals in Guild order. The picker and the planner use the same conditions.</summary>
@@ -245,7 +256,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             var counters = MasteryGuild.GoalCounters(tasks);
             foreach (var task in tasks)
             {
-                if (CombatGoal(task.Id, matches, allowSlayer: true) is not { } fight) continue;
+                if (CombatGoal(task.Id, matches, world: true) is not { } fight) continue;
                 var j = task.Json;
                 var req = GoalPart(j.GetProperty("Goal"), null);
                 string label = string.Join(" · ", new[] { req.Label }.Concat(req.Conditions.Select(c => c.Label)));
@@ -692,7 +703,9 @@ public sealed record CombatTaskGoal(IReadOnlyList<string> Enemies, string? Style
     public int? MinHit { get; init; }
     public bool Evades { get; init; }
     public bool RequiresSlayer { get; init; }
-    internal string Measure => Evades ? "evades" : MinHit is not null ? "hits" : Damage ? "damage" : "kills";
+    public int MinPrayerCost { get; init; }
+    public bool SpendPrayer { get; init; }
+    internal string Measure => SpendPrayer ? "prayerPoints" : Evades ? "evades" : MinHit is not null ? "hits" : Damage ? "damage" : "kills";
 }
 
 internal sealed record GuildCombatTask(string Skill, string Label, string Category, int Points,

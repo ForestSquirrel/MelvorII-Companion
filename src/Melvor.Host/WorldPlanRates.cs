@@ -55,6 +55,9 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public IReadOnlyList<PlanFood> Foods() => For(null).Foods();
 
+    public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) =>
+        For(world).PrayerSupplies(world, item, cancel.CanBeCanceled ? cancel : Training.Cancellation);
+
     // Sampled waits reach the same levels with different XP and inventory. Avoid rebuilding
     // and sorting a full XP dictionary for every ingredient. Costs still use the current bank.
     public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world)

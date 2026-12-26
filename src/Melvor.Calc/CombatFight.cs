@@ -44,6 +44,8 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatHitRates? HitRates { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
+    public PrayerUsage Prayer { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatChances? Chances { get; init; }
@@ -82,6 +84,7 @@ public sealed record FightResult(
 /// <summary>Measured in the seeded run with current gear. Used to shortlist enemies, never as an optimized loadout.</summary>
 public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPerHour, CombatHitRates? Hits)
 {
+    public PrayerUsage Prayer { get; init; }
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public CombatChances? Chances { get; init; }
 }
@@ -512,8 +515,11 @@ public static class CombatFight
         // Prayers cost points per attack turn of the player or of the enemy (Prayer.ConsumesOn AttackTurn).
         double prayerPoints = 0, playerTurnsPerHour = player.AttackInterval > 0 ? fightShare * 3_600_000 / player.AttackInterval : 0;
         foreach (var p in l.Prayers)
-            if (data.Get("Prayer", p) is { } prayer && prayer.Json.TryGetProperty("Cost", out var cost))
-                prayerPoints += ActionCtx.Num(cost, "Quantity") * (PrayerOnPlayerTurn(prayer) ? playerTurnsPerHour : enemyAttacksPerHour);
+            if (data.Get("Prayer", p) is { } prayer)
+            {
+                var charge = PrayerRules.Charge(prayer, mods);
+                prayerPoints += charge.Cost * (1 - charge.Preservation) * (charge.OnPlayerTurn ? playerTurnsPerHour : enemyAttacksPerHour);
+            }
 
         // XP: per point of damage dealt (an enemy's HP per kill) × the stance's XP per damage, with XP modifiers.
         var xpBy = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -555,6 +561,7 @@ public static class CombatFight
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
         {
             HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards,
+            Prayer = engine.PrayerRates(h),
             Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances,
         };
     }
@@ -589,7 +596,11 @@ public static class CombatFight
         return new RunSummary(runs.Count / total, 0, xp.Values.Sum(), xp, Avg(r => r.DamageTakenPerHour), Avg(r => r.FoodPerHour),
             Avg(r => r.DeathsPerHour), Avg(r => r.PrayerPointsPerHour), AvgMap(r => r.UsedPerHour), AvgMap(r => r.DropsPerHour),
             AvgMap(r => r.DropEventsPerHour), hours, runs.Select(r => r.CantAttack).FirstOrDefault(c => c is not null),
-            Avg(r => r.PrayerXpPerHour), Avg(r => r.BigHitsPerHour), runs[0].Food, Avg(r => r.EvadesPerHour), Avg(r => r.EnemyHpDamagePerHour));
+            Avg(r => r.PrayerXpPerHour), Avg(r => r.BigHitsPerHour), runs[0].Food, Avg(r => r.EvadesPerHour), Avg(r => r.EnemyHpDamagePerHour))
+        {
+            Prayer = new(runs.Min(r => r.Prayer.BaseCost), runs.Max(r => r.Prayer.ActivationCost),
+                Avg(r => r.Prayer.CreditPerHour), Avg(r => r.Prayer.SpentPerHour)),
+        };
     }
 
     /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>
@@ -645,7 +656,7 @@ public static class CombatFight
             EnemyAttacksPerHour = t.EnemyAttacks / h,
             Measures = new FightMeasures(t.EnemyHpDamage / h, (t.EnemyAttacks - t.EnemyHits) / h,
                 t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null)
-                { Slayer = engine.SlayerRewards, Chances = CombatLife.Observe(engine, input, seed) },
+                { Prayer = engine.PrayerRates(h), Slayer = engine.SlayerRewards, Chances = CombatLife.Observe(engine, input, seed) },
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
             FoodPerHour = t.FoodEaten / h,

@@ -59,7 +59,7 @@ public sealed record TechniqueLevelUp(string Technique, int Level) : WorldEvent
     public override string Key => Technique;
 }
 
-/// <summary>The bank has no more of <paramref name="Item"/> for another action: the activity stalls.</summary>
+/// <summary>The bank or wallet can no longer pay for another action.</summary>
 public sealed record InputRunsOut(string Item) : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;
@@ -107,7 +107,7 @@ public abstract record LaneEvent(string Lane) : WorldEvent
 /// </summary>
 /// <summary>
 /// A gathering stretch (an input of the chosen activity made by another row, EVENT_WORLD_MODEL multi-skill plans) has
-/// put <paramref name="Item"/> in the bank up to its target: the chosen activity can run again.
+/// supplied enough of <paramref name="Item"/> in the bank or wallet for the chosen activity to resume.
 /// </summary>
 public sealed record StockReached(string Item) : WorldEvent
 {

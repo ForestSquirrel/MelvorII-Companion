@@ -96,7 +96,7 @@ public static class DeclaredInputs
         WorldInput.FishingPriorities => s.FishingPriorities,
         WorldInput.Food => s.Food,
         WorldInput.Stances => s.Stances,
-        WorldInput.Prayers => s.Prayers,
+        WorldInput.Prayers => new { s.Prayers, Active = s.ActivePrayers ?? s.Prayers },
         WorldInput.Spell => s.Spell,
         WorldInput.SlayerTasks => s.SlayerTasks,
         WorldInput.Quests => s.Quests,

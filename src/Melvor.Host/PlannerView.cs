@@ -881,7 +881,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             string key = itemId + "|" + string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
                 .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
             if (_recipes.TryGetValue(key, out var cached)) return cached;
-            return _recipes[key] = ItemRecipes.For(lk, itemId, state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal)));
+            var player = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
+            return _recipes[key] = itemId == Melvor.Calc.PrayerRules.Points && world is not null
+                ? ItemRecipes.Burials(lk.Data, world, player) : ItemRecipes.For(lk, itemId, player);
         }
 
         private static PlanRow ToRow(CalcRowDto r)
@@ -897,7 +899,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             // Agility: technique XP per hour (course runs).
             var progress = r.Progress?.Where(p => p.Target.Type == "AgilityTechnique" && p.PerHour > 0)
                 .ToDictionary(p => GameData.Qualify("MelvorBase", p.Target.Id), p => p.PerHour, StringComparer.Ordinal);
-            // Currencies the action earns (Firemaking's prayer points, Thieving's GP): shown on the step, not planned with.
+            // Firemaking can supply Prayer Points. Other currencies are still display-only.
             var earns = r.Items.Where(i => i.Item.Type == "Currency" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs,
@@ -1152,6 +1154,25 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return kinds;
         }
 
+        public IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel)
+        {
+            if (!droppedBy.TryGetValue(itemId, out var enemyIds)) return [];
+            var ids = enemyIds.Where(id => !lk.Locations.IsDungeonOnly(id) && sim.Unlocks?.Enemy(id) != Access.Locked)
+                .ToHashSet(StringComparer.Ordinal);
+            if (ids.Count == 0) return [];
+            var suppliers = combat.TaskEnemies(ids, cancel, prayersOff: true);
+            if (_assignments is not null) suppliers = combat.ProjectTasks(suppliers, _assignments, cancel, prayersOff: true);
+            return [.. suppliers.Select(e => CurrentFight(e) with { Name = $"{e.Name} (current gear, prayers off)" })];
+        }
+
+        private PlanCombatSource CurrentFight(CombatEnemyRowDto e) => new(e.Id, e.Name, e.Values["kills"] ?? 0,
+            e.XpBySkill ?? new Dictionary<string, double>(),
+            Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood()))
+        {
+            Slayer = e.Measures?.Slayer ?? [], FightArea = lk.Locations.AreasOf(e.Id).FirstOrDefault()?.Id,
+            Chances = e.Measures?.Chances, Prayer = e.Measures?.Prayer ?? default,
+        };
+
         public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel)
         {
             if (!droppedBy.TryGetValue(itemId, out var enemyIds) || !EnsureFights(progress, cancel)) return [];
@@ -1163,12 +1184,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 ? reachable.OrderByDescending(e => e.Drops.Where(d => d.Item.Id == itemId).Sum(d => d.Chance * d.Quantity))
                     .Take(AlwaysBestMax).Select(e => e.Id).ToHashSet(StringComparer.Ordinal)
                 : [];
-            return reachable
-                .Select(e => bestFor.Contains(e.Id) || searched.Contains(e.Id) ? Best(e) : new PlanCombatSource(e.Id, e.Name, e.Values["kills"] ?? 0,
-                    e.XpBySkill ?? new Dictionary<string, double>(),
-                    Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood()))
-                { Slayer = e.Measures?.Slayer ?? [], FightArea = lk.Locations.AreasOf(e.Id).FirstOrDefault()?.Id, Chances = e.Measures?.Chances })
-                .ToList();
+            return [.. reachable.Select(e => bestFor.Contains(e.Id) || searched.Contains(e.Id) ? Best(e) : CurrentFight(e))];
 
             // The enemy's rates with the best loadout you own (searched once per enemy and combat setup).
             PlanCombatSource Best(CombatEnemyRowDto e)
@@ -1277,7 +1293,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             string stance = found.Value.Loadout.Stance.Id;
             return new PlanCombatSource(e.Id, e.Name, run.KillsPerHour, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food))
             {
-                EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour,
+                EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour, Prayer = run.Prayer,
                 Stance = stance, HitRates = run.HitRates, Slayer = run.Slayer, FightArea = sim.Target(e.Id)?.Area?.Id, Chances = run.Chances,
                 Style = lk.Data.Get("AttackStance", stance) is { } st ? Melvor.Calc.ActionCtx.Str(st.Json, "CombatStyle") : null,
             };
@@ -1300,10 +1316,10 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         public IReadOnlyList<PlanCombatSource> TargetFights(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
             FindFights([.. target.Enemies.Where(id => !target.RequiresSlayer || _assignments?.ContainsKey(id) == true)],
-                target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit, target.Measure);
+                target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit, target.Measure, target.MinPrayerCost);
 
         private IReadOnlyList<PlanCombatSource> FindFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
-            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure)
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost = 0)
         {
             cancel.ThrowIfCancellationRequested();
             var wanted = enemyIds.Where(id => !lk.Locations.IsDungeonOnly(id) && (sim.Unlocks?.Enemy(id) ?? Access.Open) != Access.Locked)
@@ -1331,6 +1347,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 if (sim.Target(e.Id) is not { } target) continue;
                 var gear = _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout, _assignments);
                 string key = $"{e.Id}|{target.Area?.Id}|{style}|{stance}|{minHit}|{gear.Key}";
+                bool spendPrayer = measure == "prayerPoints";
+                if (minPrayerCost > 0) key += $"|prayer|{minPrayerCost}|{spendPrayer}";
                 int at = i;
                 TaskChoice Search(IReadOnlySet<string>? exclude = null, string? reason = null)
                 {
@@ -1343,7 +1361,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     {
                         string phase = $"optimizing {at + 1}/{picks.Count}" + (reason is null ? "" : $" ({reason})");
                         var choices = gear.Find(target.Enemy, target.Area, progress is null ? null : p => progress(phase, p.Done, p.Total),
-                            cancel, style, stance, minHit, exclude, measure == "evades");
+                            cancel, style, stance, minHit, exclude, measure == "evades", minPrayerCost, spendPrayer);
                         foreach (var (metric, better) in choices.Alternatives) loadoutCache[k + "|rate|" + metric] = better;
                         loadoutCache[k] = best = choices.Best;
                     }
@@ -1392,6 +1410,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     string kind = measure switch
                     {
                         "evades" => "more evades", "damage" => "more HP damage", "hits" => "more qualifying hits",
+                        "prayerPoints" => "more base Prayer Points",
                         "slayerCoins" => "more Slayer coins", "slayerXp" => "more Slayer XP", _ => "faster kills",
                     };
                     list.Add(FromRun(e, faster, choice.Key + "|rate|" + measure) with { Name = $"{e.Name} ({kind})" });

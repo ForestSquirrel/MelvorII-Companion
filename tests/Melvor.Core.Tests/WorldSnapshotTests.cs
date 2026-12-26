@@ -13,6 +13,18 @@ public class WorldSnapshotTests
 
     private static readonly DateTime T0 = new(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
 
+    [GameDataFact]
+    public void Snapshot_keeps_wallet_values_with_header_fallback_for_missing_currencies()
+    {
+        var wallet = new Dictionary<string, long> { ["MelvorBase:PrayerPoints"] = 172372, ["MelvorBase:GoldPieces"] = 1222 };
+        var save = SaveFile.Parse(SaveFile.Decompress(FormatTests.SyntheticSave(wallet: wallet)));
+        var world = WorldSnapshot.FromSave(save, TestEnv.Data);
+        Assert.Equal(172372, world.Currencies["MelvorBase:PrayerPoints"].Value);
+        Assert.Equal(1222, world.Currencies["MelvorBase:GoldPieces"].Value);
+        Assert.Equal(save.Header.SlayerCoins, world.Currencies["MelvorBase:SlayerCoins"].Value);
+        Assert.DoesNotContain("MelvorBase:PrayerPoints", world.Bank.Keys);
+    }
+
     private static WorldSnapshot Sample() => new()
     {
         Time = T0,

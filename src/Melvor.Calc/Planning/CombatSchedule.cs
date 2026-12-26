@@ -2,13 +2,14 @@ namespace Melvor.Calc.Planning;
 
 /// <summary>
 /// A combat target as a counter with a predicate: <see cref="Need"/> of <see cref="Measure"/> ("kills", "damage", "hits",
-/// "evades") on any of <see cref="Enemies"/>, only with <see cref="Style"/> / <see cref="Stance"/> / hits of at least
+/// "evades", "prayerPoints") on any of <see cref="Enemies"/>, only with <see cref="Style"/> / <see cref="Stance"/> / hits of at least
 /// <see cref="MinHit"/> when set.
 /// </summary>
 public sealed record CombatTarget(string GoalId, double Need, string Measure, IReadOnlySet<string> Enemies, string? Style, string? Stance,
     int? MinHit = null)
 {
     public bool RequiresSlayer { get; init; }
+    public int MinPrayerCost { get; init; }
 }
 
 /// <summary>
@@ -22,6 +23,7 @@ public sealed record CombatConfig(string Key, string EnemyId, string? Style, str
 {
     public CombatHitRates? HitRates { get; init; }
     public bool OnSlayerTask { get; init; }
+    public PrayerUsage Prayer { get; init; }
 }
 
 /// <summary>Hours of one configuration and what it advances per goal id (in each goal's measure).</summary>
@@ -41,6 +43,7 @@ public static class CombatSchedule
     public static bool Admits(CombatConfig c, CombatTarget t) =>
         t.Enemies.Contains(c.EnemyId)
         && (!t.RequiresSlayer || c.OnSlayerTask)
+        && c.Prayer.BaseCost >= t.MinPrayerCost
         && (t.Style is null || t.Style == c.Style)
         && (t.Stance is null || t.Stance == c.Stance)
         && (t.MinHit is null || t.MinHit == c.MinHit || c.HitRates is not null);
@@ -52,6 +55,7 @@ public static class CombatSchedule
         "hits" when t.MinHit is { } min && min != c.MinHit => c.HitRates!.AtLeast(min),
         "hits" => c.HitsPerHour,
         "evades" => c.EvadesPerHour,
+        "prayerPoints" => c.Prayer.CreditPerHour,
         _ => c.KillsPerHour,
     };
 

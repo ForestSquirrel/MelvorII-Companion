@@ -363,8 +363,8 @@ each draw and does not buy rerolls, extensions or blocks.
 Send `{"mode":"task","taskId":"MelvorBase:StrengthTask78"}` to `POST /api/world/plan`. A named plan
 keeps the ID. Each run reads the current save, resolves the target and selects eligible enemies
 from the task definition. Supplying manual combat overrides with the task returns HTTP 400.
-The picker includes blocked tasks so the client can show `unavailable`. Examples include active
-prayer costs, a dungeon-only fight or no matching enemy in an open area.
+The picker includes blocked tasks so the client can show `unavailable`. Examples include insufficient unlocked
+prayers, a dungeon-only fight or no matching enemy in an open area.
 
 For `requiresSlayer` tasks, `openEnemies` and `commonEnemies` include only active assignments
 meeting the enemy and area restrictions. The requested combat style still applies. If all
@@ -378,12 +378,41 @@ Following uses the actual Guild counter and checks new assignments on each save.
   enemy HP. For each task or shared set of requirements, the search keeps the Planner's
   first three enemies and adds candidates by measured progress with current gear.
   `searchLimit` caps the owned-gear comparisons at five enemies for evades and four for
-  kills, damage or qualifying hits. The search can miss a faster or more affordable fight.
+  kills, damage, qualifying hits or Prayer Points. The search can miss a faster or more affordable fight.
 - `skill` is `task:<taskId>`. Tracking uses the absolute Guild counter for `combat.done` and
   `combat.target`, including offline progress and changes of enemy. Filtered kills and qualifying
   hits are trackable for these tasks. The current stance can prompt a warning but never awards
   progress. A completed rerun reports zero time, `next.kind = "done"`, and no stretches.
   It leaves any active tracker in place.
+
+#### Prayer Points in Guild fights
+
+Send `{"mode":"task","taskId":"MelvorBase:PrayerTask29"}` to plan the remaining base
+points against eligible enemies. The style on this task belongs to the **enemy**.
+`prayerPoints` is a Guild result measure. The manual enemy picker accepts kills, damage,
+hits and evades.
+
+- `minPrayerCost` is the minimum combined base cost of the active prayers. It is 1 for
+  spending tasks and 2, 6, 10, 14 or 18 for the restricted damage and evade tasks. A task
+  that needs more than the unlocked prayers and slots allow shows the limit in `unavailable`.
+- `fight.prayerBaseCost` is the chosen combined base cost. `fight.prayerActivation` is the
+  wallet amount the model requires to cover one charge of each prayer with modifiers.
+  A player or enemy attack turn can charge different prayers. Spending goals count base
+  points even when the charge is preserved. A shared fight must meet both tasks' conditions
+  and charges the wallet once.
+- `fight.supplies` reports the estimated Prayer Points used after modifiers and preservation.
+  World plans spend these from the wallet. They can bury whole items and use Firemaking to
+  replenish it. With `freeInputs`, the estimate remains visible and the wallet stays untouched.
+  Following reads the Guild counters for progress and the combat consumption statistic for costs,
+  so earning points between saves does not hide combat spending.
+- With `combatSuppliers: true`, a Prayer level goal or a Guild fight that requires
+  active prayers can gather items for burial or Firemaking in combat. For a pair,
+  both tasks must require active prayers. The supplier uses current gear with prayers
+  off and pays for its own food, ammunition and runes without another fight. It earns
+  no credit toward those prayer requirements. Its `loot` entries use average drop
+  rates and omit `chancePerKill`. Leave this option off to use the bank, recipes
+  and skilling alone. Training other combat skills can compare a setup without
+  prayers when the wallet is low, provided the simulated death rate allows it.
 
 #### Two Guild tasks
 
@@ -501,7 +530,8 @@ after the requested window.
 - Each requested combat skill adds a search for eligible enemies and equipment.
   Training progress includes the optional display name `trainingSkill` on the job.
   Skilling-only plans skip these searches. `combatSuppliers` applies to skilling
-  inputs. Training fights can use the bank and gather supplies outside combat.
+  inputs and Prayer replenishment. Prayer supply fights use the same average
+  drops and current gear with prayers off as in a level plan, including in Following.
 - `bestHours` measures total time saved across the references by the chosen plan.
   `baselineHours` measures the default plan for that same skill. Top-level
   `savedHours` is the difference. Each `referenceGoals[]` entry has its own

@@ -101,7 +101,7 @@ public sealed record PlanSourceOption(string Key, string Name, string? Skill, do
 public sealed record PlanRecipe(string Key, string Kind, string Name, IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs,
     IReadOnlyDictionary<string, double> Currencies, bool Available, string? Why, double? MaxUses, IReadOnlyDictionary<string, double> Chances)
 {
-    public const string Shop = "shop", Open = "open", Upgrade = "upgrade";
+    public const string Shop = "shop", Open = "open", Upgrade = "upgrade", Bury = "bury";
 }
 
 /// <summary>
@@ -182,6 +182,10 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     /// <summary>The actual loadout's restrictions and measured rates for credit across Guild tasks.</summary>
     public CombatConfig? FightConfig { get; init; }
 
+    /// <summary>Active prayer costs and measured combat rates, including observed setups.</summary>
+    public PrayerUsage Prayer { get; init; }
+    public int PrayerActivation => Prayer.ActivationCost;
+
     /// <summary>Per-master kill awards with this gear. The world credits whole kills until each task ends.</summary>
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
@@ -260,6 +264,7 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
 
     /// <summary>Actual HP lost to the player. Healing and partial fights can make this differ from kills × max HP.</summary>
     public double? EnemyHpDamagePerHour { get; init; }
+    public PrayerUsage Prayer { get; init; }
 
     public string? Style { get; init; }
     public string? Stance { get; init; }
@@ -270,7 +275,8 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
 
     /// <summary>The rates of this particular loadout under the constraints it was searched with.</summary>
     public CombatConfig Config(string key, string? style, string? stance, int? minHit, double factor = 1) =>
-        new(key, EnemyId, style, stance, minHit, KillsPerHour, EnemyHpDamagePerHour ?? KillsPerHour * Hitpoints, BigHitsPerHour, EvadesPerHour, factor);
+        new(key, EnemyId, style, stance, minHit, KillsPerHour, EnemyHpDamagePerHour ?? KillsPerHour * Hitpoints, BigHitsPerHour, EvadesPerHour, factor)
+            { Prayer = Prayer };
 
     /// <summary>
     /// The same enemy with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when this
@@ -325,6 +331,9 @@ public interface IPlanRates
     /// </summary>
     /// <summary>Enemies (in areas you can enter) that drop the item, with their rates (0 when your gear kills none); empty when none does.</summary>
     IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel);
+
+    /// <summary>Potential Prayer supplies from a fight in current gear with prayers off.</summary>
+    IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel) => [];
     /// <summary>
     /// The likeliest of these enemies (in areas you can enter) for a kill or damage task, each with the best loadout you own
     /// for the style and stance given (null: any). Only a few are searched (each search takes seconds).

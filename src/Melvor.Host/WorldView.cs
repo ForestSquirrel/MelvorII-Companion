@@ -61,7 +61,11 @@ public sealed record WorldFightDto(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     double Progress, double Kills, IReadOnlyList<PlanQuantityDto> Supplies, IReadOnlyList<PlanSkillXpDto> Xp,
     IReadOnlyList<PlanQuantityDto> Drops, OptimizeCandidateDto? Loadout, IReadOnlyDictionary<string, double>? GuildAdvances = null,
-    IReadOnlyDictionary<string, double>? CombatAdvances = null, WorldSlayerGainDto? Slayer = null);
+    IReadOnlyDictionary<string, double>? CombatAdvances = null, WorldSlayerGainDto? Slayer = null)
+{
+    public int PrayerBaseCost { get; init; }
+    public int PrayerActivation { get; init; }
+}
 
 /// <summary>One fight stretch for the goal or an input. An explicit drop chance means whole rolls for the target.</summary>
 public sealed record WorldLootDto(PlanQuantityDto Target, double Kills, IReadOnlyList<PlanQuantityDto> Supplies,
@@ -246,7 +250,8 @@ internal sealed partial class WorldView
         if (string.Equals(req.Mode, "slayer", StringComparison.OrdinalIgnoreCase)) return StartSlayer(save, world, req);
         var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
         if (req.MasterId is not null && skillTask is null) throw new InvalidOperationException("Choose a Slayer goal to select a master.");
-        if (skillTask is { Info.Combat: true }) req = req with { CombatSuppliers = false };
+        if (skillTask is { Info.Combat: true } && skillTask is not { Info.Key: "prayer", Work.Measure: GuildMeasure.Level })
+            req = req with { CombatSuppliers = false };
         if (skillTask is { Info.Key: "slayer" } slayer && slayer.Info.Progress < slayer.Info.Max)
             return StartSlayer(save, world, req, slayer);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
@@ -276,7 +281,8 @@ internal sealed partial class WorldView
             if (req.Goals?.Any(g => g is null || string.IsNullOrWhiteSpace(g.Skill) || LevelEntity(g.Skill) is null ||
                 g.Skill is "agility" or "farming" or "ranching" || !double.IsFinite(g.Level) || g.Level is < 1 or > Planner.LevelCap) == true)
                 throw new InvalidOperationException($"Choose a reference skill from the list and a level between 1 and {Planner.LevelCap}.");
-            if (req.Goals?.All(g => WorldCombat.IsTraining(g.Skill)) == true) req = req with { CombatSuppliers = false };
+            if (req.Goals?.All(g => WorldCombat.IsTraining(g.Skill) && g.Skill != "prayer") == true)
+                req = req with { CombatSuppliers = false };
         }
         var job = _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, 3, 0, 0, false, null, null), (job, cancel, report) =>
         {
@@ -302,15 +308,19 @@ internal sealed partial class WorldView
             if (item && !req.FromScratch && Value(world.Bank, req.Item!) >= req.Quantity!.Value)
                 return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null,
                     NoItemRun(world, req, true, [], "You already have enough.") with { SearchMs = clock.Elapsed.TotalMilliseconds });
-            if (drops || (fight is null && req.CombatSuppliers && (!req.FreeInputs || item)))
+            // Training has its own search. Prayer supplies use a separate projection
+            // with prayers off, so only prepare the ordinary drop table for skilling.
+            bool trainingOnly = advance ? req.Goals?.All(g => WorldCombat.IsTraining(g.Skill)) == true
+                : req.Skill is { } skill && WorldCombat.IsTraining(skill) && req.Then?.Any(g => !WorldCombat.IsTraining(g.Skill)) != true;
+            if (drops || (fight is null && !trainingOnly && req.CombatSuppliers && (!req.FreeInputs || item)))
                 planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, new PlanRequestDto([]), combatResupply: fight is not null && !req.FreeInputs,
                 preferredBait: skillTask?.Work?.Measure == GuildMeasure.Bait);
+            rates.Training.Cancellation = cancel;
             if (fight is null && !drops && !production)
             {
                 rates.Training.OnSave(world);
                 rates.Training.FreeInputs = req.FreeInputs;
-                rates.Training.Cancellation = cancel;
                 rates.Training.Progress = (entity, phase, done, total) =>
                     report(new("", "training-" + phase, done, total, 0, 0, false, null, null, TrainingSkill: Skills.Name(entity)));
             }
@@ -550,6 +560,7 @@ internal sealed partial class WorldView
                 null => "No accessible enemy yields this item with your current setup.",
                 "hits" => $"None of the loadouts checked produced a hit of at least {target.MinHit:N0} HP.",
                 "evades" => "None of the loadouts checked produced any evades.",
+                "prayerPoints" => "No winning setup earned Prayer Points toward this task against an eligible enemy.",
                 _ => "The search found no winning loadout for the eligible fights. Check the area and combat restrictions.",
             }
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
@@ -580,6 +591,7 @@ internal sealed partial class WorldView
                 world.Time.ToString("o"), 0, 0, false, GuildPair: new WorldGuildPairDto(guild, false, 0));
 
         var rates = new WorldPlanRates(planner, new PlanRequestDto([]), combatResupply: !req.FreeInputs);
+        rates.Training.Cancellation = cancel;
         // An evade search also populates the kill and damage choices for the same gear.
         foreach (var target in pair.Goal.Searches.OrderByDescending(t => t.Measure == "evades"))
         {
@@ -791,8 +803,9 @@ internal sealed partial class WorldView
             && refGoal.Xp > Value(world.Xp, bestEntity))
         {
             int level = Math.Clamp((int)Math.Ceiling(EffectiveLevel.Of(refGoal.Xp)), 1, Planner.LevelCap);
-            if (WorldCombat.IsTraining(best.SkillKey))
-                opts = opts with { Odds = null, Loop = opts.Loop with { CombatSuppliers = false } };
+            // Keep the window's supply rules. Prayer training uses average drops,
+            // and other combat training never starts a supply fight.
+            if (WorldCombat.IsTraining(best.SkillKey)) opts = opts with { Odds = null };
             tracking = Follow(save, world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts,
                 best.Search.Steps, cancel, reviewHours: hours);
         }
@@ -1030,7 +1043,7 @@ internal sealed partial class WorldView
     {
         string? Item(string slot) => gear.Items.FirstOrDefault(i => i.Id == gear.Equipment.GetValueOrDefault(slot))?.Name;
         return string.Join(" · ", new[] { gear.Stance.Name, gear.Spell?.Name, Item("MelvorBase:Weapon") ?? "Unarmed", Item("MelvorBase:Ammo") }
-            .OfType<string>());
+            .OfType<string>().Concat(gear.Prayers.Select(p => p.Name).DefaultIfEmpty("prayers off")));
     }
 
     /// <summary>A row's name, with its skill when the plan gathers with another skill.</summary>
@@ -1055,7 +1068,8 @@ internal sealed partial class WorldView
         bool guild = s.Skill.StartsWith(WorldCombat.TaskPrefix, StringComparison.Ordinal);
         return new WorldFightDto(s.FightProgress ?? 0, s.Actions, planner.Quantities(s.Costs), FightXp(xp),
             planner.Quantities(s.Gives), planner.FightLoadout(s.FightLoadout, s.Training), guild ? s.CombatAdvances : null,
-            guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null);
+            guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null)
+            { PrayerBaseCost = s.Prayer.BaseCost, PrayerActivation = s.Prayer.ActivationCost };
     }
 
     private List<WorldStretchDto> Stretches(WorldRun run, string key, int limit = int.MaxValue, WorldGoal? production = null)
@@ -1097,7 +1111,7 @@ internal sealed partial class WorldView
     }
 
     /// <summary>An item's display name (its id when the data has none).</summary>
-    private string ItemName(string id) => lk.Data.Get("Item", id)?.DisplayName ?? id[(id.IndexOf(':') + 1)..];
+    private string ItemName(string id) => lk.Data.Get(id == PrayerRules.Points ? "Currency" : "Item", id)?.DisplayName ?? id[(id.IndexOf(':') + 1)..];
 
     /// <summary>The plan's choices that save something (half a minute or more), with what each saves.</summary>
     private static List<WorldChoiceDto> Why(IReadOnlyList<PlannedChoice> choices) =>

@@ -1,3 +1,4 @@
+using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Saves;
@@ -43,6 +44,50 @@ public class CombatCheckTests
         };
         return new Observation(world, Combat, WorldCombat.EnemyPrefix + enemy)
             { Combat = new CombatActivity("T:Area", enemy, null, paused) };
+    }
+
+    [GameDataFact]
+    public void Replay_uses_the_active_prayer_including_a_buffered_previous_choice()
+    {
+        const string guard = "MelvorBase:Guard", strength = "MelvorBase:Strength", boost = "MelvorBase:Empowerment";
+        var choices = new Dictionary<string, (string?, int, string?)>
+        {
+            ["one"] = (guard, 0, guard),
+            ["two"] = (strength, 2, boost),
+        };
+        var save = SaveFile.Parse(SaveFile.Decompress(FormatTests.SyntheticSave(prayers: choices)));
+        var world = WorldSnapshot.FromSave(save, TestEnv.Data);
+        Assert.Equal([guard, strength], world.Prayers.Values);
+        Assert.Equal([boost], world.ActiveLoadout(TestEnv.Data).Prayers);
+        choices["one"] = (guard, 1, guard);
+        choices["two"] = (strength, 1, strength);
+        var changed = SaveFile.Parse(SaveFile.Decompress(FormatTests.SyntheticSave(prayers: choices)));
+        var after = WorldSnapshot.FromSave(changed, TestEnv.Data);
+        Assert.Equal(world.Prayers, after.Prayers);
+        Assert.Equal([guard, strength], after.ActiveLoadout(TestEnv.Data).Prayers);
+        Assert.NotEqual(world.Hash, after.Hash);
+        Assert.NotEqual(CombatObservations.Setup(world), CombatObservations.Setup(after));
+        Assert.NotEqual(DeclaredInputs.Key(world, [WorldInput.Prayers]), DeclaredInputs.Key(after, [WorldInput.Prayers]));
+    }
+
+    [Fact]
+    public void Prayer_charges_are_checked_against_the_fights_consumption_even_if_the_wallet_grew()
+    {
+        Observation WithSpent(Observation observed, int spent, int stock) => observed with
+        {
+            World = observed.World with
+            {
+                Statistics = observed.World.Statistics.Add(Combat + "PrayerTotalCurrencyConsumed|" + PrayerRules.Points, spent),
+                Currencies = observed.World.Currencies.Add(PrayerRules.Points, new Flow(stock)),
+            },
+        };
+        var prayer = Fight with { Row = WorldCombat.WithPrayers(Fight.Row, new(14, 8, 1400, 800)) };
+        var a = WithSpent(At(0, 0), 4000, 800);
+        var b = WithSpent(At(1, 10), 4800, 1500);
+        var paid = Assert.Single(CombatCheck.Of(a, b, prayer)!.Flows, f => f.Key == PrayerRules.Points);
+        Assert.Equal(800, paid.Predicted);
+        Assert.Equal(800, paid.Observed);
+        Assert.True(paid.Within);
     }
 
     private static PlanTracker Tracker(int kills = 20, bool level = false, ObservedFight? actual = null) =>

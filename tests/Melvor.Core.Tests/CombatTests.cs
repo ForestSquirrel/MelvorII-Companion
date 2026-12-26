@@ -364,6 +364,39 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Guild_counts_each_base_charge_on_its_own_turn_even_with_discounts_and_preservation()
+    {
+        var data = TestEnv.Data;
+        var gear = Gear("Slash", ("Weapon", "IronSword")) with { Prayers = ["MelvorBase:Empowerment", "MelvorBase:Guard"] };
+        var mods = new ModifierSet();
+        var slot = new HashSet<string> { "SlotType=MelvorBase:CombatPrayer", "Currency=MelvorBase:PrayerPoints" };
+        var one = new HashSet<string> { "Prayer=MelvorBase:Empowerment" };
+        ModifierEntry Entry(string name, double value, HashSet<string> context) =>
+            new(new("Test", name), "MelvorBase:Prayer", name, context, value, false, null, null);
+        mods.AddRange([Entry("FlatPrayerCost", -3, slot), Entry("PercentPrayerCost", -0.25, one)]);
+        var input = new CombatSetupInput(data, Levels99(), gear, mods, PlainEnemy(), null, new CombatFood("MelvorBase:Shark", null, mods));
+        CombatTally Run()
+        {
+            var engine = new CombatEngine(input, 12345);
+            engine.Run(e => e.Tally.Kills >= 50, (long)(4 * CombatEngine.TicksPerHour));
+            var t = engine.Tally;
+            Assert.True(t.PlayerTurns > 0 && t.EnemyTurns > 0);
+            Assert.Equal(7 * t.PlayerTurns + t.EnemyTurns, t.PrayerBasePoints);
+            var rate = CombatFight.Summarize(input, 50, 4);
+            Assert.Equal(new PrayerUsage(8, 3, t.PrayerBasePoints / t.Hours, t.PrayerPoints / t.Hours), rate.Prayer);
+            Assert.Equal(rate.PrayerPointsPerHour, rate.Prayer.SpentPerHour);
+            return t;
+        }
+        var paid = Run();
+        Assert.Equal(2 * paid.PlayerTurns + paid.EnemyTurns, paid.PrayerPoints);
+        mods.AddRange([Entry("CostPreservationChance", 1, one)]);
+        var discount = Run();
+        Assert.Equal(discount.EnemyTurns, discount.PrayerPoints);
+        mods.AddRange([Entry("CostPreservationChance", 1, slot)]);
+        Assert.Equal(0, Run().PrayerPoints);
+    }
+
+    [GameDataFact]
     public void Hyden_nodes_raise_prayer_xp_by_two_percent_each()
     {
         var l = Gear("Slash", ("Weapon", "IronSword")) with { Prayers = [TestEnv.Data.OfType("Prayer").First(p => p.Json.TryGetProperty("Cost", out _)).Id] };

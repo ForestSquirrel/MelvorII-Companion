@@ -1995,6 +1995,8 @@ export interface WorldRefGoal {
 }
 
 export type CombatMeasure = "kills" | "damage" | "hits" | "evades";
+/** Prayer point spending requires a configured Guild target. */
+export type WorldCombatMeasure = CombatMeasure | "prayerPoints";
 
 export interface WorldEnemyRequest {
   enemy?: string;
@@ -2099,19 +2101,20 @@ export interface WorldGuildTask {
   category: string;
   points: number;
   label: string;
-  measure: CombatMeasure;
+  measure: WorldCombatMeasure;
   progress: number;
   max: number;
   openEnemies: number;
   searchLimit: number;
   requiresSlayer?: boolean;
+  minPrayerCost?: number;
   /** Shared open enemies with compatible style and stance, before loadout search. */
   commonEnemies?: number;
   unavailable?: string;
 }
 
 export interface WorldCombatGoal {
-  measure: CombatMeasure;
+  measure: WorldCombatMeasure;
   count: number;
   minHit?: number;
   style?: string;
@@ -2125,7 +2128,7 @@ export interface WorldPairGoal {
   name: string;
   progress: number;
   max: number;
-  measure: CombatMeasure;
+  measure: WorldCombatMeasure;
   guild?: WorldGuildTask;
   enemy?: ObjectRef;
   combat?: WorldCombatGoal;
@@ -2238,6 +2241,8 @@ export interface WorldSlayerGain {
 
 export interface WorldFight {
   progress?: number;
+  prayerBaseCost?: number;
+  prayerActivation?: number;
   guildAdvances?: Record<string, number>;
   combatAdvances?: Record<string, number>;
   slayer?: WorldSlayerGain;
@@ -2389,7 +2394,7 @@ export interface WorldTrack {
   /** Kill plans count only defeats of this enemy since the first save of the plan. */
   targetKills?: number;
   killsDone?: number;
-  combat?: { measure: CombatMeasure; target: number; done: number };
+  combat?: { measure: WorldCombatMeasure; target: number; done: number };
   guildTasks?: WorldGuildTask[];
   guildStep?: WorldNext;
   guildFight?: WorldFight;

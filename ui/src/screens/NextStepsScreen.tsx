@@ -7,7 +7,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTit
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
-  WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldThen, WorldTrack } from "../api/types";
+  WorldCombatMeasure, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldThen, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker } from "../components/IconPicker";
@@ -42,7 +42,9 @@ const perKillChance = (p: number) => {
 };
 const deathRisk = (p: number) => p > 0.999 ? "Over 99.9%" : p < 0.001 ? "Under 0.1%" : `About ${chance(p)}`;
 const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Earn ", get: "", run: "", done: "" };
-const units: Record<CombatMeasure, string> = { kills: "kills", damage: "HP damage", hits: "hits", evades: "evades" };
+const units: Record<WorldCombatMeasure, string> = {
+  kills: "kills", damage: "HP damage", hits: "hits", evades: "evades", prayerPoints: "base Prayer Points",
+};
 const guildProgress = (t: WorldGuildTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${units[t.measure]}`;
 const guildDetails = (t: WorldGuildTask) => `${t.skill.name} · ${t.category} · ${t.points} Guild ${t.points === 1 ? "point" : "points"}`;
 const guildSearch = (t: WorldGuildTask) => t.searchLimit < t.openEnemies
@@ -230,6 +232,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const invalidProduct = mode === "item" && (!product.item || !product.quantity || !validCount(product.quantity));
   const invalidAction = mode === "actions" && (!activity.rows.length || !activity.count || !validCount(activity.count));
   const [fight, setFight] = useState(false);
+  const [prayerFights, setPrayerFights] = useState(false);
   const [skill, setSkill] = useState("woodcutting");
   const [target, setTarget] = useState<number>();
   const [hours, setHours] = useState(4);
@@ -246,6 +249,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
     : mode === "item" || mode === "actions" || (mode === "skilltask" && !combatGuild) || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
+  const prayerLevel = mode === "goal" ? [skill, ...then.map((g) => g.skill)].includes("prayer")
+    : mode === "advance" ? goals?.some((g) => g.skill === "prayer")
+    : mode === "skilltask" && skillTask?.key === "prayer" && skillTask.unit === "levels";
+  const fundPrayers = !free && !skilling && (prayerLevel || ((task?.minPrayerCost ?? 0) > 0 && (!extra || (second?.minPrayerCost ?? 0) > 0)));
 
   // A finished job is the plan shown (a named plan opened replaces it until the next run).
   const finished = job.status?.finished ? job.status.result : undefined;
@@ -255,7 +262,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   }, [finished, asked, rerun]);
 
   const ask = () => {
-    const options = { luck, freeInputs: free, combatSuppliers: skilling && (!free || mode === "item") && fight };
+    const options = { luck, freeInputs: free, combatSuppliers: fundPrayers ? prayerFights : skilling && (!free || mode === "item") && fight };
     const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
     let req: WorldPlanRequest;
     switch (mode) {
@@ -501,6 +508,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               {mode === "item" ? "Include combat" : "Fight for supplies"}
             </label>
           )}
+          {fundPrayers && (
+            <label className="toggle" data-help="next.prayerSuppliers">
+              <input type="checkbox" checked={prayerFights} onChange={(e) => setPrayerFights(e.target.checked)} />
+              Fight for Prayer supplies
+            </label>
+          )}
           <button type="button" className="btn btn--primary" data-help="next.go"
             disabled={running || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidProduct || (mode === "drops" && !item)
               || (mode === "advance" && goals?.length === 0)}
@@ -559,6 +572,15 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         )}
         {(task?.requiresSlayer || second?.requiresSlayer) && (
           <p className="planner-hint">Only the current assignments count for this estimate. Following checks the next save for new assignments.</p>
+        )}
+        {((task?.minPrayerCost ?? 0) > 0 || (second?.minPrayerCost ?? 0) > 0) && (
+          <p className="planner-hint" data-help="next.prayers">
+            {task?.measure === "prayerPoints" || second?.measure === "prayerPoints"
+              ? "Each prayer counts at its base cost on the attack turns it uses, even when you preserve the points."
+              : "Only active prayers count. The task checks their combined cost before discounts."}
+            {" "}Fight supplies show the expected wallet cost after discounts and preservation.
+            {fundPrayers && prayerFights && " Supply fights use your current gear with prayers off and estimate drops at their average rate."}
+          </p>
         )}
         {mode === "kills" && extra === "task" && (
           <p className="planner-hint" aria-live="polite">
@@ -706,7 +728,7 @@ function SkillFood({ stretches }: Pick<WorldPlanResult, "stretches">) {
 }
 
 function FightDetails({ fight, measure, goals, changes }: {
-  fight: WorldLoot | WorldFight; measure?: CombatMeasure; goals?: WorldPairGoal[]; changes?: string[];
+  fight: WorldLoot | WorldFight; measure?: WorldCombatMeasure; goals?: WorldPairGoal[]; changes?: string[];
 }) {
   const amount = fightAmount;
   const item = (p: PlanQuantity) => `${amount(p.quantity)} × ${p.item.name}`;
@@ -739,6 +761,13 @@ function FightDetails({ fight, measure, goals, changes }: {
           ` · ${amount(fight.slayer.paidKills)} completed ${fight.slayer.paidKills === 1 ? "kill" : "kills"} including progress carried between steps`}
       </div>}
       {loadout && <CandidateGear c={loadout} />}
+      {"prayerBaseCost" in fight && !!fight.prayerBaseCost && (
+        <div data-help="next.prayers">
+          <strong>Active prayers</strong> {loadout?.prayers.map((p) => p.name).join(" + ")}
+          {" · "}Combined base cost {fight.prayerBaseCost}
+          {!!fight.prayerActivation && ` · Have ${fight.prayerActivation} points ready to start`}
+        </div>
+      )}
       {loadout && loadout.deathsPerHour > 0 && <div><strong>Risk</strong> {amount(loadout.deathsPerHour)} simulated deaths per hour</div>}
       {fight.supplies.length > 0 && <div><strong>Uses</strong> {fight.supplies.map(item).join(", ")}</div>}
       {fight.xp.length > 0 && <div><strong>XP</strong> {fight.xp.map((x) => `${amount(x.xp)} ${x.skill.name}`).join(", ")}</div>}

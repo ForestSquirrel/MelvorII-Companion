@@ -1,3 +1,4 @@
+using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
@@ -12,6 +13,7 @@ public sealed record WorldGuildTaskDto(string Id, ObjectRefDto Skill, string Cat
     public int SearchLimit => Math.Min(OpenEnemies, WorldFightSearch.Limit(Measure));
     public int? CommonEnemies { get; init; }
     public bool RequiresSlayer { get; init; }
+    public int MinPrayerCost { get; init; }
 }
 
 /// <summary>Both tasks in request order. SharedHours counts only fight time credited to both.</summary>
@@ -69,17 +71,19 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
             .Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
     }
 
-    private static WorldGuildTaskDto Describe(GuildCombatTask task, WorldSnapshot world, IReadOnlySet<string> open)
+    private static WorldGuildTaskDto Describe(GuildCombatTask task, WorldSnapshot world, IReadOnlySet<string> open, int maxPrayer)
     {
         int count = task.Fight.Enemies.Count(id => open.Contains(id) && (!task.Fight.RequiresSlayer || Assigned(world, id)));
         double progress = task.Counter.Read(world.GuildTasks);
         var skill = new ObjectRefDto(task.Skill, "Skill", Skills.Name(task.Skill), Skills.Icon(task.Skill));
         string? reason = progress >= task.Counter.Max ? null
-            : task.Unsupported ?? (count > 0 ? null : task.Fight.RequiresSlayer
+            : task.Unsupported ?? (task.Fight.MinPrayerCost > maxPrayer
+                ? $"Active prayers must cost at least {task.Fight.MinPrayerCost} base points. Your unlocked prayers and slots allow {maxPrayer}."
+                : count > 0 ? null : task.Fight.RequiresSlayer
                 ? "No active Slayer assignment matches this task in an area you can enter now."
                 : "No matching enemy is in an area you can enter now.");
         return new WorldGuildTaskDto(task.Counter.TaskId, skill, task.Category, task.Points, task.Label, task.Fight.Measure,
-            progress, task.Counter.Max, count, reason) { RequiresSlayer = task.Fight.RequiresSlayer };
+            progress, task.Counter.Max, count, reason) { RequiresSlayer = task.Fight.RequiresSlayer, MinPrayerCost = task.Fight.MinPrayerCost };
     }
 
     private static bool Assigned(WorldSnapshot world, string enemy) =>
@@ -92,14 +96,15 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         string? style = EffectiveStyle(f.Style, f.Stance);
         return new CombatTarget(task.Counter.TaskId, task.Counter.Max, f.Measure,
             f.Enemies.Where(id => open.Contains(id) && (current is null || !f.RequiresSlayer || Assigned(current, id)))
-                .ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit) { RequiresSlayer = f.RequiresSlayer };
+                .ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit) { RequiresSlayer = f.RequiresSlayer, MinPrayerCost = f.MinPrayerCost };
     }
 
     public IReadOnlyList<WorldGuildTaskDto> Unfinished(WorldSnapshot world, string? withTaskId = null)
     {
         var open = Accessible(world);
         var tasks = _tasks.Value;
-        var list = tasks.Values.Select(t => Describe(t, world, open)).Where(t => t.Progress < t.Max).ToList();
+        int maxPrayer = PrayerRules.MaxBaseCost(lk.Data, world.State(lk.Data));
+        var list = tasks.Values.Select(t => Describe(t, world, open, maxPrayer)).Where(t => t.Progress < t.Max).ToList();
         if (withTaskId is null || !list.Any(t => t.Id == withTaskId && t.Unavailable is null)) return list;
         var first = Target(tasks[withTaskId], open, world);
         for (int i = 0; i < list.Count; i++)
@@ -159,7 +164,7 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         if (req.Enemy is not null || req.Measure is not null || req.Count is not null || req.Kills is not null ||
             req.MinHit is not null || req.Style is not null || req.Stance is not null)
             throw new InvalidOperationException("The selected Guild task determines its own target and combat restrictions.");
-        var info = Describe(task, world, open);
+        var info = Describe(task, world, open, PrayerRules.MaxBaseCost(lk.Data, world.State(lk.Data)));
         if (info.Unavailable is { } why) throw new InvalidOperationException(why);
         var target = Target(task, open);
         return (new WorldGoal.Combat(target, task.Counter).Remaining(info.Progress), info);

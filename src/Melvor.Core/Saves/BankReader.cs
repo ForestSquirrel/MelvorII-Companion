@@ -5,6 +5,21 @@ public static class BankReader
     public const string BankEntity = "MelvorBase:Bank";
     public const string InventoryComponent = "Inventory";
 
+    /// <summary>CurrencyWalletComponent stores Int64 quantities followed by currency IDs.</summary>
+    public static Dictionary<string, long> ReadWallet(this SaveFile save)
+    {
+        var result = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (!save.HasComponent(BankEntity, "Wallet")) return result;
+        using var r = save.OpenComponent(BankEntity, "Wallet");
+        int count = r.ReadInt32();
+        for (int i = 0; i < count; i++)
+        {
+            long amount = r.ReadInt64();
+            result[r.ReadString()] = amount;
+        }
+        return result;
+    }
+
     /// <summary>
     /// Item id → total quantity in the bank (BankInventoryComponent.ReadFrom → tabs →
     /// StackableInventory.ReadFrom). The placeholder flag only means "keep the slot when it reaches

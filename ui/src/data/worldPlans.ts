@@ -97,13 +97,15 @@ export function combatTitle(result: WorldPlanResult): string {
     case "damage": return `Deal ${n} HP damage to ${enemy}${suffix}`;
     case "hits": return `${enemy} · ${n} hits of ${formatNumber(c.minHit!)}+ HP${suffix}`;
     case "evades": return `Evade ${n} attacks from ${enemy}${suffix}`;
+    case "prayerPoints": return `Spend ${n} base Prayer Points`;
     default: return `Kill ${n} × ${enemy}${suffix}`;
   }
 }
 
 export function fightSetup(gear: OptimizeCandidate): string {
   const slot = (id: string) => gear.items.find((item) => item.id === gear.equipment[id])?.name;
-  return [gear.stance.name, gear.spell?.name, slot("MelvorBase:Weapon") ?? "Unarmed", slot("MelvorBase:Ammo")].filter(Boolean).join(" · ");
+  return [gear.stance.name, gear.spell?.name, slot("MelvorBase:Weapon") ?? "Unarmed", slot("MelvorBase:Ammo"),
+    ...(gear.prayers.length ? gear.prayers.map((p) => p.name) : ["prayers off"])].filter(Boolean).join(" · ");
 }
 
 /** Manual changes between two fights. A new measured rate or a smaller stack needs no new instruction. */

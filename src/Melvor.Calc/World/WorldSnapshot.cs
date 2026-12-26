@@ -63,8 +63,11 @@ public sealed record WorldSnapshot
     public ImmutableSortedDictionary<string, Flow> Xp { get; init; } = Empty<Flow>();
     /// <summary>Item id → bank count (fractional for expected, not yet forked, drops).</summary>
     public ImmutableSortedDictionary<string, Flow> Bank { get; init; } = Empty<Flow>();
-    /// <summary>Currency id → amount (gold pieces and slayer coins from the save header).</summary>
+    /// <summary>Currency id → amount. The header also supplies gold and Slayer coins in older saves.</summary>
     public ImmutableSortedDictionary<string, Flow> Currencies { get; init; } = Empty<Flow>();
+
+    /// <summary>Stock for an activity input. Prayer Points live only in the wallet.</summary>
+    public double Stock(string id) => (id == PrayerRules.Points ? Currencies : Bank).GetValueOrDefault(id).Value;
     /// <summary>Items ever found.</summary>
     public ImmutableSortedSet<string> Found { get; init; } = ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
     /// <summary>Equipment slot id → what is worn.</summary>
@@ -111,6 +114,8 @@ public sealed record WorldSnapshot
     public ImmutableSortedDictionary<string, string> Stances { get; init; } = Empty<string>();
     /// <summary>Prayer slot → selected prayer.</summary>
     public ImmutableSortedDictionary<string, string> Prayers { get; init; } = Empty<string>();
+    /// <summary>Only present when an observed slot is inactive or still finishing a different prayer.</summary>
+    public ImmutableSortedDictionary<string, string>? ActivePrayers { get; init; }
     /// <summary>The selected spell, imbuement and spellbook.</summary>
     public SpellChoice Spell { get; init; } = new(null, null, null);
     /// <summary>Slayer master id → its active task.</summary>
@@ -161,6 +166,7 @@ public sealed record WorldSnapshot
         v.Map("food", a.Food, b.Food);
         v.Map("stance", a.Stances, b.Stances);
         v.Map("prayer", a.Prayers, b.Prayers);
+        v.Map("activePrayer", a.ActivePrayers ?? a.Prayers, b.ActivePrayers ?? b.Prayers);
         v.Value("spell", a.Spell, b.Spell);
         v.Map("slayer", a.SlayerTasks, b.SlayerTasks);
         v.Map("quest", a.Quests, b.Quests);
@@ -202,6 +208,10 @@ public sealed record WorldSnapshot
         var weaponTypes = data.OfType("WeaponType").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var stances = data.OfType("AttackStance").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var stats = save.ReadAllStatistics();
+        var wallet = save.ReadWallet();
+        var (selected, active) = save.ReadPrayerSlots();
+        wallet.TryAdd("MelvorBase:GoldPieces", save.Header.GP);
+        wallet.TryAdd("MelvorBase:SlayerCoins", save.Header.SlayerCoins);
         var spell = save.ReadSelectedSpell();
         var equipment = save.ReadEquipment();
         var food = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -213,9 +223,7 @@ public sealed record WorldSnapshot
             Time = save.Header.UtcTimestamp,
             Xp = Flows(save.ReadExperience()),
             Bank = Flows(save.ReadBank().Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
-            Currencies = Flows([
-                KeyValuePair.Create("MelvorBase:GoldPieces", (double)save.Header.GP),
-                KeyValuePair.Create("MelvorBase:SlayerCoins", (double)save.Header.SlayerCoins)]),
+            Currencies = Flows(wallet.Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
             Found = save.ReadFoundItems().ToImmutableSortedSet(StringComparer.Ordinal),
             Worn = Sorted((equipment?.Slots ?? []).Select(s => KeyValuePair.Create(s.SlotId, new WornSlot(s.ItemId, s.Quantity, s.IsOccupied)))),
             StoredGear = Sorted((equipment?.Loadouts.Values.SelectMany(slots => slots) ?? [])
@@ -241,7 +249,8 @@ public sealed record WorldSnapshot
             FishingPriorities = Sorted(save.ReadFishingPriorities()),
             Food = Sorted(food),
             Stances = Sorted(save.ReadSelectedStances(weaponTypes, stances)),
-            Prayers = Sorted(save.ReadSelectedPrayers()),
+            Prayers = Sorted(selected),
+            ActivePrayers = selected.Count == active.Count && selected.All(p => active.GetValueOrDefault(p.Key) == p.Value) ? null : Sorted(active),
             Spell = new SpellChoice(spell.Spell, spell.Imbuement, spell.Book),
             SlayerTasks = Sorted(save.ReadSlayerTasks().Select(t => KeyValuePair.Create(t.MasterId, t))),
             Quests = Sorted(save.ReadQuests()),

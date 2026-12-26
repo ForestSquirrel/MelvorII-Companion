@@ -53,7 +53,7 @@ public static class WorldCombat
     /// </summary>
     public static string? Counter(CombatTarget target)
     {
-        if (target.RequiresSlayer || target.Style is not null || target.Stance is not null || target.MinHit is not null) return null;
+        if (target.RequiresSlayer || target.MinPrayerCost > 0 || target.Style is not null || target.Stance is not null || target.MinHit is not null) return null;
         return target.Measure switch
         {
             "kills" => CombatFight.Entity + "EnemyKilled",
@@ -97,7 +97,7 @@ public static class WorldCombat
     public static IReadOnlyList<PlanRow> DropRows(IPlanRates rates, string item) =>
         Fights(rates.CombatSources(item, null, CancellationToken.None), item);
 
-    private static IReadOnlyList<PlanRow> Fights(IEnumerable<PlanCombatSource> fights, string? item = null, CombatTarget? target = null)
+    internal static IReadOnlyList<PlanRow> Fights(IEnumerable<PlanCombatSource> fights, string? item = null, CombatTarget? target = null)
     {
         var rows = new List<PlanRow>();
         var seen = new HashSet<(string Enemy, string? Variant)>();
@@ -128,11 +128,19 @@ public static class WorldCombat
         }
     }
 
+    internal static PlanRow WithPrayers(PlanRow row, PrayerUsage prayer)
+    {
+        if (prayer.ActivationCost <= 0) return row;
+        if (prayer.SpentPerHour <= 0) return row with { Prayer = prayer };
+        var costs = new Dictionary<string, double>(row.Costs, StringComparer.Ordinal) { [PrayerRules.Points] = prayer.SpentPerHour };
+        return row with { Costs = costs, Prayer = prayer };
+    }
+
     internal static PlanRow? Fight(PlanCombatSource f, string? variant)
     {
         if (!(f.KillsPerHour is > 0 and < double.PositiveInfinity)) return null;
         var others = f.XpPerHour.Where(kv => kv.Key != Hitpoints && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-        return new PlanRow(EnemyPrefix + f.EnemyId, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
+        var row = new PlanRow(EnemyPrefix + f.EnemyId, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
             f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour, f.Gives.Where(kv => kv.Value > 0 && kv.Key != CombatEngine.SlayerCoins).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
             f.Costs, variant)
         {
@@ -141,6 +149,7 @@ public static class WorldCombat
             EnemyId = f.EnemyId,
             Eats = f.FoodHp is { PerHour: > 0 } food ? food : null,
         };
+        return WithPrayers(row, f.Prayer);
     }
 
     public static string? Key(string entity) => Skills.FirstOrDefault(s => s.Entity == entity).Key;
@@ -183,7 +192,8 @@ public static class WorldCombat
             EnemyId = enemy.Id, Enemy = enemy.DisplayName ?? enemy.Id, FightArea = training.Target.Area?.Id,
             KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, Chances = run.Chances,
         };
-        return Row(spot, entity, key) is { } row ? row with { Training = training.Best, FightLoadout = key } : null;
+        return Row(spot, entity, key) is { } row
+            ? WithPrayers(row with { Training = training.Best, FightLoadout = key }, run.Prayer) : null;
     }
 
     private static PlanRow? Row(PlanCombatSpot spot, string entity, string? variant)

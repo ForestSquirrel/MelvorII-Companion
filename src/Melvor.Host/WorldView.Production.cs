@@ -204,7 +204,8 @@ internal sealed partial class WorldView
     {
         var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv => kv.Value > 0
                 && !EventLoop.HasInput(run.End, kv.Key, kv.Value, r.ActionsPerHour, whole)).Select(kv => kv.Key)
-                .Append(EventLoop.MissingMeal(r, run.End, null))).OfType<string>()
+                .Append(EventLoop.MissingMeal(r, run.End, null))
+                .Append(EventLoop.MissingPrayer(r, run.End, null) ? PrayerRules.Points : null)).OfType<string>()
             .Distinct().Take(4).ToList();
         if (inputs.Count == 0) return run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why
             ?? "The plan could not supply enough materials.";

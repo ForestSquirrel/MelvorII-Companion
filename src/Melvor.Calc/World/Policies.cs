@@ -103,7 +103,7 @@ public sealed class HoldPolicy(string rowId, string? variant) : IActivityPolicy
     {
         var held = c.Rows.FirstOrDefault(r => r.RowId == rowId && r.Variant == variant) ?? c.Rows.FirstOrDefault(r => r.RowId == rowId);
         if (held is null || held.Variant == PlanRow.NoPotion) return held;
-        bool Short(PlanRow r) => r.Costs.Any(kv => kv.Value > 0 && !(c.World.Bank.TryGetValue(kv.Key, out var f) && f.Value > 1e-9));
+        bool Short(PlanRow r) => EventLoop.MissingPrayer(r, c.World, null) || r.Costs.Any(kv => kv.Value > 0 && c.World.Stock(kv.Key) <= 1e-9);
         return Short(held) && c.Rows.FirstOrDefault(r => r.RowId == rowId && r.Variant == PlanRow.NoPotion) is { } bare && !Short(bare) ? bare : held;
     }
 }
@@ -124,7 +124,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper
         // for one step. Re-ranking here can spend the coal on arrows and repeat the same switch forever.
         if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
-            || c.World.Bank.GetValueOrDefault(kv.Key).Value > 1e-9 || gather(kv.Key) is not null)) return want;
+            || c.World.Stock(kv.Key) > 1e-9 || gather(kv.Key) is not null)) return want;
         if (c.TrainingXp is > 0 and { } xp && Training(c, xp) is { } fight) return fight;
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
         // Yield per hour ÷ (1 + Σ input per hour × hours to gather one).
@@ -134,6 +134,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         {
             double output = enemy ? r.FightProgressPerHour ?? r.ActionsPerHour : item is null ? r.XpPerHour : r.Gives.GetValueOrDefault(item);
             if (!r.Unlocked || !(output > 0)) continue;
+            if (EventLoop.MissingPrayer(r, c.World, isFree) && gather?.Invoke(PrayerRules.Points) is null) continue;
             double extra = 0;
             if (EventLoop.MissingMeal(r, c.World, isFree) is { } meal)
             {
@@ -143,7 +144,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             bool ok = true;
             foreach (var (id, perHour) in r.Costs)
             {
-                if (perHour <= 0 || (isFree?.Invoke(id) ?? false) || (c.World.Bank.TryGetValue(id, out var f) && f.Value > 1e-9)) continue;
+                if (perHour <= 0 || (isFree?.Invoke(id) ?? false) || c.World.Stock(id) > 1e-9) continue;
                 if (gather?.Invoke(id) is { } h) extra += perHour * h;
                 else { ok = false; break; }
             }
@@ -168,6 +169,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         foreach (var r in c.Rows)
         {
             if (!r.Unlocked || !(r.XpPerHour > 0) || r.Training is not { } setup) continue;
+            if (EventLoop.MissingPrayer(r, c.World, isFree) && c.Gather?.Invoke(PrayerRules.Points) is null) continue;
             double hours = xp / r.XpPerHour, total = hours;
             if (rate > 0)
             {
@@ -183,9 +185,9 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             foreach (var (item, use) in r.Costs)
             {
                 if (!(use > 0) || (isFree?.Invoke(item) ?? false)) continue;
-                double have = Math.Max(0, c.World.Bank.GetValueOrDefault(item).Value);
+                double have = Math.Max(0, c.World.Stock(item));
                 // Food can be replaced without changing gear when a stack runs out.
-                if (have > 1e-9 && r.Eats is not null && !setup.Run.UsedPerHour.ContainsKey(item)) continue;
+                if (have > 1e-9 && item != PrayerRules.Points && r.Eats is not null && !setup.Run.UsedPerHour.ContainsKey(item)) continue;
                 double missing = hours * use - have;
                 if (missing <= 1e-9) continue;
                 if (c.Gather?.Invoke(item) is not { } price) { total = double.PositiveInfinity; break; }
@@ -199,6 +201,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
     }
 
     public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree, bool wholeActions = false) =>
-        r.Unlocked && EventLoop.MissingMeal(r, w, isFree) is null && r.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
+        r.Unlocked && !EventLoop.MissingPrayer(r, w, isFree) && EventLoop.MissingMeal(r, w, isFree) is null
+            && r.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
             || EventLoop.HasInput(w, kv.Key, kv.Value, r.ActionsPerHour, wholeActions));
 }

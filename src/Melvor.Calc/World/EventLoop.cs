@@ -21,6 +21,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     /// <summary>XP gained in a fight for loot or a combat target, including every skill the fight trains.</summary>
     public IReadOnlyDictionary<string, double>? FightXp { get; init; }
     public double? FightProgress { get; init; }
+    public PrayerUsage Prayer { get; init; }
     /// <summary>Expected credit earned towards the named skilling task during this stretch.</summary>
     public double? TaskProgress { get; init; }
     public IReadOnlyDictionary<string, double>? TechniqueCredit { get; init; }
@@ -79,6 +80,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
             if (s.Hours <= 0 && s.Actions <= 0) continue;
             if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
                 && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online && a.Meal == s.Meal
+                && a.Prayer.BaseCost == s.Prayer.BaseCost && a.Prayer.ActivationCost == s.Prayer.ActivationCost
                 && a.Loot == s.Loot && a.RolledItem == s.RolledItem && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime)
             {
                 double hours = a.Hours + s.Hours;
@@ -139,9 +141,9 @@ public static class EventLoop
         if (priceOf is null || row.Costs.Count == 0) return budget;
         double perHour = 1;
         foreach (var (item, use) in row.Costs.Where(k => k.Value > 0 && free?.Invoke(k.Key) != true)
-            .OrderBy(k => Value(world.Bank, k.Key) / k.Value))
+            .OrderBy(k => world.Stock(k.Key) / k.Value))
         {
-            double have = Math.Max(0, Value(world.Bank, item));
+            double have = Math.Max(0, world.Stock(item));
             if (have >= budget * use / perHour) break;
             if (priceOf(item) is not { } price) continue;
             budget += have * price;
@@ -312,6 +314,16 @@ public static class EventLoop
         private bool Production => Goal is ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique { Work: not null } or TechniqueSet;
         private int SupplyDepth => Production ? 8 : 4;
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
+        // A fight with prayers off cannot advance any of these counters. Only its
+        // drops for burial or Firemaking can pay for the main fight. A supply fight
+        // must obtain its own inputs without starting a second supply fight.
+        private bool CanFundPrayers => O.CombatSuppliers && Goal switch
+        {
+            WorldGoal.Combat { Target.MinPrayerCost: > 0 } => true,
+            WorldGoal.Xp { Skill: TrainingObjective.Prayer } => true,
+            PairedFights pair => pair.Tasks.All(t => t.Target.MinPrayerCost > 0),
+            _ => false,
+        };
 
         /// <summary>The plan's skill's rows now, a fight's food picked from the bank (or one the plan can make).</summary>
         private IReadOnlyList<PlanRow> OwnRows(WorldStretch? continuing = null)
@@ -465,7 +477,10 @@ public static class EventLoop
             double xp = e is null ? 0 : Value(S.Xp, e);
             int level = Level(xp);
             string cacheKey = key + "|" + level.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            bool combat = WorldCombat.DropOf(key) is not null;
+            string? item = WorldCombat.DropOf(key);
+            bool combat = item is not null;
+            bool prayersOff = combat && CanFundPrayers;
+            if (prayersOff) cacheKey += "|prayers-off";
             if (combat)
                 cacheKey += "|" + string.Join("|", S.SlayerTasks.Values.Where(t => t.EnemyId is not null && t.Progress < t.Length)
                     .Select(t => t.MasterId + "=" + t.EnemyId));
@@ -475,7 +490,8 @@ public static class EventLoop
             {
                 var at = e is null ? Start : Start with { Xp = Start.Xp.SetItem(e, new Flow(xp)) };
                 if (combat) at = at with { SlayerTasks = S.SlayerTasks };
-                return Rates.Rows(at, key).Select(r => r with { Skill = key }).ToList();
+                var offers = prayersOff ? Rates.PrayerSupplies(at, item!) : Rates.Rows(at, key);
+                return offers.Select(r => r with { Skill = key }).ToList();
             });
             _suppliers[key] = new SupplierRows(Rates, e, level, combat ? S.SlayerTasks : null, tagged);
             return tagged;
@@ -564,7 +580,7 @@ public static class EventLoop
             {
                 if (perHour <= 0 || _isFree(id)) continue;
                 double missing = quantity > 0
-                    ? work * perHour - Math.Max(0, Value(S.Bank, id))
+                    ? work * perHour - Math.Max(0, S.Stock(id))
                     : HasInput(S, id, perHour, r.ActionsPerHour, O.WholeActions) ? 0 : perHour;
                 if (missing <= 1e-9) continue;
                 // A self-supplying producer still needs enough for the first action.
@@ -594,9 +610,17 @@ public static class EventLoop
             return table.TryGetValue((item, fights), out var rows) ? rows : table[(item, fights)] = [.. ProducerRows(item, fights)];
         }
 
+        private static IEnumerable<KeyValuePair<string, double>> Outputs(PlanRow row) =>
+            row.Earns?.GetValueOrDefault(PrayerRules.Points) is > 0 and var points
+                ? row.Gives.Append(KeyValuePair.Create(PrayerRules.Points, points)) : row.Gives;
+
+        private static double NetOutput(PlanRow row, string id) =>
+            (id == PrayerRules.Points ? row.Earns?.GetValueOrDefault(id) ?? 0 : row.Gives.GetValueOrDefault(id))
+            - row.Costs.GetValueOrDefault(id);
+
         private ILookup<string, Producer> ProducerIndex(string key) =>
             s_producers.GetValue(Tagged(key), static rows => rows.Where(r => r.Unlocked)
-                .SelectMany(r => r.Gives.Select(g => (g.Key, Source: new Producer(r, g.Value - r.Costs.GetValueOrDefault(g.Key)))))
+                .SelectMany(r => Outputs(r).Select(g => (g.Key, Source: new Producer(r, g.Value - r.Costs.GetValueOrDefault(g.Key)))))
                 .Where(x => x.Source.Net > 1e-12)
                 .ToLookup(x => x.Key, x => x.Source, StringComparer.Ordinal));
 
@@ -608,11 +632,12 @@ public static class EventLoop
                 : O.Suppliers.Select(ProducerIndex);
             foreach (var lookup in skills)
                 foreach (var r in lookup[item]) yield return r;
-            if (!fights) yield break;
+            if (!fights || item == PrayerRules.Points) yield break;
             // Only ask for droppers of this missing input. The cached rates are independent of
             // inventory, but food must be chosen against this run's current stock.
             foreach (var raw in Tagged(WorldCombat.DropPrefix + item))
             {
+                if (CanFundPrayers && (raw.PrayerActivation > 0 || raw.Costs.ContainsKey(PrayerRules.Points))) continue;
                 var r = Fed(raw);
                 double net = r.Gives.GetValueOrDefault(item) - r.Costs.GetValueOrDefault(item);
                 if (r.Unlocked && net > 1e-12) yield return new Producer(r, net);
@@ -703,9 +728,13 @@ public static class EventLoop
             foreach (var (id, q) in r.Costs)
                 if (q > 0 && !_isFree(id))
                     bank[id] = new Flow(Math.Max(0, Value(S.Bank, id) - q * uses), bank.TryGetValue(id, out var f) ? f.Rate : 0);
-            foreach (var (id, q) in r.Gives)
-                if (q > 0) bank[id] = new Flow((bank.TryGetValue(id, out var f) ? f.Value : 0) + q * uses, f.Rate);
             var currencies = S.Currencies;
+            foreach (var (id, q) in r.Gives)
+                if (q > 0)
+                {
+                    if (id == PrayerRules.Points) currencies = currencies.SetItem(id, new Flow(S.Stock(id) + q * uses));
+                    else bank[id] = new Flow((bank.TryGetValue(id, out var f) ? f.Value : 0) + q * uses, f.Rate);
+                }
             foreach (var (id, q) in r.Currencies)
                 if (q > 0) currencies = currencies.SetItem(id, new Flow(Math.Max(0, Value(currencies, id) - q * uses), currencies.TryGetValue(id, out var f) ? f.Rate : 0));
             S = S with { Bank = bank.ToImmutable(), Currencies = currencies };
@@ -722,7 +751,7 @@ public static class EventLoop
             if (Goal is ProductGoal { Gain: true, Work: null } p) Counter += r.Gives.GetValueOrDefault(p.Item) * uses;
             var conversion = new Converted(r.Key, r.Name, item, uses);
             // A Guild level goal uses the training policy but still shows its materials.
-            if (Production || Goal.Work is not null)
+            if (Production || Goal.Work is not null || r.Kind == PlanRecipe.Bury)
             {
                 Dictionary<string, double> Total(IReadOnlyDictionary<string, double> amounts) =>
                     amounts.ToDictionary(kv => kv.Key, kv => kv.Value * uses, StringComparer.Ordinal);
@@ -773,7 +802,7 @@ public static class EventLoop
             // materials already in the bank. Finish this batch before going back to skilling.
             if (want is not null && _gather is { } gathering && Row is { EnemyId: not null, Unlocked: true } fight
                 && (_supplying is null || (_supplying.RowId == want.RowId && _supplying.Variant == want.Variant))
-                && Value(S.Bank, gathering.Item) < gathering.Target - 1e-9 && ShortOf(fight, S, O, _isFree) is null)
+                && S.Stock(gathering.Item) < gathering.Target - 1e-9 && ShortOf(fight, S, O, _isFree) is null)
                 return fight;
             _gather = null;
             if (want is null || !O.HasSuppliers) return want;
@@ -793,8 +822,10 @@ public static class EventLoop
                 // A fraction of its ingredient left by an earlier activity cannot fund a use.
                 bool recipe = !ReferenceEquals(row, real) || (depth == 0 && recipeUses is not null);
                 if (ShortOf(row, S, O, _isFree, recipe) is not { } item) return real;
+                if (depth == 0 && item == PrayerRules.Points && CanFundPrayers) fights = true;
                 double use = row.Costs.GetValueOrDefault(item);
-                double perAction = row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
+                double perAction = item == PrayerRules.Points ? row.PrayerActivation :
+                    row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
                     row.ActionsPerHour > 0 ? use / row.ActionsPerHour : use;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
                 // Round the consumer's batch before subtracting its existing stock.
@@ -802,7 +833,7 @@ public static class EventLoop
                 if (O.WholeActions && row.ActionsPerHour > 0 && double.IsFinite(hours))
                     hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
                 double qty = Math.Max(perAction, use * (double.IsFinite(hours) ? hours : 1));
-                double have = Math.Max(0, Value(S.Bank, item));
+                double have = Math.Max(0, S.Stock(item));
                 bool paid = converted < 8 && Convert(item, qty - have);
                 if (paid || depth == SupplyDepth)
                 {
@@ -856,7 +887,7 @@ public static class EventLoop
                 double missing = recipe || O.WholeActions ? qty - have : Math.Max(qty - have, perAction);
                 _gather = new Gathering(by.Skill!, item, have + missing);
                 // The supplier runs (qty ÷ net) hours: its own inputs are needed for that long.
-                needed = missing / (by.Gives.GetValueOrDefault(item) - by.Costs.GetValueOrDefault(item));
+                needed = missing / NetOutput(by, item);
                 row = real = by;
                 if (row.EnemyId is not null) fights = false;
                 if (ShortOf(row, S, O, _isFree) is null) return row;
@@ -925,7 +956,7 @@ public static class EventLoop
             Prices? check = null;
             return c with
             {
-                Gather = item => UnitHours(item, memo, CanFightForInputs),
+                Gather = item => UnitHours(item, memo, CanFightForInputs || item == PrayerRules.Points && CanFundPrayers),
                 BatchUnitHours = Production ? (item, quantity, limit, firstAvailable) =>
                 {
                     var prices = firstAvailable ? check ??= new Prices { FirstAvailable = true } : memo;
@@ -1114,10 +1145,10 @@ public static class EventLoop
                         due.Add((Until(want - v, goalRate, aph, O, _phase), new GoalReached(Goal.Name)));
                     foreach (var (id, perHour) in r.Costs)
                         if (perHour > 0 && !_isFree(id))
-                            due.Add((Lasts(Math.Max(0, Value(S.Bank, id)), perHour, aph, O, _phase), new InputRunsOut(id)));
-                    if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > Value(S.Bank, gat.Item)
-                        && r.Gives.GetValueOrDefault(gat.Item) - r.Costs.GetValueOrDefault(gat.Item) is var net and > 0)
-                        due.Add((Until(gat.Target - Value(S.Bank, gat.Item), net, aph, O, _phase), new StockReached(gat.Item)));
+                            due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, O, _phase), new InputRunsOut(id)));
+                    if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
+                        && NetOutput(r, gat.Item) is var net and > 0)
+                        due.Add((Until(gat.Target - S.Stock(gat.Item), net, aph, O, _phase), new StockReached(gat.Item)));
                 }
                 var view = new LaneView(S, T, Start.Time, _session.Online);
                 // Past the offline cap no game ticks run: lanes stand still until the player is back.
@@ -1243,9 +1274,14 @@ public static class EventLoop
                 {
                     // Snap the rounding sliver just as for XP thresholds. A recipe needs its
                     // full input. In a gap this event fires once and the activity keeps running.
-                    var held = S.Bank.GetValueOrDefault(stock.Item);
+                    bool wallet = stock.Item == PrayerRules.Points;
+                    var inventory = wallet ? S.Currencies : S.Bank;
+                    var held = inventory.GetValueOrDefault(stock.Item);
                     if (held.Value < batchGoal.Target && batchGoal.Target - held.Value <= 1e-9 * Math.Max(1, batchGoal.Target))
-                        S = S with { Bank = S.Bank.SetItem(stock.Item, held with { Value = batchGoal.Target }) };
+                    {
+                        inventory = inventory.SetItem(stock.Item, held with { Value = batchGoal.Target });
+                        S = wallet ? S with { Currencies = inventory } : S with { Bank = inventory };
+                    }
                     _gather = null;
                 }
                 if (e is DetourEnds)
@@ -1304,12 +1340,12 @@ public static class EventLoop
                 }
             }
             // A stalled activity whose inputs a lane just brought can run again.
-            if (Row is not null && short0 is not null && Value(S.Bank, short0) > Value(view.World.Bank, short0)
+            if (Row is not null && short0 is not null && S.Stock(short0) > view.World.Stock(short0)
                 && ShortOf(Row, S, O, _isFree) is null)
             {
                 var back = new InputAvailable(short0);
                 fired.Add(back);
-                Record(back, ImmutableHashSet.Create(WorldInput.Bank));
+                Record(back, ImmutableHashSet.Create(short0 == PrayerRules.Points ? WorldInput.Currencies : WorldInput.Bank));
             }
             if (Reached) { Finished = true; return; }
             if (Progress(Goal, S, Counter) is var (value, target) && value >= target) return; // Prepare records the goal.
@@ -1390,7 +1426,10 @@ public static class EventLoop
 
     /// <summary>Does the bank cover this input for the next action at the current rate?</summary>
     public static bool HasInput(WorldSnapshot s, string id, double perHour, double actionsPerHour, bool whole) =>
-        whole && actionsPerHour > 0 ? Value(s.Bank, id) + 1e-9 >= perHour / actionsPerHour : Value(s.Bank, id) > 1e-9;
+        whole && actionsPerHour > 0 ? s.Stock(id) + 1e-9 >= perHour / actionsPerHour : s.Stock(id) > 1e-9;
+
+    public static bool MissingPrayer(PlanRow row, WorldSnapshot w, Func<string, bool>? free) =>
+        row.PrayerActivation > 0 && w.Stock(PrayerRules.Points) + 1e-9 < row.PrayerActivation && free?.Invoke(PrayerRules.Points) != true;
 
     /// <summary>One unspent item is needed to keep a damage-free food bonus active.</summary>
     public static string? MissingMeal(PlanRow row, WorldSnapshot w, Func<string, bool>? free) =>
@@ -1403,10 +1442,11 @@ public static class EventLoop
     private static string? ShortOf(PlanRow row, WorldSnapshot s, LoopOptions o, Func<string, bool> isFree, bool recipe = false)
     {
         if (MissingMeal(row, s, isFree) is { } meal) return meal;
+        if (MissingPrayer(row, s, isFree)) return PrayerRules.Points;
         foreach (var (id, perHour) in row.Costs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             if (!(perHour > 0) || isFree(id)) continue;
-            if (recipe ? Value(s.Bank, id) < perHour : !HasInput(s, id, perHour, row.ActionsPerHour, o.WholeActions)) return id;
+            if (recipe ? s.Stock(id) < perHour : !HasInput(s, id, perHour, row.ActionsPerHour, o.WholeActions)) return id;
         }
         return null;
     }
@@ -1501,6 +1541,7 @@ public static class EventLoop
         foreach (var (other, perHour) in row.XpTo ?? Empty)
             if (!(discreteSlayer && other == CombatEngine.SlayerEntity) && perHour * hours is var q and > 0) xpMap = xpMap.SetItem(other, new Flow(Value(xpMap, other) + q, perHour));
         var bank = s.Bank.ToBuilder();
+        var currencies = s.Currencies;
         var gives = new Dictionary<string, double>(StringComparer.Ordinal);
         var costs = new Dictionary<string, double>(StringComparer.Ordinal);
         string? rolled = paid?.Next.Drop?.Item;
@@ -1515,13 +1556,17 @@ public static class EventLoop
             {
                 costs[id] = q;
                 if (isFree(id)) continue;
+                if (id == PrayerRules.Points)
+                {
+                    currencies = currencies.SetItem(id, new Flow(Math.Max(0, s.Stock(id) - q), -perHour));
+                    continue;
+                }
                 double left = (bank.TryGetValue(id, out var had) ? had.Value : 0) - q;
                 bank[id] = new Flow(Math.Max(0, left), -perHour);
             }
         var techs = s.Techniques;
         foreach (var (tid, perHour) in row.Progress ?? new Dictionary<string, double>())
             if (perHour * hours is var q and > 0) techs = techs.SetItem(tid, new Flow(Value(techs, tid) + q, perHour));
-        var currencies = s.Currencies;
         foreach (var (id, perHour) in row.Earns ?? new Dictionary<string, double>())
             if (perHour * hours is var q and > 0) currencies = currencies.SetItem(id, new Flow(Value(currencies, id) + q, perHour));
         // The last hit of an assignment still qualifies for Guild credit. Test the assignments
@@ -1572,6 +1617,7 @@ public static class EventLoop
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,
             FightProgress = fightProgress, FightLoadout = row.FightLoadout, Training = row.Training,
+            Prayer = row.Prayer,
             TechniqueCredit = techniqueCredit,
             TaskProgress = techniqueCredit is not null ? techniqueCredit.Values.Sum() : goal.Work is null ? null : goal is WorldGoal.Technique or WorldGoal.Xp
                 ? GoalRate(goal, row, entity, skillKey) * hours : counter - before,
@@ -1611,6 +1657,8 @@ public static class EventLoop
                 var snapped = s with { Techniques = s.Techniques.SetItem(tu.Technique, f with { Value = Math.Max(f.Value, edge) }) };
                 return (snapped, session, counter, ImmutableHashSet.Create(WorldInput.TechniqueLevels), false);
             }
+            case InputRunsOut { Item: PrayerRules.Points } or StockReached { Item: PrayerRules.Points }:
+                return (s, session, counter, ImmutableHashSet.Create(WorldInput.Currencies), false);
             case InputRunsOut:
                 return (s, session, counter, ImmutableHashSet.Create(WorldInput.Bank), false);
             case TargetComplete completed when goal is PairedFights pair && pair.Tasks.Any(g => g.Target.GoalId == completed.GoalId && g.GuildTask is null):

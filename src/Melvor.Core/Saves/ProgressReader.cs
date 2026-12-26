@@ -239,11 +239,15 @@ public static class MoreProgressReader
         return (spell, imbuement, book);
     }
 
-    /// <summary>PrayerComponent: count × { slot, region { bool, [selected prayer], bool, [int state, prayer] } } → the prayer chosen per slot.</summary>
-    public static Dictionary<string, string> ReadSelectedPrayers(this SaveFile save)
+    public static Dictionary<string, string> ReadSelectedPrayers(this SaveFile save) => save.ReadPrayerSlots().Selected;
+
+    /// <summary>ActivePrayerSlot records the selection separately from the paid prayer in effect.
+    /// An inactive slot can still have a selection. A buffered slot can finish a previous prayer.</summary>
+    public static (Dictionary<string, string> Selected, Dictionary<string, string> Active) ReadPrayerSlots(this SaveFile save)
     {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!save.HasComponent("MelvorBase:Combat", "Prayer")) return result;
+        var selected = new Dictionary<string, string>(StringComparer.Ordinal);
+        var active = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!save.HasComponent("MelvorBase:Combat", "Prayer")) return (selected, active);
         using var r = save.OpenComponent("MelvorBase:Combat", "Prayer");
         int n = r.ReadInt32();
         for (int i = 0; i < n; i++)
@@ -251,9 +255,15 @@ public static class MoreProgressReader
             string slot = r.ReadString();
             byte[] region = r.ReadBytes(r.ReadInt32());
             using var c = new BinaryReader(new MemoryStream(region), Encoding.UTF8);
-            if (region.Length > 0 && c.ReadBoolean()) result[slot] = c.ReadString();
+            if (region.Length > 0 && c.ReadBoolean()) selected[slot] = c.ReadString();
+            if (c.BaseStream.Position < region.Length && c.ReadBoolean())
+            {
+                int state = c.ReadInt32();
+                string prayer = c.ReadString();
+                if (state is 1 or 2) active[slot] = prayer; // Unbuffered or Buffered.
+            }
         }
-        return result;
+        return (selected, active);
     }
 
     /// <summary>The two counters written after the journal entries: unique rare species and collectables found.</summary>

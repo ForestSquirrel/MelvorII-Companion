@@ -289,4 +289,6 @@ public sealed record OptimizerSearchOptions(
     bool ExcludeConsumableToolbelt = false,
     int? MaxParallelism = null,
     bool RecordHits = false,
-    bool ExploreEvades = false);
+    bool ExploreEvades = false,
+    int MinPrayerCost = 0,
+    bool SpendPrayer = false);

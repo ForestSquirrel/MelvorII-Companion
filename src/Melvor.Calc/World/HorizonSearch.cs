@@ -519,6 +519,7 @@ public static class HorizonSearch
             list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree, o.Loop.WholeActions) || o.Loop.HasSuppliers
                 ? Play(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name)
                 : new Alternative(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name, double.NaN, false,
+                    EventLoop.MissingPrayer(r, start, o.Loop.IsFree) ? $"needs {r.PrayerActivation} Prayer Points to start" :
                     "no " + string.Join(", ", r.Costs.Where(kv => kv.Value > 0 && !(o.Loop.IsFree?.Invoke(kv.Key) ?? false)
                         && !EventLoop.HasInput(start, kv.Key, kv.Value, r.ActionsPerHour, o.Loop.WholeActions)).Select(kv => kv.Key)) + " in the bank"));
         foreach (var r in rows.Where(r => !r.Unlocked && r.LevelRequired > 0).OrderBy(r => r.LevelRequired).Take(3))

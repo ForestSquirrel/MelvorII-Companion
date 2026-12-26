@@ -15,6 +15,9 @@ public interface IWorldRates
     /// <summary>The skill's rows for the player in <paramref name="world"/>.</summary>
     IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey);
 
+    /// <summary>Supply fights measured without the prayers that need replenishment.</summary>
+    IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) => [];
+
     /// <summary>Re-measure the current training setup as well as today's alternatives.</summary>
     IReadOnlyList<PlanRow> TrainingRows(WorldSnapshot world, string skillKey, string enemy, OptimizerCandidate current) => Rows(world, skillKey);
 
@@ -58,6 +61,7 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
         .Where(x => x.Entity is not null).GroupBy(x => x.Entity!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.Ordinal);
     // The Planner simulates a fixed setup once. Reuse its fights across rollouts and level changes.
     private readonly Dictionary<string, IReadOnlyList<PlanRow>> _drops = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyList<PlanRow>> _prayerDrops = new(StringComparer.Ordinal);
     private readonly Dictionary<(CombatTarget Target, string Enemies), IReadOnlyList<PlanRow>> _tasks = [];
     private static readonly IReadOnlySet<string> NoEnemies = new HashSet<string>();
 
@@ -77,6 +81,10 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
         : rates.SkillEntity(skillKey) ?? WorldCombat.Entity(skillKey);
 
     public IReadOnlyList<PlanFood> Foods() => rates.Foods();
+
+    public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) =>
+        _prayerDrops.TryGetValue(item, out var rows) ? rows :
+            _prayerDrops[item] = WorldCombat.Fights(rates.PrayerSupplies(item, cancel), item);
 
     public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) =>
         rates.Recipes(itemId, world.Xp.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal));

@@ -56,7 +56,9 @@ public class FormatTests
     /// both the "has icon" and "no icon" cases keep the reader aligned.
     /// </summary>
     internal static byte[] SyntheticSave(string name = "Tester", int version = 31,
-        IReadOnlyDictionary<string, double>? opened = null, IReadOnlyDictionary<string, double>? combatLoot = null)
+        IReadOnlyDictionary<string, double>? opened = null, IReadOnlyDictionary<string, double>? combatLoot = null,
+        IReadOnlyDictionary<string, long>? wallet = null,
+        IReadOnlyDictionary<string, (string? Selected, int State, string? Activated)>? prayers = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -99,8 +101,17 @@ public class FormatTests
         }
         byte[] bankEntity = Region(w =>
         {
-            w.Write(opened is null ? 1 : 2);
+            w.Write(1 + (opened is null ? 0 : 1) + (wallet is null ? 0 : 1));
             w.Write("Inventory"); w.Write(inventory.Length); w.Write(inventory);
+            if (wallet is not null)
+            {
+                byte[] currencies = Region(c =>
+                {
+                    c.Write(wallet.Count);
+                    foreach (var (id, value) in wallet) { c.Write(value); c.Write(id); }
+                });
+                w.Write("Wallet"); w.Write(currencies.Length); w.Write(currencies);
+            }
             if (opened is not null) WriteItems(w, "MelvorBase:BankItemOpened", opened);
         });
         byte[] raw = Region(w =>
@@ -110,11 +121,33 @@ public class FormatTests
             w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
             w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
-            w.Write(combatLoot is null ? 1 : 2);
+            bool hasCombat = combatLoot is not null || prayers is not null;
+            w.Write(hasCombat ? 2 : 1);
             w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
-            if (combatLoot is not null)
+            if (hasCombat)
             {
-                byte[] combat = Region(c => { c.Write(1); WriteItems(c, "MelvorBase:CombatItemGained", combatLoot); });
+                byte[] combat = Region(c =>
+                {
+                    c.Write(prayers is not null && combatLoot is not null ? 2 : 1);
+                    if (combatLoot is not null) WriteItems(c, "MelvorBase:CombatItemGained", combatLoot);
+                    if (prayers is null) return;
+                    byte[] choices = Region(p =>
+                    {
+                        p.Write(prayers.Count);
+                        foreach (var (slot, (selected, state, activated)) in prayers)
+                        {
+                            byte[] data = Region(s =>
+                            {
+                                s.Write(selected is not null);
+                                if (selected is not null) s.Write(selected);
+                                s.Write(activated is not null);
+                                if (activated is not null) { s.Write(state); s.Write(activated); }
+                            });
+                            p.Write(slot); p.Write(data.Length); p.Write(data);
+                        }
+                    });
+                    c.Write("Prayer"); c.Write(choices.Length); c.Write(choices);
+                });
                 w.Write("MelvorBase:Combat"); w.Write(combat.Length); w.Write(combat);
             }
             w.Write(new byte[16]); // trailing global state, ignored
@@ -138,6 +171,16 @@ public class FormatTests
         Assert.Equal(12, bank["T:Ore"]);
         Assert.Equal(9, bank["T:Bar"]);   // placeholder stacks still hold items
         Assert.Equal(0, bank["T:Gem"]);
+    }
+
+    [Fact]
+    public void Wallet_preserves_64_bit_amounts_and_currency_ids_separately_from_items()
+    {
+        var amounts = new Dictionary<string, long> { ["MelvorBase:PrayerPoints"] = 172372, ["T:FutureCurrency"] = 9876543210 };
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticSave(wallet: amounts)));
+        Assert.Equal(amounts, save.ReadWallet());
+        Assert.DoesNotContain("MelvorBase:PrayerPoints", save.ReadBank());
+        Assert.Empty(SaveFile.Parse(SaveFile.Decompress(SyntheticSave())).ReadWallet());
     }
 
     [Fact]

@@ -30,6 +30,7 @@ public sealed class CombatTally
     public long Ticks, FightTicks, Kills, Deaths, Events, Dungeons;
     public long PlayerTurns, PlayerAttacks, PlayerHits, EnemyTurns, EnemyAttacks, EnemyHits, PlayerStunnedTurns, EnemyStunnedTurns;
     public double FoodEaten, FoodHealed, PrayerPoints, PrayerXp;
+    public long PrayerBasePoints;
     /// <summary>Slayer task progress made (kills on a task, 2 on a doubling roll).</summary>
     public long SlayerTaskKills;
     /// <summary>
@@ -194,9 +195,12 @@ public sealed class CombatEngine
     private string _enemyStance = "MelvorBase:Stab";
     private long _foodLeft;
     private readonly (int Heal, double Limit, double Preservation, double Threshold)? _food;
-    private readonly List<(string Prayer, int Cost, bool OnPlayerTurn)> _prayers = [];
-    private readonly int _prayerBaseCost;
-    private readonly double _prayerPreservation, _prayerXpFlat, _prayerXpPct;
+    private readonly List<PrayerCharge> _prayers = [];
+    private readonly int _prayerBaseCost, _prayerActivationCost;
+    private readonly double _prayerXpFlat, _prayerXpPct;
+
+    internal PrayerUsage PrayerRates(double hours) =>
+        new(_prayerBaseCost, _prayerActivationCost, Tally.PrayerBasePoints / hours, Tally.PrayerPoints / hours);
     /// <summary>
     /// A combat consumable: a toolbelt item (ActiveToolbeltSlot) or a worn stackable item (ActiveEquipmentSlot) spent
     /// by one of its ConsumesOn triggers: each activation, if its Conditions hold, rolls Chance then the slot's
@@ -290,18 +294,13 @@ public sealed class CombatEngine
         }
 
         // Prayers: cost per attack turn of the player or the enemy (ConsumesOn AttackTurn).
-        var prayerCtx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Prayer"), "Currency=MelvorBase:PrayerPoints" };
         foreach (var pid in input.Loadout.Prayers)
-            if (_data.Get("Prayer", pid) is { } pr && pr.Json.TryGetProperty("Cost", out var cost))
+            if (_data.Get("Prayer", pid) is { } pr && PrayerRules.Charge(pr, mods) is { Base: > 0 } charge)
             {
-                int q = (int)ActionCtx.Num(cost, "Quantity");
-                bool onPlayer = pr.Json.TryGetProperty("ConsumesOn", out var co) && co.TryGetProperty("Data", out var cd)
-                    && cd.TryGetProperty("Character", out var ch) && ActionCtx.Str(ch, "Component") == "Player";
-                int flat = (int)mods.Query("MelvorBase:Prayer", "FlatPrayerCost", new HashSet<string>(prayerCtx) { $"Prayer={pid}" }).Total;
-                _prayers.Add((pid, Math.Max(q + flat, 0), onPlayer));
-                _prayerBaseCost += q;
+                _prayers.Add(charge);
+                _prayerBaseCost += charge.Base;
+                _prayerActivationCost += charge.Cost;
             }
-        _prayerPreservation = Math.Clamp(mods.Query("MelvorBase:Prayer", "CostPreservationChance", prayerCtx).Total, 0, 1);
         // Prayer XP (PrayerExperienceStats → ExperienceStats): the Prayer skill's XP, from the combat prayer component.
         var prayerXpCtx = new HashSet<string> { ModifierSet.ComponentKey("MelvorBase:Prayer", "Experience") };
         var prayerXpFrom = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Prayer") };
@@ -1057,8 +1056,12 @@ public sealed class CombatEngine
             Tally.EnemyTurns++;
             Tally.EnemyAttackUse[a.Id] = Tally.EnemyAttackUse.GetValueOrDefault(a.Id) + 1;
         }
-        foreach (var (_, cost, onPlayer) in _prayers)
-            if (onPlayer == f.IsPlayer && cost > 0 && !Roll(_prayerPreservation)) Tally.PrayerPoints += cost;
+        foreach (var prayer in _prayers)
+        {
+            if (prayer.OnPlayerTurn != f.IsPlayer) continue;
+            Tally.PrayerBasePoints += prayer.Base;
+            if (!Roll(prayer.Preservation)) Tally.PrayerPoints += prayer.Cost;
+        }
     }
 
     private bool PerformAttack(Fighter f, AttackDef a, int hitIndex, int totalAttacks, int totalHits)

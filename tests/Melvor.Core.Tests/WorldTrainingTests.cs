@@ -238,6 +238,17 @@ public class WorldTrainingTests
         Assert.DoesNotContain(bolts, unlocked.Slots.SelectMany(s => s.Pool));
         Assert.Contains(65, unlocked.Levels.Values);
         Assert.NotEmpty(unlocked.Pinned);
+        string key = WorldFightSearch.GearKey(unlocked);
+        Assert.NotEqual(key, WorldFightSearch.GearKey(early));
+        Assert.NotEqual(key, WorldFightSearch.GearKey(unlocked with { FinalKills = 75 }));
+        Assert.NotEqual(key, WorldFightSearch.GearKey(CombatOptimizer.Without(unlocked, new HashSet<string> { arrow })));
+        Assert.Equal(key, WorldFightSearch.GearKey(CombatOptimizer.Without(unlocked, new HashSet<string> { bolts })));
+        var restocked = at65 with
+        {
+            Xp = at65.Xp.SetItem("MelvorBase:Mining", new Flow(ExperienceTable.XpForLevel(35))),
+            Bank = at65.Bank.SetItem(arrow, new Flow(5000)),
+        };
+        Assert.Equal(key, WorldFightSearch.GearKey(sim.TrainingAt(restocked, Ranged).Template));
         var bought = at65 with { Bank = at65.Bank.Add(bolts, new Flow(5)), StoredGear = Start.StoredGear };
         var changed = sim.TrainingAt(bought, Ranged).Template;
         Assert.Contains(bolts, changed.Slots.SelectMany(s => s.Pool));
@@ -356,6 +367,24 @@ public class WorldTrainingTests
         study.OnSave(bought);
         Assert.Equal(rune, study.Rows(expected, TrainingObjective.Slayer, [])[0].Training!.Equipment[Weapon]);
         Assert.Equal(1, searches);
+    }
+
+    [Fact]
+    public void The_shared_gear_cache_evicts_in_insertion_order_and_keeps_a_concurrent_winner()
+    {
+        var library = new WorldTraining.Library();
+        IReadOnlyList<TrainingSpot> kept = new List<TrainingSpot>();
+        var first = library.Find("0", () =>
+        {
+            library.Find("0", () => kept);
+            return [];
+        });
+        Assert.Same(kept, first);
+        for (int i = 1; i <= 257; i++) library.Find(i.ToString(), () => kept);
+        Assert.Same(kept, library.Find("2", () => throw new InvalidOperationException()));
+        Assert.Same(kept, library.Find("256", () => throw new InvalidOperationException()));
+        Assert.NotSame(kept, library.Find("1", () => []));
+        Assert.NotSame(kept, library.Find("0", () => []));
     }
 
     [Fact]
@@ -561,5 +590,48 @@ public class WorldTrainingTests
             TrainingXp = LevelTwo, TrainingWindowHours = 0.2, Gather = item => item == "bolts" ? price : null,
         };
         Assert.Equal(expected, new RunnablePolicy().Choose(choice)!.Variant);
+    }
+
+    [GameDataFact]
+    public void Training_compares_a_measured_setup_without_prayers_when_the_wallet_is_empty()
+    {
+        const string sword = "MelvorBase:IronSword";
+        var lookup = new Lookups(TestEnv.Data, TestEnv.Index);
+        var enemies = new EnemyView(lookup, new ItemView(lookup, null));
+        var sim = new SimView(lookup, null, new CombatView(lookup, enemies, null), enemies);
+        var task = new SlayerTask("MelvorBase:Kuren", "MelvorBase:Golbin", 50, 0, false, false, []);
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().AddRange(WorldCombat.Skills.ToDictionary(s => s.Entity,
+                _ => new Flow(ExperienceTable.XpForLevel(60)))),
+            Bank = Start.Bank.Add(sword, new Flow(1)).Add("MelvorBase:Lasagna", new Flow(500)),
+            Food = Start.Food.Add(CombatFight.Entity, "MelvorBase:Lasagna"),
+            SlayerTasks = Start.SlayerTasks.Add(task.MasterId, task),
+        };
+        var study = new WorldTraining(sim, TestEnv.Data, null, new WorldTraining.Library());
+        var foods = new[] { new PlanFood("MelvorBase:Lasagna", 100) };
+        var rows = study.Rows(world, TrainingObjective.Slayer, foods);
+        var active = Assert.Single(rows, r => r.PrayerActivation > 0);
+        Assert.True(active.Costs[PrayerRules.Points] > 0);
+        var bare = Assert.Single(rows, r => r.PrayerActivation == 0);
+        Assert.Empty(bare.Training!.Prayers);
+        Assert.True(bare.XpPerHour > 0);
+        Assert.DoesNotContain(PrayerRules.Points, bare.Costs.Keys);
+        Assert.NotEqual(active.XpPerHour, bare.XpPerHour);
+        Assert.Same(bare, Assert.Single(rows, r => RunnablePolicy.CanRun(r, world, null)));
+        var funded = world with { Currencies = world.Currencies.Add(PrayerRules.Points, new Flow(1e6)) };
+        Assert.Same(active, Assert.Single(study.Rows(funded, TrainingObjective.Slayer, foods)));
+        Assert.Same(bare, Assert.Single(study.Rows(world, TrainingObjective.Slayer, foods), r => r.PrayerActivation == 0));
+
+        // Without any food the same swap has a measured death rate. Keep
+        // the safe winner and require the player to fund its prayers.
+        var hungry = world with { Food = Start.Food, Bank = world.Bank.Remove("MelvorBase:Lasagna") };
+        var other = new WorldTraining(sim, TestEnv.Data, null, new WorldTraining.Library());
+        var safe = Assert.Single(other.Rows(hungry, TrainingObjective.Slayer, []));
+        Assert.True(safe.PrayerActivation > 0);
+        Assert.Equal(0, safe.Training!.Run.DeathsPerHour);
+        var input = sim.TrainingAt(hungry, TrainingObjective.Slayer);
+        var risky = new TrainingSpot(input.Targets.Single(), safe.Training with { Prayers = [] }, null, 0, 0);
+        Assert.True(Assert.Single(CombatTrainer.Replay(input, [risky])).Best.Run.DeathsPerHour > 0);
     }
 }

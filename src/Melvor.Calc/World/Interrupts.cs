@@ -556,11 +556,11 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                     planTime = Math.Min(planTime, Math.Max(0, forecast.Hours - 1e-8));
             }
             if (StretchAt(planned, 0) is { CombatAdvances: not null } opening)
-                foreach (string item in opening.Costs.Keys.Where(id => Value(b.Bank, id) > 1e-9 &&
-                    Value(w.Bank, id) <= 1e-9 && !(_search.Loop.IsFree?.Invoke(id) ?? false)))
+                foreach (string item in opening.Costs.Keys.Where(id => b.Stock(id) > 1e-9 &&
+                    w.Stock(id) <= 1e-9 && !(_search.Loop.IsFree?.Invoke(id) ?? false)))
                 {
                     pairDecision = true;
-                    list.Add(new Interrupt(InterruptKind.Milestone, dt, $"{Local(item)} ran out"));
+                    list.Add(new Interrupt(InterruptKind.Milestone, dt, $"{SupplyName(item)} ran out"));
                 }
         }
 
@@ -629,7 +629,13 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 // The current setup can tell the player what to change now. Only the Guild counter
                 // can establish which hits or kills qualified during the interval between saves.
                 var requirements = GuildRequirements(plannedRow).ToList();
-                if (actual?.Stance is { } currentStance && requirements.Select(t => t.Stance).FirstOrDefault(s => s is not null && s != currentStance) is { } stance)
+                int prayer = requirements.Select(t => t.MinPrayerCost).DefaultIfEmpty().Max();
+                if (actual is not null && actual.Row.Prayer.BaseCost < prayer)
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt,
+                        $"active prayers cost {actual.Row.Prayer.BaseCost} base points and the Guild task requires at least {prayer}"));
+                else if (supply is not null && (WorldCombat.IsTarget(skillKey) || _entity == TrainingObjective.Prayer) && actual?.Row.Prayer.BaseCost > 0)
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt, "turn off prayers while fighting for Prayer supplies"));
+                else if (actual?.Stance is { } currentStance && requirements.Select(t => t.Stance).FirstOrDefault(s => s is not null && s != currentStance) is { } stance)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStance)} while the Guild task requires {Local(stance)} stance"));
                 else if (actual?.Style is { } currentStyle && requirements.Select(t => t.Style).FirstOrDefault(s => s is not null && s != currentStyle) is { } style)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStyle)} while the Guild task requires {Local(style)} style"));
@@ -664,7 +670,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                     $"{Local(l.Skill)} level {l.Level}",
                 GoalReached when Met(w) => "the goal is reached",
                 ActionTaken a when w.ShopPurchases.GetValueOrDefault(a.Id) > b.ShopPurchases.GetValueOrDefault(a.Id) => $"bought {a.Label}",
-                InputRunsOut r when !pairDecision && Value(w.Bank, r.Item) < 1 => $"{r.Item} ran out",
+                InputRunsOut r when !pairDecision && w.Stock(r.Item) < 1 => $"{SupplyName(r.Item)} ran out",
                 _ => null,
             };
             if (what is not null) list.Add(new Interrupt(InterruptKind.Milestone, e.Hours, what));
@@ -721,8 +727,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // A combat loot goal reads the lifetime gain counter. Selling the loot matters only
         // if the item is itself a supply the plan needs.
         string? owned = goal is ProductGoal { Gain: false } p ? p.Item : goal is WorldGoal.Made m && _drop is null ? m.Item : null;
+        // Prayer Points are checked against the combat consumption statistic, independently of wallet income.
         var reads = goal.Rows(rates, b, skillKey).SelectMany(r => r.Costs.Keys.Append(r.Meal?.Item)).Append(owned)
-            .OfType<string>().Where(k => !checkedKeys.Contains(k) && !drops.Contains(k) && !(_search.Loop.IsFree?.Invoke(k) ?? false))
+            .OfType<string>().Where(k => k != PrayerRules.Points && !checkedKeys.Contains(k) && !drops.Contains(k) && !(_search.Loop.IsFree?.Invoke(k) ?? false))
             .ToHashSet(StringComparer.Ordinal);
         // Only while on the plan's activity: off it, the activity deviation already says why its items moved differently.
         bool onPlan = !list.Any(i => i.Kind == InterruptKind.Deviation && i.What.StartsWith("doing ", StringComparison.Ordinal));
@@ -1020,6 +1027,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
     private static string ToolItems(WorldSnapshot w, string entity) =>
         w.Toolbelts.TryGetValue(entity, out var belt) ? string.Join(",", belt.Select(kv => kv.Key + "=" + kv.Value.Item)) : "";
+
+    private static string? SupplyName(string id) => id == PrayerRules.Points ? "Prayer Points" : Local(id);
 
     private static string? Local(string? entity) => entity is null ? null : entity[(entity.IndexOf(':') + 1)..];
 

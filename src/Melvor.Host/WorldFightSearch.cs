@@ -27,6 +27,7 @@ internal static class WorldFightSearch
         {
             input.Levels, input.BaseMods.Entries, input.BaseMods.CombatEffects, input.Slots, copies,
             input.Pinned, input.Start, input.Food, input.Spells, input.StartStance, input.StartSpell,
+            input.Style, input.Stance, input.BigHitAt, input.FinalKills, input.FinalTop, input.RecordHits, input.ExploreEvades,
             input.SlayerTask, input.SlayerTargets,
         };
         // This key is repeated on each loadout and plan row. Keep it small.
@@ -51,6 +52,7 @@ internal static class WorldFightSearch
         {
             "damage" => c.Run.EnemyHpDamagePerHour,
             "evades" => c.Run.EvadesPerHour,
+            "prayerPoints" => c.Run.Prayer.CreditPerHour,
             "hits" => c.Run.BigHitsPerHour,
             "slayerCoins" => c.Run.Slayer.Sum(r => r.Coins * (1 + r.DoubleChance)) * c.Run.KillsPerHour,
             "slayerXp" => c.Run.Slayer.Sum(r => r.Xp * (1 + r.DoubleChance)) * c.Run.KillsPerHour,
@@ -80,6 +82,7 @@ internal static class WorldFightSearch
         {
             "damage" => e.Measures?.EnemyHpDamagePerHour ?? 0,
             "evades" => e.Measures?.EvadesPerHour ?? 0,
+            "prayerPoints" => e.Measures?.Prayer.CreditPerHour ?? 0,
             "hits" when minHit is { } hit => e.Measures?.Hits?.AtLeast(hit) ?? 0,
             _ => e.Values["kills"] ?? 0,
         };

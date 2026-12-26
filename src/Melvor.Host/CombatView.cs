@@ -222,10 +222,10 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 
     /// <summary>Only the current setup's eligible enemies, in the same order as the All enemies table.</summary>
     internal IReadOnlyList<CombatEnemyRowDto> TaskEnemies(IReadOnlySet<string> ids, CancellationToken cancel,
-        Action<int, int>? progress = null)
+        Action<int, int>? progress = null, bool prayersOff = false)
     {
         cancel.ThrowIfCancellationRequested();
-        var req = new CombatRequest(null, null, null, null, null);
+        var req = new CombatRequest(null, null, null, prayersOff ? [] : null, null);
         var resolved = Resolve(req);
         string signature = Signature(req, resolved, save?.Current is null ? null : save.Found.Count);
         var eligible = Data.OfType("Enemy").Where(e => ids.Contains(e.Id)).ToList();
@@ -258,12 +258,12 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 
     /// <summary>Reuse the seeded table apart from enemies whose on-task modifiers changed during a projection.</summary>
     internal IReadOnlyList<CombatEnemyRowDto> ProjectTasks(IReadOnlyList<CombatEnemyRowDto> rows,
-        IReadOnlyDictionary<string, IReadOnlyList<string>> targets, CancellationToken cancel)
+        IReadOnlyDictionary<string, IReadOnlyList<string>> targets, CancellationToken cancel, bool prayersOff = false)
     {
         var changed = rows.Where(r => !targets.GetValueOrDefault(r.Id, []).ToHashSet(StringComparer.Ordinal)
             .SetEquals((r.SlayerTasks ?? []).Select(t => t.Master.Id))).Select(r => Data.Get("Enemy", r.Id)!).ToList();
         if (changed.Count == 0) return rows;
-        var live = Resolve(new CombatRequest(null, null, null, null, null));
+        var live = Resolve(new CombatRequest(null, null, null, prayersOff ? [] : null, null));
         var projected = live with { Loadout = live.Loadout with { SlayerTargets = targets, SlayerTask = false } };
         var (_, _, survival) = PlayerStats(projected);
         var fresh = SimulateEnemies(projected, changed, survival, cancel, null).ToDictionary(r => r.Id);

@@ -29,7 +29,7 @@ public sealed record ObservedFight(PlanRow Row, string? Food, double FoodPerHour
             && setup.Equipment.All(p => w.Worn.TryGetValue(p.Key, out var slot) && !slot.IsOccupied && slot.Item == p.Value)
             && (belt?.Count ?? 0) == setup.Toolbelt.Count
             && setup.Toolbelt.All(p => belt!.TryGetValue(p.Key, out var tool) && tool.Item == p.Value)
-            && w.Prayers.Values.Order(StringComparer.Ordinal).SequenceEqual(setup.Prayers.Order(StringComparer.Ordinal));
+            && (w.ActivePrayers ?? w.Prayers).Values.Order(StringComparer.Ordinal).SequenceEqual(setup.Prayers.Order(StringComparer.Ordinal));
     }
 
     public double Xp(string entity) => entity == WorldCombat.Hitpoints ? Row.XpPerHour : Row.XpTo?.GetValueOrDefault(entity) ?? 0;
@@ -74,7 +74,7 @@ public sealed class CombatObservations(GameData data)
     internal static string Setup(WorldSnapshot world) =>
         string.Join("|", string.Join(",", world.Worn.Select(x => x.Key + "=" + x.Value.Item)),
             string.Join(",", world.Toolbelts.TryGetValue(CombatFight.Entity, out var belt) ? belt.Select(x => x.Key + "=" + x.Value.Item) : []),
-            world.Food.GetValueOrDefault(CombatFight.Entity), world.Spell, string.Join(",", world.Prayers.Values),
+            world.Food.GetValueOrDefault(CombatFight.Entity), world.Spell, string.Join(",", (world.ActivePrayers ?? world.Prayers).Values),
             string.Join(",", world.Stances), string.Join(",", world.SlayerTasks.Values.Select(t => t.MasterId + "=" + t.EnemyId)));
 
     public ObservedFight? Rates(WorldSnapshot world, CombatActivity fight)
@@ -138,6 +138,7 @@ public sealed class CombatObservations(GameData data)
             Record("evades", input.Enemy.Id, t.EnemyAttacks - t.EnemyHits);
             foreach (var (skill, xp) in t.Xp) Record("xp", skill, xp);
             if (t.PrayerXp > 0) Record("xp", "MelvorBase:Prayer", t.PrayerXp);
+            if (input.Loadout.Prayers.Count > 0) Record("used", PrayerRules.Points, t.PrayerPoints);
             if (input.Food is { } f) Record("food", f.ItemId, t.FoodEaten);
             foreach (var (item, used) in t.Used) Record("used", item, used);
             foreach (var (item, qty) in t.Drops) Record("drop", item, qty);
@@ -151,7 +152,7 @@ public sealed class CombatObservations(GameData data)
         var drops = expected.Where(p => input.Data.Get("Item", p.Key) is not null)
             .ToDictionary(p => p.Key, p => p.Value / hours, StringComparer.Ordinal);
         var source = new PlanCombatSource(input.Enemy.Id, input.Enemy.DisplayName ?? input.Enemy.Id, kills / hours,
-            Rates("xp"), drops, Rates("used"));
+            Rates("xp"), drops, Rates("used")) { Prayer = engine.PrayerRates(hours) };
         double food = input.Food is { } f && samples.TryGetValue(("food", f.ItemId), out var eaten) ? eaten.Sum / hours : 0;
         return new ObservedFight(WorldCombat.Fight(source, null)!, input.Food?.ItemId, food, duration.Deviation(kills) * kills / hours)
         {
@@ -230,6 +231,12 @@ public sealed record CombatCheck(TimeSpent Spent, IReadOnlyList<FlowCheck> Flows
         if (fight.Food is { } food) Item("food", "FoodItemEaten", food, fight.FoodPerHour);
         foreach (var (id, rate) in row.Costs)
         {
+            if (id == PrayerRules.Points)
+            {
+                // Burying bones or burning logs moves the wallet without changing combat spending.
+                Item("used", "PrayerTotalCurrencyConsumed", id, rate);
+                continue;
+            }
             // CombatItemUsed records ammunition and spell costs. Toolbelt potions have a separate
             // consumption mechanism, so an absent counter for one is not evidence of zero use.
             if (a.Toolbelts.TryGetValue(CombatFight.Entity, out var belt) && belt.Values.Any(t => t.Item == id)) continue;

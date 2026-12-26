@@ -17,6 +17,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
     internal sealed class Library
     {
         private readonly Dictionary<string, IReadOnlyList<TrainingSpot>> _searches = new(StringComparer.Ordinal);
+        private readonly Queue<string> _order = [];
 
         // Only share complete optimizer outputs. A cancelled search cannot poison the next job.
         internal IReadOnlyList<TrainingSpot> Find(string key, Func<IReadOnlyList<TrainingSpot>> build)
@@ -25,8 +26,10 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
             var result = build();
             lock (_searches)
             {
-                if (_searches.Count >= 64) _searches.Remove(_searches.Keys.First());
-                _searches[key] = result;
+                if (_searches.TryGetValue(key, out var existing)) return existing;
+                if (_order.Count >= 256) _searches.Remove(_order.Dequeue());
+                _order.Enqueue(key);
+                _searches.Add(key, result);
             }
             return result;
         }
@@ -104,12 +107,14 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
 
     private IReadOnlyList<TrainingSpot> FindOne(TrainingInput input, string key, TrainingTarget target, IReadOnlySet<string>? exclude = null)
     {
-        string skip = exclude is null ? "" : string.Join(",", exclude.Order(StringComparer.Ordinal));
-        return library.Find($"one|{key}|{target.Enemy.Id}|{skip}", () =>
+        // Supplying a fight often levels a gathering skill. Reuse an expensive single-enemy
+        // search only when its filtered gear, modifiers, combat levels and settings agree.
+        var request = exclude is null ? input : input with { Template = CombatOptimizer.Without(input.Template, exclude) };
+        string pool = WorldFightSearch.GearKey(request.Template);
+        return library.Find($"one|{key}|{pool}", () =>
         {
             Cancellation.ThrowIfCancellationRequested();
             Progress?.Invoke(input.Objective.Skills[0], "equipment", 0, 1);
-            var request = exclude is null ? input : input with { Template = CombatOptimizer.Without(input.Template, exclude) };
             var best = CombatTrainer.Best(request, target, Cancellation);
             return best is null ? [] : [new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0)];
         });
@@ -185,7 +190,20 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         }
         if (spots.Count == 0) return [];
         var best = spots.OrderBy(s => s.Best.Run.DeathsPerHour > 0).ThenByDescending(s => s.XpPerHour).First();
-        if (!FreeInputs && Stocked(measured, best) is { } stocked) spots.Add(stocked);
+        if (!FreeInputs)
+        {
+            var stocked = Stocked(measured, best);
+            if (stocked is not null) spots.Add(stocked);
+            // A setup selected for XP/h can spend much longer earning Prayer Points
+            // than it gains in combat. Re-simulate the leaders with prayers disabled,
+            // including the change in incoming damage and ammo use. Prayer XP itself
+            // requires an active prayer.
+            if (entity != TrainingObjective.Prayer)
+            {
+                WithoutPrayers(best);
+                if (stocked is not null) WithoutPrayers(stocked);
+            }
+        }
         var viable = spots.Where(f => f.XpPerHour > 0 && f.Best.Run.KillsPerHour > 0)
             .DistinctBy(WorldCombat.TrainingKey).OrderByDescending(f => f.XpPerHour).ToList();
         if (viable.Any(s => s.Best.Run.DeathsPerHour == 0))
@@ -203,11 +221,23 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         }
         return rows;
 
+        void WithoutPrayers(TrainingSpot spot)
+        {
+            var prayer = spot.Best.Run.Prayer;
+            if (prayer.ActivationCost <= 0 ||
+                w.Stock(PrayerRules.Points) >= Math.Max(prayer.ActivationCost, prayer.SpentPerHour)) return;
+            var bare = spot with { Best = spot.Best with { Prayers = [] } };
+            string key = WorldCombat.TrainingKey(bare);
+            if (!measured.Extras.TryGetValue(key, out var alternatives))
+                measured.Extras[key] = alternatives = CombatTrainer.Replay(input, [bare], Cancellation);
+            spots.AddRange(alternatives);
+        }
+
         IReadOnlyList<TrainingSpot> Optimize(Measurement m, TrainingTarget t, IReadOnlySet<string>? exclude = null)
         {
             string fight = FightKey(input, t);
             string name = exclude is null ? fight : fight + "|" + string.Join(",", exclude.Order(StringComparer.Ordinal));
-            return Refresh(m, name, () => FindOne(input, $"{entity}|{gear}|{fight}|{levels}", t, exclude));
+            return Refresh(m, name, () => FindOne(input, $"{entity}|{fight}", t, exclude));
         }
 
         // Re-optimize the leaders at five-level boundaries, a new leader or
