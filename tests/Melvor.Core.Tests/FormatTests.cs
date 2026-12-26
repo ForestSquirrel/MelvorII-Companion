@@ -51,11 +51,12 @@ public class FormatTests
     }
 
     /// <summary>
-    /// Builds a minimal save with one Bank entity, compressed like the game does. From version 32
+    /// Builds a minimal save with a Bank and optional item stats, compressed like the game does. From version 32
     /// (Alpha0_11_7) bank tabs end with an optional icon item, so a second tab is added to check that
     /// both the "has icon" and "no icon" cases keep the reader aligned.
     /// </summary>
-    internal static byte[] SyntheticSave(string name = "Tester", int version = 31)
+    internal static byte[] SyntheticSave(string name = "Tester", int version = 31,
+        IReadOnlyDictionary<string, double>? opened = null, IReadOnlyDictionary<string, double>? combatLoot = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -80,9 +81,27 @@ public class FormatTests
             w.Write("Second"); w.Write(1); w.Write(true); w.Write(false); w.Write("T:Tag");
             w.Write(false);                               // no tab icon
         });
+        static void WriteItems(BinaryWriter writer, string stat, IReadOnlyDictionary<string, double> counts)
+        {
+            // StatisticsComponent.WriteTo writes a region per keyed statistic.
+            byte[] items = Region(w =>
+            {
+                w.Write(counts.Count);
+                foreach (var (item, count) in counts) { w.Write(count); w.Write(item); }
+            });
+            byte[] stats = Region(w =>
+            {
+                w.Write(0); // simple statistics
+                w.Write(1); w.Write(stat); w.Write(items.Length); w.Write(items);
+                w.Write(0); // currency statistics
+            });
+            writer.Write("Statistics"); writer.Write(stats.Length); writer.Write(stats);
+        }
         byte[] bankEntity = Region(w =>
         {
-            w.Write(1); w.Write("Inventory"); w.Write(inventory.Length); w.Write(inventory);
+            w.Write(opened is null ? 1 : 2);
+            w.Write("Inventory"); w.Write(inventory.Length); w.Write(inventory);
+            if (opened is not null) WriteItems(w, "MelvorBase:BankItemOpened", opened);
         });
         byte[] raw = Region(w =>
         {
@@ -91,7 +110,13 @@ public class FormatTests
             w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
             w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
-            w.Write(1); w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
+            w.Write(combatLoot is null ? 1 : 2);
+            w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
+            if (combatLoot is not null)
+            {
+                byte[] combat = Region(c => { c.Write(1); WriteItems(c, "MelvorBase:CombatItemGained", combatLoot); });
+                w.Write("MelvorBase:Combat"); w.Write(combat.Length); w.Write(combat);
+            }
             w.Write(new byte[16]); // trailing global state, ignored
         });
         var outMs = new MemoryStream();
@@ -296,59 +321,10 @@ public class FormatTests
         finally { File.Delete(path); }
     }
 
-    /// <summary>
-    /// A version-31 save whose Bank has a Statistics component holding the per-item "Times Opened"
-    /// statistic (<paramref name="opened"/>), laid out exactly like StatisticsComponent.WriteTo:
-    /// simple stats, then item stats { id, region { count, { double value, string objectId } } }, then
-    /// currency stats.
-    /// </summary>
-    private static byte[] SyntheticOpenedSave(IReadOnlyDictionary<string, double> opened)
-    {
-        static byte[] Region(Action<BinaryWriter> body)
-        {
-            var ms = new MemoryStream();
-            body(new BinaryWriter(ms, Encoding.UTF8));
-            return ms.ToArray();
-        }
-        byte[] stats = Region(w =>
-        {
-            w.Write(0); // simple statistics
-            w.Write(1); // one item-statistic block
-            w.Write("MelvorBase:BankItemOpened");
-            byte[] region = Region(w2 =>
-            {
-                w2.Write(opened.Count);
-                foreach (var (item, count) in opened) { w2.Write(count); w2.Write(item); }
-            });
-            w.Write(region.Length);
-            w.Write(region);
-            w.Write(0); // currency statistics
-        });
-        byte[] bankEntity = Region(w =>
-        {
-            w.Write(1); w.Write("Statistics"); w.Write(stats.Length); w.Write(stats);
-        });
-        byte[] raw = Region(w =>
-        {
-            w.Write(31);
-            w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
-            w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
-            w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
-            w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
-            w.Write(1); w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
-            w.Write(new byte[16]); // trailing global state, ignored
-        });
-        var outMs = new MemoryStream();
-        var brotli = new BrotliStream(outMs, CompressionLevel.Optimal);
-        brotli.Write(raw);
-        brotli.Flush(); // like the game: flushed, never disposed, so no end marker
-        return outMs.ToArray();
-    }
-
     [Fact]
     public void ReadOpenedItems_reads_per_item_opened_counts()
     {
-        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticOpenedSave(new Dictionary<string, double>
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticSave(opened: new Dictionary<string, double>
         {
             ["MelvorBase:Geode"] = 3,
             ["MelvorBase:BirdNest"] = 17,

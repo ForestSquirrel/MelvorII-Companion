@@ -8,11 +8,12 @@ using static Melvor.Calc.ActionCtx;
 
 namespace Melvor.Host;
 
-/// <summary>A named skill, combat level or Slayer assignment task. Both progress and target come from the game.</summary>
+/// <summary>A named Guild task with an absolute counter or condition supplied by the game.</summary>
 public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill, string Category, int Points,
     string Label, string Unit, string Rule, double Progress, double Max, string? Unavailable, string? Setup = null, ObjectRefDto? Master = null)
 {
     public bool Combat => WorldCombat.IsTraining(Key);
+    public ObjectRefDto? CombatItem { get; init; }
 }
 
 internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadOnlySet<string>? Rows = null)
@@ -24,6 +25,7 @@ internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadO
         return work.Measure switch
         {
             GuildMeasure.Assignments => new SlayerGoal(work.Subject!, SlayerMeasure.Tasks, work.Max) { Work = work },
+            GuildMeasure.CombatLoot => new WorldGoal.Made(work.Subject!, left) { Work = work },
             GuildMeasure.Level when work.Key == "slayer" && master is not null =>
                 new SlayerGoal(master, SlayerMeasure.Level, ExperienceTable.XpForLevel((int)work.Max)) { Work = work },
             GuildMeasure.Level => new WorldGoal.Xp(work.Subject!, ExperienceTable.XpForLevel((int)work.Max)) { Work = work },
@@ -79,7 +81,9 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         }
         if (work.Key == "slayer" && !w.SlayerTasks.Values.Any(t => t.EnemyId is not null && t.Progress < t.Length))
             return "Get a Slayer assignment first.";
-        if (work.Measure == GuildMeasure.Level) return null;
+        // Enemy access and drop rates are checked by the combat job. Opening
+        // the picker must not launch simulations for every possible enemy.
+        if (work.Measure is GuildMeasure.Level or GuildMeasure.CombatLoot) return null;
         var rows = task.Goal(w).Rows(work.Measure == GuildMeasure.Bait ? baited : rates, w, work.Key);
         if (rows.Any(r => r.Unlocked && work.Rate(r) > 0)) return null;
         if (rows.Any(r => r.Unlocked)) return "No credit with the current setup. Plan to check available upgrades.";
@@ -91,7 +95,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     public SkillTask Resolve(WorldSnapshot world, WorldPlanRequestDto req)
     {
         if (req.TaskId is null || !_tasks.Value.TryGetValue(req.TaskId, out var task))
-            throw new InvalidOperationException("Choose a skill, combat level or Slayer Guild task.");
+            throw new InvalidOperationException("Choose a Guild task for skilling, levels, Slayer or combat loot.");
         if (req.SecondTaskId is not null || req.SecondFight is not null || req.Then is not null || req.Goals is not null ||
             (req.MasterId is not null && task.Work is not { Key: "slayer", Measure: GuildMeasure.Level }) ||
             req.Skill is not null || req.TargetLevel is not null || req.Item is not null || req.Quantity is not null ||
@@ -122,7 +126,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                 // Combat event goals use the separate enemy / pairing catalogue.
                 if (combat && (!task.Json.TryGetProperty("ConditionGoal", out var condition) ||
                     condition.ValueKind != JsonValueKind.Object ||
-                    Str(condition, "Type") is not ("MelvorBase:Level" or "MelvorBase:SlayerMasterStatistic"))) continue;
+                    !SupportedCombatCondition(key, Str(condition, "Type")))) continue;
                 var info = new WorldSkillTaskDto(task.Id, key, skillRef,
                     Str(task.Json, "Category") is { } cat ? lk.NameOf("MasteryGuildCategory", cat) : "",
                     mastery.BasePoints(task), mastery.TaskLabel(task), "", "", 0, 0, null);
@@ -131,6 +135,14 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         }
         return result;
     }
+
+    private static bool SupportedCombatCondition(string key, string? type) => type switch
+    {
+        "MelvorBase:Level" => true,
+        "MelvorBase:SlayerMasterStatistic" => key == "slayer",
+        "MelvorBase:ItemStatistic" => key == "prayer",
+        _ => false,
+    };
 
     private static SkillTask Compile(Lookups lk, WorldSkillTaskDto info, JsonElement task, GuildTaskCounter? counter,
         List<GameObject> recipes, IReadOnlyDictionary<string, double> values)
@@ -161,6 +173,13 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         {
             var stat = Str(d, "Statistic");
             string StatKey(string id) => stat + WorldSnapshot.StatisticKeySeparator + id;
+            if (info.Key == "prayer" && type == "MelvorBase:ItemStatistic" &&
+                stat == WorldCombat.GainedStat && Str(d, "Item") is { } drop && data.Get("Item", drop) is not null)
+            {
+                info = info with { CombatItem = lk.Ref("Item", drop) };
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.CombatLoot, Num(d, "Value"))
+                    { Subject = drop, Statistic = StatKey(drop) });
+            }
             if (type == "MelvorBase:SlayerMasterStatistic" && info.Key == "slayer" &&
                 stat == "MelvorBase:SlayerMasterTasksCompleted" && Str(d, "Master") is { } master &&
                 data.Get("SlayerMaster", master) is not null)
@@ -265,6 +284,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         GuildMeasure.Products => ("items", "Earn credit for each primary item produced, including extra quantities and doubling."),
         GuildMeasure.Steps => ("steps", "Completing the recipe credits its base step count, including steps skipped."),
         GuildMeasure.ItemGained => ("items", $"Only items gained through {skill} count. Existing stock, purchases and other skills give no credit."),
+        GuildMeasure.CombatLoot => ("items", "Only combat loot counts. Each item in a stack gives credit, even if you later use or sell it."),
         GuildMeasure.Value => ("GP", $"Earn the base sale value of items gained through {skill}. Keep the items. Coins earned directly give no credit."),
         GuildMeasure.Preserved => ("ingredients", "Preserving ingredients gives credit for the recipe’s base quantities. Buying or gathering them gives none."),
         GuildMeasure.Skipped => ("skips", "Each step skipped while more than one step remains counts once."),

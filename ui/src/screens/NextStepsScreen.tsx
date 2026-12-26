@@ -359,7 +359,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           </div>
           {tab === "task" && (
             <div className="segmented" role="radiogroup" aria-label="Guild task type" data-help="next.guildType">
-              {([["task", "Fights"], ["skilltask", "Skilling"], ["levels", "Combat levels & Slayer"]] as const).map(([v, label]) => (
+              {([["task", "Fights"], ["skilltask", "Skilling"], ["levels", "Levels, Slayer & loot"]] as const).map(([v, label]) => (
                 <button key={v} type="button" role="radio" aria-checked={guildGroup === v}
                   className={guildGroup === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
                   onClick={() => {
@@ -592,7 +592,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             : "Comparing owned gear and supplies for assigned enemies…"]} />
         ) : asked?.mode === "kills" || asked?.mode === "task" ? (
           <BusyBar key="enemy" messages={["Checking owned loadouts and the supplies they need…"]} />
-        ) : asked?.mode === "drops" ? (
+        ) : asked?.mode === "drops" || (asked?.mode === "skilltask" && skillTask?.combatItem) ? (
           <BusyBar key="loot" messages={["Comparing drop chances, stack sizes and time to gather supplies…"]} />
         ) : <BusyBar key="search" messages={BUSY} />)}
         {job.error ? <p className="empty-inline">{job.error}</p> : null}
@@ -751,15 +751,17 @@ function FightDetails({ fight, measure, goals, changes }: {
 function PlanView({ request, result, since, saved }: { request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean }) {
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
-  const loot = result.mode === "drops" || result.stretches.some((s) => s.loot);
+  const skillTask = result.production?.guild;
+  const directLoot = result.mode === "drops" || !!skillTask?.combatItem;
+  const loot = directLoot || result.stretches.some((s) => s.loot);
   const outlook = result.lootForecast;
   const theft = result.stretches.some((s) => s.production?.rolledItem);
-  const lootSpent = result.mode === "drops" ? result.stretches.reduce((total, { loot: fight }) =>
+  const lootSpent = directLoot ? result.stretches.reduce((total, { loot: fight }) =>
     total + (fight?.supplies.find((s) => s.item.id === fight.target.item.id)?.quantity ?? 0), 0) : 0;
   const unavailable = outlook?.samples === 0;
   const slayer = result.slayer;
   const combat = result.mode === "kills" || result.mode === "task" || !!slayer;
-  const training = (result.mode === "goal" || (!slayer && result.production?.guild?.combat) || !goal) && result.stretches.some((s) => s.fight?.loadout);
+  const training = (result.mode === "goal" || (!slayer && !directLoot && skillTask?.combat) || !goal) && result.stretches.some((s) => s.fight?.loadout);
   const battleGoals = result.referenceGoals?.some((g) => g.combatXpPerHour != null);
   const gearChanges = useMemo(() => {
     let previous: WorldFight["loadout"];
@@ -771,7 +773,6 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
     });
   }, [training, result.stretches]);
   const guild = result.guildTask;
-  const skillTask = result.production?.guild;
   const pair = result.combatPair ?? result.guildPair;
   const pairGoals = result.combatPair?.goals ?? result.guildPair?.tasks.map(guildGoal);
   const completeCount = pairGoals?.filter((g) => g.progress >= g.max).length ?? 0;
@@ -813,7 +814,8 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && "Inputs are free. "}
-          {result.stretches.length > 0 && (skillTask?.unit === "levels" ? "The estimate includes XP as your levels change." : outlook
+          {directLoot && result.quantity ? `Collect ${formatNumber(result.quantity)} × ${result.skillName} in combat.`
+            : result.stretches.length > 0 && (skillTask?.unit === "levels" ? "The estimate includes XP as your levels change." : outlook
             ? "The timeline counts whole actions and the actual target stacks in this example."
             : "The timeline counts whole actions. Material quantities are averages.")}
         </p>}

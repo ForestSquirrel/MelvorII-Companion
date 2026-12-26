@@ -337,6 +337,37 @@ public partial class CombatDropTests
     }
 
     [Fact]
+    public void A_Prayer_task_reprices_from_the_absolute_counter_even_when_the_save_moves_back()
+    {
+        var d = new CombatDrop("hide", [(2, 1.0 / 41)]);
+        var rates = new PlanRatesWorld(new Rates(Bare with { Gives = D(("hide", d.Mean * 10)) }));
+        var fight = Assert.Single(rates.Rows(Start(), Key));
+        var work = new GuildWork("guild", "prayer", GuildMeasure.CombatLoot, 105)
+            { Subject = "hide", Statistic = "MelvorBase:CombatItemGained|hide" };
+        var tracker = new PlanTracker(rates, new AnyUpgrades(), Key, new WorldGoal.Made("hide", 5) { Work = work },
+            new RunnablePolicy(), new TrackerOptions
+            {
+                Fight = (_, _) => new ObservedFight(fight, null, 0, 0),
+                Search = new SearchOptions { MaxDepth = 0, Odds = new Rolls(d), Luck = LuckLevel.Practical },
+            });
+        static Observation At(int h, int found, int bank)
+        {
+            var obs = Gathering(h, found);
+            return obs with { World = obs.World with { Bank = obs.World.Bank.SetItem("hide", new Flow(bank)) } };
+        }
+        double Wait(int left) => d.Wait(left)!.Quantile(0.84) / 10.0;
+        Assert.Equal(Wait(5), tracker.Start(At(0, 100, 0)).PlanHours, 8);
+        Assert.Equal(Wait(5), tracker.Observe(At(1, 100, 200)).PlanHours, 8);
+        Assert.Equal(Wait(3), tracker.Observe(At(2, 102, 0)).PlanHours, 8);
+        Assert.Equal(102, tracker.GuildDone);
+        Assert.Equal(Wait(7), tracker.Observe(At(3, 98, 0)).PlanHours, 8);
+        Assert.Equal(98, tracker.GuildDone);
+        Assert.Equal(0, tracker.Observe(At(4, 106, 0)).PlanHours);
+        Assert.Equal(105, tracker.GuildDone);
+        Assert.True(tracker.Complete);
+    }
+
+    [Fact]
     public void A_full_fork_budget_still_pays_whole_stacks_instead_of_mean_loot()
     {
         var d = new CombatDrop("hide", [(10, 0.125)]);

@@ -2172,6 +2172,7 @@ export interface WorldSkillTask {
   id: string;
   combat: boolean;
   master?: ObjectRef;
+  combatItem?: ObjectRef;
   key: string;
   skill: ObjectRef;
   category: string;

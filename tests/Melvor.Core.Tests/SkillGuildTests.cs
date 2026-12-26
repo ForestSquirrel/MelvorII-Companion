@@ -317,15 +317,16 @@ public class SkillGuildTests
     }
 
     [GameDataFact]
-    public void The_combat_progress_catalogue_reads_attached_levels_and_completed_assignments_by_master()
+    public void The_combat_progress_catalogue_reads_attached_levels_assignments_and_Prayer_loot()
     {
         var catalogue = Catalogue();
         var guild = new MasteryGuild(TestEnv.Data);
         var tasks = WorldCombat.Skills.SelectMany(s =>
             guild.AnalyzeSkill(s.Entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks)
             .Where(t => catalogue.Supports(t.TaskId)).ToList();
-        Assert.Equal(84, tasks.Count);
+        Assert.Equal(118, tasks.Count);
         int levels = 0, counts = 0;
+        var drops = new List<string>();
         foreach (var t in tasks)
         {
             var task = catalogue.Resolve(Start, new("skilltask", TaskId: t.TaskId));
@@ -342,6 +343,15 @@ public class SkillGuildTests
                 Assert.Equal(SlayerGoal.CompletedKey(master.Id), goal.Work!.Statistic);
                 counts++;
             }
+            else if (task.Info.CombatItem is { } item)
+            {
+                var goal = Assert.IsType<WorldGoal.Made>(task.Goal(Start));
+                Assert.Equal("prayer", task.Info.Key);
+                Assert.Equal(item.Id, goal.Item);
+                Assert.Equal(task.Info.Max, goal.Quantity);
+                Assert.Equal($"MelvorBase:CombatItemGained|{item.Id}", goal.Work!.Statistic);
+                drops.Add(item.Id);
+            }
             else
             {
                 var goal = Assert.IsType<WorldGoal.Xp>(task.Goal(Start));
@@ -352,7 +362,37 @@ public class SkillGuildTests
         }
         Assert.Equal(48, levels);
         Assert.Equal(36, counts);
+        Assert.Equal(34, drops.Count);
+        Assert.Equal(9, drops.Distinct().Count());
         Assert.Equal("1 task for Feriken", catalogue.Resolve(Start, Request("SlayerTask26")).Info.Label);
+    }
+
+    [GameDataFact]
+    public void Prayer_loot_uses_all_time_combat_gains_and_rejects_replacing_the_item_or_target()
+    {
+        const string log = "MelvorBase:BlessedLog", stat = "MelvorBase:CombatItemGained|" + log;
+        var world = Start with
+        {
+            Bank = Start.Bank.Add(log, new Flow(5000)),
+            Statistics = Start.Statistics.Add(stat, 2810).Add("MelvorBase:WoodcuttingItemGained|" + log, 4000)
+                .Add("MelvorBase:CombatItemGained|MelvorBase:BlessedOakLog", 6000),
+        };
+        var cat = Catalogue();
+        var req = Request("PrayerTask113");
+        var task = cat.Resolve(world, req);
+        Assert.Equal(2810, task.Info.Progress);
+        Assert.Equal(3000, task.Info.Max);
+        Assert.Equal(log, task.Info.CombatItem!.Id);
+        var goal = Assert.IsType<WorldGoal.Made>(task.Goal(world));
+        Assert.Equal(190, goal.Quantity);
+        Assert.Equal(task.Info.Progress, WorldCombat.Gained(world, goal.Item));
+        var after = world with { Statistics = world.Statistics.SetItem(stat, 3002), Bank = Start.Bank };
+        var done = cat.Resolve(after, req);
+        Assert.Equal(3000, done.Info.Progress);
+        Assert.Equal(0, done.Work!.Left(after));
+        foreach (var bad in new[] { req with { Item = log }, req with { Quantity = 10 }, req with { MasterId = "MelvorBase:Kuren" },
+            req with { FromScratch = true }, req with { Enemy = "MelvorBase:Treant" }, req with { Rows = ["logs"] } })
+            Assert.Throws<InvalidOperationException>(() => cat.Resolve(world, bad));
     }
 
     [GameDataFact]

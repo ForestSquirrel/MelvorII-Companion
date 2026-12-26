@@ -20,7 +20,7 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, combat }: {
     .sort((a, b) => rank(a) - rank(b) || a.skill.name.localeCompare(b.skill.name)
       || b.progress / b.max - a.progress / a.max || a.points - b.points)
     .map((t) => ({
-      id: t.id, name: t.label, icon: t.skill.icon, dim: !!t.unavailable || !!t.setup,
+      id: t.id, name: t.label, icon: t.combatItem?.icon ?? t.skill.icon, dim: !!t.unavailable || !!t.setup,
       group: [t.skill.name, `${t.skill.name} · Check setup`, `${t.skill.name} · Unavailable`][rank(t)],
       sub: `${t.skill.name} · ${t.category} · +${t.points} ${t.points === 1 ? "pt" : "pts"} · ${progress(t)}`
         + (t.unavailable ? " · Unavailable" : t.setup ? " · Check setup" : ""),
@@ -37,7 +37,7 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, combat }: {
       <div className="field field--inline next-guild-task" data-help="next.skillTask">
         <span className="field-label">Task</span>
         <IconPicker value={value} options={options} onChange={onChange} disabled={!options.length}
-          placeholder={loading && !tasks ? "Reading tasks…" : combat ? "Pick a level or Slayer task" : "Pick an unfinished skilling task"} />
+          placeholder={loading && !tasks ? "Reading tasks…" : combat ? "Pick a level, Slayer or loot task" : "Pick an unfinished skilling task"} />
       </div>
     </div>
   );
@@ -47,7 +47,7 @@ export function SkillTaskHint({ task, chosen, error, loading, count }: {
   task?: WorldSkillTask; chosen?: string; error?: string; loading: boolean; count?: number;
 }) {
   const remaining = task ? task.max - task.progress : 0;
-  const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : "";
+  const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : task?.combatItem ? "item" : "";
   return (
     <div aria-live="polite">
       <p className="planner-hint">

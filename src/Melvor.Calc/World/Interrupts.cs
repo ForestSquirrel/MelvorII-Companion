@@ -325,6 +325,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         WorldGoal.Actions { Work: { } task } a => a with { Count = task.Left(w) },
         ProductGoal { Work: { } task } p => p with { Quantity = task.Left(w) },
+        WorldGoal.Made { Work: { } task } m => m with { Quantity = task.Left(w) },
         WorldGoal.Actions a when TargetKills is { } n => a with { Count = Math.Max(0, n - Count(w)) },
         WorldGoal.Actions a when Actions is { } progress => a with { Count = Math.Max(0, a.Count - progress.Done) },
         WorldGoal.Combat c => c.Remaining(Count(w)),

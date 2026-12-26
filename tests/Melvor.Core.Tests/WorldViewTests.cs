@@ -582,12 +582,45 @@ public class WorldViewTests(ITestOutputHelper output)
         }
     }
 
-    private static SaveWatcher SyntheticPlanner(out PlannerView planner)
+    [GameDataFact]
+    public void Prayer_combat_loot_imports_the_saved_count_and_preserves_tracking_on_a_completed_rerun()
+    {
+        const string bone = "MelvorBase:Bone", logs = "MelvorBase:BlessedLog", id = "MelvorBase:PrayerTask101";
+        var stats = new Dictionary<string, double> { [bone] = 241, [logs] = 3010 };
+        using var watch = SyntheticPlanner(out _, FormatTests.SyntheticSave(combatLoot: stats));
+        var (w, _) = Setup(out _, source: watch);
+        var option = Assert.Single(w.SkillTasks(), t => t.Id == id);
+        Assert.Equal(241, option.Progress);
+        Assert.Equal(bone, option.CombatItem!.Id);
+        var req = new WorldPlanRequestDto("skilltask", TaskId: id, FreeInputs: true);
+        var plan = Wait(w, w.Start(req));
+        Assert.True(plan.Reached, plan.OutOfReach);
+        Assert.Equal("skilltask", plan.Mode);
+        Assert.Equal(option, plan.Production!.Guild);
+        Assert.Equal(9, plan.Quantity);
+        Assert.NotEmpty(plan.Stretches);
+        Assert.True(plan.Stretches.Sum(s => s.Loot?.Target.Quantity ?? 0) >= 9);
+        Assert.True(plan.Tracking);
+        var previous = w.Track();
+        Assert.Equal(9, previous.TargetDrops);
+        Assert.Equal(0, previous.DropsDone);
+        Assert.Equal(241, previous.Production!.Done);
+        Assert.Equal(250, previous.Production.Target);
+        Assert.Equal(plan.BestHours!.Value, previous.PlanHours!.Value, 6);
+        var done = Wait(w, w.Start(req with { TaskId = "MelvorBase:PrayerTask113" }));
+        Assert.True(done.Reached);
+        Assert.False(done.Tracking);
+        Assert.Empty(done.Stretches);
+        Assert.Equal(3000, done.Production!.Done);
+        Assert.Equal(previous, w.Track());
+    }
+
+    private static SaveWatcher SyntheticPlanner(out PlannerView planner, byte[]? save = null)
     {
         var path = Path.GetTempFileName();
         try
         {
-            File.WriteAllBytes(path, FormatTests.SyntheticSave());
+            File.WriteAllBytes(path, save ?? FormatTests.SyntheticSave());
             var watch = new SaveWatcher(() => path);
             try
             {

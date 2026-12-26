@@ -253,7 +253,7 @@ internal sealed partial class WorldView
         bool item = string.Equals(req.Mode, "item", StringComparison.OrdinalIgnoreCase);
         bool production = item || string.Equals(req.Mode, "actions", StringComparison.OrdinalIgnoreCase);
         if (production) ValidateProduction(req, item);
-        if (skillTask is { } named)
+        if (skillTask is { Info.CombatItem: null } named)
         {
             production = named.Work!.Measure != GuildMeasure.Level;
             req = req with { Skill = named.Info.Key, TargetLevel = production ? null : (int)named.Info.Max };
@@ -263,9 +263,10 @@ internal sealed partial class WorldView
             ? tasks.Resolve(world, req) : null;
         var fight = task?.Goal ?? (pair is null && string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase)
             ? new WorldGoal.Combat(EnemyTarget(lk.Data, req)) : null);
-        bool drops = string.Equals(req.Mode, "drops", StringComparison.OrdinalIgnoreCase);
-        if (drops && (req.Item is null || !planner.CombatDropItems.Contains(req.Item))) throw new InvalidOperationException($"Unknown combat drop \"{req.Item}\".");
-        if (drops && !(req.Quantity is >= 1)) throw new InvalidOperationException("A combat drop goal needs a positive quantity.");
+        bool manualDrop = string.Equals(req.Mode, "drops", StringComparison.OrdinalIgnoreCase);
+        if (manualDrop && (req.Item is null || !planner.CombatDropItems.Contains(req.Item))) throw new InvalidOperationException($"Unknown combat drop \"{req.Item}\".");
+        if (manualDrop && !(req.Quantity is >= 1)) throw new InvalidOperationException("A combat drop goal needs a positive quantity.");
+        bool drops = manualDrop || skillTask?.Info.CombatItem is not null;
         if (!advance && !production && fight is null && pair is null && !drops && (req.Skill is null || LevelEntity(req.Skill) is null))
             throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
         if (advance)
@@ -322,7 +323,7 @@ internal sealed partial class WorldView
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             var result = production ? Production(save, world, rates, shop, req, item, report, cancel, skillTask)
                 : advance ? Advance(save, world, rates, shop, req, cancel)
-                : fight is not null || drops ? CombatGoal(save, world, rates, shop, req, fight, task?.Info, report, cancel)
+                : fight is not null || drops ? CombatGoal(save, world, rates, shop, req, fight, task?.Info, skillTask, report, cancel)
                 : Goal(save, world, rates, shop, req, report, cancel, skillTask);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, result with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
@@ -514,14 +515,16 @@ internal sealed partial class WorldView
 
     /// <summary>Fight for a Guild task, a manual target, or combat drops.</summary>
     private WorldPlanResultDto CombatGoal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
-        WorldGoal.Combat? fight, WorldGuildTaskDto? task, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
+        WorldGoal.Combat? fight, WorldGuildTaskDto? task, SkillTask? lootTask, Action<JobStatusDto<WorldPlanResultDto>> report,
+        CancellationToken cancel)
     {
-        bool drops = fight is null;
+        WorldGoal goal = fight is not null ? fight : lootTask?.Goal(world) ?? new WorldGoal.Made(req.Item!, req.Quantity!.Value);
+        var drop = goal as WorldGoal.Made;
         string key = task is not null ? WorldCombat.TaskPrefix + task.Id
-            : drops ? WorldCombat.DropPrefix + req.Item : WorldCombat.EnemyPrefix + req.Enemy;
-        WorldGoal goal = fight is null ? new WorldGoal.Made(req.Item!, req.Quantity!.Value) : fight;
+            : drop is not null ? WorldCombat.DropPrefix + drop.Item : WorldCombat.EnemyPrefix + req.Enemy;
+        var production = lootTask is null ? null : TaskInfo(lootTask);
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
-        if (drops) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
+        if (drop is not null) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
         var rows = fight is null ? null : goal.Rows(rates, world, key);
         if (rows is not null) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
         var policy = new RunnablePolicy(opts.Loop.IsFree);
@@ -529,13 +532,13 @@ internal sealed partial class WorldView
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
         var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts, rows?.Count ?? 12);
-        if (drops) (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
+        if (drop is not null) (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
         else s = HorizonSearch.IncludeAlternatives(s, alts);
         if (rows is not null) alts = WithGear(alts, rows);
         bool reached = double.IsFinite(s.BestScore);
         double best = reached ? s.BestScore : double.NaN;
         var timeline = s.Timeline;
-        var e = task is not null ? task.Skill with { Name = tasks.Name(task.Id) } : drops ? lk.Ref("Item", req.Item!) : EnemyRef(req.Enemy!);
+        var e = task is not null ? task.Skill with { Name = tasks.Name(task.Id) } : drop is not null ? lk.Ref("Item", drop.Item) : EnemyRef(req.Enemy!);
         var target = fight?.Target;
         string? outOfReach = reached ? null
             : s.Tree is { LootIncomplete: true } ? LootLimit
@@ -552,16 +555,18 @@ internal sealed partial class WorldView
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
         var combat = fight is null ? null : Describe(lk, fight);
         cancel.ThrowIfCancellationRequested();
-        bool tracking = reached && combat?.TrackingNote is null && Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel, s.Tree);
+        bool tracking = reached && combat?.TrackingNote is null &&
+            Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel, s.Tree, production: production);
         var confidence = reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null;
         bool incomplete = s.Tree is { LootIncomplete: true };
-        return new WorldPlanResultDto(task is not null ? "task" : drops ? "drops" : "kills", key, e.Name, e.Icon, null, null, null,
+        string mode = lootTask is not null ? "skilltask" : task is not null ? "task" : drop is not null ? "drops" : "kills";
+        return new WorldPlanResultDto(mode, key, e.Name, e.Icon, null, null, null,
             double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
             incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, tracking)
-            { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drops ? req.Quantity : null,
-                Combat = combat, GuildTask = task, LootForecast = LootOutlook(s) };
+            { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drop is null ? null : (int)Math.Ceiling(drop.Quantity),
+                Combat = combat, GuildTask = task, LootForecast = LootOutlook(s), Production = production };
     }
 
     private WorldPlanResultDto PlanPair(SaveFile save, WorldSnapshot world, WorldPlanRequestDto req, CombatPair pair,

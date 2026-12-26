@@ -41,6 +41,7 @@ public static class WorldCombat
     internal const string Hitpoints = "MelvorBase:Hitpoints";
     internal const string DamageStat = CombatFight.Entity + "DamageDealtToEnemy";
     internal const string EvadeStat = CombatFight.Entity + "EvadedEnemy";
+    public const string GainedStat = CombatFight.Entity + "ItemGained";
 
     /// <summary>Lifetime kills of a particular enemy, including kills before the current plan.</summary>
     public static double Kills(WorldSnapshot w, string enemy) =>
@@ -64,7 +65,7 @@ public static class WorldCombat
 
     /// <summary>Lifetime combat loot, including items spent since they dropped. The counter spans all enemies.</summary>
     public static double Gained(WorldSnapshot w, string item) =>
-        w.Statistics.GetValueOrDefault(CombatFight.Entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item);
+        w.Statistics.GetValueOrDefault(GainedStat + WorldSnapshot.StatisticKeySeparator + item);
 
     public static bool IsTarget(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ||
         key.StartsWith(TaskPrefix, StringComparison.Ordinal) || key.StartsWith(PairPrefix, StringComparison.Ordinal) ||
