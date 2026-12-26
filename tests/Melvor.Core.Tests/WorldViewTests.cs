@@ -588,10 +588,11 @@ public class WorldViewTests(ITestOutputHelper output)
         try
         {
             File.WriteAllBytes(path, FormatTests.SyntheticSave());
-            var watch = new SaveWatcher(() => path, TimeSpan.FromHours(1));
+            var watch = new SaveWatcher(() => path);
             try
             {
-                Assert.True(SpinWait.SpinUntil(() => { watch.Poll(); return watch.Current is not null; }, TimeSpan.FromSeconds(5)), watch.Error);
+                watch.Poll();
+                Assert.NotNull(watch.Current);
                 Setup(out planner, source: watch);
                 return watch;
             }
@@ -651,7 +652,7 @@ public class WorldViewTests(ITestOutputHelper output)
         var save = watch.Current!;
         var actual = new MasteryGuild(lk.Data).Analyze(save, new PlayerState(save, lk.Data))
             .Where(s => skills.Contains(s.Skill)).SelectMany(s => s.Tasks).ToList();
-        var tasks = w.SkillTasks().ToDictionary(t => t.Id);
+        var tasks = w.SkillTasks().Where(t => !t.Combat).ToDictionary(t => t.Id);
         Assert.Equal(actual.Count(t => t.Complete != true), tasks.Count);
         foreach (var t in actual.Where(t => t.Complete != true))
         {

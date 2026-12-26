@@ -564,4 +564,28 @@ public class SlayerLoopTests
         Assert.Contains(pools[A].Entries, e => e.Enemy == Enemy);
         Assert.DoesNotContain(pools[A].Entries, e => e.Enemy == "MelvorBase:BlackSlime");
     }
+
+    [Fact]
+    public void Guild_progress_only_advances_for_completed_assignments_at_the_requested_master()
+    {
+        var w = Start(2, 1);
+        var work = new GuildWork("guild", "slayer", GuildMeasure.Assignments, 11)
+            { Statistic = SlayerGoal.CompletedKey(A), Subject = A };
+        var goal = Tasks(2) with { Work = work };
+        var tracker = Tracker(goal);
+        tracker.Start(At(w, 0));
+        Assert.Equal(9, tracker.GuildDone);
+        var elsewhere = w with { Statistics = w.Statistics.SetItem(SlayerGoal.CompletedKey(B), 12) };
+        tracker.Observe(At(elsewhere, 1));
+        Assert.Equal(9, tracker.GuildDone);
+        Assert.False(tracker.Complete);
+        var later = elsewhere with { Statistics = elsewhere.Statistics.SetItem(SlayerGoal.CompletedKey(A), 10) };
+        tracker.Observe(At(later, 3));
+        Assert.Equal(10, tracker.GuildDone);
+        Assert.False(tracker.Complete);
+        later = later with { Statistics = later.Statistics.SetItem(SlayerGoal.CompletedKey(A), 13) };
+        Assert.Equal(0, tracker.Observe(At(later, 9)).PlanHours);
+        Assert.True(tracker.Complete);
+        Assert.Equal(11, tracker.GuildDone);
+    }
 }

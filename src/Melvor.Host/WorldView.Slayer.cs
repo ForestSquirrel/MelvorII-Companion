@@ -69,17 +69,33 @@ internal sealed partial class WorldView
     private WorldSlayerGainDto SlayerGain(SlayerGain gain) => new(gain.PaidKills, gain.Coins,
         gain.Progress.Select(kv => new WorldSlayerCreditDto(MasterRef(kv.Key), kv.Value)).ToList());
 
-    private JobStatusDto<WorldPlanResultDto> StartSlayer(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req)
+    private JobStatusDto<WorldPlanResultDto> StartSlayer(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req, SkillTask? task = null)
     {
         var pools = SimView.AssignmentPools(lk.Data, w);
+        if (task is not null)
+        {
+            // A completed-task statistic fixes the master. For a level goal
+            // use the player's choice, defaulting to the nearest open draw.
+            string? chosen = task.Info.Master?.Id ?? req.MasterId ?? pools.Values
+                .Where(p => w.SlayerTasks.GetValueOrDefault(p.Master) is { EnemyId: not null } a && a.Progress < a.Length &&
+                    p.First(a.EnemyId)?.Locked != true)
+                .MinBy(p => w.SlayerTasks[p.Master].Length - w.SlayerTasks[p.Master].Progress)?.Master;
+            req = req with { TaskId = null, MasterId = chosen, TargetLevel = task.Info.Master is null ? (int)task.Info.Max : null };
+        }
         if (req.MasterId is not { } master || !pools.TryGetValue(master, out var pool)
             || w.SlayerTasks.GetValueOrDefault(master) is not { EnemyId: not null } t || t.Progress >= t.Length)
-            throw new InvalidOperationException("Choose a master with an active Slayer assignment.");
+        {
+            if (task is null) throw new InvalidOperationException("Choose a master with an active Slayer assignment.");
+            string why = task.Info.Master is { } fixedMaster ? $"Get an assignment from {fixedMaster.Name} first."
+                : "Choose a Slayer master with an active assignment.";
+            return _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, 1, 0, 0, false, null, null), (_, _, _) =>
+                new("", "done", 1, 1, 1, 0, true, null, NoTaskRun(w, task, false, why))).Status();
+        }
         if (req.Skill is not null || req.TaskId is not null || req.SecondTaskId is not null || req.SecondFight is not null ||
             req.Enemy is not null || req.Kills is not null || req.MinHit is not null || req.Style is not null || req.Stance is not null ||
             req.Item is not null || req.Quantity is not null || req.Then is { Count: > 0 })
             throw new InvalidOperationException("A Slayer plan follows the chosen master’s assignments. Other targets and combat restrictions cannot be combined with it.");
-        var goal = req.Measure switch
+        var goal = task is not null ? (SlayerGoal)task.Goal(w, master) : req.Measure switch
         {
             "tasks" or null when req.TargetLevel is null && (req.Count is null or > 0) =>
                 new SlayerGoal(master, SlayerMeasure.Tasks, w.Statistics.GetValueOrDefault(SlayerGoal.CompletedKey(master)) + (req.Count ?? 1)),
@@ -122,12 +138,14 @@ internal sealed partial class WorldView
                 : completed is not null && pool.Entries.Count == 0 ? "This master has no available enemies to draw next."
                 : "No usable fight or supply route was found for this assignment.";
             cancel.ThrowIfCancellationRequested();
+            var info = task is null ? null : TaskInfo(task);
             bool tracking = forecast.Reached && !goal.Met(w) && Follow(save, w, rates, new AnyUpgrades(), goal.Key, goal, req.TargetLevel,
-                new RunnablePolicy(options.Loop.IsFree), options, [], cancel, forecast: forecast);
-            var result = new WorldPlanResultDto("slayer", goal.Key, SlayerName(status), status.Assignment.Master.Icon, status.Level,
+                new RunnablePolicy(options.Loop.IsFree), options, [], cancel, forecast: forecast, production: info);
+            var result = new WorldPlanResultDto(task is null ? "slayer" : "skilltask", goal.Key,
+                task?.Info.Skill.Name ?? SlayerName(status), status.Assignment.Master.Icon, status.Level,
                 req.TargetLevel, null, null, forecast.Reached ? forecast.Hours : null, 0, forecast.Reached,
                 NextOf(run, goal.Key), [.. steps.Take(preview)], [], [], [], why, null, null, null,
-                w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, tracking, Slayer: plan);
+                w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, tracking, Slayer: plan, Production: info);
             return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null, result);
         });
         return job.Status();

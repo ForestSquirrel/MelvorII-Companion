@@ -94,7 +94,11 @@ export function ItemInputs({ value, onChange, scratch }: {
 
 export function productTitle(goal: WorldProduction, progress = false): string {
   const count = `${progress ? `${formatNumber(goal.done)} / ` : ""}${formatNumber(goal.target)}`;
-  if (goal.guild) return `${goal.guild.skill.name} · ${goal.guild.label}${progress ? ` · ${count} ${goal.guild.unit}` : ""}`;
+  if (goal.guild) {
+    const { skill, label, unit } = goal.guild;
+    const name = label.startsWith(skill.name + " ") ? label : `${skill.name} · ${label}`;
+    return progress ? `${name} · ${count} ${unit}` : name;
+  }
   if (goal.item) return `${goal.fromScratch ? "Gain" : "Have"} ${count} × ${goal.name}`;
   if (progress) return `${goal.name} · ${goal.trackingNote ? "about " : ""}${count} actions`;
   return `${count} × ${goal.name}`;

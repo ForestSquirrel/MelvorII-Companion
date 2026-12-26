@@ -179,7 +179,7 @@ public sealed class Skills
                 ? $"{N(Str("Dungeon"), "Dungeon")} completed ×{V()}"
                 : $"{Humanize(Str("Statistic"))}: {N(Str("Dungeon"), "Dungeon")} ≥ {V()}",
             "SlayerMasterStatistic" => Str("Statistic") == "MelvorBase:SlayerMasterTasksCompleted"
-                ? $"{V()} tasks for {N(Str("Master"), "SlayerMaster")}"
+                ? $"{V()} {(Num("Value") == 1 ? "task" : "tasks")} for {N(Str("Master"), "SlayerMaster")}"
                 : $"{Humanize(Str("Statistic"))}: {N(Str("Master"), "SlayerMaster")} ≥ {V()}",
             "AgilityTechniqueLevel" => $"{N(Str("Technique"), "AgilityTechnique")} technique {Num("Level"):0}",
             "AstrologyMajorNodeUnlocked" => $"Astrology node {N(Str("MajorNode"), "AstrologyNode")} unlocked",

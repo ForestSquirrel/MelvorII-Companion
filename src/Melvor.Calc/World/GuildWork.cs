@@ -22,11 +22,11 @@ public sealed record GuildEvents
 public enum GuildMeasure
 {
     Action, Fish, Products, Steps, ItemGained, Value, Preserved, Skipped, Damage, Instant, Early,
-    FirstTry, Bait, Level, Technique, Techniques,
+    FirstTry, Bait, Level, Technique, Techniques, Assignments,
 }
 
 /// <summary>
-/// A single configured skilling task. Guild counters and keyed statistics are absolute on
+/// A single configured Guild task. Guild counters and keyed statistics are absolute on
 /// each save. The event loop estimates the remaining amount from qualifying actions only.
 /// </summary>
 public sealed record GuildWork(string Id, string Key, GuildMeasure Measure, double Max)

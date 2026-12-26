@@ -315,4 +315,74 @@ public class SkillGuildTests
         Assert.Equal(5, goal.Targets.Count);
         Assert.Equal(2 * target + 0.25, goal.RemainingXp(save));
     }
+
+    [GameDataFact]
+    public void The_combat_progress_catalogue_reads_attached_levels_and_completed_assignments_by_master()
+    {
+        var catalogue = Catalogue();
+        var guild = new MasteryGuild(TestEnv.Data);
+        var tasks = WorldCombat.Skills.SelectMany(s =>
+            guild.AnalyzeSkill(s.Entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks)
+            .Where(t => catalogue.Supports(t.TaskId)).ToList();
+        Assert.Equal(84, tasks.Count);
+        int levels = 0, counts = 0;
+        foreach (var t in tasks)
+        {
+            var task = catalogue.Resolve(Start, new("skilltask", TaskId: t.TaskId));
+            Assert.True(task.Info.Combat);
+            Assert.Equal(t.ConditionMax, task.Info.Max);
+            Assert.Equal(t.ConditionProgress, task.Info.Progress);
+            Assert.Equal(t.BasePoints, task.Info.Points);
+            if (task.Info.Master is { } master)
+            {
+                var goal = Assert.IsType<SlayerGoal>(task.Goal(Start));
+                Assert.Equal(SlayerMeasure.Tasks, goal.Measure);
+                Assert.Equal(master.Id, goal.Master);
+                Assert.Equal(task.Info.Max, goal.Target);
+                Assert.Equal(SlayerGoal.CompletedKey(master.Id), goal.Work!.Statistic);
+                counts++;
+            }
+            else
+            {
+                var goal = Assert.IsType<WorldGoal.Xp>(task.Goal(Start));
+                Assert.Equal(task.Info.Skill.Id, goal.Skill);
+                Assert.Equal(ExperienceTable.XpForLevel((int)task.Info.Max), goal.Total);
+                levels++;
+            }
+        }
+        Assert.Equal(48, levels);
+        Assert.Equal(36, counts);
+        Assert.Equal("1 task for Feriken", catalogue.Resolve(Start, Request("SlayerTask26")).Info.Label);
+    }
+
+    [GameDataFact]
+    public void A_Guild_target_is_absolute_and_only_a_Slayer_level_lets_the_player_choose_a_master()
+    {
+        var catalogue = Catalogue();
+        const string kuren = "MelvorBase:Kuren", other = "MelvorBase:Allevia";
+        var world = Start with
+        {
+            Xp = Start.Xp.Add("MelvorBase:Slayer", new Flow(ExperienceTable.XpForLevel(77))),
+            Statistics = Start.Statistics.Add(SlayerGoal.CompletedKey(kuren), 13).Add(SlayerGoal.CompletedKey(other), 90),
+        };
+        var task = catalogue.Resolve(world, Request("SlayerTask10"));
+        Assert.Equal(13, task.Info.Progress);
+        var goal = Assert.IsType<SlayerGoal>(task.Goal(world));
+        Assert.Equal(kuren, goal.Master);
+        Assert.Equal(20, goal.Target);
+        Assert.Equal(7, goal.Work!.Left(world));
+        Assert.False(goal.Met(world));
+        var after = world with { Statistics = world.Statistics.SetItem(SlayerGoal.CompletedKey(kuren), 23) };
+        Assert.True(goal.Met(after));
+        Assert.Equal(20, catalogue.Resolve(after, Request("SlayerTask10")).Info.Progress);
+        var level = catalogue.Resolve(world, Request("SlayerTask6") with { MasterId = other });
+        Assert.Equal(77, level.Info.Progress);
+        var training = Assert.IsType<SlayerGoal>(level.Goal(world, other));
+        Assert.Equal(SlayerMeasure.Level, training.Measure);
+        Assert.Equal(other, training.Master);
+        Assert.Equal(ExperienceTable.XpForLevel(80), training.Target);
+        foreach (var bad in new[] { Request("SlayerTask10") with { MasterId = other }, Request("AttackTask6") with { MasterId = kuren },
+            Request("SlayerTask10") with { Count = 5 }, Request("SlayerTask6") with { TargetLevel = 90 } })
+            Assert.Throws<InvalidOperationException>(() => catalogue.Resolve(world, bad));
+    }
 }

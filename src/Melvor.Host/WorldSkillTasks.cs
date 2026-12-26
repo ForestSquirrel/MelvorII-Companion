@@ -8,18 +8,24 @@ using static Melvor.Calc.ActionCtx;
 
 namespace Melvor.Host;
 
-/// <summary>A named skilling task. Both progress and target come from the game.</summary>
+/// <summary>A named skill, combat level or Slayer assignment task. Both progress and target come from the game.</summary>
 public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill, string Category, int Points,
-    string Label, string Unit, string Rule, double Progress, double Max, string? Unavailable, string? Setup = null);
+    string Label, string Unit, string Rule, double Progress, double Max, string? Unavailable, string? Setup = null, ObjectRefDto? Master = null)
+{
+    public bool Combat => WorldCombat.IsTraining(Key);
+}
 
 internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadOnlySet<string>? Rows = null)
 {
-    public WorldGoal Goal(WorldSnapshot w)
+    public WorldGoal Goal(WorldSnapshot w, string? master = null)
     {
         var work = Work ?? throw new InvalidOperationException(Info.Unavailable);
         double left = work.Left(w);
         return work.Measure switch
         {
+            GuildMeasure.Assignments => new SlayerGoal(work.Subject!, SlayerMeasure.Tasks, work.Max) { Work = work },
+            GuildMeasure.Level when work.Key == "slayer" && master is not null =>
+                new SlayerGoal(master, SlayerMeasure.Level, ExperienceTable.XpForLevel((int)work.Max)) { Work = work },
             GuildMeasure.Level => new WorldGoal.Xp(work.Subject!, ExperienceTable.XpForLevel((int)work.Max)) { Work = work },
             GuildMeasure.Technique => new WorldGoal.Technique(work.Subject!, MoreProgressReader.TechniqueXpFor((int)work.Max)) { Work = work },
             GuildMeasure.Techniques => new TechniqueSet(work.Units!) { Work = work },
@@ -64,7 +70,16 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     // and distinguish the opening equipment from an unsupported rule.
     private static string? Setup(SkillTask task, WorldSnapshot w, IWorldRates rates, IWorldRates baited)
     {
-        if (task.Work is not { } work || work.Measure == GuildMeasure.Level) return null;
+        if (task.Work is not { } work) return null;
+        if (task.Info.Master is { } master)
+        {
+            var assignment = w.SlayerTasks.GetValueOrDefault(master.Id);
+            return assignment?.EnemyId is not null && assignment.Progress < assignment.Length ? null
+                : $"Get an assignment from {master.Name} first.";
+        }
+        if (work.Key == "slayer" && !w.SlayerTasks.Values.Any(t => t.EnemyId is not null && t.Progress < t.Length))
+            return "Get a Slayer assignment first.";
+        if (work.Measure == GuildMeasure.Level) return null;
         var rows = task.Goal(w).Rows(work.Measure == GuildMeasure.Bait ? baited : rates, w, work.Key);
         if (rows.Any(r => r.Unlocked && work.Rate(r) > 0)) return null;
         if (rows.Any(r => r.Unlocked)) return "No credit with the current setup. Plan to check available upgrades.";
@@ -76,8 +91,9 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     public SkillTask Resolve(WorldSnapshot world, WorldPlanRequestDto req)
     {
         if (req.TaskId is null || !_tasks.Value.TryGetValue(req.TaskId, out var task))
-            throw new InvalidOperationException("Choose a skilling Mastery Guild task.");
+            throw new InvalidOperationException("Choose a skill, combat level or Slayer Guild task.");
         if (req.SecondTaskId is not null || req.SecondFight is not null || req.Then is not null || req.Goals is not null ||
+            (req.MasterId is not null && task.Work is not { Key: "slayer", Measure: GuildMeasure.Level }) ||
             req.Skill is not null || req.TargetLevel is not null || req.Item is not null || req.Quantity is not null ||
             req.Count is not null || req.Rows is not null || req.FromScratch || req.Enemy is not null || req.Kills is not null ||
             req.Measure is not null || req.MinHit is not null || req.Style is not null || req.Stance is not null || req.Hours is not null)
@@ -93,32 +109,40 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         foreach (var item in lk.Data.OfType("Item"))
             if (item.Json.TryGetProperty("SellsFor", out var sale) && Str(sale, "Currency") == "MelvorBase:GoldPieces")
                 values[item.Id] = Num(sale, "Quantity");
-        foreach (var (key, entity) in CalcView.SkillKeys)
+        foreach (var (key, entity) in CalcView.SkillKeys.Concat(WorldCombat.Skills))
         {
             if (key is "ranching" or "farming" || lk.Data.Get(GameData.EntityConfigType, entity) is not { } skill) continue;
             var tasks = MasteryView.Ids(skill, "MasteryGuildTasks").Select(id => lk.Data.Get("MasteryGuildTask", id)).OfType<GameObject>().ToList();
             var counters = MasteryGuild.GoalCounters(tasks);
-            var recipes = calc.SourceType(key) is { } source ? Recipes(lk.Data, lk.Skills, source, entity).ToList() : [];
+            bool combat = WorldCombat.IsTraining(key);
+            var recipes = !combat && calc.SourceType(key) is { } source ? Recipes(lk.Data, lk.Skills, source, entity).ToList() : [];
             var skillRef = new ObjectRefDto(entity, "Skill", Skills.Name(entity), Skills.Icon(entity));
             foreach (var task in tasks)
             {
+                // Combat event goals use the separate enemy / pairing catalogue.
+                if (combat && (!task.Json.TryGetProperty("ConditionGoal", out var condition) ||
+                    condition.ValueKind != JsonValueKind.Object ||
+                    Str(condition, "Type") is not ("MelvorBase:Level" or "MelvorBase:SlayerMasterStatistic"))) continue;
                 var info = new WorldSkillTaskDto(task.Id, key, skillRef,
                     Str(task.Json, "Category") is { } cat ? lk.NameOf("MasteryGuildCategory", cat) : "",
                     mastery.BasePoints(task), mastery.TaskLabel(task), "", "", 0, 0, null);
-                result.Add(task.Id, Compile(lk.Data, info, task.Json, counters.GetValueOrDefault(task.Id), recipes, values));
+                result.Add(task.Id, Compile(lk, info, task.Json, counters.GetValueOrDefault(task.Id), recipes, values));
             }
         }
         return result;
     }
 
-    private static SkillTask Compile(GameData data, WorldSkillTaskDto info, JsonElement task, GuildTaskCounter? counter,
+    private static SkillTask Compile(Lookups lk, WorldSkillTaskDto info, JsonElement task, GuildTaskCounter? counter,
         List<GameObject> recipes, IReadOnlyDictionary<string, double> values)
     {
+        var data = lk.Data;
         SkillTask Blocked(string why) => new(info with { Unavailable = why }, null);
         SkillTask Plan(GuildWork work, IReadOnlySet<string>? rows = null)
         {
             if (work.Max <= 0 || rows is { Count: 0 }) return Blocked("No calculator activity matches these requirements.");
-            var (unit, rule) = Explain(work.Measure, info.Skill.Name);
+            var (unit, rule) = info.Master is { } master
+                ? ("assignments", $"Finish whole assignments for {master.Name}. Rerolls and assignments for other masters give no credit.")
+                : Explain(work.Measure, info.Skill.Name);
             return new SkillTask(info with { Max = work.Max, Unit = unit, Rule = rule }, work, rows);
         }
 
@@ -137,6 +161,15 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         {
             var stat = Str(d, "Statistic");
             string StatKey(string id) => stat + WorldSnapshot.StatisticKeySeparator + id;
+            if (type == "MelvorBase:SlayerMasterStatistic" && info.Key == "slayer" &&
+                stat == "MelvorBase:SlayerMasterTasksCompleted" && Str(d, "Master") is { } master &&
+                data.Get("SlayerMaster", master) is not null)
+            {
+                var whom = lk.Ref("SlayerMaster", master);
+                info = info with { Master = whom };
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Assignments, Num(d, "Value"))
+                    { Subject = master, Statistic = SlayerGoal.CompletedKey(master) });
+            }
             if (type == "MelvorBase:ItemStatistic" && stat == info.Skill.Id + "ItemGained" && Str(d, "Item") is { } item)
                 return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.ItemGained, Num(d, "Value")) { Statistic = StatKey(item), Subject = item });
             if (type == "MelvorBase:AgilityCourseStatistic" && stat == "MelvorBase:AgilityCourseCompleted" &&

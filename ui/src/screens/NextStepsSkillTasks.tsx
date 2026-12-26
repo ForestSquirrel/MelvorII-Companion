@@ -7,8 +7,8 @@ import { formatNumber } from "../lib/format";
 const rank = (t: WorldSkillTask) => t.unavailable ? 2 : t.setup ? 1 : 0;
 const progress = (t: WorldSkillTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${t.unit}`;
 
-export function SkillTaskPicker({ tasks, value, loading, onChange }: {
-  tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
+export function SkillTaskPicker({ tasks, value, loading, onChange, combat }: {
+  combat: boolean; tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
 }) {
   const [filter, setFilter] = useState<string>();
   const guilds = useMemo(() => [...new Map(tasks?.map((t) => [t.key, t.skill.name]))]
@@ -29,7 +29,7 @@ export function SkillTaskPicker({ tasks, value, loading, onChange }: {
     <div className="next-guild">
       <label className="field field--inline" data-help="next.skillGuild">
         <span className="field-label">Guild</span>
-        <Select aria-label="Skilling Guild" value={key} onChange={(v) => { setFilter(String(v)); onChange(undefined); }}>
+        <Select aria-label={combat ? "Combat Guild" : "Skilling Guild"} value={key} onChange={(v) => { setFilter(String(v)); onChange(undefined); }}>
           <option value="">All skills</option>
           {guilds.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </Select>
@@ -37,7 +37,7 @@ export function SkillTaskPicker({ tasks, value, loading, onChange }: {
       <div className="field field--inline next-guild-task" data-help="next.skillTask">
         <span className="field-label">Task</span>
         <IconPicker value={value} options={options} onChange={onChange} disabled={!options.length}
-          placeholder={loading && !tasks ? "Reading tasks…" : "Pick an unfinished skilling task"} />
+          placeholder={loading && !tasks ? "Reading tasks…" : combat ? "Pick a level or Slayer task" : "Pick an unfinished skilling task"} />
       </div>
     </div>
   );
@@ -46,12 +46,14 @@ export function SkillTaskPicker({ tasks, value, loading, onChange }: {
 export function SkillTaskHint({ task, chosen, error, loading, count }: {
   task?: WorldSkillTask; chosen?: string; error?: string; loading: boolean; count?: number;
 }) {
+  const remaining = task ? task.max - task.progress : 0;
+  const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : "";
   return (
     <div aria-live="polite">
       <p className="planner-hint">
-        {error ?? task?.unavailable ?? (task ? <><strong>{formatNumber(task.max - task.progress)} left.</strong> {task.rule}</>
+        {error ?? task?.unavailable ?? (task ? <><strong>{formatNumber(remaining)}{unit && ` ${unit}${remaining === 1 ? "" : "s"}`} left.</strong> {task.rule}</>
           : loading ? "Reading Guild progress…" : chosen ? "This task is no longer unfinished. Choose another."
-          : !count ? "No unfinished skilling tasks." : "Search by skill or requirement. Grey tasks explain what they need.")}
+          : !count ? "No unfinished tasks in this group." : "Search by skill or requirement. Grey tasks explain what they need.")}
       </p>
       {task?.setup && <p className="next-out">{task.setup}</p>}
     </div>

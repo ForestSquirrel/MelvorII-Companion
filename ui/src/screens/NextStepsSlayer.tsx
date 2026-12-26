@@ -29,6 +29,22 @@ export function AssignmentProgress({ assignment: a, level, coins }: AssignmentPr
   );
 }
 
+export function MasterPicker({ data, assignment, onMaster }: {
+  data?: WorldAssignments; assignment?: WorldAssignment; onMaster: (master?: string) => void;
+}) {
+  const options = (data?.assignments ?? []).map((a) => ({
+    ...a.master, icon: a.master.icon ?? a.enemy?.icon, dim: a.locked,
+    sub: `${a.enemy?.name} · ${a.length - a.progress} left${a.locked ? " · Locked" : ""}`,
+  }));
+  return (
+    <div className="field field--inline next-guild-task" data-help="next.slayerMaster">
+      <span className="field-label">Master</span>
+      <IconPicker value={assignment?.master.id} options={options} onChange={onMaster} disabled={!options.length}
+        placeholder={data ? "Pick a Slayer master" : "Reading assignments…"} />
+    </div>
+  );
+}
+
 export function SlayerInputs({ data, assignment, measure, count, onMaster, onMeasure, onCount, error }: {
   data?: WorldAssignments;
   assignment?: WorldAssignment;
@@ -39,18 +55,10 @@ export function SlayerInputs({ data, assignment, measure, count, onMaster, onMea
   onCount: (count: number | "") => void;
   error?: string;
 }) {
-  const options = (data?.assignments ?? []).map((a) => ({
-    ...a.master, icon: a.master.icon ?? a.enemy?.icon, dim: a.locked,
-    sub: `${a.enemy?.name} · ${a.length - a.progress} left${a.locked ? " · Locked" : ""}`,
-  }));
   const label = measure === "tasks" ? "Assignments" : measure === "level" ? "Target level" : "Coin balance";
   return (
     <div className="next-slayer">
-      <div className="field field--inline next-guild-task" data-help="next.slayerMaster">
-        <span className="field-label">Master</span>
-        <IconPicker value={assignment?.master.id} options={options} onChange={onMaster} disabled={!options.length}
-          placeholder={data ? "Pick a Slayer master" : "Reading assignments…"} />
-      </div>
+      <MasterPicker data={data} assignment={assignment} onMaster={onMaster} />
       <label className="field field--inline" data-help="next.slayerGoal">
         <span className="field-label">Goal</span>
         <Select aria-label="Slayer goal" value={measure} onChange={(v) => onMeasure(v as SlayerMeasure)}>
@@ -67,7 +75,7 @@ export function SlayerInputs({ data, assignment, measure, count, onMaster, onMea
       </label>
       {data && assignment && <AssignmentProgress assignment={assignment} level={data.level} coins={data.coins} />}
       <div className="planner-hint" aria-live="polite">
-        {error ?? (!data ? "Reading the current save…" : !options.length ? "No active Slayer assignments on this save."
+        {error ?? (!data ? "Reading the current save…" : !data.assignments.length ? "No active Slayer assignments on this save."
           : !assignment ? "Choose a master with an active assignment." : assignment.locked ? "This enemy is locked. Choose another assignment."
           : measure === "tasks" ? "The current assignment counts as the first. Later assignments come from this master’s draw list."
           : measure === "coins" ? "The target is the balance in your wallet. Spending coins increases what’s left to earn."
@@ -96,6 +104,7 @@ export function SlayerRates({ step }: { step: WorldStretch }) {
 export function SlayerOutlook({ plan, duration }: { plan: WorldSlayerPlan; duration: (hours?: number) => string }) {
   const { assignment: a } = plan.status;
   const possible = plan.samples > 1;
+  const locked = a.draws.reduce((p, draw) => draw.locked ? p + draw.chance : p, 0);
   const total = plan.supplies.map((p) => `${p.quantity < 0.01 ? "<0.01" : p.quantity.toLocaleString(undefined, { maximumFractionDigits: 2 })} × ${p.item.name}`);
   return (
     <div className="next-slayer-outlook">
@@ -108,6 +117,12 @@ export function SlayerOutlook({ plan, duration }: { plan: WorldSlayerPlan; durat
         </div>
       )}
       {!!total.length && <p className="planner-hint">Supplies used · {total.join(", ")}</p>}
+      {possible && locked > 0 && (
+        <p className="next-out" data-help="next.slayerDraws">
+          {a.master.name} has a {Number((locked * 100).toFixed(2))}% chance to assign a locked enemy on the next draw.
+          Check assignment odds below for the affected enemies.
+        </p>
+      )}
       {a.draws.length > 0 && (
         <details className="next-draws" data-help="next.slayerDraws">
           <summary>Next assignment odds · {a.draws.length} {a.draws.length === 1 ? "enemy" : "enemies"}
@@ -128,7 +143,7 @@ export function SlayerOutlook({ plan, duration }: { plan: WorldSlayerPlan; durat
           : a.autoSlayer ? "check the new assignment. Auto Slayer needs the current fight to be in the master’s matching area."
           : "check the new assignment and select the next enemy manually."}</p>
       )}
-      {possible && <p className="planner-hint">Each sample rolls the next enemy, task length and any double progress. Locked enemies and supply shortages can stop a route. Fights use average rates. Following updates from each save.</p>}
+      {possible && <p className="planner-hint">Each sample rolls the next enemy, task length and any double progress. Locked enemies and supply shortages can stop a route. Fights use average rates.</p>}
     </div>
   );
 }

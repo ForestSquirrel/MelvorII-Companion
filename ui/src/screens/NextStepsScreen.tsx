@@ -4,7 +4,7 @@ import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
 import type { GuildLink } from "../data/Navigation";
 import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTitle, type ActionChoice, type ItemChoice } from "./NextStepsProduction";
-import { AssignmentProgress, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
+import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
   WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldThen, WorldTrack } from "../api/types";
@@ -174,27 +174,32 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [masterId, setMasterId] = useState<string>();
   const [slayerMeasure, setSlayerMeasure] = useState<SlayerMeasure>("tasks");
   const [slayerCount, setSlayerCount] = useState<number | "">();
-  const wantsSlayer = hostConnected && mode === "slayer";
+  const [skillTaskId, setSkillTaskId] = useState<string | undefined>(initialTask?.mode === "skilltask" ? initialTask.id : undefined);
+  const wantsSkillTask = hostConnected && mode === "skilltask";
+  const skillTasks = useFetch(wantsSkillTask ? api.worldSkillTasks : null, wantsSkillTask ? `world-skill-tasks-${saveReadAt}` : "");
+  const skillTask = wantsSkillTask ? skillTasks.value?.find((t) => t.id === skillTaskId) : undefined;
+  const [combatFilter, setCombatFilter] = useState(false);
+  const combatGuild = skillTask?.combat ?? combatFilter;
+  const guildGroup = mode === "task" ? "task" : combatGuild ? "levels" : "skilltask";
+  const guildChoices = useMemo(() => skillTasks.value?.filter((t) => t.combat === combatGuild), [skillTasks.value, combatGuild]);
+  const chooseMaster = skillTask?.key === "slayer" && !skillTask.master;
+  const wantsSlayer = hostConnected && (mode === "slayer" || chooseMaster);
   const slayer = useFetch(wantsSlayer ? api.worldSlayer : null, wantsSlayer ? `world-slayer-${saveReadAt}` : "");
   const assignment = slayer.value?.assignments.find((t) => t.master.id === masterId);
   useEffect(() => {
     if (!wantsSlayer || !slayer.value) return;
-    if (!masterId) {
+    if (!masterId || (chooseMaster && !assignment)) {
       // Start on the assignment closest to completion. Keep the chosen master across saves.
       const open = slayer.value.assignments.filter((a) => !a.locked);
       const first = open.sort((a, b) => (a.length - a.progress) - (b.length - b.progress))[0] ?? slayer.value.assignments[0];
       if (first) setMasterId(first.master.id);
     }
-    if (slayerCount === undefined)
+    if (mode === "slayer" && slayerCount === undefined)
       setSlayerCount(slayerMeasure === "coins" ? slayer.value.coins + 1000 : slayerMeasure === "level" ? Math.min(120, slayer.value.level + 1) : 1);
-  }, [wantsSlayer, slayer.value, masterId, slayerMeasure, slayerCount]);
+  }, [wantsSlayer, slayer.value, masterId, slayerMeasure, slayerCount, mode, chooseMaster, assignment]);
   const invalidSlayer = mode === "slayer" && (!assignment || assignment.locked || !!slayer.error || !slayerCount ||
     !validCount(slayerCount) || (slayerMeasure === "level" && slayerCount > 120));
   const [taskId, setTaskId] = useState<string | undefined>(initialTask?.mode === "task" ? initialTask.id : undefined);
-  const [skillTaskId, setSkillTaskId] = useState<string | undefined>(initialTask?.mode === "skilltask" ? initialTask.id : undefined);
-  const wantsSkillTask = hostConnected && mode === "skilltask";
-  const skillTasks = useFetch(wantsSkillTask ? api.worldSkillTasks : null, wantsSkillTask ? `world-skill-tasks-${saveReadAt}` : "");
-  const skillTask = wantsSkillTask ? skillTasks.value?.find((t) => t.id === skillTaskId) : undefined;
   const [secondTaskId, setSecondTaskId] = useState<string>();
   const manual = [...(mode === "kills" ? [primary] : []), ...(extra === "kills" ? [secondary] : [])];
   const wantsFight = hostConnected && manual.length > 0;
@@ -206,6 +211,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const task = mode === "task" ? tasks.value?.find((t) => t.id === taskId) : undefined;
   const second = extra === "task" ? tasks.value?.find((t) => t.id === secondTaskId && t.id !== withTaskId) : undefined;
   const invalidTask = (mode === "task" && (!task || !!task.unavailable)) || (extra === "task" && (!second || !!second.unavailable))
+    || (chooseMaster && (!assignment || assignment.locked || !!slayer.error))
     || (wantsTask && !!tasks.error) || (wantsSkillTask && (!skillTask || !!skillTask.unavailable || !!skillTasks.error));
   const estimate = manual.some((f) => f.measure === "hits" || f.style || f.stance);
   const pairWith = (kind?: "task" | "kills") => {
@@ -239,7 +245,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const training = mode === "goal" && [skill, ...then.map((g) => g.skill)].some((k) => skills.value?.some((s) => s.key === k && s.combat));
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
-    : mode === "item" || mode === "actions" || mode === "skilltask" || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
+    : mode === "item" || mode === "actions" || (mode === "skilltask" && !combatGuild) || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
 
   // A finished job is the plan shown (a named plan opened replaces it until the next run).
   const finished = job.status?.finished ? job.status.result : undefined;
@@ -270,7 +276,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       case "task": req = { mode, taskId, ...other, ...options }; break;
       case "skilltask":
         if (!skillTask || invalidTask) return;
-        req = { mode, taskId: skillTask.id, ...options };
+        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...options };
         break;
       case "kills": req = { mode, ...requestFight(primary), ...other, ...options }; break;
       case "drops": req = { mode, item, quantity, ...options }; break;
@@ -353,10 +359,16 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           </div>
           {tab === "task" && (
             <div className="segmented" role="radiogroup" aria-label="Guild task type" data-help="next.guildType">
-              {([["task", "Combat"], ["skilltask", "Skilling"]] as const).map(([v, label]) => (
-                <button key={v} type="button" role="radio" aria-checked={mode === v}
-                  className={mode === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
-                  onClick={() => { if (v !== mode) { setMode(v); pairWith(); } }}>
+              {([["task", "Fights"], ["skilltask", "Skilling"], ["levels", "Combat levels & Slayer"]] as const).map(([v, label]) => (
+                <button key={v} type="button" role="radio" aria-checked={guildGroup === v}
+                  className={guildGroup === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
+                  onClick={() => {
+                    if (v === guildGroup) return;
+                    setMode(v === "task" ? v : "skilltask");
+                    setCombatFilter(v === "levels");
+                    setSkillTaskId(undefined);
+                    pairWith();
+                  }}>
                   {label}
                 </button>
               ))}
@@ -407,7 +419,11 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             <SlayerInputs data={slayer.value} assignment={assignment} measure={slayerMeasure} count={slayerCount ?? ""}
               onMaster={setMasterId} onMeasure={(m) => { setSlayerMeasure(m); setSlayerCount(undefined); }} onCount={setSlayerCount} error={slayer.error} />
           ) : mode === "skilltask" ? (
-            <SkillTaskPicker tasks={skillTasks.value} loading={skillTasks.loading} value={skillTaskId} onChange={setSkillTaskId} />
+            <>
+              <SkillTaskPicker key={guildGroup} combat={combatGuild} tasks={guildChoices} loading={skillTasks.loading}
+                value={skillTaskId} onChange={(id) => { setCombatFilter(combatGuild); setSkillTaskId(id); }} />
+              {chooseMaster && <MasterPicker data={slayer.value} assignment={assignment} onMaster={setMasterId} />}
+            </>
           ) : mode === "kills" || mode === "task" ? (
             <>
               {mode === "kills" ? (
@@ -519,7 +535,13 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           <p className="planner-hint">{drops.error ?? "All new combat loot counts, even if you spend it. Luck sets the time estimate for random drops with your current setup."}</p>
         )}
         {mode === "skilltask" && (
-          <SkillTaskHint task={skillTask} chosen={skillTaskId} error={skillTasks.error} loading={skillTasks.loading} count={skillTasks.value?.length} />
+          <>
+            <SkillTaskHint task={skillTask} chosen={skillTaskId} error={skillTasks.error} loading={skillTasks.loading} count={guildChoices?.length} />
+            {chooseMaster && (
+              <p className="planner-hint">{slayer.error ?? (assignment?.locked ? "This enemy is locked. Choose another assignment."
+                : assignment ? "Continue with this master’s future assignments until you reach the required Slayer level." : null)}</p>
+            )}
+          </>
         )}
         {mode === "task" && (
           <p className="planner-hint" aria-live="polite">
@@ -564,7 +586,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             : "Comparing equipment and supplies for the next fight…")]} />
         ) : job.status?.phase === "fighting" ? (
           <BusyBar key="fights" messages={[`Checking enemies with your current gear… ${job.status.done} / ${job.status.total}`]} />
-        ) : asked?.mode === "slayer" ? (
+        ) : asked?.mode === "slayer" || (asked?.mode === "skilltask" && skillTask?.key === "slayer") ? (
           <BusyBar key="slayer" messages={[job.status?.phase === "confidence"
             ? `Checking future assignments… ${job.status.done} / ${job.status.total}`
             : "Comparing owned gear and supplies for assigned enemies…"]} />
@@ -605,7 +627,7 @@ function planTitle(result: WorldPlanResult): string {
     case "actions": return result.production ? `${result.skillName} · ${productTitle(result.production)}` : "Activities";
     case "kills": return combatTitle(result);
     case "task": return `Guild · ${result.skillName}`;
-    case "skilltask": return `${result.skillName} · ${result.production?.name ?? "Guild task"}`;
+    case "skilltask": return result.production ? productTitle(result.production) : `${result.skillName} · Guild task`;
     case "drops": return `Collect ${formatNumber(result.quantity ?? 0)} × ${result.skillName} in combat`;
     case "advance": return `The next ${hrs(result.horizonHours)}`;
     case "goal": return result.parts && result.parts.length > 1
@@ -736,8 +758,8 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
     total + (fight?.supplies.find((s) => s.item.id === fight.target.item.id)?.quantity ?? 0), 0) : 0;
   const unavailable = outlook?.samples === 0;
   const slayer = result.slayer;
-  const combat = result.mode === "kills" || result.mode === "task" || result.mode === "slayer";
-  const training = (result.mode === "goal" || !goal) && result.stretches.some((s) => s.fight?.loadout);
+  const combat = result.mode === "kills" || result.mode === "task" || !!slayer;
+  const training = (result.mode === "goal" || (!slayer && result.production?.guild?.combat) || !goal) && result.stretches.some((s) => s.fight?.loadout);
   const battleGoals = result.referenceGoals?.some((g) => g.combatXpPerHour != null);
   const gearChanges = useMemo(() => {
     let previous: WorldFight["loadout"];
@@ -787,7 +809,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           </h3>
         </div>
         {skillTask && <SkillTaskSummary task={skillTask} />}
-        {result.production && !alreadyDone && <p className="planner-hint" data-help="next.materials">
+        {result.production && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && "Inputs are free. "}
@@ -844,7 +866,8 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         )}
         {result.next ? (
           <div className="next-do">
-            <div className="next-do-k">{result.next.kind === "done" ? "Result" : "Do this next"}</div>
+            <div className="next-do-k">{result.next.kind === "done" ? "Result"
+              : slayer && !result.reached ? "First step in the example" : "Do this next"}</div>
             <div className="next-do-v">
               {actionLabel[result.next.kind]}
               {result.next.what}

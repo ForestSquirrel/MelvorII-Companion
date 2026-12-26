@@ -2170,6 +2170,8 @@ export interface WorldNext {
 
 export interface WorldSkillTask {
   id: string;
+  combat: boolean;
+  master?: ObjectRef;
   key: string;
   skill: ObjectRef;
   category: string;

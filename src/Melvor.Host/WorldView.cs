@@ -244,8 +244,11 @@ internal sealed partial class WorldView
         var save = Current;
         var world = Now(save);
         if (string.Equals(req.Mode, "slayer", StringComparison.OrdinalIgnoreCase)) return StartSlayer(save, world, req);
-        if (req.MasterId is not null) throw new InvalidOperationException("Choose a Slayer goal to select a master.");
         var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
+        if (req.MasterId is not null && skillTask is null) throw new InvalidOperationException("Choose a Slayer goal to select a master.");
+        if (skillTask is { Info.Combat: true }) req = req with { CombatSuppliers = false };
+        if (skillTask is { Info.Key: "slayer" } slayer && slayer.Info.Progress < slayer.Info.Max)
+            return StartSlayer(save, world, req, slayer);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
         bool item = string.Equals(req.Mode, "item", StringComparison.OrdinalIgnoreCase);
         bool production = item || string.Equals(req.Mode, "actions", StringComparison.OrdinalIgnoreCase);
@@ -886,7 +889,8 @@ internal sealed partial class WorldView
             status = "needs assignments";
         var slayer = t.Tracker.AssignmentGoal is { } g && t.Tracker.Run is { } run
             ? SlayerStatus(run.Start, g, t.Target, SimView.AssignmentPools(lk.Data, run.Start)) : null;
-        string name = t.Production?.Guild is { } taskInfo ? taskInfo.Skill.Name + " · " + taskInfo.Label
+        string name = t.Production?.Guild is { } taskInfo
+            ? taskInfo.Label.StartsWith(taskInfo.Skill.Name + " ", StringComparison.Ordinal) ? taskInfo.Label : taskInfo.Skill.Name + " · " + taskInfo.Label
             : t.Production is { Item: not null } product ? product.Name
             : slayer is not null ? SlayerName(slayer)
             : t.PairGoals is { } goals ? CombatPair.Name(goals)
