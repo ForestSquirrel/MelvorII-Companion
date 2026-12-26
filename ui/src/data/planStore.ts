@@ -598,6 +598,7 @@ export function duplicateTab(tab: string) {
 
 let jobId: string | undefined;
 let timer: number | undefined;
+let revision = 0;
 
 function stop() {
   if (timer !== undefined) window.clearTimeout(timer);
@@ -668,7 +669,9 @@ export async function checkSave(version: string) {
 
 /** Works the plan out on the host (cancelling a run in progress). */
 export async function computePlan(version: string) {
+  const request = ++revision;
   await ensureLists();
+  if (request !== revision) return;
   const goals = activeGoals(state.goals, state.meta);
   const always = state.alwaysBestLoadout;
   const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout } = state;
@@ -676,25 +679,29 @@ export async function computePlan(version: string) {
   stop();
   const old = jobId;
   jobId = undefined;
-  if (old) void api.planCancel(old).catch(() => undefined);
+  // The host replaces the previous job on POST. Sending a concurrent DELETE
+  // for it can arrive after replacement and report a missing job.
   if (goals.length === 0) {
+    if (old && !state.status?.finished) void api.planCancel(old).catch(() => undefined);
     set({ status: undefined, error: undefined, result: undefined, computedFor: key, computedVersion: version, computedAt: undefined });
     return;
   }
   set({ error: undefined });
   try {
     const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout);
+    if (request !== revision) return;
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);
   } catch (e) {
-    set({ error: e instanceof Error ? e.message : "Failed" });
+    if (request === revision) set({ error: e instanceof Error ? e.message : "Failed" });
   }
 }
 
 export function cancelPlan() {
+  revision++;
   stop();
-  if (jobId) void api.planCancel(jobId).catch(() => undefined);
+  if (jobId && !state.status?.finished) void api.planCancel(jobId).catch(() => undefined);
   jobId = undefined;
   set({ status: state.status?.finished ? state.status : undefined });
 }
