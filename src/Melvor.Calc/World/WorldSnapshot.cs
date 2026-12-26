@@ -180,7 +180,12 @@ public sealed record WorldSnapshot
     /// <summary>Manual goals in a paired fight and partial kills awaiting Slayer credit. Empty on real saves.</summary>
     public ImmutableSortedDictionary<string, double> CombatProgress { get; init; } = Empty<double>();
 
-    public static ImmutableSortedDictionary<string, T> Empty<T>() => ImmutableSortedDictionary.Create<string, T>(StringComparer.Ordinal);
+    public static ImmutableSortedDictionary<string, T> Empty<T>() => EmptyMaps<T>.Value;
+
+    private static class EmptyMaps<T>
+    {
+        public static readonly ImmutableSortedDictionary<string, T> Value = ImmutableSortedDictionary.Create<string, T>(StringComparer.Ordinal);
+    }
 
     /// <summary>Separator between a keyed statistic's id and its key in <see cref="Statistics"/>.</summary>
     public const char StatisticKeySeparator = '|';
@@ -242,6 +247,24 @@ public sealed record WorldSnapshot
             Visit(this, this, h);
             return Convert.ToHexString(h.Finish(), 0, 16);
         }
+    }
+
+    /// <summary>Fast positive check for snapshots sharing immutable data. Separate copies can still have equal hashes.</summary>
+    public bool SharesSections(WorldSnapshot other)
+    {
+        var visitor = new SharedSections();
+        Visit(this, other, visitor);
+        return visitor.Shared;
+    }
+
+    private sealed class SharedSections : ISectionVisitor
+    {
+        public bool Shared { get; private set; } = true;
+        public void Map<T>(string name, ImmutableSortedDictionary<string, T> a, ImmutableSortedDictionary<string, T> b) =>
+            Shared &= ReferenceEquals(a, b);
+        public void Set(string name, ImmutableSortedSet<string> a, ImmutableSortedSet<string> b) =>
+            Shared &= ReferenceEquals(a, b);
+        public void Value<T>(string name, T a, T b) => Shared &= EqualityComparer<T>.Default.Equals(a, b);
     }
 
     /// <summary>Same properties (same <see cref="Hash"/>), whatever the time.</summary>

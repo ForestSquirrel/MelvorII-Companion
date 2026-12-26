@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -89,8 +90,8 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
 {
     // An animal's values read only the player's modifiers: cached by those inputs, so the lane's own changes (bank,
     // XP within a level, pastures, the clock) reuse them.
-    private readonly RateCache<RanchAnimal?> _animals = new();
-    private readonly RateCache<(double FoodHours, double MaintenanceHours, double Skip)> _clock = new();
+    private readonly ConcurrentDictionary<(string Player, string Animal, string? Variant), RanchAnimal?> _animals = new();
+    private readonly ConcurrentDictionary<string, (double FoodHours, double MaintenanceHours, double Skip)> _clock = new(StringComparer.Ordinal);
 
     private readonly RateCache<IReadOnlyList<ToolUse>> _uses = new();
     private readonly Lazy<Dictionary<string, int>> _order = new(() =>
@@ -98,6 +99,17 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
             .Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i, StringComparer.Ordinal));
 
     public string Skill => Ranching.Entity;
+    private sealed record Player(WorldSnapshot World, string Key);
+    private readonly ThreadLocal<Player?> _lastPlayer = new();
+    public string RateKey(WorldSnapshot w)
+    {
+        var previous = _lastPlayer.Value;
+        if (ReferenceEquals(previous?.World, w)) return previous.Key;
+        var key = previous is not null && DeclaredInputs.SamePlayer(w, previous.World)
+            ? previous.Key : DeclaredInputs.PlayerKey(w);
+        _lastPlayer.Value = new(w, key);
+        return key;
+    }
     public int LandPriority(string id) => _order.Value.GetValueOrDefault(id, int.MaxValue);
     public IReadOnlyList<ToolUse> Tools(WorldSnapshot w) =>
         _uses.GetOrAdd(w, "ranch:tools", DeclaredInputs.Player,
@@ -166,11 +178,12 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
     }
 
     public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant) =>
-        _animals.GetOrAdd(world, $"ranch:{animal}:{variant}", DeclaredInputs.Player, () =>
-            lk.Data.Get("RanchingAnimal", animal) is { } obj ? Ranching.LaneAnimal(lk.Data, obj, calc.Modifiers(world), variant) : null);
+        _animals.GetOrAdd((RateKey(world), animal, variant), static (key, ctx) =>
+            ctx.lk.Data.Get("RanchingAnimal", key.Animal) is { } obj
+                ? Ranching.LaneAnimal(ctx.lk.Data, obj, ctx.calc.Modifiers(ctx.world), key.Variant) : null, (lk, calc, world));
 
     private (double FoodHours, double MaintenanceHours, double Skip) Clock(WorldSnapshot world) =>
-        _clock.GetOrAdd(world, "ranch:clock", DeclaredInputs.Player, () => Ranching.Clock(calc.Modifiers(world)));
+        _clock.GetOrAdd(RateKey(world), static (_, ctx) => Ranching.Clock(ctx.calc.Modifiers(ctx.world)), (calc, world));
 
     public double FoodHours(WorldSnapshot world) => Clock(world).FoodHours;
 

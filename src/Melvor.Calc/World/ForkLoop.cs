@@ -24,6 +24,12 @@ public sealed record ForkOptions
     public int MaxNodes { get; init; } = 5_000;
     /// <summary>Maximum samples for a loot wait. The same sample follows subsequent supply fights.</summary>
     public int CombatSamples { get; init; } = 256;
+    /// <summary>Discard the forecast at the first capped sample when the caller can use only a complete distribution.</summary>
+    public bool StopOnLootLimit { get; init; }
+    /// <summary>For independent supply draws, keep all outcomes but only the requested percentile's timeline.</summary>
+    public LuckLevel? SupplyExample { get; init; }
+    /// <summary>Raise only for thread-safe supply rates and lanes. Sample indices always determine draw order.</summary>
+    public int SupplyWorkers { get; init; } = 1;
     /// <summary>Whole journal routes. Each includes its own supply waits.</summary>
     public int HuntingSamples { get; init; } = 128;
     // The parent forecast has already drawn one sample per route. Reuse
@@ -80,7 +86,8 @@ public sealed record BranchTree(IReadOnlyList<BranchLeaf> Leaves, int Nodes, int
     public int MaxDepth => Leaves.Count == 0 ? 0 : Leaves.Max(l => l.Path.Count);
     public int LootSamples => Leaves.Count == 0 ? 0 : Leaves.Max(l => l.LootSamples);
     public bool ApproximateLoot => Leaves.Any(l => l.ApproximateLoot);
-    public bool LootIncomplete => Leaves.Any(l => l.LootSamples > 0 && l.Run.Events.LastOrDefault()?.Event is Stuck { Why: Stuck.Limit or Stuck.DateLimit });
+    internal bool SamplingStopped { get; init; }
+    public bool LootIncomplete => SamplingStopped || Leaves.Any(l => l.LootSamples > 0 && RouteForecast.AtLimit(l.Run));
 
     /// <summary>The completion time given the goal is reached.</summary>
     public TimeDist Time => Leaves.Any(l => l.Run.Reached)
@@ -331,18 +338,17 @@ public static class ForkLoop
 
         // Keep expected yields visible for pricing. Only the chosen action
         // gets a discrete reward sequence. One split per path bounds the cost.
-        bool StartLoot(Node n)
+        StackDistribution? PrepareLoot(EventLoop.Runner r)
         {
-            var r = n.R;
             r.CombatOdds = null;
             r.SkillingLoot = null;
-            if (r.Finished || r.Row is not { } row || fo.CombatSamples < 1) return false;
+            if (r.Finished || r.Row is not { } row || fo.CombatSamples < 1) return null;
             StackDistribution? drop;
             if (row.EnemyId is not null && WorldCombat.DropOf(row.Skill ?? skillKey) is { } item)
             {
-                if (!(row.Gives.GetValueOrDefault(item) > 0)) return false;
+                if (!(row.Gives.GetValueOrDefault(item) > 0)) return null;
                 var measured = odds.Odds(r.S, row.Skill ?? skillKey, row);
-                if (measured.Loot is not { } loot || loot.Item != item) return false;
+                if (measured.Loot is not { } loot || loot.Item != item) return null;
                 r.CombatOdds = measured;
                 drop = loot;
             }
@@ -350,13 +356,64 @@ public static class ForkLoop
             {
                 var supply = r.ThievingSupply;
                 var table = supply is not null ? odds.StacksFor(WorldSims.Thieving, supply) : row.Skill is null ? stacks : null;
-                if (table is null || !(row.Gives.GetValueOrDefault(supply ?? target!) > 0)) return false;
+                if (table is null || !(row.Gives.GetValueOrDefault(supply ?? target!) > 0)) return null;
                 drop = table(row);
-                if (drop is null) return false;
+                if (drop is null) return null;
                 r.SkillingLoot = drop;
                 if (equipment.Length > 0 && r.Rolls?.Equipment is null)
                     r.Rolls = (r.Rolls ?? new LootRolls()) with { Equipment = equipment };
             }
+            return drop;
+        }
+
+        // The only random event left in a straight supply order is this
+        // sequence of stack rolls. Keep each final snapshot and time, then
+        // replay the selected index with its full history for Following.
+        BranchTree SupplySamples(Node seed, int count, LuckLevel luck)
+        {
+            var results = new BranchLeaf[count];
+            BranchLeaf Draw(int index, bool report)
+            {
+                var sample = seed.Branch();
+                sample.P = 1.0 / count;
+                sample.R.Rolls = (seed.R.Rolls ?? new LootRolls()) with { Sample = index, Count = count };
+                sample.R.RunSample(report, runner => PrepareLoot(runner), fo.Cancellation);
+                return Leaf(sample, rates, odds, skillKey, goal, forked);
+            }
+
+            bool Evaluate(int i)
+            {
+                results[i] = Draw(i, false);
+                return !fo.StopOnLootLimit || !RouteForecast.AtLimit(results[i].Run);
+            }
+            // Check one draw before scheduling more. If even the first one
+            // hits the guard, there is no percentile to report.
+            if (!Evaluate(0)) return new BranchTree([], nodes + 1, forks, merges) { SamplingStopped = true };
+            if (fo.SupplyWorkers > 1)
+            {
+                var parallel = new ParallelOptions { CancellationToken = fo.Cancellation, MaxDegreeOfParallelism = fo.SupplyWorkers };
+                var finished = Parallel.For(1, count, parallel, (i, state) =>
+                {
+                    if (!Evaluate(i)) state.Stop();
+                });
+                if (!finished.IsCompleted)
+                    return new BranchTree([], nodes + results.Count(x => x is not null), forks, merges) { SamplingStopped = true };
+            }
+            else
+                for (int i = 1; i < count; i++)
+                    if (!Evaluate(i)) return new BranchTree([], nodes + i + 1, forks, merges) { SamplingStopped = true };
+            var tree = new BranchTree(results, nodes + count, forks, merges);
+            var example = tree.ExampleAt(luck);
+            int selected = Array.FindIndex(results, l => ReferenceEquals(l.Run, example));
+            results[selected] = Draw(selected, true);
+            return tree;
+        }
+
+        BranchTree? samples = null;
+        bool StartLoot(Node n)
+        {
+            var r = n.R;
+            if (PrepareLoot(r) is not { } drop) return false;
             if ((drop.Certain && equipment.Length == 0) || r.Rolls is { Sample: >= 0 })
             {
                 r.Rolls ??= new LootRolls();
@@ -371,6 +428,13 @@ public static class ForkLoop
                 return false;
             }
             forks++;
+            if (fo.SupplyExample is { } luck && choices is null && forked.Count == 0 && options.Away.Count == 0 &&
+                n.P == 1 && n.Path.Count == 0 && Room() > count && 1.0 / count >= fo.Epsilon &&
+                stacks is null && goal is ProductGoal or WorldGoal.Actions)
+            {
+                samples = SupplySamples(n, count, luck);
+                return true;
+            }
             for (int i = 0; i < count; ++i)
             {
                 var sample = n.Branch();
@@ -429,11 +493,20 @@ public static class ForkLoop
                 // Their probability is preserved, but this partial estimate cannot win the search.
                 outOfTime |= choices?.Expired == true;
                 if (!n.Folded && (outOfTime || n.P < fo.Epsilon || n.Path.Count >= fo.MaxDepth || Room() <= 0)) Fold(n);
-                if (StartLoot(n)) break;
+                if (StartLoot(n))
+                {
+                    if (samples is not null) return samples;
+                    break;
+                }
                 var step = r.Prepare();
                 if (step is null)
                 {
-                    n.Output.Add(Leaf(n, rates, odds, skillKey, goal, forked));
+                    var leaf = Leaf(n, rates, odds, skillKey, goal, forked);
+                    // A capped draw cannot count as a miss, or be dropped from the
+                    // denominator. With no choices to compare, report no distribution.
+                    if (fo.StopOnLootLimit && choices is null && leaf.LootSamples > 0 && RouteForecast.AtLimit(leaf.Run))
+                        return new BranchTree([], nodes, forks, merges) { SamplingStopped = true };
+                    n.Output.Add(leaf);
                     break;
                 }
                 // A scheduled death is moot once the activity stops or the player is back.

@@ -258,4 +258,55 @@ public class ThievingDropTests
             Assert.All(leaf.Run.Stretches.Where(s => s.RowId == "stall"), s => Assert.True(s.Gives["base"] >= 10));
         });
     }
+
+    [Theory]
+    [InlineData(LuckLevel.Optimistic, 0)]
+    [InlineData(LuckLevel.Practical, 0)]
+    [InlineData(LuckLevel.Paranoid, 0)]
+    [InlineData(LuckLevel.Practical, 3)]
+    [InlineData(LuckLevel.Paranoid, .1)]
+    public void A_single_supply_timeline_keeps_all_outcomes_and_replays_the_same_draw(LuckLevel luck, double horizon)
+    {
+        var scenario = new Ingredients();
+        var goal = new WorldGoal.Actions(13) { RowIds = new HashSet<string> { "job" } };
+        var loop = new LoopOptions
+        {
+            Suppliers = ["thieving"], WholeActions = true,
+            HorizonHours = horizon > 0 ? horizon : double.PositiveInfinity,
+        };
+        BranchTree Run(LuckLevel? example) => ForkLoop.Run(new WorldSnapshot(), scenario, scenario, "cooking", goal,
+            new ProductionPolicy(), loop, new ForkOptions { CombatSamples = 64, SupplyExample = example, SupplyWorkers = 3 });
+        var full = Run(null);
+        var compact = Run(luck);
+        Assert.Equal(64, compact.LootSamples);
+        if (horizon == 3) Assert.InRange(compact.ReachedChance, .01, .99);
+        Assert.Equal(full.TotalProbability, compact.TotalProbability);
+        Assert.Equal(full.ReachedChance, compact.ReachedChance);
+        Assert.Equal(full.FoldedChance, compact.FoldedChance);
+        Assert.Equal(full.HoursAt(luck), compact.HoursAt(luck));
+        Assert.Equal(full.Leaves.Select(l => (l.Run.End.Hash, l.Run.Reached, l.Time, l.Probability)),
+            compact.Leaves.Select(l => (l.Run.End.Hash, l.Run.Reached, l.Time, l.Probability)));
+        Assert.Single(compact.Leaves, l => l.Run.Stretches.Count > 0);
+        var actual = compact.ExampleAt(luck)!;
+        var expected = full.ExampleAt(luck)!;
+        Assert.Equal(expected.End.Hash, actual.End.Hash);
+        Assert.Equal(JsonSerializer.Serialize(expected.Stretches), JsonSerializer.Serialize(actual.Stretches));
+        Assert.Equal(JsonSerializer.Serialize(expected.Events), JsonSerializer.Serialize(actual.Events));
+    }
+
+    [Fact]
+    public void Hitting_a_guard_in_a_supply_draw_discards_the_incomplete_forecast()
+    {
+        var scenario = new Ingredients();
+        var goal = new WorldGoal.Actions(13) { RowIds = new HashSet<string> { "job" } };
+        // Permit the initial supply draw but no subsequent activity.
+        var loop = new LoopOptions { Suppliers = ["thieving"], WholeActions = true, MaxEvents = 0 };
+        var options = new ForkOptions { SupplyExample = LuckLevel.Practical, StopOnLootLimit = true, SupplyWorkers = 3 };
+        var result = ForkLoop.Run(new WorldSnapshot(), scenario, scenario, "cooking", goal, new ProductionPolicy(), loop, options);
+        Assert.True(result.LootIncomplete);
+        Assert.Empty(result.Leaves);
+        Assert.Null(result.Example);
+        Assert.Equal(2, result.Nodes);
+        Assert.True(double.IsPositiveInfinity(result.HoursAt(LuckLevel.Practical)));
+    }
 }

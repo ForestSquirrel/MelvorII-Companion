@@ -130,4 +130,22 @@ public class PastureToolTests
         Assert.Equal(3, bought.World.Pastures[Land2].Animals.Count);
         Assert.Equal(Kit, Assert.Single(bought.World.Toolbelts[Skill]).Value.Item);
     }
+
+    [GameDataFact]
+    public void Reuse_a_pending_product_tick_only_for_the_same_herd_and_player_rates()
+    {
+        var lane = new RanchLane(Rates(false));
+        var w = Chickens(20, 1, (Utility, Honeycomb, 2));
+        var tick = lane.Produce(w);
+        var changed = w with { Bank = w.Bank.Remove(Grain), Time = Start.AddMinutes(2) };
+        Assert.Same(tick, lane.Produce(changed));
+        var belt = w.Toolbelts[Skill].SetItem(Utility, new ToolSlot(Honeycomb, 1));
+        var less = changed with { Toolbelts = changed.Toolbelts.SetItem(Skill, belt) };
+        var refreshed = lane.Produce(less);
+        Assert.NotSame(tick, refreshed);
+        Assert.Same(refreshed, lane.Produce(less));
+        var empty = less with { Pastures = less.Pastures.Clear() };
+        Assert.Empty(lane.Produce(empty).Items);
+        Assert.NotEmpty(lane.Produce(w).Items);
+    }
 }

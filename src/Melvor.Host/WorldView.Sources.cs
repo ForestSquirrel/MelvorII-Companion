@@ -8,7 +8,8 @@ namespace Melvor.Host;
 
 /// <summary>A potential way to acquire an item, using the same stable key as the Planner.</summary>
 public sealed record WorldItemSourceDto(string Key, string Name, string Kind, bool Available, string? Reason = null,
-    string? ItemName = null, WorldFarmMenuDto? Farm = null, IReadOnlyList<PlanQuantityDto>? Planting = null);
+    string? ItemName = null, WorldFarmMenuDto? Farm = null, IReadOnlyList<PlanQuantityDto>? Planting = null,
+    IReadOnlyList<PlanQuantityDto>? Feed = null, IReadOnlyList<PlanQuantityDto>? Repairs = null);
 
 internal sealed partial class WorldView
 {
@@ -75,8 +76,11 @@ internal sealed partial class WorldView
         {
             bool stocked = world.RanchClock?.Product is not null && world.Pastures.Values.Any(p =>
                 p.Enclosure is not null && p.Animals.Any(a => animals.Contains(a.Animal)));
+            var (feed, repairs) = SavedLanes(rates, new("item", RepairPastures: true)).PastureCosts(world, item);
             choices.Add(new(SavedSupplies.Pastures, "Saved pastures · Ranching", "ranch", stocked,
-                stocked ? null : "No active pasture has these animals."));
+                stocked ? null : "No active pasture has these animals.",
+                Feed: feed.Count > 0 ? planner.Quantities(feed) : null,
+                Repairs: repairs.Count > 0 ? planner.Quantities(repairs) : null));
         }
         foreach (var (id, open) in planner.DropEnemies(item))
             choices.Add(new(WorldSources.Enemy(id), $"{EnemyRef(id).Name} · Combat", "enemy", open,
@@ -162,7 +166,7 @@ internal sealed partial class WorldView
             if (source is null)
                 throw new InvalidOperationException($"The chosen source is unavailable for {ItemName(id)}. Select another source or clear the choice.");
             if (key == SavedSupplies.ChosenPlots) source = ChoosePlots(id, source, req.Farming?.GetValueOrDefault(id), orders);
-            selected[id] = source with { ItemName = ItemName(id), Planting = null };
+            selected[id] = source with { ItemName = ItemName(id), Planting = null, Feed = null, Repairs = null };
         }
         if (orders.Count > 0) plots = orders;
         return selected;

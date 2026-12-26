@@ -406,4 +406,19 @@ public class WorldSnapshotTests
         Assert.NotEqual(held.Hash, spent.Hash);
         Assert.Equal(3, WorldDiff.Diff(held, spent).Count(c => c.Section == "reservedBank"));
     }
+
+    [Fact]
+    public void Shared_sections_cover_the_same_maps_sets_and_values_as_snapshot_hashes()
+    {
+        var a = Sample();
+        Assert.True(a.SharesSections(a with { Time = a.Time.AddHours(1) }));
+        Assert.False(a.SharesSections(a with { Xp = a.Xp.SetItem("farm", 1) }));
+        Assert.False(a.SharesSections(a with { Bonfire = null }));
+        Assert.False(a.SharesSections(a with { Found = a.Found.Add("fish") }));
+        Assert.False(a.SharesSections(a with { JournalCounts = new(0, 1) }));
+        Assert.False(a.SharesSections(a with { ActivePrayers = a.Prayers.Add("slot", "prayer") }));
+        Assert.False(a.SharesSections(a with { ReservedBank = a.ReservedBank.Add("grain", 2) }));
+        Assert.False(a.SharesSections(a with { Statistics = a.Statistics.Add("kills", 1) }));
+        Assert.True(a.SharesSections(a with { CombatProgress = WorldSnapshot.Empty<double>() }));
+    }
 }

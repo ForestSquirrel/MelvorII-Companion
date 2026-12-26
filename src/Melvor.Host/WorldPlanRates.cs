@@ -68,7 +68,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     private readonly ConcurrentDictionary<string, Context> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<WorldSnapshot, string> _shapes = new();
-    private readonly ConditionalWeakTable<WorldSnapshot, string> _levels = new();
+    private sealed record LastLevels(WorldSnapshot World, string Key);
+    private readonly ThreadLocal<LastLevels?> _levels = new();
     private readonly Lazy<LazyHours> _units = new(() => new LazyHours(planner.Context(request).Rates.UnitHours));
 
     /// <summary>Prices at the solve's root, shared by task selection and upgrade detours.</summary>
@@ -84,8 +85,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         LootProgress = null;
         Training.Progress = null;
         Training.Cancellation = default;
-        string shape = _shapes.GetValue(current, RateShape);
-        string? root = _first is null ? null : _shapes.GetValue(_first, RateShape);
+        string shape = RateShape(current);
+        string? root = _first is null ? null : RateShape(_first);
         foreach (string key in _byShape.Keys)
             if (key != shape && key != root) _byShape.TryRemove(key, out _);
     }
@@ -125,14 +126,23 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
             }, planner);
         return context.Recipes.GetOrAdd((SupplyLevels(world), itemId), static (key, state) =>
         {
-            var recipes = state.Rates.Recipes(key.Item, state.World);
+            // The planner's per-setup recipe and row tables are mutable.
+            // Serialize cache misses, leaving sampled hits independent.
+            IReadOnlyList<PlanRecipe> recipes;
+            lock (state.Rates) recipes = state.Rates.Recipes(key.Item, state.World);
             return state.Banned.Count == 0 ? recipes : [.. recipes.Where(r => !state.Banned.Overlaps(r.Costs.Keys))];
         }, (context.Rates, World: world, Lists.Banned));
     }
 
     // Same dependency as PlannerView.Rates.Recipes. WorldSnapshot.Xp is sorted by entity.
-    public string SupplyLevels(WorldSnapshot world) => _levels.GetValue(world, static w => string.Join('|', w.Xp.Select(p =>
-        $"{p.Key}/{Melvor.Core.Saves.ExperienceTable.SkillLevel(p.Value.Value)}")));
+    public string SupplyLevels(WorldSnapshot world)
+    {
+        var last = _levels.Value;
+        if (last is not null && DeclaredInputs.SameLevels(last.World, world)) return last.Key;
+        var key = string.Join('|', world.Xp.Select(p => $"{p.Key}/{ExperienceTable.SkillLevel(p.Value.Value)}"));
+        _levels.Value = new(world, key);
+        return key;
+    }
 
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
 
@@ -141,7 +151,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         if (WorldCombat.DropOf(skillKey) is { } drop)
             return Lists.Banned.Contains(drop) ? [] :
                 Allowed(For(world).DropRows(drop, LootProgress, Training.Cancellation));
-        if (!WorldCombat.IsTraining(skillKey)) return Allowed(For(world).Rows(world, skillKey));
+        if (!WorldCombat.IsTraining(skillKey))
+        {
+            var rates = For(world);
+            lock (rates) return Allowed(rates.Rows(world, skillKey));
+        }
         _first ??= world;
         return Allowed(Training.Rows(world, WorldCombat.Entity(skillKey)!, For(null).Foods()));
     }
@@ -173,7 +187,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     {
         world ??= _first ?? throw new InvalidOperationException("No snapshot seen yet.");
         _first ??= world;
-        string shape = _shapes.GetValue(world, RateShape);
+        string shape = RateShape(world);
         if (_byShape.TryGetValue(shape, out var cached)) return cached;
         string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
         var options = observedHunt is not null
@@ -190,15 +204,31 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     // A replay can cross the last meal. Only the presence of the selected
     // food affects its rates, not the exact quantity. Plans explicitly fund it.
     // Replaying a hunt can also replace a trap or lose bait as inventory changes.
-    private string RateShape(WorldSnapshot world) =>
-        observedHunt is not null ? world.Hash :
-        HasMeal(world) ? Shape(world) + "|fed" : Shape(world);
+    private sealed record LastShape(WorldSnapshot World, WorldSnapshot Fixed, string Hash);
+    private readonly ThreadLocal<LastShape?> _lastShape = new();
+
+    private string RateShape(WorldSnapshot world)
+    {
+        if (observedHunt is not null) return world.Hash;
+        // A supplier can visit hundreds of different bank balances with
+        // the same setup. Still check a replay's last meal every time.
+        var last = _lastShape.Value;
+        if (last is null || !ReferenceEquals(last.World, world))
+        {
+            var setup = FixedInputs(world);
+            var hash = last is not null && setup.SharesSections(last.Fixed) ? last.Hash : _shapes.GetValue(world, Shape);
+            _lastShape.Value = last = new(world, setup, hash);
+        }
+        return HasMeal(world) ? last.Hash + "|fed" : last.Hash;
+    }
 
     private bool HasMeal(WorldSnapshot world) =>
         observedEntity is not null && world.Food.TryGetValue(observedEntity, out var item) && world.Bank.GetValueOrDefault(item).Value >= 1;
 
     /// <summary>The snapshot without what a plan moves: two snapshots of one shape give the same rows at the same levels.</summary>
-    public static string Shape(WorldSnapshot w) => (w with
+    public static string Shape(WorldSnapshot w) => FixedInputs(w).Hash;
+
+    private static WorldSnapshot FixedInputs(WorldSnapshot w) => w with
     {
         Time = default,
         Xp = WorldSnapshot.Empty<Flow>(),
@@ -211,5 +241,5 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         GrainMill = null,
         Pastures = WorldSnapshot.Empty<Melvor.Core.Saves.RanchingLandSave>(),
         RanchClock = null,
-    }).Hash;
+    };
 }

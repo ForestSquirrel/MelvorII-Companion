@@ -396,6 +396,24 @@ public partial class CombatDropTests
     }
 
     [Fact]
+    public void A_caller_requiring_all_samples_can_stop_at_the_first_limit_without_reporting_partial_odds()
+    {
+        var d = new CombatDrop("hide", [(1, 0.5)]);
+        var at = Start() with { Time = DateTime.MaxValue.AddMinutes(-14) };
+        var all = Collect(d, 1, start: at);
+        var stopped = Collect(d, 1, start: at, fork: new ForkOptions { StopOnLootLimit = true });
+        Assert.True(stopped.LootIncomplete);
+        Assert.True(stopped.Nodes < all.Nodes);
+        Assert.Empty(stopped.Leaves);
+        Assert.Equal(0, stopped.LootSamples);
+        Assert.Null(stopped.ExampleAt(LuckLevel.Optimistic));
+        Assert.True(double.IsPositiveInfinity(stopped.HoursAt(LuckLevel.Optimistic)));
+        var complete = Collect(d, 1, fork: new ForkOptions { StopOnLootLimit = true });
+        Assert.False(complete.LootIncomplete);
+        Assert.Equal(Collect(d, 1).HoursAt(.84), complete.HoursAt(.84));
+    }
+
+    [Fact]
     public void A_large_request_keeps_whole_stacks_and_is_repeatable_with_bounded_work()
     {
         var d = new CombatDrop("hide", [(7, 0.0001)]);

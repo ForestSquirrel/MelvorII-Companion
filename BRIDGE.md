@@ -587,6 +587,27 @@ safety immediately. The next save determines whether it took place.
 Offline replay leaves repairs to the player. A broken enclosure can
 return `stockTargets` for missing repair materials.
 
+Set `gatherUpkeep: true` to gather missing feed for a requested pasture
+product. Enable `repairPastures` as well to gather missing repair materials.
+Both settings default to off. This works for item and ingredient orders,
+including Ranching Guild product tasks and ordered lists. Free action
+inputs disable gathering. Passive levels, pets and herd management tasks
+still draw upkeep from saved stock.
+
+The `ranch:saved` source menu can include `feed` for the next feeding
+through the last animal producing this item and `repairs` for eligible
+enclosures below 75%. Both are `PlanQuantity[]` before subtracting stock.
+The result omits these menu details. The plan reserves the requested bank
+stock, checks exclusions and credits only funded mill batches due by
+feeding time, including ties. It secures the next feeding before working
+on a larger order. Earlier animals can eat the same feed. Later animals
+can use leftovers. The lane debits actual costs once.
+
+Each missing item can use a chosen source. For example, setting
+`"MelvorBase:Grain": "buy"` in `sources` adds shortfalls to the shopping
+list. Repairs still need enough currency. A long gathering run can miss
+a meal or change a repair price. Following recalculates from the next save.
+
 `next` and `stretches` can have kind `manual` for a planting or harvest
 at a specific plot and `wait` for time other work cannot cover. A manual
 step can start and finish at the same instant. Following still requires
@@ -648,7 +669,7 @@ source missing ingredients and required compost, including when a crop
 supplies another activity. New plans in Next steps enable it with a
 switch. Omitted or false keeps existing plans limited to available
 stock. Free action inputs disable the search for planting materials.
-Wine and pasture upkeep still come from stock.
+Wine still comes from stock. Pasture upkeep has its own setting.
 
 Existing reserves, item lists and per-item source choices apply. For
 example, adding `"MelvorBase:CornSeed": "buy"` to `sources` puts only

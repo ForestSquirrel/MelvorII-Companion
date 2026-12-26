@@ -2052,6 +2052,8 @@ export interface WorldPlanRequest {
   gatherPlanting?: boolean;
   /** Suggest paid, manual repairs at the Ranching maintenance warning. */
   repairPastures?: boolean;
+  /** Supply pasture products with missing feed and, when requested, repair materials. */
+  gatherUpkeep?: boolean;
   /** Advance mode's goals (absent: the generated set). */
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */
@@ -2189,6 +2191,8 @@ export interface WorldItemSource {
   itemName?: string;
   farm?: WorldFarmMenu;
   planting?: PlanQuantity[];
+  feed?: PlanQuantity[];
+  repairs?: PlanQuantity[];
   available: boolean;
   reason?: string;
 }

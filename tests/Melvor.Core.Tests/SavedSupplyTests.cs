@@ -26,6 +26,11 @@ public class SavedSupplyTests
                 new("omelet", "Omelet", true, 1, 0, 10, Qty("omelet", 10), Qty("egg", 10)),
                 new("stew", "Stew", true, 1, 0, 10, Qty("stew", 10), new Dictionary<string, double> { ["veg"] = 10, ["water"] = 10 }),
             ],
+            "stable" =>
+            [
+                new("thresh", "Thresh grain", true, 1, 0, 10, Qty("grain", 10), new Dictionary<string, double>()),
+                new("chop", "Chop wood", true, 1, 0, 100, Qty("wood", 100), new Dictionary<string, double>()),
+            ],
             "well" => [new("water", "Draw water", true, 1, 0, 1, Qty("water"), new Dictionary<string, double>())],
             "garden" =>
             [
@@ -75,15 +80,15 @@ public class SavedSupplyTests
     };
 
     private static WorldRun Run(WorldSnapshot w, WorldGoal g, PlanLists? lists = null, LoopOptions? loop = null,
-        PlotChoice? choice = null, bool otherCrop = false, bool gather = false, bool repair = false)
+        PlotChoice? choice = null, bool otherCrop = false, bool gather = false, bool repair = false, bool upkeep = false)
     {
         var sources = choice is null ? Selected : new Dictionary<string, string>(Selected) { [choice.Item] = SavedSupplies.ChosenPlots };
         if (otherCrop) sources = new Dictionary<string, string>(sources) { ["other"] = SavedSupplies.Plots };
         var rates = new Rates { Sources = sources };
         var passive = new SavedSupplies(sources, rates, rates, lists ?? PlanLists.None, x => x, x => x,
-            choice is null ? null : new Dictionary<string, PlotChoice> { ["P"] = choice }) { GatherPlanting = gather, RepairPastures = repair };
+            choice is null ? null : new Dictionary<string, PlotChoice> { ["P"] = choice }) { GatherPlanting = gather, RepairPastures = repair, GatherUpkeep = upkeep };
         return EventLoop.Run(w, rates, g is ProductGoal ? ProductGoal.Inventory : "cook", g, new ProductionPolicy(product: g as ProductGoal),
-            (loop ?? new()) with { WholeActions = true, Suppliers = ["cook", "well", "garden"], Passive = passive });
+            (loop ?? new()) with { WholeActions = true, Suppliers = ["cook", "well", "garden", "stable"], Passive = passive });
     }
 
     private static WorldGoal Cook(string row, int n) => new WorldGoal.Actions(n) { RowIds = new HashSet<string> { row } };
@@ -1069,5 +1074,146 @@ public class SavedSupplyTests
         Assert.IsType<EnclosureRepair>(action.Event);
         Assert.Equal(3, action.Hours, 9);
         Assert.DoesNotContain(r.Events, e => e.Hours < 3 && e.Supply?.Gives.ContainsKey("egg") == true);
+    }
+
+    private static WorldSnapshot Hungry(WorldSnapshot w)
+    {
+        var pen = w.Pastures["pen"];
+        return w with { Pastures = w.Pastures.SetItem("pen", pen with { Animals = [pen.Animals[0] with { Hunger = 0 }] }) };
+    }
+
+    [Fact]
+    public void Gather_only_feed_due_before_the_last_needed_product_and_leave_reserved_stock_alone()
+    {
+        var w = Hungry(World()).ReserveStock(false, new Dictionary<string, long> { ["grain"] = 6 });
+        var goal = new ProductGoal("egg", 4);
+        Assert.False(Run(w, goal).Reached);
+        var r = Run(w, goal, upkeep: true);
+        Assert.True(r.Reached);
+        Assert.Equal(2.5, r.Hours, 9);
+        Assert.Equal(2, r.Stretches.Where(s => s.RowId == "thresh").Sum(s => s.Actions), 8);
+        Assert.Equal(2, r.Events.Sum(e => e.Supply?.Costs.GetValueOrDefault("grain") ?? 0));
+        Assert.Equal(6, r.End.OwnedStock("grain"));
+        Assert.Equal(0, r.End.Stock("grain"));
+        var single = Run(World() with { Bank = w.Bank }, new ProductGoal("egg", 2), upkeep: true);
+        Assert.True(single.Reached);
+        Assert.DoesNotContain(single.Stretches, s => s.Running);
+        Assert.Equal(.5, single.Hours);
+        var meal = Run(w, Cook("omelet", 1), upkeep: true);
+        Assert.True(meal.Reached);
+        Assert.Equal(1.6, meal.Hours, 9);
+        Assert.Equal(1, meal.Stretches.Where(s => s.RowId == "thresh").Sum(s => s.Actions));
+    }
+
+    [Fact]
+    public void Feed_includes_earlier_competing_animals_but_does_not_restock_unrelated_pastures()
+    {
+        var w = Hungry(World()) with { Bank = WorldSnapshot.Empty<Flow>() };
+        var pen = w.Pastures["pen"];
+        RanchingLandSave Sheep(string land) => pen with { Land = land, Animals = [pen.Animals[0] with { Animal = "sheep" }] };
+        w = w with { Pastures = w.Pastures.Add("early", Sheep("early")).Add("trailing", Sheep("trailing")) };
+        var r = Run(w, new ProductGoal("egg", 2), upkeep: true);
+        Assert.True(r.Reached);
+        Assert.Equal(2, r.Stretches.Where(s => s.RowId == "thresh").Sum(s => s.Actions), 8);
+        Assert.Equal(1.5, r.Hours, 9);
+        Assert.Equal(2, r.End.Stock("wool"));
+        Assert.Equal(0, r.End.Pastures["trailing"].Animals[0].Hunger);
+    }
+
+    [Theory]
+    [InlineData(.5, 10, 0)]
+    [InlineData(.51, 10, 1)]
+    [InlineData(.5, 9, 1)]
+    public void Only_funded_mill_batches_arriving_in_time_reduce_the_order(double millAt, int wheat, int gather)
+    {
+        var w = Hungry(World()) with
+        {
+            GrainMill = new("mill", Start.AddHours(millAt), WorldSnapshot.Empty<long>().Add("wheat", wheat)),
+            Bank = WorldSnapshot.Empty<Flow>(),
+        };
+        var r = Run(w, new ProductGoal("egg", 2), upkeep: true);
+        Assert.True(r.Reached);
+        Assert.Equal(1.5, r.Hours, 8);
+        Assert.Equal(gather, r.Stretches.Where(s => s.RowId == "thresh").Sum(s => s.Actions), 8);
+        Assert.Equal(wheat >= 10 ? 18 + gather : 0, r.End.Stock("grain"), 8);
+    }
+
+    [Fact]
+    public void Repairs_use_gathered_materials_and_recheck_the_current_price_before_paying()
+    {
+        var w = Worn(0, 1).ReserveStock(false, new Dictionary<string, long> { ["wood"] = 1 });
+        var goal = new ProductGoal("egg", 2);
+        Assert.False(Run(w, goal, upkeep: true).Reached);
+        var r = Run(w, goal, repair: true, upkeep: true);
+        Assert.True(r.Reached);
+        Assert.Equal(100, r.Stretches.Where(s => s.RowId == "chop").Sum(s => s.Actions));
+        Assert.Equal(1, Assert.Single(r.Events, e => e.Event is EnclosureRepair).Hours, 8);
+        Assert.Equal(1, r.End.OwnedStock("wood"));
+        Assert.Equal(1.5, r.Hours, 9);
+
+        var both = Run(Hungry(w) with { Bank = w.Bank.Remove("grain") }, goal, repair: true, upkeep: true);
+        Assert.True(both.Reached);
+        Assert.Equal(2.5, both.Hours, 8);
+        Assert.Contains(both.Stretches, s => s.RowId == "thresh");
+        Assert.Equal(1, both.End.OwnedStock("wood"));
+    }
+
+    [Fact]
+    public void Unfunded_currency_and_exclusions_stop_the_order_and_free_materials_need_no_gathering()
+    {
+        var w = Hungry(Worn(0, 0));
+        var goal = new ProductGoal("egg", 2);
+        var banned = new PlanLists(new HashSet<string>(), new HashSet<string> { "wood", "grain" });
+        var denied = Run(w, goal, banned, repair: true, upkeep: true);
+        Assert.False(denied.Reached);
+        Assert.DoesNotContain(denied.Stretches, s => s.Running);
+        var noGold = Run(Worn(0, 0, 0), goal, repair: true, upkeep: true);
+        Assert.False(noGold.Reached);
+        Assert.Empty(noGold.Stretches);
+        var given = Run(w, goal, new(banned.Banned, banned.Free), repair: true, upkeep: true);
+        Assert.True(given.Reached);
+        Assert.DoesNotContain(given.Stretches, s => s.Running);
+        Assert.Equal(6, given.End.Stock("grain"));
+    }
+
+    [Fact]
+    public void No_feed_order_for_a_broken_enclosure_without_funds_or_a_last_meal_with_no_product_tick()
+    {
+        var w = Hungry(Worn(0, 0, 0)) with { Bank = WorldSnapshot.Empty<Flow>() };
+        var goal = new ProductGoal("egg", 2);
+        var broken = Run(w, goal, repair: true, upkeep: true);
+        Assert.False(broken.Reached);
+        Assert.Empty(broken.Stretches);
+
+        w = Hungry(World()) with { Bank = w.Bank };
+        var pen = w.Pastures["pen"];
+        WorldSnapshot DiesAt(double h) => w with
+        {
+            Pastures = w.Pastures.SetItem("pen", pen with { Animals = [pen.Animals[0] with { DiesAt = Start.AddHours(h) }] }),
+        };
+        var late = Run(DiesAt(1.49), goal, upkeep: true);
+        Assert.False(late.Reached);
+        Assert.Empty(late.Stretches);
+        // Products run before the land queue on a tie.
+        var last = Run(DiesAt(1.5), goal, upkeep: true);
+        Assert.True(last.Reached);
+        Assert.Equal(1, last.Stretches.Where(s => s.RowId == "thresh").Sum(s => s.Actions));
+    }
+
+    [Fact]
+    public void Secure_one_meal_before_stocking_up_and_recheck_after_the_next_herd_change()
+    {
+        var rates = new Rates();
+        var orders = new SavedSupplies(Selected, rates, rates, PlanLists.None, x => x, x => x) { GatherUpkeep = true };
+        var w = World() with { Bank = WorldSnapshot.Empty<Flow>() };
+        double Needed(WorldSnapshot s) => orders.Materials(s, "egg", 12)!.Required["grain"];
+        Assert.Equal(1, Needed(w));
+        var fed = w with { Bank = w.Bank.Add("grain", 1) };
+        Assert.Equal(5, Needed(fed));
+        Assert.Equal(2, Needed(fed with { RanchClock = w.RanchClock! with { Treat = Start.AddHours(2) } }));
+        var r = Run(w, new ProductGoal("egg", 12), upkeep: true);
+        Assert.True(r.Reached);
+        Assert.Equal(5, r.Stretches.Where(s => s.RowId == "thresh").Sum(s => s.Actions));
+        Assert.Equal(0, r.End.Stock("grain"));
     }
 }

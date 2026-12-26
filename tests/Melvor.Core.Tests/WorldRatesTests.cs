@@ -287,4 +287,36 @@ public class WorldRatesTests
         Assert.Equal(7, cache.Misses);
         Assert.Equal(1, cache.Count);
     }
+
+    [Fact]
+    public void A_previous_player_key_matches_a_full_check_across_changes_to_levels_and_modifiers()
+    {
+        var w = new WorldSnapshot { Xp = WorldSnapshot.Empty<Flow>().Add("cook", 0).Add("farm", 100) };
+        var first = DeclaredInputs.PlayerKey(w);
+        var next = w with { Bank = w.Bank.Add("grain", 20), Xp = w.Xp.SetItem("farm", 101) };
+        Assert.True(DeclaredInputs.SamePlayer(next, w));
+        Assert.Equal(first, DeclaredInputs.PlayerKey(next));
+        WorldSnapshot[] changes =
+        [
+            next with { Xp = next.Xp.SetItem("farm", ExperienceTable.XpForLevel(50)) },
+            next with { Xp = next.Xp.Add("fish", 0) },
+            next with { Xp = next.Xp.Remove("cook").Add("fry", 0) },
+            next with { Techniques = next.Techniques.Add("track", 200) },
+            next with { Journal = next.Journal.Add("cat", new JournalEntry(true, 1)) },
+            next with { JournalCounts = new(0, 1) },
+            next with { Worn = next.Worn.Add("hand", new WornSlot("glove", 1, false)) },
+            next.WithToolbelt("farm", new Dictionary<string, string?> { ["tool"] = "scythe" }),
+            next with { Pets = next.Pets.Add("pet") },
+            next with { ShopPurchases = next.ShopPurchases.Add("shop", 1) },
+            next with { Statistics = next.Statistics.Add("eggs", 1) },
+            next with { Bonfire = "oak" },
+        ];
+        Parallel.ForEach(changes, updated =>
+        {
+            Assert.False(DeclaredInputs.SamePlayer(updated, next));
+            var key = DeclaredInputs.PlayerKey(updated);
+            Assert.Equal(DeclaredInputs.Key(updated, DeclaredInputs.Player), key);
+            Assert.NotEqual(first, key);
+        });
+    }
 }

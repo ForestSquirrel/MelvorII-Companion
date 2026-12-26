@@ -24,7 +24,7 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
-    bool RepairPastures = false)
+    bool RepairPastures = false, bool GatherUpkeep = false)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
@@ -275,7 +275,10 @@ internal sealed partial class WorldView
     private SavedSupplies SavedLanes(WorldPlanRates rates, WorldPlanRequestDto req) =>
         new(req.Sources ?? new Dictionary<string, string>(), new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
             rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders)
-            { GatherPlanting = req.GatherPlanting && !req.FreeInputs, RepairPastures = req.RepairPastures };
+        {
+            GatherPlanting = req.GatherPlanting && !req.FreeInputs, RepairPastures = req.RepairPastures,
+            GatherUpkeep = req.GatherUpkeep && !req.FreeInputs,
+        };
 
     private SearchOptions Options(WorldPlanRates rates, WorldPlanRequestDto req, TimeSpan budget)
     {
@@ -373,9 +376,9 @@ internal sealed partial class WorldView
         var world = Now(save, req.ProtectLocked, req.Keep);
         var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
         if (skillTask?.Info.PassiveItem is not null) req = PassiveSources(req, save, skillTask.Info);
-        if (skillTask?.Info.RanchTask == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting))
+        if (skillTask?.Info.RanchTask == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting || req.GatherUpkeep))
             throw new InvalidOperationException("This task uses the saved herd. Remove the ingredient sources.");
-        if (skillTask?.Info.PassiveTraining == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting))
+        if (skillTask?.Info.PassiveTraining == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting || req.GatherUpkeep))
             throw new InvalidOperationException("This task uses the saved plots or pastures. Remove the ingredient sources.");
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
@@ -685,8 +688,9 @@ internal sealed partial class WorldView
 
     private static WorldLootForecastDto? LootOutlook(SearchResult search)
     {
-        if (search.Tree is not { LootSamples: > 0 } tree) return null;
+        if (search.Tree is not { } tree) return null;
         if (tree.LootIncomplete) return new WorldLootForecastDto(0, null, false, null);
+        if (tree.LootSamples == 0) return null;
         return new WorldLootForecastDto(tree.LootSamples, Math.Clamp(tree.ReachedChance, 0, 1), tree.ApproximateLoot || tree.FoldedChance > 0,
             search.Timeline.LootDeathChance());
     }

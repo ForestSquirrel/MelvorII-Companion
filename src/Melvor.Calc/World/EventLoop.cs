@@ -590,10 +590,10 @@ public static class EventLoop
             {
                 var passive = O.Passive.UnitHours(S, item, quantity);
                 if (passive is null && depth < SupplyDepth &&
-                    O.Passive.Materials(S, item, quantity > 0 ? quantity : 1) is { Blocked: false } planting)
+                    O.Passive.Materials(S, item, quantity > 0 ? quantity : 1) is { Blocked: false } order)
                 {
                     memo[(item, fights, -1)] = default;
-                    passive = PlantingHours(planting, memo, fights, depth + 1, quantity);
+                    passive = ProvisionHours(order, memo, fights, depth + 1, quantity);
                     memo.Remove((item, fights, -1));
                 }
                 return passive < limit ? passive : null;
@@ -645,16 +645,14 @@ public static class EventLoop
             return best < limit ? best : null;
         }
 
-        // A crop may be the only way to fund an activity. Price the first
-        // planting before discarding that activity. The event loop handles
-        // the actual overlap, whole harvests and costs of later cycles.
-        private double? PlantingHours(SavedSupplies.Planting planting, Prices memo, bool fights, int depth, double quantity)
+        // Price the first missing payment before discarding an activity.
+        // The lane runs the actual cycles, timers and overlapping work.
+        private double? ProvisionHours(SavedSupplies.Provision order, Prices memo, bool fights, int depth, double quantity)
         {
-            double yield = planting.Cycle.ProductPerHarvest * (1 + planting.Cycle.Doubling);
-            if (yield <= 0) return null;
+            if (order.Batch <= 0) return null;
             double need = quantity > 0 ? quantity : 1;
-            double hours = Math.Ceiling(need / yield) * planting.Cycle.GrowHours;
-            foreach (var (id, amount) in planting.Required)
+            double hours = Math.Ceiling(need / order.Batch) * order.Hours;
+            foreach (var (id, amount) in order.Required)
             {
                 double missing = amount - Math.Max(0, S.Stock(id));
                 if (missing <= 1e-9) continue;
@@ -924,15 +922,15 @@ public static class EventLoop
             return null;
         }
 
-        private static PlanRow PlantingRow(SavedSupplies.Planting planting) =>
-            new(planting.Plot, planting.Cycle.Recipe, true, 0, 0, 0, Empty, planting.Required);
+        private static PlanRow SupplyRow(SavedSupplies.Provision order) =>
+            new(order.Id, order.Label, true, 0, 0, 0, Empty, order.Required);
 
         /// <summary>
         /// The row to run for the chosen one: itself when it can run (or nothing can make what it lacks), else the row that
         /// gathers its first missing input (that row's own missing inputs first), with the stock to reach. A missing input a
         /// recipe gets now (paid from the bank and currencies) is got that way first.
         /// </summary>
-        private PlanRow? Supply(PlanRow? want, double? recipeUses = null, SavedSupplies.Order? plantingFor = null)
+        private PlanRow? Supply(PlanRow? want, double? recipeUses = null, SavedSupplies.Order? supplying = null)
         {
             // A Hitpoints level, food change or intermediate save can arrive with a few
             // materials already in the bank. Finish this batch before going back to skilling.
@@ -954,13 +952,12 @@ public static class EventLoop
             bool fitChain = false;
             for (int depth = 0, converted = 0; depth <= SupplyDepth; depth++)
             {
-                if (depth == 0 && plantingFor is not null)
+                if (depth == 0 && supplying is not null)
                 {
-                    _waiting = plantingFor;
-                    pending[(plantingFor.Item, false, -1)] = default;
-                    if (fights) pending[(plantingFor.Item, true, -1)] = default;
-                    // A second crop can block the whole order. Check that
-                    // dependency before gathering seeds or spending tokens.
+                    _waiting = supplying;
+                    pending[(supplying.Item, false, -1)] = default;
+                    if (fights) pending[(supplying.Item, true, -1)] = default;
+                    // Check dependencies before gathering supplies or spending tokens.
                     foreach (var (id, cost) in want.Costs)
                         if (S.Stock(id) + 1e-9 < cost && O.Passive!.Supplies(id) &&
                             UnitHours(id, pending, fights, 1, cost - S.Stock(id)) is null) return want;
@@ -1010,10 +1007,10 @@ public static class EventLoop
                     // e.g. Super Compost for a herb. Never let a crop fund
                     // the very same planting that would produce it.
                     if (pending.ContainsKey((item, fights, -1)) ||
-                        O.Passive.Materials(S, item, qty - have) is not { Blocked: false } planting) return real;
+                        O.Passive.Materials(S, item, qty - have) is not { Blocked: false } order) return real;
                     pending[(item, false, -1)] = default;
                     if (fights) pending[(item, true, -1)] = default;
-                    row = PlantingRow(planting);
+                    row = SupplyRow(order);
                     needed = 1;
                     continue;
                 }
@@ -1239,10 +1236,10 @@ public static class EventLoop
             {
                 string? harvest = item.Work is { Measure: GuildMeasure.Harvest } task ? task.Subject : null;
                 _waiting = new(item.Item, item.Quantity - item.Current(S, Counter), harvest);
-                if (O.HasSuppliers && O.Passive.Materials(S, item.Item, _waiting.Missing, harvest) is { Blocked: false } planting)
+                if (O.HasSuppliers && O.Passive.Materials(S, item.Item, _waiting.Missing, harvest) is { Blocked: false } order)
                 {
-                    if (planting.Future) _crops = new() { [item.Item] = S.Stock(item.Item) + _waiting.Missing };
-                    var need = PlantingRow(planting);
+                    if (order.Future) _crops = new() { [item.Item] = S.Stock(item.Item) + _waiting.Missing };
+                    var need = SupplyRow(order);
                     var next = Supply(need, 1, _waiting);
                     Row = ReferenceEquals(next, need) ? null : next;
                 }
@@ -1358,13 +1355,24 @@ public static class EventLoop
         // preparing the next one. A guard stop in Prepare remains visible.
         internal (double Hours, bool Limited) TimeToGoal()
         {
-            _timingOnly = true;
-            while (Prepare() is { } next)
-            {
-                Apply(next);
-                _events.Clear();
-            }
+            RunSample(false, null, default);
             return (Reached ? T : double.PositiveInfinity, RouteForecast.AtLimit(Result()));
+        }
+
+        // A supply sample starts with the current row's odds already set.
+        // Refresh them after every step, including an automatic event.
+        internal void RunSample(bool report, Action<Runner>? prepare, CancellationToken cancel)
+        {
+            _timingOnly = !report;
+            if (_timingOnly) { _events.Clear(); _stretches.Clear(); }
+            while (true)
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (Prepare() is not { } next) return;
+                Apply(next);
+                if (_timingOnly) _events.Clear();
+                prepare?.Invoke(this);
+            }
         }
 
         /// <summary>A key equal for runners in the same state (snapshot, time, activity, session, goal count, action phase).</summary>
@@ -1575,7 +1583,8 @@ public static class EventLoop
             bool wasOnline = _session.Online;
             string? fightArea = Row?.FightArea;
             var fired = new List<WorldEvent>();
-            var levelsBefore = S.Xp.ToDictionary(kv => kv.Key, kv => Level(kv.Value.Value), StringComparer.Ordinal);
+            // XP maps are immutable. Only price a level when the batch actually changes it.
+            var xpBefore = S.Xp;
             var laneSkills = new HashSet<string>(StringComparer.Ordinal);
             LaneEvent? automatic = null;
             for (int i = 0; i < batch.Count || automatic is not null;)
@@ -1602,8 +1611,9 @@ public static class EventLoop
                         Counter += credit ?? change.Gives.GetValueOrDefault(product.Item);
                     }
                     touched = outcome.Touched;
-                    foreach (var (k, f) in S.Xp)
-                        if (!before.TryGetValue(k, out var b0) || b0.Value != f.Value) laneSkills.Add(k);
+                    if (before != S.Xp)
+                        foreach (var (k, f) in S.Xp)
+                            if (!before.TryGetValue(k, out var b0) || b0.Value != f.Value) laneSkills.Add(k);
                 }
                 else
                 {
@@ -1657,7 +1667,7 @@ public static class EventLoop
                     {
                         changes.Add(WorldInput.Xp);
                         changes.Add(WorldInput.Levels);
-                        foreach (var k in S.Xp.Keys.Where(k => Level(Value(S.Xp, k)) > levelsBefore.GetValueOrDefault(k, 1))) laneSkills.Add(k);
+                        foreach (var k in S.Xp.Keys.Where(k => Level(Value(S.Xp, k)) > Level(Value(xpBefore, k)))) laneSkills.Add(k);
                     }
                     touched = changes.ToImmutable();
                 }
@@ -1680,7 +1690,7 @@ public static class EventLoop
             // XP a lane gave (a harvest, a ranching tick): a level-up event for every level it crossed.
             foreach (var k in laneSkills.Order(StringComparer.Ordinal))
             {
-                int from = levelsBefore.GetValueOrDefault(k, 1), to = Level(Value(S.Xp, k));
+                int from = Level(Value(xpBefore, k)), to = Level(Value(S.Xp, k));
                 string? key = k == entity ? SkillKey : Rates.SkillKey(k);
                 for (int l = from + 1; l <= to; l++)
                 {
@@ -1704,6 +1714,9 @@ public static class EventLoop
             // must not discard the unfinished action or split its order.
             if (running && O.Passive is not null && _gather is { } gathering &&
                 S.Stock(gathering.Item) < gathering.Target - 1e-9 &&
+                // A meal can consume part of an in-progress feed order.
+                // Reprice the remaining meals against the new bank.
+                !(O.Passive.GatherUpkeep && fired.Any(e => e is RanchFed or EnclosureRepair)) &&
                 batch.All(e => e is LaneEvent le && _passive.Contains(_lanes[le.Lane])) &&
                 ShortOf(Row!, S, O, _isFree) is null) return;
 

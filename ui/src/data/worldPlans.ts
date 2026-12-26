@@ -222,6 +222,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   }
   if (!!ra.repairPastures !== !!rb.repairPastures)
     out.push(`Only "${ra.repairPastures ? a.name : b.name}" plans enclosure repairs.`);
+  if (!!ra.gatherUpkeep !== !!rb.gatherUpkeep)
+    out.push(`Only "${ra.gatherUpkeep ? a.name : b.name}" gathers missing pasture supplies.`);
   if (!!ra.gatherPlanting !== !!rb.gatherPlanting)
     out.push(`Only "${ra.gatherPlanting ? a.name : b.name}" gathers missing planting supplies.`);
   for (const id of new Set([...Object.keys(ra.sources ?? {}), ...Object.keys(rb.sources ?? {})])) {

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
+import type { PlanQuantity, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
@@ -69,10 +69,23 @@ function PlotPicker({ item, name, menu, farming, onFarming }: {
   );
 }
 
-function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming, addSource, producer }: {
+function MaterialSources({ items, choose, help, purpose }: {
+  items: PlanQuantity[]; choose?: (id: string) => void; help: "next.planting" | "next.upkeep"; purpose: string;
+}) {
+  return items.map(({ item, quantity }) => choose ?
+    <button type="button" className="btn btn--ghost btn--small" data-help={help} key={item.id}
+      aria-label={`Choose source for ${item.name} ${purpose}`} onClick={() => choose(item.id)}>
+      {formatNumber(quantity)} × {item.name} · Source
+    </button> :
+    <span key={item.id}>{formatNumber(quantity)} × {item.name}</span>);
+}
+
+function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming, addSource, addUpkeep, repairPastures, producer }: {
   item: string; value?: string; onChange: (choice: string) => void;
   farming: FarmChoices; onFarming: (value: FarmChoices) => void;
   addSource?: (id: string) => void;
+  addUpkeep?: (id: string) => void;
+  repairPastures: boolean;
   producer?: "farm" | "ranch";
   dropsOnly: boolean; fight: boolean; canClear: boolean; saveReadAt?: string;
 }) {
@@ -84,6 +97,7 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   const compost = selected?.farm?.composts.find(c => c.item.id === farming[item]?.compost);
   const automatic = !value && producer === "farm" ? options.find(s => s.farm) : undefined;
   const materials = [...(selected?.planting ?? automatic?.planting ?? []), ...(compost ? [{ item: compost.item, quantity: 1 }] : [])];
+  const herd = selected ?? (!value && producer === "ranch" ? options.find(s => s.kind === "ranch") : undefined);
   const allowEnemies = dropsOnly || fight;
   const unavailable = !!value && !loading && (!selected?.available || (selected.kind === "enemy" && !allowEnemies));
   return (
@@ -107,14 +121,18 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
       {materials.length > 0 && (
         <div className="next-ask-row next-planting" data-help="next.planting">
           <span>Per new planting</span>
-          {materials.map(m => addSource ?
-            <button type="button" className="btn btn--ghost btn--small" data-help="next.planting" key={m.item.id}
-              aria-label={`Choose source for ${m.item.name} to plant ${name}`} onClick={() => addSource(m.item.id)}>
-              {formatNumber(m.quantity)} × {m.item.name} · Source
-            </button> :
-            <span key={m.item.id}>{formatNumber(m.quantity)} × {m.item.name}</span>)}
+          <MaterialSources items={materials} choose={addSource} help="next.planting" purpose={`to plant ${name}`} />
         </div>
       )}
+      {herd?.kind === "ranch" && ([
+        ["Next feeding", herd.feed],
+        ["Repairs due now", repairPastures ? herd.repairs : undefined],
+      ] as const).map(([label, lines]) => !!lines?.length && (
+        <div key={label} className="next-ask-row next-planting" data-help="next.upkeep">
+          <span>{label}</span>
+          <MaterialSources items={lines} choose={addUpkeep} help="next.upkeep" purpose={`for ${name}`} />
+        </div>
+      ))}
       {selected?.available && !selected.farm && (selected.kind === "farm" || selected.kind === "ranch" || selected.kind === "mill") && (
         <span className="planner-hint" data-help="next.passive">
           {selected.kind === "farm" ? "Uses planted crops and the selected seeds. Check the timeline for manual work."
@@ -126,10 +144,10 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   );
 }
 
-export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming, gatherPlanting, producer }: {
+export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming, gatherPlanting, gatherUpkeep, repairPastures, producer }: {
   choices: Choices; onChange: (choices: Choices) => void;
   farming: FarmChoices; onFarming: (value: FarmChoices) => void;
-  gatherPlanting: boolean;
+  gatherPlanting: boolean; gatherUpkeep: boolean; repairPastures: boolean;
   producer?: "farm" | "ranch";
   target?: string; laterItems?: string[]; drop?: string; fight: boolean; saveReadAt?: string;
 }) {
@@ -167,6 +185,7 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
         {ids.map((id) => <SourceRow key={id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
           producer={id === target ? producer : undefined}
           farming={farming} onFarming={onFarming} addSource={gatherPlanting ? addSource : undefined}
+          addUpkeep={gatherUpkeep ? addSource : undefined} repairPastures={repairPastures}
           dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id))} saveReadAt={saveReadAt} />)}
         <div className="next-ask-row">
           <label data-help="next.addSource">Choose another item{" "}

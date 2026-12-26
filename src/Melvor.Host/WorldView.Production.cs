@@ -317,6 +317,13 @@ internal sealed partial class WorldView
         bool saved = goal is ProductGoal p && SavedSupplies.IsSource(p.Recipe);
         if (recipe is not null || saved || WorldCombat.DropOf(key) is not null) shop = new AnyUpgrades();
         if (recipe is not null || saved) opts = opts with { MaxDepth = 0 };
+        if (saved)
+        {
+            // Search and replay need only the timeline at the chosen luck.
+            // Combat gear searches and their mutable caches stay serial.
+            int workers = opts.Loop.CombatSuppliers ? 1 : Math.Clamp(Environment.ProcessorCount - 1, 1, 4);
+            opts = opts with { Fork = opts.Fork with { StopOnLootLimit = true, SupplyExample = opts.Luck, SupplyWorkers = workers } };
+        }
         if (key == WorldSims.Thieving && goal is ProductGoal && opts.Odds is null)
             opts = opts with { Odds = new SimOdds(lk.Data) };
         bool compareGear = rates.SearchLoot && WorldCombat.DropOf(key) is not null;

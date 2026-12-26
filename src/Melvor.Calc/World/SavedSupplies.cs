@@ -92,12 +92,12 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         if (world is not null && RepairShortfall(world, world, item) is { } repairs) return repairs.Why;
         if (world is not null && sources[item] == Pastures && PastureProblem(world, item) is { } problem)
             return $"The saved pastures cannot supply enough {itemName(item)}. {problem}";
-        if (world is not null && Materials(world, item, 1) is { } order)
+        if (world is not null && Grows(item) && Materials(world, item, 1) is { } order)
         {
             var missing = order.Required.Where(kv => world.Stock(kv.Key) + 1e-9 < kv.Value || lists.Banned.Contains(kv.Key))
                 .Select(kv => lists.Banned.Contains(kv.Key) ? $"{itemName(kv.Key)} (excluded)" :
                     $"{Math.Ceiling(kv.Value - world.Stock(kv.Key) - 1e-9):0} × {itemName(kv.Key)}");
-            return $"To plant {itemName(item)} on {plotName(order.Plot)}, get {string.Join(", ", missing)}. Check the sources and protected stock.";
+            return $"To plant {itemName(item)} on {plotName(order.Id)}, get {string.Join(", ", missing)}. Check the sources and protected stock.";
         }
         return Shortfall(sources[item], itemName(item));
     }
@@ -159,14 +159,20 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         return matches && Grows(item) ? cycle : null;
     }
 
-    internal sealed record Planting(string Plot, FarmCycle Cycle, IReadOnlyDictionary<string, double> Required, bool Blocked, bool Future);
+    // The full transaction must be affordable when the lane runs. The
+    // batch and duration are estimates for ranking a blocked supplier.
+    internal sealed record Provision(string Id, string Label, IReadOnlyDictionary<string, double> Required,
+        double Batch, double Hours, bool Blocked = false, bool Future = false);
 
-    // Order one planting at a time. A harvest, side drop or preserved seed
-    // can change what the next plot needs. FarmLane alone spends the items.
-    internal Planting? Materials(WorldSnapshot world, string item, double need, string? harvestRecipe = null)
+    // Order one payment at a time. A harvest, side drop or preserved
+    // input can change what is needed next. The lane spends the items.
+    internal Provision? Materials(WorldSnapshot world, string item, double need, string? harvestRecipe = null)
     {
-        if (!GatherPlanting || !Grows(item) || need <= 1e-9) return null;
-        Planting? order = null;
+        if (need <= 1e-9 || lists.Banned.Contains(item)) return null;
+        if (sources.GetValueOrDefault(item) == Pastures)
+            return GatherUpkeep ? PastureSupplies(world, item, need) : null;
+        if (!GatherPlanting || !Grows(item)) return null;
+        Provision? order = null;
         var funded = Funded(world);
         foreach (var p in world.Plots.Values)
         {
@@ -207,7 +213,8 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
             if (costs.All(kv => funded.Stock(kv.Key) + 1e-9 >= kv.Value)) continue;
             bool blocked = costs.Keys.Any(lists.Banned.Contains);
             if (order is null || (blocked, future, costs.Count).CompareTo((order.Blocked, order.Future, order.Required.Count)) < 0)
-                order = new(p.Plot, cycle, costs, blocked, future);
+                order = new(p.Plot, cycle.Recipe, costs, cycle.ProductPerHarvest * (1 + cycle.Doubling),
+                    cycle.GrowHours, blocked, future);
         }
         return order;
     }
@@ -290,7 +297,8 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         if (order is null && !busy) return null;
         string? waiting = order?.Item;
         string? source = waiting is null ? null : sources[waiting];
-        if (!busy && source is Pastures or Mill && UnitHours(view.World, waiting!, order!.Missing) is null) return null;
+        var repair = source == Pastures ? NextRepair(view, waiting) : null;
+        if (!busy && repair is null && source is Pastures or Mill && UnitHours(view.World, waiting!, order!.Missing) is null) return null;
         (double At, LaneEvent Event)? best = null;
         bool advancing = busy || source is Pastures or Mill;
         void Consider((double At, LaneEvent Event)? candidate, bool needed = true)
@@ -349,7 +357,7 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         if (!advancing) return null;
         if (_hasMill || _hasPastures) Consider(_mill.Next(view));
         if (_hasPastures) Consider(_herd.Next(paid));
-        if (source == Pastures && NextRepair(view, waiting) is { } repair) Consider((view.Hours, repair));
+        if (repair is not null) Consider((view.Hours, repair));
         return best;
     }
 

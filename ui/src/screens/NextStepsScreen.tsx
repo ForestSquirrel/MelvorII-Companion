@@ -259,6 +259,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [farming, setFarming] = useState<Record<string, WorldFarmChoice>>({});
   const [gatherPlanting, setGatherPlanting] = useState(true);
   const [repairPastures, setRepairPastures] = useState(false);
+  const [gatherUpkeep, setGatherUpkeep] = useState(false);
   const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
   const [goals, setGoals] = useState<WorldRefGoal[]>();
   const [queue, setQueue] = useState<QueuedGoal[]>([]);
@@ -332,6 +333,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       sources: Object.keys(sources).length ? sources : undefined,
       farming: Object.keys(farming).length ? farming : undefined,
       gatherPlanting: (plots && gatherPlanting && !free) || undefined,
+      gatherUpkeep: (pastures && gatherUpkeep && !free) || undefined,
     };
     const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
     let req: WorldPlanRequest;
@@ -642,6 +644,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {chooseSources && (
           <SourceChoices choices={sources} onChange={setSources} farming={farming} onFarming={setFarming} saveReadAt={saveReadAt} fight={combatSuppliers}
             gatherPlanting={plots && gatherPlanting && !free}
+            gatherUpkeep={pastures && gatherUpkeep && !free} repairPastures={pastures && repairPastures}
             target={mode === "item" ? product.item : skillTask?.passiveItem?.id ?? skillTask?.equipItem?.id} laterItems={laterItems}
             producer={producer}
             drop={mode === "drops" ? item : skillTask?.combatItem?.id} />
@@ -650,6 +653,13 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           <label className="toggle" data-help="next.gatherPlanting">
             <input type="checkbox" checked={gatherPlanting} onChange={(e) => setGatherPlanting(e.target.checked)} />
             Gather missing planting supplies
+          </label>
+        )}
+        {pastures && chooseSources && (free ?
+          <p className="planner-hint" data-help="next.gatherUpkeep">Free action inputs leave pasture supplies limited to your bank and running Grain Mill.</p> :
+          <label className="toggle" data-help="next.gatherUpkeep">
+            <input type="checkbox" checked={gatherUpkeep} onChange={(e) => setGatherUpkeep(e.target.checked)} />
+            Gather missing feed{repairPastures && " and repair materials"}
           </label>
         )}
         {pastures && <label className="toggle" data-help="next.repairPastures">
@@ -1018,8 +1028,11 @@ function PlanView({ request, result, since, saved, onItems }: {
         {skillTask && <SkillTaskSummary task={skillTask} />}
         <AppliedLists request={request} />
         <AppliedSources sources={result.sources} />
+        {request.gatherUpkeep && <p className="planner-hint" data-help="next.gatherUpkeep">
+          Gather missing feed{request.repairPastures && " and repair materials"} as needed. The plan counts mill deliveries due by feeding time.
+        </p>}
         {request.repairPastures && <p className="planner-hint" data-help="next.repairPastures">
-          Repair affected enclosures by hand when shown. Materials come from available stock.
+          Repair affected enclosures by hand when shown.{!request.gatherUpkeep && " Materials come from available stock."}
         </p>}
         {suppliedEarly && <p className="planner-hint" data-help="next.gatherPlanting">
           You’ll reach the item target while gathering planting supplies, before a harvest is needed.

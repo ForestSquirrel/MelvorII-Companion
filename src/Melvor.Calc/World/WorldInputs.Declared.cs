@@ -112,8 +112,42 @@ public static class DeclaredInputs
     // Plot, mill, feed and production rates all read the same player.
     // Share that key across result types without retaining old snapshots.
     private static readonly ConditionalWeakTable<WorldSnapshot, string> PlayerKeys = new();
-    internal static string PlayerKey(WorldSnapshot world) =>
-        PlayerKeys.GetValue(world, static snapshot => Key(snapshot, Player));
+    public static string PlayerKey(WorldSnapshot world) =>
+        PlayerKeys.TryGetValue(world, out var key) ? key : PlayerKeys.GetValue(world, static snapshot => Key(snapshot, Player));
+
+    // Most timer and supplier events only change stock and within-level XP.
+    // Check every declared input. A different technique or journal map falls
+    // back to the full derived key, even if its levels may still match.
+    public static bool SamePlayer(WorldSnapshot a, WorldSnapshot b)
+    {
+        foreach (var input in Player)
+        {
+            bool shared = input switch
+            {
+                WorldInput.Levels => SameLevels(a, b),
+                WorldInput.TechniqueLevels => ReferenceEquals(a.Techniques, b.Techniques),
+                WorldInput.JournalLevels => ReferenceEquals(a.Journal, b.Journal),
+                WorldInput.JournalCounts => a.JournalCounts == b.JournalCounts,
+                _ => ReferenceEquals(ValueOf(a, input), ValueOf(b, input)),
+            };
+            if (!shared) return false;
+        }
+        return true;
+    }
+
+    public static bool SameLevels(WorldSnapshot a, WorldSnapshot b)
+    {
+        if (ReferenceEquals(a.Xp, b.Xp)) return true;
+        if (a.Xp.Count != b.Xp.Count) return false;
+        using var other = b.Xp.GetEnumerator();
+        foreach (var (key, xp) in a.Xp)
+        {
+            if (!other.MoveNext() || other.Current.Key != key) return false;
+            double prior = other.Current.Value.Value;
+            if (prior != xp.Value && ExperienceTable.SkillLevel(prior) != ExperienceTable.SkillLevel(xp.Value)) return false;
+        }
+        return true;
+    }
 
     // A mill batch updates XP and stock every few minutes. Build a derived
     // level map once per immutable input section, including across lanes.

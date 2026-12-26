@@ -30,6 +30,8 @@ public sealed record RanchAnimal(
 public interface IRanchRates
 {
     string Skill { get; }
+    /// <summary>All inputs to animal rates, including tool charges. Null disables reuse between snapshots.</summary>
+    string? RateKey(WorldSnapshot w) => null;
     int LandPriority(string id) => int.MaxValue;
     IReadOnlyList<ToolUse> Tools(WorldSnapshot w) => [];
     /// <summary>A fresh, isolated forecast in which only the herd advances.</summary>
@@ -277,7 +279,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                         bool fed = r.Eats.All(kv => Value(bank, kv.Key) + 1e-9 >= kv.Value);
                         double hunger = fed ? eat * 1 + r.FoodKeep * a.Hunger : eat * Math.Max(0, a.Hunger - 0.1) + r.FoodKeep * a.Hunger;
                         if (fed) bank = Spend(bank, r.Eats, eat, costs);
-                        animals[i] = a with { Hunger = hunger };
+                        if (a.Hunger != hunger) animals[i] = a with { Hunger = hunger };
                     }
                     lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
                 }
@@ -468,6 +470,20 @@ public sealed class RanchLane(IRanchRates rates) : ILane
     /// </summary>
     internal RanchProduced Produce(WorldSnapshot w)
     {
+        if (rates.RateKey(w) is not { } key) return CalculateProducts(w);
+        var known = _preview.Value;
+        if (known is not null && ReferenceEquals(known.Lands, w.Pastures) && known.Rates == key) return known.Tick;
+        var tick = CalculateProducts(w);
+        _preview.Value = new(w.Pastures, key, tick);
+        return tick;
+    }
+
+    // One pasture timer can compete with many active actions before it fires.
+    private sealed record Preview(ImmutableSortedDictionary<string, RanchingLandSave> Lands, string Rates, RanchProduced Tick);
+    private readonly ThreadLocal<Preview?> _preview = new();
+
+    private RanchProduced CalculateProducts(WorldSnapshot w)
+    {
         var items = new Dictionary<string, double>(StringComparer.Ordinal);
         var tools = Tools(w);
         double xp = 0;
@@ -515,17 +531,36 @@ public sealed class RanchLane(IRanchRates rates) : ILane
     /// <summary>UpdateSatisfaction for every animal of a pasture: fed, safe, treats given, petted, pack bonuses.</summary>
     private RanchingLandSave Settle(WorldSnapshot w, string land, RanchingLandSave l)
     {
-        var counts = l.Animals.GroupBy(a => a.Animal, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
-        var animals = l.Animals.Select(a =>
+        // Most animals in one enclosure are the same species. Count
+        // only if a pack bonus is possible. Keep the two separate sums
+        // in the game's order even for tiny fractional bonuses.
+        Dictionary<string, int>? counts = null;
+        List<RanchingAnimalSave>? animals = null;
+        for (int i = 0; i < l.Animals.Count; i++)
         {
-            if (rates.Animal(w, land, a.Animal, a.Variant) is not { } r) return a;
+            var a = l.Animals[i];
+            if (rates.Animal(w, land, a.Animal, a.Variant) is not { } r) continue;
             double s = (a.Hunger >= 0.5 ? 0.5 : 0) + (a.Safety >= 0.5 ? 0.4 : 0);
-            s += r.Treats.Where(t => a.TreatsGiven.Contains(t.Item)).Sum(t => t.Satisfaction);
+            double treats = 0;
+            foreach (var t in r.Treats)
+                if (a.TreatsGiven.Contains(t.Item)) treats += t.Satisfaction;
+            s += treats;
             if (r.RequiresPets && !a.WantsPets) s += 0.04;
-            s += r.Pack.Where(p => counts[a.Animal] >= p.Count).Sum(p => p.Satisfaction);
-            return a with { Satisfaction = s };
-        }).ToList();
-        return l with { Animals = animals };
+            if (r.Pack.Count > 0)
+            {
+                if (counts is null)
+                {
+                    counts = new(StringComparer.Ordinal);
+                    foreach (var other in l.Animals) counts[other.Animal] = counts.GetValueOrDefault(other.Animal) + 1;
+                }
+                double pack = 0;
+                foreach (var p in r.Pack)
+                    if (counts[a.Animal] >= p.Count) pack += p.Satisfaction;
+                s += pack;
+            }
+            if (s != a.Satisfaction) (animals ??= l.Animals.ToList())[i] = a with { Satisfaction = s };
+        }
+        return animals is null ? l : l with { Animals = animals };
     }
 
     private static (RanchingAnimalSave, ImmutableSortedDictionary<string, Flow>) Treat(RanchingAnimalSave a, RanchAnimal r,
