@@ -23,7 +23,8 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool AlwaysBestLoadout = false,
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
-    bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false)
+    bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
+    bool RepairPastures = false)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
@@ -274,7 +275,7 @@ internal sealed partial class WorldView
     private SavedSupplies SavedLanes(WorldPlanRates rates, WorldPlanRequestDto req) =>
         new(req.Sources ?? new Dictionary<string, string>(), new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
             rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders)
-            { GatherPlanting = req.GatherPlanting && !req.FreeInputs };
+            { GatherPlanting = req.GatherPlanting && !req.FreeInputs, RepairPastures = req.RepairPastures };
 
     private SearchOptions Options(WorldPlanRates rates, WorldPlanRequestDto req, TimeSpan budget)
     {

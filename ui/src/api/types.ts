@@ -2050,6 +2050,8 @@ export interface WorldPlanRequest {
   farming?: Record<string, WorldFarmChoice>;
   /** Source missing ingredients for a planting. Omitted on older bank-only plans. */
   gatherPlanting?: boolean;
+  /** Suggest paid, manual repairs at the Ranching maintenance warning. */
+  repairPastures?: boolean;
   /** Advance mode's goals (absent: the generated set). */
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */

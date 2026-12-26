@@ -220,6 +220,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     a.result.production?.done !== b.result.production?.done) {
     out.push(`Starting stock changed from ${formatNumber(a.result.production?.done ?? 0)} to ${formatNumber(b.result.production?.done ?? 0)}.`);
   }
+  if (!!ra.repairPastures !== !!rb.repairPastures)
+    out.push(`Only "${ra.repairPastures ? a.name : b.name}" plans enclosure repairs.`);
   if (!!ra.gatherPlanting !== !!rb.gatherPlanting)
     out.push(`Only "${ra.gatherPlanting ? a.name : b.name}" gathers missing planting supplies.`);
   for (const id of new Set([...Object.keys(ra.sources ?? {}), ...Object.keys(rb.sources ?? {})])) {

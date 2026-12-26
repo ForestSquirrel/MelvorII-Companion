@@ -88,6 +88,14 @@ public sealed record PassiveTraining : WorldGoal
                 Apply(pets, result, new SupplyChange(label, true, empty, empty, empty) { Xp = xp });
                 if (Earned()) break;
             }
+            if (supplies.NextRepair(Now()) is { } repair)
+            {
+                var repaired = supplies.FireRanch(repair, Now(), out var receipt);
+                if (receipt is null) return Stop(new Stuck("Check the current enclosure and repair costs."));
+                Apply(repair, repaired, receipt);
+                due = null;
+                continue;
+            }
             if (w.RanchClock?.Product is null && !supplies.HasUpcomingRanchXp(w))
                 return Stop(new Stuck(shortage ?? "Start the production timer in an occupied pasture."));
             if (ready > 0 || due is null) due = supplies.NextRanch(Now());

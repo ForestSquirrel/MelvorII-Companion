@@ -92,6 +92,7 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
     private readonly RateCache<(double FoodHours, double MaintenanceHours, double Skip)> _clock = new();
 
     public string Skill => Ranching.Entity;
+    public EnclosureRepair? Repair(RanchingLandSave land) => WorldHerd.Repair(lk, land);
 
     // Pastures and the Grain Mill can level their respective skills.
     // Avoid recomputing a character key for every animal and feed tick.
@@ -103,6 +104,7 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
         private readonly Dictionary<((int, int) Levels, string Animal, string? Variant), RanchAnimal?> _variants = [];
         private readonly Dictionary<(int, int), (double FoodHours, double MaintenanceHours, double Skip)> _timers = [];
         public string Skill => source.Skill;
+        public EnclosureRepair? Repair(RanchingLandSave land) => source.Repair(land);
         private (int, int) Levels(WorldSnapshot w) => (ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value),
             ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Farming.Entity).Value));
 

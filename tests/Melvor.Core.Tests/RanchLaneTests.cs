@@ -223,4 +223,46 @@ public class RanchLaneTests
         Assert.Null(c.Product);
         Assert.Equal(t0.AddSeconds(1), c.Treat);
     }
+
+    [Theory]
+    [InlineData(125, 0, 1)]
+    [InlineData(500, .55, 1)]
+    [InlineData(999, 0, 1)]
+    [InlineData(1000, .75, 25)]
+    [InlineData(1250, .75, 25)]
+    [InlineData(1250, 0, 100)]
+    [InlineData(2500, .743, 52)]
+    [InlineData(8000, .55, 360)]
+    public void Enclosure_repairs_round_each_build_line_after_integer_division(long cost, double maintenance, int price) =>
+        Assert.Equal(price, EnclosureRepair.Quantity(cost, maintenance));
+
+    [Fact]
+    public void Enclosure_repairs_charge_every_line_together_and_restore_safety_immediately()
+    {
+        var world = World([Hen(maintenance: 0) with { Satisfaction = .5 }, Hen(maintenance: 0, hunger: .2)], 0, false, 25,
+            ("wood", 100), ("bar", 1));
+        var charge = new EnclosureRepair("L1", "Repair", new Dictionary<string, double> { ["wood"] = 100, ["bar"] = 1 },
+            new Dictionary<string, double> { [Gp] = 25 });
+        var lane = new RanchLane(new Rates());
+        LaneOutcome Pay(WorldSnapshot w, bool online = true) => lane.Fire(charge, new LaneView(w, 0, T0, online) { ReportCosts = true });
+        Assert.Same(world, Pay(world, false).World);
+        var shortBar = world with { Bank = world.Bank.Remove("bar") };
+        var shortGp = world with { Currencies = world.Currencies.SetItem(Gp, 24) };
+        Assert.Same(shortBar, Pay(shortBar).World);
+        Assert.Same(shortGp, Pay(shortGp).World);
+        var paid = Pay(world);
+        Assert.Equal(100, paid.Costs!["wood"]);
+        Assert.Equal(1, paid.Costs["bar"]);
+        Assert.Equal(0, paid.World.Currencies[Gp].Value);
+        Assert.Equal(0, paid.World.Stock("wood"));
+        Assert.Equal(0, paid.World.Stock("bar"));
+        var fixedLand = paid.World.Pastures["L1"];
+        Assert.Equal(1, fixedLand.Maintenance);
+        Assert.All(fixedLand.Animals, a => Assert.Equal(1, a.Safety));
+        Assert.Equal(.9, fixedLand.Animals[0].Satisfaction);
+        Assert.Equal(.4, fixedLand.Animals[1].Satisfaction);
+        Assert.Equal(world.RanchClock, paid.World.RanchClock);
+        var restored = world with { Pastures = paid.World.Pastures };
+        Assert.Same(restored, Pay(restored).World);
+    }
 }

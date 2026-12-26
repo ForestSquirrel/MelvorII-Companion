@@ -54,8 +54,10 @@ public class SavedSupplyTests
         public double FoodHours(WorldSnapshot world) => 1;
         public double MaintenanceHours(WorldSnapshot world) => 1;
         public double MaintenanceSkip(WorldSnapshot world, string land) => 0;
+        public EnclosureRepair Repair(RanchingLandSave land) => new(land.Land, $"Repair {land.Land}",
+            Qty("wood", EnclosureRepair.Quantity(1500, land.Maintenance)), Qty("gp"));
         public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant) =>
-            new([(1, new RanchTick(0, 10, Qty("egg", variant == "child" ? 0 : 2.5), 0))], Qty("grain"), 0,
+            new([(1, new RanchTick(0, 10, Qty(animal == "sheep" ? "wool" : "egg", variant == "child" ? 0 : 2.5), 0))], Qty("grain"), 0,
                 [new RanchTreat("fruit", 2, .1)], pets, [], 10, 1, "child", Qty("gp", 5), Qty("token"), purchaseXp);
     }
 
@@ -73,13 +75,13 @@ public class SavedSupplyTests
     };
 
     private static WorldRun Run(WorldSnapshot w, WorldGoal g, PlanLists? lists = null, LoopOptions? loop = null,
-        PlotChoice? choice = null, bool otherCrop = false, bool gather = false)
+        PlotChoice? choice = null, bool otherCrop = false, bool gather = false, bool repair = false)
     {
         var sources = choice is null ? Selected : new Dictionary<string, string>(Selected) { [choice.Item] = SavedSupplies.ChosenPlots };
         if (otherCrop) sources = new Dictionary<string, string>(sources) { ["other"] = SavedSupplies.Plots };
         var rates = new Rates { Sources = sources };
         var passive = new SavedSupplies(sources, rates, rates, lists ?? PlanLists.None, x => x, x => x,
-            choice is null ? null : new Dictionary<string, PlotChoice> { ["P"] = choice }) { GatherPlanting = gather };
+            choice is null ? null : new Dictionary<string, PlotChoice> { ["P"] = choice }) { GatherPlanting = gather, RepairPastures = repair };
         return EventLoop.Run(w, rates, g is ProductGoal ? ProductGoal.Inventory : "cook", g, new ProductionPolicy(product: g as ProductGoal),
             (loop ?? new()) with { WholeActions = true, Suppliers = ["cook", "well", "garden"], Passive = passive });
     }
@@ -986,5 +988,86 @@ public class SavedSupplyTests
         Assert.False(idle.Reached);
         Assert.Equal(0, idle.Hours);
         Assert.IsType<Stuck>(Assert.Single(idle.Events).Event);
+    }
+
+    private static WorldSnapshot Worn(double maintenance, int wood, double gp = 1)
+    {
+        var w = World();
+        var land = w.Pastures["pen"];
+        var hen = land.Animals.Single() with { Safety = maintenance, Satisfaction = maintenance >= .5 ? .9 : .5 };
+        return w with
+        {
+            Pastures = w.Pastures.SetItem("pen", land with { Maintenance = maintenance, Animals = [hen] }),
+            Currencies = w.Currencies.Add("gp", gp),
+            Bank = w.Bank.Add("wood", wood),
+        };
+    }
+
+    [Fact]
+    public void Pasture_repairs_wait_for_the_warning_and_skip_the_last_tick_and_unrelated_herds()
+    {
+        var w = Worn(.75, 26);
+        var pen = w.Pastures["pen"];
+        w = w with { Pastures = w.Pastures.Add("A", pen with { Land = "A", Maintenance = .74,
+            Animals = [pen.Animals.Single() with { Animal = "sheep", Safety = .74 }] }) };
+        var first = Run(w, new ProductGoal("egg", 2), repair: true);
+        Assert.True(first.Reached);
+        Assert.Equal(26, first.End.Stock("wood"));
+        Assert.DoesNotContain(first.Events, e => e.Event is EnclosureRepair);
+        var second = Run(w, new ProductGoal("egg", 4), repair: true);
+        Assert.True(second.Reached);
+        var action = Assert.Single(second.Events, e => e.Event is EnclosureRepair);
+        Assert.Equal("pen", ((EnclosureRepair)action.Event).Land);
+        Assert.Equal(.5, action.Hours);
+        Assert.True(action.Supply!.Manual);
+        Assert.Equal(26, action.Supply.Costs["wood"]);
+        Assert.Equal(1, action.Supply.Currencies["gp"]);
+        Assert.Equal(0, second.End.Stock("wood"));
+        Assert.Equal(.99, second.End.Pastures["pen"].Maintenance, 10);
+        Assert.Equal(.72, second.End.Pastures["A"].Maintenance, 10);
+        Assert.Equal(1.5, second.Hours);
+    }
+
+    [Fact]
+    public void Pasture_repairs_need_a_whole_payment_and_cannot_use_reserved_or_excluded_wood()
+    {
+        var w = Worn(0, 100);
+        var goal = new ProductGoal("egg", 2);
+        Assert.False(Run(w, goal).Reached);
+        var ready = Run(w, goal, repair: true);
+        Assert.True(ready.Reached);
+        Assert.Equal(("Repair pen", 0d), ready.FirstSupply());
+        Assert.Equal(.5, ready.Hours);
+        Assert.True(Run(w, Cook("omelet", 1), repair: true).Reached);
+        var held = w.ReserveStock(false, new Dictionary<string, long> { ["wood"] = 1 });
+        var blocked = Run(held, goal, repair: true);
+        Assert.False(blocked.Reached);
+        Assert.Equal(100, blocked.End.OwnedStock("wood"));
+        Assert.Contains("1 × wood", Assert.IsType<Stuck>(blocked.Events.Last().Event).Why);
+        var exclude = new PlanLists(new HashSet<string>(), new HashSet<string> { "wood" });
+        var banned = Run(w, goal, exclude, repair: true);
+        Assert.False(banned.Reached);
+        Assert.Contains("excluded", Assert.IsType<Stuck>(banned.Events.Last().Event).Why);
+        var free = Run(held, goal, new PlanLists(exclude.Banned, exclude.Free), repair: true);
+        Assert.True(free.Reached);
+        Assert.DoesNotContain(free.Events, e => e.Supply?.Costs.ContainsKey("wood") == true);
+        Assert.Equal(100, free.End.OwnedStock("wood"));
+        Assert.Equal(0, free.End.Currencies["gp"].Value);
+        Assert.False(Run(Worn(0, 100, 0), goal, repair: true).Reached);
+    }
+
+    [Fact]
+    public void Pasture_repairs_are_manual_even_with_auto_buy_and_resume_only_on_return()
+    {
+        var w = Worn(0, 100);
+        w = w with { Pastures = w.Pastures.SetItem("pen", w.Pastures["pen"] with { AutoBuy = ["hen"] }) };
+        var gap = new AwayPeriod(0, 3) { InProgress = (new HoldPolicy("idle", null), 0) };
+        var r = Run(w, new ProductGoal("egg", 2), loop: new() { Away = [gap] }, repair: true);
+        Assert.True(r.Reached);
+        Assert.Equal(3.5, r.Hours, 9);
+        var action = Assert.Single(r.Events, e => e.Supply?.Manual == true);
+        Assert.IsType<EnclosureRepair>(action.Event);
+        Assert.Equal(3, action.Hours, 9);
+        Assert.DoesNotContain(r.Events, e => e.Hours < 3 && e.Supply?.Gives.ContainsKey("egg") == true);
     }
 }

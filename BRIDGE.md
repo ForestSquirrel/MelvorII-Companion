@@ -564,6 +564,17 @@ death and affordable automatic replacements. Each product tick floors
 the total for each item. Forecasts average doubling and assume bank
 space. Saved orders use available supplies after reserves and exclusions.
 
+Set `repairPastures: true` to suggest manual enclosure repairs below
+75% maintenance. The default is off. For a requested pasture item this
+applies to enclosures that produce it. For Ranching levels and pets it
+applies to the occupied herd. The game prices each line from the current
+enclosure tier. Divide the build quantity by 1,000, discard the fraction,
+multiply by the missing maintenance percentage and round up to at least
+one. A repair needs all available items and currency together. It restores
+safety immediately. The next save determines whether it took place.
+Offline replay leaves repairs to the player. A broken enclosure can
+return `stockTargets` for missing repair materials.
+
 `next` and `stretches` can have kind `manual` for a planting or harvest
 at a specific plot and `wait` for time other work cannot cover. A manual
 step can start and finish at the same instant. Following still requires

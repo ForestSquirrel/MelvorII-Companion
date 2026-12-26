@@ -258,4 +258,33 @@ public class WorldRatesTests
             Assert.Equal(JsonSerializer.Serialize(a.Rows), JsonSerializer.Serialize(b.Rows));
         }
     }
+
+    [Fact]
+    public void Player_rate_lookups_share_values_by_inputs_across_concurrent_requests_and_derived_snapshots()
+    {
+        var world = new WorldSnapshot { Xp = WorldSnapshot.Empty<Flow>().Add("farm", 100) };
+        var cache = new RateCache<int>();
+        int computes = 0;
+        int Read(WorldSnapshot w, string fn = "production", IEnumerable<WorldInput>? inputs = null) =>
+            cache.GetOrAdd(w, fn, inputs ?? DeclaredInputs.Player, () => Interlocked.Increment(ref computes));
+        var results = new int[128];
+        Parallel.For(0, results.Length, i => results[i] = Read(world));
+        Assert.All(results, n => Assert.Equal(1, n));
+        Assert.Equal(1, computes);
+        Assert.Equal(1, cache.Misses);
+        Assert.Equal(127, cache.Hits);
+        var otherBank = world with { Bank = world.Bank.SetItem("wood", 500) };
+        Assert.Equal(1, Read(otherBank));
+        Assert.Equal(1, Read(world, inputs: DeclaredInputs.Player.Reverse()));
+        Assert.Equal(2, Read(world, "maintenance"));
+        Assert.Equal(3, Read(world with { Pets = world.Pets.Add("pet") }));
+        Assert.Equal(4, Read(world with { Xp = world.Xp.SetItem("farm", ExperienceTable.XpForLevel(50)) }));
+        Assert.Equal(5, Read(world, inputs: [.. DeclaredInputs.Player, WorldInput.Bank]));
+        Assert.Equal(6, Read(otherBank, inputs: [.. DeclaredInputs.Player, WorldInput.Bank]));
+        Assert.Equal(6, cache.Count);
+        cache.Clear();
+        Assert.Equal(7, Read(world));
+        Assert.Equal(7, cache.Misses);
+        Assert.Equal(1, cache.Count);
+    }
 }

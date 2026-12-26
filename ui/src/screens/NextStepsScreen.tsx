@@ -258,6 +258,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [sources, setSources] = useState<Record<string, string>>({});
   const [farming, setFarming] = useState<Record<string, WorldFarmChoice>>({});
   const [gatherPlanting, setGatherPlanting] = useState(true);
+  const [repairPastures, setRepairPastures] = useState(false);
   const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
   const [goals, setGoals] = useState<WorldRefGoal[]>();
   const [queue, setQueue] = useState<QueuedGoal[]>([]);
@@ -285,6 +286,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const missingPlot = chooseSources && Object.entries(sources)
     .some(([id, key]) => key === "farm:choose" && !farming[id]?.plots.length);
   const producer = skillTask?.passiveItem ? (skillTask.key === "farming" ? "farm" : "ranch") : undefined;
+  const pastures = (passiveTraining && skillTask?.key === "ranching")
+    || (chooseSources && (producer === "ranch" || Object.values(sources).includes("ranch:saved")));
   const plots = chooseSources && (producer === "farm" || Object.values(sources).some(key => key === "farm:saved" || key === "farm:choose"));
   const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
@@ -319,6 +322,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       whitelist: (savedSetup || !free) && lists.whitelist.length ? lists.whitelist : undefined,
       blacklist: lists.blacklist.length ? lists.blacklist : undefined,
       protectLocked: protectLocked || undefined,
+      repairPastures: (pastures && repairPastures) || undefined,
       keep: Object.keys(keep).length ? keep : undefined,
     };
     const options = {
@@ -648,6 +652,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             Gather missing planting supplies
           </label>
         )}
+        {pastures && <label className="toggle" data-help="next.repairPastures">
+          <input type="checkbox" checked={repairPastures} onChange={(e) => setRepairPastures(e.target.checked)} />
+          Plan enclosure repairs below 75% maintenance
+        </label>}
         {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each chosen crop.</p>}
         {searchGear && (
           <details className="next-loadout">
@@ -1010,6 +1018,9 @@ function PlanView({ request, result, since, saved, onItems }: {
         {skillTask && <SkillTaskSummary task={skillTask} />}
         <AppliedLists request={request} />
         <AppliedSources sources={result.sources} />
+        {request.repairPastures && <p className="planner-hint" data-help="next.repairPastures">
+          Repair affected enclosures by hand when shown. Materials come from available stock.
+        </p>}
         {suppliedEarly && <p className="planner-hint" data-help="next.gatherPlanting">
           You’ll reach the item target while gathering planting supplies, before a harvest is needed.
         </p>}
@@ -1116,7 +1127,7 @@ function PlanView({ request, result, since, saved, onItems }: {
         {result.stockTargets?.length ? (
           <button type="button" className="btn btn--ghost btn--small" data-help="next.stockTargets"
             onClick={() => onItems(result.stockTargets!)}>
-            {passiveXp ? "Plan missing supplies" : "Plan building materials"}
+            {skillTask?.herdSize ? "Plan building materials" : "Plan missing supplies"}
           </button>
         ) : null}
         <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />

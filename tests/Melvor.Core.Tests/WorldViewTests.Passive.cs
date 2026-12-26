@@ -12,8 +12,9 @@ public partial class WorldViewTests
     private const string Corn = "MelvorBase:Corn", CornSeed = "MelvorBase:CornSeed", Milk = "MelvorBase:Milk";
     private const string Allotment1 = "MelvorBase:Allotment1", Allotment2 = "MelvorBase:Allotment2", Allotment3 = "MelvorBase:Allotment3";
     private const string Fertiliser = "MelvorBase:Fertiliser", Watermelon = "MelvorBase:Watermelon";
+    private const string RepairLog = "MelvorBase:MahoganyLog", RepairBar = "MelvorBase:RuniteBar";
     private sealed record AnimalState(double CowHours = 0, int Ready = 0, int Pets = 0, int? NextTick = 900,
-        int Cows = 3, long Gold = 0, bool HerdMet = false);
+        int Cows = 3, long Gold = 0, bool HerdMet = false, double Maintenance = 1, int Logs = 0, int Bars = 0);
     private sealed record MillState(int Wheat, int? Ticks, int Grain = 0);
 
     // Complete version-34 save components. Poll the same character at known instants so
@@ -107,11 +108,11 @@ public partial class WorldViewTests
                 Nested(p, "MelvorBase:CowSheepEnclosureVII", e =>
                 {
                     int count = animals?.Cows ?? 3;
-                    NoTimer(e); e.Write(1d); e.Write(count);
+                    NoTimer(e); e.Write(animals?.Maintenance ?? 1d); e.Write(count);
                     for (int i = 0; i < count; i++)
                         Nested(e, "MelvorBase:Cow", a =>
                         {
-                            a.Write(false); a.Write(1d); a.Write(1d); a.Write(1d);
+                            a.Write(false); a.Write(1d); a.Write(animals?.Maintenance ?? 1d); a.Write(1d);
                             bool wants = i < animals?.Ready;
                             a.Write(wants); a.Write(0); a.Write("MelvorBase:CowAdult"); a.Write(0);
                             a.Write(600d); a.Write(0d);
@@ -174,6 +175,8 @@ public partial class WorldViewTests
             var bank = new Dictionary<string, int> { [Corn] = corn };
             if (seeds > 0) bank[CornSeed] = seeds;
             if (milk > 0) bank[Milk] = milk;
+            if (animals?.Logs > 0) bank[RepairLog] = animals.Logs;
+            if (animals?.Bars > 0) bank[RepairBar] = animals.Bars;
             if (mill is not null)
             {
                 bank[GrainMillTests.Grain] = mill.Grain;
@@ -866,5 +869,113 @@ public partial class WorldViewTests
         var done = saves.Seen(2);
         Assert.Equal("complete", done.Status);
         Assert.Equal(80, done.Production!.Done);
+    }
+
+    [GameDataFact]
+    public void Pasture_repairs_use_the_current_tier_for_every_item_and_currency()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var tiers = TestEnv.Data.OfType("RanchingEnclosure").ToList();
+        Assert.Equal(53, tiers.Count);
+        foreach (var tier in tiers)
+        {
+            var land = new RanchingLandSave("MelvorBase:Land3", true, tier.Id, .5, [], [], []);
+            var quote = WorldHerd.Repair(lk, land)!;
+            Assert.Contains(lk.NameOf("RanchingEnclosure", tier.Id), quote.Label);
+            Assert.Contains("Land 3", quote.Label);
+            void Check(string kind, IReadOnlyDictionary<string, double> costs)
+            {
+                var lines = tier.Json.GetProperty("Costs").GetProperty(kind == "Item" ? "Items" : "Currencies");
+                Assert.Equal(lines.GetArrayLength(), costs.Count);
+                foreach (var line in lines.EnumerateArray())
+                {
+                    long thousands = line.GetProperty("Quantity").GetInt64() / 1000;
+                    Assert.Equal(Math.Max(1L, thousands * 50), costs[line.GetProperty(kind).GetString()!]);
+                }
+            }
+            Check("Item", quote.Items);
+            Check("Currency", quote.Currencies);
+            Assert.Null(WorldHerd.Repair(lk, land with { Maintenance = 1 }));
+            Assert.Null(WorldHerd.Repair(lk, land with { Purchased = false }));
+            Assert.Null(WorldHerd.Repair(lk, land with { Enclosure = null }));
+        }
+    }
+
+    [GameDataFact]
+    public void Pasture_repairs_offer_missing_materials_and_recheck_the_price_on_every_save()
+    {
+        using var saves = new SupplySaves(animals: new(Maintenance: 0, Logs: 100, Bars: 1));
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("item", Item: Milk, Quantity: 1, Sources: Via(Milk, SavedSupplies.Pastures));
+        var off = Wait(w, w.Start(req));
+        Assert.False(off.Reached || off.Tracking);
+        Assert.Null(off.StockTargets);
+        req = req with { RepairPastures = true };
+        var first = Wait(w, w.Start(req));
+        Assert.True(first.Reached && first.Tracking, first.OutOfReach);
+        Assert.Equal(.5, first.BestHours);
+        Assert.Equal("manual", first.Next!.Kind);
+        Assert.Contains("Repair", first.Next.What);
+        Assert.Contains("Land 3", first.Next.What);
+        Assert.Equal(["manual", "wait"], first.Stretches.Select(s => s.Kind));
+        var costs = first.Stretches[0].Production!.Supplies.ToDictionary(c => c.Item.Id, c => c.Quantity);
+        Assert.Equal(100, costs[RepairLog]);
+        Assert.Equal(1, costs[RepairBar]);
+        Assert.Equal(1, Assert.Single(first.Passive!).Manual);
+        var before = saves.Seen(0);
+        Assert.Equal(first.Next.What, before.Next);
+        var reserved = Wait(w, w.Start(req with { Keep = new Dictionary<string, long> { [RepairLog] = 5 } }));
+        Assert.False(reserved.Reached || reserved.Tracking);
+        Assert.Contains("5 × Mahogany", reserved.OutOfReach);
+        var missing = Assert.Single(reserved.StockTargets!);
+        Assert.Equal((RepairLog, 105d), (missing.Item.Id, missing.Quantity));
+        var excluded = Wait(w, w.Start(req with { Blacklist = [RepairBar] }));
+        Assert.False(excluded.Reached || excluded.Tracking);
+        Assert.Contains("excluded", excluded.OutOfReach);
+        Assert.Null(excluded.StockTargets);
+        // A separate stock goal cannot fund a rerun which sets that stock aside again.
+        var scratch = Wait(w, w.Start(req with { FromScratch = true }));
+        Assert.False(scratch.Reached || scratch.Tracking);
+        Assert.Contains("Start from scratch", scratch.OutOfReach);
+        Assert.Null(scratch.StockTargets);
+        Assert.Equal(before, w.Track());
+        saves.Load(1, FarmingPlotSave.Empty, animals: new(Maintenance: 0, Logs: 62, Bars: 1));
+        var shortfall = saves.Seen(1);
+        Assert.Null(shortfall.PlanHours);
+        Assert.Contains("38 × Mahogany", shortfall.Next);
+        saves.Load(2, FarmingPlotSave.Empty, animals: new(Maintenance: .5, Logs: 62, Bars: 1));
+        var affordable = saves.Seen(2);
+        Assert.Equal(first.Next.What, affordable.Next);
+        Assert.Contains(Assert.Single(affordable.Passive!).Supplies, a => a.Item.Id == RepairLog && a.Quantity == 50);
+        saves.Load(3, FarmingPlotSave.Empty, animals: new(Maintenance: 1, Logs: 12));
+        var waiting = saves.Seen(3);
+        Assert.Equal(.5, waiting.WaitHours);
+        Assert.Equal(0, Assert.Single(waiting.Passive!).Manual);
+        saves.Load(33, FarmingPlotSave.Empty, animals: new(Maintenance: .99, Logs: 12), milk: 5);
+        Assert.Equal("complete", saves.Seen(4).Status);
+    }
+
+    [GameDataFact]
+    public void Pasture_repairs_apply_to_Ranching_levels_Guild_products_and_supplies_in_a_list()
+    {
+        using var saves = new SupplySaves();
+        var w = saves.View;
+        saves.Load(1, FarmingPlotSave.Empty, hidesGained: 399, animals: new(Maintenance: 0, Logs: 100, Bars: 1, NextTick: null),
+            ranchXp: ExperienceTable.XpForLevel(80) - 5);
+        var level = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:RanchingTask4", RepairPastures: true);
+        var guild = level with { TaskId = "MelvorBase:RanchingTask90" };
+        var sequence = new WorldPlanRequestDto("sequence", Sequence: [Have(Milk, 1), Have(Corn, 1)],
+            Sources: Via(Milk, SavedSupplies.Pastures), RepairPastures: true);
+        var ingredient = new WorldPlanRequestDto("actions", "cooking", Rows: ["MelvorBase:Cheese"], Count: 1,
+            Sources: Via(Milk, SavedSupplies.Pastures), RepairPastures: true);
+        foreach (var request in new[] { level, guild, sequence, ingredient })
+        {
+            var result = Wait(w, w.Start(request));
+            Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+            Assert.Equal("manual", result.Next!.Kind);
+            Assert.Contains("Repair", result.Next.What);
+            Assert.Equal(result.Next.What, saves.Seen(0).Next);
+            Assert.Equal(1, Assert.Single(result.Passive!).Manual);
+        }
     }
 }

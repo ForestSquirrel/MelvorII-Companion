@@ -37,6 +37,8 @@ public interface IRanchRates
     double MaintenanceHours(WorldSnapshot world);
     /// <summary>The chance an enclosure's maintenance timer leaves it as it is (EnclosureMaintenanceSkipChance).</summary>
     double MaintenanceSkip(WorldSnapshot world, string land);
+    /// <summary>Price of restoring the current tier in this enclosure.</summary>
+    EnclosureRepair? Repair(RanchingLandSave land) => null;
 }
 
 /// <summary>The hourly product tick: products (each item's total over all animals floored), XP.</summary>
@@ -58,6 +60,19 @@ public sealed record RanchWorn() : LaneEvent(RanchLane.LaneId)
 {
     public override EventKind Kind => EventKind.RateChange;
     protected override int Step => 2;
+}
+
+/// <summary>A player action, separate from the wear timer and from purchases.</summary>
+public sealed record EnclosureRepair(string Land, string Label, IReadOnlyDictionary<string, double> Items,
+    IReadOnlyDictionary<string, double> Currencies) : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.Decision;
+    protected override int Step => 9;
+
+    // GetMaintenanceQuantity divides two integers before applying the
+    // missing percentage. The game rounds each line up to at least one.
+    public static int Quantity(long buildCost, double maintenance) =>
+        Math.Max(1, (int)Math.Ceiling((buildCost / 1000) * (100.0 * (1.0 - maintenance))));
 }
 
 /// <summary>The daily treat timer: every animal eats its treats the bank has.</summary>
@@ -105,7 +120,7 @@ public sealed record AnimalsPetted(int Count) : LaneEvent(RanchLane.LaneId)
 /// <item>food every food interval: unless the food is kept, the animal eats from the bank (hunger 1) or gets hungrier
 /// by 0.1 — as the expected value of the keep roll;</item>
 /// <item>maintenance every maintenance interval: an enclosure with animals loses 0.01 × (1 − skip chance); safety
-/// follows it. The plan never repairs: a repair in the game shows up in the next save;</item>
+/// follows it. A repair needs a separate manual action and all materials.</item>
 /// <item>treats every 24 h, from the bank;</item>
 /// <item>children grow up and animals die at their minute timers; a dead animal is rebought when the pasture's
 /// auto-buy has it and the price is there.</item>
@@ -284,6 +299,24 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 return Pet(view, action.Count);
             case HerdPurchase order:
                 return Purchase(view, order);
+            case EnclosureRepair repair:
+            {
+                if (!view.Online || !w.Pastures.TryGetValue(repair.Land, out var land) || !land.Purchased ||
+                    land.Enclosure is null || land.Maintenance >= 1 || !CanPay(w, repair.Items, repair.Currencies))
+                    return LaneOutcome.Same(w);
+                var fixedLand = Settle(w, repair.Land, land with
+                {
+                    Maintenance = 1, Animals = land.Animals.Select(a => a with { Safety = 1 }).ToList(),
+                });
+                Dictionary<string, double>? costs = view.ReportCosts ? [] : null;
+                var next = w with
+                {
+                    Bank = Spend(w.Bank, repair.Items, 1, costs), Currencies = Spend(w.Currencies, repair.Currencies, 1),
+                    Pastures = w.Pastures.SetItem(repair.Land, fixedLand),
+                };
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Pastures))
+                    { Costs = costs };
+            }
             case AnimalDied d:
             {
                 var l = w.Pastures[d.Land];
@@ -361,7 +394,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures)) { Costs = costs };
     }
 
-    private static bool CanPay(WorldSnapshot w, IReadOnlyDictionary<string, double> items, IReadOnlyDictionary<string, double> currencies) =>
+    internal static bool CanPay(WorldSnapshot w, IReadOnlyDictionary<string, double> items, IReadOnlyDictionary<string, double> currencies) =>
         items.All(kv => Value(w.Bank, kv.Key) + 1e-9 >= kv.Value) &&
         currencies.All(kv => Value(w.Currencies, kv.Key) + 1e-9 >= kv.Value);
 

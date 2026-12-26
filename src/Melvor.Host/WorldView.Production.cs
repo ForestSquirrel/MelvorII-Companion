@@ -222,6 +222,11 @@ internal sealed partial class WorldView
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
             null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), false, Production: info, LootForecast: LootOutlook(s),
             Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates));
+        if (!reached && !incomplete && goal is ProductGoal productGoal &&
+            opts.Loop.Passive?.RepairShortfall(world, s.Best.End, productGoal.Item)?.StockTargets is { } targets)
+            result = req.FromScratch
+                ? result with { OutOfReach = $"{blocked} Turn off Start from scratch to use bank stock for repairs." }
+                : result with { StockTargets = planner.Quantities(targets) };
         return new(result, path);
     }
 

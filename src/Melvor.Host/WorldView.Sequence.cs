@@ -14,7 +14,8 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
         new(Mode, Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
             CombatSuppliers: list.CombatSuppliers, Count: Count, Rows: Rows, FromScratch: FromScratch, Loadout: list.Loadout,
             Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout,
-            ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources, GatherPlanting: list.GatherPlanting)
+            ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources,
+            GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures)
             { PlotOrders = list.PlotOrders };
 }
 

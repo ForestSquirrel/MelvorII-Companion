@@ -109,6 +109,12 @@ public static class DeclaredInputs
         _ => throw new ArgumentOutOfRangeException(nameof(input), input, null),
     };
 
+    // Plot, mill, feed and production rates all read the same player.
+    // Share that key across result types without retaining old snapshots.
+    private static readonly ConditionalWeakTable<WorldSnapshot, string> PlayerKeys = new();
+    internal static string PlayerKey(WorldSnapshot world) =>
+        PlayerKeys.GetValue(world, static snapshot => Key(snapshot, Player));
+
     // A mill batch updates XP and stock every few minutes. Build a derived
     // level map once per immutable input section, including across lanes.
     // Keep distinct caches even when XP and techniques share an empty map.
@@ -147,7 +153,7 @@ public static class DeclaredInputs
 /// </summary>
 public sealed class RateCache<T>
 {
-    private readonly ConcurrentDictionary<string, Lazy<T>> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Function, string Inputs), Lazy<T>> _entries = new();
     private long _hits, _misses;
 
     public long Hits => Interlocked.Read(ref _hits);
@@ -157,10 +163,18 @@ public sealed class RateCache<T>
     /// <param name="function">Which rate function and its arguments (skill, options…), as text.</param>
     public T GetOrAdd(WorldSnapshot s, string function, IEnumerable<WorldInput> inputs, Func<T> compute)
     {
-        string key = function + "|" + InputKey(s, inputs);
-        bool added = false;
-        var lazy = _entries.GetOrAdd(key, _ => { added = true; return new Lazy<T>(compute, LazyThreadSafetyMode.ExecutionAndPublication); });
-        if (added) Interlocked.Increment(ref _misses); else Interlocked.Increment(ref _hits);
+        var key = (function, ReferenceEquals(inputs, DeclaredInputs.Player) ? DeclaredInputs.PlayerKey(s) : InputKey(s, inputs));
+        if (!_entries.TryGetValue(key, out var lazy))
+        {
+            var candidate = new Lazy<T>(compute, LazyThreadSafetyMode.ExecutionAndPublication);
+            lazy = _entries.GetOrAdd(key, candidate);
+            if (ReferenceEquals(lazy, candidate))
+            {
+                Interlocked.Increment(ref _misses);
+                return lazy.Value;
+            }
+        }
+        Interlocked.Increment(ref _hits);
         return lazy.Value;
     }
 

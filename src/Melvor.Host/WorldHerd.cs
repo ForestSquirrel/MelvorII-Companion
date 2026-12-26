@@ -3,6 +3,7 @@ using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
+using Melvor.Core.Saves;
 using static Melvor.Calc.ActionCtx;
 
 namespace Melvor.Host;
@@ -31,6 +32,16 @@ internal sealed class WorldHerd(Lookups lk, CalcView calc, GameObject species, i
     {
         var entries = obj.Json.GetProperty("Costs").GetProperty(kind == "Item" ? "Items" : "Currencies");
         return entries.EnumerateArray().ToDictionary(x => Str(x, kind)!, x => Num(x, "Quantity"));
+    }
+
+    internal static EnclosureRepair? Repair(Lookups lk, RanchingLandSave land)
+    {
+        if (!land.Purchased || land.Enclosure is not { } id || land.Maintenance >= 1 ||
+            lk.Data.Get("RanchingEnclosure", id) is not { } tier) return null;
+        Dictionary<string, double> Charge(string kind) => Costs(tier, kind)
+            .ToDictionary(kv => kv.Key, kv => (double)EnclosureRepair.Quantity((long)kv.Value, land.Maintenance));
+        string where = lk.NameOf("RanchingLand", land.Land);
+        return new(land.Land, $"Repair {lk.NameOf("RanchingEnclosure", id)} on {where}", Charge("Item"), Charge("Currency"));
     }
 
     public HerdOrder Plan(WorldSnapshot w, PlanLists lists)

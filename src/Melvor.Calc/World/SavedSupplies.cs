@@ -33,7 +33,8 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
     private readonly RanchLane _herd = new(ranch);
     private readonly GrainMillLane _mill = new(farm);
 
-    internal SavedSupplies HerdForRun() => new(sources, farm.ForTraining(), ranch.ForHerdForecast(), lists, itemName, plotName);
+    internal SavedSupplies HerdForRun() => new(sources, farm.ForTraining(), ranch.ForHerdForecast(), lists, itemName, plotName)
+        { RepairPastures = RepairPastures };
     internal PlanLists Lists => lists;
 
     internal string? ReplacementProblem(WorldSnapshot world, AnimalDied death)
@@ -87,6 +88,7 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
                 .Select(kv => $"{kv.Value - mill.Storage.GetValueOrDefault(kv.Key)} × {itemName(kv.Key)}").ToList();
             if (missing.Count > 0) return $"For another batch of {itemName(item)}, deposit {string.Join(", ", missing)} in the Grain Mill and restart it.";
         }
+        if (world is not null && RepairShortfall(world, world, item) is { } repairs) return repairs.Why;
         if (world is not null && sources[item] == Pastures && PastureProblem(world, item) is { } problem)
             return $"The saved pastures cannot supply enough {itemName(item)}. {problem}";
         if (world is not null && Materials(world, item, 1) is { } order)
@@ -260,16 +262,18 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
     }
 
     // A child can become productive. A hungry animal can be fed at the
-    // next food tick. Maintenance never improves without an intervention.
+    // next food tick. Repairs need stock and a separate player action.
     private bool CanRecover(WorldSnapshot w, string item)
     {
         foreach (var (id, land) in w.Pastures)
         {
-            if (land.Enclosure is null || land.Maintenance <= 0) continue;
+            if (land.Enclosure is null) continue;
+            bool repair = Quote(land) is { } order && RanchLane.CanPay(Funded(w), order.Items, order.Currencies);
+            if (land.Maintenance <= 0 && !repair) continue;
             foreach (var a in land.Animals)
             {
                 if (Producer(w, id, a, item) is not { } r) continue;
-                if (a.GrowsAt is not null || a.Hunger < 1 && r.FoodKeep < 1 && w.RanchClock?.Food is not null &&
+                if (repair && a.Hunger > 0 || a.GrowsAt is not null || a.Hunger < 1 && r.FoodKeep < 1 && w.RanchClock?.Food is not null &&
                     r.Eats.All(e => !lists.Banned.Contains(e.Key) && (w.Stock(e.Key) >= e.Value || lists.Free.Contains(e.Key) ||
                         _mill.Available(w)?.Product == e.Key))) return true;
             }
@@ -344,6 +348,7 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         if (!advancing) return null;
         if (_hasMill || _hasPastures) Consider(_mill.Next(view));
         if (_hasPastures) Consider(_herd.Next(paid));
+        if (source == Pastures && NextRepair(view, waiting) is { } repair) Consider((view.Hours, repair));
         return best;
     }
 
@@ -395,7 +400,7 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
             next = next with { Bank = bank };
             outcome = outcome with { World = next };
         }
-        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied or HerdPurchase)) return outcome;
+        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied or HerdPurchase or EnclosureRepair)) return outcome;
         Dictionary<string, double> gives = [], costs = [], currencies = [];
         if (e is PlotHarvested { Item: { } product, Quantity: > 0 } picked) gives[product] = picked.Quantity;
         if (e is RanchProduced tick)
@@ -421,12 +426,13 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
             RanchTreats when costs.Count > 0 => "Animal treats",
             AnimalDied { Rebought: true } => "Replace animal",
             HerdPurchase order when !ReferenceEquals(outcome.World.Pastures, w.Pastures) => order.Label,
+            EnclosureRepair repair when !ReferenceEquals(outcome.World.Pastures, w.Pastures) => repair.Label,
             _ => null,
         };
         if (label is not null)
         {
             string skill = lane is FarmLane ? farm.Skill : ranch.Skill;
-            change = new(label, e is PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false } or HerdPurchase,
+            change = new(label, e is PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false } or HerdPurchase or EnclosureRepair,
                 gives, costs, currencies, e is HerdPurchase { Animal: not null } ? 1 : null)
                 { Xp = next.Xp.GetValueOrDefault(skill).Value - w.Xp.GetValueOrDefault(skill).Value };
         }
