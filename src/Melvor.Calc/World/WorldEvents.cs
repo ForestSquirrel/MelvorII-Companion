@@ -226,7 +226,11 @@ public abstract record WorldGoal
     public GuildWork? Work { get; init; }
 
     /// <summary>A skill (entity) reaches an XP total.</summary>
-    public sealed record Xp(string Skill, double Total) : WorldGoal;
+    public sealed record Xp(string Skill, double Total) : WorldGoal
+    {
+        /// <summary>Limit training to these activities. XP from supplies and saved progress still counts.</summary>
+        public IReadOnlySet<string>? RowIds { get; init; }
+    }
     /// <summary>An Agility technique reaches an XP total.</summary>
     public sealed record Technique(string Id, double Total) : WorldGoal
     {
@@ -265,6 +269,7 @@ public abstract record WorldGoal
         PairedFights g => g.Fights(rates, world),
         ProductGoal { Recipe: not null } or Stock => [],
         ProductGoal g => [.. rates.Rows(world, key).Where(r => r.Gives.GetValueOrDefault(g.Item) > 0 && rates.AllowsSource(g.Item, key, r))],
+        Xp { RowIds: { } allowed } => [.. rates.Rows(world, key).Where(r => allowed.Contains(r.RowId))],
         Actions { RowIds: { } ids } => [.. rates.Rows(world, key).Where(r => ids.Contains(r.RowId))],
         Technique t => [.. rates.Rows(world, key).Where(r => t.Rate(r) > 0)],
         TechniqueSet set => set.Paths(world, rates.Rows(world, key)),

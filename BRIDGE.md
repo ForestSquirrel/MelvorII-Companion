@@ -146,6 +146,29 @@ levels, up to 120.
   levels. A plan for a virtual level still needs the full XP. A character
   that has already reached 120 can still plan action counts and items.
 
+### Next steps for skill levels
+
+Send `{"mode":"goal","skill":"smithing","targetLevel":82,"rows":["MelvorBase:SteelSword"],"fromScratch":true}`.
+For non-combat skills, omit `rows` to allow every activity or pass one or
+more IDs from the skill calculator. All variants of each chosen activity
+are eligible. Locked activities can become available later. A missing ID
+or an empty list is an error. If every choice is locked or excluded,
+the result explains the obstacle and keeps the existing tracker.
+
+The restriction also applies to optional training for upgrades. Required
+supplies can use other activities of the same skill. For example, smelting
+bars for swords earns Smithing XP. The timeline marks that work with
+`production.main: false`. Following counts all saved XP toward the level.
+`fromScratch` sets aside the items held at the start of this goal. Equipped
+tools, currency, XP and new supplies remain available.
+
+When either option is set, the result and Following include `levelChoice`
+with `fromScratch` and a `rows` map of activity IDs to names. An empty map
+in the response means every activity is eligible. The same field appears
+on the relevant list parts and tracked goals. Use `sequence` for activity
+or bank choices on later goals. The older `then` entries take only skill
+and level.
+
 ### Next steps for Agility techniques
 
 Send `{"mode":"technique","technique":"MelvorBase:Climbing","targetLevel":30}`.

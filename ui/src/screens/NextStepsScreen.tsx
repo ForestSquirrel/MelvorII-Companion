@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
 import type { GuildLink } from "../data/Navigation";
-import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueInputs, productTitle, studyChance, type ActionChoice, type ItemChoice } from "./NextStepsProduction";
+import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueInputs, TrainingInputs, productTitle, studyChance, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
@@ -20,7 +20,7 @@ import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
-import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
+import { combatTitle, deletePlan, fightSetup, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
 import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
@@ -265,6 +265,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [prayerFights, setPrayerFights] = useState(false);
   const [bestLoot, setBestLoot] = useState(false);
   const [skill, setSkill] = useState("woodcutting");
+  const [trainingChoice, setTrainingChoice] = useState<TrainingChoice>({});
+  const invalidTraining = mode === "goal" && trainingChoice.rows?.length === 0;
   const [target, setTarget] = useState<number>();
   const [hours, setHours] = useState(4);
   const [free, setFree] = useState(false);
@@ -358,8 +360,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
     switch (mode) {
       case "goal": case "item": case "actions": case "technique": {
         let first: WorldSequenceGoal;
-        if (mode === "goal") first = { mode, skill, targetLevel: goalLevel };
-        else if (mode === "item") {
+        if (mode === "goal") {
+          if (invalidTraining) return;
+          first = { mode, skill, targetLevel: goalLevel, rows: trainingChoice.rows, fromScratch: trainingChoice.fromScratch };
+        } else if (mode === "item") {
           if (invalidProduct || !product.item || !product.quantity) return;
           first = { mode, item: product.item, quantity: product.quantity, fromScratch: scratch };
         } else if (mode === "technique") {
@@ -370,7 +374,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           first = { mode, ...activity, count: activity.count, fromScratch: scratch && !free };
         }
         if (!then.length) req = { ...first, ...options };
-        else if (mode === "goal" && then.every(g => g.mode === "goal"))
+        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;
@@ -509,6 +513,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
                 <Select
                   value={skill}
                   onChange={(v) => {
+                    setTrainingChoice({});
                     if (v === "slayer" && !then.length) {
                       setMode("slayer");
                       setSlayerMeasure("level");
@@ -538,6 +543,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
                   onChange={(e) => setTarget(Math.max(1, Math.min(VIRTUAL_CAP, Math.floor(Number(e.target.value) || level + 1))))}
                 />
               </label>
+              {skillingKey(skill) && <TrainingInputs skill={skill} saveReadAt={saveReadAt} value={trainingChoice} onChange={setTrainingChoice} />}
             </>
           ) : mode === "item" ? (
             <ItemInputs value={product} onChange={setProduct} scratch={scratch} />
@@ -652,7 +658,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             </label>
           )}
           <button type="button" className="btn btn--primary" data-help="next.go"
-            disabled={running || atLimit || invalidReserve || missingPlot || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidProduct || (mode === "technique" && !selectedTechnique) || (mode === "drops" && !item)
+            disabled={running || atLimit || invalidReserve || missingPlot || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidTraining || invalidProduct || (mode === "technique" && !selectedTechnique) || (mode === "drops" && !item)
               || (mode === "advance" && goals?.length === 0)}
             onClick={ask}>
             {running ? "Planning…" : "Plan"}
@@ -849,10 +855,10 @@ function planTitle(result: WorldPlanResult): string {
     case "skilltask": return result.production ? productTitle(result.production) : `${result.skillName} · Guild task`;
     case "drops": return `Collect ${formatNumber(result.quantity ?? 0)} × ${result.skillName} in combat`;
     case "advance": return `The next ${hrs(result.horizonHours)}`;
-    case "sequence": return result.parts?.filter(p => !p.sharedFor).map((p) => p.production ? productTitle(p.production) : `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ") ?? "Goal list";
+    case "sequence": return result.parts?.filter(p => !p.sharedFor).map((p) => p.production ? productTitle(p.production) : `${p.skillName} ${formatLevel(p.targetLevel)}${levelSuffix(p.levelChoice)}`).join(", then ") ?? "Goal list";
     case "goal": return result.parts && result.parts.length > 1
-      ? result.parts.map((p) => `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ")
-      : `${result.skillName} ${formatLevelRange(result.fromLevel, result.targetLevel)}`;
+      ? result.parts.map((p) => `${p.skillName} ${formatLevel(p.targetLevel)}${levelSuffix(p.levelChoice)}`).join(", then ")
+      : `${result.skillName} ${formatLevelRange(result.fromLevel, result.targetLevel)}${levelSuffix(result.levelChoice)}`;
   }
 }
 
@@ -1261,7 +1267,7 @@ function PlanView({ request, result, since, saved, onItems }: {
                 {p.sharedFor && <strong>Shared step {i + 1} for goals {p.sharedFor.join(", ")} · </strong>}
                 {p.skillIcon ? <img className="planner-step-icon" src={iconUrl(p.skillIcon)} alt="" /> : null}
                 {p.production ? productTitle(p.production, !!p.production.technique) :
-                  <>{p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)}</>}
+                  <>{p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)}{levelSuffix(p.levelChoice)}</>}
                 {p.production?.fromScratch && !p.production.item && " · from scratch"} ·{" "}
                 {p.reached
                   ? p.hours === 0
@@ -1710,7 +1716,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
       ? `${track.skillName} · ${formatNumber(track.killsDone ?? 0)} / ${formatNumber(track.targetKills)} kills`
       : track.targetDrops != null
         ? `${track.skillName} · ${formatNumber(track.dropsDone ?? 0)} / ${formatNumber(track.targetDrops)} collected in combat`
-        : `${track.skillName} to ${formatLevel(track.referenceLevel ?? track.targetLevel)}`;
+        : `${track.skillName} to ${formatLevel(track.referenceLevel ?? track.targetLevel)}${levelSuffix(track.levelChoice)}`;
   const waiting = track.status === "needs assignments";
   const needsSource = track.status === "waiting for source";
   const status = track.status === "ready to equip" ? "Waiting for the Guild to record the equip action"
@@ -1767,7 +1773,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
                   {g.skipped ? " · no longer needed" : complete || i + 1 < list.position ? " · reached" : active ? " · now" : ""}
                 </> : <>{g.skillName} {g.level >= g.targetLevel
                   ? <>{formatLevel(g.targetLevel)} · reached{g.level > g.targetLevel && ` (now ${formatLevel(g.level)})`}</>
-                  : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}</>}
+                  : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}{levelSuffix(g.levelChoice)}</>}
               </li>;
             })}
           </ol>

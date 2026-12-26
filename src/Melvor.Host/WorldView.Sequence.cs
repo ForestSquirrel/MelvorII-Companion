@@ -50,7 +50,7 @@ internal sealed partial class WorldView
         cancel.ThrowIfCancellationRequested();
         if (!plan.Result.Reached || plan.Path is not { } p) return plan.Result;
         bool tracking = Follow(save, p.Start, p.Rates, p.Shop, p.Key, p.Goal, p.Target, p.Policy, p.Options,
-            p.Search.Steps, cancel, p.Search.Tree, production: plan.Result.Production, setAside: p.Held, list: list);
+            p.Search.Steps, cancel, p.Search.Tree, production: plan.Result.Production, setAside: p.Held, list: list, levelChoice: plan.Result.LevelChoice);
         return plan.Result with { Tracking = tracking };
     }
 
@@ -120,18 +120,19 @@ internal sealed partial class WorldView
                 }
                 string entity = LevelEntity(part.Skill)!;
                 return new WorldTrackedGoalDto(part.Skill, part.SkillName,
-                    ExperienceTable.LevelFromXp(Value(w.Xp, entity), Planner.LevelCap), part.TargetLevel);
+                    ExperienceTable.LevelFromXp(Value(w.Xp, entity), Planner.LevelCap), part.TargetLevel, LevelChoice: part.LevelChoice);
             }).ToArray());
     }
 
     private JobStatusDto<WorldPlanResultDto> StartSequence(SaveFile save, WorldSnapshot world, WorldPlanRequestDto request,
         IReadOnlyDictionary<string, WorldItemSourceDto>? selected)
     {
+        bool legacy = string.Equals(request.Mode, "goal", StringComparison.OrdinalIgnoreCase);
         if (request.SecondFight is not null || request.SecondTaskId is not null || request.TaskId is not null || request.MasterId is not null ||
             request.Enemy is not null || request.Kills is not null || request.Goals is not null || request.Hours is not null ||
-            request.Rows is not null || request.Count is not null || request.Item is not null || request.Quantity is not null || request.FromScratch)
+            request.Count is not null || request.Item is not null || request.Quantity is not null ||
+            !legacy && (request.Rows is not null || request.FromScratch))
             throw new InvalidOperationException("Choose only levels, techniques, items and activities for a goal list.");
-        bool legacy = string.Equals(request.Mode, "goal", StringComparison.OrdinalIgnoreCase);
         WorldSequenceGoalDto[] goals;
         if (legacy)
         {
@@ -139,7 +140,8 @@ internal sealed partial class WorldView
                 throw new InvalidOperationException("Choose a skill for the first goal.");
             if (request.Then!.Any(g => g is null)) throw new InvalidOperationException("Choose a goal.");
             int from = ExperienceTable.LevelFromXp(Value(world.Xp, e), Planner.LevelCap);
-            goals = [new("goal", request.Skill, Math.Clamp(request.TargetLevel ?? from + 1, 1, Planner.LevelCap)),
+            goals = [new("goal", request.Skill, Math.Clamp(request.TargetLevel ?? from + 1, 1, Planner.LevelCap),
+                    Rows: request.Rows, FromScratch: request.FromScratch),
                 .. request.Then!.Select(g => new WorldSequenceGoalDto("goal", g.Skill, Math.Clamp(g.Level, 1, Planner.LevelCap)))];
         }
         else
@@ -156,8 +158,9 @@ internal sealed partial class WorldView
         {
             switch (goal)
             {
-                case { Mode: "goal", Skill: { } key, TargetLevel: >= 1 and <= Planner.LevelCap, FromScratch: false,
-                    Item: null, Quantity: null, Rows: null, Count: null, Technique: null } when LevelEntity(key) is not null:
+                case { Mode: "goal", Skill: { } key, TargetLevel: >= 1 and <= Planner.LevelCap,
+                    Item: null, Quantity: null, Count: null, Technique: null } when LevelEntity(key) is not null:
+                    ValidateTraining(key, goal.Rows, goal.FromScratch);
                     break;
                 case { Mode: "technique" }:
                 case { Mode: "actions", TargetLevel: null, Item: null, Quantity: null, Technique: null }:
@@ -168,7 +171,7 @@ internal sealed partial class WorldView
                     throw new InvalidOperationException($"Choose an item, an activity, an Agility technique or a skill level from 1 to {Planner.LevelCap}.");
             }
         }
-        var req = request with { Mode = "sequence", Then = null, Sequence = goals };
+        var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false };
         req = req with { Loadout = SearchLoadout(req) };
         return _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, goals.Length, 0, 0, false, null, null),
             (_, cancel, report) =>
@@ -200,7 +203,7 @@ internal sealed partial class WorldView
             report(new("", "training-" + phase, done, total, 0, 0, false, null, null, TrainingSkill: Skills.Name(entity)));
         if (rates.SearchLoot)
             rates.LootProgress = (_, done, total) => report(new("", "loot-gear", done, total, 0, 0, false, null, null));
-        var shop = UpgradeSources(rates, forLevels: true, guild: true);
+        var shop = UpgradeSources(rates, forLevels: true, guild: true, level: req.Mode == "goal" ? req : null);
         return req.Mode == "goal" ? Goal(w, rates, shop, req, report, cancel)
             : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);
     }
@@ -308,7 +311,7 @@ internal sealed partial class WorldView
             string name = r.SkillName!;
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
                 at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping,
-                i < orders.Count ? orders[i].Goals : null));
+                i < orders.Count ? orders[i].Goals : null, r.LevelChoice));
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -378,7 +381,8 @@ internal sealed partial class WorldView
                 info);
         }
         return new(skill, Skills.Name(entity), Skills.Icon(entity), ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap),
-            req.TargetLevel!.Value, at, null, null, false, reason);
+            req.TargetLevel!.Value, at, null, null, false, reason,
+            LevelChoice: req.Rows is null && !req.FromScratch ? null : LevelChoice(req, world, new WorldPlanRates(planner, req.RateSettings())));
     }
 
     // If a later item has no source yet, keep its original counter and
@@ -427,7 +431,7 @@ internal sealed partial class WorldView
         p.Rates.Retain(p.Start);
         var next = new Tracked(tracker, p.Rates, p.Key, p.Target, previous.Character, w.Time, report.PlanHours)
         {
-            Reserve = previous.Reserve, List = current, SetAside = p.Held, Product = p.Goal as ProductGoal,
+            Reserve = previous.Reserve, List = current, SetAside = p.Held, Product = p.Goal as ProductGoal, LevelChoice = plan.Result.LevelChoice,
             Production = found == 0 ? plan.Result.Production : plan.Result.Production! with
                 { Target = list.Parts[i].Production!.Target, Done = found },
         };

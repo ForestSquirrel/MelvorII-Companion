@@ -111,7 +111,8 @@ public partial class WorldViewTests
         }));
         foreach (var invalid in new WorldSequenceGoalDto[] { Level("mining", 121), Level("unknown", 10), Have(Coal, 0),
             first with { Quantity = 1 }, Have(Coal, 5) with { Rows = [Coal] }, Level("mining", 80) with { Count = 5 },
-            Level("mining", 80) with { FromScratch = true }, null!, new(null!),
+            Level("attack", 80) with { FromScratch = true }, Level("mining", 80) with { Rows = [] },
+            Level("attack", 80) with { Rows = [Coal] }, Level("mining", 80) with { Rows = [" "] }, null!, new(null!),
             Have("unknown", 5), Work("mining", "", 4), Work("attack", Coal, 1), new("kills"), new("task"), new("sequence") })
             Assert.Throws<InvalidOperationException>(() => w.Start(req with { Sequence = [first, invalid] }));
         // A locked earlier source cannot mask an invalid activity. Even
@@ -122,6 +123,12 @@ public partial class WorldViewTests
         });
         Assert.True(SpinWait.SpinUntil(() => w.Status(bad.JobId)!.Finished, TimeSpan.FromSeconds(20)));
         Assert.Contains("missing", w.Status(bad.JobId)!.Error);
+        var invalidTraining = w.Start(req with
+        {
+            Sequence = [first, Have(Coal, 5, true), Level("mining", 80) with { Rows = [Coal, Steel] }], Blacklist = [Coal],
+        });
+        Assert.True(SpinWait.SpinUntil(() => w.Status(invalidTraining.JobId)!.Finished, TimeSpan.FromSeconds(20)));
+        Assert.Contains("missing", w.Status(invalidTraining.JobId)!.Error);
         Assert.Equal(before, w.Track());
     }
 
@@ -428,5 +435,101 @@ public partial class WorldViewTests
         var skipped = next.Sequence!.Goals[1].Production!;
         Assert.Equal(xp, skipped.Done);
         Assert.Equal(21, skipped.Technique!.Level);
+    }
+
+    [GameDataFact]
+    public void Chosen_level_activities_restrict_training_and_upgrades_even_with_free_inputs()
+    {
+        using var saves = new SequenceSaves();
+        var w = saves.View;
+        string[] ids = [Coal, Coal];
+        var req = new WorldPlanRequestDto("goal", "mining", 95, FreeInputs: true, Rows: ids);
+        var job = w.Start(req);
+        ids[0] = IronOre;
+        var r = Wait(w, job);
+        Assert.True(r.Reached && r.Tracking, r.OutOfReach);
+        Assert.Equal("Coal", Assert.Single(r.LevelChoice!.Rows).Value);
+        Assert.False(r.LevelChoice.FromScratch);
+        Assert.Equal(Coal, Assert.Single(r.BestWays).Id);
+        Assert.Equal(Coal, Assert.Single(r.Stretches, s => s.Kind == "run").RowId);
+        Assert.Equal(r.BestHours!.Value, w.Track().PlanHours!.Value, 8);
+        var before = w.Track();
+        Assert.Equal(r.LevelChoice, before.LevelChoice);
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Rows = [] }));
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Skill = "attack", Rows = [Coal] }));
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Skill = "attack", FromScratch = true, Rows = null }));
+        var none = Wait(w, w.Start(req with { Rows = [Coal], Blacklist = [Coal] }));
+        Assert.False(none.Reached || none.Tracking);
+        Assert.Contains("excluded", none.OutOfReach);
+        var locked = Wait(w, w.Start(req with { Skill = "woodcutting", TargetLevel = 9, Rows = ["MelvorBase:YewTree"] }));
+        Assert.False(locked.Reached || locked.Tracking);
+        Assert.NotEmpty(locked.OutOfReach!);
+        Assert.Equal(before, w.Track());
+    }
+
+    [GameDataFact]
+    public void A_chosen_recipe_can_earn_level_xp_making_inputs_and_release_starting_stock_for_the_next_goal()
+    {
+        const string sword = "MelvorBase:SteelSword";
+        using var watch = SyntheticPlanner(out _, ListSave(50, new() { [Steel] = 10000 }));
+        var (w, _) = Setup(out _, source: watch);
+        var req = new WorldPlanRequestDto("goal", "smithing", 51, Rows: [sword]);
+        var bank = Wait(w, w.Start(req));
+        Assert.True(bank.Reached && bank.Tracking, bank.OutOfReach);
+        Assert.DoesNotContain(bank.Stretches, s => s.RowId == Steel);
+        var scratch = Wait(w, w.Start(req with { FromScratch = true }));
+        Assert.True(scratch.Reached && scratch.Tracking, scratch.OutOfReach);
+        Assert.True(scratch.LevelChoice!.FromScratch);
+        Assert.True(w.Track().LevelChoice!.FromScratch);
+        Assert.Equal("Steel Sword", scratch.LevelChoice.Rows[sword]);
+        Assert.True(scratch.BestHours > bank.BestHours);
+        Assert.Contains(scratch.Stretches, s => s.RowId == Steel && s.Production is { Main: false });
+        Assert.Contains(scratch.Stretches, s => s.RowId == sword && s.Production is { Main: true });
+        Assert.All(scratch.Stretches.Where(s => s.Production?.Main == true), s => Assert.Equal(sword, s.RowId));
+        double xp = scratch.Stretches.Where(s => s.RowId is Steel or sword).Sum(s => (s.To - s.From) * s.XpPerHour);
+        Assert.Equal(ExperienceTable.XpForLevel(51) - ExperienceTable.XpForLevel(50), xp, 6);
+        var list = Wait(w, w.Start(new("sequence", Sequence:
+            [Level("smithing", 51) with { Rows = [sword], FromScratch = true }, Have(Steel, 10000)])));
+        Assert.True(list.Reached && list.Tracking, list.OutOfReach);
+        Assert.True(list.Parts![0].LevelChoice!.FromScratch);
+        Assert.Equal(scratch.BestHours!.Value, list.Parts[0].Hours!.Value, 8);
+        Assert.Equal(0, list.Parts[1].Hours);
+        Assert.Equal(10000, list.Parts[1].Production!.Done, 6);
+    }
+
+    [GameDataFact]
+    public void Level_choices_survive_list_handoffs_and_actual_xp_replans()
+    {
+        using var saves = new SequenceSaves();
+        var w = saves.View;
+        string[] ids = [Coal];
+        var list = Wait(w, w.Start(new("sequence", Sequence:
+            [Work("astrology", Deedree, 2), Level("mining", 96) with { Rows = ids, FromScratch = true }, Have(Coal, 30)])));
+        Assert.True(list.Reached && list.Tracking, list.OutOfReach);
+        var start = saves.Seen(0, 1);
+        Assert.Null(start.LevelChoice);
+        Assert.Equal("Coal", start.Sequence!.Goals[1].LevelChoice!.Rows[Coal]);
+        ids[0] = "unknown";
+        saves.Load(1, 94, 40, 1000, 42);
+        var training = saves.Seen(1, 2);
+        Assert.True(training.LevelChoice!.FromScratch);
+        Assert.Equal("Coal", training.LevelChoice.Rows[Coal]);
+        // A pickaxe purchase can come before the first mining action.
+        Assert.Equal(list.Parts![1].Hours!.Value, training.PlanHours!.Value, 8);
+        Assert.Equal([Coal], list.Stretches.Where(s => s.GoalNumber == 2 && s.Kind == "run").Select(s => s.RowId).Distinct());
+        saves.Load(500, 95, 55, 1015, 42);
+        var closer = saves.Seen(2, 2);
+        Assert.True(closer.PlanHours < training.PlanHours);
+        Assert.Equal("Coal", closer.LevelChoice!.Rows[Coal]);
+        Assert.True(closer.Replanned);
+        Assert.Equal(95, closer.Sequence!.Goals[1].Level);
+        Assert.NotEmpty(closer.Next!);
+        saves.Load(501, 97, 40, 1015, 42);
+        Assert.Equal("complete", saves.Seen(3, 3).Status);
+        var legacy = Wait(w, w.Start(new("goal", "mining", 98, Rows: [Coal], FromScratch: true, Then: [new("smithing", 81)])));
+        Assert.True(legacy.Tracking);
+        Assert.True(legacy.Parts![0].LevelChoice!.FromScratch);
+        Assert.Equal("Coal", w.Track().LevelList!.Goals[0].LevelChoice!.Rows[Coal]);
+        Assert.Null(w.Track().LevelList!.Goals[1].LevelChoice);
     }
 }

@@ -54,6 +54,79 @@ public class ProductionTests
     }
 
     [Fact]
+    public void Level_training_orders_only_the_supplies_needed_after_crediting_their_xp()
+    {
+        var goal = new WorldGoal.Xp(Entity, 4.4) { RowIds = new HashSet<string> { Product } };
+        var rates = new Rates(Shafts, Arrows, Row("Wrong", 500, xp: 500));
+        var s = HorizonSearch.Solve(Start, rates, new AnyUpgrades(), Skill, goal, new RunnablePolicy(), Options);
+        Assert.True(s.Best.Reached);
+        // Six shafts in stock, 24 made at 10/h and 30 used at 15/h.
+        Assert.Equal(4.4, s.Best.Hours, 8);
+        Assert.Equal(4.4, s.Best.End.Xp[Entity].Value, 8);
+        Assert.Equal(0, s.Best.End.Bank[Input].Value, 8);
+        Assert.Equal(100, s.Best.End.Bank[Product].Value, 8);
+        Assert.Equal([Product, Input, Product], s.Best.Merged().Select(x => x.RowId));
+        var free = EventLoop.Run(Start, rates, Skill, goal, new RunnablePolicy(_ => true), Options.Loop with { IsFree = _ => true });
+        Assert.Equal(Product, Assert.Single(free.Merged()).RowId);
+        Assert.Equal(6, free.End.Bank[Input].Value);
+        Assert.Equal(220, free.End.Bank[Product].Value, 8);
+    }
+
+    [Fact]
+    public void Replanning_counts_any_saved_xp_but_trains_only_on_the_selected_row()
+    {
+        var goal = new WorldGoal.Xp(Entity, 10) { RowIds = new HashSet<string> { Input } };
+        var tracker = new PlanTracker(new Rates(Shafts, Bolts), new AnyUpgrades(), Skill, goal, new RunnablePolicy());
+        Observation At(int day, double xp) => new(Start with
+        {
+            Time = Epoch.AddDays(day),
+            Xp = Start.Xp.SetItem(Entity, new Flow(xp)),
+        }, Entity, "Bolts");
+        Assert.Equal(10, tracker.Adopt(At(0, 0), []).PlanHours, 8);
+        var later = tracker.Observe(At(1, 6));
+        Assert.True(later.Replanned);
+        Assert.Equal(Input, later.Next);
+        Assert.Equal(4, later.PlanHours, 8);
+        Assert.Equal(Input, Assert.Single(tracker.Run!.Merged()).RowId);
+        Assert.Equal(0, tracker.Observe(At(2, 12)).PlanHours);
+        Assert.True(tracker.Complete);
+    }
+
+    [Fact]
+    public void A_level_target_counts_xp_from_each_tier_of_the_supply_chain_once()
+    {
+        const string log = "Log";
+        var rates = new Rates(Row(log, 10, log, 10, xp: 3),
+            Shafts with { Costs = new Dictionary<string, double> { [log] = 5 } }, Arrows);
+        var goal = new WorldGoal.Xp(Entity, 8) { RowIds = new HashSet<string> { Product } };
+        var run = EventLoop.Run(Start, rates, Skill, goal, new RunnablePolicy(), Options.Loop);
+        Assert.True(run.Reached);
+        // 1.2 h cutting 12 logs, 2.4 h making shafts and 2 h making arrows.
+        Assert.Equal(5.6, run.Hours, 8);
+        Assert.Equal(8, run.End.Xp[Entity].Value, 8);
+        Assert.Equal(0, run.End.Bank[log].Value, 8);
+        Assert.Equal(0, run.End.Bank[Input].Value, 8);
+        Assert.Equal(100, run.End.Bank[Product].Value, 8);
+    }
+
+    [Fact]
+    public void The_first_ingredient_accounts_for_training_on_a_partly_stocked_second_ingredient()
+    {
+        const string tips = "Arrowtips";
+        var rates = new Rates(Row(tips, 10, tips, 10, xp: 0), Shafts,
+            Arrows with { Costs = new Dictionary<string, double> { [tips] = 15, [Input] = 15 } });
+        var goal = new WorldGoal.Xp(Entity, 4.4) { RowIds = new HashSet<string> { Product } };
+        var run = EventLoop.Run(Start, rates, Skill, goal, new RunnablePolicy(), Options.Loop);
+        Assert.True(run.Reached);
+        Assert.Equal(7.4, run.Hours, 8);
+        Assert.Equal(30, run.Stretches.Where(s => s.RowId == tips).Sum(s => s.Actions), 8);
+        Assert.Equal(24, run.Stretches.Where(s => s.RowId == Input).Sum(s => s.Actions), 8);
+        Assert.Equal(0, run.End.Bank[tips].Value, 8);
+        Assert.Equal(0, run.End.Bank[Input].Value, 8);
+        Assert.Equal(100, run.End.Bank[Product].Value, 8);
+    }
+
+    [Fact]
     public void Any_selected_row_counts_but_speed_also_depends_on_available_inputs()
     {
         var rates = new Rates(Shafts, Arrows, Bolts, Row("XP", 100, xp: 100));

@@ -362,8 +362,8 @@ public static class EventLoop
         // Combat training compares many setups against the same snapshot.
         // Reuse the eligible suppliers and recipes without changing the pricing
         // depth or treating a training plan as a whole-action production goal.
-        private bool CacheSources => Production || _training;
-        private int SupplyDepth => Production ? 8 : 4;
+        private bool CacheSources => Production || _training || Goal is WorldGoal.Xp { RowIds: not null };
+        private int SupplyDepth => Production || Goal is WorldGoal.Xp { RowIds: not null } ? 8 : 4;
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
         // A fight with prayers off cannot advance any of these counters. Only its
         // drops for burial or Firemaking can pay for the main fight. A supply fight
@@ -533,7 +533,11 @@ public static class EventLoop
                 {
                     // A selected recipe may use a different recipe of this very skill
                     // (e.g. arrow shafts before arrows). Only the main action is restricted.
-                    var source = Production ? SupplyRates.Rows(S, key) : _rows;
+                    // Optional gear must not turn a restricted level goal into
+                    // training on a different row just to acquire an upgrade.
+                    var source = Goal is WorldGoal.Xp { RowIds: not null }
+                        ? _equipment is null ? SupplyRates.Rows(S, key) : Goal.Rows(SupplyRates, S, key)
+                        : Production ? SupplyRates.Rows(S, key) : _rows;
                     var tags = s_ownRows.GetValue(source, static _ => new(StringComparer.Ordinal));
                     _own = (_rows, tags.GetOrAdd(key, static (k, rows) => rows.Select(r => r with { Skill = k }).ToList(), source));
                 }
@@ -945,6 +949,29 @@ public static class EventLoop
         private static PlanRow SupplyRow(SavedSupplies.Provision order) =>
             new(order.Id, order.Label, true, 0, 0, 0, Empty, order.Required);
 
+        // Some ingredients may be in stock for only part of the batch.
+        // E.g. don't smith arrowtips for the full XP gap when making the
+        // remaining headless arrows will also earn Fletching XP. Price the
+        // same alternatives as a normal supply decision. The next order is
+        // still based on actual progress and stock after this one.
+        private double OtherInputXp(string item, bool fights, int tier, Prices pending)
+        {
+            if (!O.Suppliers.Contains(SkillKey) || !ProducerIndex(SkillKey).Contains(item) ||
+                O.Passive?.Supplies(item) == true || Recipes(item).Any()) return 0;
+            var sources = Producers(item, fights);
+            if (sources.Length == 1)
+                return sources[0].Row.Skill == SkillKey ? sources[0].Row.XpPerHour / sources[0].Net : 0;
+            var memo = new Prices(pending) { [(item, false, -1)] = default, [(item, true, -1)] = default };
+            double best = double.PositiveInfinity, xp = 0;
+            foreach (var source in sources)
+            {
+                if (RowHours(source, item, memo, fights, tier, 0, best) is not { } h || !(h < best)) continue;
+                best = h;
+                xp = source.Row.Skill == SkillKey ? source.Row.XpPerHour / source.Net : 0;
+            }
+            return xp;
+        }
+
         /// <summary>
         /// The row to run for the chosen one: itself when it can run (or nothing can make what it lacks), else the row that
         /// gathers its first missing input (that row's own missing inputs first), with the stock to reach. A missing input a
@@ -963,6 +990,7 @@ public static class EventLoop
             var row = want;
             bool fights = CanFightForInputs && want.EnemyId is null;
             double needed = double.NaN;
+            double trainingXp = 0;
             // A supplier cannot use its own missing product, or an unfinished
             // parent's, to bootstrap the chain. For example, Sushi Base can
             // come from the Cooking Stall without first eating Cod Sushi.
@@ -989,6 +1017,9 @@ public static class EventLoop
                 var plots = O.Passive is { HasPlots: true } farm ? farm : null;
                 if (shortage is null && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
+                if (depth == 0)
+                    trainingXp = !recipe && !O.WholeActions && !_training && Goal is WorldGoal.Xp xp &&
+                        xp.Skill == Entity && double.IsFinite(hours) ? want.XpPerHour : 0;
                 // Round the consumer's batch before subtracting its existing stock.
                 // Two logs already held toward a three-log craft leave one to gather.
                 if (O.WholeActions && row.ActionsPerHour > 0 && double.IsFinite(hours))
@@ -1095,10 +1126,37 @@ public static class EventLoop
                 if (by is null) return real;
                 // How much: what the row needs up to its plan's next decision (the chosen row), or what the next row up the
                 // chain needs to make that; at least one action's worth.
-                double missing = recipe || O.WholeActions ? qty - have : Math.Max(qty - have, perAction);
+                double missing = qty - have;
+                double net = NetOutput(by, item);
+                if (!recipe && trainingXp > 0 && use > 0)
+                {
+                    // Express the XP from the whole chain so far per hour of
+                    // this supplier. Smelting bars earns some of the Smithing
+                    // XP we would otherwise plan to earn by making swords.
+                    // Only the unfunded part of the batch needs that work.
+                    trainingXp *= net / use;
+                    if (by.Skill == SkillKey && by.XpPerHour > 0)
+                    {
+                        missing *= trainingXp / (trainingXp + by.XpPerHour);
+                        trainingXp += by.XpPerHour;
+                    }
+                    if (row.Costs.Count > 1)
+                        foreach (var (other, cost) in row.Costs)
+                        {
+                            if (other == item || cost <= 0 || _isFree(other)) continue;
+                            double extra = cost * ((have + missing) / use) - Math.Max(0, S.Stock(other));
+                            if (extra <= 1e-9) continue;
+                            double credit = OtherInputXp(other, fights, tier, pending);
+                            if (credit <= 0) continue;
+                            trainingXp += credit * cost * net / use;
+                            missing -= extra * credit * net / trainingXp;
+                        }
+                }
+                else trainingXp = 0;
+                if (!recipe && !O.WholeActions) missing = Math.Max(perAction, missing);
                 _gather = new Gathering(by.Skill!, item, have + missing);
                 // The supplier runs (qty ÷ net) hours: its own inputs are needed for that long.
-                needed = missing / NetOutput(by, item);
+                needed = missing / net;
                 row = real = by;
                 if (row.EnemyId is not null) fights = false;
                 if (ShortOf(row, S, O, _isFree) is null) return row;

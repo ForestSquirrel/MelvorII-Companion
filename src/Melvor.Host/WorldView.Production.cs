@@ -567,7 +567,8 @@ internal sealed partial class WorldView
         new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.ObservationChance > 0 || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
             : goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
             : goal is WorldGoal.Technique t ? s.TechniqueCredit?.GetValueOrDefault(t.Id) > 0
-            : goal is WorldGoal.Xp ? s.Skill == key && s.ForUpgrade is null
+            : goal is WorldGoal.Xp xp ? s.Skill == key && s.ForUpgrade is null &&
+                (xp.RowIds is null || s.SupplyItem is null && xp.RowIds.Contains(s.RowId!))
             : s.Skill == key && goal is WorldGoal.Actions { RowIds: { } rows } && rows.Contains(s.RowId!),
             planner.Quantities(s.Costs), planner.Quantities(s.Gives),
             RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress, Knowledge: s.Knowledge, ObservationChance: s.ObservationChance,

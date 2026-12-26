@@ -45,10 +45,13 @@ public sealed record WorldGoalSkillDto(string Key, string Name, string? Icon, in
 /// <summary>A goal after the first (goal mode): a skill (calculator key) to a level, planned from where the one before ends.</summary>
 public sealed record WorldThenDto(string Skill, int Level);
 
+/// <summary>Explicit training restrictions on a level goal. Empty rows allow every activity.</summary>
+public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<string, string> Rows);
+
 /// <summary>Saved progress on an ordered plan. Position is one-based. Production goals use their own units.</summary>
 public sealed record WorldListProgressDto(int Position, IReadOnlyList<WorldTrackedGoalDto> Goals);
 public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Level, int TargetLevel, WorldProductionDto? Production = null,
-    IReadOnlyList<int>? SharedFor = null, bool Skipped = false);
+    IReadOnlyList<int>? SharedFor = null, bool Skipped = false, WorldLevelChoiceDto? LevelChoice = null);
 
 /// <summary>Whole-list comparisons from the same save. A reason explains keeping the original order.</summary>
 public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? GroupedHours, string? Reason);
@@ -59,7 +62,8 @@ public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? 
 /// </summary>
 public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
     double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
-    IReadOnlyList<PlanShoppingDto>? Shopping = null, IReadOnlyList<int>? SharedFor = null);
+    IReadOnlyList<PlanShoppingDto>? Shopping = null, IReadOnlyList<int>? SharedFor = null,
+    WorldLevelChoiceDto? LevelChoice = null);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -158,7 +162,8 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     WorldProductionDto? Production = null, IReadOnlyDictionary<string, long>? ReservedBank = null,
     IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null,
     WorldMergeDto? Merge = null, IReadOnlyList<WorldPassiveDto>? Passive = null,
-    IReadOnlyList<PlanQuantityDto>? StockTargets = null, CombatRisk? CombatRisk = null, WorldCombatStockDto? CombatStock = null);
+    IReadOnlyList<PlanQuantityDto>? StockTargets = null, CombatRisk? CombatRisk = null, WorldCombatStockDto? CombatStock = null,
+    WorldLevelChoiceDto? LevelChoice = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -173,6 +178,7 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     string? Why, int Saves, int DriftEntries, string? DriftLog, double? TargetKills = null, double? KillsDone = null,
     double? TargetDrops = null, double? DropsDone = null)
 {
+    public WorldLevelChoiceDto? LevelChoice { get; init; }
     public WorldListProgressDto? LevelList { get; init; }
     public WorldListProgressDto? Sequence { get; init; }
     public IReadOnlyList<PlanShoppingDto>? Shopping { get; init; }
@@ -225,6 +231,7 @@ internal sealed partial class WorldView
         public DateTime Start { get; } = start;
         public double StartHours { get; } = hours;
         public WorldProductionDto? Production { get; init; }
+        public WorldLevelChoiceDto? LevelChoice { get; init; }
         public ProductGoal? Product { get; init; }
         public IReadOnlyDictionary<string, Flow>? SetAside { get; init; }
         public IReadOnlyDictionary<string, long>? Reserve { get; init; }
@@ -346,11 +353,13 @@ internal sealed partial class WorldView
         return selected;
     }
 
-    private IUpgradeSource UpgradeSources(WorldPlanRates rates, bool forLevels, bool guild)
+    private IUpgradeSource UpgradeSources(WorldPlanRates rates, bool forLevels, bool guild, WorldPlanRequestDto? level = null)
     {
+        var training = level?.Rows?.ToHashSet(StringComparer.Ordinal);
         var tools = new ToolbeltUpgrades(lk.Data);
         var offers = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: forLevels, wornCounted: true),
-            new AstrologyUpgrades(lk.Data), guild ? new GuildUpgrades(lk.Data, rates, rates.UnitHours, rates.Lists.Free) : new AnyUpgrades());
+            new AstrologyUpgrades(lk.Data, level?.Skill == "astrology" ? training : null),
+            guild ? new GuildUpgrades(lk.Data, rates, rates.UnitHours, rates.Lists.Free, training) : new AnyUpgrades());
         return rates.Lists.Banned.Count == 0 ? offers : new AllowedUpgrades(offers, rates.Lists.Banned);
     }
 
@@ -404,6 +413,11 @@ internal sealed partial class WorldView
         var mode = req.Mode.ToLowerInvariant();
         if (mode == "technique") req = req with { Mode = mode, Skill = req.Skill ?? "agility" };
         else if (req.Technique is not null) throw new InvalidOperationException("Choose a technique goal to train a specific Agility technique.");
+        if (mode == "goal")
+        {
+            ValidateTraining(req.Skill, req.Rows, req.FromScratch);
+            if (req.Rows is not null) req = req with { Rows = req.Rows.ToArray() };
+        }
         if (mode == "sequence" || mode == "goal" && req.Then is { Count: > 0 })
             return StartSequence(save, world, req, selected);
         if (req.MergeShared) throw new InvalidOperationException("Add a second goal to group shared supplies.");
@@ -512,7 +526,8 @@ internal sealed partial class WorldView
             }
             if (fight is not null)
                 rates.PrepareTask(world, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
-            var shop = UpgradeSources(rates, forLevels: fight is null && !drops, guild: skillTask is null || item || !production);
+            var shop = UpgradeSources(rates, forLevels: fight is null && !drops, guild: skillTask is null || item || !production,
+                level: mode == "goal" ? req : null);
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             if (advance) return Finish(Advance(save, world, rates, shop, req, cancel));
             if (fight is not null || drops) return Finish(CombatGoal(save, world, rates, shop, req, fight, task?.Info, skillTask, report, cancel));
@@ -527,7 +542,7 @@ internal sealed partial class WorldView
 
     public bool Cancel(string id) => _job.Cancel(id);
 
-    private SearchOptions GoalOptions(SearchOptions options, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop, string key)
+    private SearchOptions GoalOptions(SearchOptions options, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal.Xp goal)
     {
         // Even with unlimited action inputs, a gear order can require
         // regular supplies or Agility Marks for the shop.
@@ -542,7 +557,7 @@ internal sealed partial class WorldView
             Odds = gather ? options.Odds ?? new SimOdds(lk.Data) : null,
             Fork = new ForkOptions { Cancellation = options.Fork.Cancellation },
         };
-        var watch = ForkOptions.UpgradeDrops(w, rates.Rows(w, key), shop.Available(w, entity));
+        var watch = ForkOptions.UpgradeDrops(w, goal.Rows(rates, w, key), shop.Available(w, entity));
         return options with
         {
             Odds = options.Odds ?? new SimOdds(lk.Data),
@@ -577,6 +592,28 @@ internal sealed partial class WorldView
             .OrderByDescending(r => r.Chance).ToList();
     }
 
+    private static void ValidateTraining(string? key, IReadOnlyList<string>? rows, bool scratch)
+    {
+        if (rows is null && !scratch) return;
+        if (key is null || !Keys.Contains(key))
+            throw new InvalidOperationException("Choose a non-combat skill to select activities or set aside starting stock.");
+        if (rows is not null && (rows.Count == 0 || rows.Any(string.IsNullOrWhiteSpace)))
+            throw new InvalidOperationException("Choose at least one training activity or allow all activities.");
+    }
+
+    private static WorldLevelChoiceDto? LevelChoice(WorldPlanRequestDto req, WorldSnapshot w, WorldPlanRates rates)
+    {
+        if (req.Rows is null) return req.FromScratch ? new(true, new Dictionary<string, string>()) : null;
+        var ids = req.Rows.ToHashSet(StringComparer.Ordinal);
+        // A locked or excluded activity is a valid choice. Explain why the
+        // route is blocked instead of dropping the restriction or changing it.
+        var names = rates.SavedRates.Rows(w, req.Skill!).Where(r => ids.Contains(r.RowId))
+            .DistinctBy(r => r.RowId).ToDictionary(r => r.RowId, r => r.Name, StringComparer.Ordinal);
+        if (names.Count != ids.Count)
+            throw new InvalidOperationException($"One or more training activities are missing from {Skills.Name(EntityOf(req.Skill!)!)}. Choose again.");
+        return new(req.FromScratch, names);
+    }
+
     private PlannedGoal Goal(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null)
     {
@@ -585,9 +622,13 @@ internal sealed partial class WorldView
         int from = ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap);
         var luck = LuckOf(req.Luck);
         int? target = task?.Work?.Pet is null ? Math.Clamp(req.TargetLevel ?? from + 1, 1, Planner.LevelCap) : null;
+        var choice = task is null ? LevelChoice(req, world, rates) : null;
+        var held = choice?.FromScratch == true ? world.Bank : null;
+        world = Available(world, held);
         var goal = task is not null ? (WorldGoal.Xp)task.Goal(world, luck: luck)
-            : new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target!.Value));
-        var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key);
+            : new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target!.Value))
+                { RowIds = req.Rows?.ToHashSet(StringComparer.Ordinal) };
+        var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key, goal);
         opts = opts with { Fork = opts.Fork with { Cancellation = cancel } };
         var policy = new RunnablePolicy(opts.Loop.IsFree, opts.MinGainHours);
         bool training = WorldCombat.IsTraining(key);
@@ -631,6 +672,15 @@ internal sealed partial class WorldView
             string at = target is null ? $"{Math.Max(0, Value(end.Xp, entity) - Value(world.Xp, entity)):N0} extra {Skills.Name(entity)} XP" : $"level {level}";
             outOfReach = $"Stopped at {at} after {Fmt(s.Best.Hours)}. {Missing(rates.Rows(end, key), s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive)}";
         }
+        else if (!reached && goal.RowIds is not null)
+        {
+            var end = s.Best.End;
+            var rows = goal.Rows(rates, end, key);
+            outOfReach = rows.Count == 0 ? "Every chosen activity uses or produces an excluded item. Check the item lists."
+                : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
+                : rows.All(r => !r.Unlocked || r.XpPerHour <= 0) ? "No available chosen activity gives XP."
+                : Missing(rows, s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive);
+        }
         else if (!reached)
             outOfReach = s.Best.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault() is { } stuck
                 ? $"Nothing gets there from what you have: {stuck.Why} at {Fmt(s.Best.Hours)} (level {ExperienceTable.LevelFromXp(Value(s.Best.End.Xp, entity), Planner.LevelCap)})."
@@ -644,11 +694,11 @@ internal sealed partial class WorldView
             incomplete ? null : NextOf(timeline, key, production: detail, pet: task?.Info.Pet?.Name),
             incomplete ? [] : Stretches(timeline, key, production: goal), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, tried, false, LootForecast: LootOutlook(s), Production: info,
+            world.Time.ToString("o"), 0, tried, false, LootForecast: LootOutlook(s), Production: info, LevelChoice: choice,
             Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates));
         if (result.Confidence is { Forked: false } && result.Stretches.Any(x => x.Loot is not null || x.Fight is not null))
             result = result with { Confidence = null };
-        return new(result, complete ? null : new GoalPath(world, rates, shop, key, goal, target, policy, opts, s));
+        return new(result, complete ? null : new GoalPath(world, rates, shop, key, goal, target, policy, opts, s, held));
     }
 
     private static WorldGoal? LevelMaterials(WorldRun timeline, WorldGoal.Xp goal) =>
@@ -906,14 +956,14 @@ internal sealed partial class WorldView
         IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel, BranchTree? tree = null,
         double reviewHours = double.PositiveInfinity, IReadOnlyList<WorldPairGoalDto>? pairGoals = null, RouteForecast? forecast = null,
         WorldProductionDto? production = null, IReadOnlyDictionary<string, Flow>? setAside = null, WorldRun? initialRun = null,
-        GoalList? list = null)
+        GoalList? list = null, WorldLevelChoiceDto? levelChoice = null)
     {
         var tracker = CreateTracker(rates, shop, key, goal, policy, opts, reviewHours);
         var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast, initialRun);
         rates.Retain(world);
         var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours)
         {
-            PairGoals = pairGoals, Production = production, Product = goal as ProductGoal, SetAside = setAside, List = list,
+            PairGoals = pairGoals, Production = production, Product = goal as ProductGoal, SetAside = setAside, List = list, LevelChoice = levelChoice,
             Reserve = Reserved(world),
             ReferenceLevel = double.IsFinite(reviewHours) && goal is WorldGoal.Xp xp ? Math.Round(EffectiveLevel.Of(xp.Total), 1) : null,
         };
@@ -1175,7 +1225,7 @@ internal sealed partial class WorldView
             r.Replanned, r.Switched, r.Why, saves, (t.List?.Drift ?? 0) + (t.Pending is null ? t.Tracker.Drift.Count : 0), driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone,
             t.Tracker.TargetDrops, t.Tracker.DropsDone)
         {
-            ReferenceLevel = t.ReferenceLevel,
+            ReferenceLevel = t.ReferenceLevel, LevelChoice = t.LevelChoice,
             LevelList = t.List is { Legacy: true } levels ? levels.Progress(world, t.Tracker.Complete, null) : null,
             Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t, world)) : null,
             ReservedBank = Reserved(world),

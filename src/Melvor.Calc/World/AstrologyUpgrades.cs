@@ -8,7 +8,7 @@ namespace Melvor.Calc.World;
 /// A node costs an available point or the studies to earn it. The game spends no item for unlocking a
 /// node. A major point is earned by taking minor nodes, never just by reaching their knowledge thresholds.
 /// </summary>
-public sealed class AstrologyUpgrades(GameData data) : IUpgradeSource
+public sealed class AstrologyUpgrades(GameData data, IReadOnlySet<string>? studyRows = null) : IUpgradeSource
 {
     private sealed record Node(GameObject Constellation, GameObject Item, bool Major, double[] Thresholds, int PerMajor)
     {
@@ -90,6 +90,7 @@ public sealed class AstrologyUpgrades(GameData data) : IUpgradeSource
         if (need > level)
         {
             var row = Astrology.All(data, mods, level, state).Where(r => r.Unlocked && r.XpPerStudy > 0 && r.StudiesPerHour > 0
+                && (studyRows is null || studyRows.Contains(r.ConstellationId))
                 && data.Get("AstrologyConstellation", r.ConstellationId) is { } c && MeetsSecondary(c, state))
                 .MaxBy(r => r.XpPerHour);
             if (row is null) return (null, null);
@@ -114,7 +115,10 @@ public sealed class AstrologyUpgrades(GameData data) : IUpgradeSource
             if (node.Major ? saved.Major.Contains(node.Item.Id) || saved.Major.Count >= saved.Minor.Count / node.PerMajor
                 : saved.Minor.Contains(node.Item.Id) || saved.Minor.Count >= node.Thresholds.Length) continue;
             if (node.Item.Json.TryGetProperty("UnlockRequirements", out var r) && state.AllMet(r) != true) continue;
-            if (!node.Major && saved.Knowledge < node.Thresholds[saved.Minor.Count] && !MeetsSecondary(node.Constellation, state)) continue;
+            // A point already earned is available even when studying this
+            // constellation is outside the chosen training activities.
+            if (!node.Major && saved.Knowledge < node.Thresholds[saved.Minor.Count] &&
+                (studyRows is not null && !studyRows.Contains(node.Constellation.Id) || !MeetsSecondary(node.Constellation, state))) continue;
             yield return node;
         }
     }

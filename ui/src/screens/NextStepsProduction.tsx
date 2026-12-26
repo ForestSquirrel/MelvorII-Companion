@@ -54,49 +54,97 @@ export interface ActionChoice {
   count: number | "";
 }
 
+export interface TrainingChoice {
+  rows?: string[];
+  names?: string[];
+  fromScratch?: boolean;
+}
+
+export function TrainingInputs({ skill, value, onChange, saveReadAt, next }: {
+  skill: string;
+  value: TrainingChoice;
+  onChange: (choice: TrainingChoice) => void;
+  saveReadAt?: string;
+  next?: boolean;
+}) {
+  return <>
+    <label className="toggle" data-help="next.trainingRows">
+      <input type="checkbox" checked={!!value.rows} onChange={(e) =>
+        onChange({ fromScratch: value.fromScratch, rows: e.target.checked ? [] : undefined })} />
+      Choose training activities
+    </label>
+    <label className="toggle" data-help="next.scratch">
+      <input type="checkbox" checked={!!value.fromScratch} onChange={(e) =>
+        onChange({ ...value, fromScratch: e.target.checked || undefined })} />
+      {next ? "Start this goal from scratch" : "Start from scratch"}
+    </label>
+    {value.rows && <div className="next-production">
+      <ActivityRows skill={skill} rows={value.rows} saveReadAt={saveReadAt} training
+        onChange={(rows, names) => onChange({ ...value, rows, names })} />
+    </div>}
+  </>;
+}
+
 export function ActionInputs({ value, onChange, skills, saveReadAt, next }: {
   value: ActionChoice;
-  onChange: (choice: ActionChoice, names: string[]) => void;
+  onChange: (choice: ActionChoice, names?: string[]) => void;
   next?: boolean;
   skills: WorldGoalSkill[];
   saveReadAt?: string;
 }) {
   const { skill, rows, count } = value;
+  return (
+    <div className="next-production">
+      <label className="field field--inline" data-help="next.actionSkill">
+        <span className="field-label">Skill</span>
+        <Select aria-label={next ? "Next action skill" : "Action skill"} value={skill} onChange={(v) => onChange({ ...value, skill: String(v), rows: [] }, [])}>
+          {skills.filter((s) => !s.combat).map((s) => <option key={s.key} value={s.key}>{`${s.name} (${s.level})`}</option>)}
+        </Select>
+      </label>
+      <ActivityRows skill={skill} rows={rows} saveReadAt={saveReadAt} onChange={(ids, names) => onChange({ ...value, rows: ids }, names)}>
+        <label className="field field--inline" data-help="next.actionCount">
+          <span className="field-label">Actions</span>
+          <input aria-label={next ? "Next action count" : "Actions"} type="number" className="input next-target-count" min={1} max={2147483647} step={1} value={count}
+            onChange={(e) => onChange({ ...value, count: e.target.value === "" ? "" : Number(e.target.value) })} />
+        </label>
+      </ActivityRows>
+    </div>
+  );
+}
+
+function ActivityRows({ skill, rows, onChange, saveReadAt, training, children }: {
+  skill: string;
+  rows: string[];
+  onChange: (ids: string[], names: string[]) => void;
+  saveReadAt?: string;
+  training?: boolean;
+  children?: React.ReactNode;
+}) {
   const table = useFetch(() => api.calc(skill, {}), `next-actions-${skill}-${saveReadAt}`);
   const choices = table.value?.skill === skill ? table.value.rows : [];
-  const change = (choice: ActionChoice) => onChange(choice, choice.rows.map(id => choices.find(r => r.id === id)?.name ?? id));
+  const change = (ids: string[]) => onChange(ids, ids.map(id => choices.find(r => r.id === id)?.name ?? id));
   const selected = rows.map((id) => choices.find((r) => r.id === id));
   const options = choices.filter((r) => !rows.includes(r.id)).map((r) => ({
     id: r.id, name: r.name, icon: r.icon, dim: !r.unlocked,
     sub: [r.group, `Level ${r.levelRequired}`, r.unlocked ? undefined : "Locked"].filter(Boolean).join(" · "),
   }));
   return (
-    <div className="next-production">
-      <label className="field field--inline" data-help="next.actionSkill">
-        <span className="field-label">Skill</span>
-        <Select aria-label={next ? "Next action skill" : "Action skill"} value={skill} onChange={(v) => change({ ...value, skill: String(v), rows: [] })}>
-          {skills.filter((s) => !s.combat).map((s) => <option key={s.key} value={s.key}>{`${s.name} (${s.level})`}</option>)}
-        </Select>
-      </label>
+    <>
       <div className="field field--inline next-guild-task" data-help="next.actionRows">
-        <span className="field-label">Activity</span>
+        <span className="field-label">{training ? "Train with" : "Activity"}</span>
         <IconPicker key={skill} placeholder={table.loading ? "Loading…" : rows.length ? "Add another choice" : "Choose an activity"}
-          disabled={!options.length} options={options} onChange={(id) => id && change({ ...value, rows: [...rows, id] })} />
+          disabled={!options.length} options={options} onChange={(id) => id && change([...rows, id])} />
       </div>
-      <label className="field field--inline" data-help="next.actionCount">
-        <span className="field-label">Actions</span>
-        <input aria-label={next ? "Next action count" : "Actions"} type="number" className="input next-target-count" min={1} max={2147483647} step={1} value={count}
-          onChange={(e) => change({ ...value, count: e.target.value === "" ? "" : Number(e.target.value) })} />
-      </label>
+      {children}
       {table.error && <p className="next-out">{table.error}</p>}
       {rows.length > 0 && (
         <div className="next-chosen" data-help="next.actionRemove">
-          <span className="planner-hint">{rows.length > 1 ? "Any of these count" : "Count only"}</span>
+          <span className="planner-hint">{training ? "Train only with" : rows.length > 1 ? "Any of these count" : "Count only"}</span>
           {rows.map((id, i) => {
             const row = selected[i];
             return (
               <button key={id} type="button" className="btn btn--ghost btn--small" aria-label={`Remove ${row?.name ?? id}`}
-                onClick={() => change({ ...value, rows: rows.filter((r) => r !== id) })}>
+                onClick={() => change(rows.filter((r) => r !== id))}>
                 {row?.icon && <img className="planner-step-icon" alt="" src={iconUrl(row.icon)} />}
                 {row?.name ?? id}{row && !row.unlocked ? " · locked" : ""} ×
               </button>
@@ -106,7 +154,7 @@ export function ActionInputs({ value, onChange, skills, saveReadAt, next }: {
       )}
       {selected.map((r) => r && !r.unlocked && r.requirement &&
         <p key={r.id} className="planner-hint">{r.name} requires {r.requirement}.</p>)}
-    </div>
+    </>
   );
 }
 

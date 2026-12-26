@@ -2028,7 +2028,7 @@ export interface WorldPlanRequest {
   loadout?: PlanLoadout;
   /** Agility technique ID. targetLevel is capped by the technique. */
   technique?: string;
-  /** Any selected row in the named skill contributes to count. */
+  /** Eligible training rows for a non-combat level goal, or the rows counted for an action goal. */
   rows?: string[];
   /** Set aside the initial bank for this goal and its inputs. */
   fromScratch?: boolean;
@@ -2211,7 +2211,7 @@ export interface WorldGoalSkill {
 }
 
 export type WorldSequenceGoal =
-  | { mode: "goal"; skill: string; targetLevel: number }
+  | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean }
   | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
   | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
   | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean };
@@ -2222,8 +2222,15 @@ export interface WorldThen {
   level: number;
 }
 
+export interface WorldLevelChoice {
+  fromScratch: boolean;
+  /** Chosen activity IDs and labels. An empty map allows all activities. */
+  rows: Record<string, string>;
+}
+
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  levelChoice?: WorldLevelChoice;
   /** Original goal numbers that need this shared preparation step. */
   sharedFor?: number[];
   shopping?: PlanShopping[];
@@ -2501,6 +2508,7 @@ export interface WorldPassive {
 }
 
 export interface WorldPlanResult {
+  levelChoice?: WorldLevelChoice;
   /** Bank targets include stock the plan must leave behind. */
   stockTargets?: PlanQuantity[];
   passive?: WorldPassive[];
@@ -2572,6 +2580,7 @@ export interface WorldListProgress {
     skillName: string;
     level: number;
     targetLevel: number;
+    levelChoice?: WorldLevelChoice;
     production?: WorldProduction;
     sharedFor?: number[];
     skipped?: boolean;
@@ -2579,6 +2588,7 @@ export interface WorldListProgress {
 }
 
 export interface WorldTrack {
+  levelChoice?: WorldLevelChoice;
   passive?: WorldPassive[];
   waitHours?: number;
   /** Remaining shopping for the active goal on this save. */

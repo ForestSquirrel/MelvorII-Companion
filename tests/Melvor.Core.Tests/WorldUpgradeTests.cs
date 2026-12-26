@@ -89,6 +89,10 @@ public class WorldUpgradeTests
         var tree = data.Get("WoodcuttingRecipe", "MelvorBase:NormalTree")!;
         Assert.True(Woodcutting.Calculate(tree, after.Modifiers(data), 8).XpPerHour > Woodcutting.Calculate(tree, w.Modifiers(data), 8).XpPerHour);
         var banked = w with { Astrology = w.Astrology.Add(Con, new([], [], 65896)) };
+        var restricted = new AstrologyUpgrades(data, new HashSet<string> { "other" });
+        Assert.DoesNotContain(restricted.Available(w, Wood), x => x.Id == u.Id);
+        Assert.Contains(restricted.Available(banked, Wood), x => x.Id == u.Id && x.WorkHours == 0);
+        Assert.Contains(new AstrologyUpgrades(data, new HashSet<string> { Con }).Available(w, Wood), x => x.Id == u.Id);
         var free = src.Available(banked, Wood);
         Assert.All(free, x => Assert.Equal(0, x.WorkHours));
         Assert.DoesNotContain(free, x => x.Id.Contains("Major", StringComparison.Ordinal));
@@ -129,6 +133,10 @@ public class WorldUpgradeTests
             Guild = WorldSnapshot.Empty<GuildRank>().Add(Wood, new GuildRank(new Interval(0, 1), "Test:First", "Test:Next", 0, 1, 2)),
         };
         var u = Assert.Single(guild.Available(w, Wood));
+        var restricted = new GuildUpgrades(data, rates, new Dictionary<string, double?>(), trainingRows: new HashSet<string> { "other" });
+        Assert.Empty(restricted.Available(w, Wood));
+        var allowed = new GuildUpgrades(data, rates, new Dictionary<string, double?>(), trainingRows: new HashSet<string> { "Test:Tree" });
+        Assert.Equal(u.Id, Assert.Single(allowed.Available(w, Wood)).Id);
         Assert.Equal(0.5, u.WorkHours);
         Assert.Contains("Tree ×5", u.Name);
         var after = Upgrades.Buy(w, u);
