@@ -46,7 +46,13 @@ public partial class WorldViewTests
         var training = r.Stretches.Where(s => s.GoalNumber == 8 && s.Production?.Main == true).ToArray();
         Assert.Contains(training, s => s.Production!.Supplies.Count > 0);
         Assert.Contains(training, s => s.Production!.Products.Count > 0);
-        double gained = training.Append(smelt).Sum(s => (s.To - s.From) * s.XpPerHour);
+        // Smelting ingredients is a supply step, but it earns Smithing XP too.
+        var calc = new CalcView(new Lookups(TestEnv.Data, TestEnv.Index), watch);
+        var smithing = calc.Table("smithing", new Dictionary<string, string?>())!.Rows.Select(row => row.Id).ToHashSet();
+        var last = r.Stretches.Where(s => s.GoalNumber == 8 && s.RowId is { } id && smithing.Contains(id)).ToArray();
+        Assert.All(training, s => Assert.Contains(s, last));
+        Assert.Contains(last, s => s.Production is { Main: false } && s.XpPerHour > 0);
+        double gained = last.Append(smelt).Sum(s => (s.To - s.From) * s.XpPerHour);
         Assert.Equal(ExperienceTable.XpForLevel(51) - ExperienceTable.XpForLevel(50), gained, 6);
         Assert.True(r.Stretches.Zip(r.Stretches.Skip(1)).All(p => p.First.To <= p.Second.From + 1e-8));
         Assert.Equal(3, w.Track().Sequence!.Position);

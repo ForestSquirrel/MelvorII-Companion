@@ -360,7 +360,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         if (mode === "goal") {
           if (invalidTraining) return;
           first = { mode, skill, targetLevel: goalLevel, rows: trainingChoice.rows, fromScratch: trainingChoice.fromScratch,
-            trainWith: trainingChoice.trainWith, trainAt: trainingChoice.trainAt };
+            trainWith: trainingChoice.trainWith, trainAt: trainingChoice.trainAt, fastestXp: trainingChoice.fastestXp };
         } else if (mode === "item") {
           if (invalidProduct || !product.item || !product.quantity) return;
           first = { mode, item: product.item, quantity: product.quantity, fromScratch: scratch };
@@ -374,7 +374,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         if (showHunting && hunting) first = { ...first, hunting };
         if (!sourceList) req = { ...first, ...options };
         else if (mode === "goal" && !firstSources.sources && overrideFirst == null && then.every(g => g.mode === "goal") &&
-          then.every(g => !g.sources && !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt && !g.hunting && (!overrideLater(g) || g.fightSupplies == null)))
+          then.every(g => !g.sources && !g.rows && !g.fromScratch && !g.fastestXp && !g.trainWith && !g.trainAt && !g.hunting && (!overrideLater(g) || g.fightSupplies == null)))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;

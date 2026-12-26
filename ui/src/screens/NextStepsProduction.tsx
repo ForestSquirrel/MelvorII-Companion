@@ -57,6 +57,7 @@ export interface ActionChoice {
 }
 
 export interface TrainingChoice {
+  fastestXp?: boolean;
   trainWith?: string[];
   trainAt?: TrainingLink["trainAt"];
   rows?: string[];
@@ -104,9 +105,14 @@ export function TrainingInputs({ skill, value, onChange, saveReadAt, next, skill
     </>;
   }
   return <>
+    <label className="toggle" data-help="next.fastestXp">
+      <input type="checkbox" checked={!!value.fastestXp} onChange={(e) =>
+        onChange({ ...value, fastestXp: e.target.checked || undefined })} />
+      Rank by XP/h
+    </label>
     <label className="toggle" data-help="next.trainingRows">
       <input type="checkbox" checked={!!value.rows} onChange={(e) =>
-        onChange({ fromScratch: value.fromScratch, rows: e.target.checked ? [] : undefined })} />
+        onChange({ ...value, rows: e.target.checked ? [] : undefined, names: undefined })} />
       Choose training activities
     </label>
     <label className="toggle" data-help="next.scratch">

@@ -86,7 +86,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
         + (estimateOnly(step) ? " · estimate only" : "");
       case "drops": return "Collect " + formatNumber(step.quantity) + " × " + names[0] + " in combat";
       case "goal": return [step.skill, ...step.trainWith ?? []].map(skillName).join(" + ") + " " + formatLevel(step.targetLevel)
-        + (names.length ? " · " + names.join(" / ") : "") + (step.fromScratch ? " · from scratch" : "");
+        + (names.length ? " · " + names.join(" / ") : "") + (step.fastestXp ? " · rank by XP/h" : "") + (step.fromScratch ? " · from scratch" : "");
       case "item": return (step.fromScratch ? "Gain " : "Have ") + formatNumber(step.quantity) + " × " + (lookup(step.item, "Item")?.name ?? step.item);
       case "technique": return `${names[0]} · level ${step.targetLevel}${step.fromScratch && !free ? " · from scratch" : ""}`;
       case "actions": return skillName(step.skill) + " · " + formatNumber(step.count) + " × " + names.join(" / ") + (step.fromScratch && !free ? " · from scratch" : "");
@@ -99,7 +99,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
     if (kind === "goal") {
       if (target && validCount(target) && target > current && target <= VIRTUAL_CAP && training.rows?.length !== 0)
         return { mode: kind, skill, targetLevel: target, rows: training.rows, fromScratch: training.fromScratch,
-          trainWith: training.trainWith, trainAt: training.trainAt };
+          trainWith: training.trainWith, trainAt: training.trainAt, fastestXp: training.fastestXp };
     } else if (kind === "item") {
       if (product.item && product.quantity && validCount(product.quantity))
         return { mode: kind, item: product.item, quantity: product.quantity, fromScratch: scratch };

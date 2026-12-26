@@ -156,6 +156,17 @@ are eligible. Locked activities can become available later. A missing ID
 or an empty list is an error. If every choice is locked or excluded,
 the result explains the obstacle and keeps the existing tracker.
 
+Leave **Rank by XP/h** off for the default search by total time. Set
+`fastestXp: true` to choose the highest training XP per hour among the
+allowed activities at each decision, using the Planner's `PickFastest`
+rule. When a bare variant exists, using consumables must be worth
+about 5% more XP per hour. This setting corresponds to the old
+`fastest` level method, or `chosen` with `rows`. It still uses the
+bank and gathers missing materials. Only `freeInputs` or the item's
+free list entry makes those supplies unlimited. An unavailable input
+can block the chosen activity. A faster unlock during an offline
+interval waits for the next opportunity to switch.
+
 The restriction also applies to optional training for upgrades. Required
 supplies can use other activities of the same skill. For example, smelting
 bars for swords earns Smithing XP. The timeline marks that work with
@@ -163,11 +174,12 @@ bars for swords earns Smithing XP. The timeline marks that work with
 `fromScratch` sets aside the items held at the start of this goal. Equipped
 tools, currency, XP and new supplies remain available.
 
-When either option is set, the result and Following include `levelChoice`
-with `fromScratch` and a `rows` map of activity IDs to names. An empty map
+When any of these options are set, the result and Following include
+`levelChoice` with `fastestXp`, `fromScratch` and a `rows` map of activity
+IDs to names. An empty map
 in the response means every activity is eligible. The same field appears
-on the relevant list parts and tracked goals. Use `sequence` for activity
-or bank choices on later goals. The older `then` entries take only skill
+on the relevant list parts and tracked goals. Use `sequence` for activity,
+ranking or bank choices on later goals. The older `then` entries take only skill
 and level.
 
 ### Next steps for a shared combat level
@@ -176,7 +188,7 @@ Send `{"mode":"goal","skill":"attack","targetLevel":82,"trainWith":["strength","
 Use distinct combat skill keys. Omit `trainWith` for one skill. The same
 fields work on any level entry in `sequence` and the first level in a
 `goal` plus `then` list. Combat levels use the bank and the loadout search.
-Activity filters and `fromScratch` apply only to non-combat levels.
+Activity filters, `fastestXp` and `fromScratch` apply only to non-combat levels.
 
 The first unfinished skill takes priority. The search includes as many
 remaining skills as an attack stance can train together and rechecks the

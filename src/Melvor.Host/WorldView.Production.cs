@@ -406,7 +406,8 @@ internal sealed partial class WorldView
         SavedSupplies.Shortfall(rates.Sources?.GetValueOrDefault(item), ItemName(item));
 
     private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run, IWorldRates rates,
-        Func<string, bool>? free, bool whole = true, WorldGoal.Actions? actions = null, SavedSupplies? passive = null)
+        Func<string, bool>? free, bool whole = true, WorldGoal.Actions? actions = null, SavedSupplies? passive = null,
+        bool suggestCombat = false)
     {
         var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv => kv.Value > 0
                 && free?.Invoke(kv.Key) != true && !EventLoop.HasInput(run.End, kv.Key, kv.Value, r.ActionsPerHour, whole)).Select(kv => kv.Key)
@@ -456,7 +457,10 @@ internal sealed partial class WorldView
             return name;
         }
 
-        return $"This route runs short of materials. Check {string.Join(", ", inputs.Select(Explain))}.";
+        var message = $"This route runs short of materials. Check {string.Join(", ", inputs.Select(Explain))}.";
+        if (suggestCombat && inputs.Any(id => rates.Sources?.ContainsKey(id) != true && planner.CombatDropItems.Contains(id)))
+            message += " Turn on Fight for supplies to include combat drops.";
+        return message;
     }
 
     private string MissingRecipe(PlanRecipe recipe, WorldSnapshot w, IWorldRates rates, Func<string, bool>? free)
@@ -568,8 +572,8 @@ internal sealed partial class WorldView
         new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.ObservationChance > 0 || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
             : goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
             : goal is WorldGoal.Technique t ? s.TechniqueCredit?.GetValueOrDefault(t.Id) > 0
-            : goal is WorldGoal.Xp xp ? s.Skill == key && s.ForUpgrade is null &&
-                (xp.RowIds is null || s.SupplyItem is null && xp.RowIds.Contains(s.RowId!))
+            : goal is WorldGoal.Xp xp ? s.Skill == key && s.ForUpgrade is null && s.SupplyItem is null &&
+                (xp.RowIds is null || xp.RowIds.Contains(s.RowId!))
             : s.Skill == key && goal is WorldGoal.Actions { RowIds: { } rows } && rows.Contains(s.RowId!),
             planner.Quantities(s.Costs), planner.Quantities(s.Gives),
             RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress, Knowledge: s.Knowledge, ObservationChance: s.ObservationChance,

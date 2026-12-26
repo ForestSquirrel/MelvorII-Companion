@@ -30,7 +30,7 @@ export function groupTitle(choice?: WorldLevelChoice, target?: number) {
 export function levelSuffix(choice?: WorldLevelChoice) {
   const rows = Object.values(choice?.rows ?? {});
   return (choice?.spot ? " · " + choice.spot : "") + (rows.length ? " · " + rows.join(" / ") : "")
-    + (choice?.fromScratch ? " · from scratch" : "");
+    + (choice?.fastestXp ? " · rank by XP/h" : "") + (choice?.fromScratch ? " · from scratch" : "");
 }
 
 function trainingKey(spot?: TrainingSelection) {
@@ -208,6 +208,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const ra = a.request;
   const rb = b.request;
   if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
+  if (!!ra.fastestXp !== !!rb.fastestXp) out.push(`Only "${ra.fastestXp ? a.name : b.name}" ranks training activities by XP/h before supply time.`);
   if (trainingKey(ra.trainAt) !== trainingKey(rb.trainAt)) {
     const place = (p: NamedPlan) => p.result.levelChoice?.spot ?? p.result.parts?.[0]?.levelChoice?.spot ?? "automatic search";
     out.push(place(a) === place(b) ? `Selected loadouts differ at ${place(a)}.` : `Training setups differ (${place(a)} vs ${place(b)}).`);
@@ -348,7 +349,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
         : g.mode === "item" ? [g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
         : g.mode === "technique" ? [g.technique, g.targetLevel, !!g.fromScratch]
-        : [g.skill, g.targetLevel, g.trainWith ?? [], trainingKey(g.trainAt), [...new Set(g.rows)].sort(), !!g.fromScratch],
+        : [g.skill, g.targetLevel, g.trainWith ?? [], trainingKey(g.trainAt), [...new Set(g.rows)].sort(), !!g.fromScratch, !!g.fastestXp],
     ]));
     const one = ids(ra), two = ids(rb);
     const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)

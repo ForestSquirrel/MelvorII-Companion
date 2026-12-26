@@ -231,6 +231,9 @@ public abstract record WorldGoal
     {
         /// <summary>Limit training to these activities. XP from supplies and saved progress still counts.</summary>
         public IReadOnlySet<string>? RowIds { get; init; }
+
+        /// <summary>Pick the activity by training XP/h alone. The run still pays for its inputs.</summary>
+        public bool FastestXp { get; init; }
     }
     /// <summary>An Agility technique reaches an XP total.</summary>
     public sealed record Technique(string Id, double Total) : WorldGoal
@@ -277,6 +280,11 @@ public abstract record WorldGoal
         TechniqueSet set => set.Paths(world, rates.Rows(world, key)),
         _ => rates.Rows(world, key),
     };
+
+    // Keep locked rows for unlock events, and the previous activity for offline replay.
+    // Only narrow the rows when the player can actually choose or compare activities.
+    public IReadOnlyList<PlanRow> Choices(IReadOnlyList<PlanRow> rows) =>
+        this is not Xp { FastestXp: true } ? rows : Planner.PickFastest(rows) is { } fastest ? [fastest] : [];
 
     /// <summary>A short name for <see cref="GoalReached"/>.</summary>
     public string Name => this switch

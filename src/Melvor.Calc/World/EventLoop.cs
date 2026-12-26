@@ -408,8 +408,9 @@ public static class EventLoop
         // Combat training compares many setups against the same snapshot.
         // Reuse the eligible suppliers and recipes without changing the pricing
         // depth or treating a training plan as a whole-action production goal.
-        private bool CacheSources => Production || _training || Goal is WorldGoal.Xp { RowIds: not null };
-        private int SupplyDepth => Production || Goal is WorldGoal.Xp { RowIds: not null } ? 8 : 4;
+        private bool DeepSupplies => Production || Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true };
+        private bool CacheSources => _training || DeepSupplies;
+        private int SupplyDepth => DeepSupplies ? 8 : 4;
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
         // A fight with prayers off cannot advance any of these counters. Only its
         // drops for burial or Firemaking can pay for the main fight. A supply fight
@@ -586,8 +587,8 @@ public static class EventLoop
                     // (e.g. arrow shafts before arrows). Only the main action is restricted.
                     // Optional gear must not turn a restricted level goal into
                     // training on a different row just to acquire an upgrade.
-                    var source = Goal is WorldGoal.Xp { RowIds: not null }
-                        ? _equipment is null ? SupplyRates.Rows(S, key) : Goal.Rows(SupplyRates, S, key)
+                    var source = Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true }
+                        ? _equipment is null ? SupplyRates.Rows(S, key) : Goal.Choices(Goal.Rows(SupplyRates, S, key))
                         : Production ? SupplyRates.Rows(S, key) : _rows;
                     var tags = s_ownRows.GetValue(source, static _ => new(StringComparer.Ordinal));
                     _own = (_rows, tags.GetOrAdd(key, static (k, rows) => rows.Select(r => r with { Skill = k }).ToList(), source));
@@ -1006,13 +1007,13 @@ public static class EventLoop
         // remaining headless arrows will also earn Fletching XP. Price the
         // same alternatives as a normal supply decision. The next order is
         // still based on actual progress and stock after this one.
-        private double OtherInputXp(string item, bool fights, int tier, Prices pending)
+        private (double Units, double XpPerUnit) OtherInputXp(string item, double shortage, bool fights, int tier, Prices pending)
         {
             if (!O.Suppliers.Contains(SkillKey) || !ProducerIndex(SkillKey).Contains(item) ||
-                O.Passive?.Supplies(item) == true || Recipes(item).Any()) return 0;
+                O.Passive?.Supplies(item) == true) return default;
             var sources = Producers(item, fights);
-            if (sources.Length == 1)
-                return sources[0].Row.Skill == SkillKey ? sources[0].Row.XpPerHour / sources[0].Net : 0;
+            if (sources.Length == 1 && !Recipes(item).Any())
+                return sources[0].Row.Skill == SkillKey ? (shortage, sources[0].Row.XpPerHour / sources[0].Net) : default;
             var memo = new Prices(pending) { [(item, false, -1)] = default, [(item, true, -1)] = default };
             double best = double.PositiveInfinity, xp = 0;
             foreach (var source in sources)
@@ -1021,7 +1022,20 @@ public static class EventLoop
                 best = h;
                 xp = source.Row.Skill == SkillKey ? source.Row.XpPerHour / source.Net : 0;
             }
-            return xp;
+            if (xp <= 0) return default;
+
+            // A chest in the bank can replace some crafting. A chest in the
+            // catalogue matters only if we can actually get it more quickly.
+            var ready = RecipeFor(item);
+            double units = shortage - (ready is null ? 0 : Math.Floor(Affordable(ready)) * ready.Gives[item]);
+            if (units <= 1e-9) return default;
+            foreach (var recipe in Recipes(item))
+            {
+                // A single paid use says nothing about the rest of the batch.
+                double order = recipe.Key == ready?.Key ? shortage : 0;
+                if (RecipeHours(recipe, item, memo, fights, tier, order, best) is { } h && h < best) return default;
+            }
+            return (units, xp);
         }
 
         /// <summary>
@@ -1198,10 +1212,10 @@ public static class EventLoop
                             if (other == item || cost <= 0 || _isFree(other)) continue;
                             double extra = cost * ((have + missing) / use) - Math.Max(0, S.Stock(other));
                             if (extra <= 1e-9) continue;
-                            double credit = OtherInputXp(other, fights, tier, pending);
+                            var (units, credit) = OtherInputXp(other, extra, fights, tier, pending);
                             if (credit <= 0) continue;
                             trainingXp += credit * cost * net / use;
-                            missing -= extra * credit * net / trainingXp;
+                            missing -= units * credit * net / trainingXp;
                         }
                 }
                 else trainingXp = 0;
@@ -1411,7 +1425,8 @@ public static class EventLoop
                 SupplyEquipment();
                 return;
             }
-            if (_supplying is not null) c = c with { Supplying = Resolve(_rows, _supplying) };
+            if (Goal is WorldGoal.Xp { FastestXp: true }) c = c with { Rows = Goal.Choices(c.Rows) };
+            if (_supplying is not null) c = c with { Supplying = Resolve(c.Rows, _supplying) };
             if (AwaitDecision && Policy.IsDecision(c))
             {
                 _decision = c;

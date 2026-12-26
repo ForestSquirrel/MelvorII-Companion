@@ -27,7 +27,7 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
     bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null,
     TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null, IReadOnlyList<string>? BestLoadout = null,
-    bool FightSupplies = true, IReadOnlyList<string>? Enemies = null)
+    bool FightSupplies = true, IReadOnlyList<string>? Enemies = null, bool FastestXp = false)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout, FightSupplies: FightSupplies)
@@ -56,7 +56,7 @@ public sealed record WorldThenDto(string Skill, int Level);
 
 /// <summary>Explicit training restrictions on a level goal. Empty rows allow every activity.</summary>
 public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<string, string> Rows,
-    IReadOnlyList<WorldGoalSkillDto>? Group = null, string? Spot = null)
+    IReadOnlyList<WorldGoalSkillDto>? Group = null, string? Spot = null, bool FastestXp = false)
 {
     internal WorldLevelChoiceDto At(WorldSnapshot w) => Group is null ? this : this with
     {
@@ -403,10 +403,15 @@ internal sealed partial class WorldView
     private IUpgradeSource UpgradeSources(WorldPlanRates rates, bool forLevels, bool guild, WorldPlanRequestDto? level = null)
     {
         var training = level?.Rows?.ToHashSet(StringComparer.Ordinal);
+        // Optional rank and node detours can finish a level by themselves.
+        // They obey the same activity choice as direct training at this save.
+        bool fastest = level?.FastestXp == true;
+        string? FastestStudy(WorldSnapshot w) => Planner.PickFastest(rates.Rows(w, "astrology"), training)?.RowId;
         var tools = new ToolbeltUpgrades(lk.Data);
         var offers = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: forLevels, wornCounted: true),
-            new AstrologyUpgrades(lk.Data, level?.Skill == "astrology" ? training : null),
-            guild ? new GuildUpgrades(lk.Data, rates, rates.UnitHours, rates.Lists.Free, training) : new AnyUpgrades());
+            new AstrologyUpgrades(lk.Data, level?.Skill == "astrology" ? training : null,
+                fastest && level?.Skill == "astrology" ? FastestStudy : null),
+            guild ? new GuildUpgrades(lk.Data, rates, rates.UnitHours, rates.Lists.Free, training, fastest) : new AnyUpgrades());
         return rates.Lists.Banned.Count == 0 ? offers : new AllowedUpgrades(offers, rates.Lists.Banned);
     }
 
@@ -464,6 +469,7 @@ internal sealed partial class WorldView
             throw new InvalidOperationException("This task uses the saved plots or pastures. Remove the ingredient sources.");
         var selected = CheckSources(req, save, out var plots);
         var mode = req.Mode.ToLowerInvariant();
+        if (req.FastestXp && mode != "goal") throw new InvalidOperationException("Choose a skill level to rank activities by XP per hour.");
         if (req.Enemies is not null && mode != "kills") throw new InvalidOperationException("Choose an enemy goal for a set of enemies.");
         req = req with { PlotOrders = plots, Farming = mode == "sequence" ? req.Farming : null };
         if (req.BestLoadout is not null && !req.CombatSuppliers && !IncludesDrop(req, mode) && skillTask?.Info.CombatItem is null)
@@ -473,7 +479,7 @@ internal sealed partial class WorldView
         else if (req.Technique is not null) throw new InvalidOperationException("Choose a technique goal to train a specific Agility technique.");
         if (mode == "goal")
         {
-            ValidateTraining(req.Skill, req.Rows, req.FromScratch, req.TrainWith);
+            ValidateTraining(req.Skill, req.Rows, req.FromScratch, req.TrainWith, req.FastestXp);
             req = req with { Rows = req.Rows?.ToArray(), TrainWith = req.TrainWith?.ToArray(), TrainAt = TrainingChoice(req.Skill, req.TrainAt) };
         }
         else if (req.TrainWith is not null || req.TrainAt is not null) throw new InvalidOperationException("Choose a combat level goal for these training settings.");
@@ -657,11 +663,13 @@ internal sealed partial class WorldView
         return copy;
     }
 
-    private static void ValidateTraining(string? key, IReadOnlyList<string>? rows, bool scratch, IReadOnlyList<string>? trainWith)
+    private static void ValidateTraining(string? key, IReadOnlyList<string>? rows, bool scratch, IReadOnlyList<string>? trainWith, bool fastestXp)
     {
         if (trainWith is not null && (key is null || !WorldCombat.IsTraining(key) || trainWith.Count == 0 ||
             trainWith.Any(k => !WorldCombat.IsTraining(k)) || trainWith.Prepend(key).Distinct().Count() != trainWith.Count + 1))
             throw new InvalidOperationException("Choose distinct combat skills for a shared level target.");
+        if (fastestXp && (key is null || !Keys.Contains(key)))
+            throw new InvalidOperationException("Choose a non-combat level to rank training activities by XP per hour.");
         if (rows is null && !scratch) return;
         if (key is null || !Keys.Contains(key))
             throw new InvalidOperationException("Choose a non-combat skill to select activities or set aside starting stock.");
@@ -736,7 +744,8 @@ internal sealed partial class WorldView
                 return new WorldGoalSkillDto(key, Skills.Name(entity), Skills.Icon(entity), level, true);
             }).ToArray(), spot);
         if (spot is not null) return new(false, new Dictionary<string, string>(), Spot: spot);
-        if (req.Rows is null) return req.FromScratch ? new(true, new Dictionary<string, string>()) : null;
+        if (req.Rows is null) return req.FromScratch || req.FastestXp
+            ? new(req.FromScratch, new Dictionary<string, string>(), FastestXp: req.FastestXp) : null;
         var ids = req.Rows.ToHashSet(StringComparer.Ordinal);
         // A locked or excluded activity is a valid choice. Explain why the
         // route is blocked instead of dropping the restriction or changing it.
@@ -744,7 +753,7 @@ internal sealed partial class WorldView
             .DistinctBy(r => r.RowId).ToDictionary(r => r.RowId, r => r.Name, StringComparer.Ordinal);
         if (names.Count != ids.Count)
             throw new InvalidOperationException($"One or more training activities are missing from {Skills.Name(EntityOf(req.Skill!)!)}. Choose again.");
-        return new(req.FromScratch, names);
+        return new(req.FromScratch, names, FastestXp: req.FastestXp);
     }
 
     private PlannedGoal Goal(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
@@ -763,7 +772,7 @@ internal sealed partial class WorldView
         WorldGoal goal = task is not null ? task.Goal(world, luck: luck)
             : choice?.Group is { } group ? new CombatLevelSet([.. group.Select(g => WorldCombat.Entity(g.Key)!)], ExperienceTable.XpForLevel(target!.Value))
             : new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target!.Value))
-                { RowIds = req.Rows?.ToHashSet(StringComparer.Ordinal) };
+                { RowIds = req.Rows?.ToHashSet(StringComparer.Ordinal), FastestXp = req.FastestXp };
         var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key, goal);
         opts = opts with { Fork = opts.Fork with { Cancellation = cancel } };
         var policy = new RunnablePolicy(opts.Loop.IsFree, opts.MinGainHours);
@@ -818,14 +827,22 @@ internal sealed partial class WorldView
             string at = target is null ? $"{Math.Max(0, Value(end.Xp, entity) - Value(world.Xp, entity)):N0} extra {Skills.Name(entity)} XP" : $"level {level}";
             outOfReach = $"Stopped at {at} after {Fmt(s.Best.Hours)}. {Missing(rates.Rows(end, key), s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive)}";
         }
-        else if (!reached && goal is WorldGoal.Xp { RowIds: not null })
+        else if (!reached && goal is WorldGoal.Xp xp && (xp.RowIds is not null || xp.FastestXp))
         {
             var end = s.Best.End;
             var rows = goal.Rows(rates, end, key);
+            var choices = xp.Choices(rows);
             outOfReach = rows.Count == 0 ? "Every chosen activity uses or produces an excluded item. Check the item lists."
                 : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
                 : rows.All(r => !r.Unlocked || r.XpPerHour <= 0) ? "No available chosen activity gives XP."
-                : Missing(rows, s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive);
+                : Missing(choices, s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive,
+                    suggestCombat: xp.FastestXp && !req.FreeInputs && !req.CombatSuppliers);
+            if (xp.FastestXp && choices.Count > 0)
+            {
+                outOfReach = $"Rank by XP/h selected {choices[0].Name}. {outOfReach}";
+                if (rows.Count(r => r.Unlocked && r.XpPerHour > 0) > 1)
+                    outOfReach += " Turn off Rank by XP/h to compare total time.";
+            }
         }
         else if (!reached)
             outOfReach = s.Best.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault() is { } stuck

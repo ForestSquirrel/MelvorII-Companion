@@ -765,4 +765,36 @@ public class ProductionTests
         Assert.Equal(buy.Hours, Run(null).Hours);
         Assert.False(Run("shop:missing").Reached);
     }
+
+    private sealed class ChestOrCraft : IWorldRates
+    {
+        public string? SkillEntity(string key) => Entity;
+        public int TechniqueCap(string id) => 1;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) =>
+        [
+            Row("tips", 10, "tips", 10, xp: 0), Shafts,
+            Arrows with { Costs = new Dictionary<string, double> { ["tips"] = 15, [Input] = 15 } },
+        ];
+        public IReadOnlyList<PlanRecipe> Recipes(string id, WorldSnapshot w) => id == Input
+            ? [new("open:chest", PlanRecipe.Open, "Open chest", new Dictionary<string, double> { [Input] = 10 },
+                new Dictionary<string, double> { ["chest"] = 1 }, new Dictionary<string, double>(),
+                true, null, null, new Dictionary<string, double>())] : [];
+    }
+
+    [Theory]
+    [InlineData(0, 30, 24)]
+    [InlineData(1, 36, 20)]
+    [InlineData(6, 66, 0)]
+    public void A_chest_in_the_catalogue_only_replaces_supplier_xp_when_it_can_be_opened(int chests, int tips, int shafts)
+    {
+        var start = Start with { Bank = Start.Bank.Add("chest", new Flow(chests)) };
+        var goal = new WorldGoal.Xp(Entity, 4.4) { RowIds = new HashSet<string> { Product }, FastestXp = true };
+        var run = EventLoop.Run(start, new ChestOrCraft(), Skill, goal, new RunnablePolicy(), Options.Loop);
+        Assert.True(run.Reached);
+        Assert.Equal(4.4, run.End.Xp[Entity].Value, 8);
+        Assert.Equal(tips, run.Stretches.Where(s => s.RowId == "tips").Sum(s => s.Actions), 8);
+        Assert.Equal(shafts, run.Stretches.Where(s => s.RowId == Input).Sum(s => s.Actions), 8);
+        Assert.Equal(0, run.End.Stock("tips"), 8);
+        Assert.Equal(0, run.End.Stock(Input), 8);
+    }
 }

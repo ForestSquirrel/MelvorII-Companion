@@ -123,4 +123,77 @@ public class SupplyTests
         Assert.True(run.Reached);
         Assert.All(run.Merged().Where(s => s.Running && s.Skill == "fletching"), s => Assert.Equal("longbow", s.RowId));
     }
+
+    [Fact]
+    public void Fastest_xp_can_require_a_longer_route_and_still_pays_for_supplies()
+    {
+        // At level 5 a longbow is faster while crafting, but bows can use the bank's logs.
+        // There are enough logs for either recipe. Mining the missing bars takes two hours.
+        var start = Start with
+        {
+            Xp = WorldSnapshot.Empty<Flow>().Add(F, new Flow(ExperienceTable.XpForLevel(5))),
+            Bank = WorldSnapshot.Empty<Flow>().Add("log", new Flow(100)),
+        };
+        var rates = new ExpensiveBars();
+        var goal = new WorldGoal.Xp(F, ExperienceTable.XpForLevel(5) + 60);
+        var options = new SearchOptions { Loop = Opts("mining") };
+        var policy = new RunnablePolicy();
+        var shop = new AnyUpgrades();
+        SearchResult Plan(WorldGoal.Xp g) => HorizonSearch.Solve(start, rates, shop, "fletching", g, policy, options);
+        var ordinary = Plan(goal);
+        Assert.Equal(0.6, ordinary.BestScore, 8);
+        Assert.Equal("bow", Assert.Single(ordinary.Best.Merged()).RowId);
+        var byXp = goal with { FastestXp = true };
+        var fast = Plan(byXp);
+        Assert.True(fast.Best.Reached);
+        Assert.Equal(["bar", "longbow"], fast.Best.Merged().Select(s => s.RowId));
+        Assert.Equal(2.2, fast.BestScore, 8);
+        Assert.Equal(96, fast.Best.End.Stock("log"), 8);
+        Assert.Equal(0, fast.Best.End.Stock("bar"), 8);
+        var alt = Assert.Single(HorizonSearch.Alternatives(start, rates, shop, "fletching", byXp, policy, options));
+        Assert.Equal("Longbow", alt.Name);
+        Assert.Equal(fast.BestScore, alt.Hours, 8);
+        Assert.Equal(0.6, Plan(byXp with { RowIds = new HashSet<string> { "bow" } }).BestScore, 8);
+        var free = EventLoop.Run(start, rates, "fletching", byXp, new RunnablePolicy(_ => true), new() { IsFree = _ => true });
+        Assert.Equal(0.2, free.Hours, 8);
+        Assert.Equal(100, free.End.Stock("log"), 8);
+        Assert.False(EventLoop.Run(start, rates, "fletching", byXp, policy).Reached);
+    }
+
+    private sealed class ExpensiveBars : IWorldRates
+    {
+        private readonly Rates _rows = new();
+        public string? SkillEntity(string k) => _rows.SkillEntity(k);
+        public string? SkillKey(string entity) => _rows.SkillKey(entity);
+        public int TechniqueCap(string id) => 10;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string k) => k == "mining"
+            ? [new("bar", "Bar", true, 1, 0, 1, new Dictionary<string, double> { ["bar"] = 0.2 }, None)]
+            : _rows.Rows(w, k);
+    }
+
+    [Fact]
+    public void Fastest_xp_keeps_unlocks_and_defers_the_switch_while_offline()
+    {
+        var goal = new WorldGoal.Xp(F, ExperienceTable.XpForLevel(7)) { FastestXp = true };
+        var run = EventLoop.Run(Start, new Rates(), "fletching", goal, new RunnablePolicy(_ => true),
+            new() { IsFree = _ => true, Away = [new AwayPeriod(0, 4.5)] });
+        Assert.True(run.Reached);
+        Assert.Contains(run.Events, e => e.Event is LevelUp { Level: 5 } && e.Deferred);
+        var before = Assert.Single(run.Merged(), s => !s.Online);
+        Assert.Equal("bow", before.RowId);
+        Assert.Equal(4.5, before.Hours, 8);
+        Assert.Equal("longbow", Assert.Single(run.Merged(), s => s.Online).RowId);
+    }
+
+    [Fact]
+    public void Fastest_xp_uses_the_planners_consumable_margin()
+    {
+        var goal = new WorldGoal.Xp(F, 1000) { FastestXp = true };
+        var bare = new PlanRow("bow", "Bow", true, 1, 100, 10, None, None, PlanRow.NoPotion);
+        var paid = bare with { XpPerHour = 104, Variant = null, Costs = new Dictionary<string, double> { ["potion"] = 1 } };
+        Assert.Same(bare, Assert.Single(goal.Choices([paid, bare])));
+        var better = paid with { XpPerHour = 106 };
+        Assert.Same(better, Assert.Single(goal.Choices([better, bare])));
+        Assert.Empty(goal.Choices([better with { Unlocked = false }]));
+    }
 }

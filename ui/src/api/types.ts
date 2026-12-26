@@ -2048,6 +2048,8 @@ export interface WorldPlanRequest {
   trainAt?: TrainingSelection;
   /** Calculator trap, trapless and bait options for Hunting in this goal, including supplies. */
   hunting?: Record<string, string>;
+  /** Rank non-combat level activities by training XP/h before charging for supplies. */
+  fastestXp?: boolean;
   /** Eligible training rows for a non-combat level goal, or the rows counted for an action goal. */
   rows?: string[];
   /** Set aside the initial bank for this goal and its inputs. */
@@ -2249,7 +2251,7 @@ export type WorldSequenceGoal = WorldGoalSources & { fightSupplies?: boolean } &
   | ({ mode: "kills" } & WorldEnemyRequest)
   | { mode: "drops"; item: string; quantity: number }
   | ({ hunting?: Record<string, string> } & (
-    | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
+    | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; fastestXp?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
     | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
     | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
     | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean }
@@ -2263,6 +2265,7 @@ export interface WorldThen {
 }
 
 export interface WorldLevelChoice {
+  fastestXp?: boolean;
   spot?: string;
   /** All selected combat skills and their levels, including the first. */
   group?: WorldGoalSkill[];

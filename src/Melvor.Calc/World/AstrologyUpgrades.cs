@@ -8,7 +8,8 @@ namespace Melvor.Calc.World;
 /// A node costs an available point or the studies to earn it. The game spends no item for unlocking a
 /// node. A major point is earned by taking minor nodes, never just by reaching their knowledge thresholds.
 /// </summary>
-public sealed class AstrologyUpgrades(GameData data, IReadOnlySet<string>? studyRows = null) : IUpgradeSource
+public sealed class AstrologyUpgrades(GameData data, IReadOnlySet<string>? studyRows = null,
+    Func<WorldSnapshot, string?>? fastestStudy = null) : IUpgradeSource
 {
     private sealed record Node(GameObject Constellation, GameObject Item, bool Major, double[] Thresholds, int PerMajor)
     {
@@ -108,6 +109,7 @@ public sealed class AstrologyUpgrades(GameData data, IReadOnlySet<string>? study
     {
         if (!_bySkill.TryGetValue(entity, out var list)) _bySkill[entity] = list = For(entity);
         if (list.Count == 0) yield break;
+        var preferred = fastestStudy?.Invoke(w);
         var state = w.State(data);
         foreach (var node in list)
         {
@@ -118,7 +120,8 @@ public sealed class AstrologyUpgrades(GameData data, IReadOnlySet<string>? study
             // A point already earned is available even when studying this
             // constellation is outside the chosen training activities.
             if (!node.Major && saved.Knowledge < node.Thresholds[saved.Minor.Count] &&
-                (studyRows is not null && !studyRows.Contains(node.Constellation.Id) || !MeetsSecondary(node.Constellation, state))) continue;
+                (studyRows is not null && !studyRows.Contains(node.Constellation.Id)
+                    || fastestStudy is not null && node.Constellation.Id != preferred || !MeetsSecondary(node.Constellation, state))) continue;
             yield return node;
         }
     }

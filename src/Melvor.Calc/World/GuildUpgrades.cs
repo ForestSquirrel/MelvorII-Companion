@@ -10,7 +10,7 @@ namespace Melvor.Calc.World;
 /// we can name a row and measure its progress are priced. Unread conditions never supply points.
 /// </summary>
 public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDictionary<string, double?> unitHours,
-    IReadOnlySet<string>? free = null, IReadOnlySet<string>? trainingRows = null) : IUpgradeSource
+    IReadOnlySet<string>? free = null, IReadOnlySet<string>? trainingRows = null, bool fastestXp = false) : IUpgradeSource
 {
     private readonly MasteryGuild _guild = new(data);
     private readonly Dictionary<string, List<GameObject>> _ranks = new(StringComparer.Ordinal);
@@ -45,7 +45,9 @@ public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDic
         // A rank detour can itself finish an item goal. Do not select work
         // whose main product has a different chosen source. Other outputs
         // still arrive as usual, including incidental gains toward a goal.
-        var rows = rates.Rows(world, key).Where(r => r.Unlocked && (trainingRows is null || trainingRows.Contains(r.RowId)) &&
+        var eligible = rates.Rows(world, key);
+        if (fastestXp) eligible = Planner.PickFastest(eligible, trainingRows) is { } best ? [best] : [];
+        var rows = eligible.Where(r => r.Unlocked && (trainingRows is null || trainingRows.Contains(r.RowId)) &&
             (rates.Sources is null || r.Gives.Count == 0 || rates.AllowsSource(r.Gives.MaxBy(p => p.Value).Key, key, r))).ToList();
         var route = Cheapest(world, info, rows, missing);
         if (route is null) return [];
