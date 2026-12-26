@@ -483,7 +483,7 @@ public static class EventLoop
 
         // When keeping the activity already being supplied we need only a
         // viable path. Prices from that check must not enter the ranking.
-        private sealed class Prices : Dictionary<(string Item, bool Fights, double Quantity), (double? Cost, int Depth)>
+        private sealed class Prices : Dictionary<(string Item, bool Fights, double Quantity), double?>
         {
             public bool FirstAvailable { get; init; }
             public Prices() { }
@@ -501,15 +501,14 @@ public static class EventLoop
             // batches can exhaust different inputs. Keep their prices separate.
             if (memo.ContainsKey((item, fights, -1))) return null;
             var key = (item, fights, quantity);
-            // The same material in a different batch chain may have more
-            // levels left, or may use a supplier blocked by the first chain.
-            // Only reuse a batch quote at the root, with no pending inputs.
-            bool cache = quantity <= 0 || depth == 0;
-            if (cache && memo.TryGetValue(key, out var known) && (known.Cost.HasValue || known.Depth <= depth)) return known.Cost;
+            // Both unit and batch prices depend on the pending inputs and
+            // remaining depth. Only root requests have the same constraints.
+            bool cache = depth == 0;
+            if (cache && memo.TryGetValue(key, out var known)) return known;
             // A recipe the bank and currencies pay for now: no time.
             if (RecipeFor(item) is { } ready && (quantity <= 0 || Math.Floor(Affordable(ready)) * ready.Gives[item] >= quantity))
             {
-                if (cache) memo[key] = (1e-9, depth);
+                if (cache) memo[key] = 1e-9;
                 return 1e-9;
             }
             memo[(item, fights, -1)] = default;
@@ -535,8 +534,8 @@ public static class EventLoop
             // with more time to spend may still be able to obtain the item.
             if (cache)
             {
-                if (best < limit) memo[key] = (best, depth);
-                else if (double.IsPositiveInfinity(limit) || depth >= SupplyDepth) memo[key] = (null, depth);
+                if (best < limit) memo[key] = best;
+                else if (double.IsPositiveInfinity(limit)) memo[key] = null;
             }
             return best < limit ? best : null;
         }

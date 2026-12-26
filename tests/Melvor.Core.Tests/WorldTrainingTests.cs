@@ -13,11 +13,11 @@ public class WorldTrainingTests
     private const string Enemy = "Test:Wisp", Bow = "Test:Bow", Crossbow = "Test:Crossbow";
     private static readonly double LevelTwo = ExperienceTable.XpForLevel(2);
 
-    private sealed class Rates(Func<WorldSnapshot, IReadOnlyList<PlanRow>> rows) : IWorldRates
+    private sealed class Rates(Func<WorldSnapshot, IReadOnlyList<PlanRow>> rows, params PlanRow[] supplies) : IWorldRates
     {
-        public string? SkillEntity(string key) => WorldCombat.Entity(key);
+        public string? SkillEntity(string key) => key == "workshop" ? "Test:Workshop" : WorldCombat.Entity(key);
         public int TechniqueCap(string id) => 1;
-        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => rows(w);
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => key == "workshop" ? supplies : rows(w);
     }
 
     private static PlanRow Fight(string weapon = Bow, double speed = 1, string enemy = Enemy, double side = 0, string? ammo = null)
@@ -110,6 +110,28 @@ public class WorldTrainingTests
         Assert.Same(faster, new RunnablePolicy(_ => true).Choose(choice));
         Assert.Same(current, policy.Choose(choice with { Rows = [current, Fight(Crossbow, 1.001)] }));
         Assert.Same(faster, policy.Choose(choice with { Rows = [faster], Gather = null }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_short_ammo_quote_cannot_make_a_deeper_chain_look_runnable(bool shortFirst)
+    {
+        // Bars can directly supply the first setup. Reaching them through
+        // arrows, feathers, a net and wire exceeds the four supplier tiers.
+        static PlanRow Make(string item, string? need = null) =>
+            new(item, item, true, 1, 0, 1000, new Dictionary<string, double> { [item] = 1000 },
+                need is null ? new Dictionary<string, double>() : new() { [need] = 1000 });
+        var shortRoute = Fight(Bow, ammo: "bars");
+        var deep = Fight(Crossbow, speed: 2, ammo: "arrows");
+        var rates = new Rates(_ => shortFirst ? [shortRoute, deep] : [deep, shortRoute],
+            Make("bars"), Make("wire", "bars"), Make("net", "wire"), Make("feathers", "net"), Make("arrows", "feathers"));
+        var start = Start with { Xp = Start.Xp.Add("Test:Workshop", default) };
+        var run = EventLoop.Run(start, rates, "ranged", new WorldGoal.Xp(Ranged, LevelTwo),
+            new RunnablePolicy(), new LoopOptions { Suppliers = ["workshop"] });
+        Assert.True(run.Reached);
+        Assert.Equal(1.1, run.Hours, 8);
+        Assert.Equal(Bow, run.Stretches.Last().Variant);
     }
 
     [Fact]
