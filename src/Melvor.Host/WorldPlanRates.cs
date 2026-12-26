@@ -14,11 +14,11 @@ namespace Melvor.Host;
 /// reuses the planner's per-level row cache, and only a what-if (an upgrade) builds a new one.
 /// </summary>
 internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null,
-    bool combatResupply = false, bool preferredBait = false, HuntingActivity? observedHunt = null) : IWorldRates
+    bool combatResupply = false, bool preferredBait = false, HuntingActivity? observedHunt = null, TrainingSelection? trainingAt = null) : IWorldRates
 {
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Bait =
         new Dictionary<string, IReadOnlyDictionary<string, string>> { ["hunting"] = new Dictionary<string, string> { ["bait"] = "on" } };
-    internal WorldTraining Training { get; } = planner.Training(request.Loadout, request.ItemLists());
+    internal WorldTraining Training { get; } = planner.Training(request.Loadout, request.ItemLists(), trainingAt);
     public PlanLists Lists => Training.Lists;
     public IReadOnlyDictionary<string, string>? Sources { get; init; }
     internal const string Outside = "outside";

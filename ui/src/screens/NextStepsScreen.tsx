@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
-import type { GuildLink } from "../data/Navigation";
+import type { GuildLink, TrainingLink } from "../data/Navigation";
 import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueInputs, TrainingInputs, productTitle, studyChance, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
@@ -189,8 +189,8 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired, second }:
  * now and why, the other ways and upgrades with their times, confidence at the chosen luck, and a plan that follows the
  * saves (ahead / behind, what changed). Plans can be named, kept and compared.
  */
-export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
-  hostConnected: boolean; saveReadAt?: string; initialTask?: GuildLink;
+export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initialTraining }: {
+  hostConnected: boolean; saveReadAt?: string; initialTask?: GuildLink; initialTraining?: TrainingLink;
 }) {
   const [luck, setLuck] = useLuck();
   const skills = useFetch(hostConnected ? api.worldSkills : null, "world-skills");
@@ -265,10 +265,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [fight, setFight] = useState(false);
   const [prayerFights, setPrayerFights] = useState(false);
   const [bestLoot, setBestLoot] = useState(false);
-  const [skill, setSkill] = useState("woodcutting");
-  const [trainingChoice, setTrainingChoice] = useState<TrainingChoice>({});
+  const [skill, setSkill] = useState(initialTraining?.skill ?? "woodcutting");
+  const [trainingChoice, setTrainingChoice] = useState<TrainingChoice>({
+    trainWith: initialTraining?.trainWith, trainAt: initialTraining?.trainAt,
+  });
   const invalidTraining = mode === "goal" && trainingChoice.rows?.length === 0;
-  const [target, setTarget] = useState<number>();
+  const [target, setTarget] = useState<number | undefined>(initialTraining?.targetLevel);
   const [hours, setHours] = useState(4);
   const [free, setFree] = useState(false);
   const [lists, setLists] = useState<PlanItemLists>({ whitelist: [], blacklist: [] });
@@ -299,7 +301,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const level = Math.min(...currentLevels);
   const goalLevel = target ?? Math.min(VIRTUAL_CAP, currentLevels[0] + 1);
   const atLimit = mode === "goal" && level >= VIRTUAL_CAP && !then.length;
-  const training = levels.some((k) => skills.value?.some((s) => s.key === k && s.combat));
+  const combatSkill = (k: string) => skills.value?.some((s) => s.key === k && s.combat);
+  const training = levels.some(combatSkill);
+  const searchTraining = (mode === "goal" && !trainingChoice.trainAt && combatSkill(skill))
+    || then.some(g => g.mode === "goal" && !g.trainAt && combatSkill(g.skill));
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
   const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
   const observationTask = mode === "skilltask" && !!skillTask?.observationTask;
@@ -328,7 +333,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const combatSuppliers = fundPrayers ? prayerFights : skilling && (!free || findItem) && fight;
   const offerLoot = mode === "drops" || (mode === "skilltask" && !!skillTask?.combatItem) || combatSuppliers;
   const searchLoot = offerLoot && bestLoot;
-  const searchGear = searchLoot || training || mode === "slayer" || mode === "kills" || mode === "task"
+  const searchGear = searchLoot || searchTraining || mode === "slayer" || mode === "kills" || mode === "task"
     || (mode === "advance" && goals?.some((g) => skills.value?.some((s) => s.key === g.skill && s.combat)))
     || (mode === "skilltask" && skillTask?.combat && !skillTask.combatItem && !skillTask.equipItem);
   const requiresPrayers = !!prayerLevel || (task?.minPrayerCost ?? 0) > 0 || (second?.minPrayerCost ?? 0) > 0;
@@ -371,7 +376,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         let first: Exclude<WorldSequenceGoal, { mode: "note" }>;
         if (mode === "goal") {
           if (invalidTraining) return;
-          first = { mode, skill, targetLevel: goalLevel, rows: trainingChoice.rows, fromScratch: trainingChoice.fromScratch, trainWith: trainingChoice.trainWith };
+          first = { mode, skill, targetLevel: goalLevel, rows: trainingChoice.rows, fromScratch: trainingChoice.fromScratch,
+            trainWith: trainingChoice.trainWith, trainAt: trainingChoice.trainAt };
         } else if (mode === "item") {
           if (invalidProduct || !product.item || !product.quantity) return;
           first = { mode, item: product.item, quantity: product.quantity, fromScratch: scratch };
@@ -383,7 +389,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           first = { mode, ...activity, count: activity.count, fromScratch: scratch && !free };
         }
         if (!then.length) req = { ...first, ...options };
-        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch && !g.trainWith))
+        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;
@@ -555,7 +561,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
                   onChange={(e) => setTarget(Math.max(1, Math.min(VIRTUAL_CAP, Math.floor(Number(e.target.value) || level + 1))))}
                 />
               </label>
-              {skills.value && <TrainingInputs skill={skill} skills={skills.value} saveReadAt={saveReadAt} value={trainingChoice} onChange={setTrainingChoice} />}
+              {skills.value && <TrainingInputs skill={skill} skills={skills.value} saveReadAt={saveReadAt} value={trainingChoice} onChange={setTrainingChoice} spot={initialTraining} />}
             </>
           ) : mode === "item" ? (
             <ItemInputs value={product} onChange={setProduct} scratch={scratch} />
@@ -723,7 +729,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {mode === "advance" ? (
           <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} />
         ) : canList ? (
-          <SequenceEditor goals={queue} onChange={setQueue} skills={skills.value ?? []} free={free} saveReadAt={saveReadAt} />
+          <SequenceEditor spot={initialTraining} goals={queue} onChange={setQueue} skills={skills.value ?? []} free={free} saveReadAt={saveReadAt} />
         ) : null}
         {!!then.length && !free && !onlyNotes && (
           <label className="toggle" data-help="next.mergeShared">
@@ -736,7 +742,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         </p>}
         {training && (
           <p className="planner-hint" data-help="next.training">
-            Combat training compares enemies and gear you own, then checks them again as you gain levels.
+            {searchTraining
+              ? "Combat training compares enemies and gear you own for goals without a chosen setup."
+              : "The simulator rechecks your chosen setup as you gain levels. If it can’t finish, the plan stops."}
             {levels.includes("slayer") && " Level lists use current assignments only. Use Slayer for future draws."}
           </p>
         )}

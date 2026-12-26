@@ -7,6 +7,10 @@ namespace Melvor.Calc;
 /// <summary>An enemy to consider for training, the area it is fought in and (Slayer) the masters that can give it as a task.</summary>
 public sealed record TrainingTarget(GameObject Enemy, GameObject? Area, IReadOnlyList<string> Masters);
 
+/// <summary>One specific combat-training choice. All rates are remeasured from the projected save.</summary>
+public sealed record TrainingSelection(string Enemy, string Stance, IReadOnlyDictionary<string, string> Equipment,
+    IReadOnlyDictionary<string, string> Toolbelt, IReadOnlyList<string> Prayers, string? Spell = null, string? Imbuement = null);
+
 /// <summary>
 /// <see cref="Template"/>: the loadout search to run on each enemy (slots, pins, levels, modifiers…; its enemy, area,
 /// objective and slayer fields are replaced per enemy). <see cref="Simulate"/>: how many of the best screened enemies get
@@ -215,19 +219,60 @@ public static class CombatTrainer
         return Ranked(result.OfType<TrainingSpot>().ToList(), eligible.Count);
     }
 
-    internal static bool Eligible(OptimizerInput tpl, OptimizerCandidate c)
+    /// <summary>Measure a selected training setup if it is still possible on this account.</summary>
+    public static TrainingSpot? Selected(TrainingInput input, TrainingSelection selection, CancellationToken cancel)
     {
-        if (tpl.Stance is not null && tpl.Stance != c.Stance) return false;
-        if (tpl.Style is not null && CombatMeta.Of(tpl.Data).Stances.GetValueOrDefault(c.Stance)?.StyleId != tpl.Style) return false;
-        var gear = new Dictionary<string, string>(c.Equipment, StringComparer.Ordinal);
-        foreach (var (slot, item) in c.Toolbelt) gear[CombatOptimizer.ToolbeltPrefix + slot] = item;
-        for (int i = 0; i < c.Prayers.Count; ++i) gear[CombatOptimizer.PrayerPrefix + i] = c.Prayers[i];
-        if (c.Imbuement is not null) gear[CombatOptimizer.ImbuementKey] = c.Imbuement;
+        cancel.ThrowIfCancellationRequested();
+        var tpl = input.Template;
+        var target = input.Targets.FirstOrDefault(t => t.Enemy.Id == selection.Enemy);
+        if (target is null || !input.Objective.Allows(tpl.Data, selection.Stance) ||
+            input.Objective.Skills.Contains(TrainingObjective.Prayer) && selection.Prayers.Count == 0 ||
+            selection.Equipment.Keys.Any(k => !CombatOptimizer.IsGearKey(k)) ||
+            selection.Toolbelt.Values.Distinct().Count() != selection.Toolbelt.Count ||
+            selection.Prayers.Distinct().Count() != selection.Prayers.Count ||
+            !Eligible(tpl, selection.Equipment, selection.Toolbelt, selection.Prayers, selection.Imbuement, selection.Stance, selection.Spell))
+            return null;
+
+        var pool = PreparedOptimizerPool.Build(tpl);
+        string? weapon = selection.Equipment.GetValueOrDefault(CombatOptimizer.WeaponSlotId);
+        var stance = pool.WeaponStances.FirstOrDefault(s => s.Weapon == weapon && s.Stance == selection.Stance);
+        if (stance is null || (stance.UsesSpells
+            ? selection.Spell is null || !stance.Spells.Contains(selection.Spell)
+            : selection.Spell is not null || selection.Imbuement is not null)) return null;
+        foreach (var (slot, item) in selection.Equipment)
+            if (pool.GetInfo(item) is not { } info || info.Occupies.Any(id => id != slot && selection.Equipment.ContainsKey(id)))
+                return null;
+        if (weapon is not null && pool.GetInfo(weapon)?.RequiredAmmo is { } ammo &&
+            !selection.Equipment.Values.Any(id => pool.GetInfo(id)?.AmmoType == ammo)) return null;
+        var (slayer, tasks) = SlayerFor(input, target);
+        var gear = new CombatLoadout(selection.Equipment, selection.Stance, selection.Spell, selection.Prayers, tpl.Food, slayer, tasks);
+        // MagicSpellsComponent drops an imbuement when the weapon no
+        // longer supplies its element. Do not silently drop it on a rerun.
+        if (CombatFight.ActiveImbuement(tpl.Data, gear, selection.Imbuement)?.Id != selection.Imbuement) return null;
+        var best = pool.Replay(target.Enemy, target.Area, gear, selection.Toolbelt, selection.Imbuement, tpl.BigHitAt, tpl.FinalKills, tpl.RecordHits);
+        cancel.ThrowIfCancellationRequested();
+        if (best is null) return null;
+        double xp = input.Objective.Of(best.Run);
+        return xp > 0 ? new TrainingSpot(target, best, null, xp, 0) : null;
+    }
+
+    internal static bool Eligible(OptimizerInput tpl, OptimizerCandidate c) =>
+        Eligible(tpl, c.Equipment, c.Toolbelt, c.Prayers, c.Imbuement, c.Stance, c.Spell);
+
+    private static bool Eligible(OptimizerInput tpl, IReadOnlyDictionary<string, string> equipment, IReadOnlyDictionary<string, string> tools,
+        IReadOnlyList<string> prayers, string? imbuement, string stance, string? spell)
+    {
+        if (tpl.Stance is not null && tpl.Stance != stance) return false;
+        if (tpl.Style is not null && CombatMeta.Of(tpl.Data).Stances.GetValueOrDefault(stance)?.StyleId != tpl.Style) return false;
+        var gear = new Dictionary<string, string>(equipment, StringComparer.Ordinal);
+        foreach (var (slot, item) in tools) gear[CombatOptimizer.ToolbeltPrefix + slot] = item;
+        for (int i = 0; i < prayers.Count; ++i) gear[CombatOptimizer.PrayerPrefix + i] = prayers[i];
+        if (imbuement is not null) gear[CombatOptimizer.ImbuementKey] = imbuement;
         if (tpl.Pinned.Any(p => gear.GetValueOrDefault(p.Key) != p.Value)) return false;
         foreach (var (slot, item) in gear)
             if (!tpl.Pinned.ContainsKey(slot) && !tpl.Slots.Any(s => s.SlotId == slot && s.Pool.Contains(item))) return false;
-        if (c.Spell is not null && !tpl.Spells.Contains(c.Spell)) return false;
-        return tpl.Copies is null || c.Equipment.Values.Concat(c.Toolbelt.Values).GroupBy(id => id, StringComparer.Ordinal)
+        if (spell is not null && !tpl.Spells.Contains(spell)) return false;
+        return tpl.Copies is null || equipment.Values.Concat(tools.Values).GroupBy(id => id, StringComparer.Ordinal)
             .All(g => g.Count() <= tpl.Copies.GetValueOrDefault(g.Key));
     }
 

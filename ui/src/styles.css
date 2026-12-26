@@ -8996,6 +8996,8 @@ button.sync-badge:focus-visible,
 /* ---------- Next steps (world model) ---------- */
 .next-steps .screen-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; }
 .next-steps .screen-header .field { margin-left: auto; }
+.next-spot { display: grid; flex: 1 1 100%; gap: 0.4rem; }
+.next-spot .toggle { white-space: normal; }
 .next-train-with { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; }
 .next-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
 .next-item-lists, .next-source-choices { margin-top: 0.6rem; font-size: 0.8rem; }

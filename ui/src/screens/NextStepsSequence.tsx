@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { WorldGoalSkill, WorldSequenceGoal } from "../api/types";
 import { Select } from "../components/Select";
+import type { TrainingLink } from "../data/Navigation";
 import { useGameData } from "../data/GameDataContext";
 import { techniqueGoal, validCount, type TechniqueChoice } from "../data/worldPlans";
 import { formatLevel, formatNumber, VIRTUAL_CAP } from "../lib/format";
@@ -21,7 +22,8 @@ export function ChecklistInput({ text, onChange, next }: { text: string; onChang
 
 /** Follow-up goals share the main form's settings. Only the goal itself and
  * the decision to start from scratch belong to each entry. */
-export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
+export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot }: {
+  spot?: TrainingLink;
   goals: QueuedGoal[];
   onChange: (goals: QueuedGoal[]) => void;
   skills: WorldGoalSkill[];
@@ -57,7 +59,8 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
     if (kind === "note") return note.trim() ? { mode: "note", text: note.trim() } : undefined;
     if (kind === "goal") {
       if (target && validCount(target) && target > current && target <= VIRTUAL_CAP && training.rows?.length !== 0)
-        return { mode: kind, skill, targetLevel: target, rows: training.rows, fromScratch: training.fromScratch, trainWith: training.trainWith };
+        return { mode: kind, skill, targetLevel: target, rows: training.rows, fromScratch: training.fromScratch,
+          trainWith: training.trainWith, trainAt: training.trainAt };
     } else if (kind === "item") {
       if (product.item && product.quantity && validCount(product.quantity))
         return { mode: kind, item: product.item, quantity: product.quantity, fromScratch: scratch };
@@ -111,7 +114,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
           <input className="input next-num" type="number" aria-label="Next target level" data-help="next.target"
             min={Math.min(VIRTUAL_CAP, current + 1)} max={VIRTUAL_CAP} value={target}
             onChange={(e) => setLevel(e.target.value === "" ? "" : Number(e.target.value))} />
-          <TrainingInputs skill={skill} skills={skills} saveReadAt={saveReadAt} value={training} onChange={setTraining} next />
+          <TrainingInputs skill={skill} skills={skills} saveReadAt={saveReadAt} value={training} onChange={setTraining} spot={spot} next />
         </> : kind === "item" ? <ItemInputs value={product} onChange={setProduct} scratch={scratch} next /> :
           kind === "technique" ? <TechniqueInputs value={technique} onChange={setTechnique} saveReadAt={saveReadAt} next /> :
           <ActionInputs value={activity} onChange={(v, n) => { setActivity(v); if (n) setNames(n); }} skills={skills} saveReadAt={saveReadAt} next />}
@@ -124,7 +127,8 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
         <button type="button" className="btn btn--ghost btn--small" data-help="next.addGoal" disabled={!add}
           onClick={() => {
             if (!add) return;
-            onChange([...goals, { step: add, names: kind === "goal" ? training.names ?? []
+            const trainingNames = training.trainAt && spot ? [spot.enemyName, spot.gear.stance.name] : training.names ?? [];
+            onChange([...goals, { step: add, names: kind === "goal" ? trainingNames
               : kind === "actions" ? names : kind === "technique" && technique ? [technique.name] : [] }]);
             if (kind === "note") setNote("");
           }}>

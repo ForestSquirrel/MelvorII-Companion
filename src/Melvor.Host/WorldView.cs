@@ -24,7 +24,8 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
-    bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null)
+    bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null,
+    TrainingSelection? TrainAt = null)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
@@ -47,7 +48,7 @@ public sealed record WorldThenDto(string Skill, int Level);
 
 /// <summary>Explicit training restrictions on a level goal. Empty rows allow every activity.</summary>
 public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<string, string> Rows,
-    IReadOnlyList<WorldGoalSkillDto>? Group = null)
+    IReadOnlyList<WorldGoalSkillDto>? Group = null, string? Spot = null)
 {
     internal WorldLevelChoiceDto At(WorldSnapshot w) => Group is null ? this : this with
     {
@@ -445,9 +446,9 @@ internal sealed partial class WorldView
         if (mode == "goal")
         {
             ValidateTraining(req.Skill, req.Rows, req.FromScratch, req.TrainWith);
-            req = req with { Rows = req.Rows?.ToArray(), TrainWith = req.TrainWith?.ToArray() };
+            req = req with { Rows = req.Rows?.ToArray(), TrainWith = req.TrainWith?.ToArray(), TrainAt = TrainingChoice(req.Skill, req.TrainAt) };
         }
-        else if (req.TrainWith is not null) throw new InvalidOperationException("Choose a combat level goal to train several skills.");
+        else if (req.TrainWith is not null || req.TrainAt is not null) throw new InvalidOperationException("Choose a combat level goal for these training settings.");
         if (mode == "sequence" || mode == "goal" && req.Then is { Count: > 0 })
             return StartSequence(save, world, req, selected);
         if (req.MergeShared) throw new InvalidOperationException("Add a second goal to group shared supplies.");
@@ -543,7 +544,7 @@ internal sealed partial class WorldView
                 planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, req.RateSettings(),
                 combatResupply: fight is not null && !req.FreeInputs,
-                preferredBait: skillTask?.Work?.Measure == GuildMeasure.Bait) { Sources = req.Sources };
+                preferredBait: skillTask?.Work?.Measure == GuildMeasure.Bait, trainingAt: req.TrainAt) { Sources = req.Sources };
             rates.Training.Cancellation = cancel;
             if (rates.SearchLoot)
                 rates.LootProgress = (_, done, total) => report(new("", "loot-gear", done, total, 0, 0, false, null, null));
@@ -634,15 +635,73 @@ internal sealed partial class WorldView
             throw new InvalidOperationException("Choose at least one training activity or allow all activities.");
     }
 
-    private static WorldLevelChoiceDto? LevelChoice(WorldPlanRequestDto req, WorldSnapshot w, WorldPlanRates rates)
+    // Freeze the identifiers before starting a job. Only the local fight
+    // simulator may supply XP, kill rates, costs or loot for a chosen setup.
+    private static TrainingSelection? TrainingChoice(string? key, TrainingSelection? spot)
     {
+        if (spot is null) return null;
+        static bool Missing(string? s) => string.IsNullOrWhiteSpace(s);
+        if (key is null || !WorldCombat.IsTraining(key) || Missing(spot.Enemy) || Missing(spot.Stance) ||
+            spot.Equipment is null || spot.Toolbelt is null || spot.Prayers is null ||
+            spot.Equipment.Concat(spot.Toolbelt).Any(p => Missing(p.Key) || Missing(p.Value)) ||
+            spot.Prayers.Any(Missing) || spot.Spell is not null && Missing(spot.Spell) || spot.Imbuement is not null && Missing(spot.Imbuement))
+            throw new InvalidOperationException("Select an enemy and a complete setup in Combat Training for this level.");
+        return spot with
+        {
+            Equipment = new Dictionary<string, string>(spot.Equipment, StringComparer.Ordinal),
+            Toolbelt = new Dictionary<string, string>(spot.Toolbelt, StringComparer.Ordinal),
+            Prayers = spot.Prayers.ToArray(),
+        };
+    }
+
+    private string TrainingName(TrainingSelection spot)
+    {
+        string? Item(string slot) => spot.Equipment.TryGetValue(slot, out var item) ? ItemName(item) : null;
+        return string.Join(" · ", new[] { lk.NameOf("Enemy", spot.Enemy), lk.NameOf("AttackStance", spot.Stance),
+            spot.Spell is null ? null : lk.NameOf("MagicSpell", spot.Spell), Item("MelvorBase:Weapon") ?? "Unarmed",
+            Item("MelvorBase:Ammo") }.OfType<string>());
+    }
+
+    private string TrainingBlock(TrainingSelection spot, string key, WorldGoal goal, WorldRun run, WorldPlanRates rates, LoopOptions options)
+    {
+        var end = run.End;
+        IReadOnlyList<string> pending = goal is CombatLevelSet group ? group.Pending(end) : [WorldCombat.Entity(key)!];
+        if (pending.Contains(TrainingObjective.Slayer) && !end.SlayerTasks.Values.Any(t => t.EnemyId == spot.Enemy && t.Progress < t.Length))
+            return $"No remaining Slayer assignment for {lk.NameOf("Enemy", spot.Enemy)}. Choose an assigned enemy or use Slayer for future assignments.";
+        if (!new TrainingObjective(pending).Allows(lk.Data, spot.Stance))
+        {
+            var trained = TrainingObjective.StanceGains(lk.Data, spot.Stance);
+            var missingXp = new TrainingObjective(pending).StanceSkills.Except(trained).Select(Skills.Name);
+            return $"{lk.NameOf("AttackStance", spot.Stance)} cannot train {string.Join(" and ", missingXp)}. Choose a different stance or allow a search.";
+        }
+        if (pending.Contains(TrainingObjective.Prayer) && spot.Prayers.Count == 0)
+            return "This setup has no active prayers. Choose a fight with prayers or allow a search.";
+
+        string stop = run.Hours > 0 ? $"Stopped after {Fmt(run.Hours)}" : "Cannot start";
+        string why = $"{stop} with {TrainingName(spot)}.";
+        var rows = goal.Rows(rates, end, key);
+        if (rows.Count > 0) return $"{why} {Missing(rows, run, rates, options.IsFree, whole: options.WholeActions, passive: options.Passive)}";
+        var items = spot.Equipment.Values.Concat(spot.Toolbelt.Values).ToArray();
+        if (items.FirstOrDefault(rates.Lists.Banned.Contains) is { } excluded)
+            return $"{why} {ItemName(excluded)} is excluded by the item lists.";
+        var tpl = rates.Training.Prepare(end, TrainingObjective.Hitpoints).Input.Template;
+        var missing = items.GroupBy(id => id).FirstOrDefault(g => tpl.Copies?.GetValueOrDefault(g.Key) < g.Count());
+        if (missing is not null)
+            return $"{why} Need {missing.Count()} × {ItemName(missing.Key)} available. Check protected stock.";
+        return $"{why} Check enemy access, unlocked slots, equipment, spells and item lists, or allow a search.";
+    }
+
+    private WorldLevelChoiceDto? LevelChoice(WorldPlanRequestDto req, WorldSnapshot w, WorldPlanRates rates)
+    {
+        string? spot = req.TrainAt is { } fixedSpot ? TrainingName(fixedSpot) : null;
         if (req.TrainWith is { } others)
             return new(false, new Dictionary<string, string>(), others.Prepend(req.Skill!).Select(key =>
             {
                 string entity = WorldCombat.Entity(key)!;
                 int level = ExperienceTable.LevelFromXp(Value(w.Xp, entity), Planner.LevelCap);
                 return new WorldGoalSkillDto(key, Skills.Name(entity), Skills.Icon(entity), level, true);
-            }).ToArray());
+            }).ToArray(), spot);
+        if (spot is not null) return new(false, new Dictionary<string, string>(), Spot: spot);
         if (req.Rows is null) return req.FromScratch ? new(true, new Dictionary<string, string>()) : null;
         var ids = req.Rows.ToHashSet(StringComparer.Ordinal);
         // A locked or excluded activity is a valid choice. Explain why the
@@ -705,6 +764,8 @@ internal sealed partial class WorldView
         else if (s.Tree is { LootIncomplete: true }) outOfReach = LootLimit;
         else if (!reached && s.Tree is { ReachedChance: > 0 } partial)
             outOfReach = $"This plan reaches the goal {partial.ReachedChance:P0} of the time, below the selected {luck.Quantile():P0}.";
+        else if (!reached && req.TrainAt is { } chosen)
+            outOfReach = TrainingBlock(chosen, key, goal, s.Best, rates, opts.Loop);
         else if (!reached && goal is CombatLevelSet levels)
         {
             var pending = levels.Pending(s.Best.End);

@@ -34,7 +34,8 @@ public sealed record TrainSpotDto(ObjectRefDto Enemy, string? Area, int CombatLe
 
 /// <summary>Phase: "starting", "screening", "simulating", "done"; Done/Total within the phase.</summary>
 public sealed record TrainStatusDto(string JobId, string Phase, int Done, int Total, double ElapsedMs, IReadOnlyList<TrainSpotDto> Spots,
-    IReadOnlyList<string> Notes, bool Finished, string? Error, int Considered = 0, int Skipped = 0, int Screened = 0, int Simulated = 0);
+    IReadOnlyList<string> Notes, bool Finished, string? Error, int Considered = 0, int Skipped = 0, int Screened = 0, int Simulated = 0,
+    IReadOnlyList<string>? Skills = null);
 
 /// <summary>
 /// A background job's status (Best loadout, combat simulation): Phase ("starting", "screening", "simulating", "done"),
@@ -244,9 +245,9 @@ internal sealed partial class SimView
         TrainStatusDto Status(string id, JobSlot<TrainStatusDto>.Job job, string phase, int done, int total, IReadOnlyList<TrainingSpot> spots,
             IReadOnlyList<string> notes, bool finished, TrainingResult? r = null) =>
             new(id, phase, done, total, job.Clock.Elapsed.TotalMilliseconds, spots.Select(s => SpotDto(s, ctx)).ToList(), notes, finished, null,
-                targets.Count, r?.Skipped ?? 0, r?.Screened ?? 0, r?.Simulated ?? 0);
+                targets.Count, r?.Skipped ?? 0, r?.Screened ?? 0, r?.Simulated ?? 0, input.Objective.Skills);
 
-        var job = _training.Start(new TrainStatusDto("", "starting", 0, targets.Count, 0, [], baseNotes, false, null, targets.Count), (job, cancel, report) =>
+        var job = _training.Start(new TrainStatusDto("", "starting", 0, targets.Count, 0, [], baseNotes, false, null, targets.Count, Skills: input.Objective.Skills), (job, cancel, report) =>
         {
             var r = CombatTrainer.Run(input, p => report(Status(job.Id, job, p.Phase, p.Done, p.Total, p.Spots, baseNotes, false)), cancel);
             return Status(job.Id, job, "done", r.Spots.Count, r.Spots.Count, r.Spots, [.. baseNotes, .. r.Notes], true, r);

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { OptimizeCandidate, PlanGoal, TrainRequest, TrainSpot, TrainStatus } from "../api/types";
 import { AddToPlanButton } from "../components/AddToPlanButton";
+import { useNavigation } from "../data/Navigation";
 import { newGoalId } from "../data/planStore";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { JobProgress } from "../components/combat/JobProgress";
@@ -157,7 +158,7 @@ function TrainingResults({
       {status.finished && shown.length === 0 && !status.error ? <p className="empty-inline">Nothing found for these choices.</p> : null}
       <ol className="csim-candidates">
         {shown.map((s) => (
-          <TrainingSpotRow key={s.enemy.id} spot={s} skills={skills} levels={levels} onUse={onUse} />
+          <TrainingSpotRow key={s.enemy.id} spot={s} skills={status.skills ?? skills} levels={levels} onUse={onUse} />
         ))}
       </ol>
     </div>
@@ -176,12 +177,14 @@ function TrainingSpotRow({
   onUse: (spot: TrainSpot, c: OptimizeCandidate) => void;
 }) {
   const lowest = Math.min(...skills.map((s) => levels?.[s] ?? 1));
+  const { openTraining } = useNavigation();
+  const target = Math.min(VIRTUAL_CAP, (Number.isFinite(lowest) ? lowest : 1) + 1);
   const planGoal = (): PlanGoal[] => [
     {
       id: newGoalId(),
       kind: "combat",
       skills,
-      target: Math.min(VIRTUAL_CAP, (Number.isFinite(lowest) ? lowest : 1) + 1),
+      target,
       xpPerHour: spot.xpBySkill,
       spot,
       label: `${spot.enemy.name}${spot.area ? ` (${spot.area})` : ""}`,
@@ -189,6 +192,17 @@ function TrainingSpotRow({
   ];
   const [alt, setAlt] = useState(false);
   const c = alt && spot.alternative ? spot.alternative : spot.best;
+  const planHere = () => {
+    const [skill, ...others] = skills.map((s) => s.split(":").pop()!.toLowerCase());
+    openTraining({
+      skill, trainWith: others.length ? others : undefined, targetLevel: target,
+      trainAt: {
+        enemy: spot.enemy.id, stance: c.stance.id, equipment: c.equipment, toolbelt: c.toolbelt,
+        prayers: c.prayers.map((p) => p.id), spell: c.spell?.id, imbuement: c.imbuement?.id,
+      },
+      enemyName: spot.enemy.name, gear: c,
+    });
+  };
   const slayer = skills.includes("MelvorBase:Slayer");
   const others = Object.entries(spot.xpBySkill)
     .filter(([id, v]) => v > 0 && NAME[id])
@@ -220,6 +234,9 @@ function TrainingSpotRow({
         <button type="button" className="btn btn--small" onClick={() => onUse(spot, c)} title="Wear this loadout and pick this enemy in the Simulation tab">
           Use this
         </button>
+        {lowest < VIRTUAL_CAP && <button type="button" className="btn btn--small" data-help="train.nextSteps" onClick={planHere}>
+          Use in Next steps
+        </button>}
         {lowest < VIRTUAL_CAP && <AddToPlanButton title="A goal to train these skills here (change the target level in the Planner)" goals={planGoal} />}
       </div>
       <div className="csim-train-xp">

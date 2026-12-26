@@ -521,8 +521,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     private readonly WorldTraining.Library _training = new();
 
-    internal WorldTraining Training(PlanLoadoutDto? settings, PlanLists? lists = null) =>
-        new(sim, lk.Data, settings, _training) { Lists = lists ?? PlanLists.None };
+    internal WorldTraining Training(PlanLoadoutDto? settings, PlanLists? lists = null, Melvor.Calc.TrainingSelection? selection = null) =>
+        new(sim, lk.Data, settings, _training) { Lists = lists ?? PlanLists.None, Selection = selection };
 
     internal OptimizeCandidateDto? FightLoadout(string? key, Melvor.Calc.OptimizerCandidate? training = null) =>
         training is not null ? sim.CandidateDto(training) : key is null ? null : _loadoutCache.GetValueOrDefault(key)?.Loadout;

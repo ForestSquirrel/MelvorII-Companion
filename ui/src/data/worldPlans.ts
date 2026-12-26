@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { LuckLevel, OptimizeCandidate, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
+import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
 import { formatLevel, formatNumber } from "../lib/format";
 
@@ -16,12 +16,19 @@ export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 21
 
 export function groupTitle(choice?: WorldLevelChoice, target?: number) {
   if (choice?.group?.length && target != null)
-    return choice.group.map(g => `${g.name} ${formatLevel(g.level)}`).join(" + ") + " → " + formatLevel(target);
+    return choice.group.map(g => `${g.name} ${formatLevel(g.level)}`).join(" + ") + " → " + formatLevel(target) + levelSuffix(choice);
 }
 
 export function levelSuffix(choice?: WorldLevelChoice) {
   const rows = Object.values(choice?.rows ?? {});
-  return (rows.length ? " · " + rows.join(" / ") : "") + (choice?.fromScratch ? " · from scratch" : "");
+  return (choice?.spot ? " · " + choice.spot : "") + (rows.length ? " · " + rows.join(" / ") : "")
+    + (choice?.fromScratch ? " · from scratch" : "");
+}
+
+function trainingKey(spot?: TrainingSelection) {
+  if (!spot) return "";
+  const slots = (items: Record<string, string>) => Object.keys(items).sort().map(k => [k, items[k]]);
+  return JSON.stringify([spot.enemy, spot.stance, slots(spot.equipment), slots(spot.toolbelt), [...spot.prayers].sort(), spot.spell, spot.imbuement]);
 }
 
 export interface TechniqueChoice {
@@ -181,6 +188,10 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const ra = a.request;
   const rb = b.request;
   if (ra.mode !== rb.mode) out.push(`They answer different questions: ${ra.mode} vs ${rb.mode}.`);
+  if (trainingKey(ra.trainAt) !== trainingKey(rb.trainAt)) {
+    const place = (p: NamedPlan) => p.result.levelChoice?.spot ?? p.result.parts?.[0]?.levelChoice?.spot ?? "automatic search";
+    out.push(place(a) === place(b) ? `Selected loadouts differ at ${place(a)}.` : `Training setups differ (${place(a)} vs ${place(b)}).`);
+  }
   const actions = (r: WorldPlanRequest) => [...new Set(r.rows)].sort().join("|");
   if (ra.mode === "goal" && rb.mode === "goal" && actions(ra) !== actions(rb)) {
     const training = (p: NamedPlan) => Object.values(p.result.levelChoice?.rows ?? {}).join(" / ") || "any activity";
@@ -298,7 +309,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
         : g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.mode, g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
         : g.mode === "technique" ? [g.mode, g.technique, g.targetLevel, !!g.fromScratch]
-        : [g.mode, g.skill, g.targetLevel, g.trainWith ?? [], [...new Set(g.rows)].sort(), !!g.fromScratch]));
+        : [g.mode, g.skill, g.targetLevel, g.trainWith ?? [], trainingKey(g.trainAt), [...new Set(g.rows)].sort(), !!g.fromScratch]));
     const one = ids(ra), two = ids(rb);
     const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)
       .filter(i => one[i] !== two[i]).map(i => i + 1);
@@ -332,14 +343,16 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     const k = i >= 0 ? i : Math.min(sa.length, sb.length);
     const step = (s: typeof sa[number] | undefined) => s ? `${action(s)} at ${hours(s.from)}` : "end of plan";
     const changes = setupChanges(setup(sa[k]), setup(sb[k]));
-    out.push(`Step ${k + 1} differs (${step(sa[k])} vs ${step(sb[k])}).`);
+    if (!changes.length || step(sa[k]) !== step(sb[k]))
+      out.push(`Step ${k + 1} differs (${step(sa[k])} vs ${step(sb[k])}).`);
     if (changes.length) out.push(`Loadout changes for step ${k + 1} include ${changes.join(", ")}.`);
   } else if (!differentLists) out.push("Same steps in the same order.");
   const wa = new Set(a.result.why.map((c) => c.what));
   const wb = new Set(b.result.why.map((c) => c.what));
   for (const c of a.result.why) if (!wb.has(c.what)) out.push(`Only "${a.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
   for (const c of b.result.why) if (!wa.has(c.what)) out.push(`Only "${b.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
-  const differentLevels = ra.mode === "goal" && (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel || thenText(ra) !== thenText(rb));
+  const differentLevels = ra.mode === "goal" && (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel ||
+    (ra.trainWith ?? []).join("|") !== (rb.trainWith ?? []).join("|") || thenText(ra) !== thenText(rb));
   if (a.result.mode === b.result.mode && a.result.mode !== "advance" && !differentLevels && !differentLists && !differentTechniques && !differentActions && !differentItems && !!ra.fromScratch === !!rb.fromScratch) {
     const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
     if (pa && b.result.production?.guild?.pet && !pb && b.result.reached && b.result.bestHours === 0)

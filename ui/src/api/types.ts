@@ -1529,6 +1529,8 @@ export interface SlayerStatus {
 }
 
 export interface TrainStatus {
+  /** Skills used to rank these results, even if the form has since changed. */
+  skills?: string[];
   jobId: string;
   phase: "starting" | "screening" | "simulating" | "done";
   done: number;
@@ -2018,6 +2020,17 @@ export interface WorldEnemyRequest {
 }
 
 /** A Next steps question about levels, skilling, combat, or a time budget. */
+/** The chosen combat setup. The host measures it from the save. */
+export interface TrainingSelection {
+  enemy: string;
+  stance: string;
+  equipment: Record<string, string>;
+  toolbelt: Record<string, string>;
+  prayers: string[];
+  spell?: string;
+  imbuement?: string;
+}
+
 export interface WorldPlanRequest {
   mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "technique" | "item" | "sequence";
   /** All goals in order, including the first. Preferences apply to the entire sequence. */
@@ -2030,6 +2043,7 @@ export interface WorldPlanRequest {
   technique?: string;
   /** Additional combat skill keys that must reach the same target. */
   trainWith?: string[];
+  trainAt?: TrainingSelection;
   /** Eligible training rows for a non-combat level goal, or the rows counted for an action goal. */
   rows?: string[];
   /** Set aside the initial bank for this goal and its inputs. */
@@ -2214,7 +2228,7 @@ export interface WorldGoalSkill {
 
 export type WorldSequenceGoal =
   | { mode: "note"; text: string }
-  | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; trainWith?: string[] }
+  | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
   | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
   | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
   | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean };
@@ -2226,6 +2240,7 @@ export interface WorldThen {
 }
 
 export interface WorldLevelChoice {
+  spot?: string;
   /** All selected combat skills and their levels, including the first. */
   group?: WorldGoalSkill[];
   fromScratch: boolean;

@@ -851,4 +851,130 @@ public class WorldTrainingTests
         Assert.True(block.XpTo![defence] > 0 && block.XpTo[slayer] > 0);
         Assert.Equal(first.XpPerHour, Assert.Single(rows, r => r.Variant == first.Variant).XpPerHour, 8);
     }
+
+    [GameDataFact]
+    public void Selected_training_uses_the_same_fight_and_remeasures_it_after_levels_and_assignments()
+    {
+        const string attack = "MelvorBase:Attack", strength = "MelvorBase:Strength", sword = "MelvorBase:IronSword";
+        var lookup = new Lookups(TestEnv.Data, TestEnv.Index);
+        var enemies = new EnemyView(lookup, new ItemView(lookup, null));
+        var sim = new SimView(lookup, null, new CombatView(lookup, enemies, null), enemies);
+        var task = new SlayerTask("MelvorBase:Kuren", "MelvorBase:Golbin", 50, 0, false, false, []);
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().AddRange(WorldCombat.Skills.ToDictionary(s => s.Entity,
+                _ => new Flow(ExperienceTable.XpForLevel(60)))),
+            Bank = Start.Bank.Add(sword, new Flow(1)),
+            SlayerTasks = Start.SlayerTasks.Add(task.MasterId, task),
+        };
+        var gear = new Dictionary<string, string> { [Weapon] = sword };
+        var selected = new TrainingSelection(task.EnemyId!, "MelvorBase:Slash", gear, new Dictionary<string, string>(), []);
+        var study = new WorldTraining(sim, TestEnv.Data, null, new WorldTraining.Library()) { Selection = selected };
+        study.OnSave(world);
+        var objective = new[] { attack, strength, TrainingObjective.Slayer };
+        var row = Assert.Single(study.SharedRows(world, attack, objective, [], null, null));
+        Assert.Equal(task.EnemyId, row.EnemyId);
+        Assert.Equal(selected.Stance, row.Training!.Stance);
+        Assert.Equal(gear, row.Training.Equipment);
+        Assert.True(row.XpPerHour > 0 && row.XpTo![strength] > 0 && row.XpTo[TrainingObjective.Slayer] > 0);
+        // Independently simulate a fully pinned search on this one enemy.
+        var input = sim.TrainingAt(world, objective, new PlanLoadoutDto("none", "none", true));
+        var target = Assert.Single(input.Targets);
+        var pinned = input.Template.Pinned.ToDictionary();
+        pinned[Weapon] = sword;
+        var direct = CombatTrainer.Best(input with { Template = input.Template with { Pinned = pinned, Stance = selected.Stance } }, target, default);
+        Assert.NotNull(direct);
+        Assert.Equal(direct.Run.KillsPerHour, row.ActionsPerHour, 8);
+        Assert.Equal(direct.Run.XpBySkill[attack], row.XpPerHour, 8);
+        Assert.Equal(direct.Run.XpBySkill[strength], row.XpTo![strength], 8);
+        var later = world with { Xp = world.Xp.SetItem(attack, new Flow(ExperienceTable.XpForLevel(90))) };
+        var leveled = Assert.Single(study.SharedRows(later, attack, objective, [], row.EnemyId, row.Training));
+        Assert.Equal(row.Variant, leveled.Variant);
+        Assert.NotEqual(row.XpPerHour, leveled.XpPerHour);
+        var done = later with { SlayerTasks = later.SlayerTasks.Clear() };
+        Assert.Empty(study.SharedRows(done, attack, objective, [], row.EnemyId, row.Training));
+        var after = Assert.Single(study.SharedRows(done, attack, [strength], [], row.EnemyId, row.Training));
+        Assert.Equal(row.Variant, after.Variant);
+        Assert.False(after.XpTo!.ContainsKey(TrainingObjective.Slayer));
+        Assert.True(after.XpTo[strength] > 0);
+        Assert.Empty(study.SharedRows(done, attack, [attack, Ranged], [], row.EnemyId, row.Training));
+        var sold = done with { Bank = done.Bank.Remove(sword) };
+        study.OnSave(sold);
+        Assert.Empty(study.Rows(sold, attack, []));
+    }
+
+    [GameDataFact]
+    public void Selected_training_rejects_illegal_equipment_ammo_and_spell_combinations()
+    {
+        const string bow = "MelvorBase:HarpyBow", arrow = "MelvorBase:DragonBoneArrow", ammo = "MelvorBase:Ammo";
+        const string potion = "MelvorBase:RangedPotionP2A", slot = "MelvorBase:CombatPotion";
+        var lookup = new Lookups(TestEnv.Data, TestEnv.Index);
+        var enemies = new EnemyView(lookup, new ItemView(lookup, null));
+        var sim = new SimView(lookup, null, new CombatView(lookup, enemies, null), enemies);
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().AddRange(WorldCombat.Skills.ToDictionary(s => s.Entity,
+                _ => new Flow(ExperienceTable.XpForLevel(99)))),
+            Bank = Start.Bank.Add(bow, new Flow(1)).Add(arrow, new Flow(20)).Add(potion, new Flow(5)),
+        };
+        var input = sim.TrainingAt(world, Ranged);
+        var gear = new Dictionary<string, string> { [Weapon] = bow, [ammo] = arrow };
+        var tools = new Dictionary<string, string> { [slot] = potion };
+        var selected = new TrainingSelection("MelvorBase:Golbin", "MelvorBase:Accurate", gear, tools, ["MelvorBase:Deadeye"]);
+        var best = CombatTrainer.Selected(input, selected, default);
+        Assert.NotNull(best);
+        Assert.Equal(tools, best.Best.Toolbelt);
+        Assert.True(best.Best.AmmoPerHour > 0);
+        Assert.Equal(selected.Prayers, best.Best.Prayers);
+        foreach (var invalid in new[]
+        {
+            selected with { Enemy = "Test:Missing" },
+            selected with { Equipment = new Dictionary<string, string> { [Weapon] = bow } },
+            selected with { Equipment = new Dictionary<string, string>(gear) { ["MelvorBase:Helmet"] = bow } },
+            selected with { Equipment = new Dictionary<string, string>(gear) { [CombatOptimizer.PrayerPrefix + "0"] = "MelvorBase:Deadeye" } },
+            selected with { Toolbelt = new Dictionary<string, string> { [slot] = bow } },
+            selected with { Prayers = ["MelvorBase:Deadeye", "MelvorBase:Deadeye"] },
+            selected with { Stance = "MelvorBase:Slash" },
+            selected with { Spell = "MelvorBase:WaterTorrent" },
+            selected with { Imbuement = "Test:Missing" },
+        }) Assert.Null(CombatTrainer.Selected(input, invalid, default));
+        var banned = input with { Template = CombatOptimizer.Without(input.Template, new HashSet<string> { potion }) };
+        Assert.Null(CombatTrainer.Selected(banned, selected, default));
+        Assert.Throws<OperationCanceledException>(() => CombatTrainer.Selected(input, selected, new CancellationToken(true)));
+    }
+
+    [GameDataFact]
+    public void Selected_training_keeps_the_spell_and_imbuement_only_on_a_matching_weapon()
+    {
+        const string magic = "MelvorBase:Magic", staff = "MelvorBase:WaterStaff", strike = "MelvorBase:WaterStrike";
+        const string drench = "MelvorBase:DrenchI", burn = "MelvorBase:BurnI";
+        var lookup = new Lookups(TestEnv.Data, TestEnv.Index);
+        var enemies = new EnemyView(lookup, new ItemView(lookup, null));
+        var sim = new SimView(lookup, null, new CombatView(lookup, enemies, null), enemies);
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().AddRange(WorldCombat.Skills.ToDictionary(s => s.Entity,
+                _ => new Flow(ExperienceTable.XpForLevel(99)))),
+            Bank = Start.Bank.Add(staff, new Flow(1)),
+        };
+        var chosen = new TrainingSelection("MelvorBase:Golbin", "MelvorBase:Offensive",
+            new Dictionary<string, string> { [Weapon] = staff }, new Dictionary<string, string>(), [], strike, drench);
+        var input = sim.TrainingAt(world, magic);
+        var options = input.Template.Slots.Single(s => s.SlotId == CombatOptimizer.ImbuementKey).Pool;
+        Assert.Contains(drench, options);
+        Assert.Contains(burn, options);
+        var direct = CombatTrainer.Selected(input, chosen, default);
+        Assert.NotNull(direct);
+        Assert.True(direct.XpPerHour > 0);
+        // An automatic search elsewhere in a list may have imbuements off.
+        var study = new WorldTraining(sim, TestEnv.Data, new PlanLoadoutDto(Imbuement: "none"), new WorldTraining.Library())
+            { Selection = chosen };
+        var row = Assert.Single(study.Rows(world, magic, []));
+        Assert.Equal(strike, row.Training!.Spell);
+        Assert.Equal(drench, row.Training.Imbuement);
+        Assert.Equal(direct.XpPerHour, row.XpPerHour, 8);
+        Assert.Null(CombatTrainer.Selected(input, chosen with { Spell = null }, default));
+        Assert.Null(CombatTrainer.Selected(input, chosen with { Spell = "MelvorBase:FireStrike" }, default));
+        Assert.Null(CombatTrainer.Selected(input, chosen with { Imbuement = burn }, default));
+    }
 }

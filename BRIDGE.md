@@ -195,6 +195,45 @@ levels and advances only after every skill reaches `targetLevel`,
 including virtual XP targets. Skipping a completed list entry uses
 the same check.
 
+### Train with a selected combat setup
+
+`TrainStatus.skills` contains the qualified IDs used in that search.
+The Combat Training link uses those IDs even if the checkboxes have
+changed. It sends the displayed candidate, including the runner-up
+when selected. The first skill becomes the lowercase `skill` key and
+the others go in `trainWith`. Set the level in Next steps.
+
+The optional `trainAt` field belongs to a combat level goal, including
+an entry in `sequence` or the first goal in a `then` list.
+
+```json
+{
+  "mode": "goal",
+  "skill": "attack",
+  "targetLevel": 61,
+  "trainWith": ["strength"],
+  "trainAt": {
+    "enemy": "MelvorBase:Golbin",
+    "stance": "MelvorBase:Slash",
+    "equipment": { "MelvorBase:Weapon": "MelvorBase:IronSword" },
+    "toolbelt": {},
+    "prayers": []
+  }
+}
+```
+
+Include the complete slot maps and prayer IDs. Add `spell` and
+`imbuement` IDs when used. Empty slots stay empty. Rates, food, task
+bonuses and costs come from the projected save and the local combat
+simulator. The setup must be available with the character’s levels,
+unlocked slots, item lists and protected stock. Loadout search preferences
+apply to automatic choices. A fixed fight can stop when supplies or
+assignments run out. Clear the setup to search for another.
+
+`levelChoice.spot` identifies the selected fight on the result, list
+entry and Following report. Each fight’s `loadout` gives the full
+measured setup. Save the original request to rerun it on a later save.
+
 ### Next steps for Agility techniques
 
 Send `{"mode":"technique","technique":"MelvorBase:Climbing","targetLevel":30}`.

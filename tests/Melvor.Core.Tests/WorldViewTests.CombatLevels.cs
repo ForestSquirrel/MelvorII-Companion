@@ -1,3 +1,4 @@
+using Melvor.Calc;
 using Melvor.Calc.World;
 using Melvor.Core.Saves;
 using Melvor.Host;
@@ -33,31 +34,35 @@ public partial class WorldViewTests
         Assert.Equal(pending, w.Track());
     }
 
+    private static void TrainingSave(string path, SaveWatcher watch, Guid character, int hour, int attack,
+        int strength, bool sword = true, bool locked = false)
+    {
+        var time = DateTime.UnixEpoch.AddYears(55).AddHours(hour);
+        // The handoff runs a new search. Leave too little training for an
+        // optional Astrology detour to pay off in either search budget.
+        double Near(int level) => level == 60 ? ExperienceTable.XpForLevel(61) - 10 : ExperienceTable.XpForLevel(level);
+        var xp = CalcView.SkillKeys.Concat(WorldCombat.Skills).Select(s => s.Entity).Distinct()
+            .ToDictionary(id => id, id => ("Experience", BitConverter.GetBytes(id switch
+            {
+                "MelvorBase:Attack" => Near(attack),
+                "MelvorBase:Strength" => Near(strength),
+                _ => ExperienceTable.XpForLevel(99),
+            })));
+        File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, character: character, timestamp: time,
+            extra: xp, bankItems: sword ? new Dictionary<string, int> { ["MelvorBase:IronSword"] = 1 } : null,
+            locked: locked ? new HashSet<string> { "MelvorBase:IronSword" } : null));
+        File.SetLastWriteTimeUtc(path, time);
+        watch.Poll();
+        Assert.Null(watch.Error);
+    }
+
     [GameDataFact]
     public void Shared_combat_levels_remain_one_goal_until_every_member_reaches_it_in_the_save()
     {
         string path = Path.GetTempFileName();
         using var watch = new SaveWatcher(() => path);
         var character = Guid.NewGuid();
-        void Load(int hour, int attack, int strength)
-        {
-            var time = DateTime.UnixEpoch.AddYears(55).AddHours(hour);
-            // The handoff runs a new search. Leave too little training for an
-            // optional Astrology detour to pay off in either search budget.
-            double Near(int level) => level == 60 ? ExperienceTable.XpForLevel(61) - 10 : ExperienceTable.XpForLevel(level);
-            var xp = CalcView.SkillKeys.Concat(WorldCombat.Skills).Select(s => s.Entity).Distinct()
-                .ToDictionary(id => id, id => ("Experience", BitConverter.GetBytes(id switch
-                {
-                    "MelvorBase:Attack" => Near(attack),
-                    "MelvorBase:Strength" => Near(strength),
-                    _ => ExperienceTable.XpForLevel(99),
-                })));
-            File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, character: character, timestamp: time,
-                extra: xp, bankItems: new Dictionary<string, int> { ["MelvorBase:IronSword"] = 1 }));
-            File.SetLastWriteTimeUtc(path, time);
-            watch.Poll();
-            Assert.Null(watch.Error);
-        }
+        void Load(int hour, int attack, int strength) => TrainingSave(path, watch, character, hour, attack, strength);
         try
         {
             Load(0, 60, 60);
@@ -125,6 +130,111 @@ public partial class WorldViewTests
             Assert.Equal(0, already.BestHours);
             Assert.Empty(already.Stretches);
             Assert.Equal(last.NoteId, view.Track().NoteId);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Selected_training_checks_the_request_and_preserves_a_tracked_plan_when_blocked()
+    {
+        const string sword = "MelvorBase:IronSword";
+        var spot = new TrainingSelection("MelvorBase:Golbin", "MelvorBase:Slash",
+            new Dictionary<string, string> { ["MelvorBase:Weapon"] = sword }, new Dictionary<string, string>(), []);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        try
+        {
+            TrainingSave(path, watch, Guid.NewGuid(), 0, 60, 60, locked: true);
+            var (w, _) = Setup(out _, source: watch);
+            Wait(w, w.Start(new("sequence", Sequence: [Note("Keep this reminder")])));
+            var reminder = w.Track();
+            foreach (var request in new WorldPlanRequestDto[]
+            {
+                new("goal", "mining", 80, TrainAt: spot),
+                new("goal", "attack", 61, TrainAt: spot with { Stance = " " }),
+                new("goal", "attack", 61, TrainAt: spot with { Equipment = null! }),
+                new("goal", "attack", 61, TrainAt: spot with { Prayers = [null!] }),
+                new("goal", "attack", 61, TrainAt: spot with { Toolbelt = new Dictionary<string, string> { [""] = sword } }),
+                new("advance", Hours: 2, TrainAt: spot),
+                new("sequence", Sequence: [Note("Wait") with { TrainAt = spot }]),
+                new("sequence", Sequence: [Level("mining", 80) with { TrainAt = spot }]),
+            }) Assert.Throws<InvalidOperationException>(() => w.Start(request));
+            var pinned = new WorldPlanRequestDto("goal", "attack", 61, TrainAt: spot);
+            foreach (var (request, why) in new[]
+            {
+                (pinned with { ProtectLocked = true }, "Iron Sword"),
+                (pinned with { Blacklist = [sword] }, "excluded"),
+                (pinned with { Keep = new Dictionary<string, long> { [sword] = 1 } }, "protected"),
+                (pinned with { TrainAt = spot with { Stance = "MelvorBase:Block" } }, "Attack"),
+                (pinned with { TrainAt = spot with { Enemy = "Test:Unknown" } }, "access"),
+                (pinned with { TrainWith = ["defence"], TargetLevel = 100 }, "Defence"),
+                (pinned with { TrainWith = ["slayer"], TargetLevel = 100 }, "Slayer assignment"),
+                (pinned with { TrainWith = ["prayer"], TargetLevel = 100 }, "no active prayers"),
+            })
+            {
+                var result = Wait(w, w.Start(request));
+                Assert.False(result.Reached || result.Tracking);
+                Assert.Contains(why, result.OutOfReach, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(reminder, w.Track());
+            }
+            var available = Wait(w, w.Start(pinned));
+            Assert.True(available.Reached && available.Tracking, available.OutOfReach);
+            Assert.Equal(sword, available.Stretches.First(s => s.Fight is not null).Fight!.Loadout!.Equipment["MelvorBase:Weapon"]);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Selected_training_follows_the_original_choice_across_a_list_and_rechecks_lost_gear()
+    {
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        var character = Guid.NewGuid();
+        try
+        {
+            TrainingSave(path, watch, character, 0, 60, 60);
+            var (w, _) = Setup(out _, source: watch);
+            const string weapon = "MelvorBase:Weapon", sword = "MelvorBase:IronSword";
+            var gear = new Dictionary<string, string> { [weapon] = sword };
+            var spot = new TrainingSelection("MelvorBase:Golbin", "MelvorBase:Slash", gear, new Dictionary<string, string>(), []);
+            var step = Level("attack", 61) with { TrainWith = ["strength"], TrainAt = spot };
+            var job = w.Start(new("sequence", Sequence: [Note("Begin"), step, Note("Finish")], FreeInputs: true));
+            gear[weapon] = "Test:Changed";
+            var plan = Wait(w, job);
+            Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+            var part = plan.Parts![1];
+            Assert.Contains("Golbin", part.LevelChoice!.Spot);
+            Assert.Contains("Slash", part.LevelChoice.Spot);
+            Assert.Contains("Iron Sword", part.LevelChoice.Spot);
+            var fight = Assert.Single(plan.Stretches, s => s.Fight is not null).Fight!;
+            Assert.Equal(sword, fight.Loadout!.Equipment[weapon]);
+            Assert.Equal(spot.Stance, fight.Loadout.Stance.Id);
+            var first = w.CompleteNote(w.Track().NoteId!.Value);
+            Assert.Equal(part.LevelChoice.Spot, first.LevelChoice!.Spot);
+            Assert.Equal(sword, first.CombatFight!.Loadout!.Equipment[weapon]);
+            Assert.Equal(part.Hours!.Value, first.PlanHours!.Value, 8);
+
+            WorldTrackDto Next(int count)
+            {
+                Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == count, TimeSpan.FromSeconds(25)));
+                return w.Track();
+            }
+            TrainingSave(path, watch, character, 1, 62, 60, sword: false);
+            var lost = Next(1);
+            Assert.Equal(2, lost.Sequence!.Position);
+            Assert.Null(lost.CombatFight);
+            Assert.Null(lost.PlanHours);
+            Assert.Equal(part.LevelChoice.Spot, lost.LevelChoice!.Spot);
+            TrainingSave(path, watch, character, 2, 62, 60);
+            var back = Next(2);
+            Assert.Equal(2, back.Sequence!.Position);
+            Assert.Equal(sword, back.CombatFight!.Loadout!.Equipment[weapon]);
+            Assert.Equal(spot.Stance, back.CombatFight.Loadout.Stance.Id);
+            Assert.True(back.PlanHours > 0);
+            TrainingSave(path, watch, character, 3, 62, 61);
+            var last = Next(3);
+            Assert.Equal("Finish", last.Next);
+            Assert.Equal(part.LevelChoice.Spot, last.Sequence!.Goals[1].LevelChoice!.Spot);
         }
         finally { File.Delete(path); }
     }

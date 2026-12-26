@@ -56,12 +56,15 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
     internal Action<string, string, int, int>? Progress { get; set; }
     internal CancellationToken Cancellation { get; set; }
     internal bool FreeInputs { get; set; }
+    internal TrainingSelection? Selection { get; init; }
+    private readonly Dictionary<string, IReadOnlyList<PlanRow>> _selected = new(StringComparer.Ordinal);
     internal PlanLists Lists { get; init; } = PlanLists.None;
 
     internal void OnSave(WorldSnapshot world)
     {
         _origin = world;
         _prepared.Clear();
+        _selected.Clear();
         _supplies.Clear();
         if (_measured.Count > 128) _measured.Clear();
     }
@@ -163,7 +166,9 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         var signature = (objective, DeclaredInputs.Key(w, PreparationInputs), copies.ToString());
         if (_prepared.TryGetValue(signature, out var prepared)) return prepared;
 
-        var input = sim.TrainingAt(projected, skills, settings);
+        // Search preferences apply only to automatic choices. The fixed fight
+        // still needs owned, unlocked equipment and must obey the item lists.
+        var input = sim.TrainingAt(projected, skills, Selection is null ? settings : null);
         if (Lists.Banned.Count > 0) input = input with { Template = CombatOptimizer.Without(input.Template, Lists.Banned) };
         // A list's Slayer leg can exhaust every known assignment. Simulate all its
         // distinct enemies once to avoid another full search for each permutation.
@@ -181,6 +186,20 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         string? enemy = null, OptimizerCandidate? current = null, IReadOnlyList<string>? together = null)
     {
         Cancellation.ThrowIfCancellationRequested();
+        if (Selection is { } selected)
+        {
+            // A saved choice supplies identifiers only. Recheck the stance,
+            // ownership, locked slots, assignments and combat rates at each
+            // decision. An unavailable setup must never trigger a replacement.
+            var skills = together ?? [entity];
+            if (!new TrainingObjective(skills).Allows(data, selected.Stance)) return [];
+            var prepared = Prepare(w, skills);
+            if (_selected.TryGetValue(prepared.Key, out var saved)) return saved;
+            if (_selected.Count >= 128) _selected.Remove(_selected.Keys.First());
+            var measuredSpot = CombatTrainer.Selected(prepared.Input, selected, Cancellation);
+            return _selected[prepared.Key] = measuredSpot is not null &&
+                WorldCombat.TrainingRow(data, measuredSpot, entity, foods) is { } trained ? [trained] : [];
+        }
         var (input, gear, access, level, key) = together is null ? Prepare(w, entity) : Prepare(w, together);
         string objective = together is null ? entity : string.Join("+", together);
         if (input.Targets.Count == 0) return [];
@@ -342,16 +361,16 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         IReadOnlyList<PlanFood> foods, string? enemy, OptimizerCandidate? current)
     {
         string focus = pending[0];
-        var together = Compatible(pending);
+        var together = Selection is null ? Compatible(pending) : pending;
         var rows = Rows(w, focus, foods, enemy, current, together);
-        if (rows.Count == 0 && together.Count > 1)
+        if (Selection is null && rows.Count == 0 && together.Count > 1)
             rows = Rows(w, focus, foods, enemy, current);
         var result = rows.Select(r => Attribute(r, focus)).ToList();
 
         // A projected stance change cannot happen offline. Replay the old setup
         // even when it contributes no XP to the new focus. The online policy
         // will only choose a fight that advances that focus.
-        if (current is not null && enemy is not null &&
+        if (Selection is null && current is not null && enemy is not null &&
             !result.Any(r => r.EnemyId == enemy && r.Variant == WorldCombat.TrainingSetup(enemy, r.FightArea, current)))
         {
             var input = Prepare(w, TrainingObjective.Hitpoints).Input;
