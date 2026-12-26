@@ -1,10 +1,13 @@
 import { useState } from "react";
-import type { WorldGoalSkill, WorldSequenceGoal } from "../api/types";
+import { api } from "../api/client";
+import type { CombatChoice, EnemySummary, ObjectRef, WorldGoalSkill, WorldSequenceGoal } from "../api/types";
+import { useFetch } from "../data/useFetch";
 import { Select } from "../components/Select";
 import type { TrainingLink } from "../data/Navigation";
 import { useGameData } from "../data/GameDataContext";
-import { canHunt, huntingSummary, techniqueGoal, validCount, type TechniqueChoice } from "../data/worldPlans";
+import { canHunt, combatTitle, defaultFight, estimateOnly, huntingSummary, requestFight, techniqueGoal, validCount, validFight, type TechniqueChoice } from "../data/worldPlans";
 import { formatLevel, formatNumber, VIRTUAL_CAP } from "../lib/format";
+import { DropInputs, EnemyPicker } from "./NextStepsCombat";
 import { HuntingInputs } from "./NextStepsHunting";
 import { ActionInputs, ItemInputs, TechniqueInputs, TrainingInputs, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 
@@ -21,9 +24,11 @@ export function ChecklistInput({ text, onChange, next }: { text: string; onChang
   </label>;
 }
 
-/** Follow-up goals share the main form's settings. Only the goal itself and
- * the decision to start from scratch belong to each entry. */
-export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot }: {
+/** Goals share the bank and gear search settings. Each counter starts on its own turn. */
+export function SequenceEditor({ goals, onChange, skills, enemies, drops, initialStances, free, saveReadAt, spot }: {
+  enemies: EnemySummary[];
+  initialStances?: CombatChoice[];
+  drops: ObjectRef[];
   spot?: TrainingLink;
   goals: QueuedGoal[];
   onChange: (goals: QueuedGoal[]) => void;
@@ -34,6 +39,12 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
   const { lookup } = useGameData();
   const [kind, setKind] = useState<WorldSequenceGoal["mode"]>("goal");
   const [note, setNote] = useState("");
+  const [enemy, setEnemy] = useState(defaultFight);
+  const [drop, setDrop] = useState<string>();
+  const [quantity, setQuantity] = useState(100);
+  const needSetup = kind === "kills" && !initialStances;
+  const setup = useFetch(needSetup ? () => api.combatSetup({}) : null, needSetup ? "world-combat" : "");
+  const stances = initialStances ?? setup.value?.allStances ?? [];
   const [skill, setSkill] = useState("mining");
   const [training, setTraining] = useState<TrainingChoice>({});
   const [hunting, setHunting] = useState<Record<string, string>>();
@@ -50,6 +61,10 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
   const describe = ({ step, names }: QueuedGoal) => {
     switch (step.mode) {
       case "note": return "Checklist · " + step.text;
+      case "kills": return combatTitle({ skillName: names[0], combat: { ...step, style: step.style?.split(":").pop(),
+        stance: stances.find(s => s.item.id === step.stance)?.item.name ?? step.stance?.split(":").pop() } })
+        + (estimateOnly(step) ? " · estimate only" : "");
+      case "drops": return "Collect " + formatNumber(step.quantity) + " × " + names[0] + " in combat";
       case "goal": return [step.skill, ...step.trainWith ?? []].map(skillName).join(" + ") + " " + formatLevel(step.targetLevel)
         + (names.length ? " · " + names.join(" / ") : "") + (step.fromScratch ? " · from scratch" : "");
       case "item": return (step.fromScratch ? "Gain " : "Have ") + formatNumber(step.quantity) + " × " + (lookup(step.item, "Item")?.name ?? step.item);
@@ -59,6 +74,8 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
   };
   const entry = (): WorldSequenceGoal | undefined => {
     if (kind === "note") return note.trim() ? { mode: "note", text: note.trim() } : undefined;
+    if (kind === "kills") return validFight(enemy) ? { mode: kind, ...requestFight(enemy) } : undefined;
+    if (kind === "drops") return drop && validCount(quantity) ? { mode: kind, item: drop, quantity } : undefined;
     if (kind === "goal") {
       if (target && validCount(target) && target > current && target <= VIRTUAL_CAP && training.rows?.length !== 0)
         return { mode: kind, skill, targetLevel: target, rows: training.rows, fromScratch: training.fromScratch,
@@ -87,7 +104,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
           {goals.map((g, i) => <li key={i}>
             <div>
               <span>{describe(g)}
-                {g.step.mode !== "note" && g.step.hunting &&
+                {"hunting" in g.step && g.step.hunting &&
                   " · " + huntingSummary(g.step.hunting, id => lookup(id, "Item")?.name ?? id)}
               </span>
               {goals.length > 1 && <>
@@ -112,6 +129,8 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
           <option value="item">Get an item</option>
           <option value="actions">Do an action</option>
           <option value="technique">Agility technique</option>
+          <option value="kills">Fight an enemy</option>
+          <option value="drops">Combat drops</option>
           <option value="note">Checklist line</option>
         </Select>
         {kind === "note" ? <ChecklistInput text={note} onChange={setNote} next /> : kind === "goal" ? <>
@@ -122,7 +141,12 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
             min={Math.min(VIRTUAL_CAP, current + 1)} max={VIRTUAL_CAP} value={target}
             onChange={(e) => setLevel(e.target.value === "" ? "" : Number(e.target.value))} />
           <TrainingInputs skill={skill} skills={skills} saveReadAt={saveReadAt} value={training} onChange={setTraining} spot={spot} next />
-        </> : kind === "item" ? <ItemInputs value={product} onChange={setProduct} scratch={scratch} next /> :
+        </> : kind === "kills" ? <>
+          <EnemyPicker value={enemy} onChange={setEnemy} enemies={enemies} stances={stances} position="next" />
+          {needSetup && setup.error && <span className="sim-error" role="alert">{setup.error}</span>}
+          {estimateOnly(enemy) && <span className="planner-hint">This restriction makes the entire list an estimate. Following will stay on the previous plan.</span>}
+        </> : kind === "drops" ? <DropInputs drops={drops} item={drop} onItem={setDrop} quantity={quantity} onQuantity={setQuantity} next /> :
+          kind === "item" ? <ItemInputs value={product} onChange={setProduct} scratch={scratch} next /> :
           kind === "technique" ? <TechniqueInputs value={technique} onChange={setTechnique} saveReadAt={saveReadAt} next /> :
           <ActionInputs value={activity} onChange={(v, n) => { setActivity(v); if (n) setNames(n); }} skills={skills} saveReadAt={saveReadAt} next />}
         {(kind === "item" || ((kind === "actions" || kind === "technique") && !free)) && (
@@ -136,15 +160,18 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
           onClick={() => {
             if (!add) return;
             const trainingNames = training.trainAt && spot ? [spot.enemyName, spot.gear.stance.name] : training.names ?? [];
-            onChange([...goals, { step: add, names: kind === "goal" ? trainingNames
-              : kind === "actions" ? names : kind === "technique" && technique ? [technique.name] : [] }]);
+            const labels = add.mode === "kills" ? [enemies.find(e => e.id === add.enemy)?.name ?? add.enemy!]
+              : add.mode === "drops" ? [drops.find(d => d.id === add.item)?.name ?? add.item]
+              : add.mode === "goal" ? trainingNames : add.mode === "actions" ? names
+              : add.mode === "technique" && technique ? [technique.name] : [];
+            onChange([...goals, { step: add, names: labels }]);
             if (kind === "note") setNote("");
             if (showHunting) setHunting(undefined);
           }}>
           Add goal
         </button>
       </div>
-      {goals.length > 0 && <span className="planner-hint">Plan all {goals.length + 1} goals in order. New finds and action counts start when each goal begins.</span>}
+      {goals.length > 0 && <span className="planner-hint">Plan all {goals.length + 1} goals in order. Each fight, drop or action count starts when its goal begins.</span>}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
+import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldEnemyRequest, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
 import { formatLevel, formatNumber } from "../lib/format";
 
@@ -13,6 +13,12 @@ export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = 
 ];
 
 export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
+
+export type FightChoice = WorldEnemyRequest & { minHit: number };
+export const defaultFight: FightChoice = { measure: "kills", count: 100, minHit: 20 };
+export const validFight = (f: FightChoice) => !!f.enemy && validCount(f.count) && (f.measure !== "hits" || validCount(f.minHit));
+export const requestFight = (f: FightChoice): WorldEnemyRequest => ({ ...f, minHit: f.measure === "hits" ? f.minHit : undefined });
+export const estimateOnly = (f: WorldEnemyRequest) => f.measure === "hits" || !!f.style || !!f.stance;
 
 export function groupTitle(choice?: WorldLevelChoice, target?: number) {
   if (choice?.group?.length && target != null)
@@ -148,7 +154,7 @@ export function deletePlan(name: string) {
 }
 
 /** Also describes saved kill plans from before combat measures were added. */
-export function combatTitle(result: WorldPlanResult): string {
+export function combatTitle(result: Pick<WorldPlanResult, "combat" | "kills" | "skillName">): string {
   const c = result.combat;
   const n = formatNumber(c?.count ?? result.kills ?? 0);
   const enemy = result.skillName;
@@ -322,8 +328,10 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   let differentLists = false;
   if (ra.sequence || rb.sequence) {
     const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify([
-      g.mode, g.mode === "note" ? [] : hunt(g.hunting),
+      g.mode, "hunting" in g ? hunt(g.hunting) : [],
       g.mode === "note" ? g.text.trim()
+        : g.mode === "kills" ? [g.enemy, g.measure, g.count, g.minHit, g.style, g.stance]
+        : g.mode === "drops" ? [g.item, g.quantity]
         : g.mode === "item" ? [g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
         : g.mode === "technique" ? [g.technique, g.targetLevel, !!g.fromScratch]

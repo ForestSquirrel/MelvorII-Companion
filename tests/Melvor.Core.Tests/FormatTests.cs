@@ -204,6 +204,14 @@ public class FormatTests
     internal static byte[] KeyedStatistics(string stat, IReadOnlyDictionary<string, double> counts, bool constellation = false) =>
         KeyedStatistics(new Dictionary<string, IReadOnlyDictionary<string, double>> { [stat] = counts }, constellation);
 
+    internal static byte[] CombatStatistics(IReadOnlyDictionary<string, double> loot,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, double>> enemies) => Region(w =>
+    {
+        w.Write(KeyedStatistics("MelvorBase:CombatItemGained", loot)); // Simple, item and currency groups.
+        w.Write(KeyedStatistics(enemies).AsSpan(sizeof(int))); // Enemy and empty dungeon groups.
+        w.Write(0); w.Write(0); w.Write(0); // Style, effect and prayer.
+    });
+
     private static byte[] KeyedStatistics(IReadOnlyDictionary<string, IReadOnlyDictionary<string, double>> group, bool constellation = false)
     {
         // StatisticsComponent.WriteTo writes a region per keyed statistic.

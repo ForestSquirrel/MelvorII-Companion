@@ -2232,6 +2232,8 @@ export interface WorldGoalSkill {
 
 export type WorldSequenceGoal =
   | { mode: "note"; text: string }
+  | ({ mode: "kills" } & WorldEnemyRequest)
+  | { mode: "drops"; item: string; quantity: number }
   | ({ hunting?: Record<string, string> } & (
     | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
     | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
@@ -2256,6 +2258,9 @@ export interface WorldLevelChoice {
 
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  /** Enemy measure and restrictions, or the number of new combat drops requested. */
+  combat?: WorldCombatGoal;
+  quantity?: number;
   /** Untimed checklist text. Following waits for a manual confirmation. */
   note?: string;
   levelChoice?: WorldLevelChoice;
@@ -2611,6 +2616,9 @@ export interface WorldListProgress {
     level: number;
     targetLevel: number;
     note?: string;
+    combat?: WorldTrack["combat"];
+    targetDrops?: number;
+    dropsDone?: number;
     levelChoice?: WorldLevelChoice;
     production?: WorldProduction;
     sharedFor?: number[];

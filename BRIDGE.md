@@ -329,9 +329,30 @@ goal regains access to it. XP, purchases, earned supplies and costs carry
 forward. A `technique` entry can benefit from secondary technique XP on
 an earlier path. The legacy `goal` plus `then` form accepts skill levels only.
 
+A manual enemy goal and a combat drop can also appear in order.
+
+```json
+{
+  "mode": "sequence",
+  "sequence": [
+    { "mode": "kills", "enemy": "MelvorBase:Golbin", "measure": "damage", "count": 134 },
+    { "mode": "drops", "item": "MelvorBase:MagicCowhide", "quantity": 2 }
+  ]
+}
+```
+
+A `kills` entry accepts the same `measure`, `count`, `minHit`, `style` and
+`stance` as a single enemy goal. Any manual hit threshold, style or stance
+makes the whole list estimate-only and preserves the previous tracker.
+A `drops` entry always counts new combat finds, including ones spent
+before the next save. A pinned source for that item must be an enemy.
+Use a standalone pair with `secondFight` to let one fight count toward
+both targets. Ordered entries start fresh counters in turn.
+
 The result’s `parts` follow request order. Each part gives its own start and
-duration. Its optional `production` holds item counts, action counts or
-technique XP. Timeline entries carry a one-based `goalNumber`. Expand
+duration. An enemy part reports `combat` and a drop part reports `quantity`.
+The optional `production` holds item counts, action counts or technique XP.
+Timeline entries carry a one-based `goalNumber`. Expand
 `production` for materials, including inputs and outputs from level training.
 Time estimates
 add each goal’s selected percentile. The timeline carries forward one
@@ -341,7 +362,9 @@ Following reports `sequence.position` and `sequence.goals`. The current
 position is one-based. Timing refers to the active goal. When a save
 finishes it, the tracker skips consecutive skill levels, technique levels and
 stock targets already met, then plans the next goal from that save. Counts
-of actions and new finds start at the handoff. A blocked later item can report
+of actions, kills, damage, evades and new finds start at the handoff.
+Enemy goals report `combat.measure`, `combat.target` and `combat.done`.
+For combat drops read `targetDrops` and `dropsDone`. A blocked later item can report
 `waiting for source` with no ETA. Each save can satisfy the goal, unlock
 a route or advance the count while the source stays blocked. A blocked
 first goal or a fully satisfied list leaves any previous tracker alone.

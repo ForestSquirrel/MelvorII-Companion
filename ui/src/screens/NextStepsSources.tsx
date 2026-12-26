@@ -145,17 +145,17 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   );
 }
 
-export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming, gatherPlanting, gatherUpkeep, repairPastures, producer }: {
+export function SourceChoices({ choices, onChange, target, laterItems = [], drop, laterDrops = [], fight, saveReadAt, farming, onFarming, gatherPlanting, gatherUpkeep, repairPastures, producer }: {
   choices: Choices; onChange: (choices: Choices) => void;
   farming: FarmChoices; onFarming: (value: FarmChoices) => void;
   gatherPlanting: boolean; gatherUpkeep: boolean; repairPastures: boolean;
   producer?: "farm" | "ranch";
-  target?: string; laterItems?: string[]; drop?: string; fight: boolean; saveReadAt?: string;
+  target?: string; laterItems?: string[]; drop?: string; laterDrops?: string[]; fight: boolean; saveReadAt?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [extra, setExtra] = useState<string>();
   const picked = Object.keys(choices);
-  const ids = [...new Set([target, ...laterItems, drop, ...picked, extra].filter((x): x is string => !!x))];
+  const ids = [...new Set([target, ...laterItems, drop, ...laterDrops, ...picked, extra].filter((x): x is string => !!x))];
   const addSource = (id: string) => {
     if (!ids.includes(id)) setExtra(id);
     requestAnimationFrame(() => {
@@ -187,7 +187,8 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
           producer={id === target ? producer : undefined}
           farming={farming} onFarming={onFarming} addSource={gatherPlanting ? addSource : undefined}
           addUpkeep={gatherUpkeep ? addSource : undefined} repairPastures={repairPastures}
-          dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id))} saveReadAt={saveReadAt} />)}
+          dropsOnly={id === drop || laterDrops.includes(id)} fight={fight}
+          canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id) && !laterDrops.includes(id))} saveReadAt={saveReadAt} />)}
         <div className="next-ask-row">
           <label data-help="next.addSource">Choose another item{" "}
             <ItemPicker key={extra} label="Choose an item source" autoFocus={false} onChange={setExtra} />

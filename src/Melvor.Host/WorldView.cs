@@ -65,7 +65,8 @@ public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<s
 /// <summary>Saved progress on an ordered plan. Position is one-based. Production goals use their own units.</summary>
 public sealed record WorldListProgressDto(int Position, IReadOnlyList<WorldTrackedGoalDto> Goals);
 public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Level, int TargetLevel, WorldProductionDto? Production = null,
-    IReadOnlyList<int>? SharedFor = null, bool Skipped = false, WorldLevelChoiceDto? LevelChoice = null, string? Note = null);
+    IReadOnlyList<int>? SharedFor = null, bool Skipped = false, WorldLevelChoiceDto? LevelChoice = null, string? Note = null,
+    WorldCombatProgressDto? Combat = null, double? TargetDrops = null, double? DropsDone = null);
 
 /// <summary>Whole-list comparisons from the same save. A reason explains keeping the original order.</summary>
 public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? GroupedHours, string? Reason);
@@ -77,7 +78,7 @@ public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? 
 public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
     double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
     IReadOnlyList<PlanShoppingDto>? Shopping = null, IReadOnlyList<int>? SharedFor = null,
-    WorldLevelChoiceDto? LevelChoice = null, string? Note = null);
+    WorldLevelChoiceDto? LevelChoice = null, string? Note = null, WorldCombatGoalDto? Combat = null, int? Quantity = null);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -358,6 +359,9 @@ internal sealed partial class WorldView
         };
     }
 
+    private static bool IncludesDrop(WorldPlanRequestDto req, string mode) =>
+        mode == "drops" || mode == "sequence" && req.Sequence?.Any(g => g?.Mode == "drops") == true;
+
     // Normalize once at the job boundary. Preserve the same restrictions on
     // every replay, including the alternatives and later goals of a list.
     internal static PlanLoadoutDto? SearchLoadout(WorldPlanRequestDto req, WorldSkillTaskDto? task = null, bool prayerTask = false)
@@ -365,7 +369,7 @@ internal sealed partial class WorldView
         if (req.Loadout is not { } settings) return req.FreeInputs ? null : task?.PaidLoadout;
         string mode = req.Mode.ToLowerInvariant();
         bool loot = (req.AlwaysBestLoadout || req.BestLoadout is { Count: > 0 }) &&
-            (req.CombatSuppliers || mode == "drops" || task?.CombatItem is not null);
+            (req.CombatSuppliers || IncludesDrop(req, mode) || task?.CombatItem is not null);
         IEnumerable<string> goals = mode switch
         {
             "goal" => (req.Then ?? []).Select(g => g.Skill).Prepend(req.Skill ?? "").Concat(req.TrainWith ?? []),
@@ -377,7 +381,8 @@ internal sealed partial class WorldView
             "item" or "actions" or "technique" or "skilltask" or "drops" when loot => [],
             _ => throw new InvalidOperationException("Loadout settings need a combat training, fight or Slayer goal."),
         };
-        if (!loot && mode is ("goal" or "advance" or "sequence") && !goals.Any(WorldCombat.IsTraining))
+        if (!loot && mode is ("goal" or "advance" or "sequence") && !goals.Any(WorldCombat.IsTraining) &&
+            !(mode == "sequence" && req.Sequence?.Any(g => g.Mode == "kills") == true))
             throw new InvalidOperationException("Add a combat skill to use loadout settings.");
         var selected = settings.Normalized();
         if (selected.Prayers == "none" && (prayerTask || goals.Contains("prayer")))
@@ -450,7 +455,7 @@ internal sealed partial class WorldView
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
-        if (req.BestLoadout is not null && !req.CombatSuppliers && mode != "drops" && skillTask?.Info.CombatItem is null)
+        if (req.BestLoadout is not null && !req.CombatSuppliers && !IncludesDrop(req, mode) && skillTask?.Info.CombatItem is null)
             throw new InvalidOperationException("Choose a combat drop or enable fighting for supplies to search gear for specific enemies.");
         req = req with { Hunting = HuntingChoice(mode, req.Hunting) };
         if (mode == "technique") req = req with { Mode = mode, Skill = req.Skill ?? "agility" };
@@ -498,11 +503,9 @@ internal sealed partial class WorldView
         var fight = task?.Goal ?? (pair is null && string.Equals(req.Mode, "kills", StringComparison.OrdinalIgnoreCase)
             ? new WorldGoal.Combat(EnemyTarget(lk.Data, req)) : null);
         bool manualDrop = string.Equals(req.Mode, "drops", StringComparison.OrdinalIgnoreCase);
-        if (manualDrop && (req.Item is null || !planner.CombatDropItems.Contains(req.Item))) throw new InvalidOperationException($"Unknown combat drop \"{req.Item}\".");
-        if (manualDrop && !(req.Quantity is >= 1)) throw new InvalidOperationException("A combat drop goal needs a positive quantity.");
         bool drops = manualDrop || skillTask?.Info.CombatItem is not null;
-        if (drops && (skillTask?.Info.CombatItem?.Id ?? req.Item) is { } loot && selected?.GetValueOrDefault(loot) is { Kind: not "enemy" })
-            throw new InvalidOperationException($"Choose an enemy as the source for {ItemName(loot)} or remove the choice to compare all enemies.");
+        if (manualDrop) ValidateDrop(req, selected);
+        else if (skillTask?.Info.CombatItem is { } loot) ValidateDropSource(loot.Id, selected);
         if (!advance && !production && fight is null && pair is null && !drops && (req.Skill is null || LevelEntity(req.Skill) is null))
             throw new InvalidOperationException($"Unknown skill \"{req.Skill}\".");
         if (advance)
@@ -562,7 +565,7 @@ internal sealed partial class WorldView
                 level: mode == "goal" ? req : null);
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             if (advance) return Finish(Advance(save, world, rates, shop, req, cancel));
-            if (fight is not null || drops) return Finish(CombatGoal(save, world, rates, shop, req, fight, task?.Info, skillTask, report, cancel));
+            if (fight is not null || drops) return Finish(Activate(save, CombatGoal(world, rates, shop, req, fight, task?.Info, skillTask, report, cancel), cancel));
             var plan = production ? Production(save, world, rates, shop, req, item, report, cancel, skillTask)
                 : Goal(world, rates, shop, req, report, cancel, skillTask);
             return Finish(Activate(save, plan, cancel));
@@ -845,6 +848,21 @@ internal sealed partial class WorldView
             ? $"The known assignments run out before level {target}. Choose Slayer and a master to plan future assignments."
             : null;
 
+    private void ValidateDrop(WorldPlanRequestDto req, IReadOnlyDictionary<string, WorldItemSourceDto>? selected)
+    {
+        if (req.Item is null || !planner.CombatDropItems.Contains(req.Item))
+            throw new InvalidOperationException($"Unknown combat drop \"{req.Item}\".");
+        if (req.Quantity is not >= 1)
+            throw new InvalidOperationException("A combat drop goal needs a positive quantity.");
+        ValidateDropSource(req.Item, selected);
+    }
+
+    private void ValidateDropSource(string item, IReadOnlyDictionary<string, WorldItemSourceDto>? selected)
+    {
+        if (selected?.GetValueOrDefault(item) is { Kind: not "enemy" })
+            throw new InvalidOperationException($"Choose an enemy as the source for {ItemName(item)} or remove the choice to compare all enemies.");
+    }
+
     /// <summary>Validate before starting a job so a bad request cannot displace a running search.</summary>
     internal static CombatTarget EnemyTarget(GameData data, WorldPlanRequestDto req)
     {
@@ -938,7 +956,7 @@ internal sealed partial class WorldView
     }
 
     /// <summary>Fight for a Guild task, a manual target, or combat drops.</summary>
-    private WorldPlanResultDto CombatGoal(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
+    private PlannedGoal CombatGoal(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         WorldGoal.Combat? fight, WorldGuildTaskDto? task, SkillTask? lootTask, Action<JobStatusDto<WorldPlanResultDto>> report,
         CancellationToken cancel)
     {
@@ -1000,19 +1018,18 @@ internal sealed partial class WorldView
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
         var combat = fight is null ? null : Describe(lk, fight);
         cancel.ThrowIfCancellationRequested();
-        bool tracking = reached && combat?.TrackingNote is null &&
-            Follow(save, world, rates, shop, key, goal, null, policy, opts, s.Steps, cancel, s.Tree, production: production);
         var confidence = reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null;
         bool incomplete = s.Tree is { LootIncomplete: true };
         string mode = lootTask is not null ? "skilltask" : task is not null ? "task" : drop is not null ? "drops" : "kills";
-        return new WorldPlanResultDto(mode, key, e.Name, e.Icon, null, null, null,
+        var result = new WorldPlanResultDto(mode, key, e.Name, e.Icon, null, null, null,
             double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
             incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, s.Evaluated, tracking)
+            world.Time.ToString("o"), 0, s.Evaluated, false)
             { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drop is null ? null : (int)Math.Ceiling(drop.Quantity),
                 Combat = combat, GuildTask = task, LootForecast = LootOutlook(s), Production = production,
                 Shopping = incomplete ? null : Shopping(timeline, rates), Passive = incomplete ? null : Passive(timeline, rates) };
+        return new(result, new(world, rates, shop, key, goal, null, policy, opts, s));
     }
 
     private WorldPlanResultDto PlanPair(SaveFile save, WorldSnapshot world, WorldPlanRequestDto req, CombatPair pair,
@@ -1364,7 +1381,8 @@ internal sealed partial class WorldView
         {
             ReferenceLevel = t.ReferenceLevel, LevelChoice = t.LevelChoice?.At(world),
             LevelList = t.List is { Legacy: true } levels ? levels.Progress(world, t.Tracker.Complete, null) : null,
-            Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t, world)) : null,
+            Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t, world),
+                t.Tracker.CombatDone ?? t.Tracker.DropsDone) : null,
             ReservedBank = Reserved(world),
             Shopping = t.Tracker.Complete ? null : Shopping(t.Tracker.Run, t.Rates),
             Passive = t.Tracker.Complete ? null : Passive(t.Tracker.Run, t.Rates, t.Production?.Guild?.RanchTask == true,

@@ -10,7 +10,8 @@ namespace Melvor.Host;
 public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int? TargetLevel = null,
     string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false,
     string? Technique = null, string? Text = null, IReadOnlyList<string>? TrainWith = null, TrainingSelection? TrainAt = null,
-    IReadOnlyDictionary<string, string>? Hunting = null)
+    IReadOnlyDictionary<string, string>? Hunting = null, string? Enemy = null, string? Measure = null,
+    int? MinHit = null, string? Style = null, string? Stance = null)
 {
     internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
         new(Mode, Mode == "technique" && Skill is null ? "agility" : Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
@@ -18,7 +19,8 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
             Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout, BestLoadout: list.BestLoadout,
             ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources,
             GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
-            TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting)
+            TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting, Enemy: Enemy, Measure: Measure,
+            MinHit: MinHit, Style: Style, Stance: Stance)
             { PlotOrders = list.PlotOrders };
 }
 
@@ -50,7 +52,7 @@ internal sealed partial class WorldView
     private WorldPlanResultDto Activate(SaveFile save, PlannedGoal plan, CancellationToken cancel, GoalList? list = null)
     {
         cancel.ThrowIfCancellationRequested();
-        if (!plan.Result.Reached || plan.Path is not { } p) return plan.Result;
+        if (!plan.Result.Reached || plan.Result.Combat?.TrackingNote is not null || plan.Path is not { } p) return plan.Result;
         bool tracking = Follow(save, p.Start, p.Rates, p.Shop, p.Key, p.Goal, p.Target, p.Policy, p.Options,
             p.Search.Steps, cancel, p.Search.Tree, production: plan.Result.Production, setAside: p.Held, list: list, levelChoice: plan.Result.LevelChoice);
         return plan.Result with { Tracking = tracking };
@@ -65,8 +67,8 @@ internal sealed partial class WorldView
             ? $"Planned shared step {Index + 1} of {SharedCount} from this save."
             : $"Planned goal {Index + 1 - SharedCount} of {Parts.Count - SharedCount} from this save.";
 
-        // Only absolute targets can be met before their turn. Actions and
-        // new finds get a fresh counter on the save that starts the goal.
+        // Only absolute targets can be met before their turn. Actions, fights
+        // and new finds get a fresh counter on the save that starts the goal.
         public int Next(WorldSnapshot w) => FirstUnmet(w, Index + 1);
 
         private int FirstUnmet(WorldSnapshot w, int start)
@@ -74,7 +76,7 @@ internal sealed partial class WorldView
             for (int i = start; i < Parts.Count; i++)
             {
                 var part = Parts[i];
-                if (part.Note is not null) return i;
+                if (part.Note is not null || part.Combat is not null || part.Quantity is not null) return i;
                 if (part.Production is { } work)
                 {
                     if (work.Technique is { } technique)
@@ -111,9 +113,15 @@ internal sealed partial class WorldView
             return skipped.Count == 0 ? null : this with { Index = SharedCount - 1, Skipped = skipped };
         }
 
-        public WorldListProgressDto Progress(WorldSnapshot w, bool complete, WorldProductionDto? active) =>
+        public WorldListProgressDto Progress(WorldSnapshot w, bool complete, WorldProductionDto? active, double? fightDone = null) =>
             new(complete ? Parts.Count : Index + 1, Parts.Select((part, i) =>
             {
+                double Count(double target) => complete || i < Index ? target : i == Index ? fightDone ?? 0 : 0;
+                if (part.Combat is { } fight)
+                    return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0,
+                        Combat: new(fight.Measure, fight.Count, Count(fight.Count)));
+                if (part.Quantity is { } drops)
+                    return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, TargetDrops: drops, DropsDone: Count(drops));
                 if (part.Note is not null)
                     return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, Note: part.Note);
                 if (part.Production is { } work)
@@ -141,9 +149,10 @@ internal sealed partial class WorldView
         bool legacy = string.Equals(request.Mode, "goal", StringComparison.OrdinalIgnoreCase);
         if (request.SecondFight is not null || request.SecondTaskId is not null || request.TaskId is not null || request.MasterId is not null ||
             request.Enemy is not null || request.Kills is not null || request.Goals is not null || request.Hours is not null ||
-            request.Count is not null || request.Item is not null || request.Quantity is not null ||
+            request.Count is not null || request.Item is not null || request.Quantity is not null || request.Measure is not null ||
+            request.MinHit is not null || request.Style is not null || request.Stance is not null ||
             !legacy && (request.Rows is not null || request.FromScratch))
-            throw new InvalidOperationException("Choose levels, techniques, items, activities or checklist lines for a goal list.");
+            throw new InvalidOperationException("Put each objective and its settings inside the goal list.");
         WorldSequenceGoalDto[] goals;
         if (legacy)
         {
@@ -173,8 +182,19 @@ internal sealed partial class WorldView
                 throw new InvalidOperationException("Choose a combat level goal for these training settings.");
             if (goal.Mode != "note" && goal.Text is not null)
                 throw new InvalidOperationException("Use a checklist line for a reminder.");
+            if (goal.Mode != "kills" && (goal.Enemy is not null || goal.Measure is not null || goal.MinHit is not null ||
+                goal.Style is not null || goal.Stance is not null))
+                throw new InvalidOperationException("Choose an enemy goal to set combat restrictions.");
             switch (goal)
             {
+                case { Mode: "kills", Skill: null, TargetLevel: null, Item: null, Quantity: null,
+                    Rows: null, FromScratch: false, Technique: null }:
+                    EnemyTarget(lk.Data, goal.Request(request));
+                    break;
+                case { Mode: "drops", Skill: null, TargetLevel: null, Rows: null, Count: null,
+                    FromScratch: false, Technique: null }:
+                    ValidateDrop(goal.Request(request), selected);
+                    break;
                 case { Mode: "note", Skill: null, TargetLevel: null, Item: null, Quantity: null,
                     Rows: null, Count: null, FromScratch: false, Technique: null, Text.Length: > 0 }:
                     break;
@@ -190,7 +210,7 @@ internal sealed partial class WorldView
                     ValidateProduction(goal.Request(request), goal.Mode == "item");
                     break;
                 default:
-                    throw new InvalidOperationException($"Choose a checklist line, item, activity, Agility technique or skill level from 1 to {Planner.LevelCap}.");
+                    throw new InvalidOperationException($"Choose a checklist line, fight, combat drop, item, activity, Agility technique or skill level from 1 to {Planner.LevelCap}.");
             }
         }
         var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false, TrainWith = null, TrainAt = null, Hunting = null };
@@ -213,13 +233,21 @@ internal sealed partial class WorldView
         bool item = req.Mode == "item";
         if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
             return new(NoItemRun(w, req, true, [], "You already have enough."));
-        var rates = new WorldPlanRates(planner, req.RateSettings(), trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting };
+        bool isFight = req.Mode == "kills";
+        var rates = new WorldPlanRates(planner, req.RateSettings(), combatResupply: isFight && !req.FreeInputs, trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting };
         rates.OnSave(w);
         rates.Training.Cancellation = cancel;
         rates.Training.FreeInputs = req.FreeInputs;
         rates.Training.Progress = (entity, phase, done, total) =>
             report(new("", "training-" + phase, done, total, 0, 0, false, null, null, TrainingSkill: Skills.Name(entity)));
         rates.LootProgress = (phase, done, total) => report(new("", phase == "fighting" ? phase : "loot-gear", done, total, 0, 0, false, null, null));
+        if (isFight || req.Mode == "drops")
+        {
+            var fight = isFight ? new WorldGoal.Combat(EnemyTarget(lk.Data, req)) : null;
+            if (fight is not null)
+                rates.PrepareTask(w, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
+            return CombatGoal(w, rates, UpgradeSources(rates, forLevels: false, guild: true), req, fight, null, null, report, cancel);
+        }
         var shop = UpgradeSources(rates, forLevels: true, guild: true, level: req.Mode == "goal" ? req : null);
         return req.Mode == "goal" ? Goal(w, rates, shop, req, report, cancel)
             : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);
@@ -276,7 +304,10 @@ internal sealed partial class WorldView
         // A later obstacle does not prevent following a reachable prefix.
         // Never publish the comparison's tracker, even briefly.
         cancel.ThrowIfCancellationRequested();
-        bool tracking = chosen.Active is { } active && (chosen.List.Parts[chosen.List.Index].Note is not null
+        // A later estimate-only fight cannot supply a save counter on handoff.
+        // Leave the existing tracker in place for the whole preview.
+        bool trackable = chosen.List.Parts.All(p => p.Combat?.TrackingNote is null);
+        bool tracking = trackable && chosen.Active is { } active && (chosen.List.Parts[chosen.List.Index].Note is not null
             ? InstallTracking(StartNote(save, w, chosen.List, Reserved(w), 0), save, cancel)
             : Activate(save, active, cancel, chosen.List).Tracking);
         return chosen.Result with { Tracking = tracking, Rollouts = rollouts, Merge = merge };
@@ -351,7 +382,7 @@ internal sealed partial class WorldView
             string name = r.SkillName!;
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
                 at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping,
-                i < orders.Count ? orders[i].Goals : null, r.LevelChoice));
+                i < orders.Count ? orders[i].Goals : null, r.LevelChoice, Combat: r.Combat, Quantity: step.Mode == "drops" ? r.Quantity : null));
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -397,6 +428,7 @@ internal sealed partial class WorldView
         {
             Mode = legacy ? "goal" : "sequence", Reached = reached, OutOfReach = blocked,
             Next = opening.Next, BestWays = opening.BestWays, Upgrades = opening.Upgrades,
+            Combat = null, Kills = null, Quantity = null,
             BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
             Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
             LootForecast = loot, Parts = parts, Shopping = Shopping(parts),
@@ -408,6 +440,17 @@ internal sealed partial class WorldView
     private WorldPartDto NotRun(WorldPlanRequestDto req, WorldSnapshot world, double at)
     {
         const string reason = "An earlier goal is out of reach.";
+        if (req.Mode == "kills")
+        {
+            var enemy = EnemyRef(req.Enemy!);
+            var fight = new WorldGoal.Combat(EnemyTarget(lk.Data, req));
+            return new(WorldCombat.EnemyPrefix + enemy.Id, enemy.Name, enemy.Icon, 0, 0, at, null, null, false, reason, Combat: Describe(lk, fight));
+        }
+        if (req.Mode == "drops")
+        {
+            var loot = lk.Ref("Item", req.Item!);
+            return new(WorldCombat.DropPrefix + loot.Id, loot.Name, loot.Icon, 0, 0, at, null, null, false, reason, Quantity: req.Quantity);
+        }
         if (req.Mode == "item")
         {
             var item = lk.Ref("Item", req.Item!);
