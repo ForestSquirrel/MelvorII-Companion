@@ -11,6 +11,14 @@ export interface QueuedGoal {
   names: string[];
 }
 
+export function ChecklistInput({ text, onChange, next }: { text: string; onChange: (text: string) => void; next?: boolean }) {
+  return <label className="field field--inline" data-help="next.checklist">
+    <span className="field-label">Reminder</span>
+    <input className="input planner-note-input" aria-label={next ? "Next checklist line" : "Checklist line"}
+      placeholder="Something to do…" value={text} onChange={(e) => onChange(e.target.value)} />
+  </label>;
+}
+
 /** Follow-up goals share the main form's settings. Only the goal itself and
  * the decision to start from scratch belong to each entry. */
 export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
@@ -22,6 +30,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
 }) {
   const { lookup } = useGameData();
   const [kind, setKind] = useState<WorldSequenceGoal["mode"]>("goal");
+  const [note, setNote] = useState("");
   const [skill, setSkill] = useState("mining");
   const [training, setTraining] = useState<TrainingChoice>({});
   const [level, setLevel] = useState<number | "">();
@@ -35,6 +44,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
   const skillName = (key: string) => skills.find((s) => s.key === key)?.name ?? key;
   const describe = ({ step, names }: QueuedGoal) => {
     switch (step.mode) {
+      case "note": return "Checklist · " + step.text;
       case "goal": return skillName(step.skill) + " " + formatLevel(step.targetLevel)
         + (names.length ? " · " + names.join(" / ") : "") + (step.fromScratch ? " · from scratch" : "");
       case "item": return (step.fromScratch ? "Gain " : "Have ") + formatNumber(step.quantity) + " × " + (lookup(step.item, "Item")?.name ?? step.item);
@@ -43,6 +53,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
     }
   };
   const entry = (): WorldSequenceGoal | undefined => {
+    if (kind === "note") return note.trim() ? { mode: "note", text: note.trim() } : undefined;
     if (kind === "goal") {
       if (target && validCount(target) && target > current && target <= VIRTUAL_CAP && training.rows?.length !== 0)
         return { mode: kind, skill, targetLevel: target, rows: training.rows, fromScratch: training.fromScratch };
@@ -90,8 +101,9 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
           <option value="item">Get an item</option>
           <option value="actions">Do an action</option>
           <option value="technique">Agility technique</option>
+          <option value="note">Checklist line</option>
         </Select>
-        {kind === "goal" ? <>
+        {kind === "note" ? <ChecklistInput text={note} onChange={setNote} next /> : kind === "goal" ? <>
           <Select value={skill} onChange={(v) => { setSkill(String(v)); setLevel(undefined); setTraining({}); }} aria-label="Next goal skill" data-help="next.skill">
             {skills.map((s) => <option key={s.key} value={s.key}>{s.name} ({formatLevel(s.level)})</option>)}
           </Select>
@@ -110,8 +122,12 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
           </label>
         )}
         <button type="button" className="btn btn--ghost btn--small" data-help="next.addGoal" disabled={!add}
-          onClick={() => add && onChange([...goals, { step: add, names: kind === "goal" ? training.names ?? []
-            : kind === "actions" ? names : kind === "technique" && technique ? [technique.name] : [] }])}>
+          onClick={() => {
+            if (!add) return;
+            onChange([...goals, { step: add, names: kind === "goal" ? training.names ?? []
+              : kind === "actions" ? names : kind === "technique" && technique ? [technique.name] : [] }]);
+            if (kind === "note") setNote("");
+          }}>
           Add goal
         </button>
       </div>

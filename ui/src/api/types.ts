@@ -2211,6 +2211,7 @@ export interface WorldGoalSkill {
 }
 
 export type WorldSequenceGoal =
+  | { mode: "note"; text: string }
   | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean }
   | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
   | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
@@ -2230,6 +2231,8 @@ export interface WorldLevelChoice {
 
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  /** Untimed checklist text. Following waits for a manual confirmation. */
+  note?: string;
   levelChoice?: WorldLevelChoice;
   /** Original goal numbers that need this shared preparation step. */
   sharedFor?: number[];
@@ -2580,6 +2583,7 @@ export interface WorldListProgress {
     skillName: string;
     level: number;
     targetLevel: number;
+    note?: string;
     levelChoice?: WorldLevelChoice;
     production?: WorldProduction;
     sharedFor?: number[];
@@ -2588,6 +2592,8 @@ export interface WorldListProgress {
 }
 
 export interface WorldTrack {
+  /** Only the active checklist line can be marked done. Its text is in next. */
+  noteId?: string;
   levelChoice?: WorldLevelChoice;
   passive?: WorldPassive[];
   waitHours?: number;

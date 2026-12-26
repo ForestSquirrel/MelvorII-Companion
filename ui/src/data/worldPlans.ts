@@ -26,7 +26,7 @@ export interface TechniqueChoice {
   target: number | "";
 }
 
-export function techniqueGoal(choice: TechniqueChoice | undefined, scratch: boolean): WorldSequenceGoal | undefined {
+export function techniqueGoal(choice: TechniqueChoice | undefined, scratch: boolean): Extract<WorldSequenceGoal, { mode: "technique" }> | undefined {
   if (!choice?.target || !validCount(choice.target) || choice.target > choice.cap) return;
   return { mode: "technique", technique: choice.id, targetLevel: choice.target, fromScratch: scratch };
 }
@@ -288,7 +288,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   let differentLists = false;
   if (ra.sequence || rb.sequence) {
     const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify(
-      g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]
+      g.mode === "note" ? [g.mode, g.text.trim()]
+        : g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.mode, g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
         : g.mode === "technique" ? [g.mode, g.technique, g.targetLevel, !!g.fromScratch]
         : [g.mode, g.skill, g.targetLevel, [...new Set(g.rows)].sort(), !!g.fromScratch]));
@@ -327,7 +328,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     const changes = setupChanges(setup(sa[k]), setup(sb[k]));
     out.push(`Step ${k + 1} differs (${step(sa[k])} vs ${step(sb[k])}).`);
     if (changes.length) out.push(`Loadout changes for step ${k + 1} include ${changes.join(", ")}.`);
-  } else out.push("Same steps in the same order.");
+  } else if (!differentLists) out.push("Same steps in the same order.");
   const wa = new Set(a.result.why.map((c) => c.what));
   const wb = new Set(b.result.why.map((c) => c.what));
   for (const c of a.result.why) if (!wb.has(c.what)) out.push(`Only "${a.name}": ${c.what} (saves ${hours(c.savesHours)}).`);

@@ -9,7 +9,7 @@ namespace Melvor.Host;
 /// <summary>One ordered objective. Supply, luck, equipment and bank settings belong to the list.</summary>
 public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int? TargetLevel = null,
     string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false,
-    string? Technique = null)
+    string? Technique = null, string? Text = null)
 {
     internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
         new(Mode, Mode == "technique" && Skill is null ? "agility" : Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
@@ -72,6 +72,7 @@ internal sealed partial class WorldView
             for (int i = start; i < Parts.Count; i++)
             {
                 var part = Parts[i];
+                if (part.Note is not null) return i;
                 if (part.Production is { } work)
                 {
                     if (work.Technique is { } technique)
@@ -107,6 +108,8 @@ internal sealed partial class WorldView
         public WorldListProgressDto Progress(WorldSnapshot w, bool complete, WorldProductionDto? active) =>
             new(complete ? Parts.Count : Index + 1, Parts.Select((part, i) =>
             {
+                if (part.Note is not null)
+                    return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, Note: part.Note);
                 if (part.Production is { } work)
                 {
                     if (work.Technique is not null)
@@ -132,7 +135,7 @@ internal sealed partial class WorldView
             request.Enemy is not null || request.Kills is not null || request.Goals is not null || request.Hours is not null ||
             request.Count is not null || request.Item is not null || request.Quantity is not null ||
             !legacy && (request.Rows is not null || request.FromScratch))
-            throw new InvalidOperationException("Choose only levels, techniques, items and activities for a goal list.");
+            throw new InvalidOperationException("Choose levels, techniques, items, activities or checklist lines for a goal list.");
         WorldSequenceGoalDto[] goals;
         if (legacy)
         {
@@ -150,14 +153,21 @@ internal sealed partial class WorldView
                 request.Skill is not null || request.TargetLevel is not null)
                 throw new InvalidOperationException("Enter an ordered list of goals.");
             goals = [.. entries.Select(g => g is null ? throw new InvalidOperationException("Choose a goal.")
-                : g with { Rows = g.Rows?.ToArray() })];
+                : g with { Rows = g.Rows?.ToArray(), Text = g.Text?.Trim() })];
         }
         if (request.MergeShared && goals.Length < 2)
             throw new InvalidOperationException("Add a second goal to group shared supplies.");
         foreach (var goal in goals)
         {
+            if (goal.Mode != "note" && goal.Text is not null)
+                throw new InvalidOperationException("Use a checklist line for a reminder.");
             switch (goal)
             {
+                case { Mode: "note", Skill: null, TargetLevel: null, Item: null, Quantity: null,
+                    Rows: null, Count: null, FromScratch: false, Technique: null, Text.Length: > 0 }:
+                    break;
+                case { Mode: "note" }:
+                    throw new InvalidOperationException("Enter just the text of the checklist line.");
                 case { Mode: "goal", Skill: { } key, TargetLevel: >= 1 and <= Planner.LevelCap,
                     Item: null, Quantity: null, Count: null, Technique: null } when LevelEntity(key) is not null:
                     ValidateTraining(key, goal.Rows, goal.FromScratch);
@@ -168,7 +178,7 @@ internal sealed partial class WorldView
                     ValidateProduction(goal.Request(request), goal.Mode == "item");
                     break;
                 default:
-                    throw new InvalidOperationException($"Choose an item, an activity, an Agility technique or a skill level from 1 to {Planner.LevelCap}.");
+                    throw new InvalidOperationException($"Choose a checklist line, item, activity, Agility technique or skill level from 1 to {Planner.LevelCap}.");
             }
         }
         var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false };
@@ -226,6 +236,7 @@ internal sealed partial class WorldView
             if (!original.Reached || orders.Count == 0)
                 merge = new(false, original.BestHours, null, !original.Reached
                     ? "Resolve the blocked goal before grouping supplies."
+                    : goals.Any(g => g.Mode == "note") ? "No shared ingredients are needed before the first checklist line."
                     : "The goals have no ingredients to make together.");
             else
             {
@@ -253,7 +264,9 @@ internal sealed partial class WorldView
         // A later obstacle does not prevent following a reachable prefix.
         // Never publish the comparison's tracker, even briefly.
         cancel.ThrowIfCancellationRequested();
-        bool tracking = chosen.Active is { } active && Activate(save, active, cancel, chosen.List).Tracking;
+        bool tracking = chosen.Active is { } active && (chosen.List.Parts[chosen.List.Index].Note is not null
+            ? InstallTracking(StartNote(save, w, chosen.List, Reserved(w), 0), save, cancel)
+            : Activate(save, active, cancel, chosen.List).Tracking);
         return chosen.Result with { Tracking = tracking, Rollouts = rollouts, Merge = merge };
     }
 
@@ -288,6 +301,21 @@ internal sealed partial class WorldView
         for (int i = 0; i < goals.Length; i++)
         {
             cancel.ThrowIfCancellationRequested();
+            if (goals[i].Text is { } note)
+            {
+                // Manual steps may change the account. Don't move work past
+                // one to the front of a list, or infer completion from a save.
+                demand = null;
+                parts.Add(new("note", "Checklist", null, 0, 0, at, blocked is null ? 0 : null, blocked is null ? 0 : null,
+                    blocked is null, blocked is null ? null : "An earlier goal is out of reach.", Note: note));
+                if (active is null && blocked is null)
+                {
+                    index = i;
+                    active = NotePreview(w, note);
+                    first ??= active.Result;
+                }
+                continue;
+            }
             var step = goals[i].Request(req);
             if (blocked is not null)
             {
@@ -389,28 +417,29 @@ internal sealed partial class WorldView
     // starting stock. A later save may unlock it, or settle it outright.
     private sealed record PendingItem(ProductGoal Goal, double Found);
 
-    private Tracked? NextGoal(Tracked previous, SaveFile save, WorldSnapshot w, SyncReport finished, GoalList? resume)
+    private TrackedPlan? NextGoal(TrackedPlan previous, SaveFile save, WorldSnapshot w, int saves,
+        IReadOnlyList<Interrupt> interrupts, GoalList? resume, CancellationToken cancel = default)
     {
         var list = resume ?? previous.List;
-        if (list is null || resume is null && !previous.Tracker.Complete) return null;
-        var pending = resume is null ? previous.Pending : null;
+        if (list is null || resume is null && previous is Tracked { Tracker.Complete: false }) return null;
+        var pending = resume is null ? (previous as Paused)?.Pending : null;
         double found = pending is { Goal.Gain: true } ? Math.Max(0, pending.Goal.Found(w) - pending.Found) : 0;
         bool retry = pending is not null && (pending.Goal.Gain ? found : pending.Goal.Owned(w)) < pending.Goal.Quantity;
         int i = retry ? list.Index : list.Next(w);
         if (i == list.Parts.Count) return null;
+        var current = list with { Index = i, Drift = list.Drift + (previous is Tracked t ? t.Tracker.Drift.Count : 0) };
+        if (list.Parts[i].Note is not null) return StartNote(save, w, current, previous.Reserve, saves);
         var step = list.Request.Sequence![i].Request(list.Request);
         if (!retry) found = 0;
         if (found > 0) step = step with { Quantity = step.Quantity - checked((int)found) };
-        var plan = PlanPart(save, w, step, _ => { }, default, retry ? previous.SetAside : null);
-        int saves = previous.Status.Saves + 1;
-        var current = list with { Index = i, Drift = list.Drift + (previous.Pending is null ? previous.Tracker.Drift.Count : 0) };
+        var plan = PlanPart(save, w, step, _ => { }, cancel, retry ? previous.SetAside : null);
         if (plan.Path is not { } p || step.Mode == "item" && !plan.Result.Reached)
         {
             var item = new ProductGoal(step.Item!, list.Parts[i].Production!.Target, step.FromScratch);
             var info = plan.Result.Production! with { Target = item.Quantity, Done = item.Gain ? found : item.Owned(w) };
-            var waiting = new Tracked(previous.Tracker, previous.Rates, ProductGoal.Inventory, null, previous.Character, w.Time, 0)
+            var waiting = new Paused(previous.Character, w.Time)
             {
-                Reserve = previous.Reserve, List = current, Production = info,
+                Reserve = previous.Reserve, List = current,
                 Pending = retry ? pending : new(item, item.Found(w)),
                 SetAside = item.Gain ? retry ? previous.SetAside : w.Bank : null,
             };
@@ -425,7 +454,7 @@ internal sealed partial class WorldView
         var tracker = CreateTracker(p.Rates, p.Shop, p.Key, p.Goal, p.Policy, p.Options);
         var report = tracker.Adopt(Observation.Of(save, p.Start, p.Rates, Keys), p.Search.Steps, p.Search.Tree) with
         {
-            Replanned = true, Switched = true, Interrupts = finished.Interrupts,
+            Replanned = true, Switched = true, Interrupts = interrupts,
             Why = current.Description,
         };
         p.Rates.Retain(p.Start);
@@ -435,7 +464,7 @@ internal sealed partial class WorldView
             Production = found == 0 ? plan.Result.Production : plan.Result.Production! with
                 { Target = list.Parts[i].Production!.Target, Done = found },
         };
-        next.Status = StatusOf(next, report, saves, w);
+        next.Status = StatusOf(next, report, saves, w, cancel);
         return next;
     }
 }

@@ -167,6 +167,7 @@ export const api = {
   worldCombatTasks: (withTaskId?: string) =>
     request<WorldGuildTask[]>("/api/world/combat-tasks" + (withTaskId ? `?withTaskId=${encodeURIComponent(withTaskId)}` : "")),
   worldTrack: () => request<WorldTrack>("/api/world/track"),
+  worldNoteDone: (id: string) => request<WorldTrack>(`/api/world/track/note/${encodeURIComponent(id)}`, { method: "POST" }),
   worldTrackStop: () => request<void>("/api/world/track", { method: "DELETE" }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),
   planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),

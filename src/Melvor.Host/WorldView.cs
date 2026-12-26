@@ -51,7 +51,7 @@ public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<s
 /// <summary>Saved progress on an ordered plan. Position is one-based. Production goals use their own units.</summary>
 public sealed record WorldListProgressDto(int Position, IReadOnlyList<WorldTrackedGoalDto> Goals);
 public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Level, int TargetLevel, WorldProductionDto? Production = null,
-    IReadOnlyList<int>? SharedFor = null, bool Skipped = false, WorldLevelChoiceDto? LevelChoice = null);
+    IReadOnlyList<int>? SharedFor = null, bool Skipped = false, WorldLevelChoiceDto? LevelChoice = null, string? Note = null);
 
 /// <summary>Whole-list comparisons from the same save. A reason explains keeping the original order.</summary>
 public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? GroupedHours, string? Reason);
@@ -63,7 +63,7 @@ public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? 
 public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
     double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
     IReadOnlyList<PlanShoppingDto>? Shopping = null, IReadOnlyList<int>? SharedFor = null,
-    WorldLevelChoiceDto? LevelChoice = null);
+    WorldLevelChoiceDto? LevelChoice = null, string? Note = null);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -179,6 +179,8 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     double? TargetDrops = null, double? DropsDone = null)
 {
     public WorldLevelChoiceDto? LevelChoice { get; init; }
+    /// <summary>Present only while this particular checklist line awaits manual confirmation.</summary>
+    public Guid? NoteId { get; init; }
     public WorldListProgressDto? LevelList { get; init; }
     public WorldListProgressDto? Sequence { get; init; }
     public IReadOnlyList<PlanShoppingDto>? Shopping { get; init; }
@@ -216,29 +218,40 @@ internal sealed partial class WorldView
     private readonly string? driftLog;
     private readonly JobSlot<JobStatusDto<WorldPlanResultDto>> _job = new();
     private readonly Lock _gate = new();
-    private Tracked? _tracked;
+    private TrackedPlan? _tracked;
+
+    private abstract class TrackedPlan(Guid character, DateTime start)
+    {
+        public GoalList? List { get; init; }
+        public Guid Character { get; } = character;
+        public IReadOnlyDictionary<string, long>? Reserve { get; init; }
+        public IReadOnlyDictionary<string, Flow>? SetAside { get; init; }
+        public DateTime Seen { get; set; } = start;
+        public bool Observing { get; set; }
+        public WorldTrackDto Status { get; set; } = null!;
+    }
+
+    // Waiting for a source or a manual step has no simulated activity.
+    private sealed class Paused(Guid character, DateTime start) : TrackedPlan(character, start)
+    {
+        public PendingItem? Pending { get; init; }
+        public bool Advancing { get; set; }
+    }
 
     private sealed class Tracked(PlanTracker tracker, WorldPlanRates rates, string skill, int? target, Guid character, DateTime start, double hours)
+        : TrackedPlan(character, start)
     {
         public PlanTracker Tracker { get; } = tracker;
-        public GoalList? List { get; init; }
-        public PendingItem? Pending { get; init; }
         public WorldPlanRates Rates { get; } = rates;
         public string Skill { get; } = skill;
         public int? Target { get; } = target;
         public double? ReferenceLevel { get; init; }
-        public Guid Character { get; } = character;
         public DateTime Start { get; } = start;
         public double StartHours { get; } = hours;
         public WorldProductionDto? Production { get; init; }
         public WorldLevelChoiceDto? LevelChoice { get; init; }
         public ProductGoal? Product { get; init; }
-        public IReadOnlyDictionary<string, Flow>? SetAside { get; init; }
-        public IReadOnlyDictionary<string, long>? Reserve { get; init; }
         public IReadOnlyList<WorldPairGoalDto>? PairGoals { get; init; }
-        public DateTime Seen { get; set; } = start;
-        public bool Observing { get; set; }
-        public WorldTrackDto Status { get; set; } = null!;
     }
 
     public WorldView(Lookups lk, SaveWatcher? watcher, CalcView calc, PlannerView planner, MasteryView mastery, string? driftLog)
@@ -968,10 +981,15 @@ internal sealed partial class WorldView
             ReferenceLevel = double.IsFinite(reviewHours) && goal is WorldGoal.Xp xp ? Math.Round(EffectiveLevel.Of(xp.Total), 1) : null,
         };
         t.Status = StatusOf(t, first, 0, list is not null && setAside is not null ? Now(save, keep: t.Reserve) : world, cancel);
+        return InstallTracking(t, save, cancel);
+    }
+
+    private bool InstallTracking(TrackedPlan t, SaveFile save, CancellationToken cancel, TrackedPlan? expected = null)
+    {
         lock (_gate)
         {
             cancel.ThrowIfCancellationRequested();
-            if (watcher?.Current?.Header.Uuid != t.Character) return false;
+            if (watcher?.Current?.Header.Uuid != t.Character || expected is not null && _tracked != expected) return false;
             _tracked = t;
         }
         // A loadout search can take longer than the interval between saves.
@@ -1073,7 +1091,7 @@ internal sealed partial class WorldView
         }
     }
 
-    private void ObserveLatest(Tracked t)
+    private void ObserveLatest(TrackedPlan t)
     {
         while (true)
         {
@@ -1091,7 +1109,7 @@ internal sealed partial class WorldView
 
             // The UI can keep reading the last complete report while the
             // worker updates its private tracker or plans the following goal.
-            Tracked? next = null;
+            TrackedPlan? next = null;
             WorldTrackDto? status = null;
             if (save is not null)
             {
@@ -1101,26 +1119,32 @@ internal sealed partial class WorldView
                     var world = Available(full, t.SetAside);
                     if (world.Time > t.Seen)
                     {
-                        var resume = t.List?.SkipSupplies(full);
-                        SyncReport r;
-                        if (t.Pending is null && resume is null)
+                        int saves = t.Status.Saves + 1;
+                        if (t is Paused { Pending: null } note)
+                            status = PausedStatus(note, full, saves, complete: false);
+                        else if (t.List?.SkipSupplies(full) is { } resume)
                         {
-                            t.Rates.OnSave(world);
-                            r = t.Tracker.Observe(Observation.Of(save, world, t.Rates, Keys));
-                            t.Rates.Retain(world);
-                        }
-                        else r = new SyncReport(world.Time, 0, [], null, false, false, null, 0);
-                        next = NextGoal(t, save, full, r, resume);
-                        if (next is null)
-                        {
-                            status = resume is null ? StatusOf(t, r, t.Status.Saves + 1, full)
-                                : new WorldTrackDto(true, t.Skill, t.Status.SkillName, null, "done", "complete", null, 0,
+                            next = NextGoal(t, save, full, saves, [], resume);
+                            if (next is null)
+                                status = new WorldTrackDto(true, t.Status.Skill, t.Status.SkillName, null, "done", "complete", null, 0,
                                     null, world.Time.ToString("o"), [], false, false, "All goals reached on this save.",
-                                    t.Status.Saves + 1, t.Status.DriftEntries, driftLog)
+                                    saves, t.Status.DriftEntries, driftLog)
                                 {
                                     ReservedBank = Reserved(full), Sequence = resume.Progress(full, true, null),
                                 };
-                            t.Seen = world.Time;
+                        }
+                        else if (t is Tracked active)
+                        {
+                            active.Rates.OnSave(world);
+                            var r = active.Tracker.Observe(Observation.Of(save, world, active.Rates, Keys));
+                            active.Rates.Retain(world);
+                            next = NextGoal(t, save, full, saves, r.Interrupts, null);
+                            if (next is null) status = StatusOf(active, r, saves, full);
+                        }
+                        else if (t is Paused waiting)
+                        {
+                            next = NextGoal(t, save, full, saves, [], null);
+                            if (next is null) status = PausedStatus(waiting, full, saves, complete: true);
                         }
                     }
                 }
@@ -1135,7 +1159,11 @@ internal sealed partial class WorldView
                 // Starting or stopping a plan wins over this worker. A save
                 // arriving during a handoff belongs to the new goal.
                 if (t != _tracked) return;
-                if (status is not null) t.Status = status;
+                if (status is not null)
+                {
+                    t.Status = status;
+                    t.Seen = save!.Header.UtcTimestamp;
+                }
                 if (next is not null) _tracked = t = next;
                 t.Observing = t.Status.Status != "complete" && !ReferenceEquals(watcher?.Current, save);
                 if (!t.Observing) return;
@@ -1151,19 +1179,6 @@ internal sealed partial class WorldView
 
     private WorldTrackDto StatusOf(Tracked t, SyncReport r, int saves, WorldSnapshot world, CancellationToken cancel = default)
     {
-        // A waiting item has no route of its own. If a save satisfied it
-        // and every remaining goal, retire the waiting report without
-        // importing counters or drop chances from the preceding activity.
-        if (t.Pending is not null)
-        {
-            var completed = t.Production! with { Done = t.Pending.Goal.Quantity };
-            return t.Status with
-            {
-                Status = "complete", PlanHours = 0, LastSave = r.At.ToString("o"), Saves = saves,
-                Replanned = false, Switched = false, Why = null, ReservedBank = Reserved(world),
-                Production = completed, Sequence = t.List!.Progress(world, true, completed),
-            };
-        }
         double? expected = null, ahead = null;
         string status = "on plan";
         if (t.Tracker.Complete) status = "complete";
@@ -1222,7 +1237,7 @@ internal sealed partial class WorldView
         return new WorldTrackDto(true, t.Skill, name, t.Target, r.Next, status, ahead, double.IsFinite(r.PlanHours) ? r.PlanHours : null,
             expected is { } x && double.IsFinite(x) ? x : null, saves == 0 ? null : r.At.ToString("o"),
             [.. r.Interrupts.Where(i => i.Kind != InterruptKind.Resync).Select(i => new WorldInterruptDto(i.Kind.ToString(), i.Hours, i.What, i.Predicted, i.Observed))],
-            r.Replanned, r.Switched, r.Why, saves, (t.List?.Drift ?? 0) + (t.Pending is null ? t.Tracker.Drift.Count : 0), driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone,
+            r.Replanned, r.Switched, r.Why, saves, (t.List?.Drift ?? 0) + t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone,
             t.Tracker.TargetDrops, t.Tracker.DropsDone)
         {
             ReferenceLevel = t.ReferenceLevel, LevelChoice = t.LevelChoice,
