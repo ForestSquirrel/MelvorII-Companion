@@ -2,6 +2,7 @@ using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
+using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -71,7 +72,7 @@ internal sealed partial class WorldView
         var sources = new List<Source>();
         var ways = new List<WorldAltDto>();
         WorldProductionDto info;
-        if (task is not null)
+        if (task is not null && !item)
         {
             info = TaskInfo(task);
             var objective = task.Goal(world);
@@ -81,8 +82,10 @@ internal sealed partial class WorldView
         }
         else if (item)
         {
-            info = ItemInfo(world, req);
-            var product = new ProductGoal(req.Item!, info.Target, info.FromScratch);
+            info = task is null ? ItemInfo(world, req) : TaskInfo(task);
+            var product = new ProductGoal(req.Item!, info.Target, info.FromScratch) { Equip = task?.Equipment?.Target };
+            if (product.Equip is { } equip && equip.Ready(world))
+                return ReadyToEquip(save, world, rates, req, task!, product, equip, cancel);
             var keys = Keys;
             if (req.CombatSuppliers && planner.CombatDropItems.Contains(product.Item))
                 keys.Add(WorldCombat.DropPrefix + product.Item);
@@ -107,7 +110,11 @@ internal sealed partial class WorldView
                 if (r.Available) sources.Add(new Source(ProductGoal.Inventory, product with { Recipe = r.Key }, [], r));
                 else ways.Add(new WorldAltDto("row", r.Key, r.Name, null, null, null, r.Why));
             if (sources.Count == 0)
-                return NoItemRun(world, req, false, ways, NoSource(product.Item, req.CombatSuppliers));
+            {
+                string why = NoSource(product.Item, req.CombatSuppliers, world, ways);
+                return task is null ? NoItemRun(world, req, false, ways, why)
+                    : NoTaskRun(world, task, false, why) with { BestWays = ways };
+            }
         }
         else
         {
@@ -165,13 +172,33 @@ internal sealed partial class WorldView
         cancel.ThrowIfCancellationRequested();
         bool tracking = reached && Follow(save, world, rates, winner.Upgrades, key, goal, null, winner.Policy,
             winner.Options, s.Steps, cancel, s.Tree, production: info, setAside: held);
+        var steps = incomplete ? [] : Stretches(timeline, key, production: goal);
+        if (reached && task?.Equipment is { Target: var target })
+            steps.Add(EquipmentStep(target, timeline.End, timeline.Hours));
         return new WorldPlanResultDto(task is not null ? "skilltask" : item ? "item" : "actions", key, name?.Name ?? Skills.Name(EntityOf(key)!),
             item ? name!.Icon : Skills.Icon(EntityOf(key)!), null, null, null, double.IsFinite(baseline) ? baseline : null,
             reached ? best : null, reached && double.IsFinite(baseline) ? Math.Max(0, baseline - best) : 0, reached,
-            reached ? NextOf(timeline, key, production: goal) : null, incomplete ? [] : Stretches(timeline, key, production: goal), incomplete ? [] : Why(s.Choices),
+            reached ? NextOf(timeline, key, production: goal) : null, steps, incomplete ? [] : Why(s.Choices),
             ways, Alts(winner.Alternatives, best, "buy"), blocked,
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
             null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), tracking, Production: info, LootForecast: LootOutlook(s));
+    }
+
+    private static WorldStretchDto EquipmentStep(GuildEquipment target, WorldSnapshot w, double at) =>
+        new(at, at, "equip", target.Item, target.Instruction(w), 0, 0, 0, true);
+
+    private WorldPlanResultDto ReadyToEquip(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
+        SkillTask task, ProductGoal goal, GuildEquipment target, CancellationToken cancel)
+    {
+        var opts = Options(rates, req, TimeSpan.FromSeconds(3));
+        bool following = Follow(save, world, rates, new AnyUpgrades(), ProductGoal.Inventory, goal, null,
+            new ProductionPolicy(opts.Loop.IsFree, goal), opts, [], cancel, production: TaskInfo(task));
+        return NoTaskRun(world, task, true, "") with
+        {
+            Skill = ProductGoal.Inventory, SkillName = target.Name, SkillIcon = task.Info.EquipItem!.Icon,
+            Next = new WorldNextDto("equip", target.Label, 0, "Following checks the next save for the equip action."),
+            Stretches = [EquipmentStep(target, world, 0)], Tracking = following,
+        };
     }
 
     private Route TrySource(Source source, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop,
@@ -189,7 +216,7 @@ internal sealed partial class WorldView
         (s, alts) = HorizonSearch.CompareLoot(s, alts, w, rates, shop, key, goal, policy, opts);
         string? blocked = double.IsFinite(s.BestScore) ? null : s.Tree is { LootIncomplete: true } ? LootLimit
             : s.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of routes finish with these supplies."
-            : recipe is not null ? "Check required items, currency and purchase limits."
+            : recipe is not null ? MissingRecipe(recipe, s.Best.End, rates, opts.Loop.IsFree)
             : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
             : goal.Work is { } work && !rows.Any(r => r.Unlocked && work.Rate(r) > 0) ?
                 $"The available activities earn no {work.Measure switch { GuildMeasure.Preserved => "preservation", GuildMeasure.Instant => "instant cut", GuildMeasure.Skipped => "step skip", _ => "task" }} credit with this setup."
@@ -225,9 +252,58 @@ internal sealed partial class WorldView
         return $"This route runs short of materials. Check {string.Join(", ", inputs.Select(Explain))}.";
     }
 
-    private string NoSource(string item, bool combat) => !combat && planner.CombatDropItems.Contains(item)
-        ? "No selected source supplies enough. Include combat or try Combat drops."
-        : "No available activity, purchase, container or upgrade supplies enough. Farming and Ranching are not yet planned as sources.";
+    private string MissingRecipe(PlanRecipe recipe, WorldSnapshot w, IWorldRates rates, Func<string, bool>? free)
+    {
+        foreach (var (id, price) in recipe.Currencies)
+            if (Value(w.Currencies, id) + 1e-9 < price)
+                return $"{recipe.Name} needs {price:N0} {lk.NameOf("Currency", id)} per use. You have {Value(w.Currencies, id):N0} left.";
+        var shortfalls = recipe.Costs.Where(kv => free?.Invoke(kv.Key) != true && w.Stock(kv.Key) + 1e-9 < kv.Value)
+            .Take(4).Select(kv => Explain(kv.Key)).ToList();
+        return shortfalls.Count > 0 ? $"This step still needs {string.Join(", ", shortfalls)}."
+            : "Check required items, currency and purchase limits.";
+
+        string Explain(string id)
+        {
+            string name = ItemName(id);
+            var sources = lk.Index.SourcesOf(id).ToList();
+            if (sources.Count > 0 && sources.All(e => e.SourceType == "Dungeon"))
+                return $"{name} (dungeon reward from {lk.NameOf("Dungeon", sources[0].SourceId)}, dungeon runs are not planned yet)";
+            if (sources.Any(e => e.SourceType == "ThievingRecipe"))
+            {
+                var thieves = new ProductGoal(id, 1).Rows(rates, w, WorldSims.Thieving);
+                if (thieves.All(r => !r.Unlocked) && thieves.MinBy(r => r.LevelRequired) is { } first)
+                    return $"{name} ({first.Name} needs {first.Requirement ?? $"Thieving {first.LevelRequired}"})";
+            }
+            return name;
+        }
+    }
+
+    private string NoSource(string item, bool combat, WorldSnapshot? world = null, List<WorldAltDto>? ways = null)
+    {
+        if (!combat && planner.CombatDropItems.Contains(item)) return "No selected source supplies enough. Include combat or try Combat drops.";
+        if (world is not null && ways is not null)
+        {
+            // Only explain access here when the source search found no playable rows.
+            if (combat)
+            {
+                var state = world.State(lk.Data);
+                foreach (var id in lk.Index.SourcesOf(item).Where(e => e.SourceType == "Enemy").Select(e => e.SourceId).Distinct())
+                {
+                    var areas = lk.Locations.LootAreasOf(id);
+                    if (areas.Count == 0) continue;
+                    string name = lk.NameOf("Enemy", id);
+                    string reason = areas.Any(a => QuestPlanner.ObjectDoable(a, state))
+                        ? $"No {ItemName(item)} from {name} with the current combat setup. Check your gear and attack style."
+                        : lk.Skills.DescribeRequirements(areas[0]) is { } need
+                            ? $"{name} in {areas[0].DisplayName} requires {need}." : $"No accessible area for {name}.";
+                    ways.Add(new WorldAltDto("row", WorldCombat.EnemyPrefix + id, name + " · Combat", null, null, null, reason));
+                }
+            }
+            var reasons = ways.Select(w => w.Reason).OfType<string>().Distinct().Take(2).ToList();
+            if (reasons.Count > 0) return string.Join(" ", reasons);
+        }
+        return "No available activity, purchase, container or upgrade supplies enough. Farming and Ranching are not yet planned as sources.";
+    }
 
     private static string SourceLabel(string key, string name) =>
         $"{name} · {(WorldCombat.DropOf(key) is not null ? "Combat" : Skills.Name(EntityOf(key)!))}";

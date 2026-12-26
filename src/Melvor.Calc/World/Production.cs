@@ -13,7 +13,10 @@ public sealed record ProductGoal(string Item, double Quantity, bool Gain = false
     public const string Inventory = "inventory";
     public const string BankEntity = "MelvorBase:Bank";
 
-    public double Owned(WorldSnapshot w) => Math.Max(0, w.Bank.GetValueOrDefault(Item).Value);
+    /// <summary>For a Guild trigger the timed part ends when a copy is available. The next save must confirm the equip.</summary>
+    public GuildEquipment? Equip { get; init; }
+
+    public double Owned(WorldSnapshot w) => Equip?.Ready(w) == true ? 1 : Math.Max(0, w.Bank.GetValueOrDefault(Item).Value);
 
     public double Found(WorldSnapshot w) =>
         w.Statistics.GetValueOrDefault(BankEntity + "ItemFound" + WorldSnapshot.StatisticKeySeparator + Item);
@@ -31,9 +34,9 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
     {
         double Rate(PlanRow row) => row.Unlocked && row.ActionsPerHour > 0
             ? product?.Rate(row, free) ?? work?.Rate(row) ?? row.ActionsPerHour : 0;
-        double Price(PlanRow row, double rate, double fastest, bool firstAvailable = false)
+        double Price(PlanRow row, double rate, double fastest, bool firstAvailable = false, bool oneAction = false)
         {
-            double hours = c.AmountLeft / rate;
+            double hours = oneAction ? 1 / row.ActionsPerHour : c.AmountLeft / rate;
             if (c.WholeActions) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
             if (hours >= fastest) return double.PositiveInfinity;
             double total = hours;
@@ -73,7 +76,10 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
             if (!(rate > 0)) continue;
             double total = Price(row, rate, fastest);
             if (total < fastest) { best = row; fastest = total; }
-            else if (best is null && rate > partialRate && RunnablePolicy.CanRun(row, c.World, free, c.WholeActions))
+            // The chosen food can run out before the last kill. When no full
+            // route is priced, allow another meal after a funded first fight.
+            else if (best is null && rate > partialRate && (RunnablePolicy.CanRun(row, c.World, free, c.WholeActions)
+                || c.WholeActions && row.Eats is not null && double.IsFinite(Price(row, rate, fastest, oneAction: true))))
             {
                 partial = row;
                 partialRate = rate;

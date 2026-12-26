@@ -26,6 +26,29 @@ public enum GuildMeasure
 }
 
 /// <summary>
+/// A successful equip sets the Guild flag. Owning the item lets the player
+/// perform that action, even if they must first retrieve it from a loadout.
+/// </summary>
+public sealed record GuildEquipment(string TaskId, string Item, string Name, string Slot, string? Toolbelt)
+{
+    public bool Complete(WorldSnapshot w) => w.GuildTasks.GetValueOrDefault(TaskId)?.TriggerMet == true;
+
+    private bool Wearing(WorldSnapshot w) => Toolbelt is null
+        ? w.Worn.Values.Any(s => !s.IsOccupied && s.Item == Item && s.Quantity > 0)
+        : w.Toolbelts.TryGetValue(Toolbelt, out var tools) && tools.Values.Any(s => s.Item == Item && s.Quantity > 0);
+
+    public bool Ready(WorldSnapshot w) => w.Stock(Item) >= 1 || Wearing(w)
+        || Toolbelt is null && w.StoredGear.GetValueOrDefault(Item) > 0;
+
+    public string Label => $"{Name} ({Slot})";
+    public string Instruction(WorldSnapshot w) => Wearing(w)
+        ? $"Unequip and re-equip {Label}"
+        : Toolbelt is null && w.Stock(Item) < 1 && w.StoredGear.GetValueOrDefault(Item) > 0
+            ? $"Switch to the loadout with {Name}, then unequip and re-equip it ({Slot})"
+            : $"Equip {Label}";
+}
+
+/// <summary>
 /// A single configured Guild task. Guild counters and keyed statistics are absolute on
 /// each save. The event loop estimates the remaining amount from qualifying actions only.
 /// </summary>

@@ -340,21 +340,19 @@ public static class EventLoop
         }
 
         /// <summary>
-        /// A fight with its food as an input: a free food when there is one; else the food it eats now while any is left; else
-        /// the bank's food with the most HP in stock
-        /// among those that last an hour or more (any, when none does), no switching food every few minutes; else, with
-        /// suppliers, the food with the fewest hours per HP to make; else the fight's own food (missing: the fight waits for it).
+        /// Keep the current food while it can pay for another action. Otherwise use the largest stocked
+        /// HP total, followed by the cheapest food to make. Free food takes priority over both.
         /// </summary>
         private PlanRow Fed(PlanRow r)
         {
             if (r.Eats is not { PerHour: > 0 } need) return r;
             var foods = _foods ??= Rates.Foods().Where(f => f.Hp > 0 && double.IsFinite(f.Hp)).ToList();
             PlanFood? pick = foods.Where(f => _isFree(f.ItemId)).MaxBy(f => f.Hp);
-            // The food the fight eats now, while there is any left.
+            // A whole kill can require several servings.
             if (pick is null && Row is { Eats: not null } cur && cur.RowId == r.RowId)
-                pick = foods.FirstOrDefault(f => cur.Costs.ContainsKey(f.ItemId) && !r.Costs.ContainsKey(f.ItemId) && Value(S.Bank, f.ItemId) > 1e-9);
-            // The largest stocked HP stack lasts longest whether any stack covers an hour or none does.
-            pick ??= Meal(foods);
+                pick = foods.FirstOrDefault(f => cur.Costs.ContainsKey(f.ItemId) && !r.Costs.ContainsKey(f.ItemId)
+                    && HasInput(S, f.ItemId, need.PerHour / f.Hp, r.ActionsPerHour, O.WholeActions));
+            pick ??= Meal(foods, need.PerHour, r.ActionsPerHour);
             if (pick is null && need.Food is { } own && need.FoodItemHp > 0) pick = new PlanFood(own, need.FoodItemHp);
             if (pick is null) return r with { Unlocked = false };
             var costs = new Dictionary<string, double>(r.Costs, StringComparer.Ordinal);
@@ -362,26 +360,43 @@ public static class EventLoop
             return r with { Costs = costs };
         }
 
-        // Pricing several possible fights at a decision asks for exactly the
-        // same food. A different snapshot (even at the same time) or a fork
-        // with different rates must re-evaluate the choice.
-        private (WorldSnapshot? World, IWorldRates? Rates, PlanFood? Choice) _meal;
+        // Fights at the same decision share a bank and a menu. How many
+        // servings they need for the next kill depends on the enemy.
+        private (WorldSnapshot? World, IWorldRates? Rates, PlanFood? Stack, PlanFood? Cook, bool Priced) _meal;
 
-        private PlanFood? Meal(IReadOnlyList<PlanFood> foods)
+        private PlanFood? Meal(IReadOnlyList<PlanFood> foods, double hpPerHour, double actionsPerHour)
         {
-            if (ReferenceEquals(_meal.World, S) && ReferenceEquals(_meal.Rates, Rates)) return _meal.Choice;
-            PlanFood? pick = null;
-            double largest = 0;
-            foreach (var f in foods)
+            if (!ReferenceEquals(_meal.World, S) || !ReferenceEquals(_meal.Rates, Rates))
             {
-                double hp = Value(S.Bank, f.ItemId) * f.Hp;
-                if (hp < f.Hp || hp <= largest) continue;
-                largest = hp;
-                pick = f;
+                _meal = (S, Rates, null, null, false);
+                double largest = 0;
+                foreach (var f in foods)
+                {
+                    double hp = Value(S.Bank, f.ItemId) * f.Hp;
+                    if (hp < f.Hp || hp <= largest) continue;
+                    largest = hp;
+                    _meal.Stack = f;
+                }
             }
-            if (pick is null && O.HasSuppliers) pick = FoodToMake(foods);
-            _meal = (S, Rates, pick);
-            return pick;
+            if (!O.HasSuppliers || _meal.Stack is { } held &&
+                HasInput(S, held.ItemId, hpPerHour / held.Hp, actionsPerHour, O.WholeActions)) return _meal.Stack;
+            if (!_meal.Priced) (_meal.Cook, _meal.Priced) = (FoodToMake(foods), true);
+            if (!O.WholeActions || !(actionsPerHour > 0) || _meal.Cook is not { } cook)
+                return _meal.Cook ?? _meal.Stack;
+
+            // The fastest food per HP can use an ingredient that runs out
+            // before a single kill. Check the actual order before committing.
+            var prices = new Prices();
+            double? Price(PlanFood f)
+            {
+                double gap = hpPerHour / actionsPerHour / f.Hp - S.Stock(f.ItemId);
+                return gap <= 1e-9 ? 0 : UnitHours(f.ItemId, prices, false, quantity: gap) * gap;
+            }
+            if (Price(cook) is not null) return cook;
+            double best = double.PositiveInfinity;
+            foreach (var food in foods)
+                if (Price(food) is { } hours && hours < best) (cook, best) = (food, hours);
+            return cook;
         }
 
         private readonly record struct FoodCheck(string Item, double Need, bool Currency = false, bool Whole = false)
@@ -412,28 +427,12 @@ public static class EventLoop
                     return known.Pick;
                 }
 
-            var memo = new Prices();
+            var memo = new Prices { Checks = levels is null ? null : [] };
             var pick = foods.Select(f => (Food: f, H: UnitHours(f.ItemId, memo, false))).Where(t => t.H is > 0)
                 .OrderBy(t => t.H!.Value / t.Food.Hp).Select(t => t.Food).FirstOrDefault();
             if (levels is null) return pick;
-            var checks = new HashSet<FoodCheck>();
-            foreach (var (item, _, _) in memo.Keys)
-            {
-                foreach (var (row, _) in Producers(item, false))
-                {
-                    foreach (var (id, use) in row.Costs)
-                        if (use > 0) checks.Add(O.WholeActions && row.ActionsPerHour > 0
-                            ? new(id, use / row.ActionsPerHour, Whole: true) : new(id, 0));
-                    if (row.Meal is { KeepOne: true, Item: { } meal }) checks.Add(new(meal, 1, Whole: true));
-                }
-                foreach (var recipe in Rates.Recipes(item, S))
-                {
-                    foreach (var (id, q) in recipe.Costs) if (q > 0) checks.Add(new(id, q));
-                    foreach (var (id, q) in recipe.Currencies) if (q > 0) checks.Add(new(id, q, Currency: true));
-                }
-            }
             if (_foodPrices.Count >= 4) _foodPrices.RemoveAt(_foodPrices.Count - 1);
-            _foodPrices.Insert(0, new FoodPrice(levels, pick, [.. checks.Select(c => (c, c.Have(S)))]));
+            _foodPrices.Insert(0, new FoodPrice(levels, pick, [.. memo.Checks!.Select(c => (c, c.Have(S)))]));
             return pick;
         }
 
@@ -502,6 +501,9 @@ public static class EventLoop
         private sealed class Prices : Dictionary<(string Item, bool Fights, double Quantity), double?>
         {
             public bool FirstAvailable { get; init; }
+            // Nested prices are specific to their chain, but a change in those
+            // ingredients or shop costs still invalidates the chosen meal.
+            public HashSet<FoodCheck>? Checks { get; init; }
             public Prices() { }
             public Prices(Prices pending) : base(pending) { }
         }
@@ -521,6 +523,13 @@ public static class EventLoop
             // remaining depth. Only root requests have the same constraints.
             bool cache = depth == 0;
             if (cache && memo.TryGetValue(key, out var known)) return known;
+            // Even a shop order we cannot afford yet may become available.
+            if (memo.Checks is { } checks)
+                foreach (var recipe in Rates.Recipes(item, S))
+                {
+                    foreach (var (id, q) in recipe.Costs) if (q > 0) checks.Add(new(id, q));
+                    foreach (var (id, q) in recipe.Currencies) if (q > 0) checks.Add(new(id, q, Currency: true));
+                }
             // A recipe the bank and currencies pay for now: no time.
             if (RecipeFor(item) is { } ready && (quantity <= 0 || Math.Floor(Affordable(ready)) * ready.Gives[item] >= quantity))
             {
@@ -570,6 +579,7 @@ public static class EventLoop
             double budget = quantity > 0 ? best * quantity : double.PositiveInfinity;
             if (work >= budget) return null;
             double hours = work;
+            if (r.Meal is { KeepOne: true, Item: { } kept }) memo.Checks?.Add(new(kept, 1, Whole: true));
             if (MissingMeal(r, S, _isFree) is { } meal)
             {
                 if (meal == item || UnitHours(meal, memo, fights, depth, quantity > 0 ? 1 : 0, budget - hours) is not { } price) return null;
@@ -579,6 +589,9 @@ public static class EventLoop
             foreach (var (id, perHour) in r.Costs)
             {
                 if (perHour <= 0 || _isFree(id)) continue;
+                memo.Checks?.Add(O.WholeActions && r.ActionsPerHour > 0
+                    ? new(id, perHour / r.ActionsPerHour, id == PrayerRules.Points, Whole: true)
+                    : new(id, 0, id == PrayerRules.Points));
                 double missing = quantity > 0
                     ? work * perHour - Math.Max(0, S.Stock(id))
                     : HasInput(S, id, perHour, r.ActionsPerHour, O.WholeActions) ? 0 : perHour;
@@ -667,6 +680,9 @@ public static class EventLoop
             double per = r.Gives[item], hours = 0;
             double budget = quantity > 0 ? best * quantity : double.PositiveInfinity;
             double uses = quantity > 0 ? Math.Max(1, Math.Ceiling(quantity / per - 1e-10)) : 1;
+            if (r.MaxUses < uses) return null;
+            foreach (var (id, cost) in r.Currencies)
+                if (cost > 0 && cost * uses > Value(S.Currencies, id)) return null;
             foreach (var (id, q) in r.Costs)
             {
                 if (q <= 0 || id == item || _isFree(id) || Value(S.Bank, id) >= q * uses) continue;
@@ -857,13 +873,23 @@ public static class EventLoop
                 if (fights) pending[(item, true, -1)] = default;
                 var memo = new Prices(pending);
                 double batch = Production ? qty - have : 0;
+                bool meal = batch > 0 && depth == 0 && want.Eats is not null && _foods?.Any(f => f.ItemId == item) == true;
+                double amount = batch;
                 PlanRow? by = null;
                 double byHours = double.PositiveInfinity;
                 foreach (var source in Producers(item, fights))
                 {
                     var r = source.Row;
                     if (r.RowId == row.RowId && r.Skill == row.Skill) continue;
-                    if (RowHours(source, item, memo, fights, tier, batch, byHours) is { } h && h < byHours) { by = r; byHours = h; }
+                    double order = meal ? MealBatch(source, batch, perAction - have) : batch;
+                    double? cost = RowHours(source, item, memo, fights, tier, order, byHours);
+                    // A nested ingredient can have a smaller budget than the meal.
+                    if (meal && cost is null && order > perAction - have && by is null)
+                    {
+                        order = perAction - have;
+                        cost = RowHours(source, item, memo, fights, tier, order, byHours);
+                    }
+                    if (cost is { } h && h < byHours) (by, byHours, amount) = (r, h, order);
                 }
                 // A recipe whose missing inputs are quicker to gather: gather those (the recipe is used at the next choice).
                 PlanRecipe? viaRecipe = null;
@@ -881,6 +907,7 @@ public static class EventLoop
                     needed = Math.Max(1, uses);
                     continue;
                 }
+                if (meal) qty = have + amount;
                 if (by is null) return real;
                 // How much: what the row needs up to its plan's next decision (the chosen row), or what the next row up the
                 // chain needs to make that; at least one action's worth.
@@ -893,6 +920,27 @@ public static class EventLoop
                 if (ShortOf(row, S, O, _isFree) is null) return row;
             }
             return real;
+        }
+
+        /// <summary>
+        /// Reprice a meal when an ingredient runs out. Only order supplies for
+        /// that many whole cooking actions, with enough to finish the next kill.
+        /// </summary>
+        private double MealBatch(Producer source, double batch, double minimum)
+        {
+            var (row, net) = source;
+            if (!(row.ActionsPerHour > 0)) return batch;
+            double count = Math.Ceiling(batch * row.ActionsPerHour / net - 1e-9);
+            foreach (var (id, use) in row.Costs)
+            {
+                if (!(use > 0) || _isFree(id)) continue;
+                double stock = S.Stock(id);
+                double available = Math.Floor(stock * row.ActionsPerHour / use + 1e-9);
+                if (available < 1 && RecipeFor(id) is { } recipe)
+                    available = Math.Floor((stock + Math.Floor(Affordable(recipe)) * recipe.Gives[id]) * row.ActionsPerHour / use + 1e-9);
+                if (available >= 1) count = Math.Min(count, available);
+            }
+            return Math.Min(batch, Math.Max(minimum, count * net / row.ActionsPerHour));
         }
 
         /// <summary>Hours the chosen row runs until its skill's next decision: a row unlocking, or the goal.</summary>

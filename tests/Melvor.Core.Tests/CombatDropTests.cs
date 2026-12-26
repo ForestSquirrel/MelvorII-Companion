@@ -357,4 +357,34 @@ public partial class CombatDropTests
         Assert.Equal("Gloves", back.Next);
         Assert.Equal(1, back.PlanHours, 6);
     }
+
+    [Theory]
+    [InlineData(2.25, 2, 200, 3, 0.25)]
+    [InlineData(7.8, 8, 800, 2, 3.8)]
+    public void Switch_food_when_the_last_stack_cannot_pay_for_one_more_whole_kill(
+        double pies, int fish, int hpPerHour, int kills, double left)
+    {
+        var fight = Bare with { FoodHp = new PlanFoodNeed(hpPerHour, "pie", 20) };
+        var run = Drops(new Rates(fight), Start(("pie", pies), ("fish", fish)), 2 * kills,
+            new LoopOptions { WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal(kills, run.Stretches.Sum(s => s.Actions), 8);
+        Assert.Equal(kills / 10d, run.Hours, 8);
+        Assert.Equal(left, run.End.Stock("pie"), 8);
+        Assert.Equal(0, run.End.Stock("fish"), 8);
+    }
+
+    [Fact]
+    public void Cook_a_different_food_when_no_bank_stack_lasts_a_whole_kill()
+    {
+        // The largest stack holds 70 HP. A kill needs 80 HP. Only pies can be made.
+        var fight = Bare with { FoodHp = new PlanFoodNeed(800, "fish", 10) };
+        var run = Drops(new Rates(fight), Start(("fish", 7), ("pie", 1)), 4,
+            new LoopOptions { Suppliers = ["cook"], WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal(["pie", "enemy:cow"], run.Merged().Select(s => s.RowId));
+        Assert.Equal(7, run.Stretches.First().Actions, 8);
+        Assert.Equal(0, run.End.Stock("pie"), 8);
+        Assert.Equal(7, run.End.Stock("fish"), 8);
+    }
 }

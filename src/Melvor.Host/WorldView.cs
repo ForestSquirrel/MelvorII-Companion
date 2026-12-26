@@ -250,15 +250,20 @@ internal sealed partial class WorldView
         if (string.Equals(req.Mode, "slayer", StringComparison.OrdinalIgnoreCase)) return StartSlayer(save, world, req);
         var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
         if (req.MasterId is not null && skillTask is null) throw new InvalidOperationException("Choose a Slayer goal to select a master.");
-        if (skillTask is { Info.Combat: true } && skillTask is not { Info.Key: "prayer", Work.Measure: GuildMeasure.Level })
+        if (skillTask is { Info.Combat: true, Equipment: null } && skillTask is not { Info.Key: "prayer", Work.Measure: GuildMeasure.Level })
             req = req with { CombatSuppliers = false };
-        if (skillTask is { Info.Key: "slayer" } slayer && slayer.Info.Progress < slayer.Info.Max)
+        if (skillTask is { Info.Key: "slayer", Equipment: null } slayer && slayer.Info.Progress < slayer.Info.Max)
             return StartSlayer(save, world, req, slayer);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
         bool item = string.Equals(req.Mode, "item", StringComparison.OrdinalIgnoreCase);
         bool production = item || string.Equals(req.Mode, "actions", StringComparison.OrdinalIgnoreCase);
         if (production) ValidateProduction(req, item);
-        if (skillTask is { Info.CombatItem: null } named)
+        if (skillTask?.Equipment is { Target: var equip })
+        {
+            production = item = true;
+            req = req with { Item = equip.Item, Quantity = 1, CombatSuppliers = req.CombatSuppliers && !equip.Ready(world) };
+        }
+        else if (skillTask is { Info.CombatItem: null } named)
         {
             production = named.Work!.Measure != GuildMeasure.Level;
             req = req with { Skill = named.Info.Key, TargetLevel = production ? null : (int)named.Info.Max };
@@ -290,6 +295,9 @@ internal sealed partial class WorldView
             if (skillTask is { } finishedSkill && finishedSkill.Info.Progress >= finishedSkill.Info.Max)
                 return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null,
                     NoTaskRun(world, finishedSkill, true, "Guild task already complete") with { SearchMs = clock.Elapsed.TotalMilliseconds });
+            if (skillTask is { Info.Unavailable: { } blocked })
+                return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null,
+                    NoTaskRun(world, skillTask, false, blocked) with { SearchMs = clock.Elapsed.TotalMilliseconds });
             if (pair is not null)
             {
                 var resultPair = PlanPair(save, world, req, pair, report, cancel);
@@ -305,7 +313,7 @@ internal sealed partial class WorldView
                     Combat: Describe(lk, finished.Goal), GuildTask: finished.Info);
                 return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null, done);
             }
-            if (item && !req.FromScratch && Value(world.Bank, req.Item!) >= req.Quantity!.Value)
+            if (item && skillTask is null && !req.FromScratch && Value(world.Bank, req.Item!) >= req.Quantity!.Value)
                 return new JobStatusDto<WorldPlanResultDto>("", "done", 3, 3, 1, 0, true, null,
                     NoItemRun(world, req, true, [], "You already have enough.") with { SearchMs = clock.Elapsed.TotalMilliseconds });
             // Training has its own search. Prayer supplies use a separate projection
@@ -328,7 +336,7 @@ internal sealed partial class WorldView
                 rates.PrepareTask(world, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
             var tools = new ToolbeltUpgrades(lk.Data);
             IUpgradeSource shop = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: fight is null && !drops),
-                new AstrologyUpgrades(lk.Data), skillTask is null || !production
+                new AstrologyUpgrades(lk.Data), skillTask is null || item || !production
                     ? new GuildUpgrades(lk.Data, rates, rates.UnitHours) : new AnyUpgrades());
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             var result = production ? Production(save, world, rates, shop, req, item, report, cancel, skillTask)
@@ -889,6 +897,7 @@ internal sealed partial class WorldView
         double? expected = null, ahead = null;
         string status = "on plan";
         if (t.Tracker.Complete) status = "complete";
+        else if (t.Tracker.ReadyToEquip) status = "ready to equip";
         else if (saves > 0)
         {
             expected = Math.Max(0, t.StartHours - (r.At - t.Start).TotalHours);
@@ -1004,6 +1013,7 @@ internal sealed partial class WorldView
         bool guild = key.StartsWith(WorldCombat.TaskPrefix, StringComparison.Ordinal);
         string until = end switch
         {
+            GoalReached when production is ProductGoal { Equip: { } gear } => $"you have {gear.Name} to equip",
             GoalReached => "the goal is reached",
             SlayerCompleted t => $"you finish {lk.Ref("SlayerMaster", t.Master).Name}’s assignment",
             TargetComplete when run.Reached && to >= run.Hours - 1e-9 => guild ? "both Guild tasks are complete" : "both goals are complete",

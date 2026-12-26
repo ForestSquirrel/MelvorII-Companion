@@ -512,4 +512,66 @@ public class ProductionTests
         Assert.Equal(1, run.Stretches.Single(s => s.RowId == "slow").Actions);
         Assert.Equal(3.7, run.Hours, 8);
     }
+
+    private sealed class LimitedKitchen(bool limitedFruit = false, double hpPerFight = 10, bool cache = true) : IWorldRates
+    {
+        public int TechniqueCap(string id) => 1;
+        public string? SkillEntity(string key) => key == "cook" ? key : Entity;
+        public string? SupplyLevels(WorldSnapshot w) => cache ? "fixed" : null;
+        public IReadOnlyList<PlanFood> Foods() => [new("pie", 10), new("fish", 10)];
+        public IReadOnlyList<PlanRecipe> Recipes(string id, WorldSnapshot w) => id == "spice"
+            ? [new("shop:spice", PlanRecipe.Shop, "Spice", new Dictionary<string, double> { [id] = 1 },
+                new Dictionary<string, double>(), new Dictionary<string, double> { ["gp"] = 100 },
+                true, null, null, new Dictionary<string, double>())] : [];
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => key == "cook"
+            ? [
+                Row("pie", 10, "pie", 10) with { Costs = limitedFruit
+                    ? new Dictionary<string, double> { ["spice"] = 10, ["fruit"] = 10 }
+                    : new Dictionary<string, double> { ["spice"] = 10 } },
+                Row("fish", 5, "fish", 5),
+            ]
+            : [Row("fight", 1, Product, 1) with { Eats = new(hpPerFight, "pie", 10) }];
+    }
+
+    [Theory]
+    [InlineData(235, 2)]
+    [InlineData(50, 0)]
+    [InlineData(700, 5)]
+    public void A_limited_shop_budget_can_cover_part_of_the_food_before_switching(int gp, int pies)
+    {
+        var start = Start with { Currencies = WorldSnapshot.Empty<Flow>().Add("gp", new Flow(gp)) };
+        var goal = new ProductGoal(Product, 5);
+        WorldRun Run(bool cache) => EventLoop.Run(start, new LimitedKitchen(cache: cache), Skill, goal,
+            new ProductionPolicy(product: goal), new LoopOptions { Suppliers = ["cook"], WholeActions = true });
+        var run = Run(true);
+        Assert.Equal(Run(false).End.Hash, run.End.Hash);
+        Assert.True(run.Reached);
+        Assert.Equal(5, run.End.Stock(Product));
+        Assert.Equal(5 + pies / 10d + (5 - pies) / 5d, run.Hours, 8);
+        Assert.Equal(gp - 100 * pies, run.End.Currencies["gp"].Value);
+        Assert.Equal(pies, run.Events.Select(e => e.Event).OfType<Converted>().Sum(c => c.Uses));
+        Assert.Equal(0, run.End.Stock("spice"), 8);
+        Assert.Equal(0, run.End.Stock("pie"), 8);
+        Assert.Equal(0, run.End.Stock("fish"), 8);
+    }
+
+    [Theory]
+    [InlineData(2, 10, 2)]
+    [InlineData(1, 20, 0)]
+    public void The_kitchen_only_buys_ingredients_for_servings_that_can_fund_a_fight(int fruit, int hp, int pies)
+    {
+        var start = Start with
+        {
+            Bank = Start.Bank.Add("fruit", new Flow(fruit)),
+            Currencies = WorldSnapshot.Empty<Flow>().Add("gp", new Flow(2000)),
+        };
+        var goal = new ProductGoal(Product, 5);
+        var run = EventLoop.Run(start, new LimitedKitchen(limitedFruit: true, hpPerFight: hp), Skill, goal,
+            new ProductionPolicy(product: goal), new LoopOptions { Suppliers = ["cook"], WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal(fruit - pies, run.End.Stock("fruit"), 8);
+        Assert.Equal(2000 - 100 * pies, run.End.Currencies["gp"].Value);
+        Assert.Equal(0, run.End.Stock("spice"), 8);
+        Assert.Equal(5 * hp / 10 - pies, run.Stretches.Sum(s => s.Costs.GetValueOrDefault("fish")), 8);
+    }
 }

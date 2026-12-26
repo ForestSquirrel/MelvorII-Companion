@@ -14,12 +14,16 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
 {
     public bool Combat => WorldCombat.IsTraining(Key);
     public ObjectRefDto? CombatItem { get; init; }
+    public ObjectRefDto? EquipItem { get; init; }
 }
 
 internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadOnlySet<string>? Rows = null)
 {
+    public WorldEquipment? Equipment { get; init; }
+
     public WorldGoal Goal(WorldSnapshot w, string? master = null)
     {
+        if (Equipment is { Target: var equip }) return new ProductGoal(equip.Item, 1) { Equip = equip };
         var work = Work ?? throw new InvalidOperationException(Info.Unavailable);
         double left = work.Left(w);
         return work.Measure switch
@@ -42,7 +46,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
 {
     private readonly Lazy<IReadOnlyDictionary<string, SkillTask>> _tasks = new(() => Build(lk, calc, mastery));
 
-    public bool Supports(string id) => _tasks.Value.TryGetValue(id, out var t) && t.Work is not null;
+    public bool Supports(string id) => _tasks.Value.TryGetValue(id, out var t) && (t.Work is not null || t.Equipment is not null);
 
     public IReadOnlyList<WorldSkillTaskDto> Unfinished(WorldSnapshot world, IWorldRates rates, IWorldRates baited)
     {
@@ -57,6 +61,11 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                 var info = task.Info;
                 var saved = infos[info.Id];
                 if (saved.Complete is true) continue;
+                if (task.Equipment is { } gear)
+                {
+                    result.Add(gear.Describe(lk, info, world));
+                    continue;
+                }
                 result.Add(info with
                 {
                     Progress = task.Work?.Read(world) ?? saved.GoalProgress ?? saved.ConditionProgress ?? 0,
@@ -95,13 +104,14 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     public SkillTask Resolve(WorldSnapshot world, WorldPlanRequestDto req)
     {
         if (req.TaskId is null || !_tasks.Value.TryGetValue(req.TaskId, out var task))
-            throw new InvalidOperationException("Choose a Guild task for skilling, levels, Slayer or combat loot.");
+            throw new InvalidOperationException("Choose a Guild task for skilling, levels, Slayer, loot or equipment.");
         if (req.SecondTaskId is not null || req.SecondFight is not null || req.Then is not null || req.Goals is not null ||
             (req.MasterId is not null && task.Work is not { Key: "slayer", Measure: GuildMeasure.Level }) ||
             req.Skill is not null || req.TargetLevel is not null || req.Item is not null || req.Quantity is not null ||
             req.Count is not null || req.Rows is not null || req.FromScratch || req.Enemy is not null || req.Kills is not null ||
             req.Measure is not null || req.MinHit is not null || req.Style is not null || req.Stance is not null || req.Hours is not null)
             throw new InvalidOperationException("The selected Guild task determines its own skill, activities, target and progress.");
+        if (task.Equipment is { } gear) return task with { Info = gear.Describe(lk, task.Info, world) };
         if (task.Work is not { } work) throw new InvalidOperationException(task.Info.Unavailable);
         return task with { Info = task.Info with { Progress = work.Read(world) } };
     }
@@ -124,7 +134,9 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             foreach (var task in tasks)
             {
                 // Combat event goals use the separate enemy / pairing catalogue.
-                if (combat && (!task.Json.TryGetProperty("ConditionGoal", out var condition) ||
+                bool equipment = task.Json.TryGetProperty("TriggerGoal", out var trigger) && trigger.ValueKind == JsonValueKind.Object
+                    && Str(trigger, "Type") == "MelvorBase:EquipmentItemEquipped";
+                if (combat && !equipment && (!task.Json.TryGetProperty("ConditionGoal", out var condition) ||
                     condition.ValueKind != JsonValueKind.Object ||
                     !SupportedCombatCondition(key, Str(condition, "Type")))) continue;
                 var info = new WorldSkillTaskDto(task.Id, key, skillRef,
@@ -161,10 +173,11 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         var parts = new[] { "Goal", "ConditionGoal", "TriggerGoal" }
             .Where(k => task.TryGetProperty(k, out var p) && p.ValueKind == JsonValueKind.Object).ToList();
         if (parts.Count != 1) return Blocked("This task has several requirements. Check each one in Mastery.");
-        if (parts[0] == "TriggerGoal") return Blocked("Equip the item in the game to trigger this task. Owning it alone gives no credit.");
         var main = task.GetProperty(parts[0]);
         if (!main.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object || Str(main, "Type") is not { } type)
             return Blocked("This task has no configured counter.");
+        if (parts[0] == "TriggerGoal")
+            return WorldEquipment.Compile(lk, info, type, d) ?? Blocked("This trigger has requirements the planner cannot verify.");
         if (d.TryGetProperty("Conditions", out var extra) && extra.ValueKind != JsonValueKind.Null ||
             d.TryGetProperty("Component", out var c) && Str(c, "Entity") != info.Skill.Id)
             return Blocked("This task has additional conditions the planner cannot verify.");

@@ -692,8 +692,9 @@ public class WorldViewTests(ITestOutputHelper output)
             var option = tasks[t.TaskId];
             Assert.Equal(t.BasePoints, option.Points);
             if (option.Unavailable is not null) continue;
-            Assert.Equal(t.GoalMax ?? t.ConditionMax, option.Max);
-            Assert.Equal(Math.Min(option.Max, t.GoalProgress ?? t.ConditionProgress ?? 0), option.Progress);
+            Assert.Equal(t.HasTrigger ? 1 : t.GoalMax ?? t.ConditionMax, option.Max);
+            Assert.Equal(t.HasTrigger ? t.TriggerMet ? 1 : 0 : Math.Min(option.Max, t.GoalProgress ?? t.ConditionProgress ?? 0), option.Progress);
+            Assert.Equal(t.HasTrigger, option.EquipItem is not null);
         }
 
         // Entries and equipment move as the player plays. Exercise a reachable
@@ -781,5 +782,134 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.Contains(bait, plannedBait.Rows(world, key).Single(r => r.RowId == chicken).Costs.Keys);
         var off = ProgressCheck.Of(world, to, plannedBait, key, chicken, null, hunt: hunt with { UseBait = false })!;
         Assert.All(off.Run.Stretches, s => Assert.DoesNotContain(bait, s.Costs));
+    }
+
+    [GameDataFact]
+    public void Equipment_tasks_wait_for_the_Guild_event_and_leave_the_tracker_alone_on_completed_or_locked_reruns()
+    {
+        const string amulet = "MelvorBase:AmuletOfMelee", id = "MelvorBase:AttackTask144";
+        const string completed = "MelvorBase:RangedTask157", locked = "MelvorBase:SlayerTask99";
+        using var watch = SyntheticPlanner(out _, FormatTests.SyntheticSave(version: 34,
+            bankItems: new Dictionary<string, int> { [amulet] = 1, ["MelvorBase:BasicSlayerGauntlet"] = 1 },
+            triggered: new Dictionary<string, string[]> { ["MelvorBase:Ranged"] = [completed] }));
+        var (w, _) = Setup(out _, source: watch);
+        var tasks = w.SkillTasks();
+        var entry = Assert.Single(tasks, t => t.Id == id);
+        Assert.Equal(amulet, entry.EquipItem!.Id);
+        Assert.Contains("Amulet of Melee", entry.Setup);
+        Assert.DoesNotContain(tasks, t => t.Id == completed);
+        var req = new WorldPlanRequestDto("skilltask", TaskId: id, CombatSuppliers: true);
+        var r = Wait(w, w.Start(req));
+        Assert.True(r.Reached, r.OutOfReach);
+        Assert.True(r.Tracking);
+        Assert.Equal(0, r.BestHours);
+        Assert.Equal("equip", r.Next!.Kind);
+        Assert.Equal(entry, r.Production!.Guild);
+        var final = Assert.Single(r.Stretches);
+        Assert.Equal("equip", final.Kind);
+        Assert.Equal(amulet, final.RowId);
+        var following = w.Track();
+        Assert.Equal("ready to equip", following.Status);
+        Assert.Equal(0, following.Production!.Done);
+        Assert.Equal(final.Name, following.Next);
+        Assert.Equal(0, following.PlanHours);
+        var already = Wait(w, w.Start(req with { TaskId = completed }));
+        Assert.True(already.Reached);
+        Assert.Equal(1, already.Production!.Guild!.Progress);
+        Assert.Equal("done", already.Next!.Kind);
+        Assert.False(already.Tracking);
+        Assert.Equal(following, w.Track());
+        var needs = Wait(w, w.Start(req with { TaskId = locked }));
+        Assert.False(needs.Reached);
+        Assert.Contains("Slayer 20", needs.OutOfReach);
+        Assert.False(needs.Tracking);
+        Assert.Equal(following, w.Track());
+    }
+
+    [GameDataFact]
+    public void Toolbelt_task_uses_the_item_upgrade_then_requires_the_actual_equip()
+    {
+        const string key = "MelvorBase:ThugChestKey";
+        using var watch = SyntheticPlanner(out _, FormatTests.SyntheticSave(version: 34,
+            bankItems: new Dictionary<string, int> { [key + "HalfA"] = 1, [key + "HalfB"] = 1 }));
+        var (w, _) = Setup(out _, source: watch);
+        var result = Wait(w, w.Start(new("skilltask", TaskId: "MelvorBase:ThievingTask92")));
+        Assert.True(result.Reached, result.OutOfReach);
+        Assert.True(result.Tracking);
+        Assert.Equal(0, result.BestHours);
+        Assert.Equal("get", result.Next!.Kind);
+        Assert.Equal(["get", "equip"], result.Stretches.Select(s => s.Kind));
+        var upgrade = result.Stretches[0].Production!;
+        Assert.Equal(2, upgrade.Supplies.Count);
+        Assert.Equal(key, Assert.Single(upgrade.Products).Item.Id);
+        Assert.Contains("Thieving toolbelt", result.Stretches[1].Name);
+        var track = w.Track();
+        Assert.Equal(result.Next.What, track.Next);
+        Assert.Equal(0, track.Production!.Done);
+        Assert.Equal("on plan", track.Status);
+    }
+
+    [GameDataFact]
+    public void Equipment_sources_explain_locked_key_halves_and_dungeon_rewards()
+    {
+        using var watch = SyntheticPlanner(out _);
+        var (w, _) = Setup(out _, source: watch);
+        var locked = Wait(w, w.Start(new("skilltask", TaskId: "MelvorBase:ThievingTask151")));
+        Assert.False(locked.Reached);
+        Assert.Contains("Hunter needs Thieving 94", locked.OutOfReach);
+        Assert.Contains("Locked Beast Chest needs Thieving 90", locked.OutOfReach);
+        Assert.False(w.Track().Tracking);
+
+        var staff = new WorldPlanRequestDto("item", Item: "MelvorBase:HypnosisStaff", Quantity: 1);
+        var paid = Wait(w, w.Start(staff));
+        Assert.False(paid.Reached);
+        Assert.Contains("Glowsquid Chest", paid.OutOfReach);
+        Assert.Contains("Glowsquid Caverns", paid.OutOfReach);
+        var free = Wait(w, w.Start(staff with { FreeInputs = true }));
+        Assert.True(free.Reached, free.OutOfReach);
+        Assert.Equal("get", free.Next!.Kind);
+        Assert.Equal(0, free.BestHours);
+    }
+
+    [GameDataFact]
+    public void Following_a_Guild_key_reads_the_same_character_across_assembly_and_equip()
+    {
+        const string key = "MelvorBase:ThugChestKey", id = "MelvorBase:ThievingTask92";
+        var character = Guid.NewGuid();
+        var start = new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int minutes, Dictionary<string, int>? items, bool met = false)
+        {
+            var time = start.AddMinutes(minutes);
+            var flags = met ? new Dictionary<string, string[]> { ["MelvorBase:Thieving"] = [id] } : null;
+            File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, bankItems: items, triggered: flags,
+                character: character, timestamp: time));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, new() { [key + "HalfA"] = 1, [key + "HalfB"] = 1 });
+            var (w, _) = Setup(out _, source: watch);
+            var r = Wait(w, w.Start(new("skilltask", TaskId: id)));
+            Assert.True(r.Tracking);
+            Assert.Equal("on plan", w.Track().Status);
+            Load(1, new() { [key] = 1 });
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(10)));
+            var held = w.Track();
+            Assert.Equal("ready to equip", held.Status);
+            Assert.Equal(0, held.Production!.Guild!.Progress);
+            Assert.Equal(r.Stretches.Last().Name, held.Next);
+            Load(2, null, met: true);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 2, TimeSpan.FromSeconds(10)));
+            var done = w.Track();
+            Assert.Equal("complete", done.Status);
+            Assert.Equal(1, done.Production!.Guild!.Progress);
+            Assert.Equal(1, done.Production.Done);
+            Assert.Equal("done", done.Next);
+        }
+        finally { File.Delete(path); }
     }
 }

@@ -2176,6 +2176,7 @@ export interface WorldSkillTask {
   combat: boolean;
   master?: ObjectRef;
   combatItem?: ObjectRef;
+  equipItem?: ObjectRef;
   key: string;
   skill: ObjectRef;
   category: string;
@@ -2222,7 +2223,7 @@ export interface WorldStretch {
   };
   from: number;
   to: number;
-  kind: "run" | "detour" | "idle" | "get";
+  kind: "run" | "detour" | "idle" | "get" | "equip";
   rowId?: string;
   name?: string;
   fromLevel: number;
@@ -2405,7 +2406,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "needs assignments" | "complete";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

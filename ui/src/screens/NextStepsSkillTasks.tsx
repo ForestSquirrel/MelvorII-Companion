@@ -4,11 +4,11 @@ import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { formatNumber } from "../lib/format";
 
-const rank = (t: WorldSkillTask) => t.unavailable ? 2 : t.setup ? 1 : 0;
+const rank = (t: WorldSkillTask) => t.unavailable ? 2 : t.setup ? t.equipItem ? -1 : 1 : 0;
 const progress = (t: WorldSkillTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${t.unit}`;
 
-export function SkillTaskPicker({ tasks, value, loading, onChange, combat }: {
-  combat: boolean; tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
+export function SkillTaskPicker({ tasks, value, loading, onChange, group }: {
+  group: "levels" | "skilltask" | "equipment"; tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
 }) {
   const [filter, setFilter] = useState<string>();
   const guilds = useMemo(() => [...new Map(tasks?.map((t) => [t.key, t.skill.name]))]
@@ -20,16 +20,17 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, combat }: {
     .sort((a, b) => rank(a) - rank(b) || a.skill.name.localeCompare(b.skill.name)
       || b.progress / b.max - a.progress / a.max || a.points - b.points)
     .map((t) => ({
-      id: t.id, name: t.label, icon: t.combatItem?.icon ?? t.skill.icon, dim: !!t.unavailable || !!t.setup,
-      group: [t.skill.name, `${t.skill.name} · Check setup`, `${t.skill.name} · Unavailable`][rank(t)],
+      id: t.id, name: t.label, icon: t.equipItem?.icon ?? t.combatItem?.icon ?? t.skill.icon, dim: rank(t) > 0,
+      group: rank(t) < 0 ? "Ready to equip" : [t.skill.name, `${t.skill.name} · Check setup`, `${t.skill.name} · Unavailable`][rank(t)],
       sub: `${t.skill.name} · ${t.category} · +${t.points} ${t.points === 1 ? "pt" : "pts"} · ${progress(t)}`
-        + (t.unavailable ? " · Unavailable" : t.setup ? " · Check setup" : ""),
+        + (t.unavailable ? " · Unavailable" : rank(t) < 0 ? " · Ready to equip" : t.setup ? " · Check setup" : ""),
     })), [tasks, key]);
   return (
     <div className="next-guild">
       <label className="field field--inline" data-help="next.skillGuild">
         <span className="field-label">Guild</span>
-        <Select aria-label={combat ? "Combat Guild" : "Skilling Guild"} value={key} onChange={(v) => { setFilter(String(v)); onChange(undefined); }}>
+        <Select aria-label={group === "equipment" ? "Equipment Guild" : group === "levels" ? "Combat Guild" : "Skilling Guild"}
+          value={key} onChange={(v) => { setFilter(String(v)); onChange(undefined); }}>
           <option value="">All skills</option>
           {guilds.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </Select>
@@ -37,7 +38,8 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, combat }: {
       <div className="field field--inline next-guild-task" data-help="next.skillTask">
         <span className="field-label">Task</span>
         <IconPicker value={value} options={options} onChange={onChange} disabled={!options.length}
-          placeholder={loading && !tasks ? "Reading tasks…" : combat ? "Pick a level, Slayer or loot task" : "Pick an unfinished skilling task"} />
+          placeholder={loading && !tasks ? "Reading tasks…" : group === "equipment" ? "Pick equipment or a toolbelt item"
+            : group === "levels" ? "Pick a level, Slayer or loot task" : "Pick an unfinished skilling task"} />
       </div>
     </div>
   );
@@ -47,7 +49,7 @@ export function SkillTaskHint({ task, chosen, error, loading, count }: {
   task?: WorldSkillTask; chosen?: string; error?: string; loading: boolean; count?: number;
 }) {
   const remaining = task ? task.max - task.progress : 0;
-  const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : task?.combatItem ? "item" : "";
+  const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : task?.combatItem ? "item" : task?.equipItem ? "equip action" : "";
   return (
     <div aria-live="polite">
       <p className="planner-hint">
@@ -55,7 +57,7 @@ export function SkillTaskHint({ task, chosen, error, loading, count }: {
           : loading ? "Reading Guild progress…" : chosen ? "This task is no longer unfinished. Choose another."
           : !count ? "No unfinished tasks in this group." : "Search by skill or requirement. Grey tasks explain what they need.")}
       </p>
-      {task?.setup && <p className="next-out">{task.setup}</p>}
+      {task?.setup && <p className={task.equipItem ? "planner-hint" : "next-out"}>{task.equipItem && <strong>Ready now. </strong>}{task.setup}</p>}
     </div>
   );
 }

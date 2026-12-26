@@ -150,14 +150,15 @@ public class SkillGuildTests
         var guild = new MasteryGuild(TestEnv.Data);
         var tasks = skills.SelectMany(entity => guild.AnalyzeSkill(entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks).ToList();
         Assert.Equal(1777, tasks.Count);
-        Assert.Equal(1613, tasks.Count(t => catalogue.Supports(t.TaskId)));
+        Assert.Equal(1613, tasks.Count(t => !t.HasTrigger && catalogue.Supports(t.TaskId)));
+        Assert.Equal(4, tasks.Count(t => t.HasTrigger && catalogue.Supports(t.TaskId)));
         foreach (var t in tasks.Where(t => catalogue.Supports(t.TaskId)))
         {
             var task = catalogue.Resolve(Start, new WorldPlanRequestDto("skilltask", TaskId: t.TaskId));
             Assert.Equal(t.TaskId, task.Info.Id);
             Assert.Equal(t.BasePoints, task.Info.Points);
-            Assert.Equal(t.GoalMax ?? t.ConditionMax, task.Info.Max);
-            Assert.Equal(t.GoalProgress ?? t.ConditionProgress, task.Info.Progress);
+            Assert.Equal(t.HasTrigger ? 1 : t.GoalMax ?? t.ConditionMax, task.Info.Max);
+            Assert.Equal(t.HasTrigger ? 0 : t.GoalProgress ?? t.ConditionProgress, task.Info.Progress);
             Assert.False(string.IsNullOrWhiteSpace(task.Info.Rule));
             if (task.Goal(Start) is WorldGoal.Actions a) Assert.NotEmpty(a.RowIds!);
         }
@@ -323,7 +324,7 @@ public class SkillGuildTests
         var guild = new MasteryGuild(TestEnv.Data);
         var tasks = WorldCombat.Skills.SelectMany(s =>
             guild.AnalyzeSkill(s.Entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks)
-            .Where(t => catalogue.Supports(t.TaskId)).ToList();
+            .Where(t => !t.HasTrigger && catalogue.Supports(t.TaskId)).ToList();
         Assert.Equal(118, tasks.Count);
         int levels = 0, counts = 0;
         var drops = new List<string>();
@@ -424,5 +425,139 @@ public class SkillGuildTests
         foreach (var bad in new[] { Request("SlayerTask10") with { MasterId = other }, Request("AttackTask6") with { MasterId = kuren },
             Request("SlayerTask10") with { Count = 5 }, Request("SlayerTask6") with { TargetLevel = 90 } })
             Assert.Throws<InvalidOperationException>(() => catalogue.Resolve(world, bad));
+    }
+
+    [GameDataFact]
+    public void Equipment_catalogue_uses_only_the_named_item_and_saved_trigger_in_all_145_Guild_tasks()
+    {
+        var catalogue = Catalogue();
+        var guild = new MasteryGuild(TestEnv.Data);
+        var tasks = CalcView.SkillKeys.Concat(WorldCombat.Skills)
+            .Where(s => s.Key != "ranching")
+            .SelectMany(s => guild.AnalyzeSkill(s.Entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks)
+            .Where(t => t.HasTrigger).ToList();
+        Assert.Equal(145, tasks.Count);
+        int equipment = 0, belts = 0;
+        var seen = new HashSet<string>();
+        foreach (var t in tasks)
+        {
+            Assert.True(catalogue.Supports(t.TaskId));
+            var request = new WorldPlanRequestDto("skilltask", TaskId: t.TaskId);
+            var task = catalogue.Resolve(Start, request);
+            var definition = TestEnv.Data.Get("MasteryGuildTask", t.TaskId)!.Json.GetProperty("TriggerGoal");
+            string id = definition.GetProperty("Data").GetProperty("Item").GetString()!;
+            seen.Add(id);
+            Assert.Equal(t.BasePoints, task.Info.Points);
+            Assert.Equal(id, task.Info.EquipItem!.Id);
+            Assert.Equal(1, task.Info.Max);
+            Assert.Equal(0, task.Info.Progress);
+            var goal = Assert.IsType<ProductGoal>(task.Goal(Start));
+            Assert.Equal(id, goal.Item);
+            Assert.False(goal.Gain);
+            Assert.Equal(1, goal.Quantity);
+            var equip = goal.Equip!;
+            Assert.Equal(t.TaskId, equip.TaskId);
+            Assert.Equal(id, equip.Item);
+            Assert.False(equip.Ready(Start));
+            if (definition.GetProperty("Type").GetString() == "MelvorBase:EquipmentItemEquipped")
+            {
+                Assert.Null(equip.Toolbelt);
+                Assert.Contains("Combat", equip.Slot);
+                equipment++;
+            }
+            else
+            {
+                Assert.Equal("MelvorBase:Thieving", equip.Toolbelt);
+                Assert.Contains("Thieving Tool", equip.Slot);
+                belts++;
+            }
+            var completed = Start with { GuildTasks = Start.GuildTasks.Add(t.TaskId, new(0, false, true)) };
+            var done = catalogue.Resolve(completed, request);
+            Assert.Null(done.Info.Unavailable);
+            Assert.Equal(1, done.Info.Progress);
+        }
+        Assert.Equal(141, equipment);
+        Assert.Equal(4, belts);
+        Assert.Equal(120, seen.Count);
+    }
+
+    [GameDataFact]
+    public void Equipment_checks_all_skill_levels_and_rejects_an_overridden_item_master_or_source()
+    {
+        var catalogue = Catalogue();
+        var request = Request("SlayerTask101");
+        const string id = "MelvorBase:GemDragonscaleShield";
+        var world = Start with
+        {
+            Bank = Start.Bank.Add(id, new Flow(1)),
+            Xp = Start.Xp.Add("MelvorBase:Defence", new Flow(ExperienceTable.XpForLevel(88)))
+                .Add(TrainingObjective.Slayer, new Flow(ExperienceTable.XpForLevel(78) - 1)),
+        };
+        var locked = catalogue.Resolve(world, request);
+        Assert.Contains("Slayer 78", locked.Info.Unavailable);
+        var ready = world with { Xp = world.Xp.SetItem(TrainingObjective.Slayer, new Flow(ExperienceTable.XpForLevel(78))) };
+        var first = catalogue.Resolve(ready, request);
+        Assert.Null(first.Info.Unavailable);
+        Assert.Equal(0, first.Info.Progress);
+        Assert.Contains("Equip", first.Info.Setup);
+        var lowered = ready with { Xp = ready.Xp.Remove("MelvorBase:Defence") };
+        Assert.Contains("Defence 88", catalogue.Resolve(lowered, request).Info.Unavailable);
+        foreach (var bad in new[] { request with { MasterId = "MelvorBase:Telbran" }, request with { Item = id },
+            request with { Quantity = 1 }, request with { FromScratch = true }, request with { Rows = ["shield"] } })
+            Assert.Throws<InvalidOperationException>(() => catalogue.Resolve(ready, bad));
+    }
+
+    [Fact]
+    public void Following_waits_for_the_equip_trigger_through_bank_and_loadout_changes()
+    {
+        var gear = new GuildEquipment(TaskId, Item, "Amulet", "Combat · Amulet", null);
+        var goal = new ProductGoal(Item, 1) { Equip = gear };
+        var rates = new Rates(Row("make", 1, 1) with { Gives = new Dictionary<string, double> { [Item] = 1 } });
+        var tracker = new PlanTracker(rates, new AnyUpgrades(), Key, goal, new ProductionPolicy(product: goal));
+        Assert.Equal(1, tracker.Adopt(new(Start, null, null), []).PlanHours, 7);
+        Assert.False(tracker.ReadyToEquip);
+        SyncReport At(WorldSnapshot w, double hour) => tracker.Observe(new(w with { Time = Epoch.AddHours(hour) }, null, null));
+        var held = Start with { Bank = Start.Bank.Add(Item, new Flow(1)) };
+        var bank = At(held, 1);
+        Assert.True(tracker.ReadyToEquip);
+        Assert.Equal("Equip Amulet (Combat · Amulet)", bank.Next);
+        Assert.Equal(0, bank.PlanHours);
+        Assert.False(tracker.Complete);
+        Assert.Equal(0, tracker.GuildDone);
+        Assert.DoesNotContain(bank.Interrupts, i => i.What.Contains("goal is reached"));
+        var stored = Start with { StoredGear = Start.StoredGear.Add(Item, 1) };
+        Assert.Contains("Switch to the loadout", At(stored, 2).Next);
+        var worn = Start with { Worn = Start.Worn.Add("slot", new WornSlot(Item, 1, false)) };
+        Assert.Contains("Unequip and re-equip", At(worn, 3).Next);
+        Assert.False(tracker.Complete);
+        // Selling or moving the only copy away before activating the trigger reopens the supply route.
+        Assert.Equal(1, At(Start, 4).PlanHours, 7);
+        Assert.False(tracker.ReadyToEquip);
+        var wrong = held with { GuildTasks = held.GuildTasks.Add("other", new(0, false, true)).Add(TaskId, new(1, true, false)) };
+        Assert.Equal("Equip Amulet (Combat · Amulet)", At(wrong, 5).Next);
+        Assert.Equal(0, tracker.GuildDone);
+        var met = Start with { GuildTasks = Start.GuildTasks.Add(TaskId, new(0, false, true)) };
+        Assert.Equal("done", At(met, 6).Next);
+        Assert.True(tracker.Complete);
+        Assert.False(tracker.ReadyToEquip);
+        Assert.Equal(1, tracker.GuildDone);
+    }
+
+    [Fact]
+    public void A_toolbelt_trigger_requires_a_copy_in_the_correct_skill_and_survives_using_the_last_one()
+    {
+        var goal = new ProductGoal(Item, 1) { Equip = new GuildEquipment(TaskId, Item, "Key", "Thieving toolbelt", Entity) };
+        var belt = WorldSnapshot.Empty<ToolSlot>().Add("slot", new ToolSlot(Item, 1));
+        var other = Start with { Toolbelts = Start.Toolbelts.Add("other", belt), StoredGear = Start.StoredGear.Add(Item, 1) };
+        Assert.Equal(0, goal.Owned(other));
+        var world = Start with { Toolbelts = Start.Toolbelts.Add(Entity, belt) };
+        Assert.Equal(1, goal.Owned(world));
+        Assert.Equal(0, new ProductGoal(Item, 1).Owned(world));
+        var tracker = new PlanTracker(new Rates(), new AnyUpgrades(), Key, goal, new ProductionPolicy(product: goal));
+        Assert.Contains("re-equip", tracker.Adopt(new(world, null, null), []).Next);
+        Assert.False(tracker.Complete);
+        var used = Start with { Time = Epoch.AddMinutes(1), GuildTasks = Start.GuildTasks.Add(TaskId, new(0, false, true)) };
+        Assert.Equal("done", tracker.Observe(new(used, null, null)).Next);
+        Assert.Equal(1, tracker.GuildDone);
     }
 }

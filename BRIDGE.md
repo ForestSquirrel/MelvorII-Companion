@@ -111,9 +111,9 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment or Prayer loot Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot or equipment Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
-| `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment and Prayer loot Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
+| `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot and equipment Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
@@ -194,11 +194,12 @@ remaining catches on Calm Shallows. A task in `GET /api/mastery/{skill}` with
 Planner import still uses `GET /api/plan/mastery-task`.
 
 - `GET /api/world/skill-tasks` lists unfinished tasks from the active skilling
-  Guilds, combat levels, Slayer assignments and Prayer loot. Each
+  Guilds, combat levels, Slayer assignments, Prayer loot and equipment. Each
   `WorldSkillTask` gives the skill,
   category, points, label, progress, target (`max`), unit and counting rule.
-  `setup` warns that no matching action currently earns credit. An upgrade
-  may help. `unavailable` means the rule cannot be planned.
+  For counted activities, `setup` warns that no matching action currently
+  earns credit. An upgrade may help. `unavailable` gives a reason the task
+  cannot be planned.
 - `combat` distinguishes the combat subset. A Slayer assignment task fixes
   its `master` and uses the lifetime number of assignments completed for that
   master. For instance, `MelvorBase:SlayerTask10` targets 20 for Kuren. With
@@ -216,6 +217,21 @@ Planner import still uses `GET /api/plan/mastery-task`.
   lifetime combat statistic to update Guild progress. Combat loot keeps
   counting if sold or used. Hunting, opening bank chests and prior stock
   cannot substitute for combat drops. The job checks enemy access when run.
+- Equipment tasks set `equipItem` for the required combat or toolbelt
+  item. The UI shows them in **Guild task → Equipment**. Check this field
+  before using `combat` to group tasks. For example, `MelvorBase:ThievingTask92`
+  needs the Thug Chest Key in the Thieving toolbelt. `setup` tells the player
+  how to equip an available item. `unavailable` explains a missing skill level
+  or locked slot. A Slayer equipment task never takes a master.
+- When the item is missing, plan to get one copy as for `mode: "item"`.
+  `combatSuppliers` also allows a direct combat drop. `bestHours` covers
+  acquisition. A reachable plan ends with a zero-duration `equip` stretch
+  whose `rowId` is the item and whose `name` gives the full instruction.
+  A stored loadout may require switching, removing and re-equipping.
+  `reached` means a route exists. Once a copy is available the tracker
+  reports `ready to equip` with zero time left. Only the saved Guild flag
+  changes `production.guild.progress` from zero to one and completes the
+  task. A later sale or use leaves the flag set.
 - The server derives the goal, skill, eligible rows and amount from the ID and
   the current save. The request accepts `freeInputs`, `combatSuppliers` and
   `luck`. A conflicting goal or count is an error. Reopening a completed task
@@ -483,6 +499,11 @@ Set `combatSuppliers: true` to allow fights to supply missing skilling inputs in
 action, item and advance plans. The default is off. `freeInputs` bypasses gathering. Combat can supply a
 recipe ingredient, but its own supplies must come from the bank, recipes or skilling.
 The first request may report phase `fighting` with `done` and `total` enemies.
+
+When planning whole kills, the current food must cover the next kill. Otherwise the
+planner checks other stocked food and then meals it can make. It orders ingredients
+up to the next stock or shop limit, checks the cost of the batch and chooses again
+when supplies run out. It can switch meals partway through a fight sequence.
 
 On either route a fight for loot has `stretches[].loot`. When `chancePerKill` is present,
 `target.quantity` is the actual stack total on this example route, including any excess

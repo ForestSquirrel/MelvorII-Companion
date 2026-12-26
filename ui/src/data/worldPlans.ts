@@ -157,10 +157,14 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     ? p.result.combatPair.goals.filter((g) => g.combat).map((g) => g.name).join(" + ")
     : p.request.mode === "kills" ? combatTitle(p.result) : "none";
   if (ra.enemy !== rb.enemy || fight(a) !== fight(b)) out.push(`Combat goals differ (${fight(a)} vs ${fight(b)}).`);
-  const ta = a.result.guildTask;
-  const tb = b.result.guildTask;
+  const ta = a.result.guildTask ?? a.result.production?.guild;
+  const tb = b.result.guildTask ?? b.result.production?.guild;
   if (ra.taskId !== rb.taskId || ra.secondTaskId !== rb.secondTaskId) {
-    const task = (p: NamedPlan) => p.result.combatPair?.goals.find((g) => g.guild)?.name ?? (p.request.taskId ? p.result.skillName : "none");
+    const task = (p: NamedPlan) => {
+      const guild = p.result.production?.guild;
+      return guild ? `${guild.skill.name} · ${guild.label}`
+        : p.result.combatPair?.goals.find((g) => g.guild)?.name ?? (p.request.taskId ? p.result.skillName : "none");
+    };
     out.push(`Guild tasks differ (${task(a)} vs ${task(b)}).`);
   } else if (ta && tb && ta.progress !== tb.progress) {
     out.push(`Guild progress changed from ${formatNumber(ta.progress)} to ${formatNumber(tb.progress)} of ${formatNumber(tb.max)}.`);

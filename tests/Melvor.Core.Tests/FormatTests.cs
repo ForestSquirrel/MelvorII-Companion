@@ -58,7 +58,9 @@ public class FormatTests
     internal static byte[] SyntheticSave(string name = "Tester", int version = 31,
         IReadOnlyDictionary<string, double>? opened = null, IReadOnlyDictionary<string, double>? combatLoot = null,
         IReadOnlyDictionary<string, long>? wallet = null,
-        IReadOnlyDictionary<string, (string? Selected, int State, string? Activated)>? prayers = null)
+        IReadOnlyDictionary<string, (string? Selected, int State, string? Activated)>? prayers = null,
+        IReadOnlyDictionary<string, int>? bankItems = null,
+        IReadOnlyDictionary<string, string[]>? triggered = null, Guid? character = null, DateTime? timestamp = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -70,11 +72,16 @@ public class FormatTests
         {
             w.Write(0); w.Write(version >= 32 ? 2 : 1);   // DefaultNewItemTab, tab count
             w.Write(100); w.Write(1); w.Write(int.MaxValue); w.Write(true); w.Write(false);
-            w.Write(4);                                   // stacks
+            w.Write(4 + (bankItems?.Count ?? 0));         // stacks
             w.Write(5); w.Write(false); w.Write(false); w.Write("T:Ore");
             w.Write(7); w.Write(false); w.Write(true); w.Write("T:Ore");  // locked
             w.Write(9); w.Write(true); w.Write(false); w.Write("T:Bar");  // placeholder flag, real quantity
             w.Write(0); w.Write(true); w.Write(false); w.Write("T:Gem");  // emptied placeholder slot
+            if (bankItems is not null)
+                foreach (var (id, quantity) in bankItems)
+                {
+                    w.Write(quantity); w.Write(false); w.Write(false); w.Write(id);
+                }
             w.Write("Main"); w.Write(0);                  // label, tags
             if (version < 32) return;
             w.Write(true); w.Write("T:Bar");              // tab icon item
@@ -117,13 +124,30 @@ public class FormatTests
         byte[] raw = Region(w =>
         {
             w.Write(version);
-            w.Write(Guid.NewGuid().ToByteArray()); w.Write(name); w.Write("Standard");
-            w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
+            w.Write((character ?? Guid.NewGuid()).ToByteArray()); w.Write(name); w.Write("Standard");
+            w.Write((timestamp ?? new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc)).ToBinary());
             w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
             bool hasCombat = combatLoot is not null || prayers is not null;
-            w.Write(hasCombat ? 2 : 1);
+            w.Write((hasCombat ? 2 : 1) + (triggered?.Count ?? 0));
             w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
+            if (triggered is not null)
+                foreach (var (skill, tasks) in triggered)
+                {
+                    var component = Region(g =>
+                    {
+                        g.Write(false); g.Write(tasks.Length);
+                        foreach (var task in tasks)
+                        {
+                            g.Write(task); g.Write(2); g.Write(false); g.Write(true); // no goal, trigger met
+                        }
+                    });
+                    var entity = Region(s =>
+                    {
+                        s.Write(1); s.Write("MasteryGuild"); s.Write(component.Length); s.Write(component);
+                    });
+                    w.Write(skill); w.Write(entity.Length); w.Write(entity);
+                }
             if (hasCombat)
             {
                 byte[] combat = Region(c =>

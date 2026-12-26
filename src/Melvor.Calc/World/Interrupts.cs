@@ -291,7 +291,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public int Searches { get; private set; }
     public bool Complete => _base is { } current && Met(current.World);
     public ActionProgress? Actions { get; private set; }
-    public double? GuildDone => _base is { } current ? goal.Work?.Read(current.World) : null;
+    private GuildEquipment? Equip => (goal as ProductGoal)?.Equip;
+    public bool ReadyToEquip => _base is { } current && Equip is { } task && !task.Complete(current.World) && task.Ready(current.World);
+    public double? GuildDone => _base is not { } current ? null : Equip is { } task
+        ? task.Complete(current.World) ? 1 : 0 : goal.Work?.Read(current.World);
     public double? ProductDone => goal is ProductGoal p && _base is { } current
         ? Math.Min(p.Quantity, p.Current(current.World, Count(current.World))) : null;
     public WorldGoal.Combat? CombatGoal => goal as WorldGoal.Combat;
@@ -567,14 +570,20 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // A player can stop or change activities immediately after finishing.
         // Keep the original tally for Project() until we rebase onto this save.
         var actions = goal is WorldGoal.Actions work ? Actions?.Observe(work, skillKey, rates, _base, obs) : null;
-        if ((goal.Work is not null || goal is ProductGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
+        bool ready = Equip is { } equip && !equip.Complete(w) && equip.Ready(w);
+        if (ready || (goal.Work is not null || goal is ProductGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
             || goal is WorldGoal.Actions targetActions && actions?.Done >= targetActions.Count)
         {
-            if (!Complete) list.Add(new Interrupt(InterruptKind.Milestone, dt, "the goal is reached"));
+            if (ready)
+            {
+                if (!ReadyToEquip) list.Add(new Interrupt(InterruptKind.Milestone, dt, $"{Equip!.Name} is ready to equip"));
+            }
+            else if (!Complete) list.Add(new Interrupt(InterruptKind.Milestone, dt, "the goal is reached"));
             Actions = actions;
             _base = obs;
             _steps = [];
             _points = [];
+            if (Equip is not null) _tree = null;
             _run = new WorldRun(w, w, [], [], true, 0);
             Forecast = null;
             return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), Next(), false, false, null, 0);
@@ -993,6 +1002,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         if (_run is null) return null;
         if (Complete) return "done";
+        if (ReadyToEquip) return Equip!.Instruction(_base!.World);
         switch (_run.InitialAction())
         {
             case Converted c: return c.Description();
@@ -1018,6 +1028,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldGoal.Combat c => Count(w) >= c.Total,
         SlayerGoal s => s.Met(w),
         PairedFights tasks => tasks.Tasks.All(t => PairCount(t, w) >= t.Total),
+        ProductGoal { Equip: { } e } => e.Complete(w),
         ProductGoal p => p.Current(w, Count(w)) >= p.Quantity,
         WorldGoal.Made when TargetDrops is { } quantity => Count(w) >= quantity,
         _ => false,
