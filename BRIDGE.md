@@ -343,6 +343,13 @@ goal regains access to it. XP, purchases, earned supplies and costs carry
 forward. A `technique` entry can benefit from secondary technique XP on
 an earlier path. The legacy `goal` plus `then` form accepts skill levels only.
 
+The world model prices each part's `baselineHours` using its default
+route from the projected start of that goal. The list adds those times
+when all parts have a baseline. To compare against the original Planner,
+run both requests on the same save with matching settings. The original
+Planner can count fractional actions, while item and technique goals
+here finish whole actions.
+
 A manual enemy goal and a combat drop can also appear in order.
 
 ```json

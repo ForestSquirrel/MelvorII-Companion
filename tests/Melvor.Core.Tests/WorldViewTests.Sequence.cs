@@ -158,7 +158,7 @@ public partial class WorldViewTests
         }
 
         public void Load(int hour, int mining, int coal, int found, int studies, int trails = 50, int steel = 0,
-            IReadOnlyDictionary<string, double>? techniques = null, byte[]? combatStats = null)
+            IReadOnlyDictionary<string, double>? techniques = null, byte[]? combatStats = null, double? attackXp = null)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddHours(hour);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -190,8 +190,11 @@ public partial class WorldViewTests
             if (combatStats is not null)
             {
                 entities["MelvorBase:Combat"] = new Dictionary<string, byte[]> { ["Statistics"] = combatStats };
-                foreach (var (_, skill) in WorldCombat.Skills)
-                    entities[skill] = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(ExperienceTable.XpForLevel(95)) };
+                foreach (var (key, skill) in WorldCombat.Skills)
+                {
+                    double xp = key == "attack" && attackXp is { } current ? current : ExperienceTable.XpForLevel(95);
+                    entities[skill] = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(xp) };
+                }
             }
             var bank = new Dictionary<string, int> { [Coal] = coal, [IronOre] = 40 };
             if (steel > 0) bank[Steel] = steel;

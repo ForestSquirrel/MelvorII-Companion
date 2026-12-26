@@ -80,8 +80,8 @@ public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Lev
 public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? GroupedHours, string? Reason);
 
 /// <summary>
-/// One goal of a goal list: its skill, levels, when it starts and how long it takes in the plan, today's planner's way from
-/// the same start, and why it cannot be reached.
+/// One list entry with the chosen and default world-model times from the same projected start.
+/// A blocked entry explains why the goal is out of reach.
 /// </summary>
 public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
     double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
