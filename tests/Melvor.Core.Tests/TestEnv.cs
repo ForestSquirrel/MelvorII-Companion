@@ -31,12 +31,12 @@ public static class TestEnv
         ?? FindWslSave();
 
     /// <summary>
-    /// Wait for a complete first read. The watcher's immediate timer may already own Poll, or the
-    /// game may be replacing the file. Only retry loading, never a test or its assertions.
+    /// Take one snapshot per test, without a background poll racing an autosave. The game may
+    /// be replacing the file. Only retry loading, never a test or its assertions.
     /// </summary>
     internal static SaveWatcher Watch()
     {
-        var watcher = new SaveWatcher(() => NewestSave, TimeSpan.FromHours(1));
+        var watcher = new SaveWatcher(() => NewestSave);
         var timeout = System.Diagnostics.Stopwatch.StartNew();
         do
         {

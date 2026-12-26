@@ -83,6 +83,28 @@ public sealed class SaveWatcherTests : IDisposable
     private readonly string _dir = Directory.CreateTempSubdirectory("melvor-watch-").FullName;
 
     [Fact]
+    public void Manual_polling_keeps_the_snapshot_until_the_next_explicit_read()
+    {
+        string alice = Path.Combine(_dir, "save_aaa.sav"), bob = Path.Combine(_dir, "save_bbb.sav");
+        File.WriteAllBytes(alice, FormatTests.SyntheticSave("Alice"));
+        File.WriteAllBytes(bob, FormatTests.SyntheticSave("Bob"));
+        var selected = alice;
+        using var watch = new SaveWatcher(() => selected);
+        var changes = 0;
+        watch.Changed += () => changes++;
+        Assert.Null(watch.Current);
+        watch.Poll();
+        var first = watch.Current;
+        selected = bob;
+        Assert.Same(first, watch.Current);
+        Assert.Equal("Alice", watch.Current!.Header.CharacterName);
+        Assert.Equal(1, changes);
+        watch.Poll();
+        Assert.Equal("Bob", watch.Current!.Header.CharacterName);
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
     public void Brief_gaps_while_the_game_replaces_the_save_are_not_reported()
     {
         string path = Path.Combine(_dir, "save_aaa.sav");
