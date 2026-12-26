@@ -282,6 +282,8 @@ public sealed class RanchLane(IRanchRates rates) : ILane
             }
             case AnimalsPetted action:
                 return Pet(view, action.Count);
+            case HerdPurchase order:
+                return Purchase(view, order);
             case AnimalDied d:
             {
                 var l = w.Pastures[d.Land];
@@ -290,20 +292,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 var next = w;
                 Dictionary<string, double>? costs = view.ReportCosts ? [] : null;
                 if (Rebuy(w, l, d.Animal) is { } r)
-                {
-                    var bank = Spend(w.Bank, r.PriceItems, 1, costs);
-                    var currencies = Spend(w.Currencies, r.PriceCurrencies, 1);
-                    var child = new RanchingAnimalSave(d.Animal, false, 1, l.Maintenance, 0, r.RequiresPets, 0, r.ChildVariant, [], r.LifeHours * 60, r.ChildHours * 60)
-                    {
-                        DiesAt = Later(r.LifeHours),
-                        GrowsAt = r.ChildHours > 0 ? Later(r.ChildHours) : null,
-                    };
-                    (child, bank) = Treat(child, r, bank, costs); // Init: ConsumeTreats
-                    if (r.ChildHours <= 0) child = child with { Variant = AdultMix };
-                    animals.Add(child);
-                    var xp = r.PurchaseXp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + r.PurchaseXp)) : w.Xp;
-                    next = w with { Bank = bank, Currencies = currencies, Xp = xp };
-                }
+                    next = AddAnimal(w, l, animals, d.Animal, r, view.TimeAt(view.Hours), costs);
                 next = next with { Pastures = next.Pastures.SetItem(d.Land, Settle(next, d.Land, l with { Animals = animals })) };
                 return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures)) { Costs = costs };
             }
@@ -311,6 +300,70 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 return LaneOutcome.Same(w);
         }
     }
+
+    private WorldSnapshot AddAnimal(WorldSnapshot w, RanchingLandSave land, List<RanchingAnimalSave> animals,
+        string animal, RanchAnimal r, DateTime now, Dictionary<string, double>? costs)
+    {
+        var bank = Spend(w.Bank, r.PriceItems, 1, costs);
+        var currencies = Spend(w.Currencies, r.PriceCurrencies, 1);
+        // An automatic replacement arrives on the minute boundary. A
+        // manual purchase can happen partway through the same minute.
+        var first = NextMinute(land, now) ?? now.AddMinutes(1);
+        DateTime Due(double hours) => first.AddMinutes(Math.Max(0, Math.Round(hours * 60) - 1));
+        var child = new RanchingAnimalSave(animal, false, 1, land.Maintenance, 0, r.RequiresPets, 0,
+            r.ChildHours > 0 ? r.ChildVariant : AdultMix, [], r.LifeHours * 60, r.ChildHours * 60)
+        {
+            DiesAt = Due(r.LifeHours),
+            GrowsAt = r.ChildHours > 0 ? Due(r.ChildHours) : null,
+        };
+        (child, bank) = Treat(child, r, bank, costs);
+        animals.Add(child);
+        var xp = r.PurchaseXp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + r.PurchaseXp)) : w.Xp;
+        return w with { Bank = bank, Currencies = currencies, Xp = xp };
+    }
+
+    private LaneOutcome Purchase(LaneView view, HerdPurchase order)
+    {
+        var w = view.World;
+        var land = w.Pastures.GetValueOrDefault(order.Land) ?? new(order.Land, false, null, 0, [], [], []);
+        if (!view.Online || order.Count <= 0 || !CanPay(w, order.Items, order.Currencies)) return LaneOutcome.Same(w);
+        var now = view.TimeAt(view.Hours);
+        var costs = new Dictionary<string, double>();
+        var next = w;
+        if (order.Animal is { } animal)
+        {
+            if (!land.Purchased || land.Enclosure is null) return LaneOutcome.Same(w);
+            var animals = land.Animals.ToList();
+            for (int i = 0; i < order.Count; i++)
+            {
+                if (rates.Animal(next, order.Land, animal, null) is not { } r || !CanPay(next, r.PriceItems, r.PriceCurrencies))
+                    return LaneOutcome.Same(w);
+                next = AddAnimal(next, land, animals, animal, r, now, costs);
+            }
+            land = Settle(next, order.Land, land with { Animals = animals });
+        }
+        else
+        {
+            if (order.Enclosure is { } enclosure)
+            {
+                if (!land.Purchased || land.Enclosure == enclosure) return LaneOutcome.Same(w);
+                land = Settle(w, order.Land, land with
+                {
+                    Enclosure = enclosure, Maintenance = 1, AnimalTick = land.AnimalTick ?? now.AddMinutes(1),
+                    Animals = land.Animals.Select(a => a with { Safety = 1 }).ToList(),
+                });
+            }
+            else if (!land.Purchased) land = land with { Purchased = true };
+            else return LaneOutcome.Same(w);
+            next = w with { Bank = Spend(w.Bank, order.Items, 1, costs), Currencies = Spend(w.Currencies, order.Currencies, 1) };
+        }
+        next = next with { Pastures = next.Pastures.SetItem(order.Land, land) };
+        return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures)) { Costs = costs };
+    }
+
+    private static bool CanPay(WorldSnapshot w, IReadOnlyDictionary<string, double> items, IReadOnlyDictionary<string, double> currencies) =>
+        items.All(kv => Value(w.Bank, kv.Key) + 1e-9 >= kv.Value) &&
+        currencies.All(kv => Value(w.Currencies, kv.Key) + 1e-9 >= kv.Value);
 
     public WorldSnapshot Delay(WorldSnapshot world, TimeSpan by)
     {
@@ -395,9 +448,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
     private RanchAnimal? Rebuy(WorldSnapshot w, RanchingLandSave l, string animal)
     {
         if (!l.AutoBuy.Contains(animal) || rates.Animal(w, l.Land, animal, null) is not { } r) return null;
-        bool affords = r.PriceItems.All(kv => Value(w.Bank, kv.Key) + 1e-9 >= kv.Value)
-            && r.PriceCurrencies.All(kv => Value(w.Currencies, kv.Key) + 1e-9 >= kv.Value);
-        return affords ? r : null;
+        return CanPay(w, r.PriceItems, r.PriceCurrencies) ? r : null;
     }
 
     private static ImmutableSortedDictionary<string, Flow> Spend(ImmutableSortedDictionary<string, Flow> map,

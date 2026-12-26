@@ -714,7 +714,15 @@ public partial class WorldViewTests(ITestOutputHelper output)
             }
             Assert.Equal(t.HasTrigger ? 1 : t.GoalMax ?? t.ConditionMax, option.Max);
             Assert.Equal(t.HasTrigger ? t.TriggerMet ? 1 : 0 : Math.Min(option.Max, t.GoalProgress ?? t.ConditionProgress ?? 0), option.Progress);
-            Assert.Equal(t.HasTrigger, option.EquipItem is not null);
+            Assert.Equal(t.HasTrigger, option.EquipItem is not null || option.HerdSize is not null);
+            if (option.HerdSize is { } size)
+            {
+                Assert.Null(option.EquipItem);
+                var trigger = lk.Data.Get("MasteryGuildTask", t.TaskId)!.Json.GetProperty("TriggerGoal");
+                Assert.Equal("MelvorBase:RanchingSameAnimalCount", trigger.GetProperty("Type").GetString());
+                Assert.Equal(size, trigger.GetProperty("Data").GetProperty("MinimumCount").GetInt32());
+                Assert.Equal(option.Animal!.Id, trigger.GetProperty("Data").GetProperty("Animal").GetString());
+            }
         }
 
         // Entries and equipment move as the player plays. Exercise a reachable

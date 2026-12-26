@@ -299,6 +299,19 @@ Planner import still uses `GET /api/plan/mastery-task`.
   leave other cooldowns alone. Both kinds use saved timers, items,
   reserves and Auto Buy. They reject source or planting choices.
   Following uses the keyed time statistic or saved linked petting counter.
+- `ranchTask` with `herdSize` needs that many animals together in one
+  enclosure. `largestHerd` is the current highest count for the species.
+  The saved trigger flag alone sets `progress` to 1 of 1, even after the
+  herd shrinks. For example, `MelvorBase:RanchingTask202` needs 11
+  chickens together. The server checks land, enclosure and animal
+  requirements, other occupants and available stock. It may skip
+  intermediate upgrade tiers. A funded order reports the purchases as
+  `manual` steps with item and GP costs. Following returns
+  `ready to set up`, `check the herd` or `complete`.
+  A blocked order can give `stockTargets` for the missing material
+  types. These are absolute bank goals including the reserved quantities.
+  The UI opens a separate item plan so the player can choose sources.
+  Rerun the Guild task after gathering to recheck the herd and costs.
 - `passiveItem` names a Farming or Ranching task's product. Send
   `{"mode":"skilltask","taskId":"MelvorBase:FarmingTask92","gatherPlanting":true}`
   to harvest Willow Trees. The saved Guild counter includes linked tiers.

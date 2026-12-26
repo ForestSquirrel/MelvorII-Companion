@@ -6,7 +6,7 @@ import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
-import { taskUnit as goalUnit } from "./NextStepsSkillTasks";
+import { taskProgress, taskUnit as goalUnit } from "../data/worldPlans";
 
 export interface ActionChoice {
   skill: string;
@@ -101,6 +101,7 @@ export function productTitle(goal: WorldProduction, progress = false): string {
   if (goal.guild) {
     const { skill, label } = goal.guild;
     const name = label.startsWith(skill.name + " ") ? label : `${skill.name} · ${label}`;
+    if (goal.guild.herdSize) return progress ? `${name} · ${taskProgress(goal.guild)}` : name;
     return progress ? `${name} · ${count} ${goalUnit(goal.guild)}` : name;
   }
   if (goal.item) return `${goal.fromScratch ? "Gain" : "Have"} ${count} × ${goal.name}`;

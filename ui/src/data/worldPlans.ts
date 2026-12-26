@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { LuckLevel, OptimizeCandidate, WorldPlanRequest, WorldPlanResult } from "../api/types";
+import type { LuckLevel, OptimizeCandidate, WorldPlanRequest, WorldPlanResult, WorldSkillTask } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
 import { formatNumber } from "../lib/format";
 
@@ -13,6 +13,19 @@ export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = 
 ];
 
 export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
+
+export function taskUnit(task: WorldSkillTask, amount = task.max) {
+  if (amount !== 1) return task.unit;
+  if (task.passiveItem) return task.unit === "harvests" ? "harvest" : "item";
+  if (task.herdSize) return task.unit;
+  if (task.ranchTask) return task.animal ? "animal hour" : "animal petted";
+  if (task.observationTask) return "sighting";
+  if (!task.journalTask || task.unit === "species") return task.unit;
+  return task.unit === "catches" ? "catch" : task.unit.slice(0, -1);
+}
+export const taskProgress = (t: WorldSkillTask) => t.herdSize
+  ? t.progress ? "Herd confirmed" : `${t.largestHerd ?? 0} / ${t.herdSize} in one enclosure`
+  : `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${taskUnit(t)}`;
 
 /** Shared steps come before the goals the player entered. Keep the original goal numbers. */
 export const orderLabel = (position: number, shared: number) =>

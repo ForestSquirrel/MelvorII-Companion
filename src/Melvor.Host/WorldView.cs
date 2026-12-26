@@ -139,7 +139,8 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     WorldCombatPairDto? CombatPair = null, WorldSlayerPlanDto? Slayer = null, WorldLootForecastDto? LootForecast = null,
     WorldProductionDto? Production = null, IReadOnlyDictionary<string, long>? ReservedBank = null,
     IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null,
-    WorldMergeDto? Merge = null, IReadOnlyList<WorldPassiveDto>? Passive = null);
+    WorldMergeDto? Merge = null, IReadOnlyList<WorldPassiveDto>? Passive = null,
+    IReadOnlyList<PlanQuantityDto>? StockTargets = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -372,7 +373,7 @@ internal sealed partial class WorldView
         var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
         if (skillTask?.Info.PassiveItem is not null) req = PassiveSources(req, save, skillTask.Info);
         if (skillTask?.Info.RanchTask == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting))
-            throw new InvalidOperationException("Animal hours and petting use the saved herd. Remove the ingredient sources.");
+            throw new InvalidOperationException("This task uses the saved herd. Remove the ingredient sources.");
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
@@ -1027,6 +1028,8 @@ internal sealed partial class WorldView
         double? expected = null, ahead = null;
         string status = "on plan";
         if (t.Tracker.Complete) status = "complete";
+        else if (t.Production?.Guild?.HerdSize is not null)
+            status = double.IsFinite(r.PlanHours) ? "ready to set up" : "check the herd";
         else if (t.Tracker.ReadyToEquip) status = "ready to equip";
         else if (t.Tracker.ReadyToUnlock) status = "ready to unlock";
         else if (t.Production?.Pet is not null)
@@ -1079,12 +1082,12 @@ internal sealed partial class WorldView
         {
             ReferenceLevel = t.ReferenceLevel,
             LevelList = t.List is { Legacy: true } levels ? levels.Progress(world, t.Tracker.Complete, null) : null,
-            Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t)) : null,
+            Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t, world)) : null,
             ReservedBank = Reserved(world),
             Shopping = t.Tracker.Complete ? null : Shopping(t.Tracker.Run, t.Rates),
             Passive = t.Tracker.Complete ? null : Passive(t.Tracker.Run, t.Rates, t.Production?.Guild?.RanchTask == true),
             WaitHours = !t.Tracker.Complete && double.IsFinite(r.PlanHours) && t.Tracker.Run?.FirstSupply() is { Hours: > 0 } wait ? wait.Hours : null,
-            Production = Progress(t),
+            Production = Progress(t, world),
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],
             ReachedChance = t.Tracker.Forecast is { Incomplete: true } || t.Tracker.Tree is { LootIncomplete: true }
                 ? null : t.Tracker.Forecast?.ReachedChance ?? t.Tracker.Tree?.ReachedChance,

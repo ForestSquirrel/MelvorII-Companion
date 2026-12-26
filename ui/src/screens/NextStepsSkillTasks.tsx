@@ -2,18 +2,10 @@ import { useMemo, useState } from "react";
 import type { WorldSkillTask } from "../api/types";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
+import { taskProgress, taskUnit } from "../data/worldPlans";
 import { formatNumber } from "../lib/format";
 
 const rank = (t: WorldSkillTask) => t.unavailable ? 2 : t.setup ? t.equipItem ? -1 : 1 : 0;
-export function taskUnit(task: WorldSkillTask, amount = task.max) {
-  if (amount !== 1) return task.unit;
-  if (task.passiveItem) return task.unit === "harvests" ? "harvest" : "item";
-  if (task.ranchTask) return task.animal ? "animal hour" : "animal petted";
-  if (task.observationTask) return "sighting";
-  if (!task.journalTask || task.unit === "species") return task.unit;
-  return task.unit === "catches" ? "catch" : task.unit.slice(0, -1);
-}
-const progress = (t: WorldSkillTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${taskUnit(t)}`;
 
 export function SkillTaskPicker({ tasks, value, loading, onChange, group }: {
   group: "levels" | "skilltask" | "equipment" | "pets"; tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
@@ -30,7 +22,7 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, group }: {
     .map((t) => ({
       id: t.id, name: t.label, icon: t.pet?.icon ?? t.equipItem?.icon ?? t.combatItem?.icon ?? t.passiveItem?.icon ?? t.animal?.icon ?? t.skill.icon, dim: rank(t) > 0,
       group: rank(t) < 0 ? "Ready to equip" : [t.skill.name, `${t.skill.name} · Check setup`, `${t.skill.name} · Unavailable`][rank(t)],
-      sub: `${t.skill.name} · ${t.category} · +${t.points} ${t.points === 1 ? "pt" : "pts"} · ${progress(t)}`
+      sub: `${t.skill.name} · ${t.category} · +${t.points} ${t.points === 1 ? "pt" : "pts"} · ${taskProgress(t)}`
         + (t.unavailable ? " · Unavailable" : rank(t) < 0 ? " · Ready to equip" : t.setup ? " · Check setup" : ""),
     })), [tasks, key]);
   return (
@@ -63,7 +55,7 @@ export function SkillTaskHint({ task, chosen, error, loading, count }: {
   return (
     <div aria-live="polite">
       <p className="planner-hint">
-        {error ?? task?.unavailable ?? (task ? <><strong>{task.animal && remaining > 0 && remaining < 0.001 ? "<0.001" : formatNumber(remaining)}{unit && ` ${unit}`} left.</strong> {task.rule}</>
+        {error ?? task?.unavailable ?? (task ? <>{!task.herdSize && <strong>{task.animal && remaining > 0 && remaining < 0.001 ? "<0.001" : formatNumber(remaining)}{unit && ` ${unit}`} left. </strong>}{task.rule}</>
           : loading ? "Reading Guild progress…" : chosen ? "This task is no longer unfinished. Choose another."
           : !count ? "No unfinished tasks in this group." : "Search by skill or requirement. Grey tasks explain what they need.")}
       </p>
@@ -77,10 +69,12 @@ export function SkillTaskSummary({ task }: { task: WorldSkillTask }) {
     <div className="next-task-summary" data-help="next.skillCredit">
       <div className="next-guild-label">
         {task.category} · +{task.points} Guild {task.points === 1 ? "point" : "points"}
-        <span>{task.pet ? task.progress >= task.max ? "Unlocked" : "Missing at the start" : `${progress(task)} at the start`}</span>
+        <span>{task.pet ? task.progress >= task.max ? "Unlocked" : "Missing at the start" : `${taskProgress(task)} at the start`}</span>
       </div>
       {!task.pet && <>
-        <progress value={task.progress} max={task.max} aria-label="Guild progress at the start" />
+        {task.herdSize && !task.progress
+          ? <progress value={task.largestHerd ?? 0} max={task.herdSize} aria-label="Largest herd at the start" />
+          : <progress value={task.progress} max={task.max} aria-label="Guild progress at the start" />}
         <p className="planner-hint">{task.rule}</p>
       </>}
     </div>

@@ -625,7 +625,7 @@ public class SkillGuildTests
         var guild = new MasteryGuild(TestEnv.Data);
         var tasks = guild.AnalyzeSkill(Ranching.Entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks
             .Where(t => catalogue.Supports(t.TaskId)).Select(t => catalogue.Resolve(Start, new("skilltask", TaskId: t.TaskId)))
-            .Where(t => t.Info.RanchTask).ToList();
+            .Where(t => t.Info.RanchTask && t.Info.HerdSize is null).ToList();
         Assert.Equal(58, tasks.Count);
         Assert.Equal(52, tasks.Count(t => t.Work!.Measure == GuildMeasure.AnimalHours));
         Assert.Equal(6, tasks.Count(t => t.Work!.Measure == GuildMeasure.PetAnimals));

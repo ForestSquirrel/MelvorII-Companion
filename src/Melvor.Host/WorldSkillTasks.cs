@@ -17,6 +17,8 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
     public ObjectRefDto? PassiveItem { get; init; }
     public bool RanchTask { get; init; }
     public ObjectRefDto? Animal { get; init; }
+    public int? HerdSize { get; init; }
+    public int? LargestHerd { get; init; }
     public ObjectRefDto? EquipItem { get; init; }
     public ObjectRefDto? Pet { get; init; }
     // Long pet routes can otherwise spend most of the time on points and potions.
@@ -32,6 +34,7 @@ internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadO
     public WorldEquipment? Equipment { get; init; }
     public StudyGoal? Study { get; init; }
     public HuntingGoal? Hunt { get; init; }
+    public WorldHerd? Herd { get; init; }
 
     public WorldGoal Goal(WorldSnapshot w, string? master = null, LuckLevel luck = Luck.Default)
     {
@@ -59,6 +62,7 @@ internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadO
             GuildMeasure.ItemGained => new ProductGoal(work.Subject!, left, Gain: true) { Work = work },
             GuildMeasure.Harvest => new ProductGoal(Info.PassiveItem!.Id, left, Gain: true) { Work = work },
             GuildMeasure.AnimalHours or GuildMeasure.PetAnimals => new RanchGoal(work, Info.Animal?.Name),
+            GuildMeasure.Herd => new RanchGoal(work, Info.Animal!.Name) { Order = Herd!.Plan },
             _ => new WorldGoal.Actions(left) { RowIds = Rows, Work = work },
         };
     }
@@ -96,6 +100,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                     Progress = task.Work?.Read(world) ?? saved.GoalProgress ?? saved.ConditionProgress ?? 0,
                     Max = task.Work?.Max ?? saved.GoalMax ?? saved.ConditionMax ?? 1,
                     Setup = Setup(task, world, rates, baited),
+                    LargestHerd = WorldHerd.Largest(world, info),
                     Unavailable = task.Study?.Blocked(world) ?? info.Unavailable,
                 });
             }
@@ -111,6 +116,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         if (task.Info.PassiveItem is not null) return null;
         if (task.Info.RanchTask)
         {
+            if (task.Herd is not null) return null;
             if (task.Info.Animal is not { } animal) return null;
             return w.Pastures.Values.Any(l => l.Purchased && l.Enclosure is not null && l.AnimalTick is not null &&
                 l.Animals.Any(a => a.Animal == animal.Id)) ? null : $"Keep {animal.Name} in an active enclosure first.";
@@ -146,7 +152,10 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             throw new InvalidOperationException("The selected Guild task determines its own skill, activities, target and progress.");
         if (task.Equipment is { } gear) return task with { Info = gear.Describe(lk, task.Info, world) };
         if (task.Work is not { } work) throw new InvalidOperationException(task.Info.Unavailable);
-        return task with { Info = task.Info with { Progress = work.Read(world), Unavailable = task.Study?.Blocked(world) } };
+        return task with { Info = task.Info with
+        {
+            Progress = work.Read(world), Unavailable = task.Study?.Blocked(world), LargestHerd = WorldHerd.Largest(world, task.Info),
+        }};
     }
 
     private static IReadOnlyDictionary<string, SkillTask> Build(Lookups lk, CalcView calc, MasteryView mastery)
@@ -176,7 +185,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                 var info = new WorldSkillTaskDto(task.Id, key, skillRef,
                     Str(task.Json, "Category") is { } cat ? lk.NameOf("MasteryGuildCategory", cat) : "",
                     mastery.BasePoints(task), mastery.TaskLabel(task), "", "", 0, 0, null);
-                result.Add(task.Id, Compile(lk, info, task.Json, counters.GetValueOrDefault(task.Id), recipes, values));
+                result.Add(task.Id, Compile(lk, calc, info, task.Json, counters.GetValueOrDefault(task.Id), recipes, values));
             }
         }
         return result;
@@ -190,7 +199,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         _ => false,
     };
 
-    private static SkillTask Compile(Lookups lk, WorldSkillTaskDto info, JsonElement task, GuildTaskCounter? counter,
+    private static SkillTask Compile(Lookups lk, CalcView calc, WorldSkillTaskDto info, JsonElement task, GuildTaskCounter? counter,
         List<GameObject> recipes, IReadOnlyDictionary<string, double> values)
     {
         var data = lk.Data;
@@ -210,6 +219,17 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         var main = task.GetProperty(parts[0]);
         if (!main.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object || Str(main, "Type") is not { } type)
             return Blocked("This task has no configured counter.");
+        if (parts[0] == "TriggerGoal" && type == "MelvorBase:RanchingSameAnimalCount" && info.Key == "ranching" &&
+            d.TryGetProperty("Component", out var component) && Str(component, "Entity") == Ranching.Entity && Str(component, "Component") == "Passive" &&
+            d.TryGetProperty("SameEnclosure", out var same) && same.ValueKind == JsonValueKind.True &&
+            d.TryGetProperty("MinimumCount", out var limit) && limit.TryGetInt32(out int size) && size > 0 &&
+            (!d.TryGetProperty("Conditions", out var rules) || rules.ValueKind == JsonValueKind.Null) &&
+            (!d.TryGetProperty("Chance", out var chance) || chance.ValueKind == JsonValueKind.Null) &&
+            Str(d, "Animal") is { } speciesId && data.Get("RanchingAnimal", speciesId) is { } species)
+        {
+            info = info with { RanchTask = true, HerdSize = size, Animal = lk.Ref("RanchingAnimal", speciesId) };
+            return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Herd, 1) { Subject = speciesId }) with { Herd = new(lk, calc, species, size) };
+        }
         if (parts[0] == "TriggerGoal")
             return WorldEquipment.Compile(lk, info, type, d) ?? Blocked("This trigger has requirements the planner cannot verify.");
         if (d.TryGetProperty("Conditions", out var extra) && extra.ValueKind != JsonValueKind.Null ||
@@ -442,6 +462,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         GuildMeasure.Harvest => ("harvests", "Harvest the named crop once per credit. Each regrowth counts. Doubling, cutting trees and buying logs give no extra harvests."),
         GuildMeasure.AnimalHours => ("animal hours", "Each animal of this kind earns one minute per enclosure tick, even as a child. Two animals earn two hours per hour together. Keep Auto Buy funded for replacements."),
         GuildMeasure.PetAnimals => ("animals petted", "Pet animals asking for attention individually. Pet all resets every pettable animal’s 48-hour cooldown. Only animals asking for attention earn credit."),
+        GuildMeasure.Herd => ("herd", "Keep all required animals in one enclosure at the same time. Children count. An upgrade keeps the other animals. Following checks the saved Guild flag."),
         GuildMeasure.Steps => ("steps", "Completing the recipe credits its base step count, including steps skipped."),
         GuildMeasure.ItemGained => ("items", $"Only items gained through {skill} count. Existing stock, purchases and other skills give no credit."),
         GuildMeasure.MinorNodes => ("minor nodes", "Spend minor points on any eligible nodes. Each unlock increases knowledge per study in that constellation. Unspent points give no Guild credit."),

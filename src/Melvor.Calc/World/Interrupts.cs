@@ -622,6 +622,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             string reason = goal switch
             {
                 HuntingGoal => "Updated the route from the saved Hunting journal, discoveries and supplies.",
+                RanchGoal { Order: not null } => "Checked pasture capacity, purchases and the saved Guild flag.",
                 RanchGoal => "Updated the wait from the saved herd, enclosure timers and Guild progress.",
                 ObservationGoal => "Updated the wait from the saved event count and current study rates.",
                 _ => "Updated the remaining studies from saved knowledge and unlocked nodes.",

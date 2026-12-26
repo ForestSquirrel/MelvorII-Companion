@@ -18,7 +18,13 @@ internal sealed partial class WorldView
         opts = opts with { Loop = opts.Loop with { Passive = herd } };
         var run = goal.Forecast(world, herd, cancel);
         if (!run.Reached)
-            return NoTaskRun(world, task, false, (run.Events.LastOrDefault()?.Event as Stuck)?.Why ?? "Check the saved herd.");
+        {
+            var failure = run.Events.LastOrDefault()?.Event as Stuck;
+            return NoTaskRun(world, task, false, failure?.Why ?? "Check the saved herd.") with
+            {
+                StockTargets = failure?.StockTargets is { } items ? planner.Quantities(items) : null,
+            };
+        }
         bool tracking = Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null,
             new ProductionPolicy(), opts, [], cancel, production: TaskInfo(task), initialRun: run);
         return NoTaskRun(world, task, true, "") with
@@ -72,7 +78,8 @@ internal sealed partial class WorldView
     {
         var change = e.Supply!;
         return new(e.Hours, e.Hours, "manual", ((LaneEvent)e.Event).Lane, change.Label, 0, 0, 0, true,
-            Production: new(1, change.TaskProgress > 0, planner.Quantities(change.Costs), planner.Quantities(change.Gives),
+            Production: new(1, change.TaskProgress > 0, planner.Quantities(change.Costs.Concat(change.Currencies)
+                .ToDictionary(x => x.Key, x => x.Value)), planner.Quantities(change.Gives),
                 TaskProgress: change.TaskProgress));
     }
 }

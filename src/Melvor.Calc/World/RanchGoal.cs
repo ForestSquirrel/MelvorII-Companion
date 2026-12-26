@@ -1,12 +1,25 @@
+using Melvor.Calc.Planning;
 using Melvor.Core.Saves;
 
 namespace Melvor.Calc.World;
+
+/// <summary>Buy land, build or upgrade its enclosure, then buy the missing animals.</summary>
+public sealed record HerdOrder(IReadOnlyList<HerdPurchase> Steps, Stuck? Blocked = null);
+
+public sealed record HerdPurchase(string Land, string Label, IReadOnlyDictionary<string, double> Items,
+    IReadOnlyDictionary<string, double> Currencies, string? Enclosure = null, string? Animal = null, int Count = 1)
+    : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.Decision;
+    protected override int Step => 8;
+}
 
 /// <summary>Guild progress from live animals, independent of pasture yields.</summary>
 public sealed record RanchGoal : WorldGoal
 {
     public const string AliveStat = "MelvorBase:RanchingAnimalTimeSpentAliveStatistic";
     public string? AnimalName { get; }
+    public Func<WorldSnapshot, PlanLists, HerdOrder>? Order { get; init; }
     private bool Petting => Work!.Measure == GuildMeasure.PetAnimals;
 
     public RanchGoal(GuildWork work, string? animalName = null)
@@ -66,6 +79,7 @@ public sealed record RanchGoal : WorldGoal
     public WorldRun Forecast(WorldSnapshot start, SavedSupplies supplies, CancellationToken cancel = default)
     {
         var task = Work!;
+        if (Order is not null) return Setup(start, supplies);
         long left = Petting ? (long)Math.Ceiling(task.Left(start)) : RequiredMinutes(task.Read(start), task.Max, cancel);
         supplies = supplies.HerdForRun();
         var w = start;
@@ -155,5 +169,27 @@ public sealed record RanchGoal : WorldGoal
             while (next is { } same && same.At <= t + 1e-12);
         }
         return Stop();
+    }
+
+    private WorldRun Setup(WorldSnapshot start, SavedSupplies supplies)
+    {
+        var w = start;
+        var events = new List<TimedEvent>();
+        WorldRun Finish(Stuck? failure = null)
+        {
+            events.Add(new(0, failure is null ? new GoalReached(Name) : failure, new HashSet<WorldInput>()));
+            return new(start, w, [], events, failure is null, 0);
+        }
+        if (Work!.Left(w) <= 0) return Finish();
+        var order = Order!(w, supplies.Lists);
+        if (order.Blocked is { } blocked) return Finish(blocked);
+        foreach (var step in order.Steps)
+        {
+            var outcome = supplies.FireRanch(step, new(w, 0, start.Time, true), out var change);
+            if (change is null) return Finish(new Stuck($"Check the enclosure, available items and GP for this step. {step.Label}"));
+            events.Add(new(0, step, outcome.Touched) { Supply = change });
+            w = outcome.World;
+        }
+        return Finish();
     }
 }

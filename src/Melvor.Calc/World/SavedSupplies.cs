@@ -29,6 +29,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     private readonly RanchLane _herd = new(ranch);
 
     internal SavedSupplies HerdForRun() => new(sources, farm, ranch.ForHerdForecast(), lists, itemName, plotName);
+    internal PlanLists Lists => lists;
 
     internal string? ReplacementProblem(WorldSnapshot world, AnimalDied death)
     {
@@ -357,7 +358,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             next = next with { Bank = bank };
             outcome = outcome with { World = next };
         }
-        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied)) return outcome;
+        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied or HerdPurchase)) return outcome;
         Dictionary<string, double> gives = [], costs = [], currencies = [];
         if (e is PlotHarvested { Item: { } product, Quantity: > 0 } picked) gives[product] = picked.Quantity;
         if (e is RanchProduced tick)
@@ -382,10 +383,12 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             RanchFed when costs.Count > 0 => "Animal feed",
             RanchTreats when costs.Count > 0 => "Animal treats",
             AnimalDied { Rebought: true } => "Replace animal",
+            HerdPurchase order when !ReferenceEquals(outcome.World.Pastures, w.Pastures) => order.Label,
             _ => null,
         };
         if (label is not null)
-            change = new(label, e is PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false }, gives, costs, currencies);
+            change = new(label, e is PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false } or HerdPurchase,
+                gives, costs, currencies, e is HerdPurchase { Animal: not null } ? 1 : null);
         return outcome;
     }
 

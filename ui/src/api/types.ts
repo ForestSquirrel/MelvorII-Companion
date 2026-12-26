@@ -2245,6 +2245,8 @@ export interface WorldSkillTask {
   combatItem?: ObjectRef;
   passiveItem?: ObjectRef;
   ranchTask?: boolean;
+  herdSize?: number;
+  largestHerd?: number;
   animal?: ObjectRef;
   equipItem?: ObjectRef;
   pet?: ObjectRef;
@@ -2438,6 +2440,8 @@ export interface WorldPassive {
 }
 
 export interface WorldPlanResult {
+  /** Bank targets include stock the plan must leave behind. */
+  stockTargets?: PlanQuantity[];
   passive?: WorldPassive[];
   merge?: { applied: boolean; originalHours?: number; groupedHours?: number; reason?: string };
   /** Whole copies needed from outside the chosen example, excluding alternatives. */
@@ -2543,7 +2547,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to set up" | "check the herd" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

@@ -414,6 +414,8 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         string type = Str(trig, "Type") ?? "";
         var d = trig.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
         var (target, _) = PrimaryRef(d);
+        if (type == "MelvorBase:RanchingSameAnimalCount" && Str(d, "Animal") is { } animal)
+            target = lk.Ref("RanchingAnimal", animal);
         var (before, after) = Skills.Name(type) switch
         {
             "EquipmentItemEquipped" when target is not null => ("Equip", null),

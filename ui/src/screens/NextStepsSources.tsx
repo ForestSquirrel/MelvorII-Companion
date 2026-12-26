@@ -196,6 +196,7 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
 }) {
   if (!lines?.length) return null;
   const credit = (n: number) => {
+    if (unit === "herd") return " · one enclosure";
     if (unit === "animals petted") return ` · ${formatNumber(n)} ${n === 1 ? "animal" : "animals"} petted for the Guild`;
     const noun = unit === "harvests" ? "harvest" : "item";
     return ` · ${formatNumber(n)} ${noun}${n === 1 ? "" : "s"} for the Guild`;
@@ -206,7 +207,7 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
         <details key={`${p.goalNumber ?? 0}-${p.skill}`} className="next-loot">
           <summary>
             {p.goalNumber != null && `${orderLabel(p.goalNumber, shared)} · `}
-            <strong>{p.skill === "ranching" ? "Saved pastures" : p.chosenPlots ? "Farming plots" : "Saved plots"}</strong>
+            <strong>{unit === "herd" ? "Herd setup" : p.skill === "ranching" ? "Saved pastures" : p.chosenPlots ? "Farming plots" : "Saved plots"}</strong>
             {following && " · remaining"}
             {p.taskProgress != null && credit(p.taskProgress)}
             {p.firstHours != null && ` · first yield ${p.firstHours === 0 ? "now" : "at " + duration(p.firstHours)}`}
@@ -217,7 +218,8 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
           {!!p.products.length && <div><strong>Expected output</strong> <Quantities list={p.products} /></div>}
           <div className="planner-hint">
             {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"}${unit === "animals petted" || unit === "animal hours" ? "" : " for the selected items"}. `}
-            {p.skill === "ranching" ? "Totals include other products and upkeep for all occupied pastures." :
+            {unit === "herd" ? "Costs include land, construction and animals as needed, plus any treats eaten on purchase." :
+              p.skill === "ranching" ? "Totals include other products and upkeep for all occupied pastures." :
               "Follow the manual steps at the times shown, including any changes to automation."}
           </div>
         </details>

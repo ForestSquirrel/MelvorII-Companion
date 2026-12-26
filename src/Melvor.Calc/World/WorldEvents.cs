@@ -210,6 +210,8 @@ public sealed record SessionStarts : WorldEvent
 /// <summary>Nothing can run and nothing is scheduled: the run ends short of its goal.</summary>
 public sealed record Stuck(string Why) : WorldEvent
 {
+    /// <summary>Absolute item goals to cover missing supplies and any protected stock.</summary>
+    public IReadOnlyDictionary<string, double>? StockTargets { get; init; }
     internal const string Limit = "too many events";
     internal const string DateLimit = "forecast exceeds the supported date range";
     public override EventKind Kind => EventKind.Decision;

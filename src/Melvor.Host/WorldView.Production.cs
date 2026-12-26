@@ -486,10 +486,10 @@ internal sealed partial class WorldView
             double.IsFinite(h) && double.IsFinite(best) ? h - best : null, null, route.Blocked);
     }
 
-    private static WorldProductionDto? Progress(Tracked t) => t.Production is not { } p ? null
+    private static WorldProductionDto? Progress(Tracked t, WorldSnapshot w) => t.Production is not { } p ? null
         : p.Guild is { } task && t.Tracker.GuildDone is { } done ? p with
         {
-            Done = done, Guild = task with { Progress = done }, Pet = done >= p.Target ? null : p.Pet,
+            Done = done, Guild = task with { Progress = done, LargestHerd = WorldHerd.Largest(w, task) }, Pet = done >= p.Target ? null : p.Pet,
         }
         : t.Tracker.Actions is { } a ? p with { Done = a.Done, Uncertain = a.Uncertain }
         : p with { Done = t.Tracker.ProductDone is { } doneNow ? doneNow + (p.FromScratch ? p.Done : 0) : p.Done };

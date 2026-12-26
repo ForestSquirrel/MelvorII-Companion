@@ -12,7 +12,8 @@ public partial class WorldViewTests
     private const string Corn = "MelvorBase:Corn", CornSeed = "MelvorBase:CornSeed", Milk = "MelvorBase:Milk";
     private const string Allotment1 = "MelvorBase:Allotment1", Allotment2 = "MelvorBase:Allotment2", Allotment3 = "MelvorBase:Allotment3";
     private const string Fertiliser = "MelvorBase:Fertiliser", Watermelon = "MelvorBase:Watermelon";
-    private sealed record AnimalState(double CowHours = 0, int Ready = 0, int Pets = 0, int? NextTick = 900);
+    private sealed record AnimalState(double CowHours = 0, int Ready = 0, int Pets = 0, int? NextTick = 900,
+        int Cows = 3, long Gold = 0, bool HerdMet = false);
 
     // Complete version-34 save components. Poll the same character at known instants so
     // both the reader and the tracker see the real timer, bank and find-counter formats.
@@ -104,8 +105,9 @@ public partial class WorldViewTests
                 p.Write(true); p.Write(true);
                 Nested(p, "MelvorBase:CowSheepEnclosureVII", e =>
                 {
-                    NoTimer(e); e.Write(1d); e.Write(3);
-                    for (int i = 0; i < 3; i++)
+                    int count = animals?.Cows ?? 3;
+                    NoTimer(e); e.Write(1d); e.Write(count);
+                    for (int i = 0; i < count; i++)
                         Nested(e, "MelvorBase:Cow", a =>
                         {
                             a.Write(false); a.Write(1d); a.Write(1d); a.Write(1d);
@@ -141,7 +143,8 @@ public partial class WorldViewTests
                         new Dictionary<string, double> { ["MelvorBase:Cow"] = animals.CowHours });
                     parts[MasteryGuild.ComponentId] = Region(w =>
                     {
-                        w.Write(false); w.Write(1);
+                        w.Write(false); w.Write(2);
+                        Nested(w, "MelvorBase:RanchingTask205", t => { t.Write(false); t.Write(animals.HerdMet); });
                         Nested(w, "MelvorBase:RanchingTask135", t =>
                         {
                             t.Write(true);
@@ -163,6 +166,7 @@ public partial class WorldViewTests
             if (milk > 0) bank[Milk] = milk;
             if (extraPlots) bank[Fertiliser] = 1;
             File.WriteAllBytes(_path, FormatTests.SyntheticSave(version: 34, character: _id, timestamp: time,
+                wallet: animals is null ? null : new Dictionary<string, long> { [UnitCosts.Gold] = animals.Gold },
                 bankItems: bank, components: entities, locked: locked ? new HashSet<string> { CornSeed } : null,
                 found: new Dictionary<string, double> { [Corn] = finds }));
             File.SetLastWriteTimeUtc(_path, time);
@@ -656,5 +660,47 @@ public partial class WorldViewTests
         Assert.Contains("Pet one", ready.Next);
         saves.Load(5, FarmingPlotSave.Grown, animals: new(Pets: 10));
         Assert.Equal("complete", saves.Seen(3).Status);
+    }
+
+    [GameDataFact]
+    public void Herd_purchases_reprice_after_each_save_and_only_the_Guild_trigger_completes_the_task()
+    {
+        using var saves = new SupplySaves(animals: new(Cows: 3, Gold: 144000));
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:RanchingTask205");
+        var plan = Wait(w, w.Start(req));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        Assert.Equal(0, plan.BestHours);
+        Assert.Equal(9, plan.Production!.Guild!.HerdSize);
+        Assert.Equal(3, plan.Production.Guild.LargestHerd);
+        Assert.Equal(0, plan.Production.Done);
+        Assert.Equal("manual", plan.Next!.Kind);
+        Assert.Equal("Buy 6 × Cow on Land 3", plan.Next.What);
+        var step = Assert.Single(plan.Stretches);
+        Assert.Equal(144000, Assert.Single(step.Production!.Supplies).Quantity);
+        var herd = Assert.Single(plan.Passive!);
+        Assert.Equal(1, herd.TaskProgress);
+        Assert.Equal(144000, Assert.Single(herd.Supplies).Quantity);
+        Assert.Equal("ready to set up", saves.Seen(0).Status);
+        saves.Load(1, FarmingPlotSave.Grown, animals: new(Cows: 5, Gold: 95999));
+        var shortfall = saves.Seen(1);
+        Assert.Equal("check the herd", shortfall.Status);
+        Assert.Equal(5, shortfall.Production!.Guild!.LargestHerd);
+        Assert.Null(shortfall.PlanHours);
+        Assert.Contains("Get 1 more GP", shortfall.Next);
+        var blocked = Wait(w, w.Start(req));
+        Assert.False(blocked.Reached || blocked.Tracking);
+        Assert.Equal(shortfall, w.Track());
+        saves.Load(2, FarmingPlotSave.Grown, animals: new(Cows: 8, Gold: 24000));
+        Assert.Equal("Buy 1 × Cow on Land 3", saves.Seen(2).Next);
+        saves.Load(3, FarmingPlotSave.Grown, animals: new(Cows: 9));
+        Assert.Contains("flag is still unset", saves.Seen(3).Next);
+        Assert.Equal(9, w.Track().Production!.Guild!.LargestHerd);
+        Assert.Equal(0, w.Track().Production!.Done);
+        saves.Load(4, FarmingPlotSave.Grown, animals: new(Cows: 2, HerdMet: true));
+        Assert.Equal("complete", saves.Seen(4).Status);
+        Assert.Equal(2, w.Track().Production!.Guild!.LargestHerd);
+        Assert.Equal(1, w.Track().Production!.Done);
+        Assert.False(Wait(w, w.Start(req)).Tracking);
     }
 }

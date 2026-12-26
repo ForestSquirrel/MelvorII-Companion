@@ -23,7 +23,7 @@ public enum GuildMeasure
 {
     Action, Fish, Products, Steps, ItemGained, Value, Preserved, Skipped, Damage, Instant, Early,
     FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot, MinorNodes, MajorNodes, AstrologyEvent,
-    JournalLevels, RareSpecies, Collectables, NamedSpecies, Pet, Harvest, AnimalHours, PetAnimals,
+    JournalLevels, RareSpecies, Collectables, NamedSpecies, Pet, Harvest, AnimalHours, PetAnimals, Herd,
 }
 
 /// <summary>
@@ -66,6 +66,7 @@ public sealed record GuildWork(string Id, string Key, GuildMeasure Measure, doub
     public double Read(WorldSnapshot world) => Math.Clamp(Measure switch
     {
         GuildMeasure.Pet => world.Pets.Contains(Pet!.Id) ? 1 : 0,
+        GuildMeasure.Herd => world.GuildTasks.GetValueOrDefault(Id)?.TriggerMet == true ? 1 : 0,
         GuildMeasure.Level => ExperienceTable.SkillLevel(world.Xp.GetValueOrDefault(Subject!).Value),
         GuildMeasure.Technique => MoreProgressReader.TechniqueLevel(world.Techniques.GetValueOrDefault(Subject!).Value, TechniqueCap),
         GuildMeasure.Techniques => Units!.Count(t => world.Techniques.GetValueOrDefault(t.Key).Value >= t.Value),

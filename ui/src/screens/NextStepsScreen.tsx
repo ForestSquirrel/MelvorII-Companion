@@ -371,12 +371,16 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
     void job.start(p.request);
   };
 
-  const prepareItem = ({ item, quantity }: PlanQuantity) => {
+  const prepareItems = ([first, ...others]: PlanQuantity[]) => {
+    if (!first) return;
+    const { item, quantity } = first;
     setMode("item");
     pairWith();
     // A free recipe would skip the ingredients this shortcut is meant to find.
     setScratch(false);
-    setQueue([]);
+    setQueue(others.map(({ item: next, quantity: count }) => ({
+      step: { mode: "item", item: next.id, quantity: count, fromScratch: false }, names: [next.name],
+    })));
     setFree(false);
     setProduct({ item: item.id, quantity });
     requestAnimationFrame(() => {
@@ -766,7 +770,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
       </section>
 
-      {shown ? <PlanView {...shown} onItem={prepareItem} /> : null}
+      {shown ? <PlanView {...shown} onItems={prepareItems} /> : null}
 
       <NamedPlans onOpen={(p) => setShown({ request: p.request, result: p.result, saved: true })} onRerun={runAgain} />
     </div>
@@ -923,9 +927,9 @@ function FightDetails({ fight, measure, goals, changes }: {
 }
 
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
-function PlanView({ request, result, since, saved, onItem }: {
+function PlanView({ request, result, since, saved, onItems }: {
   request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean;
-  onItem: (cost: PlanQuantity) => void;
+  onItems: (costs: PlanQuantity[]) => void;
 }) {
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
@@ -1047,7 +1051,9 @@ function PlanView({ request, result, since, saved, onItem }: {
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && !skillTask?.passiveItem && "Inputs are free. "}
-          {skillTask?.passiveItem ? "The estimate includes complete batches. Following checks the Guild counter on every save."
+          {skillTask?.herdSize ? result.reached && "Complete the purchases in order. The estimate assumes you can make them now."
+            : skillTask?.ranchTask ? "Enclosure timers and automatic replacements come from your save."
+            : skillTask?.passiveItem ? "The estimate includes complete batches. Following checks the Guild counter on every save."
             : skillTask?.equipItem && result.reached ? "The estimate covers getting the item. Equip it in the game to finish the task."
             : directLoot && result.quantity ? `Collect ${formatNumber(result.quantity)} × ${result.skillName} in combat.`
             : result.stretches.length > 0 && (skillTask?.unit === "levels" ? "The estimate includes XP as your levels change." : outlook
@@ -1097,6 +1103,12 @@ function PlanView({ request, result, since, saved, onItem }: {
             {goal && !result.reached && slayer?.samples !== 0 && outlook?.samples !== 0 && "Out of reach: "}{result.outOfReach}
           </p>
         ) : null}
+        {result.stockTargets?.length ? (
+          <button type="button" className="btn btn--ghost btn--small" data-help="next.stockTargets"
+            onClick={() => onItems(result.stockTargets!)}>
+            Plan building materials
+          </button>
+        ) : null}
         <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />
         <PassiveReport lines={result.passive} shared={shared} duration={hrs} unit={skillTask?.unit} />
         <SkillFood stretches={result.stretches} />
@@ -1140,7 +1152,7 @@ function PlanView({ request, result, since, saved, onItem }: {
               <div className="next-needed">
                 {result.next.neededItems.map((cost) => (
                   <button type="button" className="btn btn--ghost btn--small" key={cost.item.id}
-                    data-help="next.neededItem" onClick={() => onItem(cost)}>
+                    data-help="next.neededItem" onClick={() => onItems([cost])}>
                     Plan how to get {cost.quantity > 1 ? `${formatNumber(cost.quantity)} × ` : ""}{cost.item.name}
                   </button>
                 ))}
@@ -1190,6 +1202,14 @@ function PlanView({ request, result, since, saved, onItem }: {
                 : <Kpi k="Points to spend" v={result.reached ? formatNumber(result.stretches.filter((s) => s.kind === "get").length) : "—"}
                   sub="including prerequisite nodes" />}
             </>
+          ) : skillTask?.ranchTask ? (
+            <>
+              <Kpi k={skillTask.herdSize ? "Setup" : "Time left"}
+                v={alreadyDone ? "Complete" : !result.reached ? "Blocked" : result.bestHours === 0 ? "Ready now" : hrs(result.bestHours)}
+                sub={alreadyDone ? "Guild credit saved" : result.reached ? "with your saved pastures" : "check the requirements"} />
+              <Kpi k="Manual steps" v={result.reached ? String(result.stretches.filter(s => s.kind === "manual").length) : "—"}
+                sub={skillTask.herdSize ? "in one enclosure" : skillTask.animal ? "Auto Buy runs on its own" : "pet only when requested"} />
+            </>
           ) : goal ? (
             <>
               <Kpi k="This plan" v={result.bestHours === 0 && result.shopping?.length ? "No training needed" : result.bestHours === 0 && result.production ? "No time needed" : hrs(result.bestHours)}
@@ -1203,7 +1223,7 @@ function PlanView({ request, result, since, saved, onItem }: {
               <Kpi k={battleGoals ? "Default plan" : "Today's pick"} v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
-          {!pet && !slayer && !study && !journal && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
+          {!pet && !slayer && !study && !journal && !skillTask?.ranchTask && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
         </div>
         {pet && slayer && slayer.samples > 1 && slayer.reachedChance != null && (
           <div className="next-confidence">
@@ -1505,6 +1525,8 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
   const waiting = track.status === "needs assignments";
   const needsSource = track.status === "waiting for source";
   const status = track.status === "ready to equip" ? "Waiting for the Guild to record the equip action"
+    : track.status === "ready to set up" ? "Ready for the next purchase"
+    : track.status === "check the herd" ? "Check the herd and supplies"
     : track.status === "ready to unlock" ? "Spend an available point in Astrology"
     : track.status === "waiting for pet" ? "Waiting for pet"
     : track.status === "waiting for sightings" ? "Waiting for sightings"
@@ -1589,7 +1611,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
           </>
         )}
         <div className="next-do-sub">
-          {!complete && <>{status} · {track.status !== "ready to equip" && track.planHours != null &&
+          {!complete && <>{status} · {track.status !== "ready to equip" && track.status !== "ready to set up" && track.planHours != null &&
             (work?.pet ? `${hrs(track.planHours)} for ${formatNumber(work.pet.additionalXp)} more XP (${chance(work.pet.chance)} pet chance) · `
               : `${hrs(track.planHours)} ${list ? "left for this goal" : track.status === "waiting for sightings" ? "estimated" : "left"} · `)}</>}
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked
