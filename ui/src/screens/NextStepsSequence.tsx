@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { CombatChoice, EnemySummary, ObjectRef, WorldGoalSkill, WorldSequenceGoal } from "../api/types";
 import { useFetch } from "../data/useFetch";
+import { newGoalId } from "../data/planStore";
 import { Select } from "../components/Select";
 import type { TrainingLink } from "../data/Navigation";
 import { useGameData } from "../data/GameDataContext";
@@ -12,6 +13,7 @@ import { HuntingInputs } from "./NextStepsHunting";
 import { ActionInputs, ItemInputs, TechniqueInputs, TrainingInputs, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 
 export interface QueuedGoal {
+  id: string;
   step: WorldSequenceGoal;
   names: string[];
 }
@@ -119,7 +121,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
     <div className="next-goals" data-help="next.then">
       {goals.length > 0 && (
         <ol className="next-queued" start={2} aria-label="Following goals">
-          {goals.map((g, i) => <li key={i}>
+          {goals.map((g, i) => <li key={g.id}>
             <div>
               <span>{describe(g)}
                 {"hunting" in g.step && g.step.hunting &&
@@ -186,7 +188,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
               : add.mode === "drops" ? [drops.find(d => d.id === add.item)?.name ?? add.item]
               : add.mode === "goal" ? trainingNames : add.mode === "actions" ? names
               : add.mode === "technique" && technique ? [technique.name] : [];
-            onChange([...goals, { step: add, names: labels }]);
+            onChange([...goals, { id: newGoalId(), step: add, names: labels }]);
             if (kind === "note") setNote("");
             if (showHunting) setHunting(undefined);
           }}>

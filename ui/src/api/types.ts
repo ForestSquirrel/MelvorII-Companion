@@ -2214,7 +2214,7 @@ export interface WorldFarmMenu {
 export interface WorldItemSource {
   key: string;
   name: string;
-  kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside" | "farm" | "ranch" | "mill";
+  kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside" | "farm" | "ranch" | "mill" | "auto";
   itemName?: string;
   farm?: WorldFarmMenu;
   planting?: PlanQuantity[];
@@ -2232,7 +2232,13 @@ export interface WorldGoalSkill {
   combat: boolean;
 }
 
-export type WorldSequenceGoal = { fightSupplies?: boolean } & (
+/** Item sources for one goal. Missing entries use the plan defaults. "auto" clears a default for one item. */
+export interface WorldGoalSources {
+  sources?: Record<string, string>;
+  farming?: Record<string, WorldFarmChoice>;
+}
+
+export type WorldSequenceGoal = WorldGoalSources & { fightSupplies?: boolean } & (
   | { mode: "note"; text: string }
   | ({ mode: "kills" } & WorldEnemyRequest)
   | { mode: "drops"; item: string; quantity: number }
@@ -2261,6 +2267,8 @@ export interface WorldLevelChoice {
 
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  /** Changes to the plan’s default item sources for this goal. */
+  sources?: Record<string, WorldItemSource>;
   /** Enemy measure and restrictions, or the number of new combat drops requested. */
   combat?: WorldCombatGoal;
   quantity?: number;
@@ -2613,6 +2621,8 @@ export interface WorldInterrupt {
 /** The tracked plan against the saves. */
 export interface WorldListProgress {
   position: number;
+  /** Item source changes for the goal being followed, if any. */
+  sourceOverrides?: Record<string, WorldItemSource>;
   goals: {
     skill: string;
     skillName: string;

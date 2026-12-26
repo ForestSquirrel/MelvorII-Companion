@@ -323,7 +323,9 @@ check that you still have 10, smelt Steel Bars three times and train Mining.
 ```
 
 Each entry specifies one objective. The outer request sets luck, bank
-reserves, sources, item lists, supplies and combat equipment for every goal.
+reserves, item lists and combat equipment for every goal. It also sets
+defaults for [item sources](#different-item-sources-in-an-ordered-list)
+and [fight supplies](#shopping-for-next-steps).
 `fromScratch` sets aside the available stock at that goal’s start. The next
 goal regains access to it. XP, purchases, earned supplies and costs carry
 forward. A `technique` entry can benefit from secondary technique XP on
@@ -385,7 +387,10 @@ shortfall.
 The optional `merge` result has `applied`, `originalHours`, `groupedHours`
 and a `reason` when keeping the original order. A time is absent if that
 search was unnecessary or blocked. Grouping must finish every goal, take
-at most the original time and require no extra outside items.
+at most the original time and require no extra outside items. A shared
+order must respect its consumers’ choices for the ordered item and the
+ingredients used to make it. Different choices for unrelated items
+still allow grouping.
 
 When grouping wins, `parts` starts with the shared orders. Each one's
 `sharedFor` lists the original one-based goal numbers. `goalNumber` in
@@ -717,6 +722,45 @@ supply an item, the plan reports the obstacle. Clear the entry for
 automatic selection. The result echoes the chosen entries in `sources`
 with `itemName` for display. Named plans keep the keys and reruns
 recheck their availability.
+
+### Different item sources in an ordered list
+
+A `sequence` entry can replace individual entries in the plan’s
+`sources`. Omit an item to keep the default. Use `"auto"` on a goal to
+let the planner choose just for that item. For example, the first goal
+below mines ordinary Coal for Steel Bars. The second uses Dense Coal
+and the third compares sources. Starting stock and surplus from earlier
+steps still count.
+
+```json
+{
+  "mode": "sequence",
+  "sources": { "MelvorBase:Coal": "row:mining/MelvorBase:Coal" },
+  "sequence": [
+    { "mode": "actions", "skill": "smithing", "rows": ["MelvorBase:SteelBar"], "count": 100 },
+    { "mode": "actions", "skill": "smithing", "rows": ["MelvorBase:SteelBar"], "count": 50,
+      "sources": { "MelvorBase:Coal": "row:mining/MelvorBase:DenseCoal" } },
+    { "mode": "item", "item": "MelvorBase:Coal", "quantity": 300,
+      "sources": { "MelvorBase:Coal": "auto" } }
+  ]
+}
+```
+
+A goal that overrides a crop with `farm:choose` supplies its own
+`farming` entry for that crop. An inherited crop keeps its assigned
+plots and compost. One plot can have different orders in successive
+goals. Each individual order must be possible with the other inherited
+assignments. A combat drop must still have an enemy source or use
+automatic selection. Checklist lines have no sources.
+
+The result’s `sources` holds the plan defaults. Each `parts[i].sources`
+contains just that goal’s overrides. A return to automatic selection
+has both `kind` and `key` set to `"auto"`. All choices are checked before
+starting the job, including those after a blocked goal. Following uses
+the same keys when entering or retrying each goal on a new save.
+`sequence.sourceOverrides` identifies the active goal’s changes while
+following a list. Availability in these labels describes the initial
+save. The next step uses current stock and unlocks.
 
 ### Saved plots and pastures
 

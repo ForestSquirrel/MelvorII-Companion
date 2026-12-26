@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldEnemyRequest, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
+import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldEnemyRequest, WorldGoalSources, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
 import { formatLevel, formatNumber } from "../lib/format";
 
@@ -298,14 +298,23 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     out.push(`Only "${ra.gatherUpkeep ? a.name : b.name}" gathers missing pasture supplies.`);
   if (!!ra.gatherPlanting !== !!rb.gatherPlanting)
     out.push(`Only "${ra.gatherPlanting ? a.name : b.name}" gathers missing planting supplies.`);
-  for (const id of new Set([...Object.keys(ra.sources ?? {}), ...Object.keys(rb.sources ?? {})])) {
-    const plots = (r: WorldPlanRequest) => r.farming?.[id]?.plots.slice().sort().join("|");
-    if (ra.sources?.[id] !== rb.sources?.[id] || plots(ra) !== plots(rb) ||
-      ra.farming?.[id]?.compost !== rb.farming?.[id]?.compost) {
-      const via = (p: NamedPlan) => p.result.sources?.[id]?.name ?? p.request.sources?.[id] ?? "automatic";
-      const name = a.result.sources?.[id]?.itemName ?? b.result.sources?.[id]?.itemName ?? id;
-      out.push(`The source for ${name} changed from ${via(a)} to ${via(b)}.`);
+  function compareSources(before: WorldGoalSources, after: WorldGoalSources,
+      oldChoices: WorldPlanResult["sources"], newChoices: WorldPlanResult["sources"], goal?: number) {
+    for (const id of new Set([...Object.keys(before.sources ?? {}), ...Object.keys(after.sources ?? {})])) {
+      const plots = (r: WorldGoalSources) => r.farming?.[id]?.plots.slice().sort().join("|");
+      if (before.sources?.[id] === after.sources?.[id] && plots(before) === plots(after) &&
+          before.farming?.[id]?.compost === after.farming?.[id]?.compost) continue;
+      const via = (r: WorldGoalSources, choices: WorldPlanResult["sources"]) =>
+        choices?.[id]?.name ?? r.sources?.[id] ?? (goal ? "the plan default" : "automatic");
+      const name = oldChoices?.[id]?.itemName ?? newChoices?.[id]?.itemName ?? id;
+      out.push(`The source for ${name}${goal ? ` in goal ${goal}` : ""} changed from ${via(before, oldChoices)} to ${via(after, newChoices)}.`);
     }
+  }
+  compareSources(ra, rb, a.result.sources, b.result.sources);
+  if (ra.sequence && rb.sequence) {
+    const before = a.result.parts?.filter(p => !p.sharedFor), after = b.result.parts?.filter(p => !p.sharedFor);
+    for (let i = 0; i < Math.min(ra.sequence.length, rb.sequence.length); i++)
+      compareSources(ra.sequence[i], rb.sequence[i], before?.[i]?.sources, after?.[i]?.sources, i + 1);
   }
   const shopping = (p: NamedPlan) => new Map(p.result.shopping?.map(l => [l.item.id, l]));
   const previous = shopping(a), current = shopping(b);

@@ -9,11 +9,12 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueI
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldFight,
-  WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldFarmChoice, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
+import { newGoalId } from "../data/planStore";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
-import { AppliedSources, LootEnemies, PassiveReport, ShoppingList, SourceChoices } from "./NextStepsSources";
+import { AppliedSources, LootEnemies, PassiveReport, ShoppingList, SourceChoices, type GoalSourceChoice } from "./NextStepsSources";
 import { ChecklistInput, FightSupplyChoice, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
@@ -220,6 +221,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const [lists, setLists] = useState<PlanItemLists>({ whitelist: [], blacklist: [] });
   const [protectLocked, setProtectLocked] = useState(true);
   const [keep, setKeep] = useState<Record<string, number>>({});
+  const [firstSources, setFirstSources] = useState<WorldGoalSources>({});
   const [sources, setSources] = useState<Record<string, string>>({});
   const [farming, setFarming] = useState<Record<string, WorldFarmChoice>>({});
   const [gatherPlanting, setGatherPlanting] = useState(true);
@@ -262,12 +264,38 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const chooseBank = !nodeTask && !observationTask && !onlyNotes;
   const chooseSources = chooseBank && !savedSetup;
   const invalidReserve = chooseBank && Object.values(keep).some((n) => !validCount(n));
-  const missingPlot = chooseSources && Object.entries(sources)
-    .some(([id, key]) => key === "farm:choose" && !farming[id]?.plots.length);
+  const sourceList = canList && (then.length > 0 || !!firstSources.sources);
+  const sourceSkill = (key?: string) => skills.value?.find(s => s.key === key)?.name;
+  const sourceGoals: GoalSourceChoice[] = sourceList ? [
+    ...(mode === "note" ? [] : [{ ...firstSources, id: "first", number: 1, target: mode === "item" ? product.item : undefined,
+      drop: mode === "drops" ? item : undefined,
+      name: mode === "kills" ? "Fight" : sourceSkill(mode === "actions" ? activity.skill : mode === "technique" ? "agility" : skill) }]),
+    ...then.flatMap((g, i) => g.mode === "note" ? [] : [{
+      id: queue[i].id, number: i + 2, target: g.mode === "item" ? g.item : undefined, drop: g.mode === "drops" ? g.item : undefined,
+      name: g.mode === "goal" ? sourceSkill(g.skill) : queue[i].names[0], sources: g.sources, farming: g.farming,
+    }]),
+  ] : [];
+  const changeSources = (number: number, items: Record<string, string>, plots: Record<string, WorldFarmChoice>) => {
+    if (!number) {
+      setSources(items);
+      setFarming(plots);
+      return;
+    }
+    const change = {
+      sources: Object.keys(items).length ? items : undefined,
+      farming: Object.keys(plots).length ? plots : undefined,
+    };
+    if (number === 1) setFirstSources(change);
+    else setQueue(q => q.map((g, i) => i + 2 === number ? { ...g, step: { ...g.step, ...change } } : g));
+  };
+  const allSources: GoalSourceChoice[] = [{ id: "plan", number: 0, sources, farming }, ...sourceGoals];
+  const missingPlot = chooseSources && allSources.find(g => Object.entries(g.sources ?? {})
+    .some(([id, key]) => key === "farm:choose" && !g.farming?.[id]?.plots.length));
+  const passiveSources = allSources.flatMap(g => Object.values(g.sources ?? {}));
   const producer = skillTask?.passiveItem ? (skillTask.key === "farming" ? "farm" : "ranch") : undefined;
   const pastures = (passiveTraining && skillTask?.key === "ranching")
-    || (chooseSources && (producer === "ranch" || Object.values(sources).includes("ranch:saved")));
-  const plots = chooseSources && (producer === "farm" || Object.values(sources).some(key => key === "farm:saved" || key === "farm:choose"));
+    || (chooseSources && (producer === "ranch" || passiveSources.includes("ranch:saved")));
+  const plots = chooseSources && (producer === "farm" || passiveSources.some(key => key === "farm:saved" || key === "farm:choose"));
   const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
     : findItem || activityGoal || (mode === "skilltask" && chooseSources &&
@@ -344,9 +372,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           first = { mode, ...activity, count: activity.count, fromScratch: scratch && !free };
         }
         if (showHunting && hunting) first = { ...first, hunting };
-        if (!then.length) req = { ...first, ...options };
-        else if (mode === "goal" && overrideFirst == null && then.every(g => g.mode === "goal") &&
-          then.every(g => !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt && !g.hunting && (!overrideLater(g) || g.fightSupplies == null)))
+        if (!sourceList) req = { ...first, ...options };
+        else if (mode === "goal" && !firstSources.sources && overrideFirst == null && then.every(g => g.mode === "goal") &&
+          then.every(g => !g.sources && !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt && !g.hunting && (!overrideLater(g) || g.fightSupplies == null)))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;
@@ -365,20 +393,20 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
       case "kills": {
         if (!validFight(primary)) return;
         const first = requestFight(primary);
-        req = then.length ? { mode: "sequence", sequence: [{ mode, ...first }, ...then], ...options }
+        req = sourceList ? { mode: "sequence", sequence: [{ mode, ...first }, ...then], ...options }
           : { mode, ...first, ...other, ...options };
         break;
       }
       case "drops":
         if (!item || !validCount(quantity)) return;
-        req = then.length ? { mode: "sequence", sequence: [{ mode, item, quantity }, ...then], ...options }
+        req = sourceList ? { mode: "sequence", sequence: [{ mode, item, quantity }, ...then], ...options }
           : { mode, item, quantity, ...options };
         break;
       case "advance": req = { mode, hours, ...options, goals }; break;
     }
     if (req.sequence) {
       req.sequence = req.sequence.map((g, i) => ({
-        ...g, fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
+        ...g, ...(!i && g.mode !== "note" ? firstSources : {}), fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
       }));
     }
     setRerun(undefined);
@@ -397,11 +425,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     const { item, quantity } = first;
     setMode("item");
     setFirstSupplies(undefined);
+    setFirstSources({});
     pairWith();
     // A free recipe would skip the ingredients this shortcut is meant to find.
     setScratch(false);
     setQueue(others.map(({ item: next, quantity: count }) => ({
-      step: { mode: "item", item: next.id, quantity: count, fromScratch: false }, names: [next.name],
+      id: newGoalId(), step: { mode: "item", item: next.id, quantity: count, fromScratch: false }, names: [next.name],
     })));
     setFree(false);
     setProduct({ item: item.id, quantity });
@@ -471,7 +500,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
                 role="radio"
                 aria-checked={tab === v}
                 className={tab === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
-                onClick={() => { if (v !== tab) { setMode(v); setFirstSupplies(undefined); pairWith(); } }}
+                onClick={() => { if (v !== tab) { setMode(v); setFirstSupplies(undefined); setFirstSources({}); pairWith(); } }}
               >
                 {label}
               </button>
@@ -639,7 +668,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
             </label>
           )}
           <button type="button" className="btn btn--primary" data-help="next.go"
-            disabled={running || atLimit || invalidReserve || missingPlot || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidTraining || invalidProduct || (mode === "technique" && !selectedTechnique) || (mode === "drops" && (!item || !validCount(quantity)))
+            disabled={running || atLimit || invalidReserve || !!missingPlot || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidTraining || invalidProduct || (mode === "technique" && !selectedTechnique) || (mode === "drops" && (!item || !validCount(quantity)))
               || (mode === "advance" && goals?.length === 0) || (mode === "note" && !note.trim())}
             onClick={ask}>
             {running ? "Planning…" : "Plan"}
@@ -659,7 +688,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         {chooseBank && <ItemLists lists={lists} onChange={setLists} free={free && !savedSetup} keep={keep} onKeep={setKeep} />}
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
         {chooseSources && (
-          <SourceChoices choices={sources} onChange={setSources} farming={farming} onFarming={setFarming} saveReadAt={saveReadAt} fight={combatSuppliers}
+          <SourceChoices choices={sources} onChange={changeSources} goals={sourceGoals} farming={farming} saveReadAt={saveReadAt} fight={combatSuppliers}
             gatherPlanting={plots && gatherPlanting && !free}
             gatherUpkeep={pastures && gatherUpkeep && !free} repairPastures={pastures && repairPastures}
             target={mode === "item" ? product.item : skillTask?.passiveItem?.id ?? skillTask?.equipItem?.id} laterItems={laterItems}
@@ -683,7 +712,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           <input type="checkbox" checked={repairPastures} onChange={(e) => setRepairPastures(e.target.checked)} />
           Plan enclosure repairs below 75% maintenance
         </label>}
-        {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each chosen crop.</p>}
+        {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each crop in {missingPlot.number ? `Goal ${missingPlot.number}` : "Plan defaults"}.</p>}
         {showHunting && <HuntingInputs value={hunting} onChange={setHunting} saveReadAt={saveReadAt} />}
         {offerLoot && <LootEnemies enemies={picker.enemies} selected={lootEnemies} onChange={setLootEnemies} automatic={bestLoot}
           item={mode === "drops" ? item : laterDrops[0] ?? (mode === "item" ? product.item : skillTask?.combatItem?.id)} saveReadAt={saveReadAt} />}
@@ -1173,7 +1202,8 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
         </div>
         {skillTask && <SkillTaskSummary task={skillTask} />}
         <AppliedLists request={request} />
-        <AppliedSources sources={result.sources} />
+        <AppliedSources sources={result.sources} defaults={result.parts?.some(p => !!p.sources)} />
+        {result.parts?.length === 1 && <AppliedSources sources={result.parts[0].sources} />}
         {request.gatherUpkeep && <p className="planner-hint" data-help="next.gatherUpkeep">
           Gather missing feed{request.repairPastures && " and repair materials"} as needed. The plan counts mill deliveries due by feeding time.
         </p>}
@@ -1285,6 +1315,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                   : `out of reach (${p.outOfReach ?? "nothing gets there"})`}
                 {!p.sharedFor && !request.freeInputs && request.sequence?.[i - shared]?.fightSupplies != null &&
                   <span className="planner-hint"> · fight supplies as {request.sequence[i - shared].fightSupplies ? "steps" : "shopping"}</span>}
+                {!p.sharedFor && <AppliedSources sources={p.sources} />}
                 {p.combat?.trackingNote && <div className="planner-hint">{p.combat.trackingNote} Following stays on your previous plan.</div>}
                 {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
                   ? <span className="planner-hint"> · {hrs(p.baselineHours - p.hours)} less than the default plan</span>
@@ -1820,6 +1851,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
                 </> : <>{g.skillName} {g.level >= g.targetLevel
                   ? <>{formatLevel(g.targetLevel)} · reached{g.level > g.targetLevel && ` (now ${formatLevel(g.level)})`}</>
                   : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}{levelSuffix(g.levelChoice)}</>}
+                {active && <AppliedSources sources={list.sourceOverrides} />}
               </li>;
             })}
           </ol>

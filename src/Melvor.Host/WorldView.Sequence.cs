@@ -6,22 +6,28 @@ using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
-/// <summary>One ordered objective. Supply, luck, equipment and bank settings belong to the list.</summary>
+internal sealed record GoalSources(IReadOnlyDictionary<string, string> Keys, IReadOnlyDictionary<string, PlotChoice>? Plots,
+    IReadOnlyDictionary<string, WorldItemSourceDto> Selected, IReadOnlyDictionary<string, WorldItemSourceDto> Overrides);
+
+/// <summary>One ordered objective. Item sources and fight supplies can override the list defaults.</summary>
 public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int? TargetLevel = null,
     string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false,
     string? Technique = null, string? Text = null, IReadOnlyList<string>? TrainWith = null, TrainingSelection? TrainAt = null,
     IReadOnlyDictionary<string, string>? Hunting = null, string? Enemy = null, string? Measure = null,
-    int? MinHit = null, string? Style = null, string? Stance = null, bool? FightSupplies = null)
+    int? MinHit = null, string? Style = null, string? Stance = null, bool? FightSupplies = null,
+    IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null)
 {
+    internal GoalSources? Resolved { get; init; }
+
     internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
         new(Mode, Mode == "technique" && Skill is null ? "agility" : Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
             CombatSuppliers: list.CombatSuppliers, Count: Count, Rows: Rows, FromScratch: FromScratch, Loadout: list.Loadout,
             Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout, BestLoadout: list.BestLoadout,
-            ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources,
+            ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: Resolved?.Keys ?? list.Sources,
             GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
             TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting, Enemy: Enemy, Measure: Measure,
             MinHit: MinHit, Style: Style, Stance: Stance, FightSupplies: FightSupplies ?? list.FightSupplies)
-            { PlotOrders = list.PlotOrders };
+            { PlotOrders = Resolved is null ? list.PlotOrders : Resolved.Plots };
 }
 
 internal sealed partial class WorldView
@@ -140,7 +146,7 @@ internal sealed partial class WorldView
                 return new WorldTrackedGoalDto(part.Skill, part.SkillName,
                     choice?.Group?.Min(g => g.Level) ?? ExperienceTable.LevelFromXp(Value(w.Xp, entity), Planner.LevelCap),
                     part.TargetLevel, LevelChoice: choice);
-            }).ToArray());
+            }).ToArray(), complete || Index < SharedCount ? null : Parts[Index].Sources);
     }
 
     private JobStatusDto<WorldPlanResultDto> StartSequence(SaveFile save, WorldSnapshot world, WorldPlanRequestDto request,
@@ -171,7 +177,7 @@ internal sealed partial class WorldView
                 request.Skill is not null || request.TargetLevel is not null)
                 throw new InvalidOperationException("Enter an ordered list of goals.");
             goals = [.. entries.Select(g => g is null ? throw new InvalidOperationException("Choose a goal.")
-                : g with { Rows = g.Rows?.ToArray(), Text = g.Text?.Trim(), TrainWith = g.TrainWith?.ToArray(),
+                : ResolveSources(g, request, save) with { Rows = g.Rows?.ToArray(), Text = g.Text?.Trim(), TrainWith = g.TrainWith?.ToArray(),
                     TrainAt = TrainingChoice(g.Skill, g.TrainAt), Hunting = HuntingChoice(g.Mode, g.Hunting) })];
         }
         if (request.MergeShared && goals.Length < 2)
@@ -193,7 +199,7 @@ internal sealed partial class WorldView
                     break;
                 case { Mode: "drops", Skill: null, TargetLevel: null, Rows: null, Count: null,
                     FromScratch: false, Technique: null }:
-                    ValidateDrop(goal.Request(request), selected);
+                    ValidateDrop(goal.Request(request), goal.Resolved?.Selected ?? selected);
                     break;
                 case { Mode: "note", Skill: null, TargetLevel: null, Item: null, Quantity: null,
                     Rows: null, Count: null, FromScratch: false, Technique: null, Text.Length: > 0 }:
@@ -213,7 +219,7 @@ internal sealed partial class WorldView
                     throw new InvalidOperationException($"Choose a checklist line, fight, combat drop, item, activity, Agility technique or skill level from 1 to {Planner.LevelCap}.");
             }
         }
-        var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false, TrainWith = null, TrainAt = null, Hunting = null };
+        var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false, TrainWith = null, TrainAt = null, Hunting = null, Farming = null };
         req = req with { Loadout = SearchLoadout(req) };
         return _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, goals.Length, 0, 0, false, null, null),
             (_, cancel, report) =>
@@ -288,7 +294,7 @@ internal sealed partial class WorldView
                 {
                     WorldSequenceGoalDto[] grouped = [.. batch.Select(o =>
                         new WorldSequenceGoalDto("item", Item: o.Item, Quantity: o.Target, Hunting: goals[o.Goals[0] - 1].Hunting,
-                            FightSupplies: goals[o.Goals[0] - 1].FightSupplies)), .. goals];
+                            FightSupplies: goals[o.Goals[0] - 1].FightSupplies) { Resolved = goals[o.Goals[0] - 1].Resolved }), .. goals];
                     var attempt = PreviewList(save, w, req with { Sequence = grouped }, grouped, false, null, batch,
                         p => report(p with { Fraction = start + span * p.Fraction }), cancel);
                     rollouts += attempt.Result.Rollouts;
@@ -363,7 +369,7 @@ internal sealed partial class WorldView
             var step = goals[i].Request(req);
             if (blocked is not null)
             {
-                parts.Add(NotRun(step, w, at));
+                parts.Add(NotRun(step, w, at) with { Sources = goals[i].Resolved?.Overrides });
                 continue;
             }
             report(new("", orders.Count == 0 ? "sequence" : "grouping", i, goals.Length, (double)i / goals.Length, 0, false, null, null));
@@ -383,7 +389,8 @@ internal sealed partial class WorldView
             string name = r.SkillName!;
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
                 at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping,
-                i < orders.Count ? orders[i].Goals : null, r.LevelChoice, Combat: r.Combat, Quantity: step.Mode == "drops" ? r.Quantity : null));
+                i < orders.Count ? orders[i].Goals : null, r.LevelChoice, Combat: r.Combat, Quantity: step.Mode == "drops" ? r.Quantity : null,
+                Sources: goals[i].Resolved?.Overrides));
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -419,6 +426,8 @@ internal sealed partial class WorldView
                 if (timeline.Stretches.Any(s => s.EnemyId is not null && s.Running) &&
                     users.Any(g => (g.FightSupplies ?? req.FightSupplies) != step.FightSupplies))
                     conflict = "The goals use different fight supply settings for these supplies.";
+                if (users.Any(g => !SameSources(step, g.Request(req), timeline)))
+                    conflict = "The goals use different sources for these supplies.";
             }
             if (!step.FromScratch) demand?.Observe(i + 1, path.Key, path.Goal, timeline);
             timelineAt += timeline.Hours;

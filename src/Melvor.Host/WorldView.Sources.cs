@@ -171,4 +171,66 @@ internal sealed partial class WorldView
         if (orders.Count > 0) plots = orders;
         return selected;
     }
+
+    // Resolve each goal once, before replacing a running plan. Every later
+    // save and every shared-supply attempt uses the same keys and plot orders.
+    private WorldSequenceGoalDto ResolveSources(WorldSequenceGoalDto goal, WorldPlanRequestDto list, SaveFile save)
+    {
+        if (goal.Sources is not { Count: > 0 } changes)
+        {
+            if (goal.Farming?.Count > 0) throw new InvalidOperationException("Choose plots for this goal before setting its Farming options.");
+            return goal;
+        }
+        if (goal.Mode == "note") throw new InvalidOperationException("A checklist line cannot choose item sources.");
+        var keys = list.Sources?.ToDictionary(StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
+        var farms = list.Farming?.ToDictionary(StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
+        var overrides = new Dictionary<string, WorldItemSourceDto>(StringComparer.Ordinal);
+        foreach (var (item, key) in changes)
+        {
+            farms.Remove(item);
+            if (key == "auto")
+            {
+                _ = ItemSources(item, save);
+                keys.Remove(item);
+                overrides[item] = new(key, "Automatic", key, true, ItemName: ItemName(item));
+            }
+            else keys[item] = key;
+        }
+        if (goal.Farming is not null)
+            foreach (var (item, farm) in goal.Farming)
+            {
+                if (changes.GetValueOrDefault(item) != SavedSupplies.ChosenPlots)
+                    throw new InvalidOperationException("Use Choose plots for each item with custom Farming settings.");
+                farms[item] = farm;
+            }
+        var selected = CheckSources(list with { Sources = keys, Farming = farms }, save, out var plots)!;
+        foreach (var item in changes.Keys)
+            if (selected.TryGetValue(item, out var via)) overrides[item] = via;
+        return goal with { Resolved = new(keys, plots, selected, overrides) };
+    }
+
+    // Different choices for unrelated items do not prevent sharing.
+    // Include the ingredients of a batch, e.g. the ore used for a bar.
+    private static bool SameSources(WorldPlanRequestDto batch, WorldPlanRequestDto consumer, WorldRun run)
+    {
+        if (ReferenceEquals(batch.Sources, consumer.Sources)) return true;
+        bool Same(string item)
+        {
+            string? source = batch.Sources?.GetValueOrDefault(item);
+            if (source != consumer.Sources?.GetValueOrDefault(item)) return false;
+            if (source != SavedSupplies.ChosenPlots) return true;
+            static IEnumerable<KeyValuePair<string, PlotChoice>> Plots(WorldPlanRequestDto r, string id) =>
+                r.PlotOrders!.Where(p => p.Value.Item == id).OrderBy(p => p.Key, StringComparer.Ordinal);
+            return Plots(batch, item).SequenceEqual(Plots(consumer, item));
+        }
+        if (!Same(batch.Item!)) return false;
+        foreach (var s in run.Stretches)
+            if (s.SupplyItem is { } id && !Same(id) || !s.Costs.Keys.All(Same)) return false;
+        foreach (var e in run.Events)
+        {
+            if (e.Event is Converted c && (!Same(c.Item) || c.Costs?.Keys.All(Same) == false)) return false;
+            if (e.Supply is { } p && (!p.Gives.Keys.All(Same) || !p.Costs.Keys.All(Same))) return false;
+        }
+        return true;
+    }
 }

@@ -65,7 +65,8 @@ public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<s
 }
 
 /// <summary>Saved progress on an ordered plan. Position is one-based. Production goals use their own units.</summary>
-public sealed record WorldListProgressDto(int Position, IReadOnlyList<WorldTrackedGoalDto> Goals);
+public sealed record WorldListProgressDto(int Position, IReadOnlyList<WorldTrackedGoalDto> Goals,
+    IReadOnlyDictionary<string, WorldItemSourceDto>? SourceOverrides = null);
 public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Level, int TargetLevel, WorldProductionDto? Production = null,
     IReadOnlyList<int>? SharedFor = null, bool Skipped = false, WorldLevelChoiceDto? LevelChoice = null, string? Note = null,
     WorldCombatProgressDto? Combat = null, double? TargetDrops = null, double? DropsDone = null);
@@ -80,7 +81,8 @@ public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? 
 public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
     double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
     IReadOnlyList<PlanShoppingDto>? Shopping = null, IReadOnlyList<int>? SharedFor = null,
-    WorldLevelChoiceDto? LevelChoice = null, string? Note = null, WorldCombatGoalDto? Combat = null, int? Quantity = null);
+    WorldLevelChoiceDto? LevelChoice = null, string? Note = null, WorldCombatGoalDto? Combat = null, int? Quantity = null,
+    IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -456,8 +458,8 @@ internal sealed partial class WorldView
         if (skillTask?.Info.PassiveTraining == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting || req.GatherUpkeep))
             throw new InvalidOperationException("This task uses the saved plots or pastures. Remove the ingredient sources.");
         var selected = CheckSources(req, save, out var plots);
-        req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
+        req = req with { PlotOrders = plots, Farming = mode == "sequence" ? req.Farming : null };
         if (req.BestLoadout is not null && !req.CombatSuppliers && !IncludesDrop(req, mode) && skillTask?.Info.CombatItem is null)
             throw new InvalidOperationException("Choose a combat drop or enable fighting for supplies to search gear for specific enemies.");
         req = req with { Hunting = HuntingChoice(mode, req.Hunting) };
