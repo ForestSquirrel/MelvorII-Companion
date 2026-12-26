@@ -329,7 +329,7 @@ public class FormatTests
         return SyntheticActionSave("Agility", course is null ? "" : "Climb 3", action, 31);
     }
 
-    private static byte[] Region(Action<BinaryWriter> body)
+    internal static byte[] Region(Action<BinaryWriter> body)
     {
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms, Encoding.UTF8);

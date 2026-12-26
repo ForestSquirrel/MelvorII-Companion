@@ -25,6 +25,7 @@ internal sealed class CombatMeta
     public sealed record SetBonusDef(string Id, string Name, HashSet<string> Items, IReadOnlyList<(int ItemCount, ModifierSet Mods)> Tiers);
 
     public string[] CombatLevelIds { get; }
+    public string[] EquipmentSlots { get; }
     public StatDef[] CombatStats { get; }
     public string[] DamageTypeIds { get; }
     public StanceDef[] StanceList { get; }
@@ -38,6 +39,10 @@ internal sealed class CombatMeta
     private CombatMeta(GameData data)
     {
         CombatLevelIds = data.OfType("CombatLevel").Select(l => l.Id).ToArray();
+        // The death roll uses this list, which can be shorter than the catalogue of slot types.
+        EquipmentSlots = data.Get(GameData.EntityConfigType, CombatFight.Entity) is { } combat &&
+            combat.Json.TryGetProperty("EquipmentSlots", out var slots) && slots.ValueKind == JsonValueKind.Array
+            ? [.. slots.EnumerateArray().Select(s => ActionCtx.Str(s, "Id")).OfType<string>()] : [];
         CombatStats = data.OfType("CombatStat").Select(cs => new StatDef(
             cs.Id, cs.DisplayName ?? cs.Id, Flag(cs.Json, "IsPercent"), Flag(cs.Json, "AllowNegative"))).ToArray();
         DamageTypeIds = data.OfType("DamageType").Select(dt => dt.Id).ToArray();

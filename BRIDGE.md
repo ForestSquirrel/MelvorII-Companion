@@ -837,8 +837,18 @@ simulated death rate than the usual winner for that search. The final comparison
 time to obtain supplies. It can switch gear or make a scarce input.
 
 The next step and alternatives name the stance, weapon (or Unarmed), spell and ammunition when applicable.
-`fight.loadout.deathsPerHour` is an average rate. A positive value prompts a warning even
-when the risky fight comes later. It does not predict the chance of dying during a given step.
+Each `fight` or `loot` includes the average `deathsPerHour` for the setup, even when using
+saved gear without a loadout search. A positive value prompts a warning even when the
+risky fight comes later. See also `slayer.risk` for the highest rate across the full route.
+
+For a setup with observed deaths, `deathPenalty` describes what could be lost **if the
+player dies**. `protected` means the setup prevents the roll. Otherwise the game picks one
+of `slots` configured equipment slots uniformly. Each entry in `items` gives the slot ID,
+item reference and a `stack` flag. Empty slots and slots occupied by other gear still
+count in the denominator. The chance of any loss per death is `items.length / slots`.
+The game takes the whole item or, for a stack, 10% of the quantity equipped at death
+rounded down with a minimum of one. Estimates keep the gear intact and exclude the time
+to restart or replace lost items. The same fields appear in Following.
 
 For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
 `combat: {measure, target, done}`. Progress uses the change since the first save, including
@@ -1082,7 +1092,8 @@ For a searched fight, `stretches[].loot.loadout` carries the same equipment
 and stance details as `fight.loadout`. An absent loadout means saved gear.
 `loot.prayerBaseCost` and `loot.prayerActivation` describe active prayers.
 Following shows `combatStep` and `combatLoot` while the next step is a loot
-fight with this option on. New saves update the available gear and stock.
+fight with this option on or a saved setup with observed deaths. New saves
+update the available gear and stock.
 Replay of what the player actually did still uses the saved setup.
 
 When planning whole kills, the current food must cover the next kill. Otherwise the

@@ -7,7 +7,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTit
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
-  WorldCombatMeasure, WorldFarmChoice, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatMeasure, WorldFarmChoice, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
@@ -884,11 +884,30 @@ function PairProgress({ goals }: { goals: WorldPairGoal[] }) {
 
 const fightAmount = (n: number) => n > 0 && n < 0.01 ? "<0.01" : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
-function FightRisk({ fight, name, deaths = fight?.loadout?.deathsPerHour }: { fight?: WorldFight; name?: string; deaths?: number }) {
+function EquipmentRisk({ penalty, details }: { penalty: WorldFightRisk["deathPenalty"]; details?: boolean }) {
+  if (!penalty) return null;
+  if (penalty.protected) return <>This setup protects your gear on death.</>;
+  const { items, slots } = penalty;
+  if (!items.length) return <>No equipped items are at risk.</>;
+  return (
+    <>
+      <strong>{chance(items.length / slots)}</strong> chance of equipment loss per death ({items.length} of {slots} slots).
+      {details && <>
+        {" "}Each listed item has a 1 in {slots} chance of being selected.
+        <div><strong>At risk</strong> {items.map(x => x.item.name + (x.stack ? " (stack)" : "")).join(", ")}</div>
+        {items.some(x => x.stack) && <div>A stack loses 10% of the quantity equipped at death, rounded down, with a minimum loss of one.</div>}
+      </>}
+    </>
+  );
+}
+
+function FightRisk({ fight, name }: { fight?: WorldFightRisk; name?: string }) {
+  const deaths = fight?.deathsPerHour;
   if (!deaths || deaths <= 0) return null;
   return (
     <p className="next-out" data-help="next.fightRisk">
-      {name && `${name} · `}{fightAmount(deaths)} simulated deaths per hour. Death stops combat. The estimate assumes immediate restarts with gear intact.
+      {name && `${name} · `}{fightAmount(deaths)} simulated deaths per hour. <EquipmentRisk penalty={fight.deathPenalty} />
+      {" "}Death stops combat. The estimate assumes immediate restarts with gear intact.
     </p>
   );
 }
@@ -984,7 +1003,6 @@ function FightDetails({ fight, measure, goals, changes }: {
         <strong>{fight.target.item.name}</strong> {perKillChance(perKill)}
         {fight.minStack != null && ` · ${fight.minStack}${fight.minStack === fight.maxStack ? "" : `–${fight.maxStack}`} per drop`}
       </div>}
-      {"target" in fight && !!fight.deathsPerHour && <div><strong>Risk</strong> {amount(fight.deathsPerHour)} simulated deaths per hour</div>}
       {fight.slayer && <div>
         <strong>Assignment progress</strong> {fight.slayer.credits.map((x) => `${x.master.name} +${amount(x.progress)}`).join(", ")}
         {Math.abs(fight.slayer.paidKills - fight.kills) > 1e-8 &&
@@ -998,7 +1016,9 @@ function FightDetails({ fight, measure, goals, changes }: {
           {!!fight.prayerActivation && ` · Have ${fight.prayerActivation} points ready to start`}
         </div>
       )}
-      {!("target" in fight) && loadout && loadout.deathsPerHour > 0 && <div><strong>Risk</strong> {amount(loadout.deathsPerHour)} simulated deaths per hour</div>}
+      {!!fight.deathsPerHour && <div data-help="next.fightRisk">
+        <strong>Risk</strong> {amount(fight.deathsPerHour)} simulated deaths per hour. <EquipmentRisk penalty={fight.deathPenalty} details />
+      </div>}
       {fight.supplies.length > 0 && <div><strong>Uses</strong> {fight.supplies.map(item).join(", ")}</div>}
       {fight.xp.length > 0 && <div><strong>XP</strong> {fight.xp.map((x) => `${amount(x.xp)} ${x.skill.name}`).join(", ")}</div>}
       {drops.length > 0 && <div><strong>{"target" in fight ? "Other loot" : "Loot"}</strong> {drops.map(item).join(", ")}</div>}
@@ -1054,7 +1074,7 @@ function PlanView({ request, result, since, saved, onItems }: {
   const alreadyDone = pairGoals ? completeCount === pairGoals.length : slayer ? result.bestHours === 0
     : skillTask ? skillTask.progress >= skillTask.max : guild && guild.progress >= guild.max;
   const pairLabel = result.guildPair ? "tasks" : "goals";
-  const risk = result.stretches.find((s) => (s.fight?.loadout?.deathsPerHour ?? 0) > 0);
+  const risk = result.stretches.find((s) => ((s.fight ?? s.loot)?.deathsPerHour ?? 0) > 0);
   const evades = result.combat?.measure === "evades" || pairGoals?.some((g) => g.measure === "evades");
   const responses = result.confidence?.responses ?? [];
   const byLuck = result.confidence?.forked && result.confidence.responses !== undefined;
@@ -1207,12 +1227,12 @@ function PlanView({ request, result, since, saved, onItems }: {
         <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />
         <PassiveReport lines={result.passive} shared={shared} duration={hrs} unit={skillTask?.unit} />
         <SkillFood stretches={result.stretches} />
-        {slayer?.risk ? <FightRisk name={slayer.risk.enemy} deaths={slayer.risk.deathsPerHour} />
-          : risk && <FightRisk fight={risk.fight} name={risk.name} />}
+        {slayer?.risk ? <FightRisk name={slayer.risk.enemy} fight={slayer.risk} />
+          : risk && <FightRisk fight={risk.fight ?? risk.loot} name={risk.name} />}
         {outlook?.deathChance != null && (
           <p className="next-out" data-help="next.fightRisk">
             {deathRisk(outlook.deathChance)} chance of dying at least once over the fighting time shown, starting at full health.
-            Death stops combat and can cost equipment. The time estimate assumes immediate restarts with gear intact.
+            {!risk && !slayer?.risk && " Death stops combat. The estimate assumes immediate restarts with gear intact."}
           </p>
         )}
         {lootSpent > 0 && (
@@ -1705,7 +1725,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         )}
         {!complete && track.combatLoot && (
           <>
-            <FightRisk deaths={track.combatLoot.deathsPerHour} />
+            <FightRisk fight={track.combatLoot} />
             <FightDetails fight={track.combatLoot} />
           </>
         )}

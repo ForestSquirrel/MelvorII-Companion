@@ -18,7 +18,7 @@ public sealed record WorldSlayerStatusDto(WorldAssignmentDto Assignment, int Lev
 
 public sealed record WorldSlayerCreditDto(ObjectRefDto Master, double Progress);
 public sealed record WorldSlayerGainDto(int PaidKills, double Coins, IReadOnlyList<WorldSlayerCreditDto> Credits);
-public sealed record WorldSlayerRiskDto(string Enemy, double DeathsPerHour);
+public sealed record WorldSlayerRiskDto(string Enemy, double DeathsPerHour, WorldDeathPenaltyDto? DeathPenalty);
 
 /// <summary>Future costs and rewards belong to the single example whose stretches are shown.</summary>
 public sealed record WorldSlayerPlanDto(WorldSlayerStatusDto Status, int Samples, double? ReachedChance, double? MedianHours,
@@ -136,9 +136,8 @@ internal sealed partial class WorldView
             // while counting all fights in its costs, time and safety warning.
             const int preview = 32;
             var steps = Stretches(run, goal.Key, preview + 1);
-            var risk = fights.DistinctBy(s => s.FightLoadout)
-                .Select(s => new WorldSlayerRiskDto(s.Name!, planner.FightLoadout(s.FightLoadout)?.DeathsPerHour ?? 0))
-                .Where(r => r.DeathsPerHour > 0).MaxBy(r => r.DeathsPerHour);
+            var risk = fights.Where(s => s.DeathsPerHour > 0).MaxBy(s => s.DeathsPerHour) is { } worst
+                ? new WorldSlayerRiskDto(worst.Name!, worst.DeathsPerHour, DeathPenalty(worst)) : null;
             var plan = new WorldSlayerPlanDto(status, forecast.Incomplete ? 0 : forecast.Times.Count, forecast.Incomplete ? null : forecast.ReachedChance,
                 double.IsFinite(forecast.HoursAt(0.5)) ? forecast.HoursAt(0.5) : null, run.Hours, fights.Sum(s => s.Slayer?.Coins ?? 0),
                 fights.Sum(s => s.Slayer?.Xp ?? 0), fights.Sum(s => s.Actions), planner.Quantities(supplies), lengths?.Min, lengths?.Max,

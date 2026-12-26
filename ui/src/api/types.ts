@@ -2128,7 +2128,7 @@ export interface WorldSlayerPlan {
   autoSelected?: boolean;
   firstDrawHours?: number;
   moreSteps?: boolean;
-  risk?: { enemy: string; deathsPerHour: number };
+  risk?: WorldFightRisk & { enemy: string };
 }
 
 export interface WorldGuildTask {
@@ -2341,7 +2341,17 @@ export interface WorldSlayerGain {
   credits: { master: ObjectRef; progress: number }[];
 }
 
-export interface WorldFight {
+export interface WorldFightRisk {
+  deathsPerHour?: number;
+  /** One slot is chosen on death unless the setup prevents the penalty. */
+  deathPenalty?: {
+    slots: number;
+    protected: boolean;
+    items: { slot: string; item: ObjectRef; stack: boolean }[];
+  };
+}
+
+export interface WorldFight extends WorldFightRisk {
   progress?: number;
   prayerBaseCost?: number;
   prayerActivation?: number;
@@ -2362,14 +2372,13 @@ export interface WorldFight {
 }
 
 /** A fight for the goal or a supply. With chancePerKill, target.quantity holds actual stacks on this example route. */
-export interface WorldLoot {
+export interface WorldLoot extends WorldFightRisk {
   loadout?: OptimizeCandidate;
   prayerBaseCost?: number;
   prayerActivation?: number;
   chancePerKill?: number;
   minStack?: number;
   maxStack?: number;
-  deathsPerHour?: number;
   target: PlanQuantity;
   slayer?: WorldSlayerGain;
   kills: number;

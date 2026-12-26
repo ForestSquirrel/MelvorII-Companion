@@ -222,8 +222,12 @@ public sealed class CombatEngine
     private readonly bool _usesSpells;
     private readonly List<(string Skill, double PerDamage, double Pct)> _xp = [];
     private readonly double _itemDoubling, _buriableDoubling, _currencyDoubling;
+    private CombatDeathPenalty? _penalty;
     internal CombatChances Chances => new(Tally.Deaths / Math.Max(1e-9, Tally.Hours),
-        Math.Clamp(_itemDoubling, 0, 1), Math.Clamp(_buriableDoubling, 0, 1), _dropsLoot);
+        Math.Clamp(_itemDoubling, 0, 1), Math.Clamp(_buriableDoubling, 0, 1), _dropsLoot)
+    {
+        Penalty = Tally.Deaths > 0 ? _penalty ??= CombatFight.DeathPenalty(_data, _loadout, _ctx.Base) : null,
+    };
     private readonly Dictionary<(string? Master, int Hp), SlayerReward> _slayerRewards = [];
     // Only named assignments can be advanced by the world model. The simulator also has an unlimited toggle.
     internal IReadOnlyList<SlayerReward> SlayerRewards => _slayerRewards.Count == 0 ? [] :

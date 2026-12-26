@@ -37,8 +37,11 @@ public partial class WorldViewTests
         var compare = plain with { AlwaysBestLoadout = true, Loadout = new("none", "none", true) };
         var before = Wait(w, w.Start(plain));
         Assert.True(before.Reached, before.OutOfReach);
-        Assert.Null(Assert.Single(before.Stretches).Loot!.Loadout);
-        Assert.Null(w.Track().CombatLoot);
+        var unarmed = Assert.IsType<WorldLootDto>(Assert.Single(before.Stretches).Loot);
+        Assert.Null(unarmed.Loadout);
+        Assert.True(unarmed.DeathsPerHour > 0);
+        Assert.Empty(Assert.IsType<WorldDeathPenaltyDto>(unarmed.DeathPenalty).Items);
+        Assert.Equal(JsonSerializer.Serialize(unarmed, Json), JsonSerializer.Serialize(w.Track().CombatLoot, Json));
 
         void Check(WorldPlanRequestDto request, bool useWeapon)
         {
@@ -75,5 +78,49 @@ public partial class WorldViewTests
         rates.OnSave(world);
         rates.Training.Cancellation = new CancellationToken(canceled: true);
         Assert.ThrowsAny<OperationCanceledException>(() => rates.Rows(world, key));
+    }
+
+    private static byte[] SavedBow() => FormatTests.Region(w =>
+    {
+        w.Write(2);
+        foreach (var (slot, item, count) in new[] { ("Weapon", "OakBow", 1), ("Ammo", "IronArrows", 100_000) })
+        {
+            w.Write("MelvorBase:" + slot);
+            var part = FormatTests.Region(s => { s.Write(count); s.Write(false); s.Write(true); s.Write("MelvorBase:" + item); });
+            w.Write(part.Length);
+            w.Write(part);
+        }
+        w.Write(0); // Other equipment sets.
+    });
+
+    [GameDataFact]
+    public void Following_warns_about_the_actual_equipment_on_a_risky_saved_or_optimized_fight()
+    {
+        var save = ListSave(99, new() { ["MelvorBase:IronArrows"] = 100_000 },
+            combat: new Dictionary<string, byte[]> { ["Equipment"] = SavedBow() });
+        using var watch = SyntheticPlanner(out _, save);
+        var (w, _) = Setup(out _, source: watch);
+
+        var plain = new WorldPlanRequestDto("drops", Item: "MelvorBase:FireWizardRobes", Quantity: 42);
+        var drop = Wait(w, w.Start(plain));
+        Assert.True(drop.Reached && drop.Tracking, drop.OutOfReach);
+        var loot = Assert.IsType<WorldLootDto>(Assert.Single(drop.Stretches).Loot);
+        Assert.Null(loot.Loadout);
+        Assert.True(loot.DeathsPerHour > 0);
+        var penalty = Assert.IsType<WorldDeathPenaltyDto>(loot.DeathPenalty);
+        Assert.False(penalty.Protected);
+        Assert.Equal(11, penalty.Slots);
+        Assert.Collection(penalty.Items,
+            x => { Assert.True(x.Stack); Assert.Equal("MelvorBase:IronArrows", x.Item.Id); },
+            x => { Assert.False(x.Stack); Assert.Equal("MelvorBase:OakBow", x.Item.Id); });
+        Assert.Equal(JsonSerializer.Serialize(loot, Json), JsonSerializer.Serialize(w.Track().CombatLoot, Json));
+
+        var kills = Wait(w, w.Start(new("kills", Enemy: "MelvorBase:RainbowSlime", Kills: 100, Loadout: new("none"))));
+        Assert.True(kills.Reached && kills.Tracking, kills.OutOfReach);
+        var fight = Assert.IsType<WorldFightDto>(Assert.Single(kills.Stretches).Fight);
+        Assert.True(fight.DeathsPerHour > 0);
+        Assert.Equal(fight.Loadout!.DeathsPerHour, fight.DeathsPerHour, 8);
+        Assert.Equal(JsonSerializer.Serialize(penalty, Json), JsonSerializer.Serialize(fight.DeathPenalty, Json));
+        Assert.Equal(JsonSerializer.Serialize(fight, Json), JsonSerializer.Serialize(w.Track().CombatFight, Json));
     }
 }

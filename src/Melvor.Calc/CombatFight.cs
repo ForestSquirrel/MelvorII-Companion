@@ -115,7 +115,12 @@ public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPer
 public readonly record struct CombatChances(double DeathsPerHour, double ItemDouble, double BuryDouble, bool DropsLoot = true)
 {
     internal Lazy<CombatLife?>? Life { get; init; }
+    internal CombatDeathPenalty? Penalty { get; init; }
 }
+
+/// <summary>One possible outcome per configured slot. A stack's size at the time of death depends on use and refills.</summary>
+public readonly record struct EquipmentAtRisk(string Slot, string Item, bool Stack);
+public sealed record CombatDeathPenalty(int Slots, bool Protected, IReadOnlyList<EquipmentAtRisk> Items);
 
 /// <summary>
 /// Combat calculator: player and enemy stats from <see cref="CombatModel"/>, then the fight run tick by tick
@@ -201,6 +206,28 @@ public static class CombatFight
         l.Equipment.Any(kv => kv.Key != slot && data.Get("Item", kv.Value) is { } it && Cap(it, "MelvorBase:Equipment") is { } eq
             && eq.TryGetProperty("OccupiesSlots", out var occ) && occ.ValueKind == JsonValueKind.Array
             && occ.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.GetString() == slot));
+
+    /// <summary>
+    /// CombatActionComponent.PlayerDiedHandler rolls one slot, including empty and occupied slots.
+    /// Describe the outcomes conditional on death without drawing from the fight's random stream.
+    /// </summary>
+    internal static CombatDeathPenalty? DeathPenalty(GameData data, CombatLoadout l, ModifierSet mods)
+    {
+        var slots = CombatMeta.Of(data).EquipmentSlots;
+        if (slots.Length == 0) return null;
+        var action = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Action") };
+        if (mods.Query("MelvorBase:CombatAction", "NoDeathPenalty", action).Total > 0)
+            return new(slots.Length, true, []);
+        var items = new List<EquipmentAtRisk>();
+        foreach (string slot in slots)
+        {
+            if (!l.Equipment.TryGetValue(slot, out var id) || id == DefaultWeapon ||
+                data.Get("Item", id) is not { } item || Cap(item, "MelvorBase:Equipment") is not { ValueKind: JsonValueKind.Object } eq ||
+                OccupiedByOther(data, l, slot)) continue;
+            items.Add(new(slot, id, eq.TryGetProperty("CanEquipQuantity", out var stack) && stack.ValueKind == JsonValueKind.True));
+        }
+        return new(slots.Length, false, items);
+    }
 
     /// <summary>Player setup: summed gear stats (default weapon when unarmed), the spell's stats for magic.</summary>
     public static CombatantSetup PlayerSetup(GameData data, IReadOnlyDictionary<string, int> levels, CombatLoadout l, ModifierSet mods, int darkness)

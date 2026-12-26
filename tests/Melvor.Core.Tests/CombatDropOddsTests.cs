@@ -713,4 +713,65 @@ public partial class CombatDropTests
         Assert.Equal(kills * 2, run.Stretches.Sum(s => s.Gives.GetValueOrDefault("hide")), 8);
         Assert.Equal(kills * 30, run.End.Xp[Hp].Value, 8);
     }
+
+    [GameDataFact]
+    public void The_death_roll_uses_configured_slots_and_skips_empty_and_occupied_slots()
+    {
+        const string bow = "MelvorBase:OakBow", ammo = "MelvorBase:IronArrows", javelin = "MelvorBase:IronJavelin";
+        var data = TestEnv.Data;
+        var gear = new Dictionary<string, string>
+        {
+            ["MelvorBase:Weapon"] = bow, ["MelvorBase:Offhand"] = bow, ["MelvorBase:Ammo"] = ammo,
+            ["MelvorBase:RingSlot2"] = "MelvorBase:GoldTopazRing", // A catalogue slot outside Combat.EquipmentSlots.
+        };
+        var l = new CombatLoadout(gear, null, null, [], null);
+        var risk = Assert.IsType<CombatDeathPenalty>(CombatFight.DeathPenalty(data, l, new ModifierSet()));
+        Assert.False(risk.Protected);
+        Assert.Equal(11, risk.Slots);
+        Assert.Collection(risk.Items,
+            x => Assert.Equal(new EquipmentAtRisk("MelvorBase:Ammo", ammo, true), x),
+            x => Assert.Equal(new EquipmentAtRisk("MelvorBase:Weapon", bow, false), x));
+
+        gear.Clear();
+        gear["MelvorBase:Weapon"] = javelin;
+        Assert.Equal(new EquipmentAtRisk("MelvorBase:Weapon", javelin, true),
+            Assert.Single(CombatFight.DeathPenalty(data, l, new ModifierSet())!.Items));
+        gear["MelvorBase:Weapon"] = CombatFight.DefaultWeapon;
+        Assert.Empty(CombatFight.DeathPenalty(data, l, new ModifierSet())!.Items);
+        gear.Clear();
+        Assert.Empty(CombatFight.DeathPenalty(data, l, new ModifierSet())!.Items);
+    }
+
+    [GameDataFact]
+    public void Protect_item_stops_equipment_loss_but_combat_still_stops_and_the_restart_uses_the_same_rolls()
+    {
+        const string bow = "MelvorBase:OakBow", ammo = "MelvorBase:IronArrows";
+        var data = TestEnv.Data;
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+        var gear = new Dictionary<string, string> { ["MelvorBase:Weapon"] = bow, ["MelvorBase:Ammo"] = ammo };
+        var mods = new ModifierSet();
+        PlayerModifiers.AddEquipment(data, mods, gear.Values.ToHashSet());
+        var l = new CombatLoadout(gear, "MelvorBase:Accurate", null, [], null);
+        var input = new CombatSetupInput(data, levels, l, mods, data.Get("Enemy", "MelvorBase:RainbowSlime")!, null, null);
+        var plain = new CombatEngine(input, 19);
+        var protectedFight = new CombatEngine(input with { Loadout = l with { Prayers = ["MelvorBase:ProtectItem"] } }, 19);
+
+        foreach (var engine in new[] { plain, protectedFight })
+        {
+            Assert.Null(engine.Chances.Penalty);
+            engine.Run(e => e.Tally.Deaths >= 3, (long)(10 * CombatEngine.TicksPerHour));
+            Assert.Equal(3, engine.Tally.Deaths);
+            var risk = Assert.IsType<CombatDeathPenalty>(engine.Chances.Penalty);
+            var tree = Collect(new CombatDrop("hide", [(1, 1)]), 1,
+                fight: Bare with { Chances = engine.Chances }, deaths: engine.Chances.DeathsPerHour);
+            var step = Assert.Single(Assert.Single(tree.Leaves).Run.Merged());
+            Assert.Equal(engine.Chances.DeathsPerHour, step.DeathsPerHour);
+            Assert.Equal(risk, step.DeathPenalty);
+        }
+        Assert.Equal(plain.Tick, protectedFight.Tick);
+        Assert.Equal(plain.Tally.Kills, protectedFight.Tally.Kills);
+        Assert.Equal(2, plain.Chances.Penalty!.Items.Count);
+        Assert.True(protectedFight.Chances.Penalty!.Protected);
+        Assert.Empty(protectedFight.Chances.Penalty.Items);
+    }
 }

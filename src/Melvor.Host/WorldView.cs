@@ -78,6 +78,9 @@ public sealed record WorldMealDto(string Skill, ObjectRefDto? Food, double Quant
 
 public sealed record WorldDungeonDto(ObjectRefDto Area, ObjectRefDto Boss, int Samples, IReadOnlyList<BossDeadline> Deadlines);
 
+public sealed record WorldLossSlotDto(string Slot, ObjectRefDto Item, bool Stack);
+public sealed record WorldDeathPenaltyDto(int Slots, bool Protected, IReadOnlyList<WorldLossSlotDto> Items);
+
 /// <summary>One measure or separate credits by goal ID. Kills, XP, supplies and loot cover the same fight.</summary>
 public sealed record WorldFightDto(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -88,6 +91,8 @@ public sealed record WorldFightDto(
     public int PrayerBaseCost { get; init; }
     public int PrayerActivation { get; init; }
     public WorldDungeonDto? Dungeon { get; init; }
+    public double DeathsPerHour { get; init; }
+    public WorldDeathPenaltyDto? DeathPenalty { get; init; }
 }
 
 /// <summary>One fight stretch for the goal or an input. An explicit drop chance means whole rolls for the target.</summary>
@@ -96,6 +101,7 @@ public sealed record WorldLootDto(PlanQuantityDto Target, double Kills, IReadOnl
     double? ChancePerKill = null, int? MinStack = null, int? MaxStack = null, double DeathsPerHour = 0)
 {
     public OptimizeCandidateDto? Loadout { get; init; }
+    public WorldDeathPenaltyDto? DeathPenalty { get; init; }
     public int PrayerBaseCost { get; init; }
     public int PrayerActivation { get; init; }
 }
@@ -1097,9 +1103,11 @@ internal sealed partial class WorldView
             : WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name
             : WorldCombat.DropOf(t.Skill) is { } item ? ItemName(item) : Skills.Name(EntityOf(t.Skill)!);
         bool combat = t.PairGoals is not null || t.Tracker.CombatGoal is not null || slayer is not null || WorldCombat.IsTraining(t.Skill);
-        var combatRun = !t.Tracker.Complete && (combat || t.Rates.SearchLoot) ? t.Tracker.Run : null;
-        var first = combatRun?.Merged().FirstOrDefault(s => s.Running);
-        bool showLoot = t.Rates.SearchLoot && first is not null && WorldCombat.DropOf(first.Skill) is not null;
+        var combatRun = t.Tracker.Complete ? null : t.Tracker.Run;
+        // A risky loot step needs the same warning even if there was no gear search.
+        var first = combatRun is not null && (combat || t.Rates.SearchLoot || combatRun.Stretches.Any(s => s.DeathsPerHour > 0))
+            ? combatRun.Merged().FirstOrDefault(s => s.Running) : null;
+        bool showLoot = first is not null && (t.Rates.SearchLoot || first.DeathsPerHour > 0) && WorldCombat.DropOf(first.Skill) is not null;
         var step = combatRun is not null && (showLoot || combat)
             ? NextOf(combatRun, t.Skill, t.PairGoals, production: t.Product, pet: t.Production?.Guild?.Pet?.Name) : null;
         var nextFight = step?.Kind == "run" && first is not null ? Fight(first) : null;
@@ -1276,6 +1284,9 @@ internal sealed partial class WorldView
     private static string Label(WorldStretch s, string key, WorldGoal? production = null) =>
         (s.Name ?? s.RowId ?? "") + ((s.Skill != key || production is ProductGoal) && EntityOf(s.Skill) is { } e ? $" ({(s.EnemyId is null ? Skills.Name(e) : "Combat")})" : "");
 
+    private WorldDeathPenaltyDto? DeathPenalty(WorldStretch s) => s.DeathPenalty is { } p
+        ? new(p.Slots, p.Protected, [.. p.Items.Select(i => new WorldLossSlotDto(i.Slot, lk.Ref("Item", i.Item), i.Stack))]) : null;
+
     private WorldLootDto? Loot(WorldStretch s)
     {
         if (s.FightXp is not { } xp || WorldCombat.DropOf(s.Skill) is not { } item) return null;
@@ -1285,6 +1296,7 @@ internal sealed partial class WorldView
             s.Loot?.Chance, s.Loot?.Min, s.Loot?.Max, s.DeathsPerHour)
         {
             Loadout = planner.FightLoadout(s.FightLoadout, s.Training),
+            DeathPenalty = DeathPenalty(s),
             PrayerBaseCost = s.Prayer.BaseCost,
             PrayerActivation = s.Prayer.ActivationCost,
         };
@@ -1302,6 +1314,7 @@ internal sealed partial class WorldView
             guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null)
         {
             PrayerBaseCost = s.Prayer.BaseCost, PrayerActivation = s.Prayer.ActivationCost,
+            DeathsPerHour = s.DeathsPerHour, DeathPenalty = DeathPenalty(s),
             Dungeon = s.Dungeon is { } d ? new(lk.Ref("Dungeon", d.Id), lk.Ref("Enemy", d.Boss), d.Samples, d.Deadlines) : null,
         };
     }

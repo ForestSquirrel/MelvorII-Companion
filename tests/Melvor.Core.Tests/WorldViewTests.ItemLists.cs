@@ -11,9 +11,11 @@ public partial class WorldViewTests
     private const string IronOre = "MelvorBase:IronOre", Coal = "MelvorBase:Coal", Steel = "MelvorBase:SteelBar";
 
     private static byte[] ListSave(int level = 50, Dictionary<string, int>? bank = null,
-        IReadOnlySet<string>? locked = null, Guid? character = null, DateTime? timestamp = null) =>
+        IReadOnlySet<string>? locked = null, Guid? character = null, DateTime? timestamp = null,
+        IReadOnlyDictionary<string, byte[]>? combat = null) =>
         FormatTests.SyntheticSave(version: 34, bankItems: bank, locked: locked, character: character, timestamp: timestamp, extra: CalcView.SkillKeys.Concat(WorldCombat.Skills)
-            .Select(s => s.Entity).Distinct().ToDictionary(s => s, _ => ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(level)))));
+            .Select(s => s.Entity).Distinct().ToDictionary(s => s, _ => ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(level)))),
+            components: combat is null ? null : new Dictionary<string, IReadOnlyDictionary<string, byte[]>> { ["MelvorBase:Combat"] = combat });
 
     [GameDataFact]
     public void Partial_free_lists_still_gather_the_other_ingredients_and_match_the_Planner()

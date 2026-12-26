@@ -31,6 +31,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public IReadOnlyDictionary<string, double>? TechniqueCredit { get; init; }
     public SlayerGain? Slayer { get; init; }
     public double DeathsPerHour { get; init; }
+    public CombatDeathPenalty? DeathPenalty { get; init; }
     internal ActivityOdds? CombatOdds { get; init; }
     public CombatDrop? Loot => CombatOdds?.Loot;
     public string? FightLoadout { get; init; }
@@ -2022,6 +2023,7 @@ public static class EventLoop
             ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,
+            DeathPenalty = row.Chances?.Penalty,
             FightProgress = fightProgress, FightLoadout = row.FightLoadout, Training = row.Training,
             Prayer = row.Prayer,
             TechniqueCredit = techniqueCredit,
