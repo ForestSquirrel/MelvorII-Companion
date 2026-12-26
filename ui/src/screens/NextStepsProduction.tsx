@@ -97,7 +97,7 @@ export function productTitle(goal: WorldProduction, progress = false): string {
   if (goal.guild) {
     const { skill, label, unit } = goal.guild;
     const name = label.startsWith(skill.name + " ") ? label : `${skill.name} · ${label}`;
-    return progress ? `${name} · ${count} ${unit}` : name;
+    return progress ? `${name} · ${count} ${goal.guild.observationTask && goal.target === 1 ? "sighting" : unit}` : name;
   }
   if (goal.item) return `${goal.fromScratch ? "Gain" : "Have"} ${count} × ${goal.name}`;
   if (progress) return `${goal.name} · ${goal.trackingNote ? "about " : ""}${count} actions`;
@@ -117,14 +117,20 @@ function quantities(items: PlanQuantity[]) {
   return items.map(({ item, quantity }) => `${quantity < 0.01 ? "<0.01" : formatNumber(Number(quantity.toFixed(2)))} × ${item.name}`).join(", ");
 }
 
+// A Golden Starfall can be far below 0.1% per study.
+export function studyChance(p: number) {
+  return p.toLocaleString(undefined, { style: "percent", maximumSignificantDigits: 4 });
+}
+
 export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProductionStep; unit?: string }) {
   const unit = step.conversion ? "use" : "action";
   const xp = taskUnit === "levels" || taskUnit === "techniques";
   const techniques = step.techniqueCredit;
   const credit = step.taskProgress != null && step.taskProgress > 0
     ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : taskUnit ?? "credit"}` : "";
+  const odds = step.observationChance ? ` · ${studyChance(step.observationChance)} per study` : "";
   const label = step.knowledge
-    ? `${formatNumber(step.actions)} ${step.actions === 1 ? "study" : "studies"} · Knowledge ${formatNumber(Math.floor(step.knowledge.from))} → ${formatNumber(Math.floor(step.knowledge.to))}`
+    ? `${formatNumber(step.actions)} ${step.actions === 1 ? "study" : "studies"} · Knowledge ${formatNumber(Math.floor(step.knowledge.from))} → ${formatNumber(Math.floor(step.knowledge.to))}${odds}`
     : `${step.main ? "Goal" : "Supplies"} · ${formatNumber(step.actions)} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;

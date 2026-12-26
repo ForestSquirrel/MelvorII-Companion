@@ -2178,6 +2178,7 @@ export interface WorldSkillTask {
   combatItem?: ObjectRef;
   equipItem?: ObjectRef;
   nodeTask?: boolean;
+  observationTask?: boolean;
   key: string;
   skill: ObjectRef;
   category: string;
@@ -2207,6 +2208,7 @@ export interface WorldProductionStep {
   taskProgress?: number;
   techniqueCredit?: PlanQuantity[];
   knowledge?: { from: number; to: number };
+  observationChance?: number;
   conversion: boolean;
   rolledItem?: ObjectRef;
   main: boolean;
@@ -2408,7 +2410,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to unlock" | "needs assignments" | "complete";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to unlock" | "waiting for sightings" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

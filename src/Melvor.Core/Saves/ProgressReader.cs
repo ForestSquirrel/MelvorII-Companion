@@ -407,7 +407,10 @@ public static class MoreProgressReader
 /// <summary>The game's standard XP curve (StandardExperienceTable.Default: 0.25, 300, 2^(1/7)).</summary>
 public static class ExperienceTable
 {
-    /// <summary>Levels worked out ahead (the game's cap is 120): read without a lock; above it, the locked list grows.</summary>
+    /// <summary>ExperienceComponent caps skill effects at 99. XP and virtual level goals can continue beyond it.</summary>
+    public const int SkillCap = 99;
+
+    /// <summary>Read precomputed levels without a lock. Above this range the locked list grows.</summary>
     private const int Precomputed = 200;
     private static readonly double[] Table = Build(Precomputed);
     private static readonly List<double> Cache = [.. Table];

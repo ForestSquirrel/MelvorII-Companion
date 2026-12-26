@@ -1021,4 +1021,76 @@ public class WorldViewTests(ITestOutputHelper output)
             Assert.Equal(free.BestHours, w.Track().PlanHours);
         }
     }
+
+    [GameDataFact]
+    public void Following_Astrology_sightings_uses_saved_events_even_after_an_offline_gap_longer_than_the_plan()
+    {
+        const string id = "MelvorBase:AstrologyTask127";
+        var character = Guid.NewGuid();
+        var start = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, int golden, int logs)
+        {
+            var time = start.AddHours(hour);
+            File.WriteAllBytes(path, FormatTests.SyntheticSightings(character, time, golden, logs, hour));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 6, 4000);
+            var (w, _) = Setup(out _, source: watch);
+            var entry = Assert.Single(w.SkillTasks(), t => t.Id == id);
+            Assert.True(entry.ObservationTask);
+            Assert.False(entry.NodeTask);
+            Assert.Equal(6, entry.Progress);
+            Assert.Equal(10, entry.Max);
+            var req = new WorldPlanRequestDto("skilltask", TaskId: id, Luck: "Cautious", FreeInputs: true, CombatSuppliers: true);
+            var plan = Wait(w, w.Start(req));
+            Assert.True(plan.Tracking);
+            Assert.True(plan.Reached);
+            Assert.Null(plan.BaselineHours);
+            Assert.Equal("Study Deedree", plan.Next!.What);
+            Assert.Equal("Cautious", plan.Confidence!.Luck);
+            var wait = new ObservationWait(4, 0, .00002, 1200);
+            Assert.Equal(wait.Hours(wait.StudiesAt(.9)), plan.BestHours!.Value, 8);
+            Assert.Equal(wait.Hours(wait.StudiesAt(.5)), plan.Confidence.MedianHours, 8);
+            Assert.Equal(wait.Chance, Assert.Single(plan.Stretches).Production!.ObservationChance);
+            Assert.Equal("waiting for sightings", w.Track().Status);
+
+            Assert.True(plan.BestHours < 480);
+            Load(480, 6, 12000);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(10)));
+            var held = w.Track();
+            Assert.Contains(held.Interrupts, i => i.Kind == "Gap");
+            Assert.Equal("waiting for sightings", held.Status);
+            Assert.Equal(6, held.Production!.Guild!.Progress);
+            Assert.Equal(plan.BestHours, held.PlanHours);
+
+            Load(481, 8, 1);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 2, TimeSpan.FromSeconds(10)));
+            var closer = w.Track();
+            var left = wait with { Need = 2 };
+            Assert.Equal(8, closer.Production!.Guild!.Progress);
+            Assert.Equal(left.Hours(left.StudiesAt(.9)), closer.PlanHours!.Value, 8);
+            Assert.Contains(closer.Interrupts, i => i.Kind == "Milestone");
+            var blocked = Wait(w, w.Start(req with { TaskId = "MelvorBase:AstrologyTask115" }));
+            Assert.False(blocked.Tracking);
+            Assert.Contains("Smithing 8", blocked.OutOfReach);
+            Assert.Equal(closer, w.Track());
+
+            Load(482, 14, 1);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 3, TimeSpan.FromSeconds(10)));
+            Assert.Equal("complete", w.Track().Status);
+            Assert.Equal(10, w.Track().Production!.Guild!.Progress);
+            Assert.DoesNotContain(w.SkillTasks(), t => t.Id == id);
+            var complete = Wait(w, w.Start(req));
+            Assert.True(complete.Reached);
+            Assert.False(complete.Tracking);
+            Assert.Equal(3, w.Track().Saves);
+        }
+        finally { File.Delete(path); }
+    }
 }

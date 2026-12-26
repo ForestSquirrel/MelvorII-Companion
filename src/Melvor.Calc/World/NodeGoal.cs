@@ -1,25 +1,18 @@
-using System.Collections.Immutable;
 using System.Text.Json;
-using Melvor.Calc.Planning;
 using Melvor.Core.Data;
 using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
 namespace Melvor.Calc.World;
 
-/// <summary>Knowledge is cumulative. Unlocking a node spends a point, never this balance.</summary>
-public sealed record StudyKnowledge(double From, double To);
-
 /// <summary>
 /// A named Guild condition on one constellation or all of them. Only unlocked nodes count.
 /// A route names one eligible node as an example. Each new save supplies the real choices.
 /// </summary>
-public sealed record NodeGoal : WorldGoal
+public sealed record NodeGoal : StudyGoal
 {
     private readonly GameData _data;
     private readonly bool _major;
-    private const string Skill = "astrology";
-    private const string Entity = Astrology.Entity;
 
     public NodeGoal(GameData data, GuildWork task)
     {
@@ -87,7 +80,7 @@ public sealed record NodeGoal : WorldGoal
     }
 
     /// <summary>Check the player's other skills without running the study forecast for every picker entry.</summary>
-    public string? Blocked(WorldSnapshot w) => Blocked([.. Paths(w)]);
+    public override string? Blocked(WorldSnapshot w) => Blocked([.. Paths(w)]);
 
     private string? Blocked(List<Path> paths)
     {
@@ -107,7 +100,7 @@ public sealed record NodeGoal : WorldGoal
     private Choice? Choose(WorldSnapshot w, List<Path> paths)
     {
         var state = w.State(_data);
-        int level = state.Level(Entity);
+        int level = Math.Min(ExperienceTable.SkillCap, state.Level(Entity));
         var open = new List<(Path Path, double Next, double Counted)>();
         foreach (var p in paths)
         {
@@ -148,88 +141,35 @@ public sealed record NodeGoal : WorldGoal
         return best;
     }
 
+    public override StudyForecast Forecast(WorldSnapshot start, LuckLevel luck, CancellationToken cancel = default) =>
+        new(Plan(start, cancel));
+
     public WorldRun Plan(WorldSnapshot start, CancellationToken cancel = default)
     {
-        var world = start;
-        var stretches = new List<WorldStretch>();
-        var events = new List<TimedEvent>();
-        var guild = new MasteryGuild(_data);
-        double at = 0;
-        WorldRun Stop(string why)
-        {
-            events.Add(new(at, new Stuck(why), ImmutableHashSet<WorldInput>.Empty));
-            return new(start, world, stretches, events, false, at);
-        }
-
-        var paths = Paths(world).ToList();
-        if (Blocked(paths) is { } why) return Stop(why);
-        while (Work!.Left(world) > 0)
+        var route = new StudyRoute(_data, start, this, cancel);
+        var paths = Paths(start).ToList();
+        if (Blocked(paths) is { } why) return route.Finish(why);
+        while (Work!.Left(route.World) > 0)
         {
             cancel.ThrowIfCancellationRequested();
-            var step = Choose(world, paths);
-            if (step is null) return Stop("No available constellation can earn the required knowledge or Astrology XP.");
+            var step = Choose(route.World, paths);
+            if (step is null) return route.Finish("No available constellation can earn the required knowledge or Astrology XP.");
             if (step.Row is { } row)
             {
-                if (!Study(row, step.Required)) return Stop($"Unable to make progress studying {row.Name}.");
+                if (route.Study(row, step.Required) == 0) return route.Finish($"Unable to make progress studying {row.Name}.");
             }
             else Unlock(step.Path, step.SpendMajor);
-
-            // A level or an unlock may finish another Guild task and change the next study's rates.
-            if (guild.AnalyzeSkill(Entity, world.GuildTasks, world.State(_data)) is { } earned)
-                world = world with { Guild = world.Guild.SetItem(Entity, GuildRank.From(MasteryGuild.Standing(earned))) };
+            route.RefreshGuild();
         }
-        events.Add(new(at, new GoalReached(Name), ImmutableHashSet<WorldInput>.Empty));
-        return new(start, world, stretches, events, true, at);
+        return route.Finish();
 
         void Unlock(Path path, bool major)
         {
-            var n = path.Saved(world);
+            var n = path.Saved(route.World);
             var node = major ? path.Major.First(g => !n.Major.Contains(g.Id)) : path.Minor.First(g => !n.Minor.Contains(g.Id));
             var changed = major ? n with { Major = [.. n.Major, node.Id] } : n with { Minor = [.. n.Minor, node.Id] };
-            world = world with { Astrology = world.Astrology.SetItem(path.Star.Id, changed) };
             string label = $"a {(major ? "major" : "minor")} node in {path.Name} (e.g. {node.DisplayName ?? node.Id})";
-            events.Add(new(at, new ActionTaken($"astrology:{node.Id}", label, 0), ImmutableHashSet.Create(WorldInput.Astrology, WorldInput.Guild)));
-        }
-
-        bool Study(AstrologyResult r, double target)
-        {
-            var saved = world.Astrology.GetValueOrDefault(r.ConstellationId) ?? new([], []);
-            double xp = world.Xp.GetValueOrDefault(Entity).Value;
-            int level = ExperienceTable.LevelFromXp(xp, Planner.LevelCap);
-            double levelXp = level < Planner.LevelCap ? ExperienceTable.XpForLevel(level + 1) : double.PositiveInfinity;
-            double gain = r.KnowledgePerStudy, per = r.XpPerStudy;
-            double knowledge = saved.Knowledge;
-            if (!(target > knowledge) || !(gain > 0) || !double.IsFinite(target) && (!(per > 0) || !double.IsFinite(levelXp))) return false;
-
-            // Both increments are added as doubles in the game. Multiplying
-            // by the study count can cross an integer one study too early.
-            int actions = 0;
-            while (knowledge < target && xp < levelXp)
-            {
-                if ((actions & 4095) == 0) cancel.ThrowIfCancellationRequested();
-                if (knowledge + gain <= knowledge || !double.IsFinite(target) && xp + per <= xp) return false;
-                xp += per;
-                knowledge += gain;
-                actions++;
-            }
-            double duration = actions / r.StudiesPerHour;
-            if (actions == 0 || !double.IsFinite(duration) || duration >= (DateTime.MaxValue - world.Time).TotalHours) return false;
-            var gives = r.Items.Where(i => i.PerHour > 0).GroupBy(i => i.ItemId)
-                .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
-            var row = new PlanRow(r.ConstellationId, $"Study {r.Name}", true, r.LevelRequired, r.XpPerHour, r.StudiesPerHour, gives, Upgrades.NoCost);
-            (world, _) = EventLoop.Advance(world, start, at + duration, row, duration, actions, this, 0,
-                Entity, static _ => false, stretches, Skill, true, at);
-            at += duration;
-            world = world with
-            {
-                Xp = world.Xp.SetItem(Entity, new Flow(xp, row.XpPerHour)),
-                Astrology = world.Astrology.SetItem(row.RowId, saved with { Knowledge = knowledge }),
-            };
-            int after = ExperienceTable.LevelFromXp(xp, Planner.LevelCap);
-            stretches[^1] = stretches[^1] with { Knowledge = new(saved.Knowledge, knowledge), ToLevel = after };
-            if (after > level)
-                events.Add(new(at, new LevelUp(Entity, after, []), ImmutableHashSet.Create(WorldInput.Levels, WorldInput.Xp)));
-            return true;
+            route.Unlock(path.Star.Id, changed, node.Id, label);
         }
     }
 }

@@ -371,7 +371,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public SyncReport Start(Observation first)
     {
         Begin(first);
-        if (goal is SlayerGoal or NodeGoal) Replay();
+        if (goal is SlayerGoal or StudyGoal) Replay();
         else
         {
             var s = Solve(first.World);
@@ -382,10 +382,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
     /// <summary>Starts from a plan already searched from <paramref name="first"/> (no second search).</summary>
     public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps, BranchTree? tree = null, SlayerForecast? forecast = null,
-        WorldRun? nodePlan = null)
+        WorldRun? studyPlan = null)
     {
         Begin(first);
-        if (goal is NodeGoal && nodePlan is not null) _run = nodePlan;
+        if (goal is StudyGoal && studyPlan is not null) _run = studyPlan;
         else if (goal is SlayerGoal && forecast is not null)
         {
             Forecast = forecast;
@@ -592,19 +592,24 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), Next(), false, false, null, 0);
         }
 
-        // Studies can run past a point before the player spends it. Neither
-        // elapsed time nor the example unlocks in the forecast decide credit.
-        if (goal is NodeGoal)
+        // The player can study beyond a point or a predicted wait. Only
+        // saved unlocks and event counters decide credit, including offline.
+        if (goal is StudyGoal)
         {
             string? previousNext = Next();
             double gained = goal.Work!.Read(w) - goal.Work.Read(b);
-            if (gained > 0) list.Add(new(InterruptKind.Milestone, dt, $"{gained:N0} more Astrology node{(gained == 1 ? "" : "s")} unlocked"));
+            bool sightings = goal is ObservationGoal;
+            if (gained > 0) list.Add(new(InterruptKind.Milestone, dt, sightings
+                ? $"{gained:N0} more Astrology sighting{(gained == 1 ? "" : "s")}"
+                : $"{gained:N0} more Astrology node{(gained == 1 ? "" : "s")} unlocked"));
             _base = obs;
             Replay();
             string? after = Next();
             bool change = previousNext != after || gained != 0;
+            string reason = sightings ? "Updated the wait from the saved event count and current study rates."
+                : "Updated the remaining studies from saved knowledge and unlocked nodes.";
             return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), after, change, previousNext != after,
-                change ? "Updated the remaining studies from saved knowledge and unlocked nodes." : null, PlanHours);
+                change ? reason : null, PlanHours);
         }
 
         // The activity against the plan's.
@@ -888,9 +893,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private void Replay()
     {
         var w = _base!.World;
-        if (goal is NodeGoal nodes)
+        if (goal is StudyGoal study)
         {
-            _run = nodes.Plan(w);
+            _run = study.Forecast(w, _search.Luck).Run;
             return;
         }
         if (goal is SlayerGoal slayer)
@@ -1026,7 +1031,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (_run is null) return null;
         if (Complete) return "done";
         if (ReadyToEquip) return Equip!.Instruction(_base!.World);
-        if (goal is NodeGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
+        if (goal is StudyGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
         switch (_run.InitialAction())
         {
             case Converted c: return c.Description();

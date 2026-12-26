@@ -16,16 +16,17 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
     public ObjectRefDto? CombatItem { get; init; }
     public ObjectRefDto? EquipItem { get; init; }
     public bool NodeTask { get; init; }
+    public bool ObservationTask { get; init; }
 }
 
 internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadOnlySet<string>? Rows = null)
 {
     public WorldEquipment? Equipment { get; init; }
-    public NodeGoal? Nodes { get; init; }
+    public StudyGoal? Study { get; init; }
 
     public WorldGoal Goal(WorldSnapshot w, string? master = null)
     {
-        if (Nodes is { } nodes) return nodes;
+        if (Study is { } study) return study;
         if (Equipment is { Target: var equip }) return new ProductGoal(equip.Item, 1) { Equip = equip };
         var work = Work ?? throw new InvalidOperationException(Info.Unavailable);
         double left = work.Left(w);
@@ -74,7 +75,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                     Progress = task.Work?.Read(world) ?? saved.GoalProgress ?? saved.ConditionProgress ?? 0,
                     Max = task.Work?.Max ?? saved.GoalMax ?? saved.ConditionMax ?? 1,
                     Setup = Setup(task, world, rates, baited),
-                    Unavailable = task.Nodes?.Blocked(world) ?? info.Unavailable,
+                    Unavailable = task.Study?.Blocked(world) ?? info.Unavailable,
                 });
             }
         }
@@ -85,7 +86,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     // and distinguish the opening equipment from an unsupported rule.
     private static string? Setup(SkillTask task, WorldSnapshot w, IWorldRates rates, IWorldRates baited)
     {
-        if (task.Work is not { } work || task.Nodes is not null) return null;
+        if (task.Work is not { } work || task.Study is not null) return null;
         if (task.Info.Master is { } master)
         {
             var assignment = w.SlayerTasks.GetValueOrDefault(master.Id);
@@ -117,7 +118,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             throw new InvalidOperationException("The selected Guild task determines its own skill, activities, target and progress.");
         if (task.Equipment is { } gear) return task with { Info = gear.Describe(lk, task.Info, world) };
         if (task.Work is not { } work) throw new InvalidOperationException(task.Info.Unavailable);
-        return task with { Info = task.Info with { Progress = work.Read(world), Unavailable = task.Nodes?.Blocked(world) } };
+        return task with { Info = task.Info with { Progress = work.Read(world), Unavailable = task.Study?.Blocked(world) } };
     }
 
     private static IReadOnlyDictionary<string, SkillTask> Build(Lookups lk, CalcView calc, MasteryView mastery)
@@ -192,6 +193,18 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             string StatKey(string id) => stat + WorldSnapshot.StatisticKeySeparator + id;
             if (info.Key == "astrology")
             {
+                if (type == "MelvorBase:AstrologyEventStatistic" && stat == ObservationGoal.Statistic && Str(d, "Event") is { } id)
+                {
+                    if (ObservationGoal.Create(data, info.Id, id, Num(d, "Value")) is not { } observation)
+                        return Blocked("This observation has no supported study roll.");
+                    string rule = observation.Constellation is { } name
+                        ? $"Study {name}. Only the named observation counts when the constellation rolls its event table."
+                        : "Study any available constellation. A sighting counts once, regardless of the item quantity or doubling.";
+                    return new SkillTask(info with
+                    {
+                        ObservationTask = true, Unit = "sightings", Rule = rule, Max = observation.Work!.Max,
+                    }, observation.Work) { Study = observation };
+                }
                 GuildMeasure? node = type switch
                 {
                     "MelvorBase:AstrologyMinorNodeUnlockCount" => GuildMeasure.MinorNodes,
@@ -210,7 +223,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                         return Blocked("The required constellation or node count is unknown.");
                     var target = new GuildWork(info.Id, info.Key, unit, max) { Subject = star };
                     info = info with { NodeTask = true };
-                    return Plan(target) with { Nodes = new NodeGoal(data, target) };
+                    return Plan(target) with { Study = new NodeGoal(data, target) };
                 }
             }
             if (info.Key == "prayer" && type == "MelvorBase:ItemStatistic" &&

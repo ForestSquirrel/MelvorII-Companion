@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
 import type { GuildLink } from "../data/Navigation";
-import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTitle, type ActionChoice, type ItemChoice } from "./NextStepsProduction";
+import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTitle, studyChance, type ActionChoice, type ItemChoice } from "./NextStepsProduction";
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
@@ -256,9 +256,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const training = mode === "goal" && [skill, ...then.map((g) => g.skill)].some((k) => skills.value?.some((s) => s.key === k && s.combat));
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
   const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
+  const observationTask = mode === "skilltask" && !!skillTask?.observationTask;
   const findItem = mode === "item" || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
-    : findItem || mode === "actions" || (mode === "skilltask" && skillGroup === "skilltask" && !nodeTask) || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
+    : findItem || mode === "actions" || (mode === "skilltask" && skillGroup === "skilltask" && !nodeTask && !observationTask) || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
   const prayerLevel = mode === "goal" ? [skill, ...then.map((g) => g.skill)].includes("prayer")
     : mode === "advance" ? goals?.some((g) => g.skill === "prayer")
     : mode === "skilltask" && skillTask?.key === "prayer" && skillTask.unit === "levels";
@@ -293,7 +294,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       case "task": req = { mode, taskId, ...other, ...options }; break;
       case "skilltask":
         if (!skillTask || invalidTask) return;
-        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...(!nodeTask && options) };
+        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...(observationTask ? { luck } : !nodeTask && options) };
         break;
       case "kills": req = { mode, ...requestFight(primary), ...other, ...options }; break;
       case "drops": req = { mode, item, quantity, ...options }; break;
@@ -509,7 +510,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               Start from scratch
             </label>
           )}
-          {!nodeTask && (
+          {!nodeTask && !observationTask && (
             <label className="toggle" data-help="next.free">
               <input type="checkbox" checked={free} onChange={(e) => setFree(e.target.checked)} />
               Inputs are free
@@ -794,7 +795,10 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
   const skillTask = result.production?.guild;
-  const elapsed = skillTask?.nodeTask ? elapsedStudyTime : hrs;
+  const study = skillTask?.nodeTask || skillTask?.observationTask;
+  const firstChance = result.stretches.find((s) => s.production?.observationChance)?.production?.observationChance;
+  const studyTarget = skillTask?.observationTask && result.confidence?.chances[0];
+  const elapsed = study ? elapsedStudyTime : hrs;
   const directLoot = result.mode === "drops" || !!skillTask?.combatItem;
   const loot = directLoot || result.stretches.some((s) => s.loot);
   const outlook = result.lootForecast;
@@ -859,7 +863,16 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             Following updates from the nodes you actually unlock.
           </p>
         )}
-        {result.production && !skillTask?.nodeTask && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
+        {skillTask?.observationTask && !alreadyDone && result.reached && (
+          <p className="planner-hint" data-help="next.astrologyEvents">
+            {result.stretches.some((s) => s.production?.supplies.length)
+              ? "Use the equipped potion for the studies shown, then continue without it. "
+              : "Study without consumables. "}
+            Stop as soon as the Guild records {formatNumber(skillTask.max)} {skillTask.max === 1 ? "sighting" : "sightings"}.
+            Following updates the wait from each save.
+          </p>
+        )}
+        {result.production && !study && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && "Inputs are free. "}
@@ -929,7 +942,9 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <div className="next-do-sub">
                 {result.next.kind !== "run"
                   ? result.next.until
-                  : skillTask?.nodeTask && result.stretches[0]?.production
+                  : studyTarget && result.next.untilHours === result.bestHours
+                  ? `Until ${result.next.until} · ${chance(studyTarget.chance)} chance by ${hrs(studyTarget.hours)}`
+                  : study && result.stretches[0]?.production
                   ? `${formatNumber(result.stretches[0].production.actions)} ${result.stretches[0].production.actions === 1 ? "study" : "studies"} · ${elapsedStudyTime(result.next.untilHours)}, until ${result.next.until}`
                   : `${responses.length ? "up to" : combat || loot || training ? "about" : "for"} ${hrs(result.next.untilHours)}, until ${result.next.until}`}
               </div>
@@ -950,14 +965,17 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <Kpi k="Reached" v={slayer.reachedChance == null ? "—" : chance(slayer.reachedChance)}
                 sub={slayer.samples === 0 ? "forecast incomplete" : slayer.samples > 1 ? `${slayer.samples} sampled routes` : "with current access"} />
             </>
-          ) : skillTask?.nodeTask ? (
+          ) : study ? (
             <>
               <Kpi k="Study time" v={result.bestHours === 0 ? "None needed" : hrs(result.bestHours)}
-                sub={alreadyDone ? "already reached" : !result.reached ? "out of reach" : "including level requirements"} />
+                sub={alreadyDone ? "already reached" : !result.reached ? "out of reach" : studyTarget ? `for a ${chance(studyTarget.chance)} chance` : "including level requirements"} />
               <Kpi k="Studies" v={result.reached ? formatNumber(result.stretches.reduce((n, s) => n + (s.production?.actions ?? 0), 0)) : "—"}
-                sub="whole actions" />
-              <Kpi k="Points to spend" v={result.reached ? formatNumber(result.stretches.filter((s) => s.kind === "get").length) : "—"}
-                sub="including prerequisite nodes" />
+                sub={studyTarget && !result.stretches[0]?.production?.observationChance ? "including training" : "whole actions"} />
+              {skillTask?.observationTask
+                ? <Kpi k={firstChance && result.stretches.some((s) => s.production?.observationChance && s.production.observationChance !== firstChance) ? "Initial chance per study" : "Chance per study"} v={firstChance ? studyChance(firstChance) : "—"}
+                  sub={firstChance ? `about 1 in ${formatNumber(Math.round(1 / firstChance))}` : "no remaining rolls"} />
+                : <Kpi k="Points to spend" v={result.reached ? formatNumber(result.stretches.filter((s) => s.kind === "get").length) : "—"}
+                  sub="including prerequisite nodes" />}
             </>
           ) : goal ? (
             <>
@@ -972,7 +990,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <Kpi k={battleGoals ? "Default plan" : "Today's pick"} v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
-          {!slayer && !skillTask?.nodeTask && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
+          {!slayer && !study && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
         </div>
         {slayer && !alreadyDone && <SlayerOutlook plan={slayer} duration={hrs} />}
         {pair && result.reached && !alreadyDone && (
@@ -1054,14 +1072,18 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
       {result.stretches.length > 0 ? (
         <section className="planner-card" data-help="next.stretches">
           <div className="planner-card-head">
-            <h3>{byLuck || (outlook && outlook.samples > 1) || (slayer && slayer.samples !== 1) ? "One possible timeline" : "The plan"}</h3>
+            <h3>{skillTask?.observationTask ? "Study timeline" : byLuck || (outlook && outlook.samples > 1) || (slayer && slayer.samples !== 1) ? "One possible timeline" : "The plan"}</h3>
           </div>
           {skillTask?.nodeTask && <p className="planner-hint" data-help="next.astrologyNodes">
             Elapsed time in hours, minutes and seconds. Spend each point before continuing.
           </p>}
           {slayer && slayer.samples > 1 && <p className="planner-hint">This example spans {hrs(slayer.exampleHours)}. Check the actual enemy and loadout after each draw.</p>}
           {slayer?.moreSteps && <p className="planner-hint">Showing the first {result.stretches.length} steps. Totals include all simulated steps.</p>}
-          {byLuck && !outlook ? <p className="planner-hint">The estimate above includes all modeled outcomes. This table shows one route through them.</p> : null}
+          {skillTask?.observationTask && <p className="planner-hint" data-help="next.astrologyEvents">
+            Elapsed time in hours, minutes and seconds. The number of studies gives the chosen chance of finishing.
+            You may finish sooner or need more time.
+          </p>}
+          {byLuck && !outlook && !skillTask?.observationTask ? <p className="planner-hint">The estimate above includes all modeled outcomes. This table shows one route through them.</p> : null}
           <table className="planner-table">
             <thead>
               <tr>
@@ -1105,7 +1127,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         </section>
       ) : null}
 
-      {goal && !slayer && !skillTask?.nodeTask && !alreadyDone ? (
+      {goal && !slayer && !study && !alreadyDone ? (
         <div className="next-columns">
           <div data-help="next.bestWays">
             <AltTable title="Best ways" alts={result.bestWays} empty="No other activity moves this goal." />
@@ -1299,6 +1321,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
   const waiting = track.status === "needs assignments";
   const status = track.status === "ready to equip" ? "Waiting for the Guild to record the equip action"
     : track.status === "ready to unlock" ? "Spend an available point in Astrology"
+    : track.status === "waiting for sightings" ? "Waiting for sightings"
     : waiting ? "More Slayer assignments needed for a finish time"
     : track.status === "ahead"
       ? `Ahead by ${hrs(track.aheadHours)}`
@@ -1347,7 +1370,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
           </>
         )}
         <div className="next-do-sub">
-          {!complete && <>{status} · {track.status !== "ready to equip" && track.planHours != null && `${hrs(track.planHours)} left · `}</>}
+          {!complete && <>{status} · {track.status !== "ready to equip" && track.planHours != null && `${hrs(track.planHours)} ${track.status === "waiting for sightings" ? "estimated" : "left"} · `}</>}
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked
           {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
         </div>

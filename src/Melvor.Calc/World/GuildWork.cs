@@ -22,7 +22,7 @@ public sealed record GuildEvents
 public enum GuildMeasure
 {
     Action, Fish, Products, Steps, ItemGained, Value, Preserved, Skipped, Damage, Instant, Early,
-    FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot, MinorNodes, MajorNodes,
+    FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot, MinorNodes, MajorNodes, AstrologyEvent,
 }
 
 /// <summary>

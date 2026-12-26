@@ -14,7 +14,7 @@ public sealed record WorldProductionDto(string Name, double Target, double Done,
 /// <summary>Totals for a stretch. Includes skilling inputs and products at their expected rates.</summary>
 public sealed record WorldProductionStepDto(double Actions, bool Main, IReadOnlyList<PlanQuantityDto> Supplies,
     IReadOnlyList<PlanQuantityDto> Products, bool Conversion = false, ObjectRefDto? RolledItem = null, double? TaskProgress = null,
-    IReadOnlyList<PlanQuantityDto>? TechniqueCredit = null, StudyKnowledge? Knowledge = null);
+    IReadOnlyList<PlanQuantityDto>? TechniqueCredit = null, StudyKnowledge? Knowledge = null, double? ObservationChance = null);
 
 internal sealed partial class WorldView
 {
@@ -76,8 +76,8 @@ internal sealed partial class WorldView
         {
             info = TaskInfo(task);
             var objective = task.Goal(world);
-            if (objective is NodeGoal nodes)
-                return NodePlan(save, world, rates, req, task, nodes, cancel);
+            if (objective is StudyGoal study)
+                return StudyPlan(save, world, rates, req, task, study, cancel);
             var rows = objective.Rows(rates, world, task.Info.Key);
             if (rows.Count == 0) return NoTaskRun(world, task, false, "No activity for this skill can currently earn credit.");
             sources.Add(new Source(task.Info.Key, objective, rows));
@@ -186,18 +186,21 @@ internal sealed partial class WorldView
             null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), tracking, Production: info, LootForecast: LootOutlook(s));
     }
 
-    private WorldPlanResultDto NodePlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
-        SkillTask task, NodeGoal goal, CancellationToken cancel)
+    private WorldPlanResultDto StudyPlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
+        SkillTask task, StudyGoal goal, CancellationToken cancel)
     {
-        var run = goal.Plan(world, cancel);
+        var opts = Options(rates, req, TimeSpan.FromSeconds(3));
+        var (run, wait) = goal.Forecast(world, opts.Luck, cancel);
         if (!run.Reached)
             return NoTaskRun(world, task, false, (run.Events.LastOrDefault()?.Event as Stuck)?.Why ?? "No study route available.");
-        var opts = Options(rates, req, TimeSpan.FromSeconds(3));
+        var confidence = wait is null ? null : new WorldConfidenceDto(opts.Luck.ToString(), LuckLabel(opts.Luck), run.Hours,
+            wait.Hours(wait.StudiesAt(0.5)), [.. new[] { 1.0, 1.1, 1.25, 1.5 }
+                .Select(f => new WorldChanceDto(run.Hours * f, wait.ChanceBy(run.Hours * f)))], true);
         bool tracking = Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null,
-            new ProductionPolicy(), opts, [], cancel, production: TaskInfo(task), nodePlan: run);
+            new ProductionPolicy(), opts, [], cancel, production: TaskInfo(task), studyPlan: run);
         return NoTaskRun(world, task, true, "") with
         {
-            BaselineHours = null, BestHours = run.Hours, Tracking = tracking,
+            BaselineHours = null, BestHours = run.Hours, Tracking = tracking, Confidence = confidence,
             Next = NextOf(run, task.Info.Key, production: goal),
             Stretches = Stretches(run, task.Info.Key, production: goal),
         };
@@ -370,11 +373,11 @@ internal sealed partial class WorldView
         : p with { Done = t.Tracker.ProductDone ?? p.Done };
 
     private WorldProductionStepDto ProductionStep(WorldStretch s, string key, WorldGoal goal) =>
-        new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
+        new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.ObservationChance > 0 || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
             : goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
             : s.Skill == key && goal is WorldGoal.Actions { RowIds: { } rows } && rows.Contains(s.RowId!),
             planner.Quantities(s.Costs), planner.Quantities(s.Gives),
-            RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress, Knowledge: s.Knowledge,
+            RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress, Knowledge: s.Knowledge, ObservationChance: s.ObservationChance,
             TechniqueCredit: s.TechniqueCredit is { Count: > 0 } earned
                 ? [.. earned.Select(kv => new PlanQuantityDto(lk.Ref("AgilityTechnique", kv.Key), kv.Value))] : null);
 

@@ -37,6 +37,44 @@ public static class Astrology
         data.Get(GameData.EntityConfigType, Entity) is { } cfg && cfg.Json.TryGetProperty("GlobalEvents", out var ge)
             ? ge.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).OfType<string>().ToList() : [];
 
+    internal static IEnumerable<string> EventIds(GameObject star, IReadOnlyList<string> global) =>
+        global.Concat(star.Json.TryGetProperty("Events", out var events)
+            ? events.EnumerateArray().Select(e => e.GetString()).OfType<string>() : []);
+
+    private static GameObject? EventOf(GameData data, string id) =>
+        data.Get("AstrologyItemEvent", id) ?? data.Get("AstrologyTableEvent", id) ??
+        data.Get("AstrologyObservationEvent", id) ?? data.Get("AstrologyBonusesEvent", id);
+
+    // Only the top-level event rolls its chance. A table selects exactly one
+    // entry. An ineligible entry still has weight and wastes that roll.
+    internal static IEnumerable<(GameObject Event, double Share)> Outcomes(GameData data, string id, PlayerState? state, int depth = 0)
+    {
+        if (depth > 8 || EventOf(data, id) is not { } entry ||
+            state is not null && entry.Json.TryGetProperty("Requirements", out var req) && state.AllMet(req) != true)
+            yield break;
+        if (entry.Type != "AstrologyTableEvent")
+        {
+            yield return (entry, 1);
+            yield break;
+        }
+        if (!entry.Json.TryGetProperty("Events", out var values)) yield break;
+        double total = values.EnumerateArray().Sum(v => ActionCtx.Num(v, "Weight"));
+        if (!(total > 0)) yield break;
+        foreach (var child in values.EnumerateArray())
+            if (ActionCtx.Str(child, "Event") is { } key && ActionCtx.Num(child, "Weight") is var weight and > 0)
+                foreach (var (leaf, share) in Outcomes(data, key, state, depth + 1))
+                    yield return (leaf, share * weight / total);
+    }
+
+    /// <summary>Observed events per study. Item quantity and doubling never multiply event credit.</summary>
+    public static IEnumerable<(GameObject Event, double Chance)> Observations(GameData data, AstrologyResult row, PlayerState? state)
+    {
+        foreach (var e in row.Stats!.Events)
+            if (e.RequirementsMet == true && e.Chance > 0)
+                foreach (var (leaf, share) in Outcomes(data, e.Id, state))
+                    yield return (leaf, e.Chance * share);
+    }
+
     public static IReadOnlyList<AstrologyResult> All(GameData data, ModifierSet mods, int level, PlayerState? state, bool wholeTicks = false)
     {
         var global = GlobalEvents(data);
@@ -72,11 +110,9 @@ public static class Astrology
         var items = new List<ItemRate>();
         var events = new List<EventRate>();
         var simEvents = new List<StudyEvent>();
-        var eventIds = globalEvents.Concat(j.TryGetProperty("Events", out var ev) ? ev.EnumerateArray().Select(x => x.GetString()).OfType<string>() : []);
-        foreach (var id in eventIds)
+        foreach (var id in EventIds(con, globalEvents))
         {
-            var e = data.Get("AstrologyItemEvent", id) ?? data.Get("AstrologyTableEvent", id) ?? data.Get("AstrologyObservationEvent", id)
-                ?? data.Get("AstrologyBonusesEvent", id);
+            var e = EventOf(data, id);
             if (e is null) continue;
             bool? eventMet = state is null || !e.Json.TryGetProperty("Requirements", out var req) ? true : state.AllMet(req);
             var ectx = new HashSet<string>(a.Context) { $"Event={id}" };

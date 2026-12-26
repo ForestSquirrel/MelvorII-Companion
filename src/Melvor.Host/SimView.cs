@@ -244,7 +244,8 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
             var rates = new Dictionary<string, double>(StringComparer.Ordinal);
             var calc = Melvor.Calc.Astrology.Calculate(Data, con, mods, level, state, Melvor.Calc.Astrology.GlobalEvents(Data));
             foreach (var i in calc.Items) rates[i.ItemId] = rates.GetValueOrDefault(i.ItemId) + i.PerHour;
-            foreach (var (id, rate) in AstrologyEventRates(calc)) rates[id] = rates.GetValueOrDefault(id) + rate;
+            foreach (var (leaf, chance) in Melvor.Calc.Astrology.Observations(Data, calc, state))
+                rates[leaf.Id] = rates.GetValueOrDefault(leaf.Id) + calc.StudiesPerHour * chance;
             return (rates, calc.XpPerHour);
         }
         return WorldSims.Expected(Data, World, key, actionId, mods, state, level, hs);
@@ -370,25 +371,5 @@ internal sealed partial class SimView(Lookups lk, SaveWatcher? save, CombatView 
             targets,
             survival is null ? null : new SurvivalDto(survival.MaxHp, survival.Threshold, survival.AutoEatHp, foodId is null ? null : Item(foodId)),
             foodId is null ? null : Item(foodId), foodAtStart);
-    }
-
-    /// <summary>Per-hour rate of every leaf astrology event (table entries weighted), for the targets list.</summary>
-    private Dictionary<string, double> AstrologyEventRates(AstrologyResult calc)
-    {
-        var rates = new Dictionary<string, double>(StringComparer.Ordinal);
-        void Add(string id, double perHour, int depth)
-        {
-            if (depth > 8 || perHour <= 0) return;
-            if (Data.Get("AstrologyTableEvent", id) is { } t && t.Json.TryGetProperty("Events", out var inner))
-            {
-                var list = inner.EnumerateArray().Select(x => (Id: ActionCtx.Str(x, "Event") ?? "", W: ActionCtx.Num(x, "Weight"))).ToList();
-                double total = list.Sum(x => x.W);
-                foreach (var (iid, w) in list) Add(iid, total > 0 ? perHour * w / total : 0, depth + 1);
-                return;
-            }
-            rates[id] = rates.GetValueOrDefault(id) + perHour;
-        }
-        foreach (var e in calc.Stats!.Events.Where(e => e.RequirementsMet == true)) Add(e.Id, calc.StudiesPerHour * e.Chance, 0);
-        return rates;
     }
 }

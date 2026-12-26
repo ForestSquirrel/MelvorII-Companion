@@ -25,6 +25,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     /// <summary>Expected credit earned towards the named skilling task during this stretch.</summary>
     public double? TaskProgress { get; init; }
     public StudyKnowledge? Knowledge { get; init; }
+    public double? ObservationChance { get; init; }
     public IReadOnlyDictionary<string, double>? TechniqueCredit { get; init; }
     public SlayerGain? Slayer { get; init; }
     public double DeathsPerHour { get; init; }
@@ -82,6 +83,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
             if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
                 && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online && a.Meal == s.Meal
                 && a.Prayer.BaseCost == s.Prayer.BaseCost && a.Prayer.ActivationCost == s.Prayer.ActivationCost
+                && a.ObservationChance == s.ObservationChance
                 && a.Loot == s.Loot && a.RolledItem == s.RolledItem && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime)
             {
                 double hours = a.Hours + s.Hours;

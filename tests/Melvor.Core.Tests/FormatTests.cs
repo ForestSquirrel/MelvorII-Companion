@@ -439,4 +439,29 @@ public class FormatTests
         // A save with no bank Statistics component reads as empty.
         Assert.Empty(SaveFile.Parse(SaveFile.Decompress(SyntheticSave())).ReadOpenedItems());
     }
+
+    internal static byte[] SyntheticSightings(Guid character, DateTime timestamp, int golden, int logs, double offlineHours)
+    {
+        byte[] counts = Region(w =>
+        {
+            w.Write(2);
+            w.Write((double)golden); w.Write("MelvorBase:GoldenStarfall");
+            w.Write(709d); w.Write("MelvorBase:Starfall");
+        });
+        byte[] stats = Region(w =>
+        {
+            w.Write(2);
+            w.Write("MelvorBase:AstrologyOnlineTimeSpent"); w.Write(8); w.Write(0d);
+            w.Write("MelvorBase:AstrologyOfflineTimeSpent"); w.Write(8); w.Write(offlineHours * 3.6e6);
+            w.Write(0); w.Write(0); w.Write(0); // item, currency and constellation statistics
+            w.Write(1); w.Write("MelvorBase:AstrologyTimesEventObserved"); w.Write(counts.Length); w.Write(counts);
+        });
+        return SyntheticSave(version: 34, character: character, timestamp: timestamp,
+            bankItems: new Dictionary<string, int> { ["MelvorBase:GoldenStarfallSightingsLog"] = logs },
+            extra: new Dictionary<string, (string, byte[])>
+            {
+                ["MelvorBase:Astrology"] = ("Statistics", stats),
+                ["MelvorBase:Woodcutting"] = ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(8))),
+            });
+    }
 }

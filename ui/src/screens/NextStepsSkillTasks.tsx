@@ -5,7 +5,7 @@ import { Select } from "../components/Select";
 import { formatNumber } from "../lib/format";
 
 const rank = (t: WorldSkillTask) => t.unavailable ? 2 : t.setup ? t.equipItem ? -1 : 1 : 0;
-const progress = (t: WorldSkillTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${t.unit}`;
+const progress = (t: WorldSkillTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${t.observationTask && t.max === 1 ? "sighting" : t.unit}`;
 
 export function SkillTaskPicker({ tasks, value, loading, onChange, group }: {
   group: "levels" | "skilltask" | "equipment"; tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
@@ -50,7 +50,7 @@ export function SkillTaskHint({ task, chosen, error, loading, count }: {
 }) {
   const remaining = task ? task.max - task.progress : 0;
   const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : task?.combatItem ? "item" : task?.equipItem ? "equip action"
-    : task?.nodeTask ? task.unit.slice(0, -1) : "";
+    : task?.nodeTask || task?.observationTask ? task.unit.slice(0, -1) : "";
   return (
     <div aria-live="polite">
       <p className="planner-hint">

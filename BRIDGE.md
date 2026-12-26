@@ -111,9 +111,9 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment or Astrology node Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node or sighting Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
-| `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment and Astrology node Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
+| `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node and sighting Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
@@ -194,7 +194,7 @@ remaining catches on Calm Shallows. A task in `GET /api/mastery/{skill}` with
 Planner import still uses `GET /api/plan/mastery-task`.
 
 - `GET /api/world/skill-tasks` lists unfinished tasks from the active skilling
-  Guilds, combat levels, Slayer assignments, Prayer loot, equipment and Astrology nodes. Each
+  Guilds, combat levels, Slayer assignments, Prayer loot, equipment, Astrology nodes and sightings. Each
   `WorldSkillTask` gives the skill,
   category, points, label, progress, target (`max`), unit and counting rule.
   For counted activities, `setup` warns that no matching action currently
@@ -249,6 +249,23 @@ Planner import still uses `GET /api/plan/mastery-task`.
   still needs to be spent. These plans omit a baseline and use no
   consumables. Each study takes a whole number of game ticks. Supply
   and luck settings have no effect.
+- `observationTask: true` identifies an Astrology sighting condition.
+  For example, `MelvorBase:AstrologyTask127` requires ten Golden Starfalls.
+  The unit is `sightings`. Progress comes from `AstrologyTimesEventObserved`
+  keyed by event ID. A single event counts once regardless of the size of
+  its item stack. Constellation-specific events require the right study and
+  the corresponding weighted roll. Training can precede the wait.
+- Each eligible stretch reports `production.observationChance` per whole
+  study. The value is absent during prerequisite training. The forecast
+  uses the first study count with at least the requested `luck` probability.
+  `confidence` gives the median and cumulative probabilities at several
+  times. `baselineHours` is absent. Only the equipped doses that improve
+  the time estimate are budgeted. They appear in `production.supplies`.
+  `freeInputs` and `combatSuppliers` have no effect. The estimate holds
+  the Guild rank fixed during the wait and omits extra doses from
+  preservation. Following reports `waiting for sightings` until the
+  saved count reaches the target. Each save updates the estimate even
+  after the original time has elapsed.
 - The server derives the goal, skill, eligible rows and amount from the ID and
   the current save. The request accepts `freeInputs`, `combatSuppliers` and
   `luck`. A conflicting goal or count is an error. Reopening a completed task

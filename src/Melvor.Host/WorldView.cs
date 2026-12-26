@@ -267,7 +267,7 @@ internal sealed partial class WorldView
         {
             production = named.Work!.Measure != GuildMeasure.Level;
             req = req with { Skill = named.Info.Key, TargetLevel = production ? null : (int)named.Info.Max };
-            if (named.Nodes is not null) req = req with { CombatSuppliers = false, FreeInputs = false };
+            if (named.Study is not null) req = req with { CombatSuppliers = false, FreeInputs = false };
         }
         var pair = req.SecondTaskId is null && req.SecondFight is null ? null : tasks.ResolvePair(world, req);
         (WorldGoal.Combat Goal, WorldGuildTaskDto Info)? task = pair is null && string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase)
@@ -742,7 +742,7 @@ internal sealed partial class WorldView
     private bool Follow(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int? target,
         IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel, BranchTree? tree = null,
         double reviewHours = double.PositiveInfinity, IReadOnlyList<WorldPairGoalDto>? pairGoals = null, SlayerForecast? forecast = null,
-        WorldProductionDto? production = null, IReadOnlyDictionary<string, Flow>? setAside = null, WorldRun? nodePlan = null)
+        WorldProductionDto? production = null, IReadOnlyDictionary<string, Flow>? setAside = null, WorldRun? studyPlan = null)
     {
         var tracker = new PlanTracker(rates, shop, key, goal, policy,
             new TrackerOptions
@@ -753,7 +753,7 @@ internal sealed partial class WorldView
                 Fight = new CombatObservations(lk.Data).Rates,
                 SlayerPools = w => SimView.AssignmentPools(lk.Data, w),
             });
-        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast, nodePlan);
+        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast, studyPlan);
         rates.Retain(world);
         var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours)
         {
@@ -900,6 +900,8 @@ internal sealed partial class WorldView
         if (t.Tracker.Complete) status = "complete";
         else if (t.Tracker.ReadyToEquip) status = "ready to equip";
         else if (t.Tracker.ReadyToUnlock) status = "ready to unlock";
+        else if (t.Production?.Guild?.ObservationTask == true)
+            status = double.IsFinite(r.PlanHours) ? "waiting for sightings" : "off track";
         else if (saves > 0)
         {
             expected = Math.Max(0, t.StartHours - (r.At - t.Start).TotalHours);
@@ -1016,6 +1018,7 @@ internal sealed partial class WorldView
         string until = end switch
         {
             GoalReached when production is ProductGoal { Equip: { } gear } => $"you have {gear.Name} to equip",
+            GoalReached when production is ObservationGoal => "the saved sighting count reaches the target",
             GoalReached => "the goal is reached",
             SlayerCompleted t => $"you finish {lk.Ref("SlayerMaster", t.Master).Name}’s assignment",
             TargetComplete when run.Reached && to >= run.Hours - 1e-9 => guild ? "both Guild tasks are complete" : "both goals are complete",
