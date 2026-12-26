@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Saves;
@@ -40,7 +42,7 @@ public static class PlayerModifiers
     }
 
     private sealed record SetTier(string Name, string[] Items, int Need, JsonElement Bonuses);
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameData, List<SetTier>> s_sets = new();
+    private static readonly ConditionalWeakTable<GameData, List<SetTier>> s_sets = new();
 
     private static List<SetTier> SetTiers(GameData data)
     {
@@ -151,15 +153,8 @@ public static class PlayerModifiers
         foreach (var standing in inputs.Guild)
         {
             if (standing.RankMin is null) continue;
-            var reached = RanksUpTo(data, standing.Skill, standing.RankMin);
-            foreach (var bonus in data.OfType("MasteryGuildBonus"))
-            {
-                if (!bonus.Json.TryGetProperty("Requirements", out var reqs) || reqs.ValueKind != JsonValueKind.Array) continue;
-                bool met = reqs.GetArrayLength() > 0 && reqs.EnumerateArray().All(r =>
-                    r.TryGetProperty("Data", out var rd) && rd.TryGetProperty("Rank", out var rank) && rank.GetString() is { } id && reached.Contains(id));
-                if (met && bonus.Json.TryGetProperty("Rewards", out var rw) && rw.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
-                    set.Add(new ModifierSource($"{Skills.Name(standing.Skill)} Mastery Guild", RankName(data, bonus)), b);
-            }
+            foreach (var bonus in GuildBonuses(data, standing.Skill, standing.RankMin))
+                set.Add(bonus.Source, bonus.Bonuses);
             if (standing.RankMin != standing.RankMax)
                 set.Notes.Add($"{Skills.Name(standing.Skill)} Mastery Guild: rank counted as {Name(data, standing.RankMin)}, could be up to {Name(data, standing.RankMax)} ({standing.TasksUnknown} tasks use conditions not read yet: {string.Join(", ", standing.UnknownConditions)})");
         }
@@ -223,6 +218,28 @@ public static class PlayerModifiers
     }
 
     private static string Name(GameData data, string? id) => id is null ? "?" : data.Get("MasteryGuildRank", id)?.DisplayName ?? Skills.Name(id);
+
+    // Plans can take hundreds of steps through the same Guild ranks. Cache the
+    // matching definitions in package order. Level scaling and conditions are
+    // still evaluated against the current character on every build.
+    private sealed record GuildBonus(ModifierSource Source, JsonElement Bonuses);
+    private static readonly ConditionalWeakTable<GameData, ConcurrentDictionary<(int Packages, string Skill, string Rank), GuildBonus[]>> s_guilds = new();
+
+    private static GuildBonus[] GuildBonuses(GameData data, string skill, string rank) =>
+        s_guilds.GetValue(data, static _ => new()).GetOrAdd((data.Namespaces.Count, skill, rank), static (key, game) =>
+        {
+            var reached = RanksUpTo(game, key.Skill, key.Rank);
+            var result = new List<GuildBonus>();
+            foreach (var bonus in game.OfType("MasteryGuildBonus"))
+            {
+                if (!bonus.Json.TryGetProperty("Requirements", out var reqs) || reqs.ValueKind != JsonValueKind.Array) continue;
+                bool met = reqs.GetArrayLength() > 0 && reqs.EnumerateArray().All(r =>
+                    r.TryGetProperty("Data", out var rd) && rd.TryGetProperty("Rank", out var rank) && rank.GetString() is { } id && reached.Contains(id));
+                if (met && bonus.Json.TryGetProperty("Rewards", out var rw) && rw.TryGetProperty("Bonuses", out var b) && b.ValueKind == JsonValueKind.Object)
+                    result.Add(new(new ModifierSource($"{Skills.Name(key.Skill)} Mastery Guild", RankName(game, bonus)), b));
+            }
+            return [.. result];
+        }, data);
 
     private static string RankName(GameData data, GameObject bonus) =>
         bonus.Json.TryGetProperty("Requirements", out var r) && r.GetArrayLength() > 0 && r[0].TryGetProperty("Data", out var d)

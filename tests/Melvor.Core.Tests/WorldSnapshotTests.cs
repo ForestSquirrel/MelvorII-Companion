@@ -329,4 +329,50 @@ public class WorldSnapshotTests
         var state = new PlayerState(save, TestEnv.Data);
         AssertSameModifiers(PlayerModifiers.Build(TestEnv.Data, save, toolbeltOverride: over), what.Modifiers(TestEnv.Data, state));
     }
+
+    [Fact]
+    public void Guild_bonuses_keep_data_order_and_recheck_rank_level_and_loaded_packages()
+    {
+        const string skill = "T:Astrology";
+        using var data = new Melvor.Core.Data.GameData();
+        data.AddPackage("""
+        { "Namespace": "T", "EntityConfig": { "Astrology": {
+            "MasteryGuildRanks": [{"Id":"T:Upper"},{"Id":"T:First"}]
+        } }, "Objects": {
+          "MasteryGuildRank": [
+            {"Id":"Upper","PointPercentRequired":50},{"Id":"First","PointPercentRequired":10}
+          ],
+          "MasteryGuildBonus": [
+            {"Id":"Both", "Requirements":[{"Data":{"Rank":"T:Upper"}},{"Data":{"Rank":"T:First"}}],
+             "Rewards":{"Bonuses":{"Global":[{"StatGroup":"xp","Value":1}]}}},
+            {"Id":"Starter", "Requirements":[{"Data":{"Rank":"T:First"}}],
+             "Rewards":{"Bonuses":{"Global":[{"StatGroup":"xp","Value":2,
+               "Scaling":{"Type":"MelvorBase:Level","Data":{"Experience":{"Entity":"T:Astrology"}}}}]}}}
+          ]
+        }}
+        """u8.ToArray());
+
+        double[] Values(string rank, int level)
+        {
+            var w = new WorldSnapshot
+            {
+                Time = T0, Xp = Map((skill, new Flow(ExperienceTable.XpForLevel(level)))),
+                Guild = Map((skill, new GuildRank(new Interval(10, 10), rank, rank, 1, 0))),
+            };
+            return [.. w.Modifiers(data).Entries.Select(e => e.Value)];
+        }
+
+        Assert.Equal([2d], Values("T:First", 1));
+        Assert.Equal([1d, 6d], Values("T:Upper", 3));
+        Assert.Equal([1d, 8d], Values("T:Upper", 4));
+        Assert.Empty(Values("T:Unknown", 1));
+        data.AddPackage("""
+        { "Namespace":"Extra", "Objects": { "MasteryGuildBonus": [
+            {"Id":"Late", "Requirements":[{"Data":{"Rank":"T:First"}}],
+             "Rewards":{"Bonuses":{"Global":[{"StatGroup":"xp","Value":7}]}}}
+        ]}}
+        """u8.ToArray());
+        Assert.Equal([4d, 7d], Values("T:First", 2));
+        Assert.Equal([1d, 8d, 7d], Values("T:Upper", 4));
+    }
 }
