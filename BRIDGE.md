@@ -1284,7 +1284,11 @@ and items obtained through skilling do not count.
 Set `combatSuppliers: true` to allow fights to supply missing skilling inputs in level,
 action, item and advance plans. The default is off. `freeInputs` bypasses gathering. Combat can supply a
 recipe ingredient, but its own supplies must come from the bank, recipes or skilling.
-The first request may report phase `fighting` with `done` and `total` enemies.
+Phase `fighting` reports `done` and `total` for the eligible enemies that still need
+simulation. Each ordered goal uses the projected levels, owned gear, access, food
+and unfinished Slayer assignments available at its start. `fromScratch` keeps owned
+equipment eligible while setting aside supplies. Protected bank copies remain
+unavailable. The next save updates the search from the actual inventory.
 
 Set `bestLoadout` on the request to compare owned gear for particular
 loot enemies throughout the plan. For example, `"bestLoadout":

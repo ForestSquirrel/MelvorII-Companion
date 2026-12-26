@@ -103,17 +103,17 @@ internal sealed partial class SimView
         internal string Key => _key ??= WorldFightSearch.GearKey(_context.Input);
 
         internal TaskSearch(SimView view, GameObject enemy, GameObject? area, PlanLoadoutDto settings,
-            IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null, IReadOnlyDictionary<string, long>? reserved = null,
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null, WorldSnapshot? world = null,
             IReadOnlyDictionary<string, string?>? entryTools = null)
         {
             _view = view;
             var s = settings.Normalized();
-            var pins = view.LockedSlotPins();
+            var pins = view.LockedSlotPins(world?.State(view.Data));
             if (entryTools is not null)
                 foreach (var (slot, item) in entryTools)
                     if (!pins.TryAdd(slot, item)) throw new InvalidOperationException("The dungeon requires a tool in a locked slot.");
             _context = view.PrepareOptimizer(new OptimizeRequest(enemy.Id, null, "owned", false, pins, null, null, null,
-                s.Prayers, s.Imbuement, s.NonConsumableToolbelt), enemy, area, reserved: reserved);
+                s.Prayers, s.Imbuement, s.NonConsumableToolbelt), enemy, area, world);
             if (tasks is not null)
                 _context = _context with { Input = _context.Input with { SlayerTask = false, SlayerTargets = tasks } };
         }
@@ -255,8 +255,7 @@ internal sealed partial class SimView
         c.Run.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null).Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, "used")).ToList(),
         owned is null ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList());
 
-    private OptimizerContext PrepareOptimizer(OptimizeRequest req, GameObject enemy, GameObject? area, WorldSnapshot? world = null,
-        IReadOnlyDictionary<string, long>? reserved = null)
+    private OptimizerContext PrepareOptimizer(OptimizeRequest req, GameObject enemy, GameObject? area, WorldSnapshot? world = null)
     {
         var live = world is null ? combat.Resolve(req.Combat ?? new CombatRequest(null, null, null, null, null), req.Toolbelt) : null;
         var loadout = world?.ActiveLoadout(Data) ?? live!.Loadout;
@@ -267,14 +266,10 @@ internal sealed partial class SimView
 
         // Owned: bank, worn, saved loadouts.
         var copies = new Dictionary<string, long>(StringComparer.Ordinal);
-        // World snapshots already exclude protected bank copies. A task search
-        // uses the saved gear pool, even when supplies are planned from scratch.
+        // Projected banks have already set aside any protected copies.
         if (bank is not null)
             foreach (var (id, q) in bank)
-            {
-                long available = q - (reserved?.GetValueOrDefault(id) ?? 0);
-                if (available > 0) copies[id] = available;
-            }
+                if (q > 0) copies[id] = q;
         if (world is not null)
         {
             foreach (var (id, count) in world.StoredGear) copies[id] = copies.GetValueOrDefault(id) + count;

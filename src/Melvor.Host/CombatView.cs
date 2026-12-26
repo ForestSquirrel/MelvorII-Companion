@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Saves;
@@ -220,15 +221,41 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         return dto;
     }
 
+    // A later goal can have different levels, gear, food and remaining
+    // assignments. Plan with the selected prayers. Actual fight replay
+    // independently uses only the prayers already paid for on that save.
+    private Resolved Projected(WorldSnapshot world, bool prayersOff)
+    {
+        var tasks = world.SlayerTasks.Values.Where(t => t.Progress < t.Length).SlayerTaskEnemies();
+        var gear = world.ActiveLoadout(Data) with
+        {
+            Prayers = prayersOff ? [] : [.. world.Prayers.Values],
+            SlayerTargets = tasks.ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToArray(), StringComparer.Ordinal),
+        };
+        var withoutFood = world.Modifiers(Data);
+        var food = gear.FoodId;
+        var mods = SkillFood.With(withoutFood, food is null ? null : Data.Get("Item", food), CombatFight.Entity);
+        return new Resolved(world.CombatLevels(Data), gear, CombatFight.Stances(Data, gear), mods, withoutFood, food, food, world.Spell.Imbuement)
+        {
+            SlayerTasks = tasks,
+            Toolbelt = world.Toolbelts.GetValueOrDefault(CombatFight.Entity)?
+                .ToDictionary(p => p.Key, p => p.Value.Item, StringComparer.Ordinal) ?? new Dictionary<string, string>(),
+        };
+    }
+
     /// <summary>Only the current setup's eligible enemies, in the same order as the All enemies table.</summary>
     internal IReadOnlyList<CombatEnemyRowDto> TaskEnemies(IReadOnlySet<string> ids, CancellationToken cancel,
-        Action<int, int>? progress = null, bool prayersOff = false)
+        Action<int, int>? progress = null, bool prayersOff = false, WorldSnapshot? world = null,
+        Func<string, GameObject?>? areaFor = null)
     {
         cancel.ThrowIfCancellationRequested();
         var req = new CombatRequest(null, null, null, prayersOff ? [] : null, null);
-        var resolved = Resolve(req);
-        string signature = Signature(req, resolved, save?.Current is null ? null : save.Found.Count);
+        var resolved = world is null ? Resolve(req) : Projected(world, prayersOff);
+        string signature = world is null ? Signature(req, resolved, save?.Current is null ? null : save.Found.Count)
+            : "world|" + Signature(req, resolved, world.Found.Count);
         var eligible = Data.OfType("Enemy").Where(e => ids.Contains(e.Id)).ToList();
+        var areas = areaFor is null ? null : eligible.ToDictionary(e => e.Id, e => areaFor(e.Id), StringComparer.Ordinal);
+        (string, string?) Key(string id) => (id, areas?.GetValueOrDefault(id)?.Id);
         var available = new Dictionary<string, CombatEnemyRowDto>(StringComparer.Ordinal);
         lock (_cacheLock)
         {
@@ -236,13 +263,13 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
                 return WithTaskProgress(_last.Enemies.Where(e => ids.Contains(e.Id)).ToList(), resolved.SlayerTasks);
             if (_taskSignature == signature)
                 foreach (var e in eligible)
-                    if (_taskRows.TryGetValue(e.Id, out var row)) available[e.Id] = row;
+                    if (_taskRows.TryGetValue(Key(e.Id), out var row)) available[e.Id] = row;
         }
         var missing = eligible.Where(e => !available.ContainsKey(e.Id)).ToList();
         if (missing.Count > 0)
         {
             var (_, _, survival) = PlayerStats(resolved);
-            var fresh = SimulateEnemies(resolved, missing, survival, cancel, progress);
+            var fresh = SimulateEnemies(resolved, missing, survival, cancel, progress, areas);
             lock (_cacheLock)
             {
                 if (_taskSignature != signature)
@@ -250,34 +277,20 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
                     _taskRows.Clear();
                     _taskSignature = signature;
                 }
-                foreach (var row in fresh) available[row.Id] = _taskRows[row.Id] = row;
+                foreach (var row in fresh) available[row.Id] = _taskRows[Key(row.Id)] = row;
             }
         }
         return WithTaskProgress(eligible.Select(e => available.GetValueOrDefault(e.Id)).OfType<CombatEnemyRowDto>().ToList(), resolved.SlayerTasks);
     }
 
-    /// <summary>Reuse the seeded table apart from enemies whose on-task modifiers changed during a projection.</summary>
-    internal IReadOnlyList<CombatEnemyRowDto> ProjectTasks(IReadOnlyList<CombatEnemyRowDto> rows,
-        IReadOnlyDictionary<string, IReadOnlyList<string>> targets, CancellationToken cancel, bool prayersOff = false)
-    {
-        var changed = rows.Where(r => !targets.GetValueOrDefault(r.Id, []).ToHashSet(StringComparer.Ordinal)
-            .SetEquals((r.SlayerTasks ?? []).Select(t => t.Master.Id))).Select(r => Data.Get("Enemy", r.Id)!).ToList();
-        if (changed.Count == 0) return rows;
-        var live = Resolve(new CombatRequest(null, null, null, prayersOff ? [] : null, null));
-        var projected = live with { Loadout = live.Loadout with { SlayerTargets = targets, SlayerTask = false } };
-        var (_, _, survival) = PlayerStats(projected);
-        var fresh = SimulateEnemies(projected, changed, survival, cancel, null).ToDictionary(r => r.Id);
-        return rows.Select(r => fresh.GetValueOrDefault(r.Id, r)).ToList();
-    }
-
     private List<CombatEnemyRowDto> SimulateEnemies(Resolved resolved, IReadOnlyList<GameObject> enemyList, SurvivalInfo survival,
-        CancellationToken cancel, Action<int, int>? progress)
+        CancellationToken cancel, Action<int, int>? progress, IReadOnlyDictionary<string, GameObject?>? projectedAreas = null)
     {
         var (levels, loadout, _, mods, withoutFood, food, _, imbuement) = resolved;
         var combatFood = food is null ? null : new CombatFood(food, null, withoutFood);
         var defs = CombatDefs.Of(Data);
         var rows = new CombatEnemyRowDto?[enemyList.Count];
-        var areas = enemyList.Select(e => lk.Locations.AreasOf(e.Id).FirstOrDefault()).ToList();
+        var areas = enemyList.Select(e => projectedAreas is null ? lk.Locations.AreasOf(e.Id).FirstOrDefault() : projectedAreas[e.Id]).ToList();
         var cl = enemyList.Select(enemies.CombatLevel).ToList();
         var results = new FightResult?[enemyList.Count];
         // The fights run in parallel (game data is read-only); text lookups below are not thread-safe.
@@ -377,10 +390,10 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     internal sealed record CombatFoodValue(string ItemId, int Heal, double Preservation, double Hp);
 
     /// <summary>Every combat food with what one item is worth in combat (the save's modifiers, no gear changes); empty without a save.</summary>
-    internal IReadOnlyList<CombatFoodValue> Foods()
+    internal IReadOnlyList<CombatFoodValue> Foods(WorldSnapshot? world = null)
     {
         ModifierSet mods;
-        try { mods = Resolve(new CombatRequest(null, null, null, null, null)).WithoutFood; }
+        try { mods = world?.Modifiers(Data) ?? Resolve(new CombatRequest(null, null, null, null, null)).WithoutFood; }
         catch (Exception) { return []; }
         var list = new List<CombatFoodValue>();
         foreach (var it in Data.OfType("Item"))
@@ -445,7 +458,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 
     private readonly Lock _cacheLock = new();
     private string? _taskSignature;
-    private readonly Dictionary<string, CombatEnemyRowDto> _taskRows = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Enemy, string? Area), CombatEnemyRowDto> _taskRows = [];
     private string? _lastSignature;
     private CombatDto? _last;
 

@@ -213,18 +213,13 @@ internal sealed partial class WorldView
         bool item = req.Mode == "item";
         if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
             return new(NoItemRun(w, req, true, [], "You already have enough."));
-        if (req.CombatSuppliers && (item || !req.FreeInputs && !WorldCombat.IsTraining(req.Skill!)) &&
-            (!item || req.Blacklist?.Contains(req.Item!) != true && req.Sources?.GetValueOrDefault(req.Item!) != Planner.BuySource &&
-                !SavedSupplies.IsSource(req.Sources?.GetValueOrDefault(req.Item!))))
-            planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
         var rates = new WorldPlanRates(planner, req.RateSettings(), trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting };
         rates.OnSave(w);
         rates.Training.Cancellation = cancel;
         rates.Training.FreeInputs = req.FreeInputs;
         rates.Training.Progress = (entity, phase, done, total) =>
             report(new("", "training-" + phase, done, total, 0, 0, false, null, null, TrainingSkill: Skills.Name(entity)));
-        if (rates.SearchLoot)
-            rates.LootProgress = (_, done, total) => report(new("", "loot-gear", done, total, 0, 0, false, null, null));
+        rates.LootProgress = (phase, done, total) => report(new("", phase == "fighting" ? phase : "loot-gear", done, total, 0, 0, false, null, null));
         var shop = UpgradeSources(rates, forLevels: true, guild: true, level: req.Mode == "goal" ? req : null);
         return req.Mode == "goal" ? Goal(w, rates, shop, req, report, cancel)
             : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);

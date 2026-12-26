@@ -134,6 +134,8 @@ internal sealed partial class WorldView
         WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null,
         IReadOnlyDictionary<string, Flow>? heldStock = null)
     {
+        var held = req.FromScratch ? heldStock ?? world.Bank : null;
+        if (held is not null) rates.SetAside = new(world, Available(world, held));
         var sources = new List<Source>();
         var ways = new List<WorldAltDto>();
         WorldProductionDto info;
@@ -221,8 +223,7 @@ internal sealed partial class WorldView
 
         // Resolve current equipment and available calculator rows before setting aside
         // supplies. Each competing source starts from exactly the same inventory.
-        var held = req.FromScratch ? heldStock ?? world.Bank : null;
-        world = Available(world, held);
+        world = rates.SetAside?.Supplies ?? world;
         var opts = Options(rates, req, TimeSpan.FromSeconds(3));
         opts = opts with
         {

@@ -28,11 +28,17 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     internal bool SearchLoot { get; } = request.AlwaysBestLoadout || request.LootEnemies is { Count: > 0 } ||
         request.Goals.Any(g => g.BestLoadout is { Count: > 0 });
 
-    internal void OnSave(WorldSnapshot world)
+    // From scratch sets aside starting supplies. Owned gear can still be
+    // selected. Both balances already exclude the protected bank copies.
+    internal sealed record FightStock(WorldSnapshot Owned, WorldSnapshot Supplies);
+    internal FightStock? SetAside { get; set; }
+
+    internal void OnSave(WorldSnapshot world, WorldSnapshot? full = null)
     {
+        SetAside = full is null ? null : new(full, world);
         Training.OnSave(world);
         _actual?.OnSave(world);
-        if (!SearchLoot && (_first is null || !planner.TrapsChanged(_first, world))) return;
+        if (!_usedFights && !SearchLoot && (_first is null || !planner.TrapsChanged(_first, world))) return;
         // A new save can change the best trap in the bank, owned equipment
         // or remaining supplies without changing levels or worn gear.
         // Exact gear/assignment matches still use the host's fight cache.
@@ -112,9 +118,18 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return Lists.Banned.Count == 0 ? foods : [.. foods.Where(f => !Lists.Banned.Contains(f.ItemId))];
     }
 
+    // Combat rows depend on the inventory and combat levels at the start
+    // of this goal. On a new save recheck both, even for the same setup.
+    private bool _usedFights;
+    private PlanRatesWorld Fights(WorldSnapshot world)
+    {
+        _usedFights = true;
+        return For(world);
+    }
+
     public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) =>
         Lists.Banned.Contains(item) ? [] :
-            Allowed(For(world).PrayerDropRows(item, LootProgress, cancel.CanBeCanceled ? cancel : Training.Cancellation));
+            Allowed(Fights(world).PrayerDropRows(item, LootProgress, cancel.CanBeCanceled ? cancel : Training.Cancellation));
 
     // Sampled waits reach the same levels with different XP and inventory. Avoid rebuilding
     // and sorting a full XP dictionary for every ingredient. Costs still use the current bank.
@@ -166,10 +181,10 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         }
         if (WorldCombat.DropOf(skillKey) is { } drop)
             return Lists.Banned.Contains(drop) ? [] :
-                Allowed(For(world).DropRows(drop, LootProgress, Training.Cancellation));
+                Allowed(Fights(world).DropRows(drop, LootProgress, Training.Cancellation));
         if (!WorldCombat.IsTraining(skillKey))
         {
-            var rates = For(world);
+            var rates = WorldCombat.IsTarget(skillKey) ? Fights(world) : For(world);
             lock (rates) return Allowed(rates.Rows(world, skillKey));
         }
         _first ??= world;
@@ -186,13 +201,13 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return Allowed(Training.SharedRows(world, primary, pending, For(null).Foods(), enemy, current));
     }
 
-    public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => Allowed(For(world).TaskRows(world, target));
+    public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => Allowed(Fights(world).TaskRows(world, target));
 
     public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
-        Allowed(For(world).TaskRows(target, progress, cancel));
+        Allowed(Fights(world).TaskRows(target, progress, cancel));
 
     internal void PrepareTask(WorldSnapshot world, CombatTarget target, Action<string, int, int> progress, CancellationToken cancel) =>
-        For(world).TaskRows(target, progress, cancel);
+        Fights(world).TaskRows(target, progress, cancel);
 
     // A banned row can still be the activity the player actually ran.
     private WorldPlanRates? _actual;
@@ -223,7 +238,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         // Charge the food in either mode. A replay can spend only what is in the bank and
         // recalculates without the bonus on the last serving. A plan can also get supplies.
         var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply,
-            fundFood: observedEntity is null || HasMeal(world), itemsInPlan: Lists, sources: Sources),
+            fundFood: observedEntity is null || HasMeal(world), itemsInPlan: Lists, sources: Sources, fightStock: SetAside),
             options: options, skillKeys: CalcView.SkillKeys.Select(s => s.Key));
         return _byShape.GetOrAdd(shape, new Context(rates));
     }

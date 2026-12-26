@@ -240,18 +240,23 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// </summary>
     internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null,
         bool combatResupply = false, bool fundFood = false, PlanLists? itemsInPlan = null,
-        IReadOnlyDictionary<string, string>? sources = null)
+        IReadOnlyDictionary<string, string>? sources = null, WorldPlanRates.FightStock? fightStock = null)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
         var state = Melvor.Calc.World.WorldPlayer.State(world, lk.Data);
         var belts = world.Toolbelts.ToDictionary(kv => kv.Key,
             kv => kv.Value.ToDictionary(t => t.Key, t => (t.Value.Item, t.Value.Quantity), StringComparer.Ordinal), StringComparer.Ordinal);
-        var bank = world.Bank.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);
+        var bank = (fightStock?.Supplies ?? world).Bank.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);
         var bestFor = req.EnemiesToSearch();
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood, itemsInPlan, sources);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood, itemsInPlan, sources)
+        {
+            // Search the selected prayers. Actual replay uses paid prayers.
+            Gear = fightStock is null && world.ActivePrayers is null ? world
+                : world with { Bank = fightStock?.Owned.Bank ?? world.Bank, ActivePrayers = null },
+        };
     }
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
@@ -336,10 +341,6 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         DroppedBy().TryGetValue(item, out var ids)
             ? ids.Where(id => !lk.Locations.IsDungeonOnly(id)).Select(id => (id, sim.Unlocks?.Enemy(id) != Access.Locked))
             : [];
-
-    /// <summary>Fill the current-gear fight cache before the timed world search, with cancellation and progress.</summary>
-    internal void PrepareFights(CancellationToken cancel, Action<int, int> progress) =>
-        combat.Compute(new CombatRequest(null, null, null, null, null), cancel, progress);
 
     /// <summary>Item → the enemies whose drop table names it (game data only, built once).</summary>
     private IReadOnlyDictionary<string, HashSet<string>> DroppedBy()
@@ -1188,31 +1189,65 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         private bool SelectedEnemy(string item, string enemy) =>
             sources?.GetValueOrDefault(item) is not { } choice || choice == Melvor.Calc.World.WorldSources.Enemy(enemy);
 
+        // Use the area and levels at the start of this goal for the shortlist,
+        // saved gear and optimized fights. Reuse the Planner's quest policy.
+        private readonly Dictionary<string, GameObject?> _fightAreas = new(StringComparer.Ordinal);
+        private PlayerState? _afterQuests;
+        private GameObject? Area(string enemy)
+        {
+            if (_fightAreas.TryGetValue(enemy, out var cached)) return cached;
+            var areas = lk.Locations.LootAreasOf(enemy);
+            var area = areas.FirstOrDefault(a => QuestPlanner.ObjectDoable(a, state));
+            if (area is null && areas.Count != 0)
+            {
+                if (sim.Unlocks is null) area = areas[0];
+                else
+                {
+                    _afterQuests ??= state.With(sim.Unlocks.Planner.Plan(state).Completable);
+                    area = areas.FirstOrDefault(a => QuestPlanner.ObjectDoable(a, _afterQuests));
+                }
+            }
+            return _fightAreas[enemy] = area;
+        }
+
+        private bool CanFight(string enemy) => world is null
+            ? !lk.Locations.IsDungeonOnly(enemy) && sim.Unlocks?.Enemy(enemy) != Access.Locked
+            : Area(enemy) is not null;
+
+        private IReadOnlyList<CombatEnemyRowDto> Eligible(IReadOnlySet<string> ids, CancellationToken cancel,
+            Action<string, int, int>? progress, bool prayersOff = false) =>
+            ids.Count == 0 ? [] : combat.TaskEnemies(ids, cancel,
+                progress is null ? null : (done, total) => progress("fighting", done, total),
+                prayersOff, world, world is null ? null : Area);
+
         public IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel, Action<string, int, int>? progress = null)
         {
             if (!droppedBy.TryGetValue(itemId, out var enemyIds)) return [];
-            var ids = enemyIds.Where(id => SelectedEnemy(itemId, id) && !lk.Locations.IsDungeonOnly(id) && sim.Unlocks?.Enemy(id) != Access.Locked)
-                .ToHashSet(StringComparer.Ordinal);
-            if (ids.Count == 0) return [];
-            var suppliers = combat.TaskEnemies(ids, cancel, prayersOff: true);
-            if (_assignments is not null) suppliers = combat.ProjectTasks(suppliers, _assignments, cancel, prayersOff: true);
-            return LootChoices(itemId, suppliers, progress, cancel, prayersOff: true);
+            return LootSources(itemId, enemyIds, progress, cancel, prayersOff: true);
+        }
+
+        private IReadOnlyList<PlanCombatSource> LootSources(string itemId, IEnumerable<string> enemyIds,
+            Action<string, int, int>? progress, CancellationToken cancel, bool prayersOff = false)
+        {
+            var ids = enemyIds.Where(id => SelectedEnemy(itemId, id) && CanFight(id)).ToHashSet(StringComparer.Ordinal);
+            return LootChoices(itemId, Eligible(ids, cancel, progress, prayersOff), progress, cancel, prayersOff);
         }
 
         private PlanCombatSource CurrentFight(CombatEnemyRowDto e) => new(e.Id, e.Name, e.Values["kills"] ?? 0,
             e.XpBySkill ?? new Dictionary<string, double>(),
             Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood()))
         {
-            Slayer = e.Measures?.Slayer ?? [], FightArea = lk.Locations.AreasOf(e.Id).FirstOrDefault()?.Id,
+            Slayer = e.Measures?.Slayer ?? [], FightArea = (world is null ? lk.Locations.AreasOf(e.Id).FirstOrDefault() : Area(e.Id))?.Id,
             Chances = e.Measures?.Chances, Replay = e.Measures?.Replay, Prayer = e.Measures?.Prayer ?? default,
         };
 
         public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel)
         {
-            if (!droppedBy.TryGetValue(itemId, out var enemyIds) || !EnsureFights(progress, cancel)) return [];
+            if (!droppedBy.TryGetValue(itemId, out var enemyIds)) return [];
+            if (world is not null) return LootSources(itemId, enemyIds, progress, cancel);
+            if (!EnsureFights(progress, cancel)) return [];
             var reachable = _fights!.Enemies
                 .Where(e => enemyIds.Contains(e.Id) && SelectedEnemy(itemId, e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked).ToList();
-            if (CompareLootGear) return LootChoices(itemId, reachable, progress, cancel);
             var searched = alwaysBest
                 ? Droppers(reachable, itemId).Select(e => e.Id).ToHashSet(StringComparer.Ordinal)
                 : [];
@@ -1279,6 +1314,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         /// <summary>The save's combat food (what the All enemies table fights with), read once per plan run.</summary>
         private string? CurrentFood()
         {
+            if (world is not null) return world.Food.GetValueOrDefault(Melvor.Calc.CombatFight.Entity);
             if (_foodRead) return _food;
             _foodRead = true;
             try { _food = combat.Resolve(new CombatRequest(null, null, null, null, null)).Food; } catch (Exception) { _food = null; }
@@ -1289,7 +1325,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         public IReadOnlyList<PlanFood> Foods()
         {
             if (_foods is not null) return _foods;
-            return _foods = combat.Foods().Select(f => new PlanFood(f.ItemId, f.Hp)).ToList();
+            return _foods = combat.Foods(world).Select(f => new PlanFood(f.ItemId, f.Hp)).ToList();
         }
 
         /// <summary>A fight's food as HP per hour: items eaten per hour × what one of its food is worth (null: none eaten).</summary>
@@ -1374,7 +1410,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return new PlanCombatSource(e.Id, e.Name, kills, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, food)
             {
                 EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour, Prayer = run.Prayer,
-                Stance = stance, HitRates = run.HitRates, Slayer = run.Slayer, FightArea = run.Dungeon?.Id ?? sim.Target(e.Id)?.Area?.Id,
+                Stance = stance, HitRates = run.HitRates, Slayer = run.Slayer, FightArea = run.Dungeon?.Id ?? (world is null ? sim.Target(e.Id)?.Area : Area(e.Id))?.Id,
                 Dungeon = run.Dungeon, Guild = guild, Chances = run.Chances, Replay = run.Replay,
                 Style = lk.Data.Get("AttackStance", stance) is { } st ? Melvor.Calc.ActionCtx.Str(st.Json, "CombatStyle") : null,
             };
@@ -1387,6 +1423,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             world?.SlayerTasks.Values.Where(t => t.Progress < t.Length).SlayerTaskEnemies()
                 .ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToArray(), StringComparer.Ordinal);
 
+        internal Melvor.Calc.World.WorldSnapshot? Gear { get; init; }
         private SimView.TaskSearch? _taskSearch;
         private SimView.TaskSearch? _prayersOffSearch;
         private sealed record FightPick(string Id, string Name, int Hp, IReadOnlyList<ItemRateDto> Drops,
@@ -1424,12 +1461,12 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost = 0, CombatTarget? target = null)
         {
             cancel.ThrowIfCancellationRequested();
-            var wanted = enemyIds.Where(id => !lk.Locations.IsDungeonOnly(id) && (sim.Unlocks?.Enemy(id) ?? Access.Open) != Access.Locked)
-                .ToHashSet(StringComparer.Ordinal);
+            var wanted = enemyIds.Where(CanFight).ToHashSet(StringComparer.Ordinal);
             if (wanted.Count == 0) return [];
-            // Ranking is only needed with a choice of enemies. Use the same seeded fight by id for a single target.
+            // The original Planner can reuse the single fight. Projected plans
+            // also use the selected enemy's area, stats and Slayer assignment.
             IEnumerable<CombatEnemyRowDto> candidates;
-            if (wanted.Count == 1 && _fights is null)
+            if (world is null && wanted.Count == 1 && _fights is null)
             {
                 if (lk.Data.Get("Enemy", wanted.Single()) is not { } enemy || combat.SingleEnemy(enemy, cancel) is not { } fight) return [];
                 candidates = [fight.Row];
@@ -1437,10 +1474,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             else if (_fights is not null)
                 candidates = _fights.Enemies.Where(e => wanted.Contains(e.Id));
             else
-                candidates = combat.TaskEnemies(wanted, cancel,
-                    progress is null ? null : (done, total) => progress("fighting", done, total));
-            if (_assignments is not null && wanted.Count > 1 && _fights is null)
-                candidates = combat.ProjectTasks(candidates.ToList(), _assignments, cancel);
+                candidates = Eligible(wanted, cancel, progress);
             var picks = WorldFightSearch.Enemies(candidates, damage, minHit, measure).Select(FightPick.From).ToList();
             var offers = LoadoutFights(picks, style, stance, progress, cancel, minHit, measure, minPrayerCost);
             if (!combatResupply || target is null || world is null || loadout.Prayers == "none") return offers;
@@ -1474,15 +1508,17 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             for (int i = 0; i < picks.Count; i++)
             {
                 var e = picks[i];
-                if (sim.Target(e.Dungeon?.Id ?? e.Id) is not { } target) continue;
+                var match = world is null || e.Dungeon is not null ? sim.Target(e.Dungeon?.Id ?? e.Id)
+                    : lk.Data.Get("Enemy", e.Id) is { } enemy ? (enemy, Area(e.Id), false) : default;
+                if (match is not { } target) continue;
                 // Multi-wave rates cannot award a whole dungeon's kills to a
                 // single Slayer assignment. Leave incidental assignments out.
                 var gear = e.Dungeon is not null
                     ? new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout,
-                        new Dictionary<string, IReadOnlyList<string>>(), world?.ReservedBank, e.EntryTools)
+                        new Dictionary<string, IReadOnlyList<string>>(), Gear, e.EntryTools)
                     : prayersOff
-                    ? _prayersOffSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout with { Prayers = "none" }, _assignments, world?.ReservedBank)
-                    : _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout, _assignments, world?.ReservedBank);
+                    ? _prayersOffSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout with { Prayers = "none" }, _assignments, Gear)
+                    : _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout, _assignments, Gear);
                 string key = $"{e.Id}|{target.Area?.Id}|{style}|{stance}|{minHit}|{gear.Key}";
                 if (e.Dungeon is { } dungeon) key += $"|boss|{dungeon.TimeMs}";
                 string? guild = Melvor.Calc.GuildFightRates.Supports(measure) ? measure : null;
@@ -1601,8 +1637,6 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             {
                 _fights = combat.Compute(new CombatRequest(null, null, null, null, null), cancel,
                     progress is null ? null : (done, total) => progress("fighting", done, total));
-                if (_assignments is not null)
-                    _fights = _fights with { Enemies = combat.ProjectTasks(_fights.Enemies, _assignments, cancel) };
                 return true;
             }
             catch (OperationCanceledException) { throw; }

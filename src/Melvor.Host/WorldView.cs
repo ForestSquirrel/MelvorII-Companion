@@ -544,22 +544,11 @@ internal sealed partial class WorldView
                 return Finish(doneTechnique);
             if (item && skillTask is null && !req.FromScratch && world.OwnedStock(req.Item!) >= req.Quantity!.Value)
                 return Finish(NoItemRun(world, req, true, [], "You already have enough."));
-            // Training has its own search. Prayer supplies use a separate projection
-            // with prayers off, so only prepare the ordinary drop table for skilling.
-            bool trainingOnly = advance ? req.Goals?.All(g => WorldCombat.IsTraining(g.Skill)) == true
-                : req.Skill is { } skill && WorldCombat.IsTraining(skill) && req.Then?.Any(g => !WorldCombat.IsTraining(g.Skill)) != true;
-            var product = skillTask?.Info.CombatItem?.Id ?? (item || manualDrop ? req.Item : null);
-            bool excluded = product is not null && req.Blacklist?.Contains(product) == true;
-            bool outside = item && product is not null &&
-                (req.Sources?.GetValueOrDefault(product) == Planner.BuySource || SavedSupplies.IsSource(req.Sources?.GetValueOrDefault(product)));
-            if (!excluded && !outside && (drops || fight is null && !trainingOnly && req.CombatSuppliers && (!req.FreeInputs || item)))
-                planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, req.RateSettings(),
                 combatResupply: fight is not null && !req.FreeInputs,
                 preferredBait: skillTask?.Work?.Measure == GuildMeasure.Bait, trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting };
             rates.Training.Cancellation = cancel;
-            if (rates.SearchLoot)
-                rates.LootProgress = (_, done, total) => report(new("", "loot-gear", done, total, 0, 0, false, null, null));
+            rates.LootProgress = (phase, done, total) => report(new("", phase == "fighting" ? phase : "loot-gear", done, total, 0, 0, false, null, null));
             if (fight is null && !drops && !production)
             {
                 rates.OnSave(world);
@@ -749,12 +738,14 @@ internal sealed partial class WorldView
     {
         string key = req.Skill!;
         string entity = EntityOf(key)!;
+        if (task is null && req.FromScratch)
+            rates.SetAside = new(world, Available(world, world.Bank));
         var choice = task is null ? LevelChoice(req, world, rates) : null;
         int from = choice?.Group?.Min(g => g.Level) ?? ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap);
         var luck = LuckOf(req.Luck);
         int? target = task?.Work?.Pet is null ? Math.Clamp(req.TargetLevel ?? from + 1, 1, Planner.LevelCap) : null;
         var held = choice?.FromScratch == true ? world.Bank : null;
-        world = Available(world, held);
+        world = rates.SetAside?.Supplies ?? world;
         WorldGoal goal = task is not null ? task.Goal(world, luck: luck)
             : choice?.Group is { } group ? new CombatLevelSet([.. group.Select(g => WorldCombat.Entity(g.Key)!)], ExperienceTable.XpForLevel(target!.Value))
             : new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target!.Value))
@@ -959,21 +950,22 @@ internal sealed partial class WorldView
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
         if (fight?.Target.Dungeon is not null) opts = opts with { Loop = opts.Loop with { WholeActions = true } };
         if (drop is not null) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
-        var rows = fight is null && !rates.SearchLoot ? null : goal.Rows(rates, world, key);
-        if (rows is not null) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
+        // Measure the eligible droppers before starting the timed search.
+        var rows = goal.Rows(rates, world, key);
+        bool compareGear = fight is not null || rates.SearchLoot;
+        if (compareGear) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
         IActivityPolicy policy = new RunnablePolicy(opts.Loop.IsFree);
         var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
-        var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts, rows?.Count ?? 12);
+        var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
         if (drop is not null) (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
         else
         {
             s = HorizonSearch.IncludeAlternatives(s, alts);
-            if (rows is not null)
-                (s, alts, policy) = CombatLoop.ComparePrayers(world, rates, shop, key, goal, rows, opts.Loop, s, alts, policy, cancel);
+            (s, alts, policy) = CombatLoop.ComparePrayers(world, rates, shop, key, goal, rows, opts.Loop, s, alts, policy, cancel);
         }
-        if (rows is not null) alts = WithGear(alts, rows);
+        if (compareGear) alts = WithGear(alts, rows);
         bool reached = double.IsFinite(s.BestScore);
         double best = reached ? s.BestScore : double.NaN;
         var timeline = s.Timeline;
@@ -985,7 +977,7 @@ internal sealed partial class WorldView
             : drop is not null && rates.Lists.Banned.Contains(drop.Item) ? $"{e.Name} is excluded. Remove it from the item list to plan this drop."
             : target?.RequiresSlayer == true && s.Best.Events.Any(e => e.Event is SlayerCompleted)
                 ? "The current assignments end before this Guild task is complete. Check the next draw for another qualifying enemy."
-            : (rows ?? goal.Rows(rates, world, key)).Count == 0 ? target?.Measure switch
+            : rows.Count == 0 ? target?.Measure switch
             {
                 null when rates.SearchLoot => "No accessible enemy yielded this item with the loadouts checked. Review the gear settings and exclusions.",
                 null => "No accessible enemy yields this item with your current setup.",
@@ -1003,7 +995,7 @@ internal sealed partial class WorldView
                     "No tested setup cleared this dungeon. Check the entry tools, gear and exclusions.",
                 _ => "The search found no winning loadout for the eligible fights. Check the area and combat restrictions.",
             }
-            : target?.Dungeon is not null && rows is not null && s.Best.Hours <= 1e-9 &&
+            : target?.Dungeon is not null && s.Best.Hours <= 1e-9 &&
                 WorldDungeons.Shortfall(world, rows, opts.Loop.IsFree, ItemName) is { } shortfall ? shortfall
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
         var combat = fight is null ? null : Describe(lk, fight);
@@ -1263,7 +1255,7 @@ internal sealed partial class WorldView
                         }
                         else if (t is Tracked active)
                         {
-                            active.Rates.OnSave(world);
+                            active.Rates.OnSave(world, t.SetAside is null ? null : full);
                             var r = active.Tracker.Observe(Observation.Of(save, world, active.Rates, Keys));
                             active.Rates.Retain(world);
                             next = NextGoal(t, save, full, saves, r.Interrupts, null);
