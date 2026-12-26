@@ -58,7 +58,18 @@ const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Ea
 const taskGroup = (task: WorldSkillTask) => task.pet ? "pets" : task.equipItem ? "equipment" : task.combat ? "levels" : "skilltask";
 const units: Record<WorldCombatMeasure, string> = {
   kills: "kills", damage: "HP damage", hits: "hits", evades: "evades", prayerPoints: "base Prayer Points",
+  autoEat: "HP healed by Auto Eat", lifesteal: "HP stolen", bleed: "Bleed damage",
+  stuns: "Stuns applied", ward: "damage blocked by enemy Ward",
 };
+function guildEvent(t?: WorldGuildTask) {
+  switch (t?.measure) {
+    case "autoEat": return t.combatFood ? `Auto Eat uses your selected ${t.combatFood.name}. Only HP restored counts, even when food is preserved.` : undefined;
+    case "lifesteal": return "Lifesteal needs missing HP. Both attacks and effects can restore it.";
+    case "bleed": return "Bleed has to deal damage before the enemy dies. Only HP lost to your Bleed counts.";
+    case "stuns": return "Each successful Stun counts once. Hitting an already stunned enemy adds no extra Stun.";
+    case "ward": return "The task counts attack damage blocked by the enemy’s Ward before armour is applied.";
+  }
+}
 const guildUnits = (t: WorldGuildTask, count: number) => t.dungeon ? `boss ${count === 1 ? "kill" : "kills"}` : units[t.measure];
 const guildProgress = (t: WorldGuildTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${guildUnits(t, t.max)}`;
 const guildDetails = (t: WorldGuildTask) => `${t.skill.name} · ${t.category} · ${t.points} Guild ${t.points === 1 ? "point" : "points"}${t.dungeon ? ` · ${t.dungeon.name}` : ""}`;
@@ -739,6 +750,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {(task?.requiresSlayer || second?.requiresSlayer) && (
           <p className="planner-hint">Only the current assignments count for this estimate. Following checks the next save for new assignments.</p>
         )}
+        {[...new Set([guildEvent(task), guildEvent(second)])].map(tip => tip &&
+          <p key={tip} className="planner-hint" data-help="next.guildEvent">{tip}</p>)}
         {((task?.minPrayerCost ?? 0) > 0 || (second?.minPrayerCost ?? 0) > 0) && (
           <p className="planner-hint" data-help="next.prayers">
             {task?.measure === "prayerPoints" || second?.measure === "prayerPoints"
@@ -1147,6 +1160,7 @@ function PlanView({ request, result, since, saved, onItems }: {
           <p className="planner-hint">
             {guildDetails(guild)} · {guildProgress(guild)} at the start
             {!alreadyDone && <strong> · {formatNumber(guild.max - guild.progress)} left</strong>}
+            {!alreadyDone && guild.combatFood && ` · Auto Eat with ${guild.combatFood.name}`}
             {!alreadyDone && guild.searchLimit < guild.openEnemies && `. ${guildSearch(guild)}`}
           </p>
         )}

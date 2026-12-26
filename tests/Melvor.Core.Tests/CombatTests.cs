@@ -143,6 +143,9 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
                     measured.HitRates!.AtLeast(threshold));
             Assert.Equal(tally.EnemyHpDamage / tally.Hours, summary.EnemyHpDamagePerHour, 6);
             Assert.Equal((tally.EnemyAttacks - tally.EnemyHits) / tally.Hours, summary.EvadesPerHour, 6);
+            Assert.Equal(tally.GuildRates(tally.Hours), measured.Guild);
+            Assert.Equal(measured.Guild, summary.Guild);
+            Assert.Equal(id == "WillOWisp", measured.Guild.Ward > 0);
             if (id == "Golbin")
                 Assert.True(CombatFight.Summarize(input with { BigHitAt = hp }, 100, 10).BigHitsPerHour > 0);
         }
@@ -218,6 +221,8 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         // Each stun ends in Staggered (stun immunity), so stuns ≈ staggers.
         Assert.InRange(stun.Applied.GetValueOrDefault("enemy:MelvorBase:Staggered"), stun.Applied["enemy:MelvorBase:Stun"] - stun.Kills, stun.Applied["enemy:MelvorBase:Stun"]);
         Assert.True(stun.EnemyStunnedTurns > 0);
+        Assert.Equal(stun.Applied["enemy:MelvorBase:Stun"], stun.EnemyStuns);
+        Assert.Equal(0, Run(WithOnHit("Stun", "Sleep", 1), enemy).EnemyStuns);
     }
 
     [GameDataFact]
@@ -229,9 +234,42 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         double bleedDamage = bleed.DamageDealt.GetValueOrDefault("Bleed");
         output.WriteLine($"kills/h {plain.Kills / plain.Hours:0.0} → {bleed.Kills / bleed.Hours:0.0}; bleed share {bleedDamage / bleed.DamageDealt.Values.Sum():P1}; xp/kill {plain.Xp.Values.Sum() / plain.Kills:0.0} → {bleed.Xp.Values.Sum() / bleed.Kills:0.0}");
         Assert.True(bleedDamage > 0);
+        Assert.Equal(bleedDamage, bleed.EnemyBleedDamage);
+        Assert.Equal(0, plain.EnemyBleedDamage);
         Assert.True(bleed.Kills / bleed.Hours > plain.Kills / plain.Hours);
         // XP comes from attack damage only: with part of each kill done by Bleed, XP per kill drops.
         Assert.True(bleed.Xp.Values.Sum() / bleed.Kills < plain.Xp.Values.Sum() / plain.Kills * 0.99);
+    }
+
+    [Fact]
+    public void Enemy_ward_counts_the_truncated_reduction_on_each_attack_before_armour()
+    {
+        var tally = new CombatTally();
+        Assert.Equal(0, CombatEngine.ApplyWard(9.75, 4, 4, tally));
+        Assert.Equal(9, tally.EnemyWardReduction);
+        Assert.Equal(4.875, CombatEngine.ApplyWard(9.75, 2, 4, tally));
+        Assert.Equal(9.75, CombatEngine.ApplyWard(9.75, 0, 4, tally));
+        Assert.Equal(13, tally.EnemyWardReduction);
+        Assert.Equal(6.5, tally.GuildRates(2).Ward);
+    }
+
+    [GameDataFact]
+    public void Lifesteal_includes_healing_from_effects_and_excludes_food_and_overhealing()
+    {
+        var mods = WithOnHit("DamageOverTime", "Bleed", 1);
+        foreach (string id in new[] { "WolfFangAmulet", "BloodhawkAmulet" })
+            mods.Add(new ModifierSource("Equipment", id), TestEnv.Data.Get("Item", "MelvorBase:" + id)!.Json
+                .GetProperty("Capabilities").GetProperty("MelvorBase:Equipment").GetProperty("Bonuses"));
+        var t = Run(mods, TestEnv.Data.Get("Enemy", "MelvorBase:RedDragon")!);
+        Assert.True(t.Healed["Lifesteal"] > 0);
+        Assert.True(t.Healed["Effect lifesteal"] > 0);
+        Assert.True(t.Healed["Food"] > 0);
+        Assert.Equal(t.Healed["Food"], t.FoodHealed);
+        Assert.Equal(t.Healed["Lifesteal"] + t.Healed["Effect lifesteal"], t.StolenHp);
+        Assert.True(t.FoodHealed + t.StolenHp <= t.DamageTaken.Values.Sum());
+        var rates = t.GuildRates(t.Hours);
+        Assert.Equal(t.FoodHealed / t.Hours, rates.AutoEat);
+        Assert.Equal(t.StolenHp / t.Hours, rates.Lifesteal);
     }
 
     [GameDataFact]

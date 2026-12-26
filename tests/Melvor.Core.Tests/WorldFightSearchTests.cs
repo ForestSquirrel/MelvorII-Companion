@@ -75,4 +75,32 @@ public class WorldFightSearchTests
         Assert.Null(WorldFightSearch.Faster(result with { Best = [direct, never, dead] }, "kills"));
         Assert.Null(WorldFightSearch.Faster(result with { Best = [direct, direct] }, "damage"));
     }
+
+    [Fact]
+    public void Event_search_keeps_measured_progress_and_falls_back_to_incoming_damage_when_gear_cannot_heal()
+    {
+        static CombatEnemyRowDto Enemy(string id, int taken, int healed, int deaths = 0)
+        {
+            var row = Row(id, 1, 0, 0, 0);
+            return row with
+            {
+                Values = new Dictionary<string, double?> { ["taken"] = taken, ["deaths"] = deaths, ["kills"] = 1 },
+                Measures = row.Measures! with { Guild = new(0, healed, 0, 0, 0) }
+            };
+        }
+        var picks = WorldFightSearch.Enemies([Enemy("quick", 1, 0), Enemy("largest", 300, 0),
+            Enemy("best", 20, 20), Enemy("other", 80, 0), Enemy("second", 10, 10), Enemy("risky", 600, 500, 1)],
+            false, null, "lifesteal");
+        Assert.Equal(["best", "second", "largest", "other"], picks.Select(e => e.Id));
+
+        static OptimizerCandidate Fight(double kills, double healed, double deaths = 0)
+        {
+            var c = Candidate(kills, 0, 0, 0, deaths);
+            return c with { Run = c.Run with { Guild = new(0, healed, 0, 0, 0) } };
+        }
+        var slower = Fight(1, 10);
+        var result = new OptimizerResult([Fight(100, 5), Fight(0, 30), Fight(150, 100, 2), slower], 0, 0, []);
+        Assert.Same(slower, WorldFightSearch.Faster(result, "lifesteal"));
+        Assert.Null(WorldFightSearch.Faster(result, "autoEat"));
+    }
 }

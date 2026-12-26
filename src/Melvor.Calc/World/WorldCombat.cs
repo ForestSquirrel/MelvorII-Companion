@@ -174,7 +174,7 @@ public static class WorldCombat
             XpTo = others,
             Slayer = f.Slayer, FightArea = f.FightArea, Chances = f.Chances,
             EnemyId = f.EnemyId,
-            Eats = f.FoodHp is { PerHour: > 0 } food ? food : null,
+            Eats = f.FoodHp,
         };
         return WithPrayers(row, f.Prayer);
     }

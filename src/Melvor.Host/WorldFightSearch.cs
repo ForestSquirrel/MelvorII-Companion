@@ -56,6 +56,7 @@ internal static class WorldFightSearch
             "hits" => c.Run.BigHitsPerHour,
             "slayerCoins" => c.Run.Slayer.Sum(r => r.Coins * (1 + r.DoubleChance)) * c.Run.KillsPerHour,
             "slayerXp" => c.Run.Slayer.Sum(r => r.Xp * (1 + r.DoubleChance)) * c.Run.KillsPerHour,
+            _ when GuildFightRates.Supports(measure) => c.Run.Guild.Rate(measure),
             _ => c.Run.KillsPerHour,
         };
         var first = result.Best.FirstOrDefault();
@@ -69,6 +70,24 @@ internal static class WorldFightSearch
     internal static IReadOnlyList<CombatEnemyRowDto> Enemies(IEnumerable<CombatEnemyRowDto> candidates,
         bool damage, int? minHit, string? measure)
     {
+        if (measure is not null && GuildFightRates.Supports(measure))
+        {
+            // Use saved-gear observations when available. Keep a second way to pick an
+            // enemy for effects the current gear cannot produce or fast fights never trigger.
+            var all = candidates.ToList();
+            int n = Limit(measure);
+            var measured = all.Where(e => e.Measures?.Guild.Rate(measure) > 0)
+                .OrderBy(e => e.Values.GetValueOrDefault("deaths") > 0)
+                .ThenByDescending(e => e.Measures!.Guild.Rate(measure)).Take(n / 2);
+            var other = all.OrderBy(e => e.Values.GetValueOrDefault("deaths") > 0)
+                .ThenByDescending(e => measure switch
+                {
+                    "autoEat" or "lifesteal" => e.Values.GetValueOrDefault("taken") ?? 0,
+                    "stuns" => e.Values.GetValueOrDefault("kills") ?? 0,
+                    _ => (e.Values.GetValueOrDefault("kills") ?? 0) * e.Hp,
+                }).ThenByDescending(e => e.Hp);
+            return [.. measured.Concat(other).DistinctBy(e => e.Id).Take(n)];
+        }
         var ranked = candidates.Where(e => minHit is null || e.Hp >= minHit)
             .OrderByDescending(e => (e.Values["kills"] ?? 0) * (damage || minHit is not null ? e.Hp : 1))
             .ThenBy(e => e.Hp).ToList();

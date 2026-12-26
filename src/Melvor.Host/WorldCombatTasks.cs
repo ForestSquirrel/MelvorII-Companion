@@ -16,6 +16,7 @@ public sealed record WorldGuildTaskDto(string Id, ObjectRefDto Skill, string Cat
     public int MinPrayerCost { get; init; }
     public ObjectRefDto? Dungeon { get; init; }
     public int? TimeLimitMs { get; init; }
+    public ObjectRefDto? CombatFood { get; init; }
 }
 
 /// <summary>Both tasks in request order. SharedHours counts only fight time credited to both.</summary>
@@ -91,6 +92,7 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         string? reason = progress >= task.Counter.Max ? null
             : task.Unsupported ?? (task.Fight.MinPrayerCost > maxPrayer
                 ? $"Active prayers must cost at least {task.Fight.MinPrayerCost} base points. Your unlocked prayers and slots allow {maxPrayer}."
+                : task.Fight.Measure == "autoEat" && !world.Food.ContainsKey(CombatFight.Entity) ? "Select food for Combat in the game to earn Auto Eat healing."
                 : count > 0 ? null : dungeon is not null ? $"The {dungeon.Name} dungeon is locked. Check its entry requirements and required tools."
                 : task.Fight.RequiresSlayer
                 ? "No active Slayer assignment matches this task in an area you can enter now."
@@ -100,6 +102,8 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         {
             RequiresSlayer = task.Fight.RequiresSlayer, MinPrayerCost = task.Fight.MinPrayerCost,
             Dungeon = dungeon, TimeLimitMs = task.Fight.Dungeon?.TimeMs,
+            CombatFood = task.Fight.Measure == "autoEat" && world.Food.TryGetValue(CombatFight.Entity, out var item)
+                ? lk.Ref("Item", item) : null,
         };
     }
 

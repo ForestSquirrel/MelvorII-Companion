@@ -192,7 +192,16 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             && Str(d, "Currency") == PrayerRules.Points && Bool(d, "UseBaseCost");
         bool kill = Str(goal, "Type") == "MelvorBase:CombatKillEnemy";
         bool timed = world && Str(goal, "Type") == "MelvorBase:CombatKillEnemyTime";
-        if (!damage && !evades && !spend && minHit is null && !kill && !timed) return null;
+        string? events = world ? (Str(comp, "Component"), Str(goal, "Type")) switch
+        {
+            ("Action", "MelvorBase:CombatHealFromAutoEat") => "autoEat",
+            ("Action", "MelvorBase:CombatStealHitpoints") => "lifesteal",
+            ("Action", "MelvorBase:CombatDamageNegatedByWard") => "ward",
+            ("Action", "MelvorBase:CombatDamageDealtByEffect") when Str(d, "CombatEffect") == "MelvorBase:Bleed" => "bleed",
+            ("CombatEffects", "MelvorBase:CombatApplyEffect") when Str(d, "Effect") == "MelvorBase:Stun" => "stuns",
+            _ => null,
+        } : null;
+        if (!damage && !evades && !spend && minHit is null && !kill && !timed && events is null) return null;
         DungeonTarget? dungeon = null;
         if (world && (kill || timed) && Str(d, "Enemy") is { } boss && WorldDungeons.ForBoss(lk, boss) is { } area)
         {
@@ -254,7 +263,8 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
                 }
             }
         return new CombatTaskGoal(eligible, style, stance, damage, other)
-            { MinHit = minHit, Evades = evades, RequiresSlayer = slayer, MinPrayerCost = prayer, SpendPrayer = spend, Dungeon = dungeon };
+            { MinHit = minHit, Evades = evades, RequiresSlayer = slayer, MinPrayerCost = prayer, SpendPrayer = spend,
+                Dungeon = dungeon, GuildMeasure = events };
     }
 
     /// <summary>Configured combat goals in Guild order. The picker and the planner use the same conditions.</summary>
@@ -679,7 +689,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         "CombatStealHitpoints" => "Lifesteal",
         "CombatDamageDealtByEffect" => "Deal damage with",
         "CombatApplyEffect" => "Apply",
-        "CombatDamageNegatedByWard" => "Negate damage with ward",
+        "CombatDamageNegatedByWard" => "Have enemy Ward block damage",
         "SpendPrayerCurrency" => "Spend",
         "MiningEarlyBreak" => "Break rocks early",
         _ => Skills.Humanize(type),
@@ -720,7 +730,8 @@ public sealed record CombatTaskGoal(IReadOnlyList<string> Enemies, string? Style
     public bool RequiresSlayer { get; init; }
     public int MinPrayerCost { get; init; }
     public bool SpendPrayer { get; init; }
-    internal string Measure => SpendPrayer ? "prayerPoints" : Evades ? "evades" : MinHit is not null ? "hits" : Damage ? "damage" : "kills";
+    internal string? GuildMeasure { get; init; }
+    internal string Measure => GuildMeasure ?? (SpendPrayer ? "prayerPoints" : Evades ? "evades" : MinHit is not null ? "hits" : Damage ? "damage" : "kills");
 }
 
 internal sealed record GuildCombatTask(string Skill, string Label, string Category, int Points,

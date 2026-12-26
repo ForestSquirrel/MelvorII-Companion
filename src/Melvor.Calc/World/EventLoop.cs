@@ -389,6 +389,18 @@ public static class EventLoop
         /// </summary>
         private PlanRow Fed(PlanRow r)
         {
+            // Auto Eat credit is actual healing with the simulated food. A different food can
+            // change the timing and size of each heal, including for a shared fight.
+            if (r.FightConfig is { Guild.AutoEat: > 0 } config && (Goal is WorldGoal.Combat { Target.Measure: "autoEat" } ||
+                Goal is PairedFights pair && pair.Tasks.Any(t => t.Target.Measure == "autoEat" &&
+                    PairedFights.Left(S, t) > 0 && CombatSchedule.Admits(config, t.Target))))
+            {
+                if (r.Eats is not { Food: { } item, FoodItemHp: > 0 } required) return r with { Unlocked = false };
+                if (required.PerHour == 0) return r with { Meal = new(item, null, KeepOne: true) };
+                var paid = new Dictionary<string, double>(r.Costs, StringComparer.Ordinal);
+                paid[item] = paid.GetValueOrDefault(item) + required.PerHour / required.FoodItemHp;
+                return r with { Costs = paid };
+            }
             if (r.Eats is not { PerHour: > 0 } need) return r;
             var foods = _foods ??= Rates.Foods().Where(f => f.Hp > 0 && double.IsFinite(f.Hp)).ToList();
             PlanFood? pick = foods.Where(f => _isFree(f.ItemId)).MaxBy(f => f.Hp);

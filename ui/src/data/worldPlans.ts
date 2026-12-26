@@ -118,6 +118,11 @@ export function combatTitle(result: WorldPlanResult): string {
     case "hits": return `${enemy} · ${n} hits of ${formatNumber(c.minHit!)}+ HP${suffix}`;
     case "evades": return `Evade ${n} attacks from ${enemy}${suffix}`;
     case "prayerPoints": return `Spend ${n} base Prayer Points`;
+    case "autoEat": return `Restore ${n} HP with Auto Eat`;
+    case "lifesteal": return `Restore ${n} HP with lifesteal`;
+    case "bleed": return `Deal ${n} Bleed damage`;
+    case "stuns": return `Apply Stun ${n} times${suffix}`;
+    case "ward": return `Have enemy Ward block ${n} damage`;
     default: return `Kill ${n} × ${enemy}${suffix}`;
   }
 }

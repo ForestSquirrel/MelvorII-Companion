@@ -86,11 +86,12 @@ internal sealed partial class SimView
     internal sealed record TaskGear((OptimizeCandidateDto Loadout, RunSummary Run)? Best,
         IReadOnlyDictionary<string, (OptimizeCandidateDto Loadout, RunSummary Run)?> Alternatives);
 
-    // The timer changes which finalist wins, but never changes a simulation.
-    // Retain only the measured finalists, not the much larger screening pool.
-    private readonly record struct BossSearch(string Dungeon, string Boss, string Gear, string Excluded,
+    // A boss deadline can reuse the measured finalists. Guild events can change who
+    // makes the shortlist, so keep the simulations for a bounded set of recent fights.
+    private readonly record struct TaskKey(string? Area, string Enemy, string Gear, string Excluded,
         string? Style, string? Stance, int MinPrayerCost);
-    private readonly ConcurrentDictionary<BossSearch, IReadOnlyList<OptimizerCandidate>> _dungeonRuns = new();
+    private readonly ConcurrentDictionary<TaskKey, IReadOnlyList<OptimizerCandidate>> _dungeonRuns = new();
+    private readonly ConcurrentDictionary<TaskKey, CombatOptimizer.GuildSearch> _guildRuns = new();
 
     /// <summary>One plan's eligible gear. Each set of supply exclusions gets its own reusable pool.</summary>
     internal sealed class TaskSearch
@@ -119,14 +120,19 @@ internal sealed partial class SimView
 
         internal TaskGear Find(GameObject enemy, GameObject? area, Action<OptimizerProgress>? progress, CancellationToken cancel,
             string? style, string? stance, int? bigHitAt, IReadOnlySet<string>? exclude, bool exploreEvades,
-            int minPrayerCost = 0, bool spendPrayer = false, DungeonTarget? dungeon = null)
+            int minPrayerCost = 0, bool spendPrayer = false, DungeonTarget? dungeon = null, string? guildMeasure = null)
         {
             cancel.ThrowIfCancellationRequested();
             string key = exclude is null ? "" : string.Join(",", exclude.Order(StringComparer.Ordinal));
-            BossSearch? search = dungeon is not null && bigHitAt is null && !exploreEvades && !spendPrayer
-                ? new(dungeon.Id, dungeon.Boss, Key, key, style, stance, minPrayerCost) : null;
-            if (search is { } cached && _view._dungeonRuns.TryGetValue(cached, out var runs))
-                return BossGear(dungeon!, runs);
+            TaskKey? search = (dungeon is not null || guildMeasure is not null) && bigHitAt is null && !exploreEvades && !spendPrayer
+                ? new(area?.Id, dungeon?.Boss ?? enemy.Id, Key, key, style, stance, minPrayerCost) : null;
+            if (search is { } cached)
+            {
+                if (dungeon is not null && _view._dungeonRuns.TryGetValue(cached, out var runs))
+                    return BossGear(dungeon, runs);
+                if (guildMeasure is not null && _view._guildRuns.TryGetValue(cached, out var shared))
+                    return GuildGear(guildMeasure, shared.For(guildMeasure, cancel, progress));
+            }
             if (!_pools.TryGetValue(key, out var prepared))
             {
                 var source = exclude is { Count: > 0 } ? CombatOptimizer.Without(_context.Input, exclude) : _context.Input;
@@ -136,8 +142,15 @@ internal sealed partial class SimView
             var fight = PreparedFight.Build(input.Data, enemy, area);
             var options = new OptimizerSearchOptions(input.Pinned, input.Start, stance, style, input.SlayerTask, input.SlayerTargets,
                 BigHitAt: bigHitAt, StartStance: input.StartStance, StartSpell: input.StartSpell, RecordHits: true, ExploreEvades: exploreEvades,
-                MinPrayerCost: minPrayerCost, SpendPrayer: spendPrayer);
+                MinPrayerCost: minPrayerCost, SpendPrayer: spendPrayer, GuildMeasure: guildMeasure);
+            if (guildMeasure is not null && search is { } guildKey)
+            {
+                if (_view._guildRuns.Count >= 24) _view._guildRuns.Clear();
+                var matching = _view._guildRuns.GetOrAdd(guildKey, _ => new(prepared.Pool, fight, options));
+                return GuildGear(guildMeasure, matching.For(guildMeasure, cancel, progress));
+            }
             var result = CombatOptimizer.Find(prepared.Pool, fight, options, cancel, progress);
+            if (guildMeasure is not null) return GuildGear(guildMeasure, result);
             if (dungeon is not null)
             {
                 if (search is { } id)
@@ -168,6 +181,9 @@ internal sealed partial class SimView
 
         private (OptimizeCandidateDto, RunSummary)? Gear(OptimizerCandidate? c) =>
             c is null ? null : (_view.CandidateDto(c, _context), c.Run);
+
+        private TaskGear GuildGear(string measure, OptimizerResult result) => new(Gear(result.Best.FirstOrDefault()),
+            new Dictionary<string, (OptimizeCandidateDto, RunSummary)?> { [measure] = Gear(WorldFightSearch.Faster(result, measure)) });
 
         private TaskGear BossGear(DungeonTarget dungeon, IReadOnlyList<OptimizerCandidate> runs)
         {

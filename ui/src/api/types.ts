@@ -2005,8 +2005,8 @@ export interface WorldRefGoal {
 }
 
 export type CombatMeasure = "kills" | "damage" | "hits" | "evades";
-/** Prayer point spending requires a configured Guild target. */
-export type WorldCombatMeasure = CombatMeasure | "prayerPoints";
+/** The extra measures are available through Guild tasks. */
+export type WorldCombatMeasure = CombatMeasure | "prayerPoints" | "autoEat" | "lifesteal" | "bleed" | "stuns" | "ward";
 
 export interface WorldEnemyRequest {
   enemy?: string;
@@ -2146,6 +2146,7 @@ export interface WorldGuildTask {
   minPrayerCost?: number;
   dungeon?: ObjectRef;
   timeLimitMs?: number;
+  combatFood?: ObjectRef;
   /** Shared open enemies with compatible style and stance, before loadout search. */
   commonEnemies?: number;
   unavailable?: string;

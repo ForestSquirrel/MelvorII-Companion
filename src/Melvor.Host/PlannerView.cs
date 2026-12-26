@@ -1271,9 +1271,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         }
 
         /// <summary>A fight's food as HP per hour: items eaten per hour × what one of its food is worth (null: none eaten).</summary>
-        private PlanFoodNeed? FoodNeed(double foodPerHour, string? food)
+        private PlanFoodNeed? FoodNeed(double foodPerHour, string? food, bool keepFood = false)
         {
-            if (!(foodPerHour > 0) || !double.IsFinite(foodPerHour) || food is null) return null;
+            if ((!keepFood && !(foodPerHour > 0)) || !double.IsFinite(foodPerHour) || food is null) return null;
             double hp = Foods().FirstOrDefault(f => f.ItemId == food)?.Hp ?? 0;
             return hp > 0 ? new PlanFoodNeed(foodPerHour * hp, food, hp) : null;
         }
@@ -1346,11 +1346,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             string stance = found.Value.Loadout.Stance.Id;
             // A boss row's actions are boss kills, never the sum of all the waves.
             double kills = run.Dungeon?.PerHour(e.Id) ?? run.KillsPerHour;
-            return new PlanCombatSource(e.Id, e.Name, kills, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, FoodNeed(run.FoodPerHour, run.Food))
+            var food = FoodNeed(run.FoodPerHour, run.Food, keepFood: run.Guild.AutoEat > 0);
+            var guild = food?.Food is { } meal && itemsInPlan?.Banned.Contains(meal) != true
+                ? run.Guild : run.Guild with { AutoEat = 0 };
+            return new PlanCombatSource(e.Id, e.Name, kills, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, food)
             {
                 EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour, Prayer = run.Prayer,
                 Stance = stance, HitRates = run.HitRates, Slayer = run.Slayer, FightArea = run.Dungeon?.Id ?? sim.Target(e.Id)?.Area?.Id,
-                Dungeon = run.Dungeon, Chances = run.Chances,
+                Dungeon = run.Dungeon, Guild = guild, Chances = run.Chances,
                 Style = lk.Data.Get("AttackStance", stance) is { } st ? Melvor.Calc.ActionCtx.Str(st.Json, "CombatStyle") : null,
             };
 
@@ -1378,6 +1381,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         public IReadOnlyList<PlanCombatSource> TargetFights(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel)
         {
+            if (target.Measure == "autoEat" && world is not null &&
+                (!world.Food.TryGetValue(Melvor.Calc.CombatFight.Entity, out var food) || itemsInPlan?.Banned.Contains(food) == true))
+                return [];
             if (target.Dungeon is { } dungeon)
             {
                 if (world is null || target.Measure != "kills" || !target.Enemies.Contains(dungeon.Boss) ||
@@ -1436,6 +1442,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     : _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout, _assignments, world?.ReservedBank);
                 string key = $"{e.Id}|{target.Area?.Id}|{style}|{stance}|{minHit}|{gear.Key}";
                 if (e.Dungeon is { } dungeon) key += $"|boss|{dungeon.TimeMs}";
+                string? guild = Melvor.Calc.GuildFightRates.Supports(measure) ? measure : null;
+                if (guild is not null) key += $"|guild|{guild}";
                 bool spendPrayer = measure == "prayerPoints";
                 if (minPrayerCost > 0) key += $"|prayer|{minPrayerCost}|{spendPrayer}";
                 int at = i;
@@ -1452,7 +1460,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     {
                         string phase = $"optimizing {at + 1}/{picks.Count}" + (reason is null ? "" : $" ({reason})");
                         var choices = gear.Find(target.Enemy, target.Area, progress is null ? null : p => progress(phase, p.Done, p.Total),
-                            cancel, style, stance, minHit, exclude, measure == "evades", minPrayerCost, spendPrayer, e.Dungeon);
+                            cancel, style, stance, minHit, exclude, measure == "evades", minPrayerCost, spendPrayer, e.Dungeon, guild);
                         foreach (var (metric, better) in choices.Alternatives) loadoutCache[k + "|rate|" + metric] = better;
                         loadoutCache[k] = best = choices.Best;
                     }
@@ -1503,7 +1511,9 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                         "evades" => "more evades", "damage" => "more HP damage", "hits" => "more qualifying hits",
                         "prayerPoints" => "more base Prayer Points",
                         "slayerCoins" => "more Slayer coins", "slayerXp" => "more Slayer XP",
-                        "kills" when e.Dungeon?.TimeMs is not null => "more kills in time", _ => "faster kills",
+                        "kills" when e.Dungeon?.TimeMs is not null => "more kills in time",
+                        "stuns" => "more Stuns", "bleed" => "more Bleed damage", "ward" => "more damage blocked by Ward",
+                        "lifesteal" => "more lifesteal", "autoEat" => "more Auto Eat healing", _ => "faster kills",
                     };
                     list.Add(FromRun(e, faster, choice.Key + "|rate|" + measure) with { Name = $"{e.Name} ({kind})" });
                 }

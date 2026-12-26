@@ -1,6 +1,7 @@
 using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
+using Melvor.Core.Data;
 using Melvor.Core.Progress;
 using Melvor.Host;
 
@@ -32,18 +33,38 @@ public class GuildCombatTests
     }
 
     [GameDataFact]
+    public void Every_attached_Guild_task_has_exactly_one_world_import()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var mastery = Mastery(lk);
+        var skills = new WorldSkillTasks(lk, new CalcView(lk, null), mastery);
+        var combat = new WorldCombatTasks(lk, mastery);
+        var attached = CalcView.SkillKeys.Concat(WorldCombat.Skills)
+            .Select(s => lk.Data.Get(GameData.EntityConfigType, s.Entity)!)
+            .SelectMany(s => MasteryView.Ids(s, "MasteryGuildTasks")).ToList();
+        Assert.Equal(3253, attached.Count);
+        Assert.Distinct(attached);
+        Assert.All(attached, id => Assert.True(skills.Supports(id) ^ combat.Supports(id), id));
+    }
+
+    [GameDataFact]
     public void Catalogue_keeps_the_configured_measure_links_and_both_sides_of_the_fight()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
         var tasks = Mastery(lk).CombatTasks();
-        Assert.Equal(885, tasks.Count);
-        Assert.Equal(597, tasks.Values.Count(t => t.Counter.Linked is not null));
+        Assert.Equal(951, tasks.Count);
+        Assert.Equal(646, tasks.Values.Count(t => t.Counter.Linked is not null));
         Assert.Equal(514, tasks.Values.Count(t => t.Fight.Measure == "kills" && t.Fight.Dungeon?.TimeMs is null));
         Assert.Equal(33, tasks.Values.Count(t => t.Fight.Measure == "kills" && t.Fight.Dungeon?.TimeMs is > 0));
         Assert.Equal(182, tasks.Values.Count(t => t.Fight.Measure == "damage"));
         Assert.Equal(34, tasks.Values.Count(t => t.Fight.Measure == "hits"));
         Assert.Equal(71, tasks.Values.Count(t => t.Fight.Measure == "evades"));
         Assert.Equal(51, tasks.Values.Count(t => t.Fight.Measure == "prayerPoints"));
+        Assert.Equal(17, tasks.Values.Count(t => t.Fight.Measure == "autoEat"));
+        Assert.Equal(15, tasks.Values.Count(t => t.Fight.Measure == "lifesteal"));
+        Assert.Equal(15, tasks.Values.Count(t => t.Fight.Measure == "bleed"));
+        Assert.Equal(10, tasks.Values.Count(t => t.Fight.Measure == "stuns"));
+        Assert.Equal(9, tasks.Values.Count(t => t.Fight.Measure == "ward"));
         Assert.All(tasks.Values.Where(t => t.Unsupported is null), t => Assert.Empty(t.Fight.Unplanned));
 
         var kills = tasks["MelvorBase:AttackTask9"];

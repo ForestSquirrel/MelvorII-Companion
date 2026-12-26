@@ -46,6 +46,8 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     [System.Text.Json.Serialization.JsonIgnore]
     public DungeonRates? Dungeon { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
+    public GuildFightRates Guild { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
     public PrayerUsage Prayer { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
@@ -103,6 +105,7 @@ public sealed record FightResult(
 /// <summary>Measured in the seeded run with current gear. Used to shortlist enemies, never as an optimized loadout.</summary>
 public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPerHour, CombatHitRates? Hits)
 {
+    public GuildFightRates Guild { get; init; }
     public PrayerUsage Prayer { get; init; }
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public CombatChances? Chances { get; init; }
@@ -581,6 +584,7 @@ public static class CombatFight
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
         {
             HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards,
+            Guild = t.GuildRates(h),
             Dungeon = t.BossKills is { } kills ? new DungeonRates(input.Area!.Id, kills, h) : null,
             Prayer = engine.PrayerRates(h),
             Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances,
@@ -677,7 +681,7 @@ public static class CombatFight
             EnemyAttacksPerHour = t.EnemyAttacks / h,
             Measures = new FightMeasures(t.EnemyHpDamage / h, (t.EnemyAttacks - t.EnemyHits) / h,
                 t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null)
-                { Prayer = engine.PrayerRates(h), Slayer = engine.SlayerRewards, Chances = CombatLife.Observe(engine, input, seed) },
+                { Prayer = engine.PrayerRates(h), Guild = t.GuildRates(h), Slayer = engine.SlayerRewards, Chances = CombatLife.Observe(engine, input, seed) },
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
             FoodPerHour = t.FoodEaten / h,

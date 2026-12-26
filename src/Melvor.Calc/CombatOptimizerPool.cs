@@ -291,4 +291,5 @@ public sealed record OptimizerSearchOptions(
     bool RecordHits = false,
     bool ExploreEvades = false,
     int MinPrayerCost = 0,
-    bool SpendPrayer = false);
+    bool SpendPrayer = false,
+    string? GuildMeasure = null);

@@ -99,7 +99,7 @@ public sealed record ScreenedLoadout(IReadOnlyDictionary<string, string> Slots, 
 /// per hour, then HP lost per hour, then ammo used per hour; loadouts that die come last. Ammo, runes and food are
 /// assumed not to run out.
 /// </summary>
-public static class CombatOptimizer
+public static partial class CombatOptimizer
 {
     private sealed record ScreenResult(Dictionary<string, string> Gear, string Stance, string? Spell, double Kph, double Taken);
 
@@ -815,6 +815,10 @@ public static class CombatOptimizer
                     AddFinal(gear, seed.Stance, seed.Spell, Score(gear, seed.Stance, seed.Spell).Kph);
                 }
 
+        if (opts.GuildMeasure is { } measure)
+            foreach (var r in GuildCandidates(measure, ranked, pool, pools, opts.Pinned))
+                AddFinal(r.Gear, r.Stance, r.Spell, Score(r.Gear, r.Stance, r.Spell).Kph);
+
         // Keep the ordinary shortlist and its order intact. Only an evade search spends time
         // improving gear for incoming misses, starting with promising weapon/stance pairs.
         int ordinaryFinals = finals.Count;
@@ -883,7 +887,9 @@ public static class CombatOptimizer
         }
 
         static double PrayerRate(RunSummary r) => r.KillsPerHour > 0 ? r.Prayer.CreditPerHour : 0;
-        Comparison<OptimizerCandidate> order = opts.SpendPrayer ? (a, b) => CompareBy(PrayerRate, a, b)
+        double EventRate(RunSummary r) => r.KillsPerHour > 0 ? r.Guild.Rate(opts.GuildMeasure!) : 0;
+        Comparison<OptimizerCandidate> order = opts.GuildMeasure is not null ? (a, b) => CompareBy(EventRate, a, b)
+            : opts.SpendPrayer ? (a, b) => CompareBy(PrayerRate, a, b)
             : opts.Objective is { } objective ? (a, b) => CompareBy(r => objective.Of(r), a, b)
             : opts.BigHitAt is not null ? (a, b) => CompareBy(r => r.BigHitsPerHour, a, b) : Compare;
         var comparer = Comparer<OptimizerCandidate>.Create(order);
@@ -922,7 +928,9 @@ public static class CombatOptimizer
         var ranked2 = longSims.Take(ordinaryLong).Where(x => x.C is not null).OrderBy(x => x.C!, comparer).ToList();
         var best = ranked2.Select(x => x.C!).Where(c => Measure(c) > 0).Take(8).ToList();
         if (best.Count == 0 && ranked2.Count > 0)
-            notes.Add(ranked.Count == 0 && darkness > 0
+            notes.Add(opts.GuildMeasure is not null && ranked2.Any(x => x.C!.Run.KillsPerHour > 0)
+                ? "No winning loadout earned progress on this Guild task."
+                : ranked.Count == 0 && darkness > 0
                 ? $"No loadout found can hit here: the area's darkness ({darkness}) leaves no accuracy without enough light."
                 : "No loadout found wins a fight here: every one simulated died or got no kills.");
         if (best.Count > 0 && best[0].Run.DeathsPerHour > 0) notes.Add("Every loadout found dies in this fight (a single hit can kill between auto-eats).");
@@ -951,7 +959,8 @@ public static class CombatOptimizer
             return c;
         }
 
-        double Measure(OptimizerCandidate c) => opts.SpendPrayer ? PrayerRate(c.Run)
+        double Measure(OptimizerCandidate c) => opts.GuildMeasure is not null ? EventRate(c.Run)
+            : opts.SpendPrayer ? PrayerRate(c.Run)
             : opts.Objective is { } o ? o.Of(c.Run) : opts.BigHitAt is not null ? c.Run.BigHitsPerHour
             : dungeon ? c.Run.DungeonsPerHour : c.Run.KillsPerHour;
     }

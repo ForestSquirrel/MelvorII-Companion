@@ -43,6 +43,10 @@ public sealed class CombatTally
     internal List<(string Enemy, long Ticks)>? BossKills;
     /// <summary>Player-sourced loss of enemy HP, including effects and reflect. Ward damage is a separate event.</summary>
     public long EnemyHpDamage;
+    // Mastery Guild events require the player as source and the enemy as target.
+    internal long EnemyWardReduction, EnemyBleedDamage, EnemyStuns, StolenHp;
+    internal GuildFightRates GuildRates(double hours) => new(FoodHealed / hours, StolenHp / hours,
+        EnemyBleedDamage / hours, EnemyStuns / hours, EnemyWardReduction / hours);
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> DamageTaken = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Healed = new(StringComparer.Ordinal);
@@ -1152,9 +1156,17 @@ public sealed class CombatEngine
         double taken = ds.PercentDamageTaken + (f.IsPlayer ? _s.FromPE + _s.FromAtkPE : _s.FromEP + _s.FromAtkEP);
         num *= 1.0 + taken;
         num *= 1.0 - (f.IsPlayer ? _s.ResPE : _s.ResEP);
-        if (ds.MaxWard > 0) num *= 1.0 - (double)d.Ward / ds.MaxWard;
+        if (ds.MaxWard > 0) num = ApplyWard(num, d.Ward, ds.MaxWard, f.IsPlayer ? Tally : null);
         if (!d.ArmourBroken) num -= ds.Armour;
         return (int)Math.Max(num, 1.0);
+    }
+
+    // ModifiedDamage.WardReduction truncates the difference before armour and the HP cap.
+    internal static double ApplyWard(double damage, int ward, int max, CombatTally? player)
+    {
+        double remaining = damage * (1.0 - (double)ward / max);
+        if (player is not null) player.EnemyWardReduction += (int)(damage - remaining);
+        return remaining;
     }
 
     /// <summary>CharacterComponent.ModifyEffectDamage (no ward reduction; resistance only against the source's target).</summary>
@@ -1215,7 +1227,8 @@ public sealed class CombatEngine
     {
         double ls = S(f).Lifesteal;
         if (ls <= 0 || f.Hp <= 0) return;
-        Heal(f, Math.Max((int)(dealt * ls), 1), "Lifesteal");
+        int restored = Heal(f, Math.Max((int)(dealt * ls), 1), "Lifesteal");
+        if (f.IsPlayer) Tally.StolenHp += restored;
     }
 
     private void Reflect(Fighter defender, Fighter attacker, int health)
@@ -1407,6 +1420,8 @@ public sealed class CombatEngine
         var e = new Effect(def, target, source);
         if (!_effectOrder.Contains(target)) _effectOrder.Add(target);
         Tally.Applied[e.Key] = Tally.Applied.GetValueOrDefault(e.Key) + 1;
+        // ConfiguredStunEffect.ReapplyEffect returns false. Sleep shares the effect kind but has a different ID.
+        if (source.IsPlayer && !target.IsPlayer && def.Id == "MelvorBase:Stun") Tally.EnemyStuns++;
         OnApplied(e, c);
         target.Effects.Add(e);
     }
@@ -1542,8 +1557,14 @@ public sealed class CombatEngine
         if (t.Ward > 0) return;
         int mod = ModifyEffectDamage(e.Source, t, damage, e.Def.Id);
         int dealt = Damage(t, mod, e.Source, e.Def.Name);
+        bool fromPlayer = e.Source.IsPlayer && !t.IsPlayer;
+        if (fromPlayer && e.Def.Id == "MelvorBase:Bleed") Tally.EnemyBleedDamage += dealt;
         double ls = EffectStat(e.Source, "EffectLifesteal", e.Def.Id);
-        if (ls > 0 && e.Source.Hp > 0) Heal(e.Source, Math.Max((int)(dealt * ls), 1), "Effect lifesteal");
+        if (ls > 0 && e.Source.Hp > 0)
+        {
+            int restored = Heal(e.Source, Math.Max((int)(dealt * ls), 1), "Effect lifesteal");
+            if (fromPlayer) Tally.StolenHp += restored;
+        }
     }
 
     private void EffectTurnEnded(Effect e)

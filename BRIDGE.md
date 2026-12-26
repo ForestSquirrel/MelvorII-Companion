@@ -902,15 +902,39 @@ Following uses the actual Guild counter and checks new assignments on each save.
   the greater of its own and the previous tier's progress, capped at its maximum. A completed
   tier contributes its maximum. The job plans `combat.count = max - progress`.
 - `openEnemies` counts matching enemies in accessible areas. A qualifying hit requires enough
-  enemy HP. For each task or shared set of requirements, the search keeps the Planner's
+  enemy HP. For the measures shared with the Planner, the search keeps the Planner's
   first three enemies and adds candidates by measured progress with current gear.
   `searchLimit` caps the owned-gear comparisons at five enemies for evades and four for
-  kills, damage, qualifying hits or Prayer Points. The search can miss a faster or more affordable fight.
+  the other measures. The search can miss a faster or more affordable fight.
 - `skill` is `task:<taskId>`. Tracking uses the absolute Guild counter for `combat.done` and
   `combat.target`, including offline progress and changes of enemy. Filtered kills and qualifying
   hits are trackable for these tasks. The current stance can prompt a warning but never awards
   progress. A completed rerun reports zero time, `next.kind = "done"`, and no stretches.
   It leaves any active tracker in place.
+
+#### Combat healing, effects and Ward
+
+These five measures belong to Guild tasks. Send the task ID, for example
+`{"mode":"task","taskId":"MelvorBase:HitpointsTask99","protectLocked":true}`.
+The manual enemy picker still accepts kills, damage, hits and evades.
+
+| `measure` | What earns progress |
+|---|---|
+| `autoEat` | HP actually restored by Auto Eat, including heals where the food was preserved. |
+| `lifesteal` | HP actually restored by stealing life from an enemy with attacks or effects. |
+| `bleed` | HP the enemy loses to the player's Bleed before death. |
+| `stuns` | Successful applications of Stun in the required player style. Sleep and hits during an existing Stun earn no extra credit. |
+| `ward` | Damage prevented by the enemy's Ward on the player's attacks. Each hit counts the whole points prevented after resistance and before armour. Eligibility uses base maximum Ward. |
+
+For `autoEat`, `combatFood` gives the selected combat food. Without a selection the
+picker explains the requirement in `unavailable`. The fight needs this food even
+at full preservation. A shared fight uses the same supply once for both tasks.
+Following reads each saved Guild counter separately.
+
+The search compares enemies using current progress rates and a second estimate
+based on incoming damage, kills or enemy HP. It tries owned sources of the effect
+and ranks the resulting simulations by task progress per hour. Estimates use
+long-run averages. A fight can earn progress before its first kill.
 
 #### Guild dungeon bosses
 

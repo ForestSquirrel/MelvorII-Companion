@@ -43,6 +43,7 @@ public sealed record CombatConfig(string Key, string EnemyId, string? Style, str
 {
     public CombatHitRates? HitRates { get; init; }
     public DungeonRates? Dungeon { get; init; }
+    public GuildFightRates Guild { get; init; }
     public bool OnSlayerTask { get; init; }
     public PrayerUsage Prayer { get; init; }
 }
@@ -79,7 +80,8 @@ public static class CombatSchedule
         "hits" => c.HitsPerHour,
         "evades" => c.EvadesPerHour,
         "prayerPoints" => c.Prayer.CreditPerHour,
-        _ => c.KillsPerHour,
+        "kills" or "slayerCoins" or "slayerXp" => c.KillsPerHour,
+        _ => c.Guild.Rate(t.Measure),
     };
 
     /// <summary>

@@ -739,6 +739,11 @@ internal sealed partial class WorldView
                 "hits" => $"None of the loadouts checked produced a hit of at least {target.MinHit:N0} HP.",
                 "evades" => "None of the loadouts checked produced any evades.",
                 "prayerPoints" => "No winning setup earned Prayer Points toward this task against an eligible enemy.",
+                "autoEat" => "No winning setup healed with Auto Eat against these enemies. Check your selected combat food and exclusions.",
+                "lifesteal" => "No winning setup restored HP with lifesteal. Check your lifesteal gear and whether the enemy can hurt you.",
+                "bleed" => "No winning setup dealt Bleed damage. The enemy has to survive until Bleed deals damage.",
+                "stuns" => "No winning setup applied Stun with the required combat style. Check your gear and combat tools.",
+                "ward" => "No winning setup lost damage to Ward against the eligible enemies.",
                 "kills" when target.Dungeon is { TimeMs: { } limit } =>
                     $"No tested setup killed the boss within {limit / 1000d:0.###} s of spawning. Try different gear or supplies.",
                 "kills" when target.Dungeon is not null =>
