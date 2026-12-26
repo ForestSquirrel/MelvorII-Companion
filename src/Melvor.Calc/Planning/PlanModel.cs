@@ -271,6 +271,7 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
     public string? Style { get; init; }
     public string? Stance { get; init; }
     public CombatHitRates? HitRates { get; init; }
+    public DungeonRates? Dungeon { get; init; }
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
     public CombatChances? Chances { get; init; }
@@ -278,7 +279,7 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
     /// <summary>The rates of this particular loadout under the constraints it was searched with.</summary>
     public CombatConfig Config(string key, string? style, string? stance, int? minHit, double factor = 1) =>
         new(key, EnemyId, style, stance, minHit, KillsPerHour, EnemyHpDamagePerHour ?? KillsPerHour * Hitpoints, BigHitsPerHour, EvadesPerHour, factor)
-            { Prayer = Prayer };
+            { Prayer = Prayer, Dungeon = Dungeon };
 
     /// <summary>
     /// The same enemy with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when this

@@ -40,6 +40,7 @@ public sealed class CombatTally
     public long BigHits;
     // Only requested for the final loadouts of combat tasks. One roll may clear several thresholds.
     internal Dictionary<int, long>? HitsByDamage;
+    internal List<(string Enemy, long Ticks)>? BossKills;
     /// <summary>Player-sourced loss of enemy HP, including effects and reflect. Ward damage is a separate event.</summary>
     public long EnemyHpDamage;
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
@@ -227,6 +228,7 @@ public sealed class CombatEngine
     private readonly Dictionary<string, int> _slayerLeft;
     private readonly bool _dropsLoot;
     private readonly int _respawnMs;
+    private long _spawnTick;
     public CombatTally Tally { get; } = new();
     public List<SimLogEntry> Log { get; } = [];
 
@@ -662,6 +664,8 @@ public sealed class CombatEngine
             var pick = table.Count == 1 ? table[0].Enemy : RollWeighted(table);
             if (pick != _ctx.Enemy) SwitchEnemy(pick);
         }
+        // EnemyComponent.Spawn sets SpawnTick before the spawn timer starts.
+        _spawnTick = Tick;
         // EnemyComponent.Spawn: passives, a weighted stance roll, full HP and ward, armour back.
         _enemyStance = RollStance();
         _state = State.Spawning;
@@ -758,6 +762,8 @@ public sealed class CombatEngine
     private void Killed()
     {
         Tally.Kills++;
+        if (_dungeon is not null && _progress == _waves.Count && _state == State.Fighting)
+            Tally.BossKills?.Add((_ctx.Enemy.Id, Tick - _spawnTick));
         Consume("EnemyKilled");
         var e = S(_e);
         foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));

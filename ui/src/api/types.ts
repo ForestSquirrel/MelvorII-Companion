@@ -2144,6 +2144,8 @@ export interface WorldGuildTask {
   searchLimit: number;
   requiresSlayer?: boolean;
   minPrayerCost?: number;
+  dungeon?: ObjectRef;
+  timeLimitMs?: number;
   /** Shared open enemies with compatible style and stance, before loadout search. */
   commonEnemies?: number;
   unavailable?: string;
@@ -2345,6 +2347,12 @@ export interface WorldFight {
   guildAdvances?: Record<string, number>;
   combatAdvances?: Record<string, number>;
   slayer?: WorldSlayerGain;
+  dungeon?: {
+    area: ObjectRef;
+    boss: ObjectRef;
+    samples: number;
+    deadlines: { goalId: string; timeMs: number; inTime: number; targetChance?: number }[];
+  };
   kills: number;
   supplies: PlanQuantity[];
   xp: { skill: ObjectRef; xp: number }[];

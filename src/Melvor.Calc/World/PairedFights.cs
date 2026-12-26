@@ -26,7 +26,8 @@ public sealed record PairedFights : WorldGoal
         {
             foreach (var target in Joint(searches[0], searches[1]))
                 if (!searches.Any(t => t.Style == target.Style && t.Stance == target.Stance && t.MinHit == target.MinHit &&
-                    t.Measure == target.Measure && t.RequiresSlayer == target.RequiresSlayer && t.MinPrayerCost == target.MinPrayerCost
+                    t.Measure == target.Measure && t.Dungeon == target.Dungeon &&
+                    t.RequiresSlayer == target.RequiresSlayer && t.MinPrayerCost == target.MinPrayerCost
                     && t.Enemies.SetEquals(target.Enemies)))
                     searches.Add(target);
         }
@@ -35,6 +36,7 @@ public sealed record PairedFights : WorldGoal
 
     // The host supplies the style implied by each stance before constructing the pair.
     private static bool Compatible(CombatTarget a, CombatTarget b) =>
+        a.Dungeon?.Id == b.Dungeon?.Id &&
         (a.Style is null || b.Style is null || a.Style == b.Style) &&
         (a.Stance is null || b.Stance is null || a.Stance == b.Stance);
 
@@ -79,7 +81,7 @@ public sealed record PairedFights : WorldGoal
         // both objectives, even when their style, stance and set of enemies coincide.
         foreach (var t in new[] { a, b })
             yield return new CombatTarget("joint", 1, t.Measure, enemies, a.Style ?? b.Style, a.Stance ?? b.Stance, t.MinHit)
-                { RequiresSlayer = a.RequiresSlayer || b.RequiresSlayer, MinPrayerCost = Math.Max(a.MinPrayerCost, b.MinPrayerCost) };
+                { Dungeon = t.Dungeon, RequiresSlayer = a.RequiresSlayer || b.RequiresSlayer, MinPrayerCost = Math.Max(a.MinPrayerCost, b.MinPrayerCost) };
     }
 
     // Both comparisons can pick any of the same loadouts, including one found for a different threshold.

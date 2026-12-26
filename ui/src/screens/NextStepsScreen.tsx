@@ -59,9 +59,12 @@ const taskGroup = (task: WorldSkillTask) => task.pet ? "pets" : task.equipItem ?
 const units: Record<WorldCombatMeasure, string> = {
   kills: "kills", damage: "HP damage", hits: "hits", evades: "evades", prayerPoints: "base Prayer Points",
 };
-const guildProgress = (t: WorldGuildTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${units[t.measure]}`;
-const guildDetails = (t: WorldGuildTask) => `${t.skill.name} · ${t.category} · ${t.points} Guild ${t.points === 1 ? "point" : "points"}`;
-const guildSearch = (t: WorldGuildTask) => t.searchLimit < t.openEnemies
+const guildUnits = (t: WorldGuildTask, count: number) => t.dungeon ? `boss ${count === 1 ? "kill" : "kills"}` : units[t.measure];
+const guildProgress = (t: WorldGuildTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${guildUnits(t, t.max)}`;
+const guildDetails = (t: WorldGuildTask) => `${t.skill.name} · ${t.category} · ${t.points} Guild ${t.points === 1 ? "point" : "points"}${t.dungeon ? ` · ${t.dungeon.name}` : ""}`;
+const guildSearch = (t: WorldGuildTask) => t.dungeon
+  ? `Each attempt starts at the entrance to ${t.dungeon.name}.${t.timeLimitMs ? " The timer starts when the boss begins spawning." : ""}`
+  : t.searchLimit < t.openEnemies
   ? `The search compares gear and supplies for up to ${t.searchLimit} of ${t.openEnemies} accessible enemies.`
   : t.openEnemies === 1 ? "One matching enemy is accessible." : `${t.openEnemies} matching enemies are accessible.`;
 const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : Math.abs(h) < 1 / 120 ? "same" : `${h > 0 ? "+" : "−"}${formatHours(Math.abs(h))}`);
@@ -225,6 +228,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const tasks = useFetch(wantsTask ? () => api.worldCombatTasks(withTaskId) : null, wantsTask ? `world-tasks-${saveReadAt}-${withTaskId ?? ""}` : "");
   const task = mode === "task" ? tasks.value?.find((t) => t.id === taskId) : undefined;
   const second = extra === "task" ? tasks.value?.find((t) => t.id === secondTaskId && t.id !== withTaskId) : undefined;
+  const timedBoss = !!(task?.timeLimitMs || second?.timeLimitMs);
   const invalidTask = (mode === "task" && (!task || !!task.unavailable)) || (extra === "task" && (!second || !!second.unavailable))
     || (chooseMaster && (!assignment || assignment.locked || !!slayer.error))
     || (wantsTask && !!tasks.error) || (wantsSkillTask && (!skillTask || !!skillTask.unavailable || !!skillTasks.error));
@@ -416,9 +420,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {!nodeTask && (!savedSetup || skillTask?.pet) && (mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
+        {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
           <label className="field field--inline" data-help="next.luck">
-            <span className="field-label">{mode === "skilltask" && skillGroup === "pets" ? "Pet chance" : "Times quoted"}</span>
+            <span className="field-label">{timedBoss ? "Boss kill chance" : mode === "skilltask" && skillGroup === "pets" ? "Pet chance" : "Times quoted"}</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
               {LUCK_LEVELS.map((l) => (
                 <option key={l.value} value={l.value}>
@@ -724,7 +728,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               ? tasks.loading ? "Reading Guild progress…" : taskId ? "This task is no longer unfinished. Choose another task."
               : tasks.value?.length ? "Search by skill or requirement. Select a grey task to see why it is unavailable."
               : "No unfinished combat tasks."
-              : extra !== "task" ? `${formatNumber(task.max - task.progress)} ${units[task.measure]} left. ${guildSearch(task)} Following uses the Guild's saved progress.`
+              : extra !== "task" ? `${formatNumber(task.max - task.progress)} ${guildUnits(task, task.max - task.progress)} left. ${guildSearch(task)} Following uses the Guild's saved progress.`
               : tasks.loading ? "Checking for shared fights…"
               : !second ? secondTaskId ? "The second task is no longer unfinished. Choose another or remove it."
               : "Choose another task. Possible shared fights appear first."
@@ -898,6 +902,31 @@ function SkillFood({ stretches }: Pick<WorldPlanResult, "stretches">) {
   );
 }
 
+function BossChances({ result }: { result: WorldPlanResult }) {
+  const targets = new Map<string, { boss: string; seconds: number; attempts: number; miss: number; few: boolean }>();
+  for (const { fight } of result.stretches) {
+    if (!fight?.dungeon) continue;
+    const { boss, samples, deadlines } = fight.dungeon;
+    for (const d of deadlines) {
+      const t = targets.get(d.goalId) ?? { boss: boss.name, seconds: d.timeMs / 1000, attempts: 0, miss: 1, few: false };
+      t.attempts += fight.kills;
+      t.miss *= (1 - d.inTime / samples) ** fight.kills;
+      t.few ||= d.inTime < 5;
+      targets.set(d.goalId, t);
+    }
+  }
+  if (!targets.size) return null;
+  return <div data-help="next.dungeon">
+    {Array.from(targets, ([id, t]) => <p key={id} className="planner-hint">
+      <strong>{fightAmount(t.attempts)} {t.attempts === 1 ? "clear" : "clears"}</strong>
+      {" · "}{t.miss === 0 ? "The limit was met in every simulated clear for at least one setup" : `About ${chance(1 - t.miss)} chance of a qualifying kill`}
+      {" · "}{t.boss} within {t.seconds} s including spawn time.
+      {t.few && " Few simulated kills met this limit. The estimate is uncertain."}
+    </p>)}
+    <p className="planner-hint">Stop when the Guild task completes. Each estimate assumes independent attempts.</p>
+  </div>;
+}
+
 function FightDetails({ fight, measure, goals, changes }: {
   fight: WorldLoot | WorldFight; measure?: WorldCombatMeasure; goals?: WorldPairGoal[]; changes?: string[];
 }) {
@@ -909,18 +938,35 @@ function FightDetails({ fight, measure, goals, changes }: {
   const progress = "target" in fight ? item(fight.target)
     : measure && measure !== "kills" && fight.progress != null ? `${amount(fight.progress)} ${units[measure]}` : undefined;
   const advances = "target" in fight ? undefined : fight.combatAdvances ?? fight.guildAdvances;
+  const dungeon = "target" in fight ? undefined : fight.dungeon;
+  const odds = (wins: number, runs: number) => chance(1 - (1 - wins / runs) ** fight.kills);
   const label = goals?.every((g) => g.guild) ? "Task" : "Goal";
-  const credits = goals?.flatMap((t, i) => advances?.[t.id] ? [`${label} ${i + 1} +${amount(advances[t.id])} ${units[t.measure]}`] : []);
+  const credits = goals?.flatMap((t, i) => {
+    if (!advances?.[t.id]) return [];
+    const timer = dungeon?.deadlines.find(d => d.goalId === t.id);
+    const gain = dungeon && timer ? `${odds(timer.inTime, dungeon.samples)} chance this step`
+      : `+${amount(advances[t.id])} ${units[t.measure]}`;
+    return [`${label} ${i + 1} ${gain}`];
+  });
+  const kills = `${amount(fight.kills)} ${dungeon ? "boss " : ""}${fight.kills === 1 ? "kill" : "kills"}`;
   return (
     <details className="next-loot" data-help="next.loot">
       <summary>
         {!!changes?.length && <strong data-help="next.setupChange">Change setup</strong>}
-        {perKill != null ? "This route" : "Expected"} {credits?.length ? credits.join(" · ") : <>{progress && `${progress} · `}{amount(fight.kills)} {fight.kills === 1 ? "kill" : "kills"}</>}
+        {perKill != null ? "This route" : "Expected"} {credits?.length ? credits.join(" · ") : <>{progress && `${progress} · `}{kills}</>}
         {fight.slayer && ` · +${amount(fight.slayer.coins)} Slayer coins`}
         {loadout && ` · ${fightSetup(loadout)}`}
       </summary>
       {!!changes?.length && <div><strong>Changes</strong> {changes.join(", ")}</div>}
-      {!!credits?.length && <div><strong>Expected kills</strong> {amount(fight.kills)}</div>}
+      {!!credits?.length && !dungeon && <div><strong>Expected kills</strong> {amount(fight.kills)}</div>}
+      {dungeon && <div data-help="next.dungeon">
+        <strong>{dungeon.area.name}</strong> · {dungeon.boss.name} · {kills}. Time and supplies include all waves.
+        {dungeon.deadlines.map(d => <div key={d.goalId}>
+          <strong>Within {d.timeMs / 1000} s</strong> including spawn time · {d.inTime} of {dungeon.samples} simulated boss kills
+          {" "}({chance(d.inTime / dungeon.samples)} per clear) · {odds(d.inTime, dungeon.samples)} chance of at least one this step
+          {d.targetChance != null && ` · ${chance(d.targetChance)} target for this task`}
+        </div>)}
+      </div>}
       {"target" in fight && perKill != null && <div>
         <strong>{fight.target.item.name}</strong> {perKillChance(perKill)}
         {fight.minStack != null && ` · ${fight.minStack}${fight.minStack === fight.maxStack ? "" : `–${fight.maxStack}`} per drop`}
@@ -1095,6 +1141,7 @@ function PlanView({ request, result, since, saved, onItems }: {
             : "The timeline counts whole actions. Material quantities are averages.")}
         </p>}
         {pairGoals && <PairProgress goals={pairGoals} />}
+        {(!!guild?.timeLimitMs || pairGoals?.some(g => g.guild?.timeLimitMs)) && <BossChances result={result} />}
         {slayer && <AssignmentProgress {...slayer.status} />}
         {guild && (
           <p className="planner-hint">

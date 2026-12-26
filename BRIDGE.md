@@ -891,7 +891,7 @@ Send `{"mode":"task","taskId":"MelvorBase:StrengthTask78"}` to `POST /api/world/
 keeps the ID. Each run reads the current save, resolves the target and selects eligible enemies
 from the task definition. Supplying manual combat overrides with the task returns HTTP 400.
 The picker includes blocked tasks so the client can show `unavailable`. Examples include insufficient unlocked
-prayers, a dungeon-only fight or no matching enemy in an open area.
+prayers, an unmet dungeon requirement or no matching enemy in an open area.
 
 For `requiresSlayer` tasks, `openEnemies` and `commonEnemies` include only active assignments
 meeting the enemy and area restrictions. The requested combat style still applies. If all
@@ -911,6 +911,27 @@ Following uses the actual Guild counter and checks new assignments on each save.
   hits are trackable for these tasks. The current stance can prompt a warning but never awards
   progress. A completed rerun reports zero time, `next.kind = "done"`, and no stretches.
   It leaves any active tracker in place.
+
+#### Guild dungeon bosses
+
+The picker returns `dungeon` for a guaranteed final boss and `timeLimitMs` when the game sets
+a deadline. Send `{"mode":"task","taskId":"MelvorBase:MagicTask128","protectLocked":true}`.
+The search checks entry requirements, keeps required toolbelt items equipped and measures
+all waves with the chosen combat setup. The timer only covers the boss's own ticks, including
+its spawn delay. Equality qualifies. A style restriction still applies to the boss.
+
+- A dungeon fight's `kills` counts whole boss kills. Time, XP, supplies and completion loot
+  include the whole run. The planner omits incidental Slayer assignments in dungeons.
+- `fight.dungeon` gives `area`, `boss`, the number of simulated boss kills in `samples` and
+  a `deadlines` entry for each timed task credited in the step. Each entry gives `goalId`,
+  `timeMs`, `inTime` and `targetChance`. The latter follows `luck` separately for each task.
+  At least one simulated success is required. With probability `p = inTime / samples`,
+  the chance of at least one success in the step is `1 - (1 - p) ** kills`.
+  Attempts are treated as independent. Rare successes have greater sampling uncertainty.
+- For a timed kill, `progress` and paired credits give the fraction of planned work toward
+  the chance target. A pair can share a run while applying two deadlines separately.
+  Following checks the active dungeon and reads actual completion from the saved Guild
+  counter. A fresh estimate starts at the entrance, even during a partial run.
 
 #### Prayer Points in Guild fights
 

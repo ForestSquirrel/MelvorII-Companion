@@ -14,6 +14,8 @@ public sealed record WorldGuildTaskDto(string Id, ObjectRefDto Skill, string Cat
     public int? CommonEnemies { get; init; }
     public bool RequiresSlayer { get; init; }
     public int MinPrayerCost { get; init; }
+    public ObjectRefDto? Dungeon { get; init; }
+    public int? TimeLimitMs { get; init; }
 }
 
 /// <summary>Both tasks in request order. SharedHours counts only fight time credited to both.</summary>
@@ -63,40 +65,56 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         return $"{Skills.Name(task.Skill)} · {task.Label}";
     }
 
-    private HashSet<string> Accessible(WorldSnapshot world)
+    private sealed record Routes(IReadOnlySet<string> Enemies, IReadOnlySet<string> Dungeons)
+    {
+        public bool Allows(CombatTaskGoal fight, string enemy) => fight.Dungeon is { } d
+            ? enemy == d.Boss && Dungeons.Contains(d.Id) : Enemies.Contains(enemy);
+    }
+
+    private Routes Accessible(WorldSnapshot world)
     {
         var player = world.State(lk.Data);
         // A quest the player could finish does not make an area open for the current plan.
-        return lk.Data.OfType("Enemy").Where(e => lk.Locations.LootAreasOf(e.Id).Any(a => QuestPlanner.ObjectDoable(a, player)))
+        var enemies = lk.Data.OfType("Enemy").Where(e => lk.Locations.LootAreasOf(e.Id).Any(a => QuestPlanner.ObjectDoable(a, player)))
             .Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+        var dungeons = lk.Data.OfType("Dungeon").Where(d => WorldDungeons.Pins(d, world, player) is not null)
+            .Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+        return new(enemies, dungeons);
     }
 
-    private static WorldGuildTaskDto Describe(GuildCombatTask task, WorldSnapshot world, IReadOnlySet<string> open, int maxPrayer)
+    private WorldGuildTaskDto Describe(GuildCombatTask task, WorldSnapshot world, Routes open, int maxPrayer)
     {
-        int count = task.Fight.Enemies.Count(id => open.Contains(id) && (!task.Fight.RequiresSlayer || Assigned(world, id)));
+        int count = task.Fight.Enemies.Count(id => open.Allows(task.Fight, id) && (!task.Fight.RequiresSlayer || Assigned(world, id)));
+        var dungeon = task.Fight.Dungeon is { } d ? lk.Ref("Dungeon", d.Id) : null;
         double progress = task.Counter.Read(world.GuildTasks);
         var skill = new ObjectRefDto(task.Skill, "Skill", Skills.Name(task.Skill), Skills.Icon(task.Skill));
         string? reason = progress >= task.Counter.Max ? null
             : task.Unsupported ?? (task.Fight.MinPrayerCost > maxPrayer
                 ? $"Active prayers must cost at least {task.Fight.MinPrayerCost} base points. Your unlocked prayers and slots allow {maxPrayer}."
-                : count > 0 ? null : task.Fight.RequiresSlayer
+                : count > 0 ? null : dungeon is not null ? $"The {dungeon.Name} dungeon is locked. Check its entry requirements and required tools."
+                : task.Fight.RequiresSlayer
                 ? "No active Slayer assignment matches this task in an area you can enter now."
                 : "No matching enemy is in an area you can enter now.");
         return new WorldGuildTaskDto(task.Counter.TaskId, skill, task.Category, task.Points, task.Label, task.Fight.Measure,
-            progress, task.Counter.Max, count, reason) { RequiresSlayer = task.Fight.RequiresSlayer, MinPrayerCost = task.Fight.MinPrayerCost };
+            progress, task.Counter.Max, count, reason)
+        {
+            RequiresSlayer = task.Fight.RequiresSlayer, MinPrayerCost = task.Fight.MinPrayerCost,
+            Dungeon = dungeon, TimeLimitMs = task.Fight.Dungeon?.TimeMs,
+        };
     }
 
     private static bool Assigned(WorldSnapshot world, string enemy) =>
         world.SlayerTasks.Values.Any(t => t.EnemyId == enemy && t.Progress < t.Length);
 
     // Keep the full eligible set when following. A later save may assign another enemy.
-    private CombatTarget Target(GuildCombatTask task, IReadOnlySet<string> open, WorldSnapshot? current = null)
+    private CombatTarget Target(GuildCombatTask task, Routes open, WorldSnapshot? current = null)
     {
         var f = task.Fight;
         string? style = EffectiveStyle(f.Style, f.Stance);
         return new CombatTarget(task.Counter.TaskId, task.Counter.Max, f.Measure,
-            f.Enemies.Where(id => open.Contains(id) && (current is null || !f.RequiresSlayer || Assigned(current, id)))
-                .ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit) { RequiresSlayer = f.RequiresSlayer, MinPrayerCost = f.MinPrayerCost };
+            f.Enemies.Where(id => open.Allows(f, id) && (current is null || !f.RequiresSlayer || Assigned(current, id)))
+                .ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit)
+            { RequiresSlayer = f.RequiresSlayer, MinPrayerCost = f.MinPrayerCost, Dungeon = f.Dungeon };
     }
 
     public IReadOnlyList<WorldGuildTaskDto> Unfinished(WorldSnapshot world, string? withTaskId = null)
@@ -136,7 +154,7 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         var second = req.SecondFight is { } f
             ? Manual(new WorldPlanRequestDto("kills", Enemy: f.Enemy, Measure: f.Measure, Count: f.Count,
                 MinHit: f.MinHit, Style: f.Style, Stance: f.Stance), "manual:2")
-            : Guild(new WorldPlanRequestDto("task", TaskId: req.SecondTaskId));
+            : Guild(new WorldPlanRequestDto("task", TaskId: req.SecondTaskId, Luck: req.Luck));
         return new CombatPair(new PairedFights(first.Goal, second.Goal), [first.Info, second.Info]);
 
         (WorldGoal.Combat Goal, WorldPairGoalDto Info) Guild(WorldPlanRequestDto request)
@@ -157,7 +175,7 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
     public (WorldGoal.Combat Goal, WorldGuildTaskDto Info) Resolve(WorldSnapshot world, WorldPlanRequestDto req) =>
         Resolve(world, req, Accessible(world));
 
-    private (WorldGoal.Combat Goal, WorldGuildTaskDto Info) Resolve(WorldSnapshot world, WorldPlanRequestDto req, IReadOnlySet<string> open)
+    private (WorldGoal.Combat Goal, WorldGuildTaskDto Info) Resolve(WorldSnapshot world, WorldPlanRequestDto req, Routes open)
     {
         if (req.TaskId is null || !_tasks.Value.TryGetValue(req.TaskId, out var task))
             throw new InvalidOperationException("Choose a combat Mastery Guild task.");
@@ -167,6 +185,8 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         var info = Describe(task, world, open, PrayerRules.MaxBaseCost(lk.Data, world.State(lk.Data)));
         if (info.Unavailable is { } why) throw new InvalidOperationException(why);
         var target = Target(task, open);
+        if (target.Dungeon is { TimeMs: not null } timed)
+            target = target with { Dungeon = timed with { Chance = WorldView.LuckOf(req.Luck).Quantile() } };
         return (new WorldGoal.Combat(target, task.Counter).Remaining(info.Progress), info);
     }
 }

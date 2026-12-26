@@ -235,6 +235,8 @@ public sealed record TrackerOptions
     public Func<SaveLanes>? Lanes { get; init; }
     /// <summary>A fight with the observed loadout. Never runs a training spot or equipment search.</summary>
     public Func<WorldSnapshot, CombatActivity, ObservedFight?>? Fight { get; init; }
+    /// <summary>Check a dungeon's current style without treating an entire run as one observed enemy.</summary>
+    public Func<WorldSnapshot, string?>? DungeonStyle { get; init; }
     /// <summary>Re-read blocks, access and the available masters when a new save arrives.</summary>
     public Func<WorldSnapshot, IReadOnlyDictionary<string, SlayerPool>>? SlayerPools { get; init; }
     /// <summary>True when the host already counted equipped consumables in observed bank quantities.</summary>
@@ -676,7 +678,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             observed?.Remaining.Miss?.Windows.Any(v => v.RowId == obs.RowId && v.From <= dt) == true))) { }
         else if (targetEnemy is not null)
         {
-            if (obs.Combat?.Enemy != targetEnemy)
+            // CombatAreasComponent saves the selected dungeon instead of
+            // an enemy. Progress comes only from the Guild goal counters.
+            if (obs.Combat is not { } active || (plannedRow?.Dungeon is { } dungeon
+                ? active.Dungeon != dungeon.Id : active.Enemy != targetEnemy || active.Dungeon is not null))
             {
                 string doing = Local(obs.Combat?.Enemy ?? obs.Combat?.Dungeon ?? obs.Entity) ?? "nothing";
                 list.Add(new Interrupt(InterruptKind.Deviation, dt, $"doing {doing}; the plan says fight {plannedRow!.Name}"));
@@ -685,7 +690,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 list.Add(new Interrupt(InterruptKind.Deviation, dt, $"combat paused at {plannedRow!.Name}"));
             else
             {
-                if (!same || combat is null || CombatObservations.Setup(b) != CombatObservations.Setup(w)) actual = _o.Fight?.Invoke(w, obs.Combat);
+                if (active.Dungeon is null && (!same || combat is null || CombatObservations.Setup(b) != CombatObservations.Setup(w)))
+                    actual = _o.Fight?.Invoke(w, active);
+                var styleNow = active.Dungeon is not null ? _o.DungeonStyle?.Invoke(w) : actual?.Style;
                 trainingSetup = plannedRow?.Training is { } training && actual?.Matches(w, training) == true;
                 // The current setup can tell the player what to change now. Only the Guild counter
                 // can establish which hits or kills qualified during the interval between saves.
@@ -698,7 +705,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, "turn off prayers while fighting for Prayer supplies"));
                 else if (actual?.Stance is { } currentStance && requirements.Select(t => t.Stance).FirstOrDefault(s => s is not null && s != currentStance) is { } stance)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStance)} while the Guild task requires {Local(stance)} stance"));
-                else if (actual?.Style is { } currentStyle && requirements.Select(t => t.Style).FirstOrDefault(s => s is not null && s != currentStyle) is { } style)
+                else if (styleNow is { } currentStyle && requirements.Select(t => t.Style).FirstOrDefault(s => s is not null && s != currentStyle) is { } style)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStyle)} while the Guild task requires {Local(style)} style"));
                 else if (plannedEntity == _entity && goal is WorldGoal.Xp target && actual?.Xp(target.Skill) is 0)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"this loadout earns no {Local(target.Skill)} XP against {plannedRow!.Name}"));

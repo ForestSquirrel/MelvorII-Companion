@@ -18,6 +18,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     /// <summary>A Thieving item paid in whole stacks, including a zero on a miss.</summary>
     public string? RolledItem { get; init; }
     public string? EnemyId { get; init; }
+    public DungeonStep? Dungeon { get; init; }
     /// <summary>XP gained in a fight for loot or a combat target, including every skill the fight trains.</summary>
     public IReadOnlyDictionary<string, double>? FightXp { get; init; }
     public double? FightProgress { get; init; }
@@ -1990,6 +1991,9 @@ public static class EventLoop
             }
         }
         double? fightProgress = combatAdvances is null ? row.FightProgressPerHour * hours : null;
+        // A whole clear can pass the requested confidence. There is still just one Guild goal to complete.
+        if (goal is WorldGoal.Combat { Target.Dungeon.TimeMs: not null } timed && fightProgress is { } gain)
+            fightProgress = Math.Min(gain, Math.Max(0, timed.Target.Need - before));
         if (goal is SlayerGoal g && rowKey == g.Key && row.EnemyId is not null)
             fightProgress = g.Measure switch
             {
@@ -2002,6 +2006,7 @@ public static class EventLoop
             row.ActionsPerHour > 0 ? actions : 0, gives!, costs!, online)
         {
             EnemyId = row.EnemyId, FightXp = fightXp, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
+            Dungeon = DungeonStep.For(row, goal, combatAdvances),
             ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,

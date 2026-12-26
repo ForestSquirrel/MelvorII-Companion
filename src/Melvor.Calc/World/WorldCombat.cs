@@ -3,6 +3,28 @@ using Melvor.Core.Data;
 
 namespace Melvor.Calc.World;
 
+/// <summary>Outcomes of the full simulated clears for this loadout. Time is the boss's own interval.</summary>
+public sealed record BossDeadline(string GoalId, int TimeMs, int InTime, double? TargetChance);
+public sealed record DungeonStep(string Id, string Boss, int Samples, IReadOnlyList<BossDeadline> Deadlines)
+{
+    internal static DungeonStep? For(PlanRow row, WorldGoal goal, IReadOnlyDictionary<string, double>? advances)
+    {
+        if (row.FightConfig?.Dungeon is not { } rates || row.EnemyId is not { } boss) return null;
+        var limits = new List<BossDeadline>();
+        if (goal is WorldGoal.Combat single) Add(single.Target);
+        else if (goal is PairedFights pair)
+            foreach (var task in pair.Tasks)
+                if (advances?.ContainsKey(task.Target.GoalId) == true) Add(task.Target);
+        return new(rates.Id, boss, rates.Count(boss), limits);
+
+        void Add(CombatTarget target)
+        {
+            if (target.Dungeon is { TimeMs: { } limit } d && d.Id == rates.Id && d.Boss == boss)
+                limits.Add(new(target.GoalId, limit, rates.Count(boss, limit), d.Chance));
+        }
+    }
+}
+
 /// <summary>
 /// Combat skills as world-model skills: a goal of Attack, Strength, Defence, Hitpoints, Ranged, Magic, Prayer or Slayer
 /// trains at a spot selected for the projected levels and gear. The Planner adapter also supports a single fixed
@@ -53,7 +75,7 @@ public static class WorldCombat
     /// </summary>
     public static string? Counter(CombatTarget target)
     {
-        if (target.RequiresSlayer || target.MinPrayerCost > 0 || target.Style is not null || target.Stance is not null || target.MinHit is not null) return null;
+        if (target.Dungeon is not null || target.RequiresSlayer || target.MinPrayerCost > 0 || target.Style is not null || target.Stance is not null || target.MinHit is not null) return null;
         return target.Measure switch
         {
             "kills" => CombatFight.Entity + "EnemyKilled",

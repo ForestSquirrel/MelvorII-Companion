@@ -44,11 +44,30 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatHitRates? HitRates { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
+    public DungeonRates? Dungeon { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
     public PrayerUsage Prayer { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatChances? Chances { get; init; }
+}
+
+/// <summary>Final-wave kills from the measured runs. The denominator includes earlier waves and restarts.</summary>
+public sealed class DungeonRates(string id, IReadOnlyList<(string Enemy, long Ticks)> kills, double hours)
+{
+    public string Id => id;
+
+    // ActiveKillEnemyTimeGoal compares the full double, including spawn delay, with an inclusive limit.
+    public int Count(string boss, int? timeMs = null)
+    {
+        int n = 0;
+        foreach (var (enemy, ticks) in kills)
+            if (enemy == boss && (timeMs is null || CombatEngine.TickMs * ticks <= timeMs.Value)) n++;
+        return n;
+    }
+
+    public double PerHour(string boss, int? timeMs = null) => hours > 0 ? Count(boss, timeMs) / hours : 0;
 }
 
 /// <summary>Player damage events grouped by enemy HP actually lost, after ward and overkill.</summary>
@@ -551,6 +570,7 @@ public static class CombatFight
         input = input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null };
         var engine = new CombatEngine(input, seed);
         if (recordHits) engine.Tally.HitsByDamage = [];
+        if (recordHits && dungeon) engine.Tally.BossKills = [];
         engine.Run(e => (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
         var t = engine.Tally;
         double h = Math.Max(t.Hours, 1e-9);
@@ -561,6 +581,7 @@ public static class CombatFight
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
         {
             HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards,
+            Dungeon = t.BossKills is { } kills ? new DungeonRates(input.Area!.Id, kills, h) : null,
             Prayer = engine.PrayerRates(h),
             Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances,
         };

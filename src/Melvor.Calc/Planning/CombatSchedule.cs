@@ -1,5 +1,24 @@
 namespace Melvor.Calc.Planning;
 
+/// <summary>One specific final wave. Each limit applies to the boss's own spawn-to-death ticks.</summary>
+public sealed record DungeonTarget(string Id, string Boss, int? TimeMs)
+{
+    public double? Chance { get; init; }
+    public double Rate(DungeonRates? rates) => rates?.Id == Id ? rates.PerHour(Boss, TimeMs) : 0;
+
+    // All timed tasks require one qualifying kill. Independent attempts
+    // multiply the probability of missing, even across a gear switch.
+    // Whole actions round the finish up to the next complete dungeon run.
+    internal double ProgressRate(DungeonRates? rates)
+    {
+        double wins = Rate(rates);
+        if (wins <= 0 || rates is null || TimeMs is null || Chance is not (> 0 and < 1)) return wins;
+        double runs = rates.PerHour(Boss);
+        double p = (double)rates.Count(Boss, TimeMs) / rates.Count(Boss);
+        return p >= Chance.Value ? runs : runs * (double.LogP1(-p) / double.LogP1(-Chance.Value));
+    }
+}
+
 /// <summary>
 /// A combat target as a counter with a predicate: <see cref="Need"/> of <see cref="Measure"/> ("kills", "damage", "hits",
 /// "evades", "prayerPoints") on any of <see cref="Enemies"/>, only with <see cref="Style"/> / <see cref="Stance"/> / hits of at least
@@ -10,6 +29,7 @@ public sealed record CombatTarget(string GoalId, double Need, string Measure, IR
 {
     public bool RequiresSlayer { get; init; }
     public int MinPrayerCost { get; init; }
+    public DungeonTarget? Dungeon { get; init; }
 }
 
 /// <summary>
@@ -22,6 +42,7 @@ public sealed record CombatConfig(string Key, string EnemyId, string? Style, str
     double HitsPerHour, double EvadesPerHour, double Factor = 1)
 {
     public CombatHitRates? HitRates { get; init; }
+    public DungeonRates? Dungeon { get; init; }
     public bool OnSlayerTask { get; init; }
     public PrayerUsage Prayer { get; init; }
 }
@@ -42,6 +63,7 @@ public static class CombatSchedule
 {
     public static bool Admits(CombatConfig c, CombatTarget t) =>
         t.Enemies.Contains(c.EnemyId)
+        && t.Dungeon?.Id == c.Dungeon?.Id && (t.Dungeon is null || t.Dungeon.Boss == c.EnemyId)
         && (!t.RequiresSlayer || c.OnSlayerTask)
         && c.Prayer.BaseCost >= t.MinPrayerCost
         && (t.Style is null || t.Style == c.Style)
@@ -51,6 +73,7 @@ public static class CombatSchedule
     /// <summary>The target's measure per hour in this configuration (0 when it doesn't count there).</summary>
     public static double Rate(CombatConfig c, CombatTarget t) => !Admits(c, t) ? 0 : t.Measure switch
     {
+        "kills" when t.Dungeon is { } d => d.ProgressRate(c.Dungeon),
         "damage" => c.DamagePerHour,
         "hits" when t.MinHit is { } min && min != c.MinHit => c.HitRates!.AtLeast(min),
         "hits" => c.HitsPerHour,

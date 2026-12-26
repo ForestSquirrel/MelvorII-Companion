@@ -76,6 +76,8 @@ public sealed record WorldStretchDto(double From, double To, string Kind, string
 /// <summary>Expected auto-eat use in a skill. KeepOne is an unspent bonus requirement.</summary>
 public sealed record WorldMealDto(string Skill, ObjectRefDto? Food, double Quantity, string? Risk, bool KeepOne);
 
+public sealed record WorldDungeonDto(ObjectRefDto Area, ObjectRefDto Boss, int Samples, IReadOnlyList<BossDeadline> Deadlines);
+
 /// <summary>One measure or separate credits by goal ID. Kills, XP, supplies and loot cover the same fight.</summary>
 public sealed record WorldFightDto(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -85,6 +87,7 @@ public sealed record WorldFightDto(
 {
     public int PrayerBaseCost { get; init; }
     public int PrayerActivation { get; init; }
+    public WorldDungeonDto? Dungeon { get; init; }
 }
 
 /// <summary>One fight stretch for the goal or an input. An explicit drop chance means whole rolls for the target.</summary>
@@ -256,7 +259,7 @@ internal sealed partial class WorldView
         return world with { Bank = bank };
     }
 
-    private static LuckLevel LuckOf(string? name) => Enum.TryParse<LuckLevel>(name, true, out var l) ? l : Luck.Default;
+    internal static LuckLevel LuckOf(string? name) => Enum.TryParse<LuckLevel>(name, true, out var l) ? l : Luck.Default;
 
     /// <summary>The five luck levels in plain words.</summary>
     internal static string LuckLabel(LuckLevel l) => l switch
@@ -706,6 +709,7 @@ internal sealed partial class WorldView
             : drop is not null ? WorldCombat.DropPrefix + drop.Item : WorldCombat.EnemyPrefix + req.Enemy;
         var production = lootTask is null ? null : TaskInfo(lootTask);
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
+        if (fight?.Target.Dungeon is not null) opts = opts with { Loop = opts.Loop with { WholeActions = true } };
         if (drop is not null) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
         var rows = fight is null && !rates.SearchLoot ? null : goal.Rows(rates, world, key);
         if (rows is not null) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
@@ -735,8 +739,14 @@ internal sealed partial class WorldView
                 "hits" => $"None of the loadouts checked produced a hit of at least {target.MinHit:N0} HP.",
                 "evades" => "None of the loadouts checked produced any evades.",
                 "prayerPoints" => "No winning setup earned Prayer Points toward this task against an eligible enemy.",
+                "kills" when target.Dungeon is { TimeMs: { } limit } =>
+                    $"No tested setup killed the boss within {limit / 1000d:0.###} s of spawning. Try different gear or supplies.",
+                "kills" when target.Dungeon is not null =>
+                    "No tested setup cleared this dungeon. Check the entry tools, gear and exclusions.",
                 _ => "The search found no winning loadout for the eligible fights. Check the area and combat restrictions.",
             }
+            : target?.Dungeon is not null && rows is not null && s.Best.Hours <= 1e-9 &&
+                WorldDungeons.Shortfall(world, rows, opts.Loop.IsFree, ItemName) is { } shortfall ? shortfall
             : s.Best.Events.Select(x => x.Event).OfType<Stuck>().LastOrDefault() is { } stuck ? $"{stuck.Why} at {Fmt(s.Best.Hours)}." : "Nothing gets there.";
         var combat = fight is null ? null : Describe(lk, fight);
         cancel.ThrowIfCancellationRequested();
@@ -777,6 +787,8 @@ internal sealed partial class WorldView
         }
         report(new("", "searching", 0, 3, 0, 0, false, null, null));
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
+        if (pair.Goal.Tasks.Any(t => t.Target.Dungeon is not null))
+            opts = opts with { Loop = opts.Loop with { WholeActions = true } };
         var plan = CombatLoop.PlanPair(world, rates, pair.Key, pair.Goal, opts, cancel);
         cancel.ThrowIfCancellationRequested();
         var s = plan.Search;
@@ -818,6 +830,8 @@ internal sealed partial class WorldView
             ReviewHours = reviewHours, DriftLogPath = driftLog, Stocked = true,
             Lanes = () => new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)),
             Fight = new CombatObservations(lk.Data).Rates,
+            DungeonStyle = w => lk.Data.Get("AttackStance", w.ActiveLoadout(lk.Data).StanceId!) is { } stance
+                ? Melvor.Calc.ActionCtx.Str(stance.Json, "CombatStyle") : null,
             SlayerPools = w => SimView.AssignmentPools(lk.Data, w),
         });
 
@@ -1276,7 +1290,10 @@ internal sealed partial class WorldView
         return new WorldFightDto(s.FightProgress ?? 0, s.Actions, planner.Quantities(s.Costs), FightXp(xp),
             planner.Quantities(s.Gives), planner.FightLoadout(s.FightLoadout, s.Training), guild ? s.CombatAdvances : null,
             guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null)
-            { PrayerBaseCost = s.Prayer.BaseCost, PrayerActivation = s.Prayer.ActivationCost };
+        {
+            PrayerBaseCost = s.Prayer.BaseCost, PrayerActivation = s.Prayer.ActivationCost,
+            Dungeon = s.Dungeon is { } d ? new(lk.Ref("Dungeon", d.Id), lk.Ref("Enemy", d.Boss), d.Samples, d.Deadlines) : null,
+        };
     }
 
     private List<WorldStretchDto> Stretches(WorldRun run, string key, int limit = int.MaxValue, WorldGoal? production = null)

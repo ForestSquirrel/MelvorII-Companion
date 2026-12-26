@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -84,6 +86,12 @@ internal sealed partial class SimView
     internal sealed record TaskGear((OptimizeCandidateDto Loadout, RunSummary Run)? Best,
         IReadOnlyDictionary<string, (OptimizeCandidateDto Loadout, RunSummary Run)?> Alternatives);
 
+    // The timer changes which finalist wins, but never changes a simulation.
+    // Retain only the measured finalists, not the much larger screening pool.
+    private readonly record struct BossSearch(string Dungeon, string Boss, string Gear, string Excluded,
+        string? Style, string? Stance, int MinPrayerCost);
+    private readonly ConcurrentDictionary<BossSearch, IReadOnlyList<OptimizerCandidate>> _dungeonRuns = new();
+
     /// <summary>One plan's eligible gear. Each set of supply exclusions gets its own reusable pool.</summary>
     internal sealed class TaskSearch
     {
@@ -94,11 +102,16 @@ internal sealed partial class SimView
         internal string Key => _key ??= WorldFightSearch.GearKey(_context.Input);
 
         internal TaskSearch(SimView view, GameObject enemy, GameObject? area, PlanLoadoutDto settings,
-            IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null, IReadOnlyDictionary<string, long>? reserved = null)
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null, IReadOnlyDictionary<string, long>? reserved = null,
+            IReadOnlyDictionary<string, string?>? entryTools = null)
         {
             _view = view;
             var s = settings.Normalized();
-            _context = view.PrepareOptimizer(new OptimizeRequest(enemy.Id, null, "owned", false, view.LockedSlotPins(), null, null, null,
+            var pins = view.LockedSlotPins();
+            if (entryTools is not null)
+                foreach (var (slot, item) in entryTools)
+                    if (!pins.TryAdd(slot, item)) throw new InvalidOperationException("The dungeon requires a tool in a locked slot.");
+            _context = view.PrepareOptimizer(new OptimizeRequest(enemy.Id, null, "owned", false, pins, null, null, null,
                 s.Prayers, s.Imbuement, s.NonConsumableToolbelt), enemy, area, reserved: reserved);
             if (tasks is not null)
                 _context = _context with { Input = _context.Input with { SlayerTask = false, SlayerTargets = tasks } };
@@ -106,10 +119,14 @@ internal sealed partial class SimView
 
         internal TaskGear Find(GameObject enemy, GameObject? area, Action<OptimizerProgress>? progress, CancellationToken cancel,
             string? style, string? stance, int? bigHitAt, IReadOnlySet<string>? exclude, bool exploreEvades,
-            int minPrayerCost = 0, bool spendPrayer = false)
+            int minPrayerCost = 0, bool spendPrayer = false, DungeonTarget? dungeon = null)
         {
             cancel.ThrowIfCancellationRequested();
             string key = exclude is null ? "" : string.Join(",", exclude.Order(StringComparer.Ordinal));
+            BossSearch? search = dungeon is not null && bigHitAt is null && !exploreEvades && !spendPrayer
+                ? new(dungeon.Id, dungeon.Boss, Key, key, style, stance, minPrayerCost) : null;
+            if (search is { } cached && _view._dungeonRuns.TryGetValue(cached, out var runs))
+                return BossGear(dungeon!, runs);
             if (!_pools.TryGetValue(key, out var prepared))
             {
                 var source = exclude is { Count: > 0 } ? CombatOptimizer.Without(_context.Input, exclude) : _context.Input;
@@ -121,10 +138,18 @@ internal sealed partial class SimView
                 BigHitAt: bigHitAt, StartStance: input.StartStance, StartSpell: input.StartSpell, RecordHits: true, ExploreEvades: exploreEvades,
                 MinPrayerCost: minPrayerCost, SpendPrayer: spendPrayer);
             var result = CombatOptimizer.Find(prepared.Pool, fight, options, cancel, progress);
+            if (dungeon is not null)
+            {
+                if (search is { } id)
+                {
+                    if (_view._dungeonRuns.Count >= 64) _view._dungeonRuns.Clear();
+                    _view._dungeonRuns[id] = result.Best;
+                }
+                return BossGear(dungeon, result.Best);
+            }
             // Keep the ordinary winner unchanged and cache the other measures from this same search.
             // Damage and kills share a search. Threshold searches have their own cache key.
             var alternatives = new Dictionary<string, (OptimizeCandidateDto Loadout, RunSummary Run)?>(StringComparer.Ordinal);
-            (OptimizeCandidateDto, RunSummary)? Gear(OptimizerCandidate? c) => c is null ? null : (_view.CandidateDto(c, _context), c.Run);
             if (bigHitAt is not null) alternatives["hits"] = Gear(WorldFightSearch.Faster(result, "hits"));
             else
             {
@@ -139,6 +164,21 @@ internal sealed partial class SimView
                 if (exploreEvades) alternatives["evades"] = Gear(WorldFightSearch.Faster(result, "evades"));
             }
             return new TaskGear(Gear(result.Best.FirstOrDefault()), alternatives);
+        }
+
+        private (OptimizeCandidateDto, RunSummary)? Gear(OptimizerCandidate? c) =>
+            c is null ? null : (_view.CandidateDto(c, _context), c.Run);
+
+        private TaskGear BossGear(DungeonTarget dungeon, IReadOnlyList<OptimizerCandidate> runs)
+        {
+            // A faster clear can still miss the boss deadline. Compare
+            // finalists by qualifying kills per hour of the entire run.
+            double Rate(OptimizerCandidate c) => dungeon.Rate(c.Run.Dungeon);
+            var first = runs.FirstOrDefault(c => Rate(c) > 0);
+            var better = first is null ? null : runs
+                .Where(c => c.Run.DeathsPerHour <= first.Run.DeathsPerHour && Rate(c) > Rate(first))
+                .MaxBy(Rate);
+            return new(Gear(first), new Dictionary<string, (OptimizeCandidateDto, RunSummary)?> { ["kills"] = Gear(better) });
         }
     }
 

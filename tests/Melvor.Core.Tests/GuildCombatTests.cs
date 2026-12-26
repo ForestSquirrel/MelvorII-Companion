@@ -36,9 +36,10 @@ public class GuildCombatTests
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
         var tasks = Mastery(lk).CombatTasks();
-        Assert.Equal(852, tasks.Count);
+        Assert.Equal(885, tasks.Count);
         Assert.Equal(597, tasks.Values.Count(t => t.Counter.Linked is not null));
-        Assert.Equal(514, tasks.Values.Count(t => t.Fight.Measure == "kills"));
+        Assert.Equal(514, tasks.Values.Count(t => t.Fight.Measure == "kills" && t.Fight.Dungeon?.TimeMs is null));
+        Assert.Equal(33, tasks.Values.Count(t => t.Fight.Measure == "kills" && t.Fight.Dungeon?.TimeMs is > 0));
         Assert.Equal(182, tasks.Values.Count(t => t.Fight.Measure == "damage"));
         Assert.Equal(34, tasks.Values.Count(t => t.Fight.Measure == "hits"));
         Assert.Equal(71, tasks.Values.Count(t => t.Fight.Measure == "evades"));

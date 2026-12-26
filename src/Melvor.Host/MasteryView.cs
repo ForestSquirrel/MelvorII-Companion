@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
@@ -189,7 +190,17 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         int? minHit = Str(goal, "Type") == "MelvorBase:CombatSingleHitDamage" && Num(d, "MinDamage") is > 0 and var md ? (int)md : null;
         bool spend = world && Str(goal, "Type") == "MelvorBase:SpendPrayerCurrency" && Str(comp, "Component") == "Prayer"
             && Str(d, "Currency") == PrayerRules.Points && Bool(d, "UseBaseCost");
-        if (!damage && !evades && !spend && minHit is null && Str(goal, "Type") != "MelvorBase:CombatKillEnemy") return null;
+        bool kill = Str(goal, "Type") == "MelvorBase:CombatKillEnemy";
+        bool timed = world && Str(goal, "Type") == "MelvorBase:CombatKillEnemyTime";
+        if (!damage && !evades && !spend && minHit is null && !kill && !timed) return null;
+        DungeonTarget? dungeon = null;
+        if (world && (kill || timed) && Str(d, "Enemy") is { } boss && WorldDungeons.ForBoss(lk, boss) is { } area)
+        {
+            int? deadline = timed ? (int)Num(d, "TimeMS") : null;
+            if (deadline is <= 0) return null;
+            dungeon = new(area.Id, boss, deadline);
+        }
+        if (timed && dungeon is null) return null;
         var conds = d.TryGetProperty("Conditions", out var c) && c.ValueKind == JsonValueKind.Array ? c : default;
         IReadOnlyList<string> Eligible() => EligibleEnemies(d).Select(e => e.Id).ToList();
         IReadOnlyList<string> eligible;
@@ -243,7 +254,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
                 }
             }
         return new CombatTaskGoal(eligible, style, stance, damage, other)
-            { MinHit = minHit, Evades = evades, RequiresSlayer = slayer, MinPrayerCost = prayer, SpendPrayer = spend };
+            { MinHit = minHit, Evades = evades, RequiresSlayer = slayer, MinPrayerCost = prayer, SpendPrayer = spend, Dungeon = dungeon };
     }
 
     /// <summary>Configured combat goals in Guild order. The picker and the planner use the same conditions.</summary>
@@ -266,7 +277,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
                     : j.TryGetProperty("TriggerGoal", out var trigger) && trigger.ValueKind == JsonValueKind.Object ? "This task also requires a separate trigger."
                     : j.TryGetProperty("ConditionGoal", out var condition) && condition.ValueKind == JsonValueKind.Object ? "This task also requires a separate condition."
                     : fight.Enemies.Count == 0 ? "No enemy matches the task's conditions."
-                    : fight.Enemies.All(lk.Locations.IsDungeonOnly) ? "This task requires a dungeon fight. Dungeon runs are not planned yet."
+                    : fight.Dungeon is null && fight.Enemies.All(lk.Locations.IsDungeonOnly) ? "This dungeon target has no supported boss route."
                     : null;
                 result[task.Id] = new GuildCombatTask(e.Id, label, category, BasePoints(task), counters[task.Id], fight, unsupported);
             }
@@ -475,7 +486,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             });
         }
         if (Num(d, "MinDamage") is > 0 and var dmg) extras.Add(PartOf($"≥ {dmg:0.##} damage", null, null));
-        if (Num(d, "TimeMS") is > 0 and var ms) extras.Add(PartOf($"in under {Duration(ms)}", null, null));
+        if (Num(d, "TimeMS") is > 0 and var ms) extras.Add(PartOf($"in at most {ms / 1000:0.###} s", null, null));
         if (Bool(d, "WithoutFail")) extras.Add(PartOf("without failing", null, null));
         if (Bool(d, "UsingBait")) extras.Add(PartOf("with bait", null, null));
         return extras;
@@ -522,12 +533,6 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             (null, { } hi) => $"≤ {hi:0.##}",
             _ => "any",
         };
-    }
-
-    private static string Duration(double ms)
-    {
-        var t = TimeSpan.FromMilliseconds(ms);
-        return t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes}:{t.Seconds:00}.{t.Milliseconds / 100}" : $"{t.TotalSeconds:0.#}s";
     }
 
     private static string Join(params string?[] parts) =>
@@ -709,6 +714,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
 /// </summary>
 public sealed record CombatTaskGoal(IReadOnlyList<string> Enemies, string? Style, string? Stance, bool Damage, IReadOnlyList<string> Unplanned)
 {
+    public DungeonTarget? Dungeon { get; init; }
     public int? MinHit { get; init; }
     public bool Evades { get; init; }
     public bool RequiresSlayer { get; init; }
