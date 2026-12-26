@@ -36,6 +36,12 @@ public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool Alway
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool Overnight = false, bool FightSupplies = true,
     PlanFarmingDto? Farming = null, bool MergeShared = false, PlanLoadoutDto? Loadout = null)
 {
+    // The old Planner stores these IDs on goals but applies the union to
+    // the whole plan. The world model supplies the same set directly.
+    internal IReadOnlySet<string>? LootEnemies { get; init; }
+    internal IReadOnlySet<string> EnemiesToSearch() =>
+        LootEnemies ?? Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
+
     internal PlanLists ItemLists() => Whitelist is not { Count: > 0 } && Blacklist is not { Count: > 0 }
         ? PlanLists.None
         : new PlanLists((Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
@@ -194,7 +200,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (qty > 0 && Consumable(item)) bank[item] = bank.GetValueOrDefault(item) + qty;
         foreach (var sl in save.Current.ReadEquipment()?.Slots ?? [])
             if (sl.ItemId is { } worn && !sl.IsOccupied && sl.Quantity > 0 && Ammo(worn)) bank[worn] = bank.GetValueOrDefault(worn) + sl.Quantity;
-        var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
+        var bestFor = req.EnemiesToSearch();
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, _loadoutCache,
             req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, fundFood: fundFood);
@@ -242,7 +248,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var belts = world.Toolbelts.ToDictionary(kv => kv.Key,
             kv => kv.Value.ToDictionary(t => t.Key, t => (t.Value.Item, t.Value.Quantity), StringComparer.Ordinal), StringComparer.Ordinal);
         var bank = world.Bank.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);
-        var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
+        var bestFor = req.EnemiesToSearch();
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
             req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood, itemsInPlan, sources);
@@ -1206,7 +1212,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (!droppedBy.TryGetValue(itemId, out var enemyIds) || !EnsureFights(progress, cancel)) return [];
             var reachable = _fights!.Enemies
                 .Where(e => enemyIds.Contains(e.Id) && SelectedEnemy(itemId, e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked).ToList();
-            if (world is not null && alwaysBest) return LootChoices(itemId, reachable, progress, cancel);
+            if (CompareLootGear) return LootChoices(itemId, reachable, progress, cancel);
             var searched = alwaysBest
                 ? Droppers(reachable, itemId).Select(e => e.Id).ToHashSet(StringComparer.Ordinal)
                 : [];
@@ -1229,6 +1235,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             [.. rows.OrderByDescending(e => e.Drops.Where(d => d.Item.Id == itemId).Sum(d => d.Chance * d.Quantity))
                 .Take(AlwaysBestMax)];
 
+        private bool CompareLootGear => world is not null && (alwaysBest || bestFor.Count > 0);
+
         // A faster kill can still lose on supplies, drop doubling or deaths.
         // Compare compatible saved gear and the searched setups as separate
         // rows in the world model, each with its own loot odds and food needs.
@@ -1236,7 +1244,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             Action<string, int, int>? progress, CancellationToken cancel, bool prayersOff = false)
         {
             var list = new List<PlanCombatSource>();
-            bool compare = world is not null && alwaysBest;
+            bool compare = CompareLootGear;
             if (!compare || SavedGearAllowed(world!, prayersOff))
                 foreach (var e in enemies)
                 {
@@ -1245,8 +1253,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                         : compare ? saved with { Name = $"{e.Name} (current gear)" } : saved);
                 }
             if (!compare) return list;
-            var picks = Droppers(enemies, itemId);
-            list.AddRange(LoadoutFights([.. picks.Select(FightPick.From)], null, null, progress, cancel, null, "kills", 0, loot: true, prayersOff));
+            // Named enemies can fall outside the four highest yields. Keep
+            // the shortlist and add only other eligible enemies once.
+            var picks = alwaysBest ? Droppers(enemies, itemId) : [];
+            var chosen = picks.Concat(enemies.Where(e => bestFor.Contains(e.Id))).DistinctBy(e => e.Id);
+            list.AddRange(LoadoutFights([.. chosen.Select(FightPick.From)], null, null, progress, cancel, null, "kills", 0, loot: true, prayersOff));
             return list;
         }
 

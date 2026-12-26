@@ -15,7 +15,7 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
     internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
         new(Mode, Mode == "technique" && Skill is null ? "agility" : Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
             CombatSuppliers: list.CombatSuppliers, Count: Count, Rows: Rows, FromScratch: FromScratch, Loadout: list.Loadout,
-            Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout,
+            Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout, BestLoadout: list.BestLoadout,
             ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources,
             GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
             TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting)

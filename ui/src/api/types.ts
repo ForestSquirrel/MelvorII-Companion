@@ -2098,8 +2098,10 @@ export interface WorldPlanRequest {
   quantity?: number;
   /** Consider fighting for missing skilling inputs or Prayer supplies. */
   combatSuppliers?: boolean;
-  /** Compare owned gear and the compatible saved setup for direct or supply loot. */
+  /** Compare owned gear for up to four accessible enemies per item by yield per kill. */
   alwaysBestLoadout?: boolean;
+  /** Additional enemies for loot gear searches across the plan, independent of the automatic shortlist. */
+  bestLoadout?: string[];
 }
 
 export type SlayerMeasure = "tasks" | "coins" | "level";

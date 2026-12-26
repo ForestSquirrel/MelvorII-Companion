@@ -312,7 +312,9 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const reserves = (r?: Record<string, number>) => JSON.stringify(Object.entries(r ?? {}).sort(([x], [y]) => x.localeCompare(y)));
   if (reserves(ra.keep) !== reserves(rb.keep)) out.push("The amounts requested to keep in the bank differ.");
   else if (reserves(a.result.reservedBank) !== reserves(b.result.reservedBank)) out.push("The bank stock set aside for each plan differs.");
-  if (!!ra.alwaysBestLoadout !== !!rb.alwaysBestLoadout) out.push(`Only "${ra.alwaysBestLoadout ? a.name : b.name}" compares owned gear for loot.`);
+  if (!!ra.alwaysBestLoadout !== !!rb.alwaysBestLoadout) out.push(`Only "${ra.alwaysBestLoadout ? a.name : b.name}" checks gear for the top four loot enemies per item.`);
+  const lootEnemies = (r: WorldPlanRequest) => [...new Set(r.bestLoadout)].sort().join("|");
+  if (lootEnemies(ra) !== lootEnemies(rb)) out.push("The enemies selected for loot gear searches differ.");
   if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for items.`);
   if (!!ra.mergeShared !== !!rb.mergeShared) out.push(`Only "${ra.mergeShared ? a.name : b.name}" compares shared supplies.`);
   if (!!a.result.merge?.applied !== !!b.result.merge?.applied)

@@ -25,7 +25,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     internal const string Outside = "outside";
     internal bool GetOutside(string item) => Sources?.GetValueOrDefault(item) == Planner.BuySource;
     internal Action<string, int, int>? LootProgress { get; set; }
-    internal bool SearchLoot => request.AlwaysBestLoadout;
+    internal bool SearchLoot { get; } = request.AlwaysBestLoadout || request.LootEnemies is { Count: > 0 } ||
+        request.Goals.Any(g => g.BestLoadout is { Count: > 0 });
 
     internal void OnSave(WorldSnapshot world)
     {
@@ -196,10 +197,13 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     // A banned row can still be the activity the player actually ran.
     private WorldPlanRates? _actual;
     public IWorldRates SavedRates => !SearchLoot && Lists.Banned.Count == 0 && Lists.Free.Count == 0 && Sources is null && Hunting is null ? this :
-        _actual ??= new WorldPlanRates(planner, request with { Whitelist = null, Blacklist = null, AlwaysBestLoadout = false });
+        _actual ??= new WorldPlanRates(planner, ObservedSettings());
+
+    private PlanRequestDto ObservedSettings() =>
+        request with { Goals = [], Whitelist = null, Blacklist = null, AlwaysBestLoadout = false, LootEnemies = null };
 
     public IWorldRates ForObservation(string entity, HuntingActivity? hunting = null) =>
-        new WorldPlanRates(planner, request with { Whitelist = null, Blacklist = null, AlwaysBestLoadout = false }, entity, observedHunt: hunting);
+        new WorldPlanRates(planner, ObservedSettings(), entity, observedHunt: hunting);
 
     private WorldSnapshot? _first;
 

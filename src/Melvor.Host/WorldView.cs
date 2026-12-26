@@ -25,10 +25,11 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
     bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null,
-    TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null)
+    TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null, IReadOnlyList<string>? BestLoadout = null)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
-    internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
+    internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout)
+        { LootEnemies = BestLoadout?.ToHashSet(StringComparer.Ordinal) };
 }
 
 /// <summary>A second manual combat goal with its own count, measure and optional restrictions.</summary>
@@ -363,7 +364,8 @@ internal sealed partial class WorldView
     {
         if (req.Loadout is not { } settings) return req.FreeInputs ? null : task?.PaidLoadout;
         string mode = req.Mode.ToLowerInvariant();
-        bool loot = req.AlwaysBestLoadout && (req.CombatSuppliers || mode == "drops" || task?.CombatItem is not null);
+        bool loot = (req.AlwaysBestLoadout || req.BestLoadout is { Count: > 0 }) &&
+            (req.CombatSuppliers || mode == "drops" || task?.CombatItem is not null);
         IEnumerable<string> goals = mode switch
         {
             "goal" => (req.Then ?? []).Select(g => g.Skill).Prepend(req.Skill ?? "").Concat(req.TrainWith ?? []),
@@ -401,6 +403,13 @@ internal sealed partial class WorldView
 
     private WorldPlanRequestDto CheckLists(WorldPlanRequestDto req)
     {
+        if (req.BestLoadout is { } enemies)
+        {
+            var ids = enemies.Distinct(StringComparer.Ordinal).ToArray();
+            if (ids.Any(id => string.IsNullOrWhiteSpace(id) || lk.Data.Get("Enemy", id)?.Id != id))
+                throw new InvalidOperationException("Choose known enemies for loot gear searches.");
+            req = req with { BestLoadout = ids.Length == 0 ? null : ids };
+        }
         if (req.Sources is not null)
             req = req with { Sources = req.Sources.Count == 0 ? null : new Dictionary<string, string>(req.Sources, StringComparer.Ordinal) };
         if (req.Keep is not null)
@@ -441,6 +450,8 @@ internal sealed partial class WorldView
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
+        if (req.BestLoadout is not null && !req.CombatSuppliers && mode != "drops" && skillTask?.Info.CombatItem is null)
+            throw new InvalidOperationException("Choose a combat drop or enable fighting for supplies to search gear for specific enemies.");
         req = req with { Hunting = HuntingChoice(mode, req.Hunting) };
         if (mode == "technique") req = req with { Mode = mode, Skill = req.Skill ?? "agility" };
         else if (req.Technique is not null) throw new InvalidOperationException("Choose a technique goal to train a specific Agility technique.");

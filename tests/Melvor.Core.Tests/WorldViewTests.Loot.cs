@@ -240,4 +240,119 @@ public partial class WorldViewTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void Loot_gear_enemies_apply_to_suppliers_throughout_the_list()
+    {
+        const string cow = "MelvorBase:MagicCow";
+        var gear = new PlanLoadoutDto("none", "none", true);
+        var request = new WorldPlanRequestDto("drops", Loadout: gear, BestLoadout: [cow]);
+        Assert.Equal(gear, WorldView.SearchLoadout(request));
+        Assert.False(request.RateSettings().AlwaysBestLoadout);
+        Assert.Equal(cow, Assert.Single(request.RateSettings().EnemiesToSearch()));
+        var list = request with { Mode = "sequence", Sequence = [Level("smithing", 80), Have("MelvorBase:MagicCowhide", 1)] };
+        Assert.Throws<InvalidOperationException>(() => WorldView.SearchLoadout(list));
+        list = list with { CombatSuppliers = true };
+        Assert.Equal(gear, WorldView.SearchLoadout(list));
+        foreach (var entry in list.Sequence!)
+        {
+            var step = entry.Request(list);
+            Assert.Equal(gear, WorldView.SearchLoadout(step));
+            Assert.Equal(cow, Assert.Single(step.RateSettings().EnemiesToSearch()));
+        }
+        // The old Planner takes the union of per-goal choices.
+        var old = new PlanRequestDto([new("one", "item", BestLoadout: [cow]),
+            new("two", "action", BestLoadout: [cow, "MelvorBase:GiantChicken"])]);
+        Assert.True(old.EnemiesToSearch().SetEquals([cow, "MelvorBase:GiantChicken"]));
+    }
+
+    [GameDataFact]
+    public void Named_loot_enemies_get_separate_choices_and_never_change_a_replayed_fight()
+    {
+        const string cow = "MelvorBase:MagicCow", monster = "MelvorBase:Golbin", bone = "MelvorBase:Bone";
+        using var watch = SyntheticPlanner(out var planner, ListSave(95, new() { ["MelvorBase:ViciousStabsDagger"] = 1 }));
+        var world = new CalcView(new Lookups(TestEnv.Data, TestEnv.Index), watch).Snapshot(watch.Current!);
+        var req = new WorldPlanRequestDto("drops", Item: bone, Quantity: 10, BestLoadout: [cow, cow],
+            Loadout: new("none", "none", true));
+        var selected = new WorldPlanRates(planner, req.RateSettings());
+        string key = WorldCombat.DropPrefix + bone;
+        var rows = selected.Rows(world, key);
+        Assert.True(selected.SearchLoot);
+        Assert.Contains(rows, r => r.EnemyId == monster && r.FightLoadout is null);
+        Assert.Contains(rows, r => r.EnemyId == cow && r.FightLoadout is null);
+        Assert.Contains(rows, r => r.EnemyId == cow && r.FightLoadout is not null);
+        Assert.All(rows.Where(r => r.FightLoadout is not null), r => Assert.Equal(cow, r.EnemyId));
+        Assert.All(selected.SavedRates.Rows(world, key), r => Assert.Null(r.FightLoadout));
+        Assert.All(selected.ForObservation("MelvorBase:Combat").Rows(world, key), r => Assert.Null(r.FightLoadout));
+        var prayer = selected.PrayerSupplies(world, bone);
+        Assert.Contains(prayer, r => r.EnemyId == cow && r.FightLoadout is not null);
+        Assert.DoesNotContain(prayer, r => r.EnemyId != cow && r.FightLoadout is not null);
+        Assert.All(prayer, r => Assert.Equal(0, r.Prayer.BaseCost));
+
+        var pinned = new WorldPlanRates(planner, req.RateSettings())
+            { Sources = new Dictionary<string, string> { [bone] = WorldSources.Enemy(monster) } };
+        var other = pinned.Rows(world, key);
+        Assert.NotEmpty(other);
+        Assert.All(other, r =>
+        {
+            Assert.Equal(monster, r.EnemyId);
+            Assert.Null(r.FightLoadout);
+        });
+
+        var automatic = new WorldPlanRates(planner, (req with { AlwaysBestLoadout = true, BestLoadout = null }).RateSettings());
+        var first = automatic.Rows(world, key).Where(r => r.FightLoadout is not null).ToList();
+        var searched = first.Select(r => r.EnemyId!).Distinct().ToList();
+        Assert.Equal(4, searched.Count);
+        var extra = rows.First(r => r.EnemyId is not null && !searched.Contains(r.EnemyId)).EnemyId!;
+        var extended = new WorldPlanRates(planner,
+            (req with { AlwaysBestLoadout = true, BestLoadout = [extra, extra, searched[0]] }).RateSettings());
+        var choices = extended.Rows(world, key).Where(r => r.FightLoadout is not null).ToList();
+        Assert.True(choices.Select(r => r.EnemyId!).ToHashSet().SetEquals([.. searched, extra]));
+        Assert.Equal(first.Count, choices.Count(r => r.EnemyId != extra));
+    }
+
+    [GameDataFact]
+    public void Specific_loot_searches_preserve_choices_through_checklists_and_respect_stock_protection()
+    {
+        const string cow = "MelvorBase:MagicCow", weapon = "MelvorBase:ViciousStabsDagger", hide = "MelvorBase:MagicCowhide";
+        using var watch = SyntheticPlanner(out _, ListSave(95, new() { [weapon] = 1 }, new HashSet<string> { weapon }));
+        var (w, _) = Setup(out _, source: watch);
+        var ids = new[] { cow };
+        var req = new WorldPlanRequestDto("sequence", Sequence: [Note("Prepare gear"), Have(hide, 3)],
+            BestLoadout: ids, CombatSuppliers: true, FreeInputs: true, Loadout: new("none", "none", true));
+        var job = w.Start(req);
+        ids[0] = "MelvorBase:GiantChicken";
+        var result = Wait(w, job);
+        Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+        var hunt = Assert.Single(result.Stretches, r => r.Loot is not null);
+        Assert.Contains(weapon, hunt.Loot!.Loadout!.Equipment.Values);
+        var resumed = w.CompleteNote(w.Track().NoteId!.Value);
+        Assert.Equal(2, resumed.Sequence!.Position);
+        Assert.Contains(weapon, resumed.CombatLoot!.Loadout!.Equipment.Values);
+        Assert.Equal(result.Parts![1].Hours!.Value, resumed.PlanHours!.Value, 7);
+
+        var drop = new WorldPlanRequestDto("drops", Item: hide, Quantity: 3, BestLoadout: [cow], FreeInputs: true,
+            Loadout: req.Loadout);
+        foreach (var restricted in new[] { drop with { ProtectLocked = true }, drop with { Blacklist = [weapon] },
+            drop with { Keep = new Dictionary<string, long> { [weapon] = 1 } } })
+        {
+            var route = Wait(w, w.Start(restricted));
+            Assert.True(route.Reached, route.OutOfReach);
+            Assert.DoesNotContain(route.Stretches, s => s.Loot?.Loadout?.Equipment.Values.Contains(weapon) == true);
+            Assert.False(w.Track().CombatLoot?.Loadout?.Equipment.Values.Contains(weapon) == true);
+        }
+    }
+
+    [GameDataFact]
+    public void Loot_enemy_choices_are_validated_before_the_current_plan_can_be_replaced()
+    {
+        using var saves = new SequenceSaves();
+        var w = saves.View;
+        Assert.True(Wait(w, w.Start(new("sequence", Sequence: [Note("Keep this plan")]))).Tracking);
+        var active = w.Track();
+        foreach (var id in new[] { "", "MelvorBase:MagicCowhide", "MelvorBase:Unknown", "MagicCow" })
+            Assert.Throws<InvalidOperationException>(() => w.Start(new("drops", Item: "MelvorBase:MagicCowhide", Quantity: 1, BestLoadout: [id])));
+        Assert.Throws<InvalidOperationException>(() => w.Start(new("goal", "fishing", 50, BestLoadout: ["MelvorBase:MagicCow"])));
+        Assert.Equal(active, w.Track());
+    }
 }

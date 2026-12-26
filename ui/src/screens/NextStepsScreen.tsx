@@ -12,7 +12,7 @@ import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout,
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
-import { AppliedSources, PassiveReport, ShoppingList, SourceChoices } from "./NextStepsSources";
+import { AppliedSources, LootEnemies, PassiveReport, ShoppingList, SourceChoices } from "./NextStepsSources";
 import { ChecklistInput, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
@@ -267,6 +267,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const [fight, setFight] = useState(false);
   const [prayerFights, setPrayerFights] = useState(false);
   const [bestLoot, setBestLoot] = useState(false);
+  const [lootEnemies, setLootEnemies] = useState<string[]>([]);
   const [skill, setSkill] = useState(initialTraining?.skill ?? "woodcutting");
   const [trainingChoice, setTrainingChoice] = useState<TrainingChoice>({
     trainWith: initialTraining?.trainWith, trainAt: initialTraining?.trainAt,
@@ -335,7 +336,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
 
   const combatSuppliers = fundPrayers ? prayerFights : skilling && (!free || findItem) && fight;
   const offerLoot = mode === "drops" || (mode === "skilltask" && !!skillTask?.combatItem) || combatSuppliers;
-  const searchLoot = offerLoot && bestLoot;
+  const searchLoot = offerLoot && (bestLoot || lootEnemies.length > 0);
   const searchGear = searchLoot || searchTraining || mode === "slayer" || mode === "kills" || mode === "task"
     || (mode === "advance" && goals?.some((g) => skills.value?.some((s) => s.key === g.skill && s.combat)))
     || (mode === "skilltask" && skillTask?.combat && !skillTask.combatItem && !skillTask.equipItem);
@@ -360,7 +361,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
       keep: Object.keys(keep).length ? keep : undefined,
     };
     const options = {
-      ...stock, luck, freeInputs: free, combatSuppliers, alwaysBestLoadout: searchLoot || undefined,
+      ...stock, luck, freeInputs: free, combatSuppliers, alwaysBestLoadout: (offerLoot && bestLoot) || undefined,
+      bestLoadout: offerLoot && lootEnemies.length ? lootEnemies : undefined,
       loadout: searchGear && customLoadout ? loadout : undefined,
       mergeShared: then.length && !free && mergeShared ? true : undefined,
       sources: Object.keys(sources).length ? sources : undefined,
@@ -676,7 +678,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           {offerLoot && (
             <label className="toggle" data-help="next.bestLoadout">
               <input type="checkbox" checked={bestLoot} onChange={(e) => setBestLoot(e.target.checked)} />
-              Compare owned gear for loot
+              Compare gear for top 4 loot sources
             </label>
           )}
           <button type="button" className="btn btn--primary" data-help="next.go"
@@ -720,6 +722,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         </label>}
         {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each chosen crop.</p>}
         {showHunting && <HuntingInputs value={hunting} onChange={setHunting} saveReadAt={saveReadAt} />}
+        {offerLoot && <LootEnemies enemies={picker.enemies} selected={lootEnemies} onChange={setLootEnemies} automatic={bestLoot}
+          item={mode === "drops" ? item : mode === "item" ? product.item : skillTask?.combatItem?.id} saveReadAt={saveReadAt} />}
         {searchGear && (
           <details className="next-loadout">
             <summary data-help="next.loadout">Combat loadout · {loadoutSummary(loadout)}{!customLoadout && " (recommended)"}</summary>
@@ -848,7 +852,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
       </section>
 
-      {shown ? <PlanView {...shown} onItems={prepareItems} /> : null}
+      {shown ? <PlanView {...shown} enemies={picker.enemies} onItems={prepareItems} /> : null}
 
       <NamedPlans onOpen={(p) => setShown({ request: p.request, result: p.result, saved: true })} onRerun={runAgain} />
     </div>
@@ -1117,9 +1121,10 @@ function FightDetails({ fight, measure, goals, changes }: {
 }
 
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
-function PlanView({ request, result, since, saved, onItems }: {
+function PlanView({ request, result, since, saved, onItems, enemies }: {
   request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean;
   onItems: (costs: PlanQuantity[]) => void;
+  enemies: EnemySummary[];
 }) {
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
@@ -1147,17 +1152,18 @@ function PlanView({ request, result, since, saved, onItems }: {
   const combat = result.mode === "kills" || result.mode === "task" || !!slayer;
   const training = (result.mode === "sequence" || result.mode === "goal" || (!slayer && !directLoot && skillTask?.combat) || !goal) && result.stretches.some((s) => s.fight?.loadout);
   const battleGoals = result.referenceGoals?.some((g) => g.combatXpPerHour != null);
+  const searchedLoot = !!request.alwaysBestLoadout || !!request.bestLoadout?.length;
   const gearChanges = useMemo(() => {
     let previous: WorldFight["loadout"];
     return result.stretches.map((s) => {
-      if (!training && !request.alwaysBestLoadout) return [];
+      if (!training && !searchedLoot) return [];
       const next = s.fight?.loadout ?? s.loot?.loadout;
       if (!next && !s.loot) return [];
       const changes = previous && !next ? ["return to your saved gear"] : setupChanges(previous, next);
       previous = next;
       return changes;
     });
-  }, [training, request.alwaysBestLoadout, result.stretches]);
+  }, [training, searchedLoot, result.stretches]);
   const guild = result.guildTask;
   const pair = result.combatPair ?? result.guildPair;
   const pairGoals = result.combatPair?.goals ?? result.guildPair?.tasks.map(guildGoal);
@@ -1209,7 +1215,10 @@ function PlanView({ request, result, since, saved, onItems }: {
           You’ll reach the item target while gathering planting supplies, before a harvest is needed.
         </p>}
         <ReservedStock stock={result.reservedBank} request={request} />
-        {request.alwaysBestLoadout && <p className="planner-hint" data-help="next.bestLoadout">Loot fights compare owned gear with any compatible saved setup.</p>}
+        {request.alwaysBestLoadout && <p className="planner-hint" data-help="next.bestLoadout">Loot fights compare owned gear for the top four accessible enemies per item.</p>}
+        {!!request.bestLoadout?.length && <p className="planner-hint" data-help="next.lootEnemies">
+          Gear search requested for {request.bestLoadout.map(id => enemies.find(e => e.id === id)?.name ?? id).join(", ")} when eligible.
+        </p>}
         {request.loadout && <p className="planner-hint" data-help="next.loadout">Combat loadout · {loadoutSummary(request.loadout)}</p>}
         {((result.targetLevel ?? 0) > SKILL_CAP || result.parts?.some((p) => p.targetLevel > SKILL_CAP)) && (
           <p className="planner-hint" data-help="next.target">

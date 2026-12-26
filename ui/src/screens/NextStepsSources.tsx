@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { PlanQuantity, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
+import type { EnemySummary, PlanQuantity, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
+import { IconPicker } from "../components/IconPicker";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
@@ -195,6 +196,47 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
             onClick={() => { onChange({}); onFarming({}); setExtra(undefined); }}>Reset sources</button>
         </div>
       </div>}
+    </details>
+  );
+}
+
+export function LootEnemies({ enemies, selected, onChange, item, automatic, saveReadAt }: {
+  enemies: EnemySummary[]; selected: string[]; onChange: (ids: string[]) => void;
+  item?: string; automatic: boolean; saveReadAt?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const { lookup } = useGameData();
+  const target = open ? item : undefined;
+  const sources = useFetch(target ? () => api.worldSources(target) : null, target ? `loot-${target}-${saveReadAt}` : "");
+  const direct = new Set(target && !sources.loading && !sources.error
+    ? sources.value?.filter(s => s.kind === "enemy" && s.available).map(s => s.key) : []);
+  const name = (id: string) => enemies.find(e => e.id === id)?.name ?? id;
+  const options = open ? enemies.filter(e => (e.dropCount > 0 || direct.has("enemy:" + e.id)) && !selected.includes(e.id))
+    .map(e => ({
+      id: e.id, name: e.name, icon: e.icon, sub: `Combat level ${e.combatLevel}`,
+      group: target && direct.size
+        ? direct.has("enemy:" + e.id) ? `Drops ${lookup(target)?.name ?? "this item"}` : "Other enemies"
+        : undefined,
+    })).sort((a, b) => (a.group ?? "").localeCompare(b.group ?? "") || a.name.localeCompare(b.name)) : [];
+  return (
+    <details className="next-loadout" onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary data-help="next.lootEnemies">
+        Compare gear for specific enemies{selected.length > 0 && " · " + selected.map(name).join(", ")}
+      </summary>
+      {open && <>
+        <p className="planner-hint">
+          {automatic ? "Also check these enemies alongside the top four per item." : "Search owned gear only for these enemies."}
+          {" "}Other sources stay eligible. To require a particular enemy, use Item sources.
+        </p>
+        <div className="next-chosen" data-help="next.lootEnemies">
+          <IconPicker options={options} disabled={!options.length || (!!target && sources.loading)}
+            placeholder="Add an enemy" onChange={id => { if (id) onChange([...selected, id]); }} portal />
+          {selected.map(id => <button key={id} type="button" className="btn btn--ghost btn--small"
+            aria-label={`Remove ${name(id)} from gear searches`} onClick={() => onChange(selected.filter(e => e !== id))}>
+            {name(id)} ×
+          </button>)}
+        </div>
+      </>}
     </details>
   );
 }

@@ -918,7 +918,7 @@ The toolbelt switch limits the search to items that are never used up.
 These settings apply to a combat goal in a level list or a custom `advance`
 window, to fights, paired fights, Slayer and the corresponding Guild tasks.
 They also apply to combat loot and supplier fights when `alwaysBestLoadout`
-is on. A Prayer level, Prayer pet or a fight requiring active prayers
+is on or `bestLoadout` lists specific enemies. A Prayer level, Prayer pet or a fight requiring active prayers
 rejects `"prayers":"none"`. Named plans keep
 explicit restrictions when rerun. Omitting `loadout` selects the recommended
 settings for the goal, normally both searches on and any owned tool allowed.
@@ -1286,11 +1286,21 @@ action, item and advance plans. The default is off. `freeInputs` bypasses gather
 recipe ingredient, but its own supplies must come from the bank, recipes or skilling.
 The first request may report phase `fighting` with `done` and `total` enemies.
 
+Set `bestLoadout` on the request to compare owned gear for particular
+loot enemies throughout the plan. For example, `"bestLoadout":
+["MelvorBase:MagicCow","MelvorBase:Golbin"]` checks both enemies for
+Bone. A list uses the same IDs for every goal. Each ID must identify an
+enemy. Only accessible sources for the item being planned can enter a
+search. Duplicate IDs have no effect. Other eligible enemies can still
+supply the item with compatible saved gear. To require a particular
+enemy, set `sources` for that item.
+
 Set `alwaysBestLoadout: true` to compare owned gear for loot with the
 compatible saved setup. This applies to `drops`, combat-item Guild tasks
 and any supplier fights enabled by `combatSuppliers`. By default these
-fights use the saved setup alone. The optimizer checks up to four accessible
-droppers per item, ranked by average yield per kill. Other enemies still
+fights use the saved setup alone. The automatic search checks up to four accessible
+droppers per item, ranked by average yield per kill. If both options are
+set, the solver adds the named enemies outside those four. Other enemies still
 offer the saved gear if it meets the restrictions. The job reports phase
 `loot-gear` while searching. A setup can also have an alternative for
 scarce supplies or a faster measured kill. The timing comparison includes
