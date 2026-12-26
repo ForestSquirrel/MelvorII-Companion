@@ -66,11 +66,10 @@ public sealed record PassiveTraining : WorldGoal
                 // Auto Compost and Auto Plant at this very instant.
                 do
                 {
-                    var result = supplies.Fire(lane, e, Now(), out var change);
+                    var result = supplies.Fire(lane, e, Now(), out var change, training: true);
                     if (ReferenceEquals(w, result.World)) return Stop(new Stuck("Check the saved crop and planting costs."));
                     Apply(e, result, change);
-                    e = lane is FarmLane plot && e is PlotGrown or PlotHarvested { Emptied: true } or PlotComposted
-                        ? supplies.AutoFarm(plot, Now(), e is PlotComposted) : null;
+                    e = result.Automatic;
                 }
                 while (e is not null);
                 continue;
@@ -165,14 +164,6 @@ public sealed partial class SavedSupplies
                 first = (next.At, lane, next.Event);
         }
         return first;
-    }
-
-    internal LaneEvent? AutoFarm(FarmLane plot, LaneView view, bool composted)
-    {
-        var paid = view with { World = Funded(view.World) };
-        var p = paid.World.Plots[plot.Id];
-        if (p.State == FarmingPlotSave.Empty && TrainingCrop(paid.World, p) is null) return null;
-        return plot.AfterChange(paid, composted);
     }
 
     internal Stuck FarmRestock(WorldSnapshot start, WorldSnapshot w, FarmLane[] plots)

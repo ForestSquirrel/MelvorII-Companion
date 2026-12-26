@@ -564,13 +564,22 @@ death and affordable automatic replacements. Each product tick floors
 the total for each item. Forecasts average doubling and assume bank
 space. Saved orders use available supplies after reserves and exclusions.
 
+Farming tool charges follow successful planting, growth (including
+regrowth) and harvest. Growth fixes the quantity before spending a
+charge. A crop that is already ready skips that trigger. Flower blooms
+and Grain Mill deliveries skip it too. Auto Harvest runs after growth.
+An immediate Auto Compost and Auto Plant run before the harvest spends
+its charge, so the last jar of Fireflies can help preserve those seeds.
+Any later manual planting uses the tools left after the harvest.
+
 Pastures share food in the game's configured land order. Every animal
 triggers a feeding attempt before the preservation roll. The payment
 uses the recipe's full food quantities, even if the stats panel shows
 a reduction. The game totals the herd's products before it awards XP
 to individual animals. A positive item stack can spend a Repair Kit,
 an XP award can spend a potion and a feeding attempt can spend Honeycomb.
-The passive report's optional `toolbelt` lists expected charges as
+
+For both skills the passive report's optional `toolbelt` lists expected charges as
 `PlanQuantity[]` separately from bank `supplies`. The UI rounds up to
 whole charges, just as for other supplies. Preservation carries
 fractional expected use across ticks. An empty slot loses its bonus

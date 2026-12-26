@@ -48,7 +48,7 @@ public sealed class LaneCheck
                 // In the game automation fires on a state change. It doesn't retry every empty
                 // plot with a selection or collect a crop that was already waiting in the save.
                 if (p.State is FarmingPlotSave.Growing or FarmingPlotSave.Regrowing or FarmingPlotSave.ProvidingBonus)
-                    _lanes.Add(new ObservedLane(new FarmLane(id, farm), _farm, this));
+                    _lanes.Add(new ObservedLane(new FarmLane(id, farm) { SavedActions = true }, _farm, this));
             }
             if (from.GrainMill?.Due is not null)
                 _lanes.Add(new ObservedLane(new GrainMillLane(farm), _farm, this));

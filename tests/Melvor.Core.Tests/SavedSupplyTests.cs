@@ -41,14 +41,26 @@ public class SavedSupplyTests
         };
 
         string IFarmRates.Skill => "farm";
+        public IReadOnlyList<ToolUse> Tools(WorldSnapshot world, string recipe) =>
+        [
+            new("potion", "mix", "FarmingRecipePlanted", 1, 0, 100, null),
+            new("potion", "mix", "FarmingRecipeGrown", 1, 0, 100, null),
+            new("utility", "jar", "FarmingRecipeHarvested", 1, 0, 100, null),
+            new("guard", "scarecrow", "FarmingRecipeGrown", 1, .5, 100, null),
+        ];
         public GrainBatch? Mill(WorldSnapshot world, string recipe) => recipe == "mill"
             ? new("grain", 20, 3, 18000, new Dictionary<string, int> { ["wheat"] = 10 }) : null;
         public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
         {
+            if (recipe == "flower") return new(recipe, 1, 1, 0, 0, 2, null, 0, 0, 0, Qty("seed"), Qty("wine"), true, true);
             var cost = recipe == "recycle" ? Qty("veg") : Qty("seed", recipe == "keep" ? 1.5 : 1);
             if (compost is not null) cost[compost] = 1;
-            return new(recipe, 1, 2, 1, recipe == "orchard" ? 2 : 0, 0, recipe is "other" or "recycle" ? "other" : "veg", compost is null ? 5 : 8, 0,
-                10, cost, Qty("wine"), true, false)
+            var belt = world.Toolbelts.GetValueOrDefault("farm");
+            var paid = new Dictionary<string, double>(cost);
+            if (belt?.ContainsKey("utility") == true && paid.ContainsKey("seed")) paid["seed"] *= .8;
+            int amount = (compost is null ? 5 : 8) + (belt?.ContainsKey("potion") == true ? 2 : 0);
+            return new(recipe, 1, 2, 1, recipe == "orchard" ? 2 : 0, 0, recipe is "other" or "recycle" ? "other" : "veg", amount, 0,
+                10, paid, Qty("wine"), true, false)
             {
                 CanWater = true, FreeWatering = recipe == "sprinklers",
                 Required = recipe == "keep" ? Qty("seed", 3) : cost,
@@ -1215,5 +1227,133 @@ public class SavedSupplyTests
         Assert.True(r.Reached);
         Assert.Equal(5, r.Stretches.Where(s => s.RowId == "thresh").Sum(s => s.Actions));
         Assert.Equal(0, r.End.Stock("grain"));
+    }
+
+    private static WorldSnapshot Equipped(FarmingPlotSave plot, int potions, int seeds, int wine)
+    {
+        var w = World(plot);
+        var belt = WorldSnapshot.Empty<ToolSlot>().Add("utility", new("jar", 1)).Add("guard", new("scarecrow", 1));
+        if (potions > 0) belt = belt.Add("potion", new("mix", potions));
+        return w with
+        {
+            Toolbelts = w.Toolbelts.Add("farm", belt),
+            Bank = w.Bank.Add("seed", seeds).Add("wine", wine).Add("compost", 1),
+        };
+    }
+
+    [Theory]
+    [InlineData(true, 3, 1, .2)]
+    [InlineData(false, 2, 1, .2)]
+    [InlineData(true, 2, 1, 1)]
+    [InlineData(true, 3, 0, 0)]
+    public void The_last_jar_covers_immediate_replanting_and_expires_even_when_that_attempt_fails(
+        bool compost, int wine, int seeds, double left)
+    {
+        var p = Plot() with { AutoHarvest = true, AutoCompost = compost, SelectedCompost = "compost", AutoPlant = true };
+        var w = Equipped(p, 2, seeds, wine);
+        var target = ExperienceTable.XpForLevel(2);
+        w = w with { Xp = w.Xp.Add("farm", target - 10) };
+        foreach (var run in new[] { Run(w, new ProductGoal("veg", 7)), Train("farming", "farm").Forecast(w, Herd(), Luck.Default) })
+        {
+            bool planted = left < seeds;
+            Assert.True(run.Reached);
+            Assert.Equal(1.5, run.Hours);
+            Assert.Equal(7, run.End.Stock("veg"));
+            Assert.Equal(left, run.End.Stock("seed"), 9);
+            Assert.Equal(compost ? 0 : 1, run.End.Stock("compost"));
+            Assert.Equal(wine - 1 - (compost ? 1 : 0) - (planted ? 1 : 0), run.End.Stock("wine"));
+            Assert.Equal(planted ? FarmingPlotSave.Growing : FarmingPlotSave.Empty, run.End.Plots["P"].State);
+            var belt = run.End.Toolbelts["farm"];
+            Assert.False(belt.ContainsKey("utility"));
+            Assert.Equal(planted ? 0 : 1, belt.GetValueOrDefault("potion").Quantity);
+            Assert.Equal(.5, belt["guard"].PartialUse);
+            double Spent(string item) => run.Events.Sum(e => e.Supply?.Toolbelt?.GetValueOrDefault(item) ?? 0);
+            Assert.Equal(1, Spent("jar"));
+            Assert.Equal(planted ? 2 : 1, Spent("mix"));
+            Assert.Equal(.5, Spent("scarecrow"));
+            Assert.DoesNotContain(run.Events, e => e.Supply?.Manual == true);
+        }
+    }
+
+    [Fact]
+    public void An_already_ready_harvest_spends_only_the_jar_before_a_later_manual_plant()
+    {
+        var p = Plot() with { State = FarmingPlotSave.Grown, Due = null, Product = "veg", ProductQuantity = 4 };
+        var w = Equipped(p, 1, 1, 0);
+        var run = Run(w, new ProductGoal("veg", 9));
+        Assert.True(run.Reached);
+        Assert.Equal(9, run.End.Stock("veg"));
+        Assert.Equal(0, run.End.Stock("seed"));
+        var first = Assert.Single(run.Events, e => e.Hours == 0 && e.Event is PlotHarvested);
+        Assert.Equal("jar", Assert.Single(first.Supply!.Toolbelt!).Key);
+        var plant = Assert.Single(run.Events, e => e.Event is PlotPlanted);
+        Assert.Equal("mix", Assert.Single(plant.Supply!.Toolbelt!).Key);
+        Assert.Equal(1, plant.Supply.Costs["seed"]);
+        var growth = Assert.Single(run.Events, e => e.Event is PlotGrown);
+        Assert.Equal(.5, Assert.Single(growth.Supply!.Toolbelt!).Value);
+    }
+
+    [Fact]
+    public void Regrowth_uses_remaining_charges_once_per_crop_with_partial_preservation()
+    {
+        var p = Plot() with { Recipe = "orchard", Selected = "orchard", AutoHarvest = true };
+        var run = Run(Equipped(p, 1, 0, 3), new ProductGoal("veg", 17));
+        Assert.True(run.Reached);
+        Assert.Equal(3.5, run.Hours);
+        Assert.Equal([7d, 5d, 5d], run.Events.Select(e => e.Event).OfType<PlotHarvested>().Select(e => e.Quantity));
+        Assert.Equal([.5, .5, 0], run.Events.Where(e => e.Event is PlotGrown)
+            .Select(e => e.Supply?.Toolbelt?.GetValueOrDefault("scarecrow") ?? 0));
+        Assert.Empty(run.End.Toolbelts["farm"]);
+    }
+
+    [Fact]
+    public void A_grain_delivery_never_uses_a_plant_growth_or_harvest_charge()
+    {
+        var w = Equipped(Plot(), 2, 1, 1);
+        w = w with { GrainMill = new("mill", Start.AddHours(.5), WorldSnapshot.Empty<long>().Add("wheat", 10)) };
+        var lane = new GrainMillLane(new Rates());
+        var next = lane.Fire(new MillTimerFired(), new(w, .5, Start, false));
+        Assert.Equal(26, next.World.Stock("grain"));
+        Assert.Same(w.Toolbelts, next.World.Toolbelts);
+        Assert.DoesNotContain(WorldInput.Toolbelts, next.Touched);
+    }
+
+    [Fact]
+    public void A_flower_blooms_without_a_growth_or_harvest_charge_then_pays_for_auto_plant()
+    {
+        var w = Equipped(Plot() with { Recipe = "flower", Selected = "flower", AutoPlant = true }, 2, 1, 1);
+        var rates = new Rates();
+        var lanes = new SaveLanes(rates, null).Begin(w, w with { Time = w.Time.AddHours(4) }).Lanes;
+        var r = EventLoop.Run(w, rates, "idle", new WorldGoal.Actions(1), new HoldPolicy("idle", null),
+            new LoopOptions { Lanes = lanes, HorizonHours = 4 });
+        Assert.Equal([typeof(FlowerBlooms), typeof(FlowerDone), typeof(PlotPlanted)],
+            r.Events.Where(e => e.Event is LaneEvent).Select(e => e.Event.GetType()));
+        var belt = r.End.Toolbelts["farm"];
+        Assert.Equal(1, belt["potion"].Quantity);
+        Assert.Equal(0, belt["guard"].PartialUse);
+        Assert.Equal(1, belt["utility"].Quantity);
+        Assert.Equal(0, r.End.Stock("seed"));
+    }
+
+    [Fact]
+    public void Save_replay_finishes_each_growth_chain_before_another_plot_during_idle_or_combat()
+    {
+        var p = Plot() with { AutoHarvest = true, AutoPlant = true };
+        var w = Equipped(p, 2, 1, 3);
+        w = w with { Plots = w.Plots.Add("Q", p with { Plot = "Q" }) };
+        var rates = new Rates();
+        var snapshots = new SaveLanes(rates, null);
+        LoopOptions Options() => new() { Lanes = snapshots.Begin(w, w with { Time = w.Time.AddHours(2) }).Lanes, HorizonHours = 2 };
+        var idle = EventLoop.Run(w, rates, "idle", new WorldGoal.Actions(1), new HoldPolicy("idle", null), Options());
+        var combat = CombatLoop.Run(w, [new CombatTarget("task", 100, "kills", new HashSet<string> { "cow" }, null, null)],
+            [new CombatConfig("cow", "cow", null, null, null, 50, 500, 0, 0)], new GreedyCombatPolicy(), Options());
+        foreach (var (end, events) in new[] { (idle.End, idle.Events), (combat.End, combat.Events) })
+        {
+            Assert.Equal(["P", "P", "P", "Q", "Q"], events.Select(e => e.Event).OfType<LaneEvent>().Select(e => e.Lane));
+            Assert.Equal(12, end.Stock("veg"));
+            Assert.Equal(.2, end.Stock("seed"), 9);
+            Assert.Equal(0, end.Stock("wine"));
+            Assert.Empty(end.Toolbelts["farm"]);
+        }
     }
 }

@@ -21,6 +21,8 @@ public sealed record LaneView(WorldSnapshot World, double Hours, DateTime Start,
 public sealed record LaneOutcome(WorldSnapshot World, IReadOnlySet<WorldInput> Touched)
 {
     internal IReadOnlyDictionary<string, double>? Costs { get; init; }
+    /// <summary>Finish this synchronous transition before checking goals or advancing another timer.</summary>
+    internal LaneEvent? Automatic { get; init; }
     public static LaneOutcome Same(WorldSnapshot w) => new(w, ImmutableHashSet<WorldInput>.Empty);
 }
 

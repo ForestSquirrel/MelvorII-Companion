@@ -62,7 +62,7 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
     }
 
     internal LaneOutcome FireRanch(LaneEvent e, LaneView view, out SupplyChange? change) =>
-        Fire(e is MillTimerFired ? _mill : _herd, e, view, out change);
+        Fire(e is MillTimerFired ? _mill : _herd, e, view, out change, training: true);
 
     internal bool Pettable(WorldSnapshot w, string land, RanchingAnimalSave a) =>
         ranch.Animal(w, land, a.Animal, a.Variant)?.RequiresPets == true;
@@ -364,21 +364,20 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
     // On a transition the game tries harvest, or compost then planting.
     // Complete that chain before checking the goal or allowing another
     // choice. Loading an already-grown or empty plot never retriggers it.
-    internal LaneEvent? AfterChange(ILane lane, LaneEvent e, LaneView view)
+    private LaneEvent? AfterChange(FarmLane plot, LaneEvent e, LaneView view, bool training)
     {
-        // Finish the game's tick before spending its products or
-        // declaring success. Feed and upkeep can be due on the same tick.
-        if (lane is RanchLane herd)
-            return herd.Next(view with { World = Funded(view.World) }) is { } next && next.At <= view.Hours + 1e-12
-                ? next.Event : null;
-        if (lane is not FarmLane plot || e is not (PlotGrown or PlotHarvested { Emptied: true } or PlotComposted)) return null;
+        // Fire already applied the item lists to this snapshot.
         var p = view.World.Plots[plot.Id];
-        if (Crop(view.World, p) is null || p.State == FarmingPlotSave.Empty && plot.Choice is { } choice && p.Selected != choice.Recipe)
+        if (training)
+        {
+            if (p.State == FarmingPlotSave.Empty && TrainingCrop(view.World, p) is null) return null;
+        }
+        else if (Crop(view.World, p) is null || p.State == FarmingPlotSave.Empty && plot.Choice is { } choice && p.Selected != choice.Recipe)
             return null;
-        return plot.AfterChange(view with { World = Funded(view.World) }, e is PlotComposted);
+        return plot.AfterChange(view, e is PlotComposted);
     }
 
-    internal LaneOutcome Fire(ILane lane, LaneEvent e, LaneView view, out SupplyChange? change)
+    internal LaneOutcome Fire(ILane lane, LaneEvent e, LaneView view, out SupplyChange? change, bool training = false)
     {
         if (lane is GrainMillLane mill)
         {
@@ -392,7 +391,10 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         }
         var w = view.World;
         var funded = Funded(w);
-        var outcome = lane.Fire(e, view with { World = funded, ReportCosts = true });
+        var paidView = view with { World = funded, ReportCosts = true };
+        var outcome = lane is FarmLane plot
+            ? plot.Fire(e, paidView, current => AfterChange(plot, e, current, training))
+            : lane.Fire(e, paidView);
         var next = outcome.World;
         change = null;
         if (!ReferenceEquals(funded, w))
@@ -409,9 +411,14 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
             next = next with { Bank = bank };
             outcome = outcome with { World = next };
         }
-        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied or AnimalsPetted or HerdPurchase or EnclosureRepair)) return outcome;
+        // Finish the game's tick before spending products or declaring
+        // success. Feed and upkeep can be due on the same tick.
+        if (!training && lane is RanchLane herd && herd.Next(view with { World = Funded(next) }) is { } due && due.At <= view.Hours + 1e-12)
+            outcome = outcome with { Automatic = due.Event };
+        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotGrown or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied or AnimalsPetted or HerdPurchase or EnclosureRepair)) return outcome;
         string skill = lane is FarmLane ? farm.Skill : ranch.Skill;
         var tools = PassiveTools.Spent(w, next, skill);
+        if (e is PlotGrown && tools is null) return outcome;
         Dictionary<string, double> gives = [], costs = [], currencies = [];
         if (e is PlotHarvested { Item: { } product, Quantity: > 0 } picked) gives[product] = picked.Quantity;
         if (e is RanchProduced tick)
@@ -427,6 +434,7 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         string? label = e switch
         {
             PlotConfigured setup => setup.Label,
+            PlotGrown => "Crop growth",
             PlotPlanted p => $"Plant {choices?.GetValueOrDefault(p.Plot)?.CropName ?? itemName(farm.Cycle(next, p.Plot, p.Recipe, p.Compost)?.Product ?? p.Recipe)} on {plotName(p.Plot)}" +
                 (p.AddCompost ? $" with {itemName(p.Compost!)}" : ""),
             PlotComposted { Applied: false } c => $"Auto Compost on {plotName(c.Plot)} ran out of {itemName(c.Compost)}",

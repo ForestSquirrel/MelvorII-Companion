@@ -32,6 +32,8 @@ public interface IFarmRates
     string Skill { get; }
 
     FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost);
+    /// <summary>Per-trigger rates. Always read remaining charges from the current snapshot.</summary>
+    IReadOnlyList<ToolUse> Tools(WorldSnapshot world, string recipe) => [];
     GrainBatch? Mill(WorldSnapshot world, string recipe) => null;
     IFarmRates ForTraining() => this;
 }
@@ -57,6 +59,7 @@ public sealed record PlotHarvested(string Plot, string Recipe, string? Item, dou
 public sealed record PlotPlanted(string Plot, string Recipe, string? Compost, bool Auto) : LaneEvent(Plot)
 {
     internal bool AddCompost { get; init; }
+    internal string? AfterHarvest { get; init; }
     public override EventKind Kind => EventKind.RateChange;
     protected override int Step => 2;
 }
@@ -64,6 +67,7 @@ public sealed record PlotPlanted(string Plot, string Recipe, string? Compost, bo
 /// <summary>Auto Compost runs on becoming empty, even if Auto Plant is off or out of seeds.</summary>
 internal sealed record PlotComposted(string Plot, string Recipe, string Compost, bool Applied) : LaneEvent(Plot)
 {
+    internal string? AfterHarvest { get; init; }
     public override EventKind Kind => EventKind.RateChange;
     protected override int Step => 2;
 }
@@ -149,7 +153,49 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
         }
     }
 
-    public LaneOutcome Fire(LaneEvent e, LaneView view)
+    public LaneOutcome Fire(LaneEvent e, LaneView view) =>
+        Fire(e, view, current => AfterChange(current, e is PlotComposted));
+
+    // State changes in ActiveFarmingPlot are synchronous. The game freezes
+    // quantity before RecipeGrown, then runs Auto Harvest. RecipeHarvested
+    // fires only after an immediate compost and replant have returned.
+    internal LaneOutcome Fire(LaneEvent e, LaneView view, Func<LaneView, LaneEvent?> follow)
+    {
+        var result = Apply(e, view);
+        if (ReferenceEquals(result.World, view.World)) return result;
+        if (e is PlotGrown grown) result = Charge(result, grown.Recipe, "FarmingRecipeGrown");
+        if (e is PlotPlanted planted) result = Charge(result, planted.Recipe, "FarmingRecipePlanted");
+
+        var automatic = e is PlotGrown or PlotHarvested { Emptied: true } or PlotComposted or FlowerDone
+            ? follow(view with { World = result.World }) : null;
+
+        string? harvested = e switch
+        {
+            PlotHarvested h => h.Recipe,
+            PlotComposted c => c.AfterHarvest,
+            PlotPlanted p => p.AfterHarvest,
+            _ => null,
+        };
+        if (harvested is not null)
+        {
+            if (automatic is PlotComposted c) automatic = c with { AfterHarvest = harvested };
+            else if (automatic is PlotPlanted p) automatic = p with { AfterHarvest = harvested };
+            else result = Charge(result, harvested, "FarmingRecipeHarvested");
+        }
+        return automatic is null ? result : result with { Automatic = automatic };
+    }
+
+    private LaneOutcome Charge(LaneOutcome outcome, string recipe, string trigger)
+    {
+        var w = outcome.World;
+        if (w.Toolbelts.GetValueOrDefault(rates.Skill) is not { Count: > 0 } ||
+            rates.Tools(w, recipe) is not { Count: > 0 } uses) return outcome;
+        var tools = new PassiveTools(w, rates.Skill, uses);
+        tools.Spend(trigger);
+        return PassiveTools.Apply(outcome, rates.Skill, tools.Changed);
+    }
+
+    private LaneOutcome Apply(LaneEvent e, LaneView view)
     {
         var w = view.World;
         var p = w.Plots[plot];

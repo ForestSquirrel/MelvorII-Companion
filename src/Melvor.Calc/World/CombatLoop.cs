@@ -166,8 +166,11 @@ public static class CombatLoop
             Fight(fight, dt);
             t += dt;
             var fired = new List<WorldEvent>();
-            foreach (var e in batch)
+            LaneEvent? automatic = null;
+            for (int i = 0; i < batch.Count || automatic is not null;)
             {
+                var e = automatic ?? batch[i++];
+                automatic = null;
                 switch (e)
                 {
                     case TargetComplete tc:
@@ -177,6 +180,7 @@ public static class CombatLoop
                     case LaneEvent le when lanes.TryGetValue(le.Lane, out var lane):
                         var outcome = lane.Fire(le, new LaneView(s, t, start.Time, true));
                         s = outcome.World;
+                        automatic = outcome.Automatic;
                         events.Add(new TimedEvent(t, e, outcome.Touched));
                         break;
                 }

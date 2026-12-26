@@ -12,6 +12,7 @@ public partial class WorldViewTests
     private const string Corn = "MelvorBase:Corn", CornSeed = "MelvorBase:CornSeed", Milk = "MelvorBase:Milk";
     private const string Allotment1 = "MelvorBase:Allotment1", Allotment2 = "MelvorBase:Allotment2", Allotment3 = "MelvorBase:Allotment3";
     private const string Fertiliser = "MelvorBase:Fertiliser", Watermelon = "MelvorBase:Watermelon";
+    private const string FarmPotion = "MelvorBase:SuperFarmingPotionP2A";
     private const string RepairLog = "MelvorBase:MahoganyLog", RepairBar = "MelvorBase:RuniteBar";
     private sealed record AnimalState(double CowHours = 0, int Ready = 0, int Pets = 0, int? NextTick = 900,
         int Cows = 3, long Gold = 0, bool HerdMet = false, double Maintenance = 1, int Logs = 0, int Bars = 0, int Potions = 0,
@@ -28,10 +29,11 @@ public partial class WorldViewTests
         public WorldView View { get; }
 
         public SupplySaves(int state = FarmingPlotSave.Growing, int seeds = 0, bool locked = false, bool extraPlots = false,
-            int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null)
+            int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null, int farmPotions = 0)
         {
             _watch = new SaveWatcher(() => _path);
-            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots, cornGained: cornGained, hidesGained: hidesGained, animals: animals, mill: mill);
+            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots, cornGained: cornGained, hidesGained: hidesGained, animals: animals,
+                mill: mill, farmPotions: farmPotions);
             (View, _) = Setup(out _, source: _watch);
         }
 
@@ -131,9 +133,16 @@ public partial class WorldViewTests
             });
         });
 
+        private static byte[] Tool(string slot, string item, int quantity) => Region(w =>
+        {
+            w.Write(1);
+            Nested(w, slot, t => { t.Write(quantity); t.Write(true); t.Write(item); });
+            w.Write(0);
+        });
+
         public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0,
             bool extraPlots = false, int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null,
-            double? farmingXp = null, double? ranchXp = null, string? unlocked = null)
+            double? farmingXp = null, double? ranchXp = null, string? unlocked = null, int farmPotions = 0)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -148,20 +157,13 @@ public partial class WorldViewTests
                         Nested(w, unlocked, t => { t.Write(true); t.Write(false); t.Write(false); });
                     });
                 if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots);
+                if (skill == "Farming" && farmPotions > 0) parts["Toolbelt"] = Tool("MelvorBase:FarmingPotion", FarmPotion, farmPotions);
                 if (skill == "Farming" && mill is not null) GrainMillTests.AddMill(parts, mill.Wheat, mill.Ticks);
                 if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching(animals);
                 if (skill == "Ranching" && animals is not null)
                 {
                     if (animals.Potions > 0)
-                        parts["Toolbelt"] = Region(w =>
-                        {
-                            w.Write(1);
-                            Nested(w, "MelvorBase:RanchingPotion", slot =>
-                            {
-                                slot.Write(animals.Potions); slot.Write(true); slot.Write("MelvorBase:SuperRanchingPotionP2B");
-                            });
-                            w.Write(0);
-                        });
+                        parts["Toolbelt"] = Tool("MelvorBase:RanchingPotion", "MelvorBase:SuperRanchingPotionP2B", animals.Potions);
                     parts["Statistics"] = FormatTests.KeyedStatistics(RanchGoal.AliveStat,
                         new Dictionary<string, double> { ["MelvorBase:Cow"] = animals.CowHours });
                     parts[MasteryGuild.ComponentId] = Region(w =>
@@ -1095,5 +1097,44 @@ public partial class WorldViewTests
         var repaired = saves.Seen(1);
         Assert.Null(repaired.Shopping);
         Assert.Contains("Repair", repaired.Next);
+    }
+
+    [GameDataFact]
+    public void Farming_charges_follow_the_equipped_stack_and_a_saved_ready_crop_keeps_its_quantity()
+    {
+        using var saves = new SupplySaves(farmPotions: 1);
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("item", Item: Corn, Quantity: 11, Sources: Via(Corn, SavedSupplies.Plots));
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+        Assert.Equal(.25, result.BestHours);
+        double boosted = 0;
+        foreach (var lines in new[] { result.Passive, saves.Seen(0).Passive })
+        {
+            var report = Assert.Single(lines!);
+            var tool = Assert.Single(report.Toolbelt!);
+            Assert.Equal(FarmPotion, tool.Item.Id);
+            Assert.Equal(1, tool.Quantity);
+            Assert.DoesNotContain(report.Supplies, s => s.Item.Id == FarmPotion);
+            Assert.Equal((1, 1, .25d), (report.Batches, report.Manual, report.FirstHours));
+            var amount = Assert.Single(report.Products).Quantity;
+            if (boosted > 0) Assert.Equal(boosted, amount);
+            boosted = amount;
+        }
+
+        saves.Load(1, FarmingPlotSave.Growing);
+        var unboosted = saves.Seen(1);
+        var plain = Assert.Single(unboosted.Passive!);
+        Assert.Equal(.25, unboosted.PlanHours);
+        Assert.Null(plain.Toolbelt);
+        Assert.True(Assert.Single(plain.Products).Quantity < boosted);
+
+        saves.Load(16, FarmingPlotSave.Grown, farmPotions: 1);
+        var ready = saves.Seen(2);
+        Assert.Equal(0, ready.PlanHours);
+        Assert.Equal("Harvest Corn on Allotment 1", ready.Next);
+        var harvest = Assert.Single(ready.Passive!);
+        Assert.Null(harvest.Toolbelt);
+        Assert.Equal(7, Assert.Single(harvest.Products).Quantity);
     }
 }

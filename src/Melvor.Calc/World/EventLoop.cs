@@ -1603,7 +1603,7 @@ public static class EventLoop
                     S = outcome.World;
                     if (!_timingOnly && passive is not null && le is PlotHarvested { Auto: false, Item: { } harvested })
                         WaitUntilHarvest(passive, harvested);
-                    automatic = passive?.AfterChange(lane, le, now with { World = S });
+                    automatic = outcome.Automatic;
                     if (Goal is ProductGoal { Gain: true } product && change is not null)
                     {
                         double? credit = product.Work?.PassiveCredit(le);

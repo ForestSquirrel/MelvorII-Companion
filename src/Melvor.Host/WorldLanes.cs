@@ -9,6 +9,30 @@ using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
+// A smaller stack has the same modifiers and spend chance. PassiveTools
+// reads the remaining quantity from the current snapshot.
+internal sealed class PassiveBelt
+{
+    private ImmutableSortedDictionary<string, ToolSlot>? _previous;
+
+    private static bool SameItems(ImmutableSortedDictionary<string, ToolSlot> a, ImmutableSortedDictionary<string, ToolSlot> b) =>
+        a.Count == b.Count && a.All(pair => b.GetValueOrDefault(pair.Key).Item == pair.Value.Item);
+
+    public static bool OnlyStackChanges(WorldSnapshot a, WorldSnapshot b, string skill) =>
+        a.Toolbelts.Count == b.Toolbelts.Count && a.Toolbelts.TryGetValue(skill, out var current) &&
+        b.Toolbelts.TryGetValue(skill, out var old) && SameItems(current, old) &&
+        a.Toolbelts.All(pair => pair.Key == skill || ReferenceEquals(pair.Value, b.Toolbelts.GetValueOrDefault(pair.Key)));
+
+    public bool Changed(WorldSnapshot world, string skill)
+    {
+        var next = world.Toolbelts.GetValueOrDefault(skill);
+        var old = _previous;
+        if (ReferenceEquals(old, next)) return false;
+        _previous = next;
+        return next is null || old is null || !SameItems(next, old);
+    }
+}
+
 /// <summary>
 /// The farming rate function over the calculators: a recipe's cycle on a plot for the player in a snapshot (modifiers,
 /// flowers the snapshot grows, the plot's watering, the compost given), plus the recipe's automation costs (wine) and
@@ -24,11 +48,32 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
     private readonly ConditionalWeakTable<ImmutableSortedDictionary<string, FarmingPlotSave>, string> _bonuses = new();
     private readonly RateCache<FarmCycle?> _cycles = new();
     private readonly RateCache<GrainBatch?> _mill = new();
+    private readonly RateCache<IReadOnlyList<ToolUse>> _uses = new();
+    private readonly ThreadLocal<WorldSnapshot?> _lastPlayer = new();
 
     public string Skill => Farming.Entity;
 
+    // FarmRecipe and tool preservation read equipped items, never the number
+    // left. Varying the rate key on each charge rebuilds every modifier for
+    // every crop. Only normalize the key. Spend from the real snapshot.
+    private WorldSnapshot RateInputs(WorldSnapshot world)
+    {
+        if (_lastPlayer.Value is { } last)
+        {
+            if (ReferenceEquals(world, last)) return last;
+            if (!ReferenceEquals(world.Toolbelts, last.Toolbelts) && PassiveBelt.OnlyStackChanges(world, last, Skill))
+                world = world with { Toolbelts = last.Toolbelts };
+            if (DeclaredInputs.SamePlayer(world, last)) return last;
+        }
+        return _lastPlayer.Value = world;
+    }
+
+    public IReadOnlyList<ToolUse> Tools(WorldSnapshot w, string recipe) =>
+        _uses.GetOrAdd(RateInputs(w), recipe, DeclaredInputs.Player,
+            () => ToolbeltUse.For(lk.Data, calc.Modifiers(w), Skill, w.ToolbeltOf(Skill), lk.Data.Get("FarmingRecipe", recipe)));
+
     public GrainBatch? Mill(WorldSnapshot world, string recipe) =>
-        _mill.GetOrAdd(world, recipe, DeclaredInputs.Player, () => lk.Data.Get("GrainMillRecipe", recipe) is { } r
+        _mill.GetOrAdd(RateInputs(world), recipe, DeclaredInputs.Player, () => lk.Data.Get("GrainMillRecipe", recipe) is { } r
             ? Farming.Mill(r, calc.Modifiers(world)) : null);
 
     private string Bonuses(WorldSnapshot world) =>
@@ -40,11 +85,11 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
     public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
     {
         bool water = world.Plots.TryGetValue(plot, out var p) && p.Watered;
-        return _cycles.GetOrAdd(world, $"farm:{recipe}|{compost}|{water}|{Bonuses(world)}", DeclaredInputs.Player,
+        return _cycles.GetOrAdd(RateInputs(world), $"farm:{recipe}|{compost}|{water}|{Bonuses(world)}", DeclaredInputs.Player,
             () => Compute(world, recipe, compost, water));
     }
 
-    // Single forecast, no changes to equipment or the player's other skills.
+    // One forecast, with charge consumption but no changes of loadout.
     // A pet plan can check thousands of plots before the next level change.
     public IFarmRates ForTraining() => new TrainingRates(this);
 
@@ -53,7 +98,26 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
         private readonly Dictionary<(int, string, string?, bool, string), FarmCycle?> _crops = [];
         private readonly Dictionary<(int, int, string), GrainBatch?> _batches = [];
         public string Skill => source.Skill;
-        private int Level(WorldSnapshot w) => ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value);
+        private readonly PassiveBelt _belt = new();
+        private readonly Dictionary<(int, string), IReadOnlyList<ToolUse>> _uses = [];
+
+        private int Level(WorldSnapshot w)
+        {
+            if (_belt.Changed(w, Skill))
+            {
+                _crops.Clear();
+                _batches.Clear();
+                _uses.Clear();
+            }
+            return ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value);
+        }
+
+        public IReadOnlyList<ToolUse> Tools(WorldSnapshot w, string recipe)
+        {
+            var key = (Level(w), recipe);
+            if (!_uses.TryGetValue(key, out var tools)) _uses[key] = tools = source.Tools(w, recipe);
+            return tools;
+        }
 
         public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
         {
@@ -127,25 +191,17 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
         private readonly Dictionary<(int, int), (double FoodHours, double MaintenanceHours, double Skip)> _timers = [];
         public string Skill => source.Skill;
         private readonly Dictionary<(int, int), IReadOnlyList<ToolUse>> _uses = [];
-        private ImmutableSortedDictionary<string, ToolSlot>? _belt;
+        private readonly PassiveBelt _belt = new();
         public int LandPriority(string id) => source.LandPriority(id);
         public EnclosureRepair? Repair(RanchingLandSave land) => source.Repair(land);
 
         private (int, int) Levels(WorldSnapshot w)
         {
-            // A smaller stack has the same modifiers and spend chance.
-            // PassiveTools reads the remaining quantity from the current snapshot.
-            var belt = w.Toolbelts.GetValueOrDefault(Skill);
-            if (!ReferenceEquals(belt, _belt))
+            if (_belt.Changed(w, Skill))
             {
-                if (belt is null || _belt is null || belt.Count != _belt.Count ||
-                    belt.Any(kv => _belt.GetValueOrDefault(kv.Key).Item != kv.Value.Item))
-                {
-                    _variants.Clear();
-                    _timers.Clear();
-                    _uses.Clear();
-                }
-                _belt = belt;
+                _variants.Clear();
+                _timers.Clear();
+                _uses.Clear();
             }
             return (ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value),
                 ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Farming.Entity).Value));

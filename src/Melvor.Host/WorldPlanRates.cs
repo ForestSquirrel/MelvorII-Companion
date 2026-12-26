@@ -66,6 +66,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         public ConcurrentDictionary<(string Levels, string Item), IReadOnlyList<PlanRecipe>> Recipes { get; } = new();
     }
 
+    private readonly ConcurrentDictionary<string, IReadOnlyList<PlanRecipe>> _outside = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Context> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<WorldSnapshot, string> _shapes = new();
     private sealed record LastLevels(WorldSnapshot World, string Key);
@@ -111,19 +112,20 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world)
     {
         if (Lists.Banned.Contains(itemId)) return [];
-        var context = ContextFor(world);
-        // An explicit outside source supplies whole copies at the instant
-        // the route needs them. It is never offered to automatic searches.
-        // The ordinary conversion event updates the example's inventory.
-        // SavedRates and observation have no source overrides.
+        // An outside order is independent of levels, stock and equipment.
+        // No source overrides are applied to SavedRates or observation.
         if (GetOutside(itemId))
-            return context.Recipes.GetOrAdd(("", itemId), static (key, host) =>
+        {
+            _first ??= world;
+            return _outside.GetOrAdd(itemId, static (item, host) =>
             {
-                string label = $"Get {host.ItemRef(key.Item).Name} outside the plan";
+                string label = $"Get {host.ItemRef(item).Name} outside the plan";
                 return [new PlanRecipe(Planner.BuySource, Outside, label,
-                    new Dictionary<string, double> { [key.Item] = 1 }, new Dictionary<string, double>(),
+                    new Dictionary<string, double> { [item] = 1 }, new Dictionary<string, double>(),
                     new Dictionary<string, double>(), true, null, null, new Dictionary<string, double>())];
             }, planner);
+        }
+        var context = ContextFor(world);
         return context.Recipes.GetOrAdd((SupplyLevels(world), itemId), static (key, state) =>
         {
             // The planner's per-setup recipe and row tables are mutable.
@@ -148,6 +150,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
     {
+        if (skillKey == ProductGoal.Inventory)
+        {
+            _first ??= world;
+            return [];
+        }
         if (WorldCombat.DropOf(skillKey) is { } drop)
             return Lists.Banned.Contains(drop) ? [] :
                 Allowed(For(world).DropRows(drop, LootProgress, Training.Cancellation));

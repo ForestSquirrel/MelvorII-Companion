@@ -81,7 +81,7 @@ internal sealed partial class WorldView
         if (run is null || !ranchTask && !training && sources?.Values.Any(SavedSupplies.IsSource) != true) return null;
         // Plots and the mill run together. Attribute the wait to one source
         // even when the mill alone earns the remaining Farming XP.
-        var farmWait = training && !run.Events.Any(e => e.Supply is not null && e.Event is not MillTimerFired)
+        var farmWait = training && !run.Events.Any(e => e.Supply is not null && e.Event is not (MillTimerFired or PlotGrown))
             ? SavedSupplies.Mill : SavedSupplies.Plots;
         var reports = new List<WorldPassiveDto>();
         foreach (var group in run.Events.Where(e => e.Supply is not null).GroupBy(e => e.Event switch
