@@ -178,6 +178,10 @@ public static class CombatTrainer
     private static List<TrainingSpot> Ranked(List<TrainingSpot> spots, int top) =>
         spots.OrderBy(s => s.Best.Run.DeathsPerHour > 0).ThenByDescending(s => s.XpPerHour).Take(top).ToList();
 
+    /// <summary>Repeat the same search with different supplies missing from the bank.</summary>
+    public static CombatOptimizer.SupplySearch ForSupplies(TrainingInput input, TrainingTarget target) =>
+        new(For(input, target, simulate: true));
+
     /// <summary>The training loadout search on one target (simulated), e.g. again with some items left out; null when none fights it.</summary>
     public static OptimizerCandidate? Best(TrainingInput input, TrainingTarget t, CancellationToken cancel) =>
         CombatOptimizer.Find(For(input, t, simulate: true), cancel).Best.FirstOrDefault();

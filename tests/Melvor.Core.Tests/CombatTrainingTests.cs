@@ -293,4 +293,46 @@ public class CombatTrainingTests
         Assert.False(CombatTrainer.Eligible(two, setup with { Imbuement = "Test:Imbuement" }));
         Assert.False(CombatTrainer.Eligible(two, setup with { Toolbelt = new Dictionary<string, string> { ["slot"] = item } }));
     }
+
+    [GameDataFact]
+    public void Repeated_supply_searches_match_independent_fights_as_spells_and_items_change()
+    {
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Hobgolbin")!;
+        var target = new TrainingTarget(enemy, data.Get("CombatArea", "MelvorBase:GolbinForest"), []);
+        const string fire = "MelvorBase:FireWand", air = "MelvorBase:AirWand", weapon = "MelvorBase:Weapon";
+        var tpl = Template(enemy, target.Area) with
+        {
+            FinalKills = 300,
+            Slots = [
+                new(weapon, weapon, [air, fire, "MelvorBase:IronSword"]),
+                new(CombatOptimizer.ImbuementKey, "imb", ["MelvorBase:BurnI", "MelvorBase:ScorchI"]),
+            ],
+            Spells = ["MelvorBase:AirStrike", "MelvorBase:FireStrike", "MelvorBase:AirBolt", "MelvorBase:FireBolt"],
+        };
+        var training = new TrainingInput(tpl, new TrainingObjective(["MelvorBase:Magic"]), [target]);
+        var search = CombatTrainer.ForSupplies(training, target);
+        var first = search.Best(null, default);
+        Assert.NotNull(first);
+        Assert.NotNull(first.Spell);
+        var opts = new System.Text.Json.JsonSerializerOptions
+        {
+            NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
+        };
+        string Dump(OptimizerCandidate? c) => System.Text.Json.JsonSerializer.Serialize(c, opts);
+        foreach (HashSet<string> missing in new HashSet<string>[]
+        {
+            ["MelvorBase:MindRune"], ["MelvorBase:ChaosRune"], ["MelvorBase:BodyRune"],
+            ["MelvorBase:AirRune"], ["MelvorBase:FireRune"], [fire], [air], [fire, air],
+            ["MelvorBase:ChaosRune", "MelvorBase:BodyRune"], [],
+        })
+        {
+            var restricted = training with { Template = CombatOptimizer.Without(tpl, missing) };
+            var expected = CombatTrainer.Best(restricted, target, default);
+            var actual = search.Best(missing, default);
+            Assert.Equal(Dump(expected), Dump(actual));
+        }
+        Assert.Throws<OperationCanceledException>(() => search.Best(null, new CancellationToken(true)));
+        Assert.Same(first.Run, search.Best(null, default)!.Run);
+    }
 }

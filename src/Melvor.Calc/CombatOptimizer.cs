@@ -110,6 +110,17 @@ public static class CombatOptimizer
     internal static bool IsGearKey(string key) => !key.StartsWith(ToolbeltPrefix) && !key.StartsWith(PrayerPrefix) && key != ImbuementKey;
     private static bool IsGear(string key) => IsGearKey(key);
 
+    // The slot search asks this for each candidate. Count the copies
+    // directly instead of rebuilding the equipped-items dictionary.
+    private static bool OutOfCopies(Dictionary<string, string> slots, string item, long copies)
+    {
+        if (copies <= 0) return true;
+        if (copies > slots.Count) return false;
+        foreach (var (slot, id) in slots)
+            if (id == item && IsGear(slot) && --copies == 0) return true;
+        return false;
+    }
+
     private static Dictionary<string, string> GearOf(Dictionary<string, string> st) => st.Where(kv => IsGear(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
     private static List<string> PrayersOf(Dictionary<string, string> st) => st.Where(kv => kv.Key.StartsWith(PrayerPrefix)).OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
     private static string? ImbOf(Dictionary<string, string> st) => st.GetValueOrDefault(ImbuementKey);
@@ -173,14 +184,70 @@ public static class CombatOptimizer
     private static readonly HashSet<string> SpawnCtx = [ModifierSet.ComponentKey(CombatFight.Entity, "Action")];
     private static readonly ModifierSet EmptyMods = new();
 
-    public static OptimizerResult Find(OptimizerInput input, CancellationToken cancel = default, Action<OptimizerProgress>? progress = null)
+    // A single enemy at one projected character state. A shortage of runes
+    // changes available spells and imbuements, but many weapon searches and
+    // simulated finalists are still identical. Never share across characters.
+    public sealed class SupplySearch
+    {
+        private readonly OptimizerInput _input;
+        private readonly HashSet<string> _gear;
+        private readonly Dictionary<string, Variants> _variants = new(StringComparer.Ordinal);
+
+        internal SupplySearch(OptimizerInput input)
+        {
+            _input = input;
+            _gear = input.Slots.Where(s => s.SlotId != ImbuementKey).SelectMany(s => s.Pool)
+                .Concat(input.Start.Values).Concat(input.Pinned.Values.OfType<string>()).ToHashSet(StringComparer.Ordinal);
+        }
+
+        public OptimizerCandidate? Best(IReadOnlySet<string>? exclude, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var allowed = exclude is { Count: > 0 } ? Without(_input, exclude) : _input;
+            // Group searches by changes to equipment, tools and pins. Without
+            // can also remove spells and imbuements indirectly via their runes.
+            // Spell selection and the imbuement pool are checked in ScreenCombo.
+            string removed = exclude is null ? "" : string.Join('\0', _gear.Where(exclude.Contains).Order(StringComparer.Ordinal));
+            Variants variants;
+            lock (_variants)
+            {
+                if (!_variants.TryGetValue(removed, out var saved))
+                {
+                    if (_variants.Count >= 4) _variants.Remove(_variants.Keys.First());
+                    _variants[removed] = saved = new();
+                }
+                variants = saved;
+            }
+            return Find(allowed, cancel, null, variants).Best.FirstOrDefault();
+        }
+    }
+
+    private readonly record struct ScreenKey(string? Weapon, string Stance, string? Spell, string? Imbuements, bool StartsImbued);
+    private readonly record struct FightKey(string Slots, string Stance, string? Spell, bool Full = false)
+    {
+        // Preserve slot identity and iteration order, including both rings.
+        public static FightKey Of(Dictionary<string, string> g, string stance, string? spell, bool full = false) =>
+            new(string.Join('\0', g.Select(p => p.Key + "\0" + p.Value)), stance, spell, full);
+    }
+
+    private sealed class Variants
+    {
+        public readonly ConcurrentDictionary<ScreenKey, ScreenResult> Screens = new();
+        public readonly ConcurrentDictionary<FightKey, double> Calibration = new();
+        public readonly ConcurrentDictionary<FightKey, OptimizerCandidate> Fights = new();
+    }
+
+    public static OptimizerResult Find(OptimizerInput input, CancellationToken cancel = default, Action<OptimizerProgress>? progress = null) =>
+        Find(input, cancel, progress, null);
+
+    private static OptimizerResult Find(OptimizerInput input, CancellationToken cancel, Action<OptimizerProgress>? progress, Variants? variants)
     {
         var pool = PreparedOptimizerPool.Build(input);
         var fight = PreparedFight.Build(input.Data, input.Enemy, input.Area, input.Mix);
         var opts = new OptimizerSearchOptions(input.Pinned, input.Start, input.Stance, input.Style,
             input.SlayerTask, input.SlayerTargets, input.Objective, input.Simulate, input.BigHitAt,
             input.StartStance, input.StartSpell, input.FinalKills, input.FinalTop, RecordHits: input.RecordHits, ExploreEvades: input.ExploreEvades);
-        return Find(pool, fight, opts, cancel, progress);
+        return Find(pool, fight, opts, cancel, progress, variants);
     }
 
     /// <summary>
@@ -321,7 +388,11 @@ public static class CombatOptimizer
     }
 
     public static OptimizerResult Find(PreparedOptimizerPool pool, PreparedFight fight, OptimizerSearchOptions opts,
-        CancellationToken cancel = default, Action<OptimizerProgress>? progress = null)
+        CancellationToken cancel = default, Action<OptimizerProgress>? progress = null) =>
+        Find(pool, fight, opts, cancel, progress, null);
+
+    private static OptimizerResult Find(PreparedOptimizerPool pool, PreparedFight fight, OptimizerSearchOptions opts,
+        CancellationToken cancel, Action<OptimizerProgress>? progress, Variants? variants)
     {
         var data = pool.Data;
         var meta = pool.Meta;
@@ -425,6 +496,9 @@ public static class CombatOptimizer
         int screened = 0;
         Dictionary<string, double>? dotPerSecond = null;
         int combosDone = 0;
+        var imbuementPool = pools.GetValueOrDefault(ImbuementKey);
+        var imbuements = variants is not null && imbuementPool is not null ? string.Join('\0', imbuementPool) : null;
+        bool startsImbued = start.TryGetValue(ImbuementKey, out var initial) && imbuementPool?.Contains(initial) == true;
 
         static double LightOf(ModifierSet m) => m.Entries.Sum(e => e.Name == "FlatLight" ? e.Value : e.Name == "FlatDarkness" ? -e.Value : 0);
         Dictionary<string, string>? lightSeed = null;
@@ -527,6 +601,12 @@ public static class CombatOptimizer
                 spell = spells[0];
                 for (int si = 1; si < spells.Count; si++) { double v = Score(gear, combo.Stance, spells[si], evades).Kph; if (v > best) { best = v; spell = spells[si]; } }
             }
+            // Spell selection above uses the current pool. Once selected,
+            // the first pass only needs that spell and any eligible imbuements.
+            // Recompute seeded improvements after recalibrating damage.
+            var screens = from is null && dotPerSecond is null && !evades ? variants?.Screens : null;
+            var key = new ScreenKey(combo.Weapon, combo.Stance, spell, magic ? imbuements : null, startsImbued);
+            if (screens is not null && screens.TryGetValue(key, out var previous)) return previous;
             var cur = Score(gear, combo.Stance, spell, evades);
             for (int pass = 0; pass < 2; pass++)
             {
@@ -544,7 +624,7 @@ public static class CombatOptimizer
                         {
                             if (wi?.RequiredAmmo is { } need2 && had is not null && pool.GetInfo(had)?.AmmoType == need2 && (id is null || pool.GetInfo(id)?.AmmoType != need2)) continue;
                             if (id is not null && (pool.GetInfo(id)?.Occupies.Contains(Weapon) ?? false)) continue;
-                            if (id is not null && pool.Copies is { } copies && GearOf(gear).Values.Count(v => v == id) >= copies.GetValueOrDefault(id, long.MaxValue)) continue;
+                            if (id is not null && pool.Copies is { } copies && OutOfCopies(gear, id, copies.GetValueOrDefault(id, long.MaxValue))) continue;
                         }
                         var trial = new Dictionary<string, string>(gear);
                         if (id is null) trial.Remove(slot); else trial[slot] = id;
@@ -555,7 +635,9 @@ public static class CombatOptimizer
                 }
                 if (!changed) break;
             }
-            return new ScreenResult(gear, combo.Stance, spell, cur.Kph, cur.Taken);
+            var result = new ScreenResult(gear, combo.Stance, spell, cur.Kph, cur.Taken);
+            screens?.TryAdd(key, result);
+            return result;
         }
 
         // Items whose damage the formulas can't see: combat effects (bleed, poison…), special attacks (their effects), reflect.
@@ -604,6 +686,8 @@ public static class CombatOptimizer
 
         double? CalibrationRun(Dictionary<string, string> g, string stance, string? spell)
         {
+            var key = variants is null ? default : FightKey.Of(g, stance, spell);
+            if (variants is not null && variants.Calibration.TryGetValue(key, out var known)) return known;
             try
             {
                 var worn = GearOf(g);
@@ -618,7 +702,9 @@ public static class CombatOptimizer
                 engine.Run(e => e.Tally.Kills >= 300, (long)(10 * CombatEngine.TicksPerHour));
                 var t = engine.Tally;
                 if (t.FightTicks == 0 || t.Kills == 0) return null;
-                return t.DamageDealt.Where(kv => kv.Key != "Attacks").Sum(kv => kv.Value) / (t.FightTicks / CombatEngine.TicksPerSecond);
+                double rate = t.DamageDealt.Where(kv => kv.Key != "Attacks").Sum(kv => kv.Value) / (t.FightTicks / CombatEngine.TicksPerSecond);
+                variants?.Calibration.TryAdd(key, rate);
+                return rate;
             }
             catch (Exception) { return null; }
         }
@@ -762,6 +848,9 @@ public static class CombatOptimizer
 
         OptimizerCandidate? SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f, bool full = false)
         {
+            var key = variants is null ? default : FightKey.Of(f.Gear, f.Stance, f.Spell, full);
+            if (variants is not null && variants.Fights.TryGetValue(key, out var known))
+                return known with { ScreenKillsPerHour = f.Kph };
             var worn = GearOf(f.Gear);
             var tb = ToolbeltOf(f.Gear);
             var l = new CombatLoadout(worn, f.Stance, f.Spell, PrayersOf(f.Gear), pool.Food, opts.SlayerTask, opts.SlayerTargets);
@@ -783,8 +872,11 @@ public static class CombatOptimizer
                     run = MeasureFinal(new CombatSetupInput(data, pool.Levels, l, mods, fight.PrimaryEnemy, fight.PrimaryArea, food, ImbOf(f.Gear),
                         Toolbelt: tb, BigHitAt: opts.BigHitAt), full ? opts.FinalKills : 150, full && opts.RecordHits);
                 double ammo = worn.Values.Where(id => pool.GetInfo(id)?.AmmoType is not null).Sum(id => run.UsedPerHour.GetValueOrDefault(id));
-                if (run.CantAttack is null)
-                    return new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id, f.Stance, f.Spell, run, f.Kph, ammo, parts);
+                if (run.CantAttack is not null) return null;
+                var candidate = new OptimizerCandidate(worn, tb, l.Prayers, CombatFight.ActiveImbuement(data, l, ImbOf(f.Gear))?.Id,
+                    f.Stance, f.Spell, run, f.Kph, ammo, parts);
+                variants?.Fights.TryAdd(key, candidate);
+                return candidate;
             }
             catch (Exception) { }
             return null;

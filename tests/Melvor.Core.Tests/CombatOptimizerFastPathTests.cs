@@ -1010,4 +1010,37 @@ public class CombatOptimizerFastPathTests
         Assert.True(trained.Spots[0].XpPerHour >= trained.Spots[1].XpPerHour);
         Assert.True(trained.Skipped > 0);
     }
+
+    [Fact]
+    public void Indexed_totals_preserve_the_original_global_and_local_order_after_appends()
+    {
+        var m = new ModifierSet();
+        var context = new HashSet<string> { "player" };
+        var other = new HashSet<string> { "target" };
+        var expected = new List<ModifierEntry>();
+        var skipped = new List<ModifierEntry>();
+        m.WarmIndex();
+        Assert.Empty(m.Query("character", "damage", context).Counted);
+        for (int i = 0; i < 128; i++)
+        {
+            bool global = i % 4 == 0;
+            bool damage = global || i % 2 == 1;
+            var value = (i % 5) switch { 0 => 1e17, 1 => .25, 2 => -1e17, _ => 1.5 };
+            var entry = new ModifierEntry(new ModifierSource("gear", i.ToString()), global ? null : "character",
+                global ? "all" : damage ? "damage" : "other" + i, i % 3 == 0 ? other : context, value,
+                global, null, i % 7 == 0 ? "not met" : null);
+            m.AddRange([entry]);
+            if (global || damage && i % 3 != 0) (entry.Unevaluated is null ? expected : skipped).Add(entry);
+            if (i is not (0 or 1 or 5 or 63 or 64 or 100 or 127)) continue;
+            var result = m.Query("character", "damage", context, "all");
+            Assert.Equal(expected, result.Counted);
+            Assert.Equal(skipped, result.Skipped);
+            double sum = expected.Aggregate(0d, (acc, e) => acc + e.Value);
+            Assert.Equal(sum, result.Total);
+            Assert.Equal(sum, m.QueryTotal("character", "damage", context, null, "all"));
+            Assert.Equal(expected.Where(e => !e.IsGlobal), m.Query("character", "damage", context).Counted);
+            Assert.Equal(expected.Where(e => e.IsGlobal), m.Query("absent", "name", context, "all").Counted);
+            Assert.Equal(0, m.QueryTotal("absent", "name", context));
+        }
+    }
 }

@@ -289,12 +289,11 @@ public sealed class ModifierSet
         var skipped = new List<ModifierEntry>();
         // Only the entries of this stat and the global ones, in the order they were added (so the sum is the same).
         var ix = StatIndex();
-        int[] stat = ix.ByStat.TryGetValue((statsType, name), out var found) ? found : [];
-        int[] globals = globalGroups.Length > 0 ? ix.Globals : [];
-        int a = 0, b = 0;
-        while (a < stat.Length || b < globals.Length)
+        int stat = ix.ByStat.GetValueOrDefault((statsType, name), ix.Count);
+        int globals = globalGroups.Length > 0 ? ix.Globals : ix.Count;
+        while (stat < ix.Count || globals < ix.Count)
         {
-            int i = b >= globals.Length || (a < stat.Length && stat[a] < globals[b]) ? stat[a++] : globals[b++];
+            int i = ix.Pop(ref stat, ref globals);
             var e = _entries[i];
             bool applies = e.IsGlobal
                 ? globalGroups.Contains(e.Name)
@@ -331,13 +330,12 @@ public sealed class ModifierSet
             return sum;
         }
         ix = StatIndex();
-        int[] stat = ix.ByStat.TryGetValue((statsType, name), out var found) ? found : [];
-        int[] globals = globalGroup is not null ? ix.Globals : [];
+        int stat = ix.ByStat.GetValueOrDefault((statsType, name), ix.Count);
+        int globals = globalGroup is not null ? ix.Globals : ix.Count;
         double total = 0;
-        int a = 0, b = 0;
-        while (a < stat.Length || b < globals.Length)
+        while (stat < ix.Count || globals < ix.Count)
         {
-            int i = b >= globals.Length || (a < stat.Length && stat[a] < globals[b]) ? stat[a++] : globals[b++];
+            int i = ix.Pop(ref stat, ref globals);
             var e = _entries[i];
             if (e.Unevaluated is not null) continue;
             bool applies = e.IsGlobal
@@ -361,26 +359,48 @@ public sealed class ModifierSet
         return true;
     }
 
-    /// <summary>Entry positions by (StatsType, Name), and the global entries' positions. Entries are only ever appended: rebuilt when the count changed.</summary>
-    private sealed record EntryIndex(int Count, Dictionary<(string?, string), int[]> ByStat, int[] Globals);
+    // Each entry belongs to exactly one chain. Following the links from a
+    // head visits entries in insertion order. Count is the end of every chain.
+    // Avoid allocating a separate list and array per stat in each short-lived
+    // set made by the combat optimizer.
+    private sealed record EntryIndex(int[] Next, Dictionary<(string?, string), int> ByStat, int Globals)
+    {
+        public int Count => Next.Length;
+
+        public int Pop(ref int stat, ref int global)
+        {
+            int pos = Math.Min(stat, global);
+            if (pos == stat) stat = Next[pos];
+            else global = Next[pos];
+            return pos;
+        }
+    }
+
     private EntryIndex? _index;
 
     private EntryIndex StatIndex()
     {
         var ix = Volatile.Read(ref _index);
-        if (ix is not null && ix.Count == _entries.Count) return ix;
-        var lists = new Dictionary<(string?, string), List<int>>();
-        var globals = new List<int>();
-        for (int i = 0; i < _entries.Count; i++)
+        int count = _entries.Count;
+        if (ix is not null && ix.Count == count) return ix;
+        var byStat = new Dictionary<(string?, string), int>(Math.Min(count, 32));
+        var next = new int[count];
+        int globals = count;
+        for (int i = count - 1; i >= 0; i--)
         {
             var e = _entries[i];
-            if (e.IsGlobal) { globals.Add(i); continue; }
-            if (!lists.TryGetValue((e.StatsType, e.Name), out var l)) lists[(e.StatsType, e.Name)] = l = [];
-            l.Add(i);
+            if (e.IsGlobal)
+            {
+                next[i] = globals;
+                globals = i;
+                continue;
+            }
+            ref int head = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
+                byStat, (e.StatsType, e.Name), out bool found);
+            next[i] = found ? head : count;
+            head = i;
         }
-        var byStat = new Dictionary<(string?, string), int[]>(lists.Count);
-        foreach (var (k, v) in lists) byStat[k] = v.ToArray();
-        ix = new EntryIndex(_entries.Count, byStat, globals.ToArray());
+        ix = new EntryIndex(next, byStat, globals);
         Volatile.Write(ref _index, ix);
         return ix;
     }
