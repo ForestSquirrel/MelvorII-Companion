@@ -133,12 +133,6 @@ public class FormatTests
     private static byte[] SyntheticAgilitySave(string? course, string? path,
         IReadOnlyList<(string Course, string Path, string Obstacle, bool Shortcut)>? obstacles = null)
     {
-        static byte[] Region(Action<BinaryWriter> body)
-        {
-            var ms = new MemoryStream();
-            body(new BinaryWriter(ms, Encoding.UTF8));
-            return ms.ToArray();
-        }
         byte[] action = Region(w =>
         {
             w.Write(true);                       // ActionComponent.IsStarted
@@ -179,18 +173,32 @@ public class FormatTests
             }
             w.Write(new byte[24]);               // action timer (not read here)
         });
-        byte[] agilityEntity = Region(w =>
+        return SyntheticActionSave("Agility", course is null ? "" : "Climb 3", action, 31);
+    }
+
+    private static byte[] Region(Action<BinaryWriter> body)
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms, Encoding.UTF8);
+        body(writer);
+        return ms.ToArray();
+    }
+
+    private static byte[] SyntheticActionSave(string skill, string name, byte[] action, int version)
+    {
+        byte[] entity = Region(w =>
         {
             w.Write(1); w.Write("Action"); w.Write(action.Length); w.Write(action);
         });
         byte[] raw = Region(w =>
         {
-            w.Write(31);
+            w.Write(version);
             w.Write(Guid.NewGuid().ToByteArray()); w.Write("Tester"); w.Write("Standard");
             w.Write(new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc).ToBinary());
-            w.Write("Agility"); w.Write(""); w.Write(course is null ? "" : "Climb 3"); w.Write("");
-            w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
-            w.Write(1); w.Write("MelvorBase:Agility"); w.Write(agilityEntity.Length); w.Write(agilityEntity);
+            w.Write(skill); w.Write(""); w.Write(name); w.Write("");
+            w.Write(42); w.Write(1000L); w.Write(5L);
+            if (version >= SaveFile.VersionAlpha0_11_0) w.Write(false);
+            w.Write(1); w.Write("MelvorBase:" + skill); w.Write(entity.Length); w.Write(entity);
             w.Write(new byte[16]); // trailing global state, ignored
         });
         var outMs = new MemoryStream();
@@ -198,6 +206,48 @@ public class FormatTests
         brotli.Write(raw);
         brotli.Flush(); // like the game: flushed, never disposed, so no end marker
         return outMs.ToArray();
+    }
+
+    internal static byte[] SyntheticHunt(bool started, bool trapless, bool bait, bool autoSwap, int version = 34)
+    {
+        byte[] animal = Region(w =>
+        {
+            w.Write(8); w.Write(2); w.Write(5);
+            w.Write(!trapless);
+            if (!trapless) w.Write("MelvorBase:BasicSnare");
+            w.Write(true); w.Write(true); w.Write("T:Species");
+            w.Write(1); w.Write(bait); w.Write(5);
+            if (version >= 15) w.Write(false);
+            if (version >= 16) { w.Write(2); w.Write(trapless); }
+        });
+        byte[] action = Region(w =>
+        {
+            w.Write(started);
+            w.Write(false); w.Write(1); w.Write(6); w.Write(3);
+            w.Write(2);
+            w.Write("T:Other"); w.Write(1); w.Write(false);
+            w.Write("MelvorBase:WildChicken"); w.Write(animal.Length); w.Write(animal);
+            w.Write(true);
+            w.Write(true); w.Write("T:Other");
+            w.Write(true); w.Write("MelvorBase:WildChicken");
+            w.Write(true); w.Write("T:Location");
+            if (version >= 16) w.Write(autoSwap);
+        });
+        return SyntheticActionSave("Hunting", "Wild Chicken", action, version);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, 34)]
+    [InlineData(false, true, true, 34)]
+    [InlineData(false, true, true, 16)]
+    [InlineData(false, true, true, 15)]
+    [InlineData(false, false, true, 14)]
+    public void The_hunt_reads_the_active_animal_not_the_selected_one(bool trapless, bool bait, bool autoSwap, int version)
+    {
+        HuntingActivity? Read(bool started) =>
+            SaveFile.Parse(SaveFile.Decompress(SyntheticHunt(started, trapless, bait, autoSwap, version))).ReadHuntingActivity();
+        Assert.Null(Read(false));
+        Assert.Equal(new HuntingActivity("MelvorBase:WildChicken", trapless ? null : "MelvorBase:BasicSnare", bait, trapless, autoSwap), Read(true));
     }
 
     [Fact]

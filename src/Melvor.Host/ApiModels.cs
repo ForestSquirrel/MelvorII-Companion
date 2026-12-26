@@ -429,7 +429,9 @@ public sealed record MasteryTaskDto(
     /// <summary>Eligible enemies that drop an item the save has never found.</summary>
     int EnemiesWithUnfound = 0,
     /// <summary>All that's left is equipping an item the bank holds, but you can't equip it yet: what it needs ("Defence level 60").</summary>
-    string? EquipNeeds = null);
+    string? EquipNeeds = null,
+    /// <summary>Next steps mode for an unfinished task with a supported goal.</summary>
+    string? WorldMode = null);
 
 /// <summary>A mastery guild rank: how many points it needs, whether it is reached, and its rewards.</summary>
 public sealed record MasteryRankDto(

@@ -64,8 +64,50 @@ public static class ProgressReader
 /// <summary>Unlocked astrology nodes of one constellation.</summary>
 public sealed record ConstellationNodes(IReadOnlyList<string> Minor, IReadOnlyList<string> Major, double Knowledge = 0);
 
+/// <summary>ActiveHuntingAnimal and the component's automatic trap replacement switch.</summary>
+public sealed record HuntingActivity(string Animal, string? Trap, bool UseBait, bool Trapless, bool AutoSwap);
+
 public static class MoreProgressReader
 {
+    /// <summary>
+    /// HuntingActionComponent.ReadFrom stores a separate setup per animal. The selected animal
+    /// can differ from the one already being hunted. An idle component has no replay activity.
+    /// </summary>
+    public static HuntingActivity? ReadHuntingActivity(this SaveFile save)
+    {
+        const string entity = "MelvorBase:Hunting";
+        if (!save.HasComponent(entity, "Action")) return null;
+        using var r = save.OpenComponent(entity, "Action");
+        if (!r.ReadBoolean()) return null; // ActionComponent.IsStarted
+        r.ReadBoolean(); r.ReadInt32(); r.ReadInt32(); r.ReadInt32(); // TickTimer
+        int count = r.ReadInt32();
+        var animals = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        for (int i = 0; i < count; i++)
+        {
+            string id = r.ReadString();
+            animals[id] = r.ReadBytes(r.ReadInt32());
+        }
+        r.ReadBoolean(); // allow surveying products
+        if (r.ReadBoolean()) r.ReadString(); // selected
+        if (!r.ReadBoolean()) return null;
+        string current = r.ReadString();
+        if (!animals.TryGetValue(current, out var bytes)) return null;
+        if (r.ReadBoolean()) r.ReadString(); // location
+        const int baitConsumedVersion = 15, traplessVersion = 16; // Alpha0_8_3, Alpha0_9_0
+        bool swap = save.Version < traplessVersion || r.ReadBoolean();
+        using var animal = new BinaryReader(new MemoryStream(bytes), Encoding.UTF8);
+        animal.ReadInt32(); animal.ReadInt32(); animal.ReadInt32(); // tracks, current step, required steps
+        string? trap = animal.ReadBoolean() ? animal.ReadString() : null;
+        animal.ReadBoolean(); // species set
+        if (animal.ReadBoolean()) animal.ReadString();
+        animal.ReadInt32(); // HuntState
+        bool bait = animal.ReadBoolean();
+        animal.ReadInt32(); // survey failures
+        if (save.Version >= baitConsumedVersion) animal.ReadBoolean();
+        if (save.Version >= traplessVersion) animal.ReadInt32(); // trap failures
+        return new HuntingActivity(current, trap, bait, save.Version >= traplessVersion && animal.ReadBoolean(), swap);
+    }
+
     /// <summary>Unlocked pets: every skill's Pets component, count × { pet, region { bool unlocked, … } }.</summary>
     public static HashSet<string> ReadUnlockedPets(this SaveFile save)
     {

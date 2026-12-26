@@ -36,16 +36,40 @@ public static class Agility
     public const string Entity = "MelvorBase:Agility";
     private const string StatsType = "MelvorBase:Agility";
 
+    // ActiveAgilityObstacle.UpdateTechniqueDifficultyModifiers checks every technique, including
+    // those that don't train on this path. Preserve the game's registration and summation order.
+    private static ModifierSet DifficultyBonuses(GameData data, ModifierSet mods, IReadOnlyDictionary<string, double> xp, double difficulty)
+    {
+        var result = mods;
+        foreach (var other in data.OfType("AgilityTechnique"))
+        {
+            int cap = (int)Math.Max(1, ActionCtx.Num(other.Json, "LevelCap"));
+            int level = Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(xp.GetValueOrDefault(GameData.Qualify("MelvorBase", other.Id)), cap);
+            if (level < difficulty || !other.Json.TryGetProperty("DifficultyMetBonuses", out var dm) || dm.ValueKind != JsonValueKind.Array) continue;
+            if (ReferenceEquals(result, mods)) { result = new ModifierSet(); result.AddEntries(mods); }
+            result.Add(new ModifierSource("Technique", $"{other.DisplayName} {level} ≥ difficulty {difficulty:0}"), dm);
+        }
+        return result;
+    }
+
     public static IReadOnlyList<AgilityResult> All(GameData data, Skills skills, ModifierSet mods, int level,
-        IReadOnlyDictionary<string, double> techniqueXp, IReadOnlySet<(string Path, string Obstacle)>? shortcuts = null) =>
-        data.OfType("AgilityCourse")
+        IReadOnlyDictionary<string, double> techniqueXp, IReadOnlySet<(string Path, string Obstacle)>? shortcuts = null)
+    {
+        var bonuses = new Dictionary<double, ModifierSet>();
+        return data.OfType("AgilityCourse")
             .SelectMany(c => (c.Json.TryGetProperty("Paths", out var ps) && ps.ValueKind == JsonValueKind.Array ? ps.EnumerateArray() : default)
                 .Select(p => p.GetString()).OfType<string>().Select(pid => data.Get("AgilityCoursePath", pid)).OfType<GameObject>()
-                .Select(p => Calculate(data, c, p, mods, level, techniqueXp, shortcuts)))
+                .Select(p => Calculate(data, c, p, mods, level, techniqueXp, shortcuts, bonuses)))
             .OrderBy(r => r.LevelRequired).ThenBy(r => r.Name).ToList();
+    }
 
     public static AgilityResult Calculate(GameData data, GameObject course, GameObject path, ModifierSet mods, int level,
-        IReadOnlyDictionary<string, double> techniqueXp, IReadOnlySet<(string Path, string Obstacle)>? shortcuts = null)
+        IReadOnlyDictionary<string, double> techniqueXp, IReadOnlySet<(string Path, string Obstacle)>? shortcuts = null) =>
+        Calculate(data, course, path, mods, level, techniqueXp, shortcuts, []);
+
+    private static AgilityResult Calculate(GameData data, GameObject course, GameObject path, ModifierSet mods, int level,
+        IReadOnlyDictionary<string, double> techniqueXp, IReadOnlySet<(string Path, string Obstacle)>? shortcuts,
+        Dictionary<double, ModifierSet> bonuses)
     {
         string? location = ActionCtx.Str(course.Json, "Location");
         var pa = new ActionCtx(mods, Entity, StatsType, "Action", ("Course", course.Id), ("Location", location), ("Path", path.Id));
@@ -68,34 +92,26 @@ public static class Agility
             // Difficulty first (it decides whether the technique's bonuses apply to this obstacle).
             var baseCtx = new ActionCtx(mods, Entity, StatsType, "Action", ("Course", course.Id), ("Location", location), ("Path", path.Id),
                 ("Obstacle", o.Id), ("Technique", technique));
-            double difficulty = Math.Max(0, ActionCtx.Num(j, "Difficulty") + baseCtx.Q("FlatObstacleDifficulty").Total);
-            // Every technique whose level reaches this obstacle's difficulty adds its DifficultyMetBonuses
-            // here (ActiveAgilityObstacle.UpdateTechniqueDifficultyModifiers), not only the obstacle's own technique.
-            var omods = mods;
-            foreach (var other in data.OfType("AgilityTechnique"))
-            {
-                int cap2 = (int)Math.Max(1, ActionCtx.Num(other.Json, "LevelCap"));
-                int lvl2 = Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(techniqueXp.GetValueOrDefault(other.Id.Contains(':') ? other.Id : "MelvorBase:" + other.Id), cap2);
-                if (lvl2 < difficulty || !other.Json.TryGetProperty("DifficultyMetBonuses", out var dm) || dm.ValueKind != JsonValueKind.Array) continue;
-                if (ReferenceEquals(omods, mods)) { omods = new ModifierSet(); omods.AddEntries(mods); }
-                omods.Add(new ModifierSource("Technique", $"{other.DisplayName} {lvl2} ≥ difficulty {difficulty:0}"), dm);
-            }
-            var a = new ActionCtx(omods, Entity, StatsType, "Action", ("Course", course.Id), ("Location", location), ("Path", path.Id),
-                ("Obstacle", o.Id), ("Technique", technique));
+            double difficulty = Math.Max(0, ActionCtx.Num(j, "Difficulty") + mods.QueryTotal(StatsType, "FlatObstacleDifficulty", baseCtx.Context));
+            // All paths here share the same gear and technique levels. Only difficulty determines which
+            // bonus entries to add. The obstacle's own context still filters every query on those entries.
+            if (!bonuses.TryGetValue(difficulty, out var omods))
+                bonuses[difficulty] = omods = DifficultyBonuses(data, mods, techniqueXp, difficulty);
+            double Stat(string name, string? global = null) => omods.QueryTotal(StatsType, name, baseCtx.Context, null, global);
             bool trap = j.TryGetProperty("IsTrap", out var it) && it.ValueKind == JsonValueKind.True;
             // A shortcut completes the obstacle on arrival: certain success, no interval (StartNextObstacle, GetTotalInterval).
             bool shortcut = shortcuts?.Contains((path.Id, o.Id)) == true;
-            double p = shortcut ? 1 : trap ? Math.Clamp(0.8 + a.Q("FlatTrapSuccessChance").Total, 0, 0.95)
+            double p = shortcut ? 1 : trap ? Math.Clamp(0.8 + Stat("FlatTrapSuccessChance"), 0, 0.95)
                 : technique is null ? 0.6
                 : Math.Max(0, difficulty - tl + 1) is var d && d > 0 ? Math.Clamp(Math.Pow(0.95, d / 2), 0, 1) : 1;
-            double t = shortcut ? 0 : Math.Floor((ActionCtx.Num(j, "BaseInterval") + a.Q("FlatInterval", "GlobalFlatActionInterval").Total)
-                * (1 + a.Q("PercentInterval", "GlobalPercentActionInterval").Total));
-            double dmg = Math.Max(1, Math.Floor(ActionCtx.Num(j, "Damage") * (1 + a.Q("PercentDamageTaken").Total)));
-            double avoid = Math.Clamp(a.Q("AvoidDamageChance").Total, 0, 1);
+            double t = shortcut ? 0 : Math.Floor((ActionCtx.Num(j, "BaseInterval") + Stat("FlatInterval", "GlobalFlatActionInterval"))
+                * (1 + Stat("PercentInterval", "GlobalPercentActionInterval")));
+            double dmg = Math.Max(1, Math.Floor(ActionCtx.Num(j, "Damage") * (1 + Stat("PercentDamageTaken"))));
+            double avoid = Math.Clamp(Stat("AvoidDamageChance"), 0, 1);
             // DamagePlayer rolls uniformly from 1 through GetDamage. The
             // maximum belongs in the risk check, the mean in the food rate.
-            obstacles.Add((o, p, t, Math.Clamp(a.Q("SkipObstacleChance").Total, 0, 1), Math.Clamp(a.Q("RepeatFailedObstacleChance").Total, 0, 1),
-                (1 + dmg) / 2 * (1 - avoid), a.Q("KeepObstacleRewardOnFail").Total, ObstacleReward(a, baseRewards),
+            obstacles.Add((o, p, t, Math.Clamp(Stat("SkipObstacleChance"), 0, 1), Math.Clamp(Stat("RepeatFailedObstacleChance"), 0, 1),
+                (1 + dmg) / 2 * (1 - avoid), Stat("KeepObstacleRewardOnFail"), ObstacleReward(omods, baseCtx.Context, baseRewards),
                 new AgilityObstacleResult(o.Id, o.DisplayName ?? o.Id, tech?.DisplayName, tl, difficulty, p, t, dmg, shortcut)));
         }
 
@@ -254,11 +270,14 @@ public static class Agility
     /// RollNewObstacleReward walks the rewards by ascending chance without a break, so any hit (total chance)
     /// ends on the last, highest-chance entry.
     /// </summary>
-    private static (string Item, double Chance, int Qty)? ObstacleReward(ActionCtx a, IReadOnlyList<(string Item, double Chance, double Qty)> baseRewards)
+    private static (string Item, double Chance, int Qty)? ObstacleReward(ModifierSet mods, IReadOnlySet<string> context,
+        IReadOnlyList<(string Item, double Chance, double Qty)> baseRewards)
     {
         if (baseRewards.Count == 0) return null;
-        double flatC = a.Q("FlatObstacleRewardChance").Total, incC = a.Q("IncreasedObstacleRewardChance").Total;
-        double flatQ = a.Q("FlatObstacleRewardQuantity").Total, pctQ = a.Q("PercentObstacleRewardQuantity").Total;
+        double flatC = mods.QueryTotal(StatsType, "FlatObstacleRewardChance", context);
+        double incC = mods.QueryTotal(StatsType, "IncreasedObstacleRewardChance", context);
+        double flatQ = mods.QueryTotal(StatsType, "FlatObstacleRewardQuantity", context);
+        double pctQ = mods.QueryTotal(StatsType, "PercentObstacleRewardQuantity", context);
         var list = baseRewards.Select(x => (x.Item, Chance: Math.Clamp((x.Chance + flatC) * (1 + incC), 0, 1),
             Qty: Math.Max(1, (int)((x.Qty + flatQ) * (1 + pctQ))))).OrderBy(x => x.Chance).ToList();
         var last = list[^1];

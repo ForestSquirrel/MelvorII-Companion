@@ -5486,6 +5486,8 @@ button.sync-badge:focus-visible,
   opacity: 0.5;
 }
 
+.mastery-task-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+
 .mastery-task--ready {
   border-color: rgba(87, 201, 139, 0.6);
   background: rgba(87, 201, 139, 0.08);
@@ -9014,6 +9016,9 @@ button.sync-badge:focus-visible,
 .next-guild-label { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0.4rem; margin-bottom: 0.15rem; }
 .next-guild-label span { margin-left: auto; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
 .next-guild-progress .planner-hint { margin: 0.15rem 0 0; }
+.next-task-summary { max-width: 46rem; margin-block: 0.75rem 0.4rem; font-size: 0.88rem; }
+.next-task-summary progress { display: block; width: 100%; height: 0.48rem; margin-block: 0.25rem 0.5rem; accent-color: var(--accent); }
+.next-task-summary .planner-hint { margin: 0; }
 .next-slayer .next-guild-task { flex: 1 1 16rem; max-width: 24rem; }
 .next-slayer .ui-select { min-width: 11rem; }
 .next-slayer > .planner-hint { flex-basis: 100%; margin: 0; }

@@ -394,6 +394,28 @@ public class SkillCalcTests
     }
 
     [GameDataFact]
+    public void Sharing_technique_modifiers_keeps_each_obstacles_context_and_the_next_tables_levels_separate()
+    {
+        var data = TestEnv.Data;
+        var skills = new Melvor.Core.Data.Skills(data, TestEnv.Index);
+        const string first = "MelvorBase:Climb1SimpleObstacle2", other = "MelvorBase:Jump1SimpleObstacle1";
+        var mods = new ModifierSet();
+        mods.AddRange([new ModifierEntry(new("Test", "Obstacle only"), Agility.Entity, "FlatInterval",
+            new HashSet<string> { "Obstacle=" + first }, 1000, false, null, null)]);
+        var xp = new Dictionary<string, double> { ["MelvorBase:Evading"] = MoreProgressReader.TechniqueXpFor(3) };
+        var trained = Agility.All(data, skills, mods, 99, xp).SelectMany(r => r.Obstacles).ToDictionary(o => o.Id);
+        var plain = Agility.All(data, skills, new ModifierSet(), 99, xp).SelectMany(r => r.Obstacles).ToDictionary(o => o.Id);
+        Assert.Equal(3, trained[first].Difficulty);
+        Assert.Equal(trained[first].Difficulty, trained[other].Difficulty);
+        Assert.Equal(plain[first].IntervalMs + 920, trained[first].IntervalMs);
+        Assert.Equal(plain[other].IntervalMs, trained[other].IntervalMs);
+        xp.Clear();
+        var untrained = Agility.All(data, skills, mods, 99, xp).SelectMany(r => r.Obstacles).ToDictionary(o => o.Id);
+        Assert.True(untrained[other].IntervalMs > trained[other].IntervalMs);
+        Assert.Single(mods.Entries);
+    }
+
+    [GameDataFact]
     public void Agility_obstacle_rewards_use_each_obstacles_technique_bonuses()
     {
         var course = TestEnv.Data.Get("AgilityCourse", "MelvorBase:Climb1")!;

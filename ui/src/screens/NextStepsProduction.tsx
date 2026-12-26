@@ -94,6 +94,7 @@ export function ItemInputs({ value, onChange, scratch }: {
 
 export function productTitle(goal: WorldProduction, progress = false): string {
   const count = `${progress ? `${formatNumber(goal.done)} / ` : ""}${formatNumber(goal.target)}`;
+  if (goal.guild) return `${goal.guild.skill.name} · ${goal.guild.label}${progress ? ` · ${count} ${goal.guild.unit}` : ""}`;
   if (goal.item) return `${goal.fromScratch ? "Gain" : "Have"} ${count} × ${goal.name}`;
   if (progress) return `${goal.name} · ${goal.trackingNote ? "about " : ""}${count} actions`;
   return `${count} × ${goal.name}`;
@@ -112,15 +113,21 @@ function quantities(items: PlanQuantity[]) {
   return items.map(({ item, quantity }) => `${quantity < 0.01 ? "<0.01" : formatNumber(Number(quantity.toFixed(2)))} × ${item.name}`).join(", ");
 }
 
-export function ProductionDetails({ step }: { step: WorldProductionStep }) {
+export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProductionStep; unit?: string }) {
   const unit = step.conversion ? "use" : "action";
-  const label = `${step.main ? "Goal" : "Supplies"} · ${formatNumber(step.actions)} ${unit}${step.actions === 1 ? "" : "s"}`;
+  const xp = taskUnit === "levels" || taskUnit === "techniques";
+  const techniques = step.techniqueCredit;
+  const credit = step.taskProgress != null && step.taskProgress > 0
+    ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : taskUnit ?? "credit"}` : "";
+  const label = `${step.main ? "Goal" : "Supplies"} · ${formatNumber(step.actions)} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
-  if (!rolled && !step.products.length && !step.supplies.length) return <div className="planner-hint">{label}</div>;
+  if (!techniques?.length && !rolled && !step.products.length && !step.supplies.length) return <div className="planner-hint">{label}</div>;
   return (
     <details className="next-loot" data-help="next.materials">
-      <summary>{label} · Materials</summary>
+      <summary>{label} · {techniques?.length ? "Technique XP & materials" : "Materials"}</summary>
+      {!!techniques?.length && <div><strong>Toward the task</strong> {techniques.map(({ item, quantity }) =>
+        `${item.name} +${formatNumber(Number(quantity.toFixed(2)))} XP`).join(", ")}</div>}
       {!!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
       {rolled && <div><strong>In this example</strong> {formatNumber(step.products.find((q) => q.item.id === rolled.id)?.quantity ?? 0)} × {rolled.name}</div>}
       {!!expected.length && <div><strong>Expected output</strong> {quantities(expected)}</div>}

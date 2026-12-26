@@ -218,6 +218,9 @@ public sealed record Stuck(string Why) : WorldEvent
 /// <summary>What a run of one skill stops on (the planner's <c>Stop</c>).</summary>
 public abstract record WorldGoal
 {
+    /// <summary>A named skilling task whose absolute progress comes from each save.</summary>
+    public GuildWork? Work { get; init; }
+
     /// <summary>A skill (entity) reaches an XP total.</summary>
     public sealed record Xp(string Skill, double Total) : WorldGoal;
     /// <summary>An Agility technique reaches an XP total.</summary>
@@ -226,6 +229,8 @@ public abstract record WorldGoal
     public sealed record Actions(double Count) : WorldGoal
     {
         public IReadOnlySet<string>? RowIds { get; init; }
+
+        internal double Rate(PlanRow row) => Work?.Rate(row) ?? row.ActionsPerHour;
     }
     /// <summary>Additional kills, HP damage, qualifying hits or evades in the requested fights.</summary>
     public sealed record Combat(CombatTarget Target, GuildTaskCounter? GuildTask = null) : WorldGoal
@@ -247,14 +252,18 @@ public abstract record WorldGoal
         ProductGoal { Recipe: not null } => [],
         ProductGoal g => [.. rates.Rows(world, key).Where(r => r.Gives.GetValueOrDefault(g.Item) > 0)],
         Actions { RowIds: { } ids } => [.. rates.Rows(world, key).Where(r => ids.Contains(r.RowId))],
+        Technique { Work: { } work } => [.. rates.Rows(world, key).Where(r => work.Rate(r) > 0)],
+        TechniqueSet set => set.Paths(world, rates.Rows(world, key)),
         _ => rates.Rows(world, key),
     };
 
     /// <summary>A short name for <see cref="GoalReached"/>.</summary>
     public string Name => this switch
     {
+        { Work: { } task } => $"guild:{task.Id}",
         Xp x => $"xp:{x.Skill}",
         Technique t => $"technique:{t.Id}",
+        TechniqueSet => "techniques",
         Actions => "actions",
         Combat c => c.Target.Measure,
         SlayerGoal s => s.Key,

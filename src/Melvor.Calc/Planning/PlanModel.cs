@@ -191,6 +191,10 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     [System.Text.Json.Serialization.JsonIgnore]
     public ThievingStats? Thieving { get; init; }
 
+    /// <summary>Qualifying rates for skill-specific Mastery Guild goals.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public World.GuildEvents? Guild { get; init; }
+
     /// <summary>Knowledge earned by studying this constellation.</summary>
     public double KnowledgePerHour { get; init; }
 }

@@ -582,19 +582,29 @@ public class WorldViewTests(ITestOutputHelper output)
         }
     }
 
+    private static SaveWatcher SyntheticPlanner(out PlannerView planner)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, FormatTests.SyntheticSave());
+            var watch = new SaveWatcher(() => path, TimeSpan.FromHours(1));
+            try
+            {
+                Assert.True(SpinWait.SpinUntil(() => { watch.Poll(); return watch.Current is not null; }, TimeSpan.FromSeconds(5)), watch.Error);
+                Setup(out planner, source: watch);
+                return watch;
+            }
+            catch { watch.Dispose(); throw; }
+        }
+        finally { File.Delete(path); }
+    }
+
     [GameDataFact]
     public void Plans_fund_the_selected_food_and_only_replay_applies_the_bank_check_to_rates()
     {
         const string skill = "MelvorBase:Thieving", food = "MelvorBase:CodSushi", id = "MelvorBase:StoneMason";
-        var path = Path.GetTempFileName();
-        using var watch = new SaveWatcher(() => path, TimeSpan.FromHours(1));
-        try
-        {
-            File.WriteAllBytes(path, FormatTests.SyntheticSave());
-            Assert.True(SpinWait.SpinUntil(() => { watch.Poll(); return watch.Current is not null; }, TimeSpan.FromSeconds(5)));
-        }
-        finally { File.Delete(path); }
-        Setup(out var planner, source: watch);
+        using var watch = SyntheticPlanner(out var planner);
         var plan = new WorldPlanRates(planner, new PlanRequestDto([]));
         var replay = new WorldPlanRates(planner, new PlanRequestDto([]), skill);
         var empty = new WorldSnapshot
@@ -613,8 +623,129 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.True(charge.Costs[food] > 0);
         Assert.Equal(charge.ActionsPerHour, plan.Rows(fed, "thieving").Single(r => r.RowId == id).ActionsPerHour);
         Assert.Equal(1, plan.Contexts);
+        // Replay uses actual stock even with no active Aurora.
+        var end = empty with { Time = empty.Time.AddHours(2 / charge.Costs[food]) };
+        var none = ProgressCheck.Of(empty, end, plan, "thieving", id, null)!;
+        Assert.All(none.Run.Stretches, s => Assert.DoesNotContain(food, s.Costs));
+        Assert.Contains(none.Run.Stretches, s => s.Running);
+        var one = empty with { Bank = empty.Bank.Add(food, new Flow(1)) };
+        var last = ProgressCheck.Of(one, end, plan, "thieving", id, null)!;
+        Assert.Equal(1, last.Run.Stretches.Sum(s => s.Costs.GetValueOrDefault(food)), 7);
+        Assert.DoesNotContain(food, last.Run.Stretches[^1].Costs);
+        Assert.True(last.Run.Stretches[^1].Running);
+        Assert.Empty(last.Stops);
+
         var safe = plan.Rows(empty, "thieving").Where(r => r.RowId == "MelvorBase:Citizen").ToList();
         Assert.Contains(safe, r => r.Meal?.KeepOne == true && !r.Costs.ContainsKey(food));
         Assert.Contains(safe, r => r.Meal is null && r.Thieving?.SuccessChance == 1);
+    }
+
+    [SaveFact]
+    public void Skilling_guild_tasks_match_the_save_and_follow_the_imported_id()
+    {
+        var (w, watch) = Setup();
+        using var subscription = watch;
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var mastery = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch)));
+        var skills = CalcView.SkillKeys.Where(s => s.Key is not ("farming" or "ranching")).Select(s => s.Entity).ToHashSet();
+        var save = watch.Current!;
+        var actual = new MasteryGuild(lk.Data).Analyze(save, new PlayerState(save, lk.Data))
+            .Where(s => skills.Contains(s.Skill)).SelectMany(s => s.Tasks).ToList();
+        var tasks = w.SkillTasks().ToDictionary(t => t.Id);
+        Assert.Equal(actual.Count(t => t.Complete != true), tasks.Count);
+        foreach (var t in actual.Where(t => t.Complete != true))
+        {
+            var option = tasks[t.TaskId];
+            Assert.Equal(t.BasePoints, option.Points);
+            if (option.Unavailable is not null) continue;
+            Assert.Equal(t.GoalMax ?? t.ConditionMax, option.Max);
+            Assert.Equal(Math.Min(option.Max, t.GoalProgress ?? t.ConditionProgress ?? 0), option.Progress);
+        }
+
+        // Entries and equipment move as the player plays. Exercise a reachable
+        // task when one is available, without assuming the account is training it.
+        var pick = tasks.Values.Where(t => t.Unavailable is null && t.Setup is null && t.Unit is "catches" or "actions")
+            .OrderBy(t => t.Key == "fishing" ? 0 : 1).ThenBy(t => t.Max - t.Progress).FirstOrDefault();
+        if (pick is not null)
+        {
+            var detail = w.WithTaskLinks(mastery.Detail(pick.Skill.Id)!);
+            Assert.Equal("skilltask", detail.Tasks.Single(t => t.Id == pick.Id).WorldMode);
+            var result = Wait(w, w.Start(new WorldPlanRequestDto("skilltask", TaskId: pick.Id, FreeInputs: true)));
+            Assert.True(result.Reached, result.OutOfReach);
+            Assert.True(result.Tracking);
+            Assert.Equal(pick, result.Production!.Guild);
+            Assert.True(result.Stretches.Sum(s => s.Production?.TaskProgress ?? 0) >= pick.Max - pick.Progress - 1e-6);
+            Assert.Equal(pick, w.Track().Production!.Guild);
+            Assert.Equal(result.BestHours!.Value, w.Track().PlanHours!.Value, 6);
+            _ = JsonSerializer.Serialize(result);
+        }
+        var previous = w.Track();
+        if (actual.FirstOrDefault(t => t.Complete is true && t.HasGoal) is { } finished)
+        {
+            var done = Wait(w, w.Start(new WorldPlanRequestDto("skilltask", TaskId: finished.TaskId)));
+            Assert.True(done.Reached);
+            Assert.False(done.Tracking);
+            Assert.Equal(0, done.BestHours);
+            Assert.Equal(finished.GoalMax, done.Production!.Done);
+            Assert.Empty(done.Stretches);
+            Assert.Equal(previous, w.Track());
+        }
+    }
+
+    [Fact]
+    public void The_first_step_ends_on_its_own_technique_level_even_when_a_later_unlock_is_a_decision()
+    {
+        static TimedEvent At(double h, WorldEvent e) => new(h, e, new HashSet<WorldInput>());
+        var technique = new TechniqueLevelUp("evading", 35);
+        var unlocked = new LevelUp("agility", 87, ["next"]);
+        var goal = new GoalReached("all");
+        TimedEvent[] events =
+        [
+            At(0.5, new LevelUp("agility", 86, [])), At(0.75, technique), At(2, unlocked),
+            At(3, new TechniqueLevelUp("jumping", 35)), At(3, goal),
+        ];
+        Assert.Null(WorldView.StepEnd(events, 0.6));
+        Assert.Same(technique, WorldView.StepEnd(events, 0.75));
+        Assert.Same(unlocked, WorldView.StepEnd(events, 2));
+        Assert.Same(goal, WorldView.StepEnd(events, 3));
+    }
+
+    [GameDataFact]
+    public void Replaying_a_hunt_uses_the_saved_trap_and_bait_then_continues_when_the_last_bait_is_spent()
+    {
+        const string key = "hunting", skill = "MelvorBase:Hunting", basic = "MelvorBase:BasicSnare",
+            better = "MelvorBase:ReinforcedSnare", bait = "MelvorBase:SeedBait", chicken = "MelvorBase:WildChicken";
+        using var watch = SyntheticPlanner(out var planner);
+        var plan = new WorldPlanRates(planner, new PlanRequestDto([]));
+        var world = new WorldSnapshot
+        {
+            Time = DateTime.UnixEpoch,
+            Xp = WorldSnapshot.Empty<Flow>().Add(skill, new Flow(ExperienceTable.XpForLevel(99))),
+            Bank = WorldSnapshot.Empty<Flow>().Add(bait, new Flow(4)).Add(basic, new Flow(50)).Add(better, new Flow(50)),
+        };
+        var save = SaveFile.Parse(SaveFile.Decompress(FormatTests.SyntheticHunt(true, false, true, true)));
+        var obs = Observation.Of(save, world, plan, [key]);
+        Assert.Equal(chicken, obs.RowId);
+        var hunt = Assert.IsType<HuntingActivity>(obs.Hunt);
+        var saved = plan.ForObservation(skill, hunt);
+        var row = saved.Rows(world, key).Single(r => r.RowId == chicken);
+        Assert.True(row.Costs[bait] > 0);
+        Assert.True(row.Costs[basic] > 0);
+        Assert.DoesNotContain(better, row.Costs);
+        var swapped = saved.Rows(world with { Bank = world.Bank.Remove(basic) }, key).Single(r => r.RowId == chicken);
+        Assert.Contains(better, swapped.Costs);
+        var fixedTrap = plan.ForObservation(skill, hunt with { AutoSwap = false });
+        Assert.Contains(basic, fixedTrap.Rows(world with { Bank = world.Bank.Remove(basic) }, key).Single(r => r.RowId == chicken).Costs);
+
+        var to = world with { Time = world.Time.AddHours(8 / row.Costs[bait]) };
+        var check = ProgressCheck.Of(world, to, plan, key, chicken, null, hunt: hunt)!;
+        Assert.Empty(check.Stops);
+        Assert.Equal(4, check.Run.Stretches.Sum(s => s.Costs.GetValueOrDefault(bait)), 7);
+        Assert.True(check.Run.Stretches[^1].Running);
+        Assert.DoesNotContain(bait, check.Run.Stretches[^1].Costs);
+        var plannedBait = new WorldPlanRates(planner, new PlanRequestDto([]), preferredBait: true);
+        Assert.Contains(bait, plannedBait.Rows(world, key).Single(r => r.RowId == chicken).Costs.Keys);
+        var off = ProgressCheck.Of(world, to, plannedBait, key, chicken, null, hunt: hunt with { UseBait = false })!;
+        Assert.All(off.Run.Stretches, s => Assert.DoesNotContain(bait, s.Costs));
     }
 }

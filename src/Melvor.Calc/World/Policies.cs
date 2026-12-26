@@ -23,7 +23,9 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
     /// <summary>Units still needed from a production run, to price only the missing supplies.</summary>
     internal double AmountLeft { get; init; }
     internal bool WholeActions { get; init; }
-    internal Func<string, double, double?>? BatchUnitHours { get; init; }
+    /// <summary>For a row being supplied we only need feasibility. Other rows must beat the current unit price limit.</summary>
+    internal delegate double? BatchPrice(string item, double quantity, double limit, bool firstAvailable);
+    internal BatchPrice? BatchUnitHours { get; init; }
 
     /// <summary>XP left to the next combat level or the goal, whichever comes first.</summary>
     public double? TrainingXp { get; init; }

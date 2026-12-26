@@ -427,4 +427,89 @@ public class ProductionTests
         Assert.Equal(reference.End.Hash, result.End.Hash);
         Assert.Equal(reference.Hours, result.Hours);
     }
+
+    private static PlanRow Needs(string name, string item, string cost, double speed = 10) =>
+        Row(name, speed, item, speed) with { Costs = new Dictionary<string, double> { [cost] = speed } };
+
+    private static IEnumerable<PlanRow> LinksToOre() =>
+        Enumerable.Range(1, 7).Select(i => Needs($"link{i}", $"link{i}", i == 7 ? "ore" : $"link{i + 1}"));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_short_supply_chain_gets_its_own_price_even_after_a_longer_one(bool deepFirst)
+    {
+        // At the last tier only the slow mine fits. From the other job there
+        // is room for the fast two-step route to the very same unit of ore.
+        var deep = Needs("deep", Product, "link1");
+        var shallow = Needs("shallow", Product, "ore");
+        var rates = new Rates([.. (deepFirst ? new[] { deep, shallow } : new[] { shallow, deep }),
+            Row("direct", 1), .. LinksToOre(), Row("slow", 0.5, "ore", 0.5), Needs("refine", "ore", "raw"), Row("mine", 10, "raw", 10)]);
+        var run = EventLoop.Run(Start, rates, Skill, Do(1, "deep", "shallow", "direct"),
+            new ProductionPolicy(), Options.Loop with { WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal(["mine", "refine", "shallow"], run.Merged().Select(s => s.RowId));
+        Assert.Equal(0.3, run.Hours, 8);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_maker_blocked_by_a_cycle_can_supply_another_route_at_the_same_depth(bool cyclicFirst)
+    {
+        // Refining ore needs flux. When pricing flux itself we must discard
+        // that route. But when pricing a bar we can gather fresh flux first.
+        var flux = Needs("use flux", Product, "flux", 1);
+        var bar = Needs("use bar", Product, "bar");
+        var rates = new Rates([.. (cyclicFirst ? new[] { flux, bar } : new[] { bar, flux }), Row("direct", 1),
+            Needs("recover flux", "flux", "ore"), Row("gather", 10, "flux", 10), Needs("smelt", "bar", "ore"),
+            Row("slow", 0.5, "ore", 0.5), Needs("refine", "ore", "flux")]);
+        var run = EventLoop.Run(Start, rates, Skill, Do(1, "use flux", "use bar", "direct"),
+            new ProductionPolicy(), Options.Loop with { WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal(["gather", "refine", "smelt", "use bar"], run.Merged().Select(s => s.RowId));
+        Assert.Equal(0.4, run.Hours, 8);
+    }
+
+    [Fact]
+    public void A_nested_supplier_must_fit_the_remaining_depth_when_running_the_plan()
+    {
+        // A fast refinery would need a ninth supplier. At this depth the
+        // slower mine is the only one that can actually provide the ore.
+        var rates = new Rates([Needs("job", Product, "link1"), .. LinksToOre(), Row("slow", 0.5, "ore", 0.5),
+            Needs("refine", "ore", "raw"), Row("mine", 10, "raw", 10)]);
+        var run = EventLoop.Run(Start, rates, Skill, Do(1, "job"),
+            new ProductionPolicy(), Options.Loop with { WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal("slow", run.Stretches[0].RowId);
+        Assert.Equal(2.8, run.Hours, 8);
+    }
+
+    [Fact]
+    public void A_batch_that_exceeds_one_consumers_budget_can_still_make_another_the_best_choice()
+    {
+        // The same missing ore gets just 0.2 h to beat the direct row for
+        // the first consumer, then 0.9 h for the second.
+        var rates = new Rates(Row("direct", 1), Needs("slow", Product, "ore", 1.25), Needs("fast", Product, "ore"),
+            Row("mine", 2, "ore", 2));
+        var run = EventLoop.Run(Start, rates, Skill, Do(1, "direct", "slow", "fast"),
+            new ProductionPolicy(), Options.Loop with { WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal(["mine", "fast"], run.Merged().Select(s => s.RowId));
+        Assert.Equal(0.6, run.Hours, 8);
+    }
+
+    [Fact]
+    public void The_last_tier_can_start_with_one_stocked_batch_then_switch_when_stock_runs_out()
+    {
+        var rates = new Rates([Needs("job", Product, "link1"), .. LinksToOre(), Row("slow", 0.5, "ore", 0.5),
+            Needs("refine", "ore", "raw"), Row("mine", 10, "raw", 10)]);
+        var stocked = Start with { Bank = Start.Bank.Add("raw", new Flow(1)) };
+        var run = EventLoop.Run(stocked, rates, Skill, Do(2, "job"),
+            new ProductionPolicy(), Options.Loop with { WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal("refine", run.Stretches[0].RowId);
+        Assert.Equal(1, run.Stretches.Single(s => s.RowId == "slow").Actions);
+        Assert.Equal(3.7, run.Hours, 8);
+    }
 }

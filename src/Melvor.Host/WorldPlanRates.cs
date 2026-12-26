@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
+using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
@@ -13,8 +14,10 @@ namespace Melvor.Host;
 /// reuses the planner's per-level row cache, and only a what-if (an upgrade) builds a new one.
 /// </summary>
 internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null,
-    bool combatResupply = false) : IWorldRates
+    bool combatResupply = false, bool preferredBait = false, HuntingActivity? observedHunt = null) : IWorldRates
 {
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Bait =
+        new Dictionary<string, IReadOnlyDictionary<string, string>> { ["hunting"] = new Dictionary<string, string> { ["bait"] = "on" } };
     internal WorldTraining Training { get; } = planner.Training(request.Loadout);
 
     private sealed class Context(PlanRatesWorld rates)
@@ -85,7 +88,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     internal void PrepareTask(WorldSnapshot world, CombatTarget target, Action<string, int, int> progress, CancellationToken cancel) =>
         For(world).TaskRows(target, progress, cancel);
 
-    public IWorldRates ForObservation(string entity) => new WorldPlanRates(planner, request, entity);
+    public IWorldRates ForObservation(string entity, HuntingActivity? hunting = null) =>
+        new WorldPlanRates(planner, request, entity, observedHunt: hunting);
 
     private WorldSnapshot? _first;
 
@@ -98,17 +102,25 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         string shape = _shapes.GetValue(world, RateShape);
         if (_byShape.TryGetValue(shape, out var cached)) return cached;
         string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
-        // A forecast has suppliers. A replay only has the food on the observed save.
-        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply, fundFood: observedEntity is null),
-            skillKeys: CalcView.SkillKeys.Select(s => s.Key));
+        var options = observedHunt is not null
+            ? new Dictionary<string, IReadOnlyDictionary<string, string>> { ["hunting"] = planner.ObservedHunting(observedHunt, world) }
+            : preferredBait ? Bait : null;
+        // Charge the food in either mode. A replay can spend only what is in the bank and
+        // recalculates without the bonus on the last serving. A plan can also get supplies.
+        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply, fundFood: observedEntity is null || HasMeal(world)),
+            options: options, skillKeys: CalcView.SkillKeys.Select(s => s.Key));
         return _byShape.GetOrAdd(shape, new Context(rates));
     }
 
     // A replay can cross the last meal. Only the presence of the selected
     // food affects its rates, not the exact quantity. Plans explicitly fund it.
+    // Replaying a hunt can also replace a trap or lose bait as inventory changes.
     private string RateShape(WorldSnapshot world) =>
-        observedEntity is not null && world.Food.TryGetValue(observedEntity, out var item)
-            && world.Bank.GetValueOrDefault(item).Value >= 1 ? Shape(world) + "|fed" : Shape(world);
+        observedHunt is not null ? world.Hash :
+        HasMeal(world) ? Shape(world) + "|fed" : Shape(world);
+
+    private bool HasMeal(WorldSnapshot world) =>
+        observedEntity is not null && world.Food.TryGetValue(observedEntity, out var item) && world.Bank.GetValueOrDefault(item).Value >= 1;
 
     /// <summary>The snapshot without what a plan moves: two snapshots of one shape give the same rows at the same levels.</summary>
     public static string Shape(WorldSnapshot w) => (w with

@@ -15,7 +15,7 @@ import { PlannerScreen } from "./screens/PlannerScreen";
 import { NextStepsScreen } from "./screens/NextStepsScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
-import { NavigationContext } from "./data/Navigation";
+import { NavigationContext, type GuildLink } from "./data/Navigation";
 import { SaveSelectScreen } from "./screens/SaveSelectScreen";
 import { GamePathsScreen } from "./screens/GamePathsScreen";
 import { AppShell } from "./shell/AppShell";
@@ -40,6 +40,7 @@ export default function App() {
 function Main({ host }: { host: ReturnType<typeof useHost> }) {
   const { items, lookup } = useGameData();
   const [screen, setScreen] = useState<ScreenId>("items");
+  const [guildLink, setGuildLink] = useState<GuildLink>();
   const [selected, setSelected] = useState<{ id: string; type: "Item" | "Pet" } | undefined>();
   const [pickingSave, setPickingSave] = useState(false);
   const [pickingFolders, setPickingFolders] = useState(false);
@@ -95,6 +96,12 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
         openItem,
         openEnemy: (id) => openEnemies("enemy", id),
         openArea: (id) => openEnemies("area", id),
+        openGuildTask: (link) => {
+          setGuildLink(link);
+          setScreen("next");
+          setPickingSave(false);
+          setPickingFolders(false);
+        },
         openPlanner: () => {
           setScreen("planner");
           setPickingSave(false);
@@ -105,6 +112,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
     <AppShell
       screen={screen}
       onNavigate={(id) => {
+        setGuildLink(undefined);
         setScreen(id);
         setPickingFolders(false);
       }}
@@ -167,7 +175,9 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && !pickingFolders && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "food" ? <FoodScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "planner" ? <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : null}
-      {!pickingSave && !pickingFolders && screen === "next" ? <NextStepsScreen hostConnected={host.mode === "host"} saveReadAt={host.status.saveReadAt} /> : null}
+      {!pickingSave && !pickingFolders && screen === "next" ? (
+        <NextStepsScreen hostConnected={host.mode === "host"} saveReadAt={host.status.saveReadAt} initialTask={guildLink} />
+      ) : null}
     </AppShell>
     </NavigationContext.Provider>
   );

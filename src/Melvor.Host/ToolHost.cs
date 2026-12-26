@@ -184,7 +184,7 @@ public static class ToolHost
         api.MapGet("/mastery-task/enemies", (string task) =>
             mastery.TaskEnemies(GameData.Qualify("MelvorBase", task)) is { } list ? Results.Ok(list) : Results.NotFound());
         api.MapGet("/mastery/{skill}", (string skill) =>
-            mastery.Detail(GameData.Qualify("MelvorBase", skill)) is { } d ? Results.Ok(d) : Results.NotFound());
+            mastery.Detail(GameData.Qualify("MelvorBase", skill)) is { } d ? Results.Ok(world.WithTaskLinks(d)) : Results.NotFound());
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>
             calc.Table(skill, req.Query.ToDictionary(q => q.Key, q => (string?)q.Value.ToString())) is { } t ? Results.Ok(t) : Results.NotFound());
 
@@ -251,6 +251,11 @@ public static class ToolHost
         api.MapGet("/world/combat-tasks", (string? withTaskId) =>
         {
             try { return Results.Ok(world.CombatTasks(withTaskId)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/skill-tasks", () =>
+        {
+            try { return Results.Ok(world.SkillTasks()); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
         api.MapGet("/world/goals", () =>

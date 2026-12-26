@@ -210,4 +210,19 @@ public class ProductGoalTests
         Assert.Equal(gain ? 4 : 3, plan.End.Bank[Product].Value);
         Assert.DoesNotContain(plan.Events, e => e.Event is Converted);
     }
+
+    [Fact]
+    public void A_guild_level_goal_keeps_the_shop_quantities_for_its_supply_steps()
+    {
+        var row = Row(Product, 10, Ingredient, 10) with { XpPerHour = 100 };
+        var rates = new Rates([row], Recipe(Ingredient, 10, price: 5));
+        var goal = new WorldGoal.Xp("Craft", 100) { Work = new GuildWork("task", Skill, GuildMeasure.Level, 2) { Subject = "Craft" } };
+        var run = EventLoop.Run(Stock(coins: 5), rates, Skill, goal, new RunnablePolicy(), new LoopOptions { Suppliers = [Skill] });
+        Assert.True(run.Reached);
+        var order = Assert.Single(run.Events.Select(e => e.Event).OfType<Converted>());
+        Assert.Empty(order.Costs!);
+        Assert.Equal(5, order.Currencies![Money]);
+        Assert.Equal(10, order.Gives![Ingredient]);
+        Assert.Equal(100, run.Stretches.Sum(s => s.TaskProgress)!.Value, 8);
+    }
 }

@@ -78,6 +78,7 @@ public static class SaveClock
 public sealed record Observation(WorldSnapshot World, string? Entity, string? RowId, string? Variant = null)
 {
     public CombatActivity? Combat { get; init; }
+    public HuntingActivity? Hunt { get; init; }
 
     /// <summary>
     /// The save's active action as a row: the entity by the header's skill name, the row by name (Agility: the course and
@@ -94,6 +95,8 @@ public sealed record Observation(WorldSnapshot World, string? Entity, string? Ro
         {
             if (rates.SkillEntity(key) is not { } e || !string.Equals(e[(e.IndexOf(':') + 1)..], name.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
                 continue;
+            if (key == "hunting" && save.ReadHuntingActivity() is { } hunt)
+                return new Observation(world, e, hunt.Animal) { Hunt = hunt };
             var rows = rates.Rows(world, key);
             PlanRow? row;
             if (key == "agility" && save.ReadAgilityCurrentPath() is ({ } course, var path))
@@ -122,7 +125,9 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
     public LaneCheck? Passive { get; init; }
 
     /// <summary>The gap ended with the activity stalled or the offline cap reached.</summary>
-    public IEnumerable<TimedEvent> Stops => Run.Events.Where(e => e.Event is InputRunsOut or OfflineCapReached or Stuck);
+    public IEnumerable<TimedEvent> Stops => Run.Events.Where(e => e.Event is OfflineCapReached or Stuck
+        // The last bait, food or trap can change rates without stopping the activity.
+        || e.Event is InputRunsOut && !Run.Stretches.Any(s => s.Running && s.From == e.Hours && s.RowId == RowId));
 
     /// <summary>
     /// Plays <paramref name="rowId"/> (held, as the game does) from <paramref name="from"/> over the skill's time spent until
@@ -131,12 +136,13 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
     /// action's worth, one item).
     /// </summary>
     public static ProgressCheck? Of(WorldSnapshot from, WorldSnapshot to, IWorldRates rates, string skillKey, string rowId, string? variant,
-        double share = 0.02, LoopOptions? loop = null, SaveLanes? lanes = null, bool stocked = false)
+        double share = 0.02, LoopOptions? loop = null, SaveLanes? lanes = null, bool stocked = false, HuntingActivity? hunt = null)
     {
         if (rates.SkillEntity(skillKey) is not { } entity) return null;
         var spent = SaveClock.Has(to, entity) ? SaveClock.Spent(from, to, entity) : new TimeSpent(Math.Max(0, (to.Time - from.Time).TotalHours), 0);
         var aurora = ObservedAurora.From(from, entity);
-        if (aurora is not null) rates = rates.ForObservation(entity);
+        // Food and bait depend on stock even without an Aurora. Never replay a planned restock.
+        if (aurora is not null || skillKey is "agility" or "thieving" or "hunting") rates = rates.ForObservation(entity, hunt);
         var row = rates.Rows(from, skillKey).FirstOrDefault(r => r.RowId == rowId && r.Variant == variant)
             ?? rates.Rows(from, skillKey).FirstOrDefault(r => r.RowId == rowId);
         if (row is null) return null;
@@ -285,6 +291,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public int Searches { get; private set; }
     public bool Complete => _base is { } current && Met(current.World);
     public ActionProgress? Actions { get; private set; }
+    public double? GuildDone => _base is { } current ? goal.Work?.Read(current.World) : null;
     public double? ProductDone => goal is ProductGoal p && _base is { } current
         ? Math.Min(p.Quantity, p.Current(current.World, Count(current.World))) : null;
     public WorldGoal.Combat? CombatGoal => goal as WorldGoal.Combat;
@@ -316,6 +323,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     // to the very first observed save, even across a deviation or a long offline interval.
     private WorldGoal Remaining(WorldSnapshot w) => goal switch
     {
+        WorldGoal.Actions { Work: { } task } a => a with { Count = task.Left(w) },
+        ProductGoal { Work: { } task } p => p with { Quantity = task.Left(w) },
         WorldGoal.Actions a when TargetKills is { } n => a with { Count = Math.Max(0, n - Count(w)) },
         WorldGoal.Actions a when Actions is { } progress => a with { Count = Math.Max(0, a.Count - progress.Done) },
         WorldGoal.Combat c => c.Remaining(Count(w)),
@@ -336,7 +345,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (WorldCombat.IsTraining(skillKey) && double.IsFinite(_o.ReviewHours))
             _search = _search with { Loop = _search.Loop with { TrainingWindowHours = _o.ReviewHours } };
         _initialCount = CombatGoal?.GuildTask is null ? Lifetime(first.World) : 0;
-        Actions = goal is WorldGoal.Actions { RowIds: not null } ? new ActionProgress() : null;
+        Actions = goal is WorldGoal.Actions { RowIds: not null, Work: null } ? new ActionProgress() : null;
     }
 
     private void Keep(IReadOnlyList<SearchStep> steps, BranchTree? tree)
@@ -460,7 +469,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             // With another activity now, the time after the gap may have gone to it: only a short online stretch is still the old one's.
             bool attributable = same || spent.Online <= 0.05 * Math.Max(spent.Total, 1e-9);
             if (attributable && ProgressCheck.Of(b, w, rates, baseKey, row, _base.Variant, _o.Tolerance,
-                _search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity, Suppliers = [], CombatSuppliers = false }, lanes, _o.Stocked) is { } check)
+                _search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity, Suppliers = [], CombatSuppliers = false }, lanes, _o.Stocked, _base.Hunt) is { } check)
             {
                 passive = check.Passive;
                 bool clean = SaveClock.Spent(b, w).Where(kv => kv.Key != baseEntity).Sum(kv => kv.Value.Total) <= 0.01 * Math.Max(spent.Total, 1e-9);
@@ -557,7 +566,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // A player can stop or change activities immediately after finishing.
         // Keep the original tally for Project() until we rebase onto this save.
         var actions = goal is WorldGoal.Actions work ? Actions?.Observe(work, skillKey, rates, _base, obs) : null;
-        if ((goal is ProductGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
+        if ((goal.Work is not null || goal is ProductGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
             || goal is WorldGoal.Actions targetActions && actions?.Done >= targetActions.Count)
         {
             if (!Complete) list.Add(new Interrupt(InterruptKind.Milestone, dt, "the goal is reached"));
@@ -931,7 +940,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private void Reforecast(ForkObservation? observed, double dt)
     {
         bool loot = _search.Odds is not null && (_drop is not null || _search.Loop.CombatSuppliers
-            || (goal is ProductGoal or WorldGoal.Actions { RowIds: not null }) && _search.Loop.Suppliers.Contains(WorldSims.Thieving)
+            || (goal is ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique { Work: not null } or TechniqueSet)
+                && _search.Loop.Suppliers.Contains(WorldSims.Thieving)
             || goal is ProductGoal p && _search.Odds.StacksFor(skillKey, p.Item) is not null);
         // A bank-funded plan can need a supply fight or a Thieving drop after the next save.
         if (_tree is null && !loot) return;
@@ -991,8 +1001,10 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
     private bool Met(WorldSnapshot w) => goal switch
     {
+        { Work: { } task } => task.Left(w) <= 0,
         WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
+        TechniqueSet set => set.RemainingXp(w) <= 0,
         WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
         WorldGoal.Actions a => Actions?.Done >= a.Count,
         WorldGoal.Combat c => Count(w) >= c.Total,

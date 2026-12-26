@@ -197,6 +197,25 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), lists);
     }
 
+    // ActiveHuntingAnimal keeps the chosen trap until it runs out. With auto-swap on, the
+    // last compatible item in registry order with at least one left replaces it.
+    internal IReadOnlyDictionary<string, string> ObservedHunting(HuntingActivity hunt, Melvor.Calc.World.WorldSnapshot world)
+    {
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (lk.Data.Get("HuntingAnimal", hunt.Animal) is not { } animal) return options;
+        bool Have(string id) => world.Bank.GetValueOrDefault(id).Value >= 1;
+        if (hunt.UseBait && Melvor.Calc.ActionCtx.Str(animal.Json, "PreferredBait") is { } bait && Have(bait))
+            options["bait"] = "on";
+        if (hunt.Trapless) options["trapless"] = "on";
+        else if (hunt.Trap is { } trap && Melvor.Calc.ActionCtx.Str(animal.Json, "TrapType") is { } type)
+        {
+            if (hunt.AutoSwap && !Have(trap))
+                trap = Melvor.Calc.Hunting.TrapsOfType(lk.Data, type).LastOrDefault(t => Have(t.Id))?.Id ?? trap;
+            options["trap:" + type] = trap;
+        }
+        return options;
+    }
+
     /// <summary>
     /// The planner's rates for a what-if snapshot (EVENT_WORLD_MODEL Phase 6): rows read the snapshot's shop purchases,
     /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
@@ -883,7 +902,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs,
                 Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null)
-                { KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal };
+                { KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal, Guild = r.Guild };
         }
 
         public (string Name, int Cap)? Technique(string techniqueId) =>

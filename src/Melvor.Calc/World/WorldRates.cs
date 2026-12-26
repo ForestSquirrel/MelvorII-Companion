@@ -1,4 +1,5 @@
 using Melvor.Calc.Planning;
+using Melvor.Core.Saves;
 
 namespace Melvor.Calc.World;
 
@@ -24,8 +25,8 @@ public interface IWorldRates
     IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel)
         => TaskRows(world, target);
 
-    /// <summary>Use the saved timed bonus of the activity being checked. Ordinary plans keep their usual rates.</summary>
-    IWorldRates ForObservation(string entity) => this;
+    /// <summary>Replay with the saved bonus, actual food stock and the active animal's trap and bait.</summary>
+    IWorldRates ForObservation(string entity, HuntingActivity? hunting = null) => this;
 
     /// <summary>An Agility technique's level cap (1 when unknown).</summary>
     int TechniqueCap(string techniqueId);

@@ -34,6 +34,7 @@ public sealed record CalcRowDto(
     internal double? CompletionsPerHour { get; init; }
     internal ThievingStats? Thieving { get; init; }
     internal SkillMeal? Meal { get; init; }
+    internal GuildEvents? Guild { get; init; }
 }
 
 /// <summary>
@@ -392,7 +393,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                         ("og", r.Overgrowth is { AppliesHere: true } o ? o.Stacks : null), ("oglasts", r.Overgrowth?.HoursLeft),
                         ("ogph", r.Overgrowth?.StacksPerHour > 0 ? r.Overgrowth.StacksPerHour : null)),
                     [new ItemRateDto(lk.Ref("Item", r.ProductId), r.LogsPerHour, 1, r.ProductQuantity, "per tree"), .. Items(r.ExtraItems)], [], r.Breakdown)
-                    with { CompletionsPerHour = r.CutsPerHour }).ToList();
+                    with { CompletionsPerHour = r.CutsPerHour,
+                        Guild = new GuildEvents { TreeDamage = r.DamagePerHour, InstantCuts = r.InstantCutsPerHour } }).ToList();
                 break;
             }
 
@@ -442,7 +444,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 rows = Fishing.All(lk.Data, lk.Skills, fmods, level, priority).Select(r => Row(r.RecipeId, r.Name, r.Icon, r.Location, r.LevelRequired,
                     Req("FishingRecipe", r.RecipeId), Unlocked(state, "FishingRecipe", r.RecipeId, r.Unlocked),
                     V(("interval", (r.MinIntervalMs + r.MaxIntervalMs) / 2), ("fish", r.FishChance), ("xp", r.XpPerHour), ("gp", r.JunkGpPerHour)),
-                    Items(r.Items), [], r.Breakdown) with { CompletionsPerHour = r.ActionsPerHour }).ToList();
+                    Items(r.Items), [], r.Breakdown) with { CompletionsPerHour = r.ActionsPerHour,
+                        Guild = new GuildEvents { FishCaught = r.ActionsPerHour * r.FishChance } }).ToList();
                 break;
             }
 
@@ -453,7 +456,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                     Req("MiningRecipe", r.RecipeId), Unlocked(state, "MiningRecipe", r.RecipeId, r.Unlocked),
                     V(("interval", r.IntervalMs), ("hits", r.HitsPerRock), ("ore", r.OrePerRock), ("output", r.OrePerHour), ("xp", r.XpPerHour)),
                     [new ItemRateDto(lk.Ref("Item", r.ProductId), r.OrePerHour, 1, 1, "per rock"), .. Items(r.Extras)], [], r.Breakdown)
-                    with { CompletionsPerHour = r.RocksPerHour }).ToList();
+                    with { CompletionsPerHour = r.RocksPerHour,
+                        Guild = new GuildEvents { EarlyBreaks = r.IntervalMs > 0 ? 3_600_000 / r.IntervalMs * r.BreakChance : 0 } }).ToList();
                 break;
 
             case "thieving":
@@ -581,7 +585,11 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                         Items(r.Items), Costs(r.Costs), r.Breakdown,
                         detail: $"{(r.TrapTypeId is null ? "" : lk.Data.Get("HuntingTrapType", r.TrapTypeId)?.DisplayName + ": ")}{r.Method} · journal {r.JournalLevel}",
                         tags: r.TrapItemId is null ? null : [lk.Ref("Item", r.TrapItemId)])
-                        with { CompletionsPerHour = r.CatchesPerHour }).ToList();
+                        with { CompletionsPerHour = r.CatchesPerHour, Guild = new GuildEvents
+                        {
+                            FirstTryCatches = r.CatchesPerHour * r.TrapSuccess,
+                            Bait = bait && lk.Data.Get("HuntingAnimal", r.AnimalId) is { } animal ? ActionCtx.Str(animal.Json, "PreferredBait") : null,
+                        } }).ToList();
                 break;
             }
 
@@ -914,7 +922,15 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         V(("interval", r.IntervalMs), ("steps", r.IntervalsPerCraft), ("kept", r.PreservationChance), ("doubling", r.DoublingChance),
             ("crafts", r.CraftsPerHour), ("xp", r.XpPerHour), ("success", r.SuccessChance), ("gp", r.CurrencyPerHour), ("offer", r.RewardModeChance > 0 ? r.RewardModeChance : null), ("lasts", BankLasts(w, r.Ingredients))),
         [.. Items(r.Products), .. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per action") })],
-        Costs(r.Ingredients), r.Breakdown);
+        Costs(r.Ingredients), r.Breakdown) with
+        {
+            Guild = new GuildEvents
+            {
+                Products = r.Products.Sum(p => p.PerHour),
+                PreservationChance = r.PreservationChance,
+                SkippedSteps = Math.Max(0, r.Steps - r.IntervalsPerCraft) * r.CraftsPerHour,
+            },
+        };
 
     private static CalcRowDto Row(string id, string name, string? icon, string? group, int level, string? req, bool unlocked,
         IReadOnlyDictionary<string, double?> values, IReadOnlyList<ItemRateDto> items, IReadOnlyList<ItemRateDto> costs, IEnumerable<StatBreakdown> breakdown,

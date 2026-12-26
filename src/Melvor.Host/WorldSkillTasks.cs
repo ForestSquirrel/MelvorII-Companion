@@ -1,0 +1,249 @@
+using System.Text.Json;
+using Melvor.Calc;
+using Melvor.Calc.World;
+using Melvor.Core.Data;
+using Melvor.Core.Progress;
+using Melvor.Core.Saves;
+using static Melvor.Calc.ActionCtx;
+
+namespace Melvor.Host;
+
+/// <summary>A named skilling task. Both progress and target come from the game.</summary>
+public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill, string Category, int Points,
+    string Label, string Unit, string Rule, double Progress, double Max, string? Unavailable, string? Setup = null);
+
+internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadOnlySet<string>? Rows = null)
+{
+    public WorldGoal Goal(WorldSnapshot w)
+    {
+        var work = Work ?? throw new InvalidOperationException(Info.Unavailable);
+        double left = work.Left(w);
+        return work.Measure switch
+        {
+            GuildMeasure.Level => new WorldGoal.Xp(work.Subject!, ExperienceTable.XpForLevel((int)work.Max)) { Work = work },
+            GuildMeasure.Technique => new WorldGoal.Technique(work.Subject!, MoreProgressReader.TechniqueXpFor((int)work.Max)) { Work = work },
+            GuildMeasure.Techniques => new TechniqueSet(work.Units!) { Work = work },
+            GuildMeasure.ItemGained => new ProductGoal(work.Subject!, left, Gain: true) { Work = work },
+            _ => new WorldGoal.Actions(left) { RowIds = Rows, Work = work },
+        };
+    }
+}
+
+/// <summary>Compile game definitions once. Never infer a counter or a source from the translated task label.</summary>
+internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mastery)
+{
+    private readonly Lazy<IReadOnlyDictionary<string, SkillTask>> _tasks = new(() => Build(lk, calc, mastery));
+
+    public bool Supports(string id) => _tasks.Value.TryGetValue(id, out var t) && t.Work is not null;
+
+    public IReadOnlyList<WorldSkillTaskDto> Unfinished(WorldSnapshot world, IWorldRates rates, IWorldRates baited)
+    {
+        var guild = new MasteryGuild(lk.Data);
+        var result = new List<WorldSkillTaskDto>();
+        foreach (var group in _tasks.Value.Values.GroupBy(t => t.Info.Skill.Id))
+        {
+            var infos = guild.AnalyzeSkill(group.Key, world.GuildTasks, world.State(lk.Data))!.Tasks
+                .ToDictionary(t => t.TaskId, StringComparer.Ordinal);
+            foreach (var task in group)
+            {
+                var info = task.Info;
+                var saved = infos[info.Id];
+                if (saved.Complete is true) continue;
+                result.Add(info with
+                {
+                    Progress = task.Work?.Read(world) ?? saved.GoalProgress ?? saved.ConditionProgress ?? 0,
+                    Max = task.Work?.Max ?? saved.GoalMax ?? saved.ConditionMax ?? 1,
+                    Setup = Setup(task, world, rates, baited),
+                });
+            }
+        }
+        return result;
+    }
+
+    // A toolbelt change can make a locked row available. Keep these tasks selectable
+    // and distinguish the opening equipment from an unsupported rule.
+    private static string? Setup(SkillTask task, WorldSnapshot w, IWorldRates rates, IWorldRates baited)
+    {
+        if (task.Work is not { } work || work.Measure == GuildMeasure.Level) return null;
+        var rows = task.Goal(w).Rows(work.Measure == GuildMeasure.Bait ? baited : rates, w, work.Key);
+        if (rows.Any(r => r.Unlocked && work.Rate(r) > 0)) return null;
+        if (rows.Any(r => r.Unlocked)) return "No credit with the current setup. Plan to check available upgrades.";
+        if (rows.MinBy(r => r.LevelRequired) is not { } row) return "No matching activity with the current setup.";
+        return row.Requirement is { } requirement ? $"{row.Name} requires {requirement}."
+            : $"{row.Name} is locked. Check level {row.LevelRequired} and requirements.";
+    }
+
+    public SkillTask Resolve(WorldSnapshot world, WorldPlanRequestDto req)
+    {
+        if (req.TaskId is null || !_tasks.Value.TryGetValue(req.TaskId, out var task))
+            throw new InvalidOperationException("Choose a skilling Mastery Guild task.");
+        if (req.SecondTaskId is not null || req.SecondFight is not null || req.Then is not null || req.Goals is not null ||
+            req.Skill is not null || req.TargetLevel is not null || req.Item is not null || req.Quantity is not null ||
+            req.Count is not null || req.Rows is not null || req.FromScratch || req.Enemy is not null || req.Kills is not null ||
+            req.Measure is not null || req.MinHit is not null || req.Style is not null || req.Stance is not null || req.Hours is not null)
+            throw new InvalidOperationException("The selected Guild task determines its own skill, activities, target and progress.");
+        if (task.Work is not { } work) throw new InvalidOperationException(task.Info.Unavailable);
+        return task with { Info = task.Info with { Progress = work.Read(world) } };
+    }
+
+    private static IReadOnlyDictionary<string, SkillTask> Build(Lookups lk, CalcView calc, MasteryView mastery)
+    {
+        var result = new Dictionary<string, SkillTask>(StringComparer.Ordinal);
+        var values = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var item in lk.Data.OfType("Item"))
+            if (item.Json.TryGetProperty("SellsFor", out var sale) && Str(sale, "Currency") == "MelvorBase:GoldPieces")
+                values[item.Id] = Num(sale, "Quantity");
+        foreach (var (key, entity) in CalcView.SkillKeys)
+        {
+            if (key is "ranching" or "farming" || lk.Data.Get(GameData.EntityConfigType, entity) is not { } skill) continue;
+            var tasks = MasteryView.Ids(skill, "MasteryGuildTasks").Select(id => lk.Data.Get("MasteryGuildTask", id)).OfType<GameObject>().ToList();
+            var counters = MasteryGuild.GoalCounters(tasks);
+            var recipes = calc.SourceType(key) is { } source ? Recipes(lk.Data, lk.Skills, source, entity).ToList() : [];
+            var skillRef = new ObjectRefDto(entity, "Skill", Skills.Name(entity), Skills.Icon(entity));
+            foreach (var task in tasks)
+            {
+                var info = new WorldSkillTaskDto(task.Id, key, skillRef,
+                    Str(task.Json, "Category") is { } cat ? lk.NameOf("MasteryGuildCategory", cat) : "",
+                    mastery.BasePoints(task), mastery.TaskLabel(task), "", "", 0, 0, null);
+                result.Add(task.Id, Compile(lk.Data, info, task.Json, counters.GetValueOrDefault(task.Id), recipes, values));
+            }
+        }
+        return result;
+    }
+
+    private static SkillTask Compile(GameData data, WorldSkillTaskDto info, JsonElement task, GuildTaskCounter? counter,
+        List<GameObject> recipes, IReadOnlyDictionary<string, double> values)
+    {
+        SkillTask Blocked(string why) => new(info with { Unavailable = why }, null);
+        SkillTask Plan(GuildWork work, IReadOnlySet<string>? rows = null)
+        {
+            if (work.Max <= 0 || rows is { Count: 0 }) return Blocked("No calculator activity matches these requirements.");
+            var (unit, rule) = Explain(work.Measure, info.Skill.Name);
+            return new SkillTask(info with { Max = work.Max, Unit = unit, Rule = rule }, work, rows);
+        }
+
+        var parts = new[] { "Goal", "ConditionGoal", "TriggerGoal" }
+            .Where(k => task.TryGetProperty(k, out var p) && p.ValueKind == JsonValueKind.Object).ToList();
+        if (parts.Count != 1) return Blocked("This task has several requirements. Check each one in Mastery.");
+        if (parts[0] == "TriggerGoal") return Blocked("Equip the item in the game to trigger this task. Owning it alone gives no credit.");
+        var main = task.GetProperty(parts[0]);
+        if (!main.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object || Str(main, "Type") is not { } type)
+            return Blocked("This task has no configured counter.");
+        if (d.TryGetProperty("Conditions", out var extra) && extra.ValueKind != JsonValueKind.Null ||
+            d.TryGetProperty("Component", out var c) && Str(c, "Entity") != info.Skill.Id)
+            return Blocked("This task has additional conditions the planner cannot verify.");
+
+        if (parts[0] == "ConditionGoal")
+        {
+            var stat = Str(d, "Statistic");
+            string StatKey(string id) => stat + WorldSnapshot.StatisticKeySeparator + id;
+            if (type == "MelvorBase:ItemStatistic" && stat == info.Skill.Id + "ItemGained" && Str(d, "Item") is { } item)
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.ItemGained, Num(d, "Value")) { Statistic = StatKey(item), Subject = item });
+            if (type == "MelvorBase:AgilityCourseStatistic" && stat == "MelvorBase:AgilityCourseCompleted" &&
+                Str(d, "Course") is { } course && data.Get("AgilityCourse", course) is { } obj &&
+                obj.Json.TryGetProperty("Paths", out var paths) && paths.ValueKind == JsonValueKind.Array)
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Action, Num(d, "Value")) { Statistic = StatKey(course) },
+                    paths.EnumerateArray().Select(p => course + "/" + GameData.Qualify("MelvorBase", p.GetString()!)).ToHashSet(StringComparer.Ordinal));
+            if (type == "MelvorBase:Level" && Num(d, "Level") is > 0 and <= Melvor.Calc.Planning.Planner.LevelCap)
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Level, Num(d, "Level")) { Subject = info.Skill.Id });
+            if (type == "MelvorBase:AgilityTechniqueLevel" && Str(d, "Technique") is { } tech &&
+                data.Get("AgilityTechnique", tech) is { } technique && (int)Num(technique.Json, "LevelCap") is var cap && cap >= Num(d, "Level"))
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Technique, Num(d, "Level")) { Subject = tech, TechniqueCap = cap });
+            if (type == "MelvorBase:AgilityNumTechniquesLevel")
+            {
+                int level = (int)Num(d, "Level");
+                var targets = data.OfType("AgilityTechnique").Where(t => Num(t.Json, "LevelCap") >= level)
+                    .ToDictionary(t => t.Id, _ => MoreProgressReader.TechniqueXpFor(level), StringComparer.Ordinal);
+                if (level > 1 && targets.Count == Num(d, "NumTechniques"))
+                    return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Techniques, targets.Count) { Units = targets });
+            }
+            return Blocked(type switch
+            {
+                "MelvorBase:PetUnlocked" => "Pet unlocks have no planned time yet.",
+                "MelvorBase:AgilityNumTechniquesLevel" => "Choose the individual technique tasks for now.",
+                "MelvorBase:AgilityShortcutsCreated" => "Building shortcuts is not planned yet.",
+                _ => "This condition has no planned route yet. Check its progress in Mastery.",
+            });
+        }
+        if (counter is null) return Blocked("No saved goal counter is defined for this task.");
+
+        bool Flag(string name) => d.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+        var measure = type switch
+        {
+            "MelvorBase:WoodcuttingCutTree" or "MelvorBase:MiningMineRock" or "MelvorBase:FiremakingBurnRecipe"
+                or "MelvorBase:HuntingTrapAnimalLocation" or "MelvorBase:ThievingPickpocketTargetType" => GuildMeasure.Action,
+            "MelvorBase:FishingFishRecipe" => GuildMeasure.Fish,
+            "MelvorBase:CookRecipe" or "MelvorBase:ArtisanCreateRecipe" => Flag("UseOutputQuantity") ? GuildMeasure.Products : GuildMeasure.Action,
+            "MelvorBase:ArtisanCreateRecipeGoalCategory" or "MelvorBase:HerbloreBrewPotionGroup"
+                or "MelvorBase:HerbloreBrewPotionCategory" => GuildMeasure.Products,
+            "MelvorBase:ArtisanCompleteStep" => GuildMeasure.Steps,
+            "MelvorBase:ActionGainItemValue" when Str(d, "Currency") == "MelvorBase:GoldPieces" && Str(d, "Item") is null => GuildMeasure.Value,
+            "MelvorBase:ArtisanPreserveItem" or "MelvorBase:PreserveCookingItem" or "MelvorBase:PreserveHerbloreItem" => GuildMeasure.Preserved,
+            "MelvorBase:ArtisanSkipStep" => GuildMeasure.Skipped,
+            "MelvorBase:WoodcuttingDamageTree" => GuildMeasure.Damage,
+            "MelvorBase:WoodcuttingInstantCut" => GuildMeasure.Instant,
+            "MelvorBase:MiningEarlyBreak" => GuildMeasure.Early,
+            "MelvorBase:HuntingTrapAnimal" when Str(d, "Species") is null && !(Flag("WithoutFail") && Flag("UsingBait")) =>
+                Flag("WithoutFail") ? GuildMeasure.FirstTry : Flag("UsingBait") ? GuildMeasure.Bait : GuildMeasure.Action,
+            _ => (GuildMeasure?)null,
+        };
+        if (measure is null) return Blocked("This event has no planned route yet.");
+        var work = new GuildWork(info.Id, info.Key, measure.Value, counter.Max) { Counter = counter };
+        var rows = recipes.Where(r => Matches(r, d)).ToList();
+        if (measure == GuildMeasure.Bait)
+        {
+            if (rows.Count != 1 || Str(rows[0].Json, "PreferredBait") is not { } bait)
+                return Blocked("No preferred bait is defined for this animal.");
+            work = work with { Subject = bait };
+        }
+        if (measure == GuildMeasure.Value) work = work with { Units = values };
+        if (measure is GuildMeasure.Steps or GuildMeasure.Preserved)
+        {
+            var weights = rows.ToDictionary(r => r.Id, r => measure == GuildMeasure.Steps ? Num(r.Json, "Steps")
+                : IngredientCount(r.Json, Str(d, "Item")), StringComparer.Ordinal);
+            rows.RemoveAll(r => weights[r.Id] <= 0);
+            work = work with { Units = weights };
+        }
+        return Plan(work, rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal));
+    }
+
+    private static double IngredientCount(JsonElement recipe, string? item)
+    {
+        if (!recipe.TryGetProperty("Ingredients", out var ingredients) || ingredients.ValueKind != JsonValueKind.Object
+            || !ingredients.TryGetProperty("Items", out var items) || items.ValueKind != JsonValueKind.Array) return 0;
+        // OnRecipePreserved publishes the original ingredient amounts even with a cost modifier.
+        return items.EnumerateArray().Where(i => item is null || Str(i, "Item") == item).Sum(i => Num(i, "Quantity"));
+    }
+
+    private static bool Matches(GameObject recipe, JsonElement d)
+    {
+        bool Match(string field, string? recipeField = null) =>
+            Str(d, field) is not { } expected || Str(recipe.Json, recipeField ?? field) == expected;
+        if ((Str(d, "Recipe") ?? Str(d, "Animal")) is { } id && recipe.Id != id) return false;
+        if (!Match("Category") || !Match("Subcategory") || !Match("PotionGroup") || !Match("Potency") ||
+            !Match("TargetType", "RecipeType") || !Match("Location", recipe.Type == "ThievingRecipe" ? "Category" : "Location")) return false;
+        return Str(d, "GoalCategory") is not { } goal || recipe.Json.TryGetProperty("GoalCategories", out var categories)
+            && categories.ValueKind == JsonValueKind.Array && categories.EnumerateArray().Any(v => v.GetString() == goal);
+    }
+
+    private static (string Unit, string Rule) Explain(GuildMeasure measure, string skill) => measure switch
+    {
+        GuildMeasure.Fish => ("catches", "Only casts that catch fish count. Junk, extra items and doubling add no catches."),
+        GuildMeasure.Products => ("items", "Earn credit for each primary item produced, including extra quantities and doubling."),
+        GuildMeasure.Steps => ("steps", "Completing the recipe credits its base step count, including steps skipped."),
+        GuildMeasure.ItemGained => ("items", $"Only items gained through {skill} count. Existing stock, purchases and other skills give no credit."),
+        GuildMeasure.Value => ("GP", $"Earn the base sale value of items gained through {skill}. Keep the items. Coins earned directly give no credit."),
+        GuildMeasure.Preserved => ("ingredients", "Preserving ingredients gives credit for the recipe’s base quantities. Buying or gathering them gives none."),
+        GuildMeasure.Skipped => ("skips", "Each step skipped while more than one step remains counts once."),
+        GuildMeasure.Damage => ("damage", "Each hit credits the full damage roll, even when it exceeds the remaining tree health."),
+        GuildMeasure.Instant => ("instant cuts", "Only an instant cut while the tree has more than one HP counts."),
+        GuildMeasure.Early => ("early breaks", "Only a successful break roll counts. Filling the prospecting bar alone gives no credit."),
+        GuildMeasure.FirstTry => ("first tries", "Only catches on the first trap attempt count. Failed attempts still take time and use supplies."),
+        GuildMeasure.Bait => ("baited catches", "Enable preferred bait. Each trap attempt spends one. Only successful traps with bait count."),
+        GuildMeasure.Level => ("levels", $"Reach the required {skill} level. Progress comes from your saved XP."),
+        GuildMeasure.Technique => ("levels", "Run a path that trains this technique. Progress comes from its own XP."),
+        GuildMeasure.Techniques => ("techniques", "A course can train several techniques. Each counts once when it reaches the required level."),
+        _ when skill == "Agility" => ("runs", "Any completed path on the named course counts as one run."),
+        _ => ("actions", "Each completed activity that meets the task requirements counts once, regardless of item quantity."),
+    };
+}

@@ -1597,6 +1597,7 @@ export interface MasteryPart {
 
 export interface MasteryTask {
   id: string;
+  worldMode?: "task" | "skilltask";
   name: string;
   icon?: IconPath;
   category: string;
@@ -2006,7 +2007,7 @@ export interface WorldEnemyRequest {
 
 /** A Next steps question about levels, skilling, combat, or a time budget. */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance" | "kills" | "task" | "drops" | "slayer" | "actions" | "item";
+  mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "item";
   /** Any selected row in the named skill contributes to count. */
   rows?: string[];
   /** Set aside the initial bank for this goal and its inputs. */
@@ -2031,7 +2032,7 @@ export interface WorldPlanRequest {
   minHit?: number;
   style?: string;
   stance?: string;
-  /** Guild task. Resolve the combat restrictions and remaining amount from this ID on every run. */
+  /** Guild task. Resolve the requirements and remaining amount from this ID on every run. */
   taskId?: string;
   /** At most one second goal. Either can follow a Guild task or a manual enemy goal. */
   secondTaskId?: string;
@@ -2167,6 +2168,21 @@ export interface WorldNext {
   until: string;
 }
 
+export interface WorldSkillTask {
+  id: string;
+  key: string;
+  skill: ObjectRef;
+  category: string;
+  points: number;
+  label: string;
+  unit: string;
+  rule: string;
+  progress: number;
+  max: number;
+  unavailable?: string;
+  setup?: string;
+}
+
 export interface WorldProduction {
   name: string;
   target: number;
@@ -2175,10 +2191,13 @@ export interface WorldProduction {
   trackingNote?: string;
   uncertain: boolean;
   item?: string;
+  guild?: WorldSkillTask;
 }
 
 export interface WorldProductionStep {
   actions: number;
+  taskProgress?: number;
+  techniqueCredit?: PlanQuantity[];
   conversion: boolean;
   rolledItem?: ObjectRef;
   main: boolean;

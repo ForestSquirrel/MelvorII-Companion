@@ -8,11 +8,12 @@ namespace Melvor.Host;
 
 /// <summary>A named activity or item goal, including progress since its first save.</summary>
 public sealed record WorldProductionDto(string Name, double Target, double Done, bool FromScratch,
-    string? TrackingNote = null, bool Uncertain = false, string? Item = null);
+    string? TrackingNote = null, bool Uncertain = false, string? Item = null, WorldSkillTaskDto? Guild = null);
 
 /// <summary>Totals for a stretch. Includes skilling inputs and products at their expected rates.</summary>
 public sealed record WorldProductionStepDto(double Actions, bool Main, IReadOnlyList<PlanQuantityDto> Supplies,
-    IReadOnlyList<PlanQuantityDto> Products, bool Conversion = false, ObjectRefDto? RolledItem = null);
+    IReadOnlyList<PlanQuantityDto> Products, bool Conversion = false, ObjectRefDto? RolledItem = null, double? TaskProgress = null,
+    IReadOnlyList<PlanQuantityDto>? TechniqueCredit = null);
 
 internal sealed partial class WorldView
 {
@@ -65,12 +66,20 @@ internal sealed partial class WorldView
     }
 
     private WorldPlanResultDto Production(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop,
-        WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
+        WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null)
     {
         var sources = new List<Source>();
         var ways = new List<WorldAltDto>();
         WorldProductionDto info;
-        if (item)
+        if (task is not null)
+        {
+            info = TaskInfo(task);
+            var objective = task.Goal(world);
+            var rows = objective.Rows(rates, world, task.Info.Key);
+            if (rows.Count == 0) return NoTaskRun(world, task, false, "No activity for this skill can currently earn credit.");
+            sources.Add(new Source(task.Info.Key, objective, rows));
+        }
+        else if (item)
         {
             info = ItemInfo(world, req);
             var product = new ProductGoal(req.Item!, info.Target, info.FromScratch);
@@ -156,7 +165,7 @@ internal sealed partial class WorldView
         cancel.ThrowIfCancellationRequested();
         bool tracking = reached && Follow(save, world, rates, winner.Upgrades, key, goal, null, winner.Policy,
             winner.Options, s.Steps, cancel, s.Tree, production: info, setAside: held);
-        return new WorldPlanResultDto(item ? "item" : "actions", key, name?.Name ?? Skills.Name(EntityOf(key)!),
+        return new WorldPlanResultDto(task is not null ? "skilltask" : item ? "item" : "actions", key, name?.Name ?? Skills.Name(EntityOf(key)!),
             item ? name!.Icon : Skills.Icon(EntityOf(key)!), null, null, null, double.IsFinite(baseline) ? baseline : null,
             reached ? best : null, reached && double.IsFinite(baseline) ? Math.Max(0, baseline - best) : 0, reached,
             reached ? NextOf(timeline, key, production: goal) : null, incomplete ? [] : Stretches(timeline, key, production: goal), incomplete ? [] : Why(s.Choices),
@@ -173,7 +182,7 @@ internal sealed partial class WorldView
         if (recipe is not null) opts = opts with { MaxDepth = 0 };
         if (key == WorldSims.Thieving && goal is ProductGoal && opts.Odds is null)
             opts = opts with { Odds = new SimOdds(lk.Data) };
-        var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal);
+        var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal, goal.Work);
         var s = HorizonSearch.Solve(w, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
         var alts = recipe is not null ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts);
@@ -182,21 +191,37 @@ internal sealed partial class WorldView
             : s.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of routes finish with these supplies."
             : recipe is not null ? "Check required items, currency and purchase limits."
             : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
-            : Missing(rows, s.Best);
+            : goal.Work is { } work && !rows.Any(r => r.Unlocked && work.Rate(r) > 0) ?
+                $"The available activities earn no {work.Measure switch { GuildMeasure.Preserved => "preservation", GuildMeasure.Instant => "instant cut", GuildMeasure.Skipped => "step skip", _ => "task" }} credit with this setup."
+            : Missing(rows, s.Best, rates);
         return new Route(source, shop, policy, opts, s, alts, blocked);
     }
 
     private static string Locked(PlanRow row) => row.Requirement is { } req
         ? $"{row.Name} requires {req}." : $"{row.Name} is locked. Check level {row.LevelRequired} and requirements.";
 
-    private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run)
+    private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run, IWorldRates rates, bool whole = true)
     {
         var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv => kv.Value > 0
-                && !EventLoop.HasInput(run.End, kv.Key, kv.Value, r.ActionsPerHour, whole: true)).Select(kv => kv.Key)
+                && !EventLoop.HasInput(run.End, kv.Key, kv.Value, r.ActionsPerHour, whole)).Select(kv => kv.Key)
                 .Append(EventLoop.MissingMeal(r, run.End, null))).OfType<string>()
-            .Distinct().Take(4).Select(ItemName).ToList();
-        return inputs.Count > 0 ? $"This route runs short of materials. Check {string.Join(", ", inputs)}."
-            : run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why ?? "The plan could not supply enough materials.";
+            .Distinct().Take(4).ToList();
+        if (inputs.Count == 0) return run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why
+            ?? "The plan could not supply enough materials.";
+
+        string Explain(string id)
+        {
+            string name = ItemName(id);
+            foreach (var shop in rates.Recipes(id, run.End).Where(r => r.Available && r.Kind == PlanRecipe.Shop && r.MaxUses is not <= 0))
+                foreach (var (currency, cost) in shop.Currencies)
+                {
+                    double balance = Value(run.End.Currencies, currency);
+                    if (cost > balance) return $"{name} (one purchase needs {cost:N0} {lk.Ref("Currency", currency).Name}, {balance:N0} left)";
+                }
+            return name;
+        }
+
+        return $"This route runs short of materials. Check {string.Join(", ", inputs.Select(Explain))}.";
     }
 
     private string NoSource(string item, bool combat) => !combat && planner.CombatDropItems.Contains(item)
@@ -218,16 +243,39 @@ internal sealed partial class WorldView
     }
 
     private static WorldProductionDto? Progress(Tracked t) => t.Production is not { } p ? null
+        : p.Guild is { } task && t.Tracker.GuildDone is { } done ? p with { Done = done, Guild = task with { Progress = done } }
         : t.Tracker.Actions is { } a ? p with { Done = a.Done, Uncertain = a.Uncertain }
         : p with { Done = t.Tracker.ProductDone ?? p.Done };
 
     private WorldProductionStepDto ProductionStep(WorldStretch s, string key, WorldGoal goal) =>
-        new(s.Actions, goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
+        new(s.Actions, goal.Work is not null ? s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
+            : goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
             : s.Skill == key && goal is WorldGoal.Actions { RowIds: { } rows } && rows.Contains(s.RowId!),
             planner.Quantities(s.Costs), planner.Quantities(s.Gives),
-            RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null);
+            RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress,
+            TechniqueCredit: s.TechniqueCredit is { Count: > 0 } earned
+                ? [.. earned.Select(kv => new PlanQuantityDto(lk.Ref("AgilityTechnique", kv.Key), kv.Value))] : null);
 
     private WorldProductionStepDto ConversionStep(Converted c, WorldGoal goal) =>
-        new(c.Uses, goal is ProductGoal p && c.Gives?.GetValueOrDefault(p.Item) > 0,
+        new(c.Uses, goal is ProductGoal { Work: null } p && c.Gives?.GetValueOrDefault(p.Item) > 0,
             [.. planner.Quantities(c.Costs!), .. planner.Quantities(c.Currencies!)], planner.Quantities(c.Gives!), true);
+
+    public IReadOnlyList<WorldSkillTaskDto> SkillTasks() => skillTasks.Unfinished(Now(),
+        new WorldPlanRates(planner, new PlanRequestDto([])), new WorldPlanRates(planner, new PlanRequestDto([]), preferredBait: true));
+
+    public MasteryDto WithTaskLinks(MasteryDto detail) => detail with
+    {
+        Tasks = [.. detail.Tasks.Select(t => t.State == "Complete" ? t : t with
+        {
+            WorldMode = t.HasEnemies && tasks.Supports(t.Id) ? "task" : skillTasks.Supports(t.Id) ? "skilltask" : null,
+        })],
+    };
+
+    private static WorldProductionDto TaskInfo(SkillTask task) =>
+        new(task.Info.Label, task.Info.Max, task.Info.Progress, false, Guild: task.Info);
+
+    private static WorldPlanResultDto NoTaskRun(WorldSnapshot world, SkillTask task, bool done, string why) =>
+        new("skilltask", task.Info.Key, task.Info.Skill.Name, task.Info.Skill.Icon, null, null, null, done ? 0 : null, done ? 0 : null,
+            0, done, done ? new WorldNextDto("done", why, 0, "") : null, [], [], [], [], done ? null : why, null,
+            null, null, world.Time.ToString("o"), 0, 0, false, Production: TaskInfo(task));
 }

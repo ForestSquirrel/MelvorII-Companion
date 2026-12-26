@@ -13,6 +13,7 @@ import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 import { AddToPlanButton } from "../components/AddToPlanButton";
+import { useNavigation } from "../data/Navigation";
 
 const SKILL_KEY = "live.masterySkill";
 const HIDE_KEY = "live.masteryHideCompleted";
@@ -388,6 +389,7 @@ const STATE_LABEL: Record<MasteryTask["state"], string> = {
 };
 
 function TaskRow({ task: t }: { task: MasteryTask }) {
+  const nav = useNavigation();
   const done = t.state === "Complete";
   // Holding the item but not able to wear it yet: no "!", a bag mark and what it needs instead.
   const held = !done && !t.ready && !!t.equipNeeds;
@@ -506,6 +508,12 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
         </span>
       )}
       <span className="mastery-task-plan">
+        {!done && t.worldMode && (
+          <button type="button" className="btn btn--ghost btn--small" data-help="live.masteryNext"
+            onClick={() => t.worldMode && nav.openGuildTask({ mode: t.worldMode, id: t.id })}>
+            Next steps
+          </button>
+        )}
         {done ? null : (
           <AddToPlanButton
             title="Add this task's unfinished requirements to the Planner"

@@ -15,7 +15,11 @@ public sealed record WoodcuttingResult(
     double IntervalMs, int MaxHealth, double HitsPerCut, int ProductQuantity, double DoublingChance,
     double XpPerCut, double CutsPerHour, double LogsPerHour, double XpPerHour,
     string ProductId, IReadOnlyList<ItemRate> ExtraItems, IReadOnlyList<StatBreakdown> Breakdown,
-    Overgrowth? Overgrowth = null);
+    Overgrowth? Overgrowth = null)
+{
+    public double DamagePerHour { get; init; }
+    public double InstantCutsPerHour { get; init; }
+}
 
 /// <summary>
 /// A tree's overgrowth. On a tree an overgrowth effect applies to (bushes): Active (its bonuses counted),
@@ -136,7 +140,8 @@ public static class Woodcutting
         double baseXp = Num(j, "BaseExperience");
         double xp = (baseXp + flatXp.Total) * (1 + pctXp.Total);
 
-        double hits = ExpectedHits(maxHealth, Math.Clamp(instant.Total, 0, 1), Math.Clamp(weakSpot.Total, 0, 1), Math.Clamp(doubleDamage.Total, 0, 1));
+        var (hits, damage, instantCuts) = ExpectedCut(maxHealth, Math.Clamp(instant.Total, 0, 1),
+            Math.Clamp(weakSpot.Total, 0, 1), Math.Clamp(doubleDamage.Total, 0, 1));
         double cutsPerHour = interval > 0 ? 3_600_000 / (interval * hits) : 0;
         double hitsPerHour = cutsPerHour * hits;
 
@@ -195,7 +200,8 @@ public static class Woodcutting
 
         return new WoodcuttingResult(recipe.Id, recipe.DisplayName ?? recipe.Id, recipe.Icon, levelRequired, level >= levelRequired,
             interval, maxHealth, hits, qty, dbl, xp, cutsPerHour, cutsPerHour * qty * (1 + dbl), cutsPerHour * xp,
-            product.GetProperty("Item").GetString()!, extras, breakdown, og);
+            product.GetProperty("Item").GetString()!, extras, breakdown, og)
+            { DamagePerHour = damage * cutsPerHour, InstantCutsPerHour = instantCuts * cutsPerHour };
     }
 
     /// <summary>
@@ -203,9 +209,14 @@ public static class Woodcutting
     /// instant cut with p=instant; otherwise damage 1 (or 3 + 10% max HP on a weak spot), doubled on
     /// double damage. At 1 HP a hit always deals 1. Exact, by dynamic programming over remaining HP.
     /// </summary>
-    public static double ExpectedHits(int health, double instant, double weakSpot, double doubleDamage)
+    public static double ExpectedHits(int health, double instant, double weakSpot, double doubleDamage) =>
+        ExpectedCut(health, instant, weakSpot, doubleDamage).Hits;
+
+    // The damage event uses the full roll, including any overkill. At one HP
+    // the game skips all three rolls and never fires an instant-cut event.
+    internal static (double Hits, double Damage, double InstantCuts) ExpectedCut(int health, double instant, double weakSpot, double doubleDamage)
     {
-        if (health <= 0) return 0;
+        if (health <= 0) return default;
         int weak = BaseWeakSpotDamage + (int)(WeakSpotMaxHealthShare * health);
         var outcomes = new (int Damage, double P)[]
         {
@@ -214,14 +225,19 @@ public static class Woodcutting
             (weak, weakSpot * (1 - doubleDamage)),
             (weak * 2, weakSpot * doubleDamage),
         };
-        var e = new double[health + 1];
-        e[0] = 0;
-        e[1] = 1;
+        var e = new (double Hits, double Damage, double InstantCuts)[health + 1];
+        e[1] = (1, 1, 0);
         for (int h = 2; h <= health; h++)
         {
-            double rest = 0;
-            foreach (var (dmg, p) in outcomes) rest += p * e[Math.Max(0, h - dmg)];
-            e[h] = 1 + (1 - instant) * rest;
+            double rest = 0, damage = 0, cuts = 0;
+            foreach (var (dmg, p) in outcomes)
+            {
+                var next = e[Math.Max(0, h - dmg)];
+                rest += p * next.Hits;
+                damage += p * (dmg + next.Damage);
+                cuts += p * next.InstantCuts;
+            }
+            e[h] = (1 + (1 - instant) * rest, instant * h + (1 - instant) * damage, instant + (1 - instant) * cuts);
         }
         return e[health];
     }

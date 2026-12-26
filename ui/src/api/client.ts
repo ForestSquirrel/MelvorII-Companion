@@ -59,6 +59,7 @@ import type {
   WorldRefGoalResult,
   WorldGoalSkill,
   WorldGuildTask,
+  WorldSkillTask,
   WorldAssignments,
   WorldTrack,
 } from "./types";
@@ -160,6 +161,7 @@ export const api = {
   worldSkills: () => request<WorldGoalSkill[]>("/api/world/skills"),
   worldDrops: () => request<ObjectRef[]>("/api/world/drops"),
   worldSlayer: () => request<WorldAssignments>("/api/world/slayer"),
+  worldSkillTasks: () => request<WorldSkillTask[]>("/api/world/skill-tasks"),
   worldCombatTasks: (withTaskId?: string) =>
     request<WorldGuildTask[]>("/api/world/combat-tasks" + (withTaskId ? `?withTaskId=${encodeURIComponent(withTaskId)}` : "")),
   worldTrack: () => request<WorldTrack>("/api/world/track"),

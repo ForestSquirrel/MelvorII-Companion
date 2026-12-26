@@ -53,6 +53,8 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
 {
     private readonly Lazy<IReadOnlyDictionary<string, GuildCombatTask>> _tasks = new(mastery.CombatTasks);
 
+    public bool Supports(string id) => _tasks.Value.TryGetValue(id, out var t) && t.Unsupported is null;
+
     public string Name(string id)
     {
         var task = _tasks.Value[id];

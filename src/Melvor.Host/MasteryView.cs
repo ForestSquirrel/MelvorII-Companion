@@ -96,7 +96,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
     }
 
     /// <summary>The task's points: its category's BasePoints (from the data, so it works without a save).</summary>
-    private int BasePoints(GameObject task) =>
+    internal int BasePoints(GameObject task) =>
         task.Json.TryGetProperty("Category", out var c) && c.GetString() is { } cat
         && Data.Get("MasteryGuildCategory", cat) is { } category
         && category.Json.TryGetProperty("BasePoints", out var bp) ? bp.GetInt32() : 0;
@@ -333,6 +333,11 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         Skills.Name(type ?? "") is "EquipmentItemEquipped" or "ToolbeltItemEquipped";
 
     private long Owned(string item) => save?.Bank.GetValueOrDefault(item) ?? 0;
+
+    // The configured requirements identify the work even when several tasks
+    // share the same custom description. Keep the wording of the Guild panel.
+    internal string TaskLabel(GameObject task) =>
+        string.Join(" · ", Requirements(task, null).SelectMany(r => new[] { r.Label }.Concat(r.Conditions.Select(c => c.Label))));
 
     private IReadOnlyList<MasteryRequirementDto> Requirements(GameObject task, MasteryTaskInfo? info)
     {
@@ -664,7 +669,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
 
     private string NameOf(string type, string id) => lk.NameOf(type, id);
 
-    private static IReadOnlyList<string> Ids(GameObject entity, string key)
+    internal static IReadOnlyList<string> Ids(GameObject entity, string key)
     {
         if (!entity.Json.TryGetProperty(key, out var arr) || arr.ValueKind != JsonValueKind.Array) return [];
         return arr.EnumerateArray().Select(x => x.TryGetProperty("Id", out var id) ? id.GetString() : x.GetString())

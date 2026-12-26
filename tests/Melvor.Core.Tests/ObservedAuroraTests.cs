@@ -21,7 +21,7 @@ public class ObservedAuroraTests
     {
         public string SkillEntity(string key) => Skill;
         public int TechniqueCap(string id) => 1;
-        public IWorldRates ForObservation(string entity) => new Rates(true);
+        public IWorldRates ForObservation(string entity, HuntingActivity? hunting = null) => new Rates(true);
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key)
         {
             double xp = observe && ObservedAurora.From(w, Skill) is not null ? 200 : 100;

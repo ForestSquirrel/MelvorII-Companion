@@ -21,26 +21,32 @@ public sealed record ProductGoal(string Item, double Quantity, bool Gain = false
     internal double Current(WorldSnapshot w, double gained) => Gain ? gained : Owned(w);
 
     internal double Rate(PlanRow row, Func<string, bool>? free = null) =>
-        row.Gives.GetValueOrDefault(Item) - (Gain || free?.Invoke(Item) == true ? 0 : row.Costs.GetValueOrDefault(Item));
+        Work?.Rate(row) ?? row.Gives.GetValueOrDefault(Item) - (Gain || free?.Invoke(Item) == true ? 0 : row.Costs.GetValueOrDefault(Item));
 }
 
 /// <summary>Compare the time to finish the requested work, including only input shortfalls.</summary>
-public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoal? product = null) : IActivityPolicy
+public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoal? product = null, GuildWork? work = null) : IActivityPolicy
 {
     public PlanRow? Choose(Choice c)
     {
-        double? UnitHours(string id, double quantity) =>
-            c.BatchUnitHours is { } price ? price(id, quantity) : c.Gather?.Invoke(id);
         double Rate(PlanRow row) => row.Unlocked && row.ActionsPerHour > 0
-            ? product?.Rate(row, free) ?? row.ActionsPerHour : 0;
-        double Price(PlanRow row, double rate, double fastest)
+            ? product?.Rate(row, free) ?? work?.Rate(row) ?? row.ActionsPerHour : 0;
+        double Price(PlanRow row, double rate, double fastest, bool firstAvailable = false)
         {
             double hours = c.AmountLeft / rate;
             if (c.WholeActions) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
             if (hours >= fastest) return double.PositiveInfinity;
             double total = hours;
+            // Each missing input must fit in the remaining time. A cutoff
+            // applies to this row only, even when two rows need the same item.
+            double? UnitHours(string id, double quantity) => c.BatchUnitHours is { } price
+                ? price(id, quantity, (fastest - total) / quantity, firstAvailable)
+                : c.Gather?.Invoke(id);
             if (EventLoop.MissingMeal(row, c.World, free) is { } meal)
+            {
                 total += UnitHours(meal, 1) ?? double.PositiveInfinity;
+                if (total >= fastest) return double.PositiveInfinity;
+            }
             foreach (var (item, use) in row.Costs)
             {
                 if (use <= 0 || free?.Invoke(item) == true) continue;
@@ -50,6 +56,7 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
                 if (missing <= 1e-9) continue;
                 if (UnitHours(item, missing) is not { } price) return double.PositiveInfinity;
                 total += missing * price;
+                if (total >= fastest) return double.PositiveInfinity;
             }
             return total;
         }
@@ -57,7 +64,7 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
         // Finish a supply chain before repricing other activities. Switching
         // on interim stock can consume the same ingredients over and over.
         if (c.Supplying is { } held && Rate(held) is var speed and > 0 &&
-            double.IsFinite(Price(held, speed, double.PositiveInfinity))) return held;
+            double.IsFinite(Price(held, speed, double.PositiveInfinity, firstAvailable: true))) return held;
         PlanRow? best = null, partial = null;
         double fastest = double.PositiveInfinity, partialRate = 0;
         foreach (var row in c.Rows)

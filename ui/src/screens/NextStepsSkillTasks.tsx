@@ -1,0 +1,72 @@
+import { useMemo, useState } from "react";
+import type { WorldSkillTask } from "../api/types";
+import { IconPicker } from "../components/IconPicker";
+import { Select } from "../components/Select";
+import { formatNumber } from "../lib/format";
+
+const rank = (t: WorldSkillTask) => t.unavailable ? 2 : t.setup ? 1 : 0;
+const progress = (t: WorldSkillTask) => `${formatNumber(t.progress)} / ${formatNumber(t.max)} ${t.unit}`;
+
+export function SkillTaskPicker({ tasks, value, loading, onChange }: {
+  tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
+}) {
+  const [filter, setFilter] = useState<string>();
+  const guilds = useMemo(() => [...new Map(tasks?.map((t) => [t.key, t.skill.name]))]
+    .sort((a, b) => a[1].localeCompare(b[1])), [tasks]);
+  const picked = tasks?.find((t) => t.id === value);
+  const key = picked?.key ?? (guilds.some(([k]) => k === filter) ? filter : "");
+  const options = useMemo(() => (tasks ?? [])
+    .filter((t) => !key || t.key === key)
+    .sort((a, b) => rank(a) - rank(b) || a.skill.name.localeCompare(b.skill.name)
+      || b.progress / b.max - a.progress / a.max || a.points - b.points)
+    .map((t) => ({
+      id: t.id, name: t.label, icon: t.skill.icon, dim: !!t.unavailable || !!t.setup,
+      group: [t.skill.name, `${t.skill.name} · Check setup`, `${t.skill.name} · Unavailable`][rank(t)],
+      sub: `${t.skill.name} · ${t.category} · +${t.points} ${t.points === 1 ? "pt" : "pts"} · ${progress(t)}`
+        + (t.unavailable ? " · Unavailable" : t.setup ? " · Check setup" : ""),
+    })), [tasks, key]);
+  return (
+    <div className="next-guild">
+      <label className="field field--inline" data-help="next.skillGuild">
+        <span className="field-label">Guild</span>
+        <Select aria-label="Skilling Guild" value={key} onChange={(v) => { setFilter(String(v)); onChange(undefined); }}>
+          <option value="">All skills</option>
+          {guilds.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </Select>
+      </label>
+      <div className="field field--inline next-guild-task" data-help="next.skillTask">
+        <span className="field-label">Task</span>
+        <IconPicker value={value} options={options} onChange={onChange} disabled={!options.length}
+          placeholder={loading && !tasks ? "Reading tasks…" : "Pick an unfinished skilling task"} />
+      </div>
+    </div>
+  );
+}
+
+export function SkillTaskHint({ task, chosen, error, loading, count }: {
+  task?: WorldSkillTask; chosen?: string; error?: string; loading: boolean; count?: number;
+}) {
+  return (
+    <div aria-live="polite">
+      <p className="planner-hint">
+        {error ?? task?.unavailable ?? (task ? <><strong>{formatNumber(task.max - task.progress)} left.</strong> {task.rule}</>
+          : loading ? "Reading Guild progress…" : chosen ? "This task is no longer unfinished. Choose another."
+          : !count ? "No unfinished skilling tasks." : "Search by skill or requirement. Grey tasks explain what they need.")}
+      </p>
+      {task?.setup && <p className="next-out">{task.setup}</p>}
+    </div>
+  );
+}
+
+export function SkillTaskSummary({ task }: { task: WorldSkillTask }) {
+  return (
+    <div className="next-task-summary" data-help="next.skillCredit">
+      <div className="next-guild-label">
+        {task.category} · +{task.points} Guild {task.points === 1 ? "point" : "points"}
+        <span>{progress(task)} at the start</span>
+      </div>
+      <progress value={task.progress} max={task.max} aria-label="Guild progress at the start" />
+      <p className="planner-hint">{task.rule}</p>
+    </div>
+  );
+}

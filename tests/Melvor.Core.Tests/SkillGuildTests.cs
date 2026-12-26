@@ -1,0 +1,318 @@
+using Melvor.Calc;
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
+using Melvor.Core.Progress;
+using Melvor.Core.Saves;
+using Melvor.Host;
+
+namespace Melvor.Core.Tests;
+
+public class SkillGuildTests
+{
+    private static readonly DateTime Epoch = new(2026, 12, 26, 0, 0, 0, DateTimeKind.Utc);
+    private const string Key = "crafting", Entity = "MelvorBase:Crafting", TaskId = "task", Item = "gems", Input = "ore";
+    private const string ItemStat = Entity + "ItemGained|" + Item;
+    private static readonly WorldSnapshot Start = new() { Time = Epoch };
+    private static readonly Dictionary<string, double> Empty = [];
+
+    private sealed class Rates(params PlanRow[] rows) : IWorldRates
+    {
+        public string? SkillEntity(string key) => key == Key ? Entity : "MelvorBase:Mining";
+        public int TechniqueCap(string id) => 99;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) =>
+            [.. rows.Where(r => (r.Skill ?? Key) == key).Select(r => r with { Skill = null })];
+    }
+
+    private static PlanRow Row(string id, double actions, double products = 0) =>
+        new(id, id, true, 1, 0, actions, new Dictionary<string, double> { [Item] = products }, Empty)
+        { Guild = new GuildEvents { Products = products } };
+
+    private static GuildWork Counter(GuildMeasure measure, double max) =>
+        new(TaskId, Key, measure, max) { Counter = new GuildTaskCounter(TaskId, max) };
+
+    private static WorldGoal.Actions Count(GuildWork work, params string[] rows) =>
+        new(work.Max) { RowIds = rows.ToHashSet(StringComparer.Ordinal), Work = work };
+
+    private static readonly LoopOptions Loop = new() { WholeActions = true, Suppliers = [Key, "mining"] };
+
+    [Fact]
+    public void Whole_batches_earn_primary_products_and_rank_by_credit_instead_of_action_speed()
+    {
+        var rates = new Rates(Row("outside", 200, 2000), Row("small", 6, 6), Row("bulk", 4, 20));
+        var product = Count(Counter(GuildMeasure.Products, 11), "small", "bulk");
+        var policy = new ProductionPolicy(work: product.Work);
+        var opts = new SearchOptions { Loop = Loop };
+        var best = HorizonSearch.Solve(Start, rates, new AnyUpgrades(), Key, product, policy, opts);
+        Assert.True(best.Best.Reached);
+        var s = Assert.Single(best.Best.Merged());
+        Assert.Equal("bulk", s.RowId);
+        Assert.Equal(0.75, s.Hours);
+        Assert.Equal(3, s.Actions);
+        Assert.Equal(15, s.TaskProgress);
+        var alternatives = HorizonSearch.Alternatives(Start, rates, new AnyUpgrades(), Key, product, policy, opts);
+        Assert.Equal(2, alternatives.Count);
+        Assert.Equal(11.0 / 6, alternatives.Single(a => a.Name == "small").Hours, 8);
+
+        var actions = Count(Counter(GuildMeasure.Action, 11), "small", "bulk");
+        var run = EventLoop.Run(Start, rates, Key, actions, new ProductionPolicy(work: actions.Work), Loop);
+        Assert.Equal("small", Assert.Single(run.Merged()).RowId);
+        Assert.Equal(11, run.Stretches.Sum(x => x.TaskProgress));
+    }
+
+    [Fact]
+    public void An_item_gained_in_the_wrong_skill_does_not_count_even_when_it_supplies_the_requested_skill()
+    {
+        var craft = Row("polish", 5, 5) with { Costs = new Dictionary<string, double> { [Input] = 5 } };
+        var mine = Row("find", 10) with { Gives = new Dictionary<string, double> { [Input] = 10, [Item] = 20 }, Skill = "mining" };
+        var rates = new Rates(craft, mine);
+        var work = new GuildWork(TaskId, Key, GuildMeasure.ItemGained, 9) { Subject = Item, Statistic = ItemStat };
+        var start = Start with { Bank = Start.Bank.Add(Item, new Flow(99)), Statistics = Start.Statistics.Add(ItemStat, 4) };
+        var goal = new ProductGoal(Item, work.Left(start), true) { Work = work };
+        var run = EventLoop.Run(start, rates, Key, goal, new ProductionPolicy(product: goal), Loop);
+        Assert.True(run.Reached);
+        Assert.Equal(1.5, run.Hours, 8);
+        Assert.Equal(114, run.End.Bank[Item].Value);
+        Assert.Equal(0, run.Stretches.First().TaskProgress);
+        Assert.Equal(5, run.Stretches.Last().TaskProgress);
+        Assert.Equal(0, work.Rate(mine));
+    }
+
+    [Fact]
+    public void The_tracker_uses_linked_task_progress_after_offline_play_or_a_change_of_activity()
+    {
+        var work = Counter(GuildMeasure.Products, 50) with { Counter = new GuildTaskCounter(TaskId, 50, new("prev", 20)) };
+        var goal = Count(work, "row");
+        var tracker = new PlanTracker(new Rates(Row("row", 5, 10)), new AnyUpgrades(), Key, goal, new ProductionPolicy(work: work),
+            new TrackerOptions { Search = new SearchOptions { Loop = Loop } });
+        static Observation At(int h, double progress, bool active = true) => new(Start with
+        {
+            Time = Epoch.AddHours(h),
+            GuildTasks = Start.GuildTasks.Add("prev", new(0, true, false)).Add(TaskId, new(progress, false, false)),
+            Statistics = Start.Statistics.Add(Entity + "RecipesCreated", h * 500),
+        }, active ? Entity : null, active ? "row" : null);
+        Assert.Equal(3, tracker.Adopt(At(0, 5), []).PlanHours, 8);
+        Assert.Equal(20, tracker.GuildDone);
+        Assert.Null(tracker.Actions);
+        var midway = tracker.Observe(At(1, 38));
+        Assert.False(tracker.Complete);
+        Assert.Equal(38, tracker.GuildDone);
+        Assert.Equal(1.2, midway.PlanHours, 8);
+        var finish = tracker.Observe(At(12, 65, false));
+        Assert.True(tracker.Complete);
+        Assert.Equal(50, tracker.GuildDone);
+        Assert.Equal(0, finish.PlanHours);
+        Assert.False(finish.Replanned);
+    }
+
+    [Fact]
+    public void Skill_statistic_progress_survives_sales_and_ignores_purchases()
+    {
+        var work = new GuildWork(TaskId, Key, GuildMeasure.ItemGained, 100) { Subject = Item, Statistic = ItemStat };
+        var goal = new ProductGoal(Item, 10, true) { Work = work };
+        var tracker = new PlanTracker(new Rates(Row("row", 5, 5)), new AnyUpgrades(), Key, goal, new ProductionPolicy(product: goal));
+        static Observation At(int h, double gained, double bank) => new(Start with
+        {
+            Time = Epoch.AddHours(h),
+            Bank = Start.Bank.Add(Item, new Flow(bank)),
+            Statistics = Start.Statistics.Add(ItemStat, gained).Add("MelvorBase:BankItemFound|" + Item, 1000 + h * 200),
+        }, Entity, "row");
+        Assert.Equal(2, tracker.Adopt(At(0, 90, 50), []).PlanHours, 8);
+        Assert.Equal(2, tracker.Observe(At(1, 90, 250)).PlanHours, 8);
+        Assert.Equal(1, tracker.Observe(At(2, 95, 0)).PlanHours, 8);
+        Assert.Equal(95, tracker.GuildDone);
+        tracker.Observe(At(3, 100, 0));
+        Assert.True(tracker.Complete);
+    }
+
+    [Fact]
+    public void The_damage_event_includes_overkill_and_one_HP_never_rolls_an_instant_cut()
+    {
+        Assert.Equal((1d, 1d, 0d), Woodcutting.ExpectedCut(1, 1, 1, 1));
+        Assert.Equal((1d, 6d, 0d), Woodcutting.ExpectedCut(2, 0, 1, 1));
+        Assert.Equal((1d, 4d, 0.5), Woodcutting.ExpectedCut(2, .5, 1, 1));
+        Assert.Equal((1.75, 3d, .75), Woodcutting.ExpectedCut(3, .5, 0, 0));
+    }
+
+    private static WorldSkillTasks Catalogue()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        return new WorldSkillTasks(lk, new CalcView(lk, null),
+            new MasteryView(lk, null, new EnemyView(lk, new ItemView(lk, null))));
+    }
+
+    private static WorldPlanRequestDto Request(string name) => new("skilltask", TaskId: "MelvorBase:" + name);
+
+    [GameDataFact]
+    public void The_catalogue_uses_attached_tasks_and_rejects_changes_to_their_requirements()
+    {
+        var catalogue = Catalogue();
+        var skills = CalcView.SkillKeys.Where(s => s.Key is not ("farming" or "ranching")).Select(s => s.Entity).ToHashSet();
+        var guild = new MasteryGuild(TestEnv.Data);
+        var tasks = skills.SelectMany(entity => guild.AnalyzeSkill(entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks).ToList();
+        Assert.Equal(1777, tasks.Count);
+        Assert.Equal(1613, tasks.Count(t => catalogue.Supports(t.TaskId)));
+        foreach (var t in tasks.Where(t => catalogue.Supports(t.TaskId)))
+        {
+            var task = catalogue.Resolve(Start, new WorldPlanRequestDto("skilltask", TaskId: t.TaskId));
+            Assert.Equal(t.TaskId, task.Info.Id);
+            Assert.Equal(t.BasePoints, task.Info.Points);
+            Assert.Equal(t.GoalMax ?? t.ConditionMax, task.Info.Max);
+            Assert.Equal(t.GoalProgress ?? t.ConditionProgress, task.Info.Progress);
+            Assert.False(string.IsNullOrWhiteSpace(task.Info.Rule));
+            if (task.Goal(Start) is WorldGoal.Actions a) Assert.NotEmpty(a.RowIds!);
+        }
+        var original = Request("ThievingTask64");
+        foreach (var request in new[] { original with { Count = 1 }, original with { Skill = "mining" }, original with { FromScratch = true },
+            original with { Rows = ["MelvorBase:Carpenter"] }, original with { SecondTaskId = original.TaskId }, Request("AttackTask10"),
+            Request("FishingPetTask1"), Request("NotATask") })
+            Assert.Throws<InvalidOperationException>(() => catalogue.Resolve(Start, request));
+    }
+
+    [GameDataFact]
+    public void Eligible_actions_obey_both_recipe_filters_and_the_exact_type_of_event()
+    {
+        var catalogue = Catalogue();
+        SkillTask Get(string id) => catalogue.Resolve(Start, Request(id));
+        static string[] Names(SkillTask t) => [.. t.Rows!.Select(r => r.Split(':')[1]).Order(StringComparer.Ordinal)];
+        var pick = Get("ThievingTask64");
+        Assert.Equal(["LockedBankChest"], Names(pick));
+        Assert.Equal(GuildMeasure.Action, pick.Work!.Measure);
+        Assert.Equal(["Sapphire"], Names(Get("MiningTask58")));
+        Assert.Equal(["YewLog"], Names(Get("FiremakingTask27")));
+        Assert.Equal(["GlowingSushi"], Names(Get("CookingTask110")));
+        Assert.Equal(GuildMeasure.Products, Get("CookingTask110").Work!.Measure);
+        Assert.Equal(["RangedPotionP2A", "RangedPotionP2B"], Names(Get("HerbloreTask170")));
+        Assert.DoesNotContain("MelvorBase:RangedPotionP2A", Get("HerbloreTask18").Rows!);
+        Assert.Equal(["MysticAirStaff", "MysticEarthStaff", "MysticFireStaff", "MysticWaterStaff"], Names(Get("RunecraftingTask49")));
+        Assert.Equal(GuildMeasure.Products, Get("RunecraftingTask49").Work!.Measure);
+        Assert.Equal(GuildMeasure.Action, Get("CraftingTask48").Work!.Measure);
+        Assert.Equal(130, Get("BeastcraftingTask85").Work!.Rate(Row("MelvorBase:RaptorBow", 10)));
+        Assert.Equal(0, Get("BeastcraftingTask85").Work!.Rate(Row("MelvorBase:NotThisRecipe", 10)));
+    }
+
+    [GameDataFact]
+    public void Saved_links_preservation_and_sale_value_use_their_own_units()
+    {
+        var catalogue = Catalogue();
+        var linked = Start with { GuildTasks = Start.GuildTasks.Add("MelvorBase:SmithingTask37", new(0, true, false)) };
+        var task = catalogue.Resolve(linked, Request("SmithingTask38"));
+        Assert.Equal(80, task.Info.Progress);
+        Assert.Equal(420, Assert.IsType<WorldGoal.Actions>(task.Goal(linked)).Count);
+        var plate = Row("MelvorBase:AdamantPlatebody", 10) with { Guild = new GuildEvents { PreservationChance = .2 } };
+        Assert.Equal(10, task.Work!.Rate(plate), 8);
+        Assert.Equal(2, task.Work.Rate(plate with { RowId = "MelvorBase:AdamantDagger" }), 8);
+        Assert.Equal(0, task.Work.Rate(plate with { RowId = "MelvorBase:IronDagger" }));
+        Assert.Equal(0, task.Work.Rate(plate with { Guild = new GuildEvents() }));
+        var value = catalogue.Resolve(linked, Request("SmithingTask90"));
+        Assert.Equal(152, value.Work!.Rate(plate with
+        {
+            Gives = new Dictionary<string, double> { ["MelvorBase:AdamantiteBar"] = 2 },
+            Earns = new Dictionary<string, double> { ["MelvorBase:GoldPieces"] = 1000 },
+        }));
+    }
+
+    [GameDataFact]
+    public void Catches_require_fish_first_tries_or_the_named_bait()
+    {
+        var catalogue = Catalogue();
+        var row = Row("MelvorBase:WildChicken", 100, 300) with
+        {
+            Guild = new GuildEvents { FishCaught = 82, FirstTryCatches = 63, Bait = "MelvorBase:SeedBait" },
+        };
+        var fish = catalogue.Resolve(Start, Request("FishingTask10"));
+        Assert.Equal(82, fish.Work!.Rate(row with { RowId = "MelvorBase:CalmShallows" }));
+        var first = catalogue.Resolve(Start, Request("HuntingTask103"));
+        Assert.Equal(63, first.Work!.Rate(row with { RowId = "MelvorBase:Harpy" }));
+        var bait = catalogue.Resolve(Start, Request("HuntingTask62"));
+        Assert.Equal(100, bait.Work!.Rate(row));
+        Assert.Equal(0, bait.Work.Rate(row with { Guild = row.Guild! with { Bait = "Wrong" } }));
+        Assert.Equal("MelvorBase:SeedBait", bait.Work.Subject);
+    }
+
+    [GameDataFact]
+    public void Keyed_statistics_and_levels_are_absolute_across_gear_changes_and_imports()
+    {
+        var catalogue = Catalogue();
+        const string evading = "MelvorBase:Evading";
+        var world = Start with
+        {
+            Xp = Start.Xp.Add(Mining.Entity, new Flow(ExperienceTable.XpForLevel(85))),
+            Techniques = Start.Techniques.Add(evading, new Flow(MoreProgressReader.TechniqueXpFor(34))),
+            Statistics = Start.Statistics.Add("MelvorBase:AgilityCourseCompleted|MelvorBase:Arena2", 18)
+                .Add("MelvorBase:CraftingItemGained|MelvorBase:Emerald", 49)
+                .Add("MelvorBase:MiningItemGained|MelvorBase:Emerald", 999),
+        };
+        var mining = catalogue.Resolve(world, Request("MiningTask5"));
+        Assert.Equal(85, mining.Info.Progress);
+        Assert.Equal(ExperienceTable.XpForLevel(92), Assert.IsType<WorldGoal.Xp>(mining.Goal(world)).Total);
+        var technique = catalogue.Resolve(world, Request("AgilityTask20"));
+        Assert.Equal(34, technique.Info.Progress);
+        Assert.Equal(MoreProgressReader.TechniqueXpFor(35), Assert.IsType<WorldGoal.Technique>(technique.Goal(world)).Total);
+        var course = catalogue.Resolve(world, Request("AgilityTask55"));
+        Assert.Equal(12, Assert.IsType<WorldGoal.Actions>(course.Goal(world)).Count);
+        Assert.All(course.Rows!, id => Assert.StartsWith("MelvorBase:Arena2/", id));
+        var product = catalogue.Resolve(world, Request("CraftingTask10"));
+        Assert.Equal(49, product.Info.Progress);
+        Assert.Equal(201, Assert.IsType<ProductGoal>(product.Goal(world)).Quantity);
+    }
+
+    [Fact]
+    public void Shared_technique_xp_counts_only_until_each_target_and_tracking_uses_each_saved_level()
+    {
+        double target = MoreProgressReader.TechniqueXpFor(2);
+        var targets = new Dictionary<string, double> { ["first"] = target, ["second"] = target };
+        var work = new GuildWork(TaskId, Key, GuildMeasure.Techniques, 2) { Units = targets };
+        var goal = new TechniqueSet(targets) { Work = work };
+        var rates = new Rates(Row("shared", 10) with
+        {
+            Progress = new Dictionary<string, double> { ["first"] = 100, ["second"] = 50, ["other"] = 30 },
+        });
+        static WorldSnapshot At(int minute, double first, double second) => Start with
+        {
+            Time = Epoch.AddMinutes(minute),
+            Techniques = Start.Techniques.Add("first", new Flow(first)).Add("second", new Flow(second)),
+        };
+        var start = At(0, target - 10, target - 15);
+        var opts = Loop with { Techniques = TechniqueEvents.All };
+        var run = EventLoop.Run(start, rates, Key, goal, new ProductionPolicy(work: work), opts);
+        Assert.True(run.Reached);
+        var step = Assert.Single(run.Merged());
+        Assert.Equal(3, step.Actions, 8);
+        Assert.Equal(25, step.TaskProgress!.Value, 8);
+        Assert.Equal(10, step.TechniqueCredit!["first"], 8);
+        Assert.Equal(15, step.TechniqueCredit["second"], 8);
+        Assert.DoesNotContain("other", step.TechniqueCredit);
+        Assert.Equal(target + 20, run.End.Techniques["first"].Value, 8);
+        Assert.Equal(9, run.End.Techniques["other"].Value, 8);
+        Assert.Equal(2, work.Read(run.End));
+
+        var tracker = new PlanTracker(rates, new AnyUpgrades(), Key, goal, new ProductionPolicy(work: work),
+            new TrackerOptions { Search = new SearchOptions { Loop = opts } });
+        Assert.Equal(0.3, tracker.Adopt(new(start, Entity, "shared"), []).PlanHours, 8);
+        var next = tracker.Observe(new(At(6, target + 40, target - 5), Entity, "shared"));
+        Assert.Equal(1, tracker.GuildDone);
+        Assert.False(tracker.Complete);
+        Assert.Equal(0.1, next.PlanHours, 8);
+        tracker.Observe(new(At(12, target + 60, target), null, null));
+        Assert.True(tracker.Complete);
+        Assert.Equal(2, tracker.GuildDone);
+    }
+
+    [GameDataFact]
+    public void The_five_technique_task_credits_every_technique_once_and_includes_exact_level_boundaries()
+    {
+        double target = MoreProgressReader.TechniqueXpFor(35);
+        var save = Start with
+        {
+            Techniques = Start.Techniques.Add("MelvorBase:Evading", new Flow(target))
+                .Add("MelvorBase:Rappelling", new Flow(target - 0.25))
+                .Add("MelvorBase:Climbing", new Flow(target + 300)),
+        };
+        var task = Catalogue().Resolve(save, Request("AgilityTask35"));
+        Assert.Equal(2, task.Info.Progress);
+        Assert.Equal(5, task.Info.Max);
+        var goal = Assert.IsType<TechniqueSet>(task.Goal(save));
+        Assert.Equal(5, goal.Targets.Count);
+        Assert.Equal(2 * target + 0.25, goal.RemainingXp(save));
+    }
+}
