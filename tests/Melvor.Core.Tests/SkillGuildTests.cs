@@ -617,4 +617,44 @@ public class SkillGuildTests
         Assert.Equal(1, willow.Info.Progress);
         Assert.Equal(4, Assert.IsType<ProductGoal>(willow.Goal(linked)).Quantity);
     }
+
+    [GameDataFact]
+    public void Ranching_catalogue_uses_species_statistics_and_linked_pet_counters()
+    {
+        var catalogue = Catalogue();
+        var guild = new MasteryGuild(TestEnv.Data);
+        var tasks = guild.AnalyzeSkill(Ranching.Entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks
+            .Where(t => catalogue.Supports(t.TaskId)).Select(t => catalogue.Resolve(Start, new("skilltask", TaskId: t.TaskId)))
+            .Where(t => t.Info.RanchTask).ToList();
+        Assert.Equal(58, tasks.Count);
+        Assert.Equal(52, tasks.Count(t => t.Work!.Measure == GuildMeasure.AnimalHours));
+        Assert.Equal(6, tasks.Count(t => t.Work!.Measure == GuildMeasure.PetAnimals));
+        foreach (var task in tasks)
+        {
+            var raw = TestEnv.Data.Get("MasteryGuildTask", task.Info.Id)!.Json;
+            var work = task.Work!;
+            Assert.Same(work, Assert.IsType<RanchGoal>(task.Goal(Start)).Work);
+            if (work.Measure == GuildMeasure.AnimalHours)
+            {
+                var data = raw.GetProperty("ConditionGoal").GetProperty("Data");
+                Assert.Equal(data.GetProperty("Animal").GetString(), task.Info.Animal!.Id);
+                Assert.Equal(task.Info.Animal.Id, work.Subject);
+                Assert.Equal(data.GetProperty("Statistic").GetString() + "|" + work.Subject, work.Statistic);
+                Assert.Equal(data.GetProperty("Value").GetDouble(), work.Max);
+                Assert.Contains("animal hours", task.Info.Label);
+                Assert.Contains(task.Info.Animal.Name, task.Info.Label);
+            }
+            else
+            {
+                var data = raw.GetProperty("Goal").GetProperty("Data");
+                Assert.Equal(data.GetProperty("MaxProgress").GetDouble(), work.Max);
+                Assert.Equal(task.Info.Id, work.Counter!.TaskId);
+                Assert.Null(task.Info.Animal);
+            }
+        }
+        var linked = Start with { GuildTasks = Start.GuildTasks.Add("MelvorBase:RanchingTask135", new(10, true, true)) };
+        var pet = catalogue.Resolve(linked, Request("RanchingTask136"));
+        Assert.Equal(10, pet.Info.Progress);
+        Assert.Equal(50, pet.Work!.Left(linked));
+    }
 }

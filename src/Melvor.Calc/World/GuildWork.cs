@@ -23,7 +23,7 @@ public enum GuildMeasure
 {
     Action, Fish, Products, Steps, ItemGained, Value, Preserved, Skipped, Damage, Instant, Early,
     FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot, MinorNodes, MajorNodes, AstrologyEvent,
-    JournalLevels, RareSpecies, Collectables, NamedSpecies, Pet, Harvest,
+    JournalLevels, RareSpecies, Collectables, NamedSpecies, Pet, Harvest, AnimalHours, PetAnimals,
 }
 
 /// <summary>

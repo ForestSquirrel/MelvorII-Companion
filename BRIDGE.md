@@ -289,6 +289,16 @@ Planner import still uses `GET /api/plan/mastery-task`.
   For counted activities, `setup` warns that no matching action currently
   earns credit. An upgrade may help. `unavailable` gives a reason the task
   cannot be planned.
+- `ranchTask` uses the saved herd. For example, send
+  `{"mode":"skilltask","taskId":"MelvorBase:RanchingTask147","protectLocked":true}`.
+  If `animal` is set, the task counts `animal hours`. Each animal of that
+  kind adds a minute at every enclosure tick through its final minute.
+  Children count too. For `animals petted`, only requests for attention
+  earn credit. The plan alternates `wait` and `manual` steps and reports
+  the count in `passive[].taskProgress`. Pet animals individually to
+  leave other cooldowns alone. Both kinds use saved timers, items,
+  reserves and Auto Buy. They reject source or planting choices.
+  Following uses the keyed time statistic or saved linked petting counter.
 - `passiveItem` names a Farming or Ranching task's product. Send
   `{"mode":"skilltask","taskId":"MelvorBase:FarmingTask92","gatherPlanting":true}`
   to harvest Willow Trees. The saved Guild counter includes linked tiers.

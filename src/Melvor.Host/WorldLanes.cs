@@ -60,6 +60,37 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
 
     public string Skill => Ranching.Entity;
 
+    // Within this one forecast only Ranching XP can change a declared
+    // player input. Avoid recomputing a character key for every animal
+    // and feed tick. A new save always gets a fresh cache.
+    public IRanchRates ForHerdForecast() => new HerdRates(this);
+
+    private sealed class HerdRates(WorldRanchRates source) : IRanchRates
+    {
+        private readonly Dictionary<(int Level, string Animal, string? Variant), RanchAnimal?> _variants = [];
+        private readonly Dictionary<int, (double FoodHours, double MaintenanceHours, double Skip)> _timers = [];
+        public string Skill => source.Skill;
+        private int Level(WorldSnapshot w) => ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value);
+
+        public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant)
+        {
+            var key = (Level(world), animal, variant);
+            if (!_variants.TryGetValue(key, out var value)) _variants[key] = value = source.Animal(world, land, animal, variant);
+            return value;
+        }
+
+        private (double FoodHours, double MaintenanceHours, double Skip) Clock(WorldSnapshot w)
+        {
+            int level = Level(w);
+            if (!_timers.TryGetValue(level, out var value)) _timers[level] = value = source.Clock(w);
+            return value;
+        }
+
+        public double FoodHours(WorldSnapshot world) => Clock(world).FoodHours;
+        public double MaintenanceHours(WorldSnapshot world) => Clock(world).MaintenanceHours;
+        public double MaintenanceSkip(WorldSnapshot world, string land) => Clock(world).Skip;
+    }
+
     public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant) =>
         _animals.GetOrAdd(world, $"ranch:{animal}:{variant}", DeclaredInputs.Player, () =>
             lk.Data.Get("RanchingAnimal", animal) is { } obj ? Ranching.LaneAnimal(lk.Data, obj, calc.Modifiers(world), variant) : null);

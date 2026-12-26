@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
 using Melvor.Core.Progress;
@@ -393,6 +394,12 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         var d = cond.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
         var (target, _) = PrimaryRef(d);
         var (before, after) = Split(lk.Skills.DescribeRequirement(type, d), target);
+        if (type == "MelvorBase:RanchingAnimalStatistic" && Str(d, "Statistic") == RanchGoal.AliveStat &&
+            Str(d, "Animal") is { } animal)
+        {
+            target = lk.Ref("RanchingAnimal", animal);
+            (before, after) = ("Keep", $"for {Num(d, "Value"):N0} animal hours");
+        }
         // "<Skill>ItemGained" item statistics: "Gain [Egg] ×500 (Ranching)".
         if (Skills.Name(type) == "ItemStatistic" && target is not null
             && Str(d, "Statistic") is { } stat && Skills.Name(stat) is var sn && sn.EndsWith("ItemGained", StringComparison.Ordinal))

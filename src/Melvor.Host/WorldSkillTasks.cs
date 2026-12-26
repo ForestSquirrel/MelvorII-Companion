@@ -15,6 +15,8 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
     public bool Combat => WorldCombat.IsTraining(Key);
     public ObjectRefDto? CombatItem { get; init; }
     public ObjectRefDto? PassiveItem { get; init; }
+    public bool RanchTask { get; init; }
+    public ObjectRefDto? Animal { get; init; }
     public ObjectRefDto? EquipItem { get; init; }
     public ObjectRefDto? Pet { get; init; }
     // Long pet routes can otherwise spend most of the time on points and potions.
@@ -56,6 +58,7 @@ internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadO
             GuildMeasure.Techniques => new TechniqueSet(work.Units!) { Work = work },
             GuildMeasure.ItemGained => new ProductGoal(work.Subject!, left, Gain: true) { Work = work },
             GuildMeasure.Harvest => new ProductGoal(Info.PassiveItem!.Id, left, Gain: true) { Work = work },
+            GuildMeasure.AnimalHours or GuildMeasure.PetAnimals => new RanchGoal(work, Info.Animal?.Name),
             _ => new WorldGoal.Actions(left) { RowIds = Rows, Work = work },
         };
     }
@@ -106,6 +109,12 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     {
         if (task.Work is not { } work || task.Study is not null || task.Hunt is not null) return null;
         if (task.Info.PassiveItem is not null) return null;
+        if (task.Info.RanchTask)
+        {
+            if (task.Info.Animal is not { } animal) return null;
+            return w.Pastures.Values.Any(l => l.Purchased && l.Enclosure is not null && l.AnimalTick is not null &&
+                l.Animals.Any(a => a.Animal == animal.Id)) ? null : $"Keep {animal.Name} in an active enclosure first.";
+        }
         if (task.Info.Master is { } master)
         {
             var assignment = w.SlayerTasks.GetValueOrDefault(master.Id);
@@ -209,6 +218,22 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
 
         if (info.Key is "farming" or "ranching")
         {
+            if (info.Key == "ranching" && parts[0] == "ConditionGoal" && type == "MelvorBase:RanchingAnimalStatistic" &&
+                Str(d, "Statistic") == RanchGoal.AliveStat && Str(d, "Animal") is { } animal &&
+                data.Get("RanchingAnimal", animal) is not null && Num(d, "Value") is > 0 and var hours &&
+                hours <= TimeSpan.MaxValue.TotalHours)
+            {
+                var target = lk.Ref("RanchingAnimal", animal);
+                info = info with { RanchTask = true, Animal = target };
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.AnimalHours, hours)
+                    { Subject = animal, Statistic = RanchGoal.AliveStat + WorldSnapshot.StatisticKeySeparator + animal });
+            }
+            if (info.Key == "ranching" && parts[0] == "Goal" && type == "MelvorBase:RanchingPetAnimal" &&
+                counter is not null && Str(c, "Component") == "Passive" && Str(d, "Animal") is null && Str(d, "Variant") is null)
+            {
+                info = info with { RanchTask = true };
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.PetAnimals, counter.Max) { Counter = counter });
+            }
             if (parts[0] == "Goal" && info.Key == "farming" && type == "MelvorBase:FarmingHarvestRecipe" &&
                 counter is not null && Str(c, "Component") == "Passive" && Str(d, "Category") is null &&
                 Str(d, "Subcategory") is null && Str(d, "Recipe") is { } recipe &&
@@ -415,6 +440,8 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         GuildMeasure.Fish => ("catches", "Only casts that catch fish count. Junk, extra items and doubling add no catches."),
         GuildMeasure.Products => ("items", "Earn credit for each primary item produced, including extra quantities and doubling."),
         GuildMeasure.Harvest => ("harvests", "Harvest the named crop once per credit. Each regrowth counts. Doubling, cutting trees and buying logs give no extra harvests."),
+        GuildMeasure.AnimalHours => ("animal hours", "Each animal of this kind earns one minute per enclosure tick, even as a child. Two animals earn two hours per hour together. Keep Auto Buy funded for replacements."),
+        GuildMeasure.PetAnimals => ("animals petted", "Pet animals asking for attention individually. Pet all resets every pettable animal’s 48-hour cooldown. Only animals asking for attention earn credit."),
         GuildMeasure.Steps => ("steps", "Completing the recipe credits its base step count, including steps skipped."),
         GuildMeasure.ItemGained => ("items", $"Only items gained through {skill} count. Existing stock, purchases and other skills give no credit."),
         GuildMeasure.MinorNodes => ("minor nodes", "Spend minor points on any eligible nodes. Each unlock increases knowledge per study in that constellation. Unspent points give no Guild credit."),

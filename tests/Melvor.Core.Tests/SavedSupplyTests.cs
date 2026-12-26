@@ -1,6 +1,7 @@
 using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
+using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 using Xunit;
 
@@ -12,7 +13,7 @@ public class SavedSupplyTests
     private static Dictionary<string, double> Qty(string item, double n = 1) => new() { [item] = n };
     private static readonly Dictionary<string, string> Selected = new() { ["veg"] = SavedSupplies.Plots, ["egg"] = SavedSupplies.Pastures };
 
-    private sealed class Rates : IWorldRates, IFarmRates, IRanchRates
+    private sealed class Rates(bool pets = false) : IWorldRates, IFarmRates, IRanchRates
     {
         public string SkillEntity(string key) => key;
         public int TechniqueCap(string id) => 1;
@@ -53,7 +54,7 @@ public class SavedSupplyTests
         public double MaintenanceSkip(WorldSnapshot world, string land) => 0;
         public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant) =>
             new([(1, new RanchTick(0, 10, Qty("egg", variant == "child" ? 0 : 2.5), 0))], Qty("grain"), 0,
-                [new RanchTreat("fruit", 2, .1)], false, [], 10, 1, "child", Qty("gp", 5), Qty("token"), 0);
+                [new RanchTreat("fruit", 2, .1)], pets, [], 10, 1, "child", Qty("gp", 5), Qty("token"), 0);
     }
 
     private static FarmingPlotSave Plot(string name = "P") =>
@@ -686,5 +687,131 @@ public class SavedSupplyTests
         Assert.Contains("Repair", passive.Shortfall("egg", broken));
         Assert.DoesNotContain("grain", passive.Shortfall("egg", broken));
         Assert.Contains("No animal", passive.Shortfall("egg", w with { Pastures = w.Pastures.Clear() }));
+    }
+
+    private static SavedSupplies Herd(bool pets = false, PlanLists? lists = null)
+    {
+        var rates = new Rates(pets);
+        return new SavedSupplies(new Dictionary<string, string>(), rates, rates, lists ?? PlanLists.None, x => x, x => x);
+    }
+
+    private static RanchGoal Hours(double target) => new(new GuildWork("hours", "ranching", GuildMeasure.AnimalHours, target)
+        { Statistic = "alive|hen", Subject = "hen" }, "Hen");
+    private static RanchGoal Pet(int count) => new(new GuildWork("pets", "ranching", GuildMeasure.PetAnimals, count)
+        { Counter = new GuildTaskCounter("pets", count) });
+
+    [Fact]
+    public void Animal_hours_add_each_minute_from_each_clock_even_for_children_and_at_zero_safety()
+    {
+        var w = World();
+        var pen = w.Pastures["pen"];
+        var hen = pen.Animals.Single();
+        var chick = hen with { Variant = "child", Hunger = 0, Safety = 0 };
+        var first = pen with { AnimalTick = Start.AddSeconds(41), Animals = [hen, chick, hen with { Animal = "other" }] };
+        var second = pen with { Land = "pen2", AnimalTick = Start.AddSeconds(12) };
+        w = w with { Pastures = w.Pastures.SetItem("pen", first).Add("pen2", second) };
+        // At 12, 41, 72 and 101 seconds the totals are 1, 3, 4 and 6 minutes.
+        var runs = new[] { 1, 2, 3, 4, 5 }.Select(i => Hours((i - .1) / 60).Forecast(w, Herd())).ToList();
+        Assert.Equal([12, 41, 41, 72, 101], runs.Select(x => (int)Math.Round(x.Hours * 3600)));
+        Assert.All(runs, x => Assert.True(x.Reached));
+        Assert.False(Hours(1).Forecast(World(), Herd()).Reached); // stopped queue
+        // At one tier the actual double after 120 additions is just below 2.0.
+        var single = w with { Pastures = w.Pastures.Remove("pen") };
+        var boundary = Hours(2).Forecast(single, Herd());
+        Assert.Equal(12 + 120 * 60, boundary.Hours * 3600, 7);
+        Assert.Equal(boundary.Hours, boundary.FirstSupply()!.Value.Hours);
+        var saved = single with { Statistics = single.Statistics.Add("alive|hen", Math.BitDecrement(2.0)) };
+        Assert.Equal(12, Hours(2).Forecast(saved, Herd()).Hours * 3600, 7);
+    }
+
+    [Fact]
+    public void Last_minute_precedes_death_and_Auto_Buy_pays_once_before_the_child_begins_earning()
+    {
+        var w = World();
+        var next = Start.AddSeconds(17);
+        var pen = w.Pastures["pen"];
+        var hen = pen.Animals.Single() with { DiesAt = next, GrowsAt = next };
+        var land = pen with { AnimalTick = next, Animals = [hen], AutoBuy = ["hen"] };
+        w = w with
+        {
+            Pastures = w.Pastures.SetItem("pen", land), Bank = w.Bank.Add("token", 1),
+            Currencies = w.Currencies.Add("gp", 5),
+        };
+        var first = Hours(1d / 60).Forecast(w, Herd());
+        Assert.True(first.Reached);
+        Assert.Equal(17, first.Hours * 3600, 8);
+        var death = Assert.Single(first.Events, e => e.Event is AnimalDied);
+        Assert.True(Assert.IsType<AnimalDied>(death.Event).Rebought);
+        Assert.Equal(5, death.Supply!.Currencies["gp"]);
+        Assert.Equal(1, death.Supply.Costs["token"]);
+        Assert.Equal(0, first.End.Currencies["gp"].Value);
+        Assert.Equal("child", first.End.Pastures["pen"].Animals.Single().Variant);
+        Assert.DoesNotContain(first.Events, e => e.Event is AnimalGrewUp);
+        var second = Hours(2d / 60).Forecast(w, Herd());
+        Assert.True(second.Reached);
+        Assert.Equal(77, second.Hours * 3600, 8);
+        var poor = w with { Currencies = w.Currencies.SetItem("gp", 4) };
+        Assert.True(Hours(1d / 60).Forecast(poor, Herd()).Reached);
+        var failed = Hours(2d / 60).Forecast(poor, Herd());
+        Assert.False(failed.Reached);
+        Assert.Contains("5 gp (4 left)", Assert.IsType<Stuck>(failed.Events[^1].Event).Why);
+        var excluded = Hours(2d / 60).Forecast(w, Herd(lists: new PlanLists(new HashSet<string>(), new HashSet<string> { "token" })));
+        Assert.False(excluded.Reached);
+        Assert.Contains("excluded", Assert.IsType<Stuck>(excluded.Events[^1].Event).Why);
+        Assert.Equal(1, w.Stock("token"));
+    }
+
+    [Fact]
+    public void Individual_petting_credits_real_requests_only_and_leaves_other_cooldowns_untouched()
+    {
+        var w = World();
+        var pen = w.Pastures["pen"];
+        var ready = pen.Animals.Single() with { WantsPets = true };
+        var soon = ready with { WantsPets = false, PetCount = 1, PetTicks = 2, WantsPetsAt = Start.AddSeconds(90) };
+        w = w with
+        {
+            Pastures = w.Pastures.SetItem("pen", pen with { AnimalTick = Start.AddSeconds(30), Animals = [ready, soon] }),
+            RanchClock = new(null, null, null, null),
+            GuildTasks = w.GuildTasks.Add("pets", new SavedMasteryTask(3, false, false)),
+        };
+        var lane = new RanchLane(new Rates(true));
+        Assert.Same(w, lane.Fire(new AnimalsPetted(1), new(w, 0, Start, false)).World);
+        Assert.False(Pet(4).Forecast(w, Herd(false)).Reached);
+        var now = Pet(4).Forecast(w, Herd(true));
+        Assert.Equal(0, now.Hours);
+        Assert.Equal(10, now.End.Xp["ranch"].Value);
+        Assert.Equal(soon.WantsPetsAt, now.End.Pastures["pen"].Animals[1].WantsPetsAt);
+        Assert.Equal(Start.AddSeconds(30).AddMinutes(2879), now.End.Pastures["pen"].Animals[0].WantsPetsAt);
+        var later = Pet(6).Forecast(w, Herd(true));
+        Assert.True(later.Reached);
+        Assert.Equal(10, later.End.Xp["ranch"].Value);
+        var clicks = later.Events.Where(e => e.Supply?.Manual == true).ToArray();
+        Assert.Equal(3, clicks.Length);
+        Assert.Equal(90, 3600 * clicks[1].Hours, 8);
+        Assert.Equal(48 * 3600 - 30, 3600 * clicks[2].Hours, 8);
+        Assert.Equal(2, later.Merged().Count);
+        Assert.All(clicks, c => Assert.Equal(1, c.Supply!.TaskProgress));
+        Assert.Equal(3, later.End.GuildTasks["pets"].Progress); // only real saves commit Guild counters
+    }
+
+    [Fact]
+    public void A_replacement_can_ask_for_attention_on_its_first_tick_without_credit_for_the_dead_animal()
+    {
+        var w = World();
+        var first = Start.AddSeconds(30);
+        var pen = w.Pastures["pen"];
+        var hen = pen.Animals.Single() with { DiesAt = first, WantsPetsAt = first };
+        w = w with
+        {
+            Pastures = w.Pastures.SetItem("pen", pen with { AnimalTick = first, Animals = [hen], AutoBuy = ["hen"] }),
+            Currencies = w.Currencies.Add("gp", 5), Bank = w.Bank.Add("token", 1),
+        };
+        var run = Pet(1).Forecast(w, Herd(true));
+        Assert.True(run.Reached);
+        Assert.Equal(30, run.Hours * 3600, 8);
+        Assert.Equal(run.Hours, run.FirstSupply()!.Value.Hours);
+        Assert.Equal(1, run.End.Pastures["pen"].Animals.Single().PetCount);
+        Assert.DoesNotContain(run.Events, e => e.Event is AnimalWantsPets);
+        Assert.False(Pet(1).Forecast(w with { Bank = w.Bank.Remove("token") }, Herd(true)).Reached);
     }
 }

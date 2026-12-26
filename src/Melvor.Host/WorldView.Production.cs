@@ -99,6 +99,8 @@ internal sealed partial class WorldView
                 return new(StudyPlan(save, world, rates, req, task, study, cancel));
             if (objective is HuntingGoal hunt)
                 return new(HuntPlan(save, world, rates, req, task, hunt, report, cancel));
+            if (objective is RanchGoal ranch)
+                return new(RanchPlan(save, world, rates, req, task, ranch, cancel));
             var rows = objective.Rows(rates, world, task.Info.Key);
             if (rows.Count == 0) return new(NoTaskRun(world, task, false, "No activity for this skill can currently earn credit."));
             sources.Add(new Source(task.Info.Key, objective, rows));
@@ -274,7 +276,7 @@ internal sealed partial class WorldView
             wait.Hours(wait.StudiesAt(0.5)), [.. new[] { 1.0, 1.1, 1.25, 1.5 }
                 .Select(f => new WorldChanceDto(run.Hours * f, wait.ChanceBy(run.Hours * f)))], true);
         bool tracking = Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null,
-            new ProductionPolicy(), opts, [], cancel, production: TaskInfo(task), studyPlan: run);
+            new ProductionPolicy(), opts, [], cancel, production: TaskInfo(task), initialRun: run);
         return NoTaskRun(world, task, true, "") with
         {
             BaselineHours = null, BestHours = run.Hours, Tracking = tracking, Confidence = confidence,

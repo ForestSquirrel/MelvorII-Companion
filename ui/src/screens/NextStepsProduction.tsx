@@ -148,7 +148,8 @@ export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProduct
     ? `≈${formatNumber(step.actions)}` : formatNumber(Math.round(step.actions));
   const xp = taskUnit === "levels" || taskUnit === "techniques" || taskUnit === "unlock";
   const techniques = step.techniqueCredit;
-  const creditUnit = taskUnit === "harvests" && step.taskProgress === 1 ? "harvest" : taskUnit ?? "credit";
+  const creditUnit = step.taskProgress === 1 && taskUnit === "harvests" ? "harvest"
+    : step.taskProgress === 1 && taskUnit === "animals petted" ? "animal petted" : taskUnit ?? "credit";
   const credit = step.taskProgress != null && step.taskProgress > 0
     ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : creditUnit}` : "";
   const odds = step.observationChance ? ` · ${studyChance(step.observationChance)} per study` : "";

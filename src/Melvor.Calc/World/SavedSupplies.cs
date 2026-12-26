@@ -28,6 +28,34 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     private readonly bool _hasPastures = sources.Values.Contains(Pastures);
     private readonly RanchLane _herd = new(ranch);
 
+    internal SavedSupplies HerdForRun() => new(sources, farm, ranch.ForHerdForecast(), lists, itemName, plotName);
+
+    internal string? ReplacementProblem(WorldSnapshot world, AnimalDied death)
+    {
+        if (!world.Pastures[death.Land].AutoBuy.Contains(death.Animal))
+            return "Enable Auto Buy for replacements.";
+        var w = Funded(world);
+        if (ranch.Animal(w, death.Land, death.Animal, null) is not { } price) return null;
+        var missing = new List<string>();
+        foreach (var (id, cost) in price.PriceCurrencies)
+        {
+            double balance = w.Currencies.GetValueOrDefault(id).Value;
+            if (balance < cost) missing.Add($"{cost:N0} {(id == UnitCosts.Gold ? "GP" : itemName(id))} ({balance:N0} left)");
+        }
+        foreach (var (id, cost) in price.PriceItems)
+            if (w.Stock(id) < cost) missing.Add($"{cost:N0} × {itemName(id)} ({(lists.Banned.Contains(id) ? "excluded" : $"{w.Stock(id):N0} left")})");
+        return missing.Count == 0 ? null : $"Auto Buy ran short. One replacement needs {string.Join(", ", missing)}.";
+    }
+
+    internal (double At, LaneEvent Event)? NextRanch(LaneView view) =>
+        _herd.Next(view with { World = Funded(view.World) });
+
+    internal LaneOutcome FireRanch(LaneEvent e, LaneView view, out SupplyChange? change) =>
+        Fire(_herd, e, view, out change);
+
+    internal bool Pettable(WorldSnapshot w, string land, RanchingAnimalSave a) =>
+        ranch.Animal(w, land, a.Animal, a.Variant)?.RequiresPets == true;
+
     internal sealed record Order(string Item, double Missing, string? HarvestRecipe = null);
     internal string WaitFor(string item) => IsPlotSource(sources[item])
         ? $"Wait for {itemName(item)} to grow" : $"Wait for {itemName(item)} from the pastures";

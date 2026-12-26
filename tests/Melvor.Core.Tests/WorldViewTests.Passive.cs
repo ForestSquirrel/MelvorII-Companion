@@ -1,5 +1,6 @@
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
+using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 using Melvor.Host;
 using Xunit;
@@ -11,6 +12,7 @@ public partial class WorldViewTests
     private const string Corn = "MelvorBase:Corn", CornSeed = "MelvorBase:CornSeed", Milk = "MelvorBase:Milk";
     private const string Allotment1 = "MelvorBase:Allotment1", Allotment2 = "MelvorBase:Allotment2", Allotment3 = "MelvorBase:Allotment3";
     private const string Fertiliser = "MelvorBase:Fertiliser", Watermelon = "MelvorBase:Watermelon";
+    private sealed record AnimalState(double CowHours = 0, int Ready = 0, int Pets = 0, int? NextTick = 900);
 
     // Complete version-34 save components. Poll the same character at known instants so
     // both the reader and the tracker see the real timer, bank and find-counter formats.
@@ -22,10 +24,10 @@ public partial class WorldViewTests
         public WorldView View { get; }
 
         public SupplySaves(int state = FarmingPlotSave.Growing, int seeds = 0, bool locked = false, bool extraPlots = false,
-            int cornGained = 0, int hidesGained = 0)
+            int cornGained = 0, int hidesGained = 0, AnimalState? animals = null)
         {
             _watch = new SaveWatcher(() => _path);
-            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots, cornGained: cornGained, hidesGained: hidesGained);
+            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots, cornGained: cornGained, hidesGained: hidesGained, animals: animals);
             (View, _) = Setup(out _, source: _watch);
         }
 
@@ -84,7 +86,7 @@ public partial class WorldViewTests
             });
         });
 
-        private static byte[] Ranching() => Region(w =>
+        private static byte[] Ranching(AnimalState? animals) => Region(w =>
         {
             static void NoTimer(BinaryWriter t)
             {
@@ -95,7 +97,8 @@ public partial class WorldViewTests
                 w.Write(true); w.Write(left > 0 ? 2 : 0); w.Write(216_000); w.Write(left);
             }
             for (int i = 0; i < 9; i++) w.Write(false);
-            w.Write(0L); w.Write(1);
+            const long tick = 4_294_967_296;
+            w.Write(tick); w.Write(1);
             Nested(w, "MelvorBase:Land3", p =>
             {
                 p.Write(true); p.Write(true);
@@ -106,16 +109,24 @@ public partial class WorldViewTests
                         Nested(e, "MelvorBase:Cow", a =>
                         {
                             a.Write(false); a.Write(1d); a.Write(1d); a.Write(1d);
-                            a.Write(false); a.Write(0); a.Write("MelvorBase:CowAdult"); a.Write(0);
+                            bool wants = i < animals?.Ready;
+                            a.Write(wants); a.Write(0); a.Write("MelvorBase:CowAdult"); a.Write(0);
                             a.Write(600d); a.Write(0d);
+                            if (animals is not null) a.Write(wants ? 0d : 3d);
                         });
-                    e.Write(0); NoTimer(e); e.Write(0);
+                    e.Write(0);
+                    if (animals?.NextTick is { } left)
+                    {
+                        e.Write(false); e.Write(2); e.Write(3600); e.Write(tick + left); e.Write(0);
+                    }
+                    else NoTimer(e);
+                    e.Write(0);
                 });
             });
         });
 
         public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0,
-            bool extraPlots = false, int cornGained = 0, int hidesGained = 0)
+            bool extraPlots = false, int cornGained = 0, int hidesGained = 0, AnimalState? animals = null)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -123,7 +134,22 @@ public partial class WorldViewTests
             {
                 var parts = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(ExperienceTable.XpForLevel(95)) };
                 if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots);
-                if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching();
+                if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching(animals);
+                if (skill == "Ranching" && animals is not null)
+                {
+                    parts["Statistics"] = FormatTests.KeyedStatistics(RanchGoal.AliveStat,
+                        new Dictionary<string, double> { ["MelvorBase:Cow"] = animals.CowHours });
+                    parts[MasteryGuild.ComponentId] = Region(w =>
+                    {
+                        w.Write(false); w.Write(1);
+                        Nested(w, "MelvorBase:RanchingTask135", t =>
+                        {
+                            t.Write(true);
+                            Nested(t, "0", g => { g.Write((double)animals.Pets); g.Write(animals.Pets >= 10); });
+                            t.Write(false);
+                        });
+                    });
+                }
                 if (skill == "Farming" && cornGained > 0)
                     parts["Statistics"] = FormatTests.KeyedStatistics("MelvorBase:FarmingItemGained",
                         new Dictionary<string, double> { [Corn] = cornGained });
@@ -573,5 +599,62 @@ public partial class WorldViewTests
         var done = saves.Seen(1);
         Assert.Equal("complete", done.Status);
         Assert.Equal(400, done.Production!.Done);
+    }
+
+    [GameDataFact]
+    public void Animal_hours_follow_the_saved_species_total_and_the_phase_of_the_queued_timer()
+    {
+        using var saves = new SupplySaves(animals: new(CowHours: 84.92));
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:RanchingTask147");
+        var plan = Wait(w, w.Start(req));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        Assert.Equal("animal hours", plan.Production!.Guild!.Unit);
+        Assert.Equal("MelvorBase:Cow", plan.Production.Guild.Animal!.Id);
+        Assert.Equal("wait", plan.Next!.Kind);
+        Assert.Equal(75, plan.BestHours!.Value * 3600, 7);
+        Assert.Equal(plan.BestHours, saves.Seen(0).WaitHours);
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Sources = Via(Milk, Planner.BuySource) }));
+        saves.Load(2, FarmingPlotSave.Grown, animals: new(CowHours: 84.97, NextTick: 600));
+        var later = saves.Seen(1);
+        Assert.Equal(84.97, later.Production!.Done);
+        Assert.Equal(10, later.PlanHours!.Value * 3600, 7);
+        saves.Load(3, FarmingPlotSave.Grown, animals: new(CowHours: 84.97, NextTick: null));
+        var paused = saves.Seen(2);
+        Assert.Null(paused.PlanHours);
+        Assert.Contains("active enclosure", paused.Next);
+        saves.Load(4, FarmingPlotSave.Grown, animals: new(CowHours: 85.02));
+        var done = saves.Seen(3);
+        Assert.Equal("complete", done.Status);
+        Assert.Equal(85, done.Production!.Done);
+    }
+
+    [GameDataFact]
+    public void Petting_steps_only_count_requests_and_Following_waits_for_the_saved_counter()
+    {
+        using var saves = new SupplySaves(animals: new(Ready: 2, Pets: 7));
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:RanchingTask135");
+        var plan = Wait(w, w.Start(req));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        Assert.Equal("animals petted", plan.Production!.Guild!.Unit);
+        Assert.Equal("manual", plan.Next!.Kind);
+        Assert.Equal(135, plan.BestHours!.Value * 3600, 7);
+        Assert.Equal(["manual", "wait", "manual"], plan.Stretches.Select(step => step.Kind));
+        Assert.Equal(2, plan.Stretches[0].Production!.TaskProgress);
+        Assert.Equal(1, plan.Stretches[2].Production!.TaskProgress);
+        Assert.Equal(3, Assert.Single(plan.Passive!).TaskProgress);
+        Assert.Equal(plan.Next.What, saves.Seen(0).Next);
+        saves.Load(1, FarmingPlotSave.Grown, animals: new(Pets: 9, NextTick: 300));
+        var waiting = saves.Seen(1);
+        Assert.Equal(125, waiting.WaitHours!.Value * 3600, 7);
+        Assert.Equal(1, Assert.Single(waiting.Passive!).TaskProgress);
+        saves.Load(4, FarmingPlotSave.Grown, animals: new(Ready: 1, Pets: 9));
+        var ready = saves.Seen(2);
+        Assert.Equal(9, ready.Production!.Done);
+        Assert.Equal(0, ready.PlanHours);
+        Assert.Contains("Pet one", ready.Next);
+        saves.Load(5, FarmingPlotSave.Grown, animals: new(Pets: 10));
+        Assert.Equal("complete", saves.Seen(3).Status);
     }
 }

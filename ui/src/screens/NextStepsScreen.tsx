@@ -277,14 +277,16 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
   const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
   const observationTask = mode === "skilltask" && !!skillTask?.observationTask;
+  const ranchTask = mode === "skilltask" && !!skillTask?.ranchTask;
+  const chooseSources = !nodeTask && !observationTask && !ranchTask;
   const invalidReserve = !nodeTask && !observationTask && Object.values(keep).some((n) => !validCount(n));
-  const missingPlot = !nodeTask && !observationTask && Object.entries(sources)
+  const missingPlot = chooseSources && Object.entries(sources)
     .some(([id, key]) => key === "farm:choose" && !farming[id]?.plots.length);
   const producer = skillTask?.passiveItem ? (skillTask.key === "farming" ? "farm" : "ranch") : undefined;
-  const plots = !nodeTask && !observationTask && (producer === "farm" || Object.values(sources).some(key => key === "farm:saved" || key === "farm:choose"));
+  const plots = chooseSources && (producer === "farm" || Object.values(sources).some(key => key === "farm:saved" || key === "farm:choose"));
   const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
-    : findItem || mode === "actions" || (mode === "skilltask" && !nodeTask && !observationTask &&
+    : findItem || mode === "actions" || (mode === "skilltask" && chooseSources &&
         (skillGroup === "skilltask" || (!!skillTask?.pet && !skillTask.combat))) ||
       levels.some(skillingKey) || then.some(g => g.mode === "actions");
   const prayerLevel = canList ? levels.includes("prayer")
@@ -311,13 +313,15 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   }, [finished, asked, rerun]);
 
   const ask = () => {
-    const options = {
-      luck, freeInputs: free, combatSuppliers, alwaysBestLoadout: searchLoot || undefined,
-      loadout: searchGear && customLoadout ? loadout : undefined,
-      whitelist: !free && lists.whitelist.length ? lists.whitelist : undefined,
+    const stock = {
+      whitelist: (ranchTask || !free) && lists.whitelist.length ? lists.whitelist : undefined,
       blacklist: lists.blacklist.length ? lists.blacklist : undefined,
       protectLocked: protectLocked || undefined,
       keep: Object.keys(keep).length ? keep : undefined,
+    };
+    const options = {
+      ...stock, luck, freeInputs: free, combatSuppliers, alwaysBestLoadout: searchLoot || undefined,
+      loadout: searchGear && customLoadout ? loadout : undefined,
       mergeShared: then.length && !free && mergeShared ? true : undefined,
       sources: Object.keys(sources).length ? sources : undefined,
       farming: Object.keys(farming).length ? farming : undefined,
@@ -350,7 +354,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       case "task": req = { mode, taskId, ...other, ...options }; break;
       case "skilltask":
         if (!skillTask || invalidTask) return;
-        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...(observationTask ? { luck } : !nodeTask && options) };
+        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...(ranchTask ? stock : observationTask ? { luck } : !nodeTask && options) };
         break;
       case "kills": req = { mode, ...requestFight(primary), ...other, ...options }; break;
       case "drops": req = { mode, item, quantity, ...options }; break;
@@ -399,7 +403,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {!nodeTask && (mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
+        {!nodeTask && !ranchTask && (mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
           <label className="field field--inline" data-help="next.luck">
             <span className="field-label">{mode === "skilltask" && skillGroup === "pets" ? "Pet chance" : "Times quoted"}</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
@@ -580,7 +584,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               Start from scratch
             </label>
           )}
-          {!nodeTask && !observationTask && (
+          {chooseSources && (
             <label className="toggle" data-help="next.free">
               <input type="checkbox" checked={free} onChange={(e) => setFree(e.target.checked)} />
               Inputs are free
@@ -622,9 +626,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             </button>
           ) : null}
         </div>
-        {!nodeTask && !observationTask && <ItemLists lists={lists} onChange={setLists} free={free} keep={keep} onKeep={setKeep} />}
+        {!nodeTask && !observationTask && <ItemLists lists={lists} onChange={setLists} free={free && !ranchTask} keep={keep} onKeep={setKeep} />}
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
-        {!nodeTask && !observationTask && (
+        {chooseSources && (
           <SourceChoices choices={sources} onChange={setSources} farming={farming} onFarming={setFarming} saveReadAt={saveReadAt} fight={combatSuppliers}
             gatherPlanting={plots && gatherPlanting && !free}
             target={mode === "item" ? product.item : skillTask?.passiveItem?.id ?? skillTask?.equipItem?.id} laterItems={laterItems}

@@ -106,18 +106,19 @@ public static class Ranching
         var pack = new List<(int, double)>();
         if (j.TryGetProperty("PackSatisfactionBonuses", out var pk) && pk.ValueKind == JsonValueKind.Array)
             foreach (var x in pk.EnumerateArray()) pack.Add(((int)ActionCtx.Num(x, "AnimalCount"), ActionCtx.Num(x, "Satisfaction")));
+        double price = 1 + a.Q("PercentIngredientCost").Total;
         var priceItems = new Dictionary<string, double>(StringComparer.Ordinal);
         var priceCur = new Dictionary<string, double>(StringComparer.Ordinal);
         if (j.TryGetProperty("PurchaseCosts", out var pc) && pc.ValueKind == JsonValueKind.Object)
         {
             if (pc.TryGetProperty("Items", out var pi))
-                foreach (var x in pi.EnumerateArray()) priceItems[x.GetProperty("Item").GetString()!] = ActionCtx.Num(x, "Quantity");
+                foreach (var x in pi.EnumerateArray()) priceItems[x.GetProperty("Item").GetString()!] = Math.Max(1, (int)(ActionCtx.Num(x, "Quantity") * price));
             if (pc.TryGetProperty("Currencies", out var pcur))
-                foreach (var x in pcur.EnumerateArray()) priceCur[x.GetProperty("Currency").GetString()!] = ActionCtx.Num(x, "Quantity");
+                foreach (var x in pcur.EnumerateArray()) priceCur[x.GetProperty("Currency").GetString()!] = Math.Max(1L, (long)(ActionCtx.Num(x, "Quantity") * price));
         }
         bool pets = j.TryGetProperty("RequiresPets", out var rp) && rp.ValueKind == JsonValueKind.True;
         return new World.RanchAnimal(phases, eats, Math.Clamp(a.Q("FoodPreservationChance").Total, 0, 1), treats, pets, pack,
-            life / HourMs, child / HourMs, childVariant, priceCur, priceItems, a.Xp(ActionCtx.Num(j, "BaseExperience")));
+            Math.Floor(life / 1000 / 60) / 60, Math.Floor(child / 1000 / 60) / 60, childVariant, priceCur, priceItems, a.Xp(ActionCtx.Num(j, "BaseExperience")));
     }
 
     /// <summary>The shared food and maintenance timers' intervals (hours) and an enclosure's maintenance skip chance.</summary>

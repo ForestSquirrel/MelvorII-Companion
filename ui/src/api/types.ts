@@ -2244,6 +2244,8 @@ export interface WorldSkillTask {
   master?: ObjectRef;
   combatItem?: ObjectRef;
   passiveItem?: ObjectRef;
+  ranchTask?: boolean;
+  animal?: ObjectRef;
   equipItem?: ObjectRef;
   pet?: ObjectRef;
   paidLoadout?: PlanLoadout;

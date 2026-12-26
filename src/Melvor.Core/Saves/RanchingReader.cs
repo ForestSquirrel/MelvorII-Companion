@@ -6,11 +6,15 @@ namespace Melvor.Core.Saves;
 public sealed record RanchingAnimalSave(string Animal, bool Sick, double Hunger, double Safety, double Satisfaction, bool WantsPets,
     int PetCount, string? Variant, IReadOnlyList<string> TreatsGiven, double LifespanTicks, double VariantTicks)
 {
-    /// <summary>When it dies: the save's time plus its lifespan ticks (one a minute). Null when not counting.</summary>
+    /// <summary>When the enclosure's minute timer uses the last lifespan tick.</summary>
     public DateTime? DiesAt { get; init; }
 
     /// <summary>When the child grows up (its adult variant is rolled): the save's time plus its variant ticks. Null once adult.</summary>
     public DateTime? GrowsAt { get; init; }
+
+    /// <summary>When another pet can advance the Guild counter. A request already due is in WantsPets.</summary>
+    public DateTime? WantsPetsAt { get; init; }
+    public double PetTicks { get; init; }
 }
 
 /// <summary>
@@ -21,7 +25,11 @@ public sealed record RanchingClockSave(DateTime? Maintenance, DateTime? Food, Da
 
 /// <summary>A pasture (ranching land) the save holds: bought or not, its enclosure (when built), upgrades and animals.</summary>
 public sealed record RanchingLandSave(string Land, bool Purchased, string? Enclosure, double Maintenance,
-    IReadOnlyList<RanchingAnimalSave> Animals, IReadOnlyList<string> AutoBuy, IReadOnlyList<string> Upgrades);
+    IReadOnlyList<RanchingAnimalSave> Animals, IReadOnlyList<string> AutoBuy, IReadOnlyList<string> Upgrades)
+{
+    /// <summary>First minute boundary after this save. Each enclosure has its own phase.</summary>
+    public DateTime? AnimalTick { get; init; }
+}
 
 public static class RanchingReader
 {
@@ -46,13 +54,13 @@ public static class RanchingReader
             using var r = save.OpenComponent(RanchingEntity, ComponentId);
             for (int t = 0; t < 4; t++) { r.ReadBoolean(); r.ReadInt32(); r.ReadInt32(); r.ReadInt32(); }
             for (int t = 0; t < 9; t++) r.ReadBoolean();
-            r.ReadInt64();
+            long tick = r.ReadInt64();
             int lands = r.ReadInt32();
             for (int i = 0; i < lands; i++)
             {
                 string land = r.ReadString();
                 byte[] region = r.ReadBytes(r.ReadInt32());
-                if (ReadLand(land, region, at) is { } l) result.Add(l);
+                if (ReadLand(land, region, at, tick) is { } l) result.Add(l);
             }
         }
         catch (EndOfStreamException) { /* keep what was read */ }
@@ -83,7 +91,7 @@ public static class RanchingReader
     /// <summary>TickTimerState.Running.</summary>
     private const int RunningState = 2;
 
-    private static RanchingLandSave? ReadLand(string land, byte[] region, DateTime at)
+    private static RanchingLandSave? ReadLand(string land, byte[] region, DateTime at, long tick)
     {
         using var p = new BinaryReader(new MemoryStream(region), Encoding.UTF8);
         try
@@ -92,39 +100,48 @@ public static class RanchingReader
             if (!p.ReadBoolean()) return new RanchingLandSave(land, purchased, null, 0, [], [], []);
             string enclosure = p.ReadString();
             using var e = new BinaryReader(new MemoryStream(p.ReadBytes(p.ReadInt32())), Encoding.UTF8);
-            SkipQueuedTimer(e);
+            ReadQueuedTimer(e); // breeding
             double maintenance = e.ReadDouble();
             var animals = new List<RanchingAnimalSave>();
             int n = e.ReadInt32();
             for (int i = 0; i < n; i++)
             {
                 string animal = e.ReadString();
-                var a = ReadAnimal(animal, e.ReadBytes(e.ReadInt32()));
-                animals.Add(a with
-                {
-                    DiesAt = a.LifespanTicks > 0 ? at.AddMinutes(a.LifespanTicks) : null,
-                    GrowsAt = a.VariantTicks > 0 ? at.AddMinutes(a.VariantTicks) : null,
-                });
+                animals.Add(ReadAnimal(animal, e.ReadBytes(e.ReadInt32())));
             }
             var autoBuy = new List<string>();
             int nb = e.ReadInt32();
             for (int i = 0; i < nb; i++) autoBuy.Add(e.ReadString());
-            SkipQueuedTimer(e);
+            // TimerQueue.Tick increments CurrentTick before firing due
+            // timers. The first minute is usually already partly elapsed.
+            DateTime? first = ReadQueuedTimer(e) is { } scheduled
+                ? at.AddTicks(Math.Max(1L, scheduled - tick) * TimeSpan.TicksPerSecond / 60) : null;
+            DateTime? Due(double minutes) => minutes > 0 ? first?.AddMinutes(Math.Ceiling(minutes) - 1) : null;
+            for (int i = 0; i < animals.Count; i++)
+            {
+                var a = animals[i];
+                animals[i] = a with
+                {
+                    DiesAt = Due(a.LifespanTicks), GrowsAt = Due(a.VariantTicks),
+                    WantsPetsAt = a.WantsPets ? null : Due(a.PetTicks),
+                };
+            }
             var upgrades = new List<string>();
             int nu = e.ReadInt32();
             for (int i = 0; i < nu; i++) upgrades.Add(e.ReadString());
-            return new RanchingLandSave(land, purchased, enclosure, maintenance, animals, autoBuy, upgrades);
+            return new RanchingLandSave(land, purchased, enclosure, maintenance, animals, autoBuy, upgrades) { AnimalTick = first };
         }
         catch (EndOfStreamException) { return null; }
     }
 
-    private static void SkipQueuedTimer(BinaryReader r)
+    private static long? ReadQueuedTimer(BinaryReader r)
     {
         r.ReadBoolean();
+        int state = r.ReadInt32();
         r.ReadInt32();
+        long scheduled = r.ReadInt64();
         r.ReadInt32();
-        r.ReadInt64();
-        r.ReadInt32();
+        return state == RunningState ? scheduled : null;
     }
 
     private static RanchingAnimalSave ReadAnimal(string animal, byte[] region)
@@ -144,6 +161,9 @@ public static class RanchingReader
             if (given) treats.Add(item);
         }
         double life = a.ReadDouble(), variantTicks = a.ReadDouble();
-        return new RanchingAnimalSave(animal, sick, hunger, safety, satisfaction, wantsPets, pets, variant, treats, life, variantTicks);
+        // Some earlier and synthetic regions end at the variant timer.
+        double petTicks = a.BaseStream.Position + sizeof(double) <= a.BaseStream.Length ? a.ReadDouble() : 0;
+        return new RanchingAnimalSave(animal, sick, hunger, safety, satisfaction, wantsPets, pets, variant, treats, life, variantTicks)
+            { PetTicks = petTicks };
     }
 }

@@ -30,6 +30,8 @@ public sealed record RanchAnimal(
 public interface IRanchRates
 {
     string Skill { get; }
+    /// <summary>A fresh, isolated forecast in which only the herd advances.</summary>
+    IRanchRates ForHerdForecast() => this;
     RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant);
     double FoodHours(WorldSnapshot world);
     double MaintenanceHours(WorldSnapshot world);
@@ -82,6 +84,19 @@ public sealed record AnimalDied(string Land, int Index, string Animal, bool Rebo
     protected override int Step => 5;
 }
 
+/// <summary>PetTicks reached zero. The request remains until the player acts.</summary>
+public sealed record AnimalWantsPets(string Land, int Index) : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.RateChange;
+    protected override int Step => 6;
+}
+
+public sealed record AnimalsPetted(int Count) : LaneEvent(RanchLane.LaneId)
+{
+    public override EventKind Kind => EventKind.Decision;
+    protected override int Step => 7;
+}
+
 /// <summary>
 /// Every pasture as one lane, timer by timer as the game runs them (RanchingPassiveComponent, FINDINGS §ranching):
 /// <list type="bullet">
@@ -95,8 +110,8 @@ public sealed record AnimalDied(string Land, int Index, string Animal, bool Rebo
 /// <item>children grow up and animals die at their minute timers; a dead animal is rebought when the pasture's
 /// auto-buy has it and the price is there.</item>
 /// </list>
-/// Satisfaction and happiness follow the game's UpdateSatisfaction / UpdateHappiness after each. Illness and pets'
-/// timers are not modelled (Phase 5): an animal's sickness and wanting pets stay as the save has them.
+/// Satisfaction and happiness follow the game's UpdateSatisfaction / UpdateHappiness after each.
+/// The saved illness stays in effect. Pet requests use the enclosure's minute clock.
 /// </summary>
 public sealed class RanchLane(IRanchRates rates) : ILane
 {
@@ -106,6 +121,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
     public const string AdultMix = "*";
 
     private const double TreatHours = 24;
+    private const int PetMinutes = 48 * 60;
 
     public string Id => LaneId;
 
@@ -113,33 +129,72 @@ public sealed class RanchLane(IRanchRates rates) : ILane
     {
         var w = view.World;
         if (w.RanchClock is not { } clock || !w.Pastures.Values.Any(l => l.Enclosure is not null && l.Animals.Count > 0)) return null;
-        (double At, LaneEvent Event)? best = null;
-        void Consider(DateTime? at, Func<LaneEvent> make)
+        double due = double.PositiveInfinity;
+        LaneEvent? first = null;
+        bool Earlier(DateTime? at)
         {
-            if (at is not { } t) return;
+            if (at is not { } t) return false;
             double h = Math.Max(view.Hours, view.HoursAt(t));
-            if (best is { } soon && h > soon.At + 1e-12) return;
-            var e = make();
-            if (best is null || h < best.Value.At - 1e-12 || Math.Abs(h - best.Value.At) <= 1e-12 && Compare(e, best.Value.Event) < 0) best = (h, e);
+            if (h >= due - 1e-12) return false;
+            due = h;
+            return true;
         }
-        Consider(clock.Food, () => new RanchFed());
-        Consider(clock.Maintenance, () => new RanchWorn());
         // RanchingPassiveComponent.OnTick runs products before food,
         // wear, treats and the land queue. The save writes a different order.
-        Consider(clock.Product, () => Produce(w));
-        Consider(clock.Treat, () => new RanchTreats());
+        // Defer product and price calculations until the winning timer is known.
+        Earlier(clock.Product);
+        if (Earlier(clock.Food)) first = new RanchFed();
+        if (Earlier(clock.Maintenance)) first = new RanchWorn();
+        if (Earlier(clock.Treat)) first = new RanchTreats();
+        // The enclosure handles animals in reverse, so a replacement
+        // added at the end never receives this minute's tick.
         foreach (var (land, l) in w.Pastures)
-            for (int i = 0; i < l.Animals.Count; i++)
+            for (int i = l.Animals.Count - 1; i >= 0; i--)
             {
                 var a = l.Animals[i];
-                int index = i;
-                Consider(a.GrowsAt, () => new AnimalGrewUp(land, index, a.Animal));
-                Consider(a.DiesAt, () => new AnimalDied(land, index, a.Animal, Rebuy(w, l, a.Animal) is not null));
+                if (Earlier(a.DiesAt)) first = new AnimalDied(land, i, a.Animal, false);
+                if (Earlier(a.GrowsAt)) first = new AnimalGrewUp(land, i, a.Animal);
+                if (Earlier(a.WantsPetsAt)) first = new AnimalWantsPets(land, i);
             }
-        return best;
+        if (!double.IsFinite(due)) return null;
+        if (first is AnimalDied death && Rebuy(w, w.Pastures[death.Land], death.Animal) is not null)
+            first = death with { Rebought = true };
+        return (due, first ?? Produce(w));
     }
 
-    private static int Compare(LaneEvent a, LaneEvent b) => string.CompareOrdinal(a.Key, b.Key);
+    internal static DateTime? NextMinute(RanchingLandSave land, DateTime after)
+    {
+        if (land.AnimalTick is not { } first || first > after) return land.AnimalTick;
+        return first.AddMinutes(1 + (after.Ticks - first.Ticks) / TimeSpan.TicksPerMinute);
+    }
+
+    // The Guild listens to the enclosure's WantsPets transition. Use
+    // individual buttons to avoid restarting every other animal's cooldown.
+    private LaneOutcome Pet(LaneView view, int count)
+    {
+        var w = view.World;
+        if (!view.Online || count < 1) return LaneOutcome.Same(w);
+        var lands = w.Pastures;
+        double xp = 0;
+        foreach (var (land, l) in w.Pastures)
+        {
+            if (count == 0) break;
+            if (!l.Purchased || l.Enclosure is null || !l.Animals.Any(a => a.WantsPets)) continue;
+            var next = NextMinute(l, view.TimeAt(view.Hours))?.AddMinutes(PetMinutes - 1);
+            var animals = l.Animals.ToList();
+            for (int i = 0; i < animals.Count && count > 0; i++)
+            {
+                var a = animals[i];
+                if (!a.WantsPets || rates.Animal(w, land, a.Animal, a.Variant)?.RequiresPets != true) continue;
+                if (a.PetCount == 0) xp += 10;
+                animals[i] = a with { WantsPets = false, WantsPetsAt = next, PetTicks = PetMinutes, PetCount = a.PetCount + 1 };
+                count--;
+            }
+            lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
+        }
+        var levels = xp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + xp)) : w.Xp;
+        return new LaneOutcome(w with { Pastures = lands, Xp = levels }, ImmutableHashSet.Create(WorldInput.Pastures, WorldInput.Xp));
+    }
 
     public LaneOutcome Fire(LaneEvent e, LaneView view)
     {
@@ -218,6 +273,15 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 animals[g.Index] = animals[g.Index] with { Variant = AdultMix, GrowsAt = null };
                 return new LaneOutcome(w with { Pastures = w.Pastures.SetItem(g.Land, Settle(w, g.Land, l with { Animals = animals })) }, pastures);
             }
+            case AnimalWantsPets p:
+            {
+                var land = w.Pastures[p.Land];
+                var animals = land.Animals.ToList();
+                animals[p.Index] = animals[p.Index] with { WantsPets = true, WantsPetsAt = null, PetTicks = 0 };
+                return new LaneOutcome(w with { Pastures = w.Pastures.SetItem(p.Land, Settle(w, p.Land, land with { Animals = animals })) }, pastures);
+            }
+            case AnimalsPetted action:
+                return Pet(view, action.Count);
             case AnimalDied d:
             {
                 var l = w.Pastures[d.Land];
@@ -229,7 +293,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 {
                     var bank = Spend(w.Bank, r.PriceItems, 1, costs);
                     var currencies = Spend(w.Currencies, r.PriceCurrencies, 1);
-                    var child = new RanchingAnimalSave(d.Animal, false, 1, l.Maintenance, 0, false, 0, r.ChildVariant, [], r.LifeHours * 60, r.ChildHours * 60)
+                    var child = new RanchingAnimalSave(d.Animal, false, 1, l.Maintenance, 0, r.RequiresPets, 0, r.ChildVariant, [], r.LifeHours * 60, r.ChildHours * 60)
                     {
                         DiesAt = Later(r.LifeHours),
                         GrowsAt = r.ChildHours > 0 ? Later(r.ChildHours) : null,
@@ -254,7 +318,11 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         DateTime? D(DateTime? t) => t + by;
         var lands = world.Pastures;
         foreach (var (land, l) in world.Pastures)
-            lands = lands.SetItem(land, l with { Animals = l.Animals.Select(a => a with { DiesAt = D(a.DiesAt), GrowsAt = D(a.GrowsAt) }).ToList() });
+            lands = lands.SetItem(land, l with
+            {
+                AnimalTick = D(l.AnimalTick),
+                Animals = l.Animals.Select(a => a with { DiesAt = D(a.DiesAt), GrowsAt = D(a.GrowsAt), WantsPetsAt = D(a.WantsPetsAt) }).ToList(),
+            });
         return world with
         {
             RanchClock = new RanchingClockSave(D(c.Maintenance), D(c.Food), D(c.Product), D(c.Treat)),

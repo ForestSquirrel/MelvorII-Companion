@@ -270,6 +270,11 @@ internal sealed partial class WorldView
     private static readonly IReadOnlyList<string> GearSkills = Keys;
     private static readonly IReadOnlyList<string> SupplySkills = GearSkills.Where(k => k != "agility").ToArray();
 
+    private SavedSupplies SavedLanes(WorldPlanRates rates, WorldPlanRequestDto req) =>
+        new(req.Sources ?? new Dictionary<string, string>(), new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
+            rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders)
+            { GatherPlanting = req.GatherPlanting && !req.FreeInputs };
+
     private SearchOptions Options(WorldPlanRates rates, WorldPlanRequestDto req, TimeSpan budget)
     {
         Func<string, bool>? free = req.FreeInputs ? _ => true :
@@ -285,10 +290,7 @@ internal sealed partial class WorldView
                 Suppliers = req.FreeInputs ? [] :
                     req.Sources?.Values.Any(v => v.StartsWith("row:agility/", StringComparison.Ordinal)) == true ? GearSkills : SupplySkills,
                 CombatSuppliers = !req.FreeInputs && req.CombatSuppliers,
-                Passive = req.Sources?.Values.Any(SavedSupplies.IsSource) == true
-                    ? new SavedSupplies(req.Sources, new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
-                        rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders)
-                        { GatherPlanting = req.GatherPlanting && !req.FreeInputs } : null,
+                Passive = req.Sources?.Values.Any(SavedSupplies.IsSource) == true ? SavedLanes(rates, req) : null,
             },
             Luck = LuckOf(req.Luck),
         };
@@ -369,6 +371,8 @@ internal sealed partial class WorldView
         var world = Now(save, req.ProtectLocked, req.Keep);
         var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
         if (skillTask?.Info.PassiveItem is not null) req = PassiveSources(req, save, skillTask.Info);
+        if (skillTask?.Info.RanchTask == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting))
+            throw new InvalidOperationException("Animal hours and petting use the saved herd. Remove the ingredient sources.");
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
@@ -400,7 +404,7 @@ internal sealed partial class WorldView
         {
             production = named.Work!.Measure is not (GuildMeasure.Level or GuildMeasure.Pet);
             req = req with { Skill = named.Info.Key, TargetLevel = named.Work.Measure == GuildMeasure.Level ? (int)named.Info.Max : null };
-            if (named.Study is not null) req = req with { CombatSuppliers = false, FreeInputs = false };
+            if (named.Study is not null || named.Info.RanchTask) req = req with { CombatSuppliers = false, FreeInputs = false };
         }
         var pair = req.SecondTaskId is null && req.SecondFight is null ? null : tasks.ResolvePair(world, req);
         (WorldGoal.Combat Goal, WorldGuildTaskDto Info)? task = pair is null && string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase)
@@ -811,11 +815,11 @@ internal sealed partial class WorldView
     private bool Follow(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int? target,
         IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel, BranchTree? tree = null,
         double reviewHours = double.PositiveInfinity, IReadOnlyList<WorldPairGoalDto>? pairGoals = null, RouteForecast? forecast = null,
-        WorldProductionDto? production = null, IReadOnlyDictionary<string, Flow>? setAside = null, WorldRun? studyPlan = null,
+        WorldProductionDto? production = null, IReadOnlyDictionary<string, Flow>? setAside = null, WorldRun? initialRun = null,
         GoalList? list = null)
     {
         var tracker = CreateTracker(rates, shop, key, goal, policy, opts, reviewHours);
-        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast, studyPlan);
+        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast, initialRun);
         rates.Retain(world);
         var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours)
         {
@@ -1078,7 +1082,7 @@ internal sealed partial class WorldView
             Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t)) : null,
             ReservedBank = Reserved(world),
             Shopping = t.Tracker.Complete ? null : Shopping(t.Tracker.Run, t.Rates),
-            Passive = t.Tracker.Complete ? null : Passive(t.Tracker.Run, t.Rates),
+            Passive = t.Tracker.Complete ? null : Passive(t.Tracker.Run, t.Rates, t.Production?.Guild?.RanchTask == true),
             WaitHours = !t.Tracker.Complete && double.IsFinite(r.PlanHours) && t.Tracker.Run?.FirstSupply() is { Hours: > 0 } wait ? wait.Hours : null,
             Production = Progress(t),
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],

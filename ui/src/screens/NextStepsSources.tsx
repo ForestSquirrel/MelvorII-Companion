@@ -196,6 +196,7 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
 }) {
   if (!lines?.length) return null;
   const credit = (n: number) => {
+    if (unit === "animals petted") return ` · ${formatNumber(n)} ${n === 1 ? "animal" : "animals"} petted for the Guild`;
     const noun = unit === "harvests" ? "harvest" : "item";
     return ` · ${formatNumber(n)} ${noun}${n === 1 ? "" : "s"} for the Guild`;
   };
@@ -215,7 +216,7 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
           {!!p.supplies.length && <div><strong>Uses</strong> <Quantities list={p.supplies} /></div>}
           {!!p.products.length && <div><strong>Expected output</strong> <Quantities list={p.products} /></div>}
           <div className="planner-hint">
-            {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"} for the selected items. `}
+            {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"}${unit === "animals petted" || unit === "animal hours" ? "" : " for the selected items"}. `}
             {p.skill === "ranching" ? "Totals include other products and upkeep for all occupied pastures." :
               "Follow the manual steps at the times shown, including any changes to automation."}
           </div>

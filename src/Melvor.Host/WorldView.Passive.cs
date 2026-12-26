@@ -1,4 +1,5 @@
 using Melvor.Calc.World;
+using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
@@ -9,17 +10,37 @@ public sealed record WorldPassiveDto(string Skill, int Batches, int Manual, doub
 
 internal sealed partial class WorldView
 {
+    private WorldPlanResultDto RanchPlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
+        SkillTask task, RanchGoal goal, CancellationToken cancel)
+    {
+        var opts = Options(rates, req, TimeSpan.FromSeconds(3));
+        var herd = SavedLanes(rates, req);
+        opts = opts with { Loop = opts.Loop with { Passive = herd } };
+        var run = goal.Forecast(world, herd, cancel);
+        if (!run.Reached)
+            return NoTaskRun(world, task, false, (run.Events.LastOrDefault()?.Event as Stuck)?.Why ?? "Check the saved herd.");
+        bool tracking = Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null,
+            new ProductionPolicy(), opts, [], cancel, production: TaskInfo(task), initialRun: run);
+        return NoTaskRun(world, task, true, "") with
+        {
+            BaselineHours = null, BestHours = run.Hours, Tracking = tracking,
+            Next = NextOf(run, task.Info.Key, production: goal), Stretches = Stretches(run, task.Info.Key, production: goal),
+            Passive = Passive(run, rates, ranchTask: true),
+        };
+    }
+
     // One summary per skill. Thousands of automatic feed and production
     // events must not crowd the manual instructions out of the timeline.
-    private IReadOnlyList<WorldPassiveDto>? Passive(WorldRun? run, WorldPlanRates rates)
+    private IReadOnlyList<WorldPassiveDto>? Passive(WorldRun? run, WorldPlanRates rates, bool ranchTask = false)
     {
-        if (run is null || rates.Sources is not { } sources || !sources.Values.Any(SavedSupplies.IsSource)) return null;
+        var sources = rates.Sources;
+        if (run is null || !ranchTask && sources?.Values.Any(SavedSupplies.IsSource) != true) return null;
         var reports = new List<WorldPassiveDto>();
         foreach (var group in run.Events.Where(e => e.Supply is not null).GroupBy(e =>
             e.Event is LaneEvent { Lane: RanchLane.LaneId } ? SavedSupplies.Pastures : SavedSupplies.Plots))
         {
-            bool Selected(string id) => group.Key == SavedSupplies.Plots ? SavedSupplies.IsPlotSource(sources.GetValueOrDefault(id))
-                : sources.GetValueOrDefault(id) == SavedSupplies.Pastures;
+            bool Selected(string id) => group.Key == SavedSupplies.Plots ? SavedSupplies.IsPlotSource(sources?.GetValueOrDefault(id))
+                : ranchTask || sources?.GetValueOrDefault(id) == SavedSupplies.Pastures;
             var costs = new Dictionary<string, double>(StringComparer.Ordinal);
             var products = new Dictionary<string, double>(StringComparer.Ordinal);
             int batches = 0, manual = 0;
@@ -41,7 +62,7 @@ internal sealed partial class WorldView
                 .Sum(s => s.Hours);
             reports.Add(new(group.Key == SavedSupplies.Plots ? "farming" : "ranching", batches, manual, first, waited,
                 planner.Quantities(costs), planner.Quantities(products),
-                ChosenPlots: group.Key == SavedSupplies.Plots && sources.Values.Contains(SavedSupplies.ChosenPlots),
+                ChosenPlots: group.Key == SavedSupplies.Plots && sources?.Values.Contains(SavedSupplies.ChosenPlots) == true,
                 TaskProgress: credit));
         }
         return reports.Count > 0 ? reports : null;
