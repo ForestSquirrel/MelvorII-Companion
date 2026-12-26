@@ -14,7 +14,7 @@ import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
 import { AppliedSources, LootEnemies, PassiveReport, ShoppingList, SourceChoices } from "./NextStepsSources";
-import { ChecklistInput, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
+import { ChecklistInput, FightSupplyChoice, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
 import { CandidateGear } from "../components/combat/CandidateGear";
@@ -204,6 +204,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const invalidProduct = mode === "item" && (!product.item || !product.quantity || !validCount(product.quantity));
   const invalidAction = mode === "actions" && (!activity.rows.length || !activity.count || !validCount(activity.count));
   const [fight, setFight] = useState(false);
+  const [fightSupplies, setFightSupplies] = useState(true);
+  const [firstSupplies, setFirstSupplies] = useState<boolean>();
   const [prayerFights, setPrayerFights] = useState(false);
   const [bestLoot, setBestLoot] = useState(false);
   const [lootEnemies, setLootEnemies] = useState<string[]>([]);
@@ -282,6 +284,11 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const searchGear = searchLoot || laterFights || searchTraining || mode === "slayer" || mode === "kills" || mode === "task"
     || (mode === "advance" && goals?.some((g) => skills.value?.some((s) => s.key === g.skill && s.combat)))
     || (mode === "skilltask" && skillTask?.combat && !skillTask.combatItem && !skillTask.equipItem);
+  const showSupplies = chooseSources && !free && !!(offerLoot || training || searchGear);
+  const usesSupplies = (kind: typeof mode, key?: string) => kind !== "note" && (combatSuppliers
+    || kind === "kills" || kind === "drops" || (kind === "goal" && !!key && !!combatSkill(key)));
+  const overrideFirst = showSupplies && then.length && usesSupplies(mode, skill) ? firstSupplies : undefined;
+  const overrideLater = (g: WorldSequenceGoal) => showSupplies && usesSupplies(g.mode, g.mode === "goal" ? g.skill : undefined);
   const requiresPrayers = !!prayerLevel || (task?.minPrayerCost ?? 0) > 0 || (second?.minPrayerCost ?? 0) > 0;
   const preferred = customLoadout ?? (!free ? skillTask?.paidLoadout : undefined) ?? DEFAULT_PLAN_LOADOUT;
   // A Prayer goal must allow prayers. Remember the preference for the next goal.
@@ -304,6 +311,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     };
     const options = {
       ...stock, luck, freeInputs: free, combatSuppliers, alwaysBestLoadout: (offerLoot && bestLoot) || undefined,
+      fightSupplies: showSupplies && !fightSupplies ? false : undefined,
       bestLoadout: offerLoot && lootEnemies.length ? lootEnemies : undefined,
       loadout: searchGear && customLoadout ? loadout : undefined,
       mergeShared: then.length && !free && mergeShared ? true : undefined,
@@ -337,7 +345,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         }
         if (showHunting && hunting) first = { ...first, hunting };
         if (!then.length) req = { ...first, ...options };
-        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt && !g.hunting))
+        else if (mode === "goal" && overrideFirst == null && then.every(g => g.mode === "goal") &&
+          then.every(g => !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt && !g.hunting && (!overrideLater(g) || g.fightSupplies == null)))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;
@@ -367,6 +376,11 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         break;
       case "advance": req = { mode, hours, ...options, goals }; break;
     }
+    if (req.sequence) {
+      req.sequence = req.sequence.map((g, i) => ({
+        ...g, fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
+      }));
+    }
     setRerun(undefined);
     setAsked(req);
     void job.start(req);
@@ -382,6 +396,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     if (!first) return;
     const { item, quantity } = first;
     setMode("item");
+    setFirstSupplies(undefined);
     pairWith();
     // A free recipe would skip the ingredients this shortcut is meant to find.
     setScratch(false);
@@ -456,7 +471,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
                 role="radio"
                 aria-checked={tab === v}
                 className={tab === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
-                onClick={() => { if (v !== tab) { setMode(v); pairWith(); } }}
+                onClick={() => { if (v !== tab) { setMode(v); setFirstSupplies(undefined); pairWith(); } }}
               >
                 {label}
               </button>
@@ -611,6 +626,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
               Fight for Prayer supplies
             </label>
           )}
+          {showSupplies && (
+            <label className="toggle" data-help="next.fightSupplies">
+              <input type="checkbox" checked={fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
+              Plan fight supplies as steps
+            </label>
+          )}
           {offerLoot && (
             <label className="toggle" data-help="next.bestLoadout">
               <input type="checkbox" checked={bestLoot} onChange={(e) => setBestLoot(e.target.checked)} />
@@ -629,6 +650,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
             </button>
           ) : null}
         </div>
+        {showSupplies && !fightSupplies && <p className="planner-hint" data-help="next.fightSupplies">
+          Fights spend bank stock first. Missing consumables go on the shopping list. Their acquisition time is excluded.
+        </p>}
+        {showSupplies && then.length > 0 && usesSupplies(mode, skill) && (
+          <FightSupplyChoice number={1} plan={fightSupplies} value={overrideFirst} onChange={setFirstSupplies} />
+        )}
         {chooseBank && <ItemLists lists={lists} onChange={setLists} free={free && !savedSetup} keep={keep} onKeep={setKeep} />}
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
         {chooseSources && (
@@ -675,6 +702,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} />
         ) : canList ? (
           <SequenceEditor spot={initialTraining} goals={queue} onChange={setQueue} skills={skills.value ?? []}
+            supplies={showSupplies ? { plan: fightSupplies, applies: overrideLater } : undefined}
             enemies={picker.enemies} initialStances={wantsFight ? picker.stances : undefined} drops={drops.value ?? []} free={free} saveReadAt={saveReadAt} />
         ) : null}
         {!!then.length && !free && !onlyNotes && (
@@ -1229,6 +1257,9 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
             {!alreadyDone && guild.searchLimit < guild.openEnemies && `. ${guildSearch(guild)}`}
           </p>
         )}
+        {!request.freeInputs && request.fightSupplies === false && <p className="planner-hint" data-help="next.fightSupplies">
+          This plan puts missing fight supplies on the shopping list by default. Allow extra time to get them.
+        </p>}
         {result.merge && (
           <p className="planner-hint" data-help="next.mergeShared">
             {result.merge.applied
@@ -1252,6 +1283,8 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                     ? p.shopping?.length ? "get separately" : result.stretches.some(s => s.goalNumber === i + 1) ? "ready now" : "already there"
                     : `${hrs(p.hours ?? undefined)} from ${hrs(p.startHours)}`
                   : `out of reach (${p.outOfReach ?? "nothing gets there"})`}
+                {!p.sharedFor && !request.freeInputs && request.sequence?.[i - shared]?.fightSupplies != null &&
+                  <span className="planner-hint"> · fight supplies as {request.sequence[i - shared].fightSupplies ? "steps" : "shopping"}</span>}
                 {p.combat?.trackingNote && <div className="planner-hint">{p.combat.trackingNote} Following stays on your previous plan.</div>}
                 {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
                   ? <span className="planner-hint"> · {hrs(p.baselineHours - p.hours)} less than the default plan</span>

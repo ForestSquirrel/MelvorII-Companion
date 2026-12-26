@@ -68,7 +68,7 @@ internal sealed class ForkChoices(IWorldRates rates, IUpgradeSource upgrades, Se
         if (incumbent is not SearchStep.Default) yield return SearchStep.Same;
         var pick = fallback.Choose(c);
         bool Feasible(PlanRow row) => row.Unlocked && row.Costs.All(p => p.Value <= 0 || options.Loop.IsFree?.Invoke(p.Key) == true
-            || c.World.Bank.GetValueOrDefault(p.Key).Value > 1e-9 || c.Gather?.Invoke(p.Key) is not null);
+            || c.World.Bank.GetValueOrDefault(p.Key).Value > 1e-9 || c.SupplyHours(row, p.Key) is not null);
         // Use the unstripped production rates when ranking rows for a goal whose item is itself watched.
         var rows = goal is WorldGoal.Made ? rates.Rows(c.World, c.Skill) : c.Rows;
         double Rate(PlanRow row) => HorizonSearch.GoalRate(goal, row, entity);

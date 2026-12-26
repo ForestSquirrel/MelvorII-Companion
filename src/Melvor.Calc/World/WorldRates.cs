@@ -67,11 +67,30 @@ public interface IWorldRates
 }
 
 /// <summary>
+/// Automatic shopping applies only to items spent by a fight. A skilling
+/// row using the same item still has to get its own supplies normally.
+/// </summary>
+public sealed class FightShopping(PlanLists lists, Func<string, string> itemName)
+{
+    internal bool Covers(PlanRow row, string item) =>
+        row.EnemyId is not null && item != PrayerRules.Points && !lists.Banned.Contains(item);
+
+    internal PlanRecipe Order(string item) => WorldSources.Order(item, itemName(item));
+}
+
+/// <summary>
 /// A choice constrains how a particular item is acquired. The same action
 /// can still make other items, and its incidental output always counts.
 /// </summary>
 public static class WorldSources
 {
+    public const string Outside = "outside";
+
+    public static PlanRecipe Order(string item, string name) =>
+        new(Planner.BuySource, Outside, $"Get {name} outside the plan",
+            new Dictionary<string, double> { [item] = 1 }, new Dictionary<string, double>(),
+            new Dictionary<string, double>(), true, null, null, new Dictionary<string, double>());
+
     public static string Row(string skill, string id) => $"row:{skill}/{id}";
     public static string Enemy(string id) => WorldCombat.EnemyPrefix + id;
 

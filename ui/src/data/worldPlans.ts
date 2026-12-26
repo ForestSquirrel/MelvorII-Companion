@@ -322,6 +322,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const lootEnemies = (r: WorldPlanRequest) => [...new Set(r.bestLoadout)].sort().join("|");
   if (lootEnemies(ra) !== lootEnemies(rb)) out.push("The enemies selected for loot gear searches differ.");
   if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for items.`);
+  if ((ra.fightSupplies ?? true) !== (rb.fightSupplies ?? true))
+    out.push(`Only "${ra.fightSupplies === false ? a.name : b.name}" puts missing fight supplies on the shopping list by default.`);
   if (!!ra.mergeShared !== !!rb.mergeShared) out.push(`Only "${ra.mergeShared ? a.name : b.name}" compares shared supplies.`);
   if (!!a.result.merge?.applied !== !!b.result.merge?.applied)
     out.push(`Only "${a.result.merge?.applied ? a.name : b.name}" makes shared supplies first.`);
@@ -340,6 +342,10 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     const one = ids(ra), two = ids(rb);
     const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)
       .filter(i => one[i] !== two[i]).map(i => i + 1);
+    const overrides = (r: WorldPlanRequest, i: number) => r.sequence?.[i]?.fightSupplies;
+    const supplies = Array.from({ length: Math.min(one.length, two.length) }, (_, i) => i)
+      .filter(i => overrides(ra, i) !== overrides(rb, i)).map(i => i + 1);
+    if (supplies.length) out.push(`Fight supply settings differ for ${supplies.length === 1 ? "goal" : "goals"} ${supplies.join(", ")}.`);
     differentLists = changed.length > 0;
     if (differentLists) out.push(`The lists differ at ${changed.length === 1 ? "goal" : "goals"} ${changed.join(", ")}.`);
   }

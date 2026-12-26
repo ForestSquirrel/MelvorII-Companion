@@ -43,7 +43,8 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
             double total = hours;
             // Each missing input must fit in the remaining time. A cutoff
             // applies to this row only, even when two rows need the same item.
-            double? UnitHours(string id, double quantity) => c.BatchUnitHours is { } price
+            double? UnitHours(string id, double quantity) => c.FightShopping?.Covers(row, id) == true ? 0
+                : c.BatchUnitHours is { } price
                 ? price(id, quantity, (fastest - total) / quantity, firstAvailable)
                 : c.Gather?.Invoke(id);
             if (EventLoop.MissingMeal(row, c.World, free) is { } meal)

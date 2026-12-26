@@ -101,6 +101,53 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
         return logSurvival is { } log ? -double.ExpM1(log) : null;
     }
 
+    private static bool SameSetup(WorldStretch a, WorldStretch s) =>
+        a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
+        && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.FightFood == s.FightFood && a.Online == s.Online && a.Meal == s.Meal
+        && a.Prayer.BaseCost == s.Prayer.BaseCost && a.Prayer.ActivationCost == s.Prayer.ActivationCost
+        && a.HuntMethod == s.HuntMethod && a.Hunt is null && s.Hunt is null && a.ObservationChance == s.ObservationChance
+        && a.ForUpgrade == s.ForUpgrade && a.SupplyItem == s.SupplyItem && a.Loot == s.Loot && a.RolledItem == s.RolledItem
+        && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime;
+
+    // A level-up can split a single fight into several calculations.
+    // Ask for each missing item once at its first shortage until the
+    // setup changes or the player has to take another action.
+    internal WorldRun CombineRefills()
+    {
+        if (Stretches.Count < 2 || !Events.Any(e => e.Event is Converted { FightSupply: true })) return this;
+        var events = new List<TimedEvent>(Events.Count);
+        var orders = new Dictionary<string, int>(StringComparer.Ordinal);
+        int i = 0;
+        foreach (var e in Events)
+        {
+            if (e.Event is Converted { FightSupply: true } refill)
+            {
+                while (i + 1 < Stretches.Count && Stretches[i + 1].From <= e.Hours)
+                {
+                    if (!SameSetup(Stretches[i], Stretches[i + 1])) orders.Clear();
+                    i++;
+                }
+                if (orders.TryGetValue(refill.Item, out int index))
+                {
+                    var first = events[index];
+                    var previous = (Converted)first.Event;
+                    double total = previous.Uses + refill.Uses;
+                    events[index] = first with { Event = previous with
+                    {
+                        Uses = total,
+                        Gives = previous.Gives is null ? null : new Dictionary<string, double> { [refill.Item] = total },
+                    } };
+                    continue;
+                }
+                orders.Add(refill.Item, events.Count);
+            }
+            else if (e.Supply?.Manual == true || e.Event is not (LevelUp or TechniqueLevelUp or InputRunsOut))
+                orders.Clear();
+            events.Add(e);
+        }
+        return events.Count == Events.Count ? this : this with { Events = events };
+    }
+
     /// <summary>Consecutive stretches of the same setup, separated by any actions the player needs to take.</summary>
     public IReadOnlyList<WorldStretch> Merged()
     {
@@ -112,12 +159,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
         foreach (var s in Stretches)
         {
             if (s.Hours <= 0 && s.Actions <= 0) continue;
-            if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
-                && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.FightFood == s.FightFood && a.Online == s.Online && a.Meal == s.Meal
-                && a.Prayer.BaseCost == s.Prayer.BaseCost && a.Prayer.ActivationCost == s.Prayer.ActivationCost
-                && a.HuntMethod == s.HuntMethod
-                && a.Hunt is null && s.Hunt is null && a.ObservationChance == s.ObservationChance && a.ForUpgrade == s.ForUpgrade && a.SupplyItem == s.SupplyItem
-                && a.Loot == s.Loot && a.RolledItem == s.RolledItem && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime)
+            if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && SameSetup(a, s))
             {
                 double hours = a.Hours + s.Hours;
                 list[^1] = a with
@@ -174,7 +216,7 @@ public static class EventLoop
     // solve budget = hours + sum(price * (hours * use - stock)) for the active costs.
     // Both setup selection and actual gathering need the same estimate.
     internal static double WindowBatch(WorldSnapshot world, PlanRow row, double budget,
-        Func<string, bool>? free, Func<string, double?>? priceOf)
+        Func<string, bool>? free, Func<string, double?>? priceOf, FightShopping? shopping = null)
     {
         if (priceOf is null || row.Costs.Count == 0) return budget;
         double perHour = 1;
@@ -183,7 +225,7 @@ public static class EventLoop
         {
             double have = Math.Max(0, world.Stock(item));
             if (have >= budget * use / perHour) break;
-            if (priceOf(item) is not { } price) continue;
+            if (shopping?.Covers(row, item) == true || priceOf(item) is not { } price) continue;
             budget += have * price;
             perHour += use * price;
         }
@@ -710,7 +752,7 @@ public static class EventLoop
             if (work >= budget) return null;
             double hours = work;
             if (r.Meal is { KeepOne: true, Item: { } kept }) memo.Checks?.Add(new(kept, 1, Whole: true));
-            if (MissingMeal(r, S, _isFree) is { } meal)
+            if (MissingMeal(r, S, _isFree) is { } meal && O.FightShopping?.Covers(r, meal) != true)
             {
                 if (meal == item || UnitHours(meal, memo, fights, depth, quantity > 0 ? 1 : 0, budget - hours) is not { } price) return null;
                 hours += price;
@@ -718,7 +760,7 @@ public static class EventLoop
             }
             foreach (var (id, perHour) in r.Costs)
             {
-                if (perHour <= 0 || _isFree(id)) continue;
+                if (perHour <= 0 || _isFree(id) || O.FightShopping?.Covers(r, id) == true) continue;
                 memo.Checks?.Add(O.WholeActions && r.ActionsPerHour > 0
                     ? new(id, perHour / r.ActionsPerHour, id == PrayerRules.Points, Whole: true)
                     : new(id, 0, id == PrayerRules.Points));
@@ -869,7 +911,7 @@ public static class EventLoop
             return Convert(r, item, Math.Ceiling(Math.Max(qty, per) / per - 1e-10));
         }
 
-        private bool Convert(PlanRecipe r, string item, double wanted)
+        private bool Convert(PlanRecipe r, string item, double wanted, bool fightSupply = false)
         {
             double uses = Math.Floor(Math.Min(Affordable(r), wanted));
             if (uses < 1) return false;
@@ -897,8 +939,9 @@ public static class EventLoop
                 _foodPrices = [];
             }
             // Opening, upgrading or buying an item never fires a skill's ItemGained statistic.
-            if (Goal is ProductGoal { Gain: true, Work: null } p) Counter += r.Gives.GetValueOrDefault(p.Item) * uses;
-            var conversion = new Converted(r.Key, r.Name, item, uses);
+            // A refill of ammunition must never satisfy a goal to find those arrows.
+            if (!fightSupply && Goal is ProductGoal { Gain: true, Work: null } p) Counter += r.Gives.GetValueOrDefault(p.Item) * uses;
+            var conversion = new Converted(r.Key, r.Name, item, uses) { FightSupply = fightSupply };
             // Training can share converted supplies across goals. Keep the
             // material quantities on the chosen run, including level goals.
             if (Production || Goal.Work is not null || r.Kind == PlanRecipe.Bury || Goal is WorldGoal.Xp && !_timingOnly)
@@ -1023,7 +1066,7 @@ public static class EventLoop
                 // A fraction of its ingredient left by an earlier activity cannot fund a use.
                 bool recipe = !ReferenceEquals(row, real) || (depth == 0 && recipeUses is not null);
                 string? shortage = ShortOf(row, S, O, recipe ? RecipeFree : _isFree, recipe);
-                var plots = O.Passive is { HasPlots: true } farm ? farm : null;
+                var plots = O.Passive is { HasPlots: true } farm && (row.EnemyId is null || O.FightShopping is null) ? farm : null;
                 if (shortage is null && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
                 if (depth == 0)
@@ -1244,7 +1287,7 @@ public static class EventLoop
             {
                 var memo = new Prices();
                 hours = Math.Min(hours, WindowBatch(S, want, window, _isFree,
-                    item => UnitHours(item, memo, CanFightForInputs && want.EnemyId is null)));
+                    item => UnitHours(item, memo, CanFightForInputs && want.EnemyId is null), O.FightShopping));
             }
             return Math.Max(0, Math.Min(hours, WorldSlayer.Next(S, want, Goal, O, _phase)));
         }
@@ -1274,6 +1317,7 @@ public static class EventLoop
             Prices? check = null;
             return c with
             {
+                FightShopping = O.FightShopping,
                 Gather = item => UnitHours(item, memo, CanFightForInputs || item == PrayerRules.Points && CanFundPrayers),
                 BatchUnitHours = Production ? (item, quantity, limit, firstAvailable) =>
                 {
@@ -1454,7 +1498,11 @@ public static class EventLoop
         /// <summary>An independent copy (a branch of a fork).</summary>
         public Runner Clone() => new(this);
 
-        public WorldRun Result() => new(Start, S, _stretches, _events, Reached, T);
+        public WorldRun Result()
+        {
+            var run = new WorldRun(Start, S, _stretches, _events, Reached, T);
+            return O.FightShopping is null ? run : run.CombineRefills();
+        }
 
         // A sampled route only needs its time. Discard each handled batch before
         // preparing the next one. A guard stop in Prepare remains visible.
@@ -1529,7 +1577,7 @@ public static class EventLoop
                 if (T >= O.HorizonHours) { Finished = true; break; }
 
                 if (Busy) Row = null;
-                string? short0 = Row is null ? null : ShortOf(Row, S, O, _isFree);
+                string? short0 = Row is null ? null : ShortOf(Row, S, O, _isFree, online: _session.Online);
                 bool running = Row is not null && !(_session is { Online: false, Capped: true }) && short0 is null;
                 if (!running) _phase = 0;
                 var due = new List<(double Dt, WorldEvent Event)>();
@@ -1576,8 +1624,13 @@ public static class EventLoop
                         && Progress(Goal, S, Counter) is var (v, want))
                         due.Add((Until(want - v, goalRate, aph, O, _phase), new GoalReached(Goal.Name)));
                     foreach (var (id, perHour) in r.Costs)
-                        if (perHour > 0 && !_isFree(id))
-                            due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, O, _phase), new InputRunsOut(id)));
+                    {
+                        if (perHour <= 0 || _isFree(id)) continue;
+                        // Spend existing stock first. Once it runs out, the
+                        // next actual stretch determines the size of the order.
+                        if (O.FightShopping?.Covers(r, id) == true && !HasInput(S, id, perHour, aph, O.WholeActions)) continue;
+                        due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, O, _phase), new InputRunsOut(id)));
+                    }
                     if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
                         && NetOutput(r, gat.Item) is var net and > 0)
                         due.Add((Until(gat.Target - S.Stock(gat.Item), net, aph, O, _phase), new StockReached(gat.Item)));
@@ -1654,13 +1707,33 @@ public static class EventLoop
             if (paid is not null && SkillingLoot is not null) paid = paid.WithGear(row!, _phase, O.WholeActions);
             if (paid is not null) Rolls = SupplyingTheft ? Rolls!.AfterSupply(paid.Next) : paid.Next;
             _batch = null;
-            (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, Done(row, hours, _phase, O), Goal, Counter,
+            double actions = Done(row, hours, _phase, O);
+            if (hours > 0 && _session.Online && row?.EnemyId is not null && O.FightShopping is { } shopping)
+                OrderForFight(shopping, row, row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours);
+            (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, actions, Goal, Counter,
                 row is null ? Entity! : RowEntity, _isFree, _timingOnly ? null : _stretches, SkillKey, _session.Online, T, _gather?.Target, O.Slayer?.Sample ?? 0,
                 paid, SharedStats, CombatOdds, _equipment?.Equip.Id, _gather?.Item);
             if (row is null && hours > 0 && !_timingOnly && !_session.Capped && _waiting is { } wait)
                 _stretches[^1] = _stretches[^1] with { Name = O.Passive!.WaitFor(wait.Item), SupplyItem = wait.Item };
             if (row is not null) _phase = NextPhase(_phase, hours * row.ActionsPerHour);
             T += hours;
+        }
+
+        // Record the order at the start of this stretch, after the loot
+        // rolls, horizon and other interruptions have fixed its duration.
+        // Pricing a mean wait here would buy past the end of lucky routes
+        // and make their unused supplies available to later goals.
+        private void OrderForFight(FightShopping shopping, PlanRow row, double hours)
+        {
+            void Buy(string item, double required)
+            {
+                double missing = required - Math.Max(0, S.Stock(item));
+                if (missing > 1e-9 && !_isFree(item) && shopping.Covers(row, item))
+                    Convert(shopping.Order(item), item, Math.Ceiling(missing - 1e-9), fightSupply: true);
+            }
+            if (MissingMeal(row, S, _isFree) is { } food) Buy(food, 1);
+            foreach (var (id, perHour) in row.Costs)
+                if (perHour > 0) Buy(id, perHour * hours);
         }
 
         // A shorter crop can be ready before the ingredient that is holding
@@ -1925,14 +1998,15 @@ public static class EventLoop
     /// The first input (ordinal) the bank lacks for the rest of the current action (continuous: any of it), or null when
     /// the row can run.
     /// </summary>
-    private static string? ShortOf(PlanRow row, WorldSnapshot s, LoopOptions o, Func<string, bool> isFree, bool recipe = false)
+    private static string? ShortOf(PlanRow row, WorldSnapshot s, LoopOptions o, Func<string, bool> isFree, bool recipe = false, bool online = true)
     {
-        if (MissingMeal(row, s, isFree) is { } meal) return meal;
+        var shopping = online && !recipe ? o.FightShopping : null;
+        if (MissingMeal(row, s, isFree) is { } meal && shopping?.Covers(row, meal) != true) return meal;
         if (MissingPrayer(row, s, isFree)) return PrayerRules.Points;
         string? passive = null;
         foreach (var (id, perHour) in row.Costs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
-            if (!(perHour > 0) || isFree(id)) continue;
+            if (!(perHour > 0) || isFree(id) || shopping?.Covers(row, id) == true) continue;
             if (recipe ? s.Stock(id) >= perHour : HasInput(s, id, perHour, row.ActionsPerHour, o.WholeActions)) continue;
             // Gather other ingredients while crops grow and pastures produce.
             if (o.Passive?.Supplies(id) != true) return id;

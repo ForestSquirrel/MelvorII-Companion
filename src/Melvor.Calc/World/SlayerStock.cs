@@ -59,7 +59,7 @@ internal sealed class SlayerStock(WorldSnapshot start, IWorldRates rates, Slayer
             foreach (var (id, rate) in row.Costs)
                 if (rate > 0 && !_free(id) && start.Bank.GetValueOrDefault(id).Value <= 1e-9) _missing.Add(id);
         var choice = new Choice(state, 0, goal.Key, rows, null, [], false);
-        var best = new RunnablePolicy(_free).Choose(choice with { Gather = options.HasSuppliers ? Price : null });
+        var best = new RunnablePolicy(_free).Choose(choice with { Gather = options.HasSuppliers ? Price : null, FightShopping = options.FightShopping });
         return _fastest[task.EnemyId!] = best;
     }
 

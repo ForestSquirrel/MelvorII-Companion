@@ -489,7 +489,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             // With another activity now, the time after the gap may have gone to it: only a short online stretch is still the old one's.
             bool attributable = same || spent.Online <= 0.05 * Math.Max(spent.Total, 1e-9);
             if (attributable && ProgressCheck.Of(b, w, rates, baseKey, row, _base.Variant, _o.Tolerance,
-                _search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity, Suppliers = [], CombatSuppliers = false }, lanes, _o.Stocked, _base.Hunt) is { } check)
+                _search.Loop with { Away = [], IsFree = null, HorizonHours = double.PositiveInfinity, Suppliers = [], CombatSuppliers = false, FightShopping = null }, lanes, _o.Stocked, _base.Hunt) is { } check)
             {
                 passive = check.Passive;
                 bool clean = SaveClock.Spent(b, w).Where(kv => kv.Key != baseEntity).Sum(kv => kv.Value.Total) <= 0.01 * Math.Max(spent.Total, 1e-9);

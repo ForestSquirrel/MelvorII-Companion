@@ -17,6 +17,10 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
     /// </summary>
     public Func<string, double?>? Gather { get; init; }
 
+    internal FightShopping? FightShopping { get; init; }
+    internal double? SupplyHours(PlanRow row, string item) =>
+        FightShopping?.Covers(row, item) == true ? 0 : Gather?.Invoke(item);
+
     /// <summary>The row the last gathering step was supplying, refreshed at the new levels.</summary>
     public PlanRow? Supplying { get; init; }
 
@@ -125,7 +129,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper
         // for one step. Re-ranking here can spend the coal on arrows and repeat the same switch forever.
         if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
-            || EventLoop.HasInput(c.World, kv.Key, kv.Value, want.ActionsPerHour, c.WholeActions) || gather(kv.Key) is not null)) return want;
+            || EventLoop.HasInput(c.World, kv.Key, kv.Value, want.ActionsPerHour, c.WholeActions) || c.SupplyHours(want, kv.Key) is not null)) return want;
         if (c.TrainingXp is > 0 and { } xp && Training(c, xp) is { } fight) return fight;
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
         // Yield per hour ÷ (1 + Σ input per hour × hours to gather one).
@@ -139,7 +143,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             double extra = 0;
             if (EventLoop.MissingMeal(r, c.World, isFree) is { } meal)
             {
-                if (gather?.Invoke(meal) is not { } price) continue;
+                if (c.SupplyHours(r, meal) is not { } price) continue;
                 extra += price;
             }
             bool ok = true;
@@ -147,7 +151,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             {
                 if (perHour <= 0 || (isFree?.Invoke(id) ?? false)
                     || EventLoop.HasInput(c.World, id, perHour, r.ActionsPerHour, c.WholeActions)) continue;
-                if (gather?.Invoke(id) is { } h) extra += perHour * h;
+                if (c.SupplyHours(r, id) is { } h) extra += perHour * h;
                 else { ok = false; break; }
             }
             if (!ok) continue;
@@ -178,7 +182,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             {
                 // Charge supplies only for the time available. If the level is still
                 // ahead, price the remaining XP at one common rate for every setup.
-                double funded = EventLoop.WindowBatch(c.World, r, window, isFree, c.Gather);
+                double funded = EventLoop.WindowBatch(c.World, r, window, isFree, c.Gather, c.FightShopping);
                 if (funded < hours)
                 {
                     hours = funded;
@@ -193,7 +197,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
                 if (have > 1e-9 && item != PrayerRules.Points && r.Eats is not null && !setup.Run.UsedPerHour.ContainsKey(item)) continue;
                 double missing = hours * use - have;
                 if (missing <= 1e-9) continue;
-                if (c.Gather?.Invoke(item) is not { } price) { total = double.PositiveInfinity; break; }
+                if (c.SupplyHours(r, item) is not { } price) { total = double.PositiveInfinity; break; }
                 total += price * missing;
             }
             if (!double.IsFinite(total)) continue;

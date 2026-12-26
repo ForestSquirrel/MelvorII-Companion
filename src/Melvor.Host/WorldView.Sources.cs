@@ -87,7 +87,7 @@ internal sealed partial class WorldView
                 open ? null : "No accessible area for this enemy."));
         return [.. choices.DistinctBy(x => x.Key).OrderByDescending(x => x.Available)
             .ThenBy(x => x.Kind == "enemy").ThenBy(x => x.Name, StringComparer.Ordinal).ThenBy(x => x.Key, StringComparer.Ordinal),
-            new(Planner.BuySource, "Get outside the plan · shopping list", WorldPlanRates.Outside, true)];
+            new(Planner.BuySource, "Get outside the plan · shopping list", WorldSources.Outside, true)];
     }
 
     // Count only receipts on the chosen example, never the alternative
@@ -95,7 +95,7 @@ internal sealed partial class WorldView
     // timeline is shortened for display, e.g. for long Slayer forecasts.
     private IReadOnlyList<PlanShoppingDto>? Shopping(WorldRun? run, WorldPlanRates rates)
     {
-        if (run is null || rates.Sources?.Values.Contains(Planner.BuySource) != true) return null;
+        if (run is null || !rates.MayShop) return null;
         var amounts = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var e in run.Events)
             if (e.Event is Converted { Id: Planner.BuySource } receipt)

@@ -11,7 +11,7 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
     string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false,
     string? Technique = null, string? Text = null, IReadOnlyList<string>? TrainWith = null, TrainingSelection? TrainAt = null,
     IReadOnlyDictionary<string, string>? Hunting = null, string? Enemy = null, string? Measure = null,
-    int? MinHit = null, string? Style = null, string? Stance = null)
+    int? MinHit = null, string? Style = null, string? Stance = null, bool? FightSupplies = null)
 {
     internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
         new(Mode, Mode == "technique" && Skill is null ? "agility" : Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
@@ -20,7 +20,7 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
             ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources,
             GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
             TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting, Enemy: Enemy, Measure: Measure,
-            MinHit: MinHit, Style: Style, Stance: Stance)
+            MinHit: MinHit, Style: Style, Stance: Stance, FightSupplies: FightSupplies ?? list.FightSupplies)
             { PlotOrders = list.PlotOrders };
 }
 
@@ -253,7 +253,7 @@ internal sealed partial class WorldView
             : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);
     }
 
-    private sealed record Preview(WorldPlanResultDto Result, PlannedGoal? Active, GoalList List, bool ConflictingHunt);
+    private sealed record Preview(WorldPlanResultDto Result, PlannedGoal? Active, GoalList List, string? Conflict);
 
     private static bool SameHunting(WorldSequenceGoalDto one, WorldSequenceGoalDto two) =>
         one.Hunting is null ? two.Hunting is null : two.Hunting is { } options &&
@@ -287,12 +287,12 @@ internal sealed partial class WorldView
                 void TryGroup(IReadOnlyList<SharedOrder> batch, double start, double span)
                 {
                     WorldSequenceGoalDto[] grouped = [.. batch.Select(o =>
-                        new WorldSequenceGoalDto("item", Item: o.Item, Quantity: o.Target, Hunting: goals[o.Goals[0] - 1].Hunting)), .. goals];
+                        new WorldSequenceGoalDto("item", Item: o.Item, Quantity: o.Target, Hunting: goals[o.Goals[0] - 1].Hunting,
+                            FightSupplies: goals[o.Goals[0] - 1].FightSupplies)), .. goals];
                     var attempt = PreviewList(save, w, req with { Sequence = grouped }, grouped, false, null, batch,
                         p => report(p with { Fraction = start + span * p.Fraction }), cancel);
                     rollouts += attempt.Result.Rollouts;
-                    string? reason = attempt.ConflictingHunt ? "The goals need different Hunting setups for these supplies."
-                        : KeepOrder(original, attempt.Result);
+                    string? reason = attempt.Conflict ?? KeepOrder(original, attempt.Result);
                     if (reason is null || merge?.GroupedHours is null || attempt.Result.BestHours < merge.GroupedHours)
                         merge = new(reason is null, original.BestHours, attempt.Result.BestHours, reason);
                     if (reason is null) chosen = attempt;
@@ -339,7 +339,8 @@ internal sealed partial class WorldView
         double at = 0, timelineAt = 0, median = 0;
         double? baseline = 0;
         WorldLootForecastDto? loot = null;
-        bool forked = false, exact = true, conflictingHunt = false;
+        bool forked = false, exact = true;
+        string? conflict = null;
         string? blocked = null;
         for (int i = 0; i < goals.Length; i++)
         {
@@ -408,11 +409,17 @@ internal sealed partial class WorldView
             forked |= r.Confidence?.Forked == true;
             exact &= r.Confidence is { Forked: false };
             var timeline = path.Search.Timeline;
-            // A shared order inherits its first consumer's settings. Keep the
-            // original order if the batch hunts for goals with other choices.
-            if (i < orders.Count && timeline.Stretches.Any(s => s.Skill == "hunting" && s.Running) &&
-                orders[i].Goals.Any(n => !SameHunting(goals[i], goals[orders.Count + n - 1])))
-                conflictingHunt = true;
+            // Never make a grouped order under settings that change how
+            // another consumer would fund the very same supply run.
+            if (i < orders.Count)
+            {
+                var users = orders[i].Goals.Select(n => goals[orders.Count + n - 1]);
+                if (timeline.Stretches.Any(s => s.Skill == "hunting" && s.Running) && users.Any(g => !SameHunting(goals[i], g)))
+                    conflict = "The goals need different Hunting setups for these supplies.";
+                if (timeline.Stretches.Any(s => s.EnemyId is not null && s.Running) &&
+                    users.Any(g => (g.FightSupplies ?? req.FightSupplies) != step.FightSupplies))
+                    conflict = "The goals use different fight supply settings for these supplies.";
+            }
             if (!step.FromScratch) demand?.Observe(i + 1, path.Key, path.Goal, timeline);
             timelineAt += timeline.Hours;
             w = path.After(timeline);
@@ -434,7 +441,7 @@ internal sealed partial class WorldView
             LootForecast = loot, Parts = parts, Shopping = Shopping(parts),
             Passive = passive.Count > 0 ? passive : null,
         };
-        return new(result, active, new(req, parts, index, legacy), conflictingHunt);
+        return new(result, active, new(req, parts, index, legacy), conflict);
     }
 
     private WorldPartDto NotRun(WorldPlanRequestDto req, WorldSnapshot world, double at)

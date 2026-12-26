@@ -22,7 +22,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     public PlanLists Lists => Training.Lists;
     public IReadOnlyDictionary<string, string>? Sources { get; init; }
     internal IReadOnlyDictionary<string, string>? Hunting { get; init; }
-    internal const string Outside = "outside";
+    internal bool MayShop => !request.FightSupplies || Sources?.Values.Contains(Planner.BuySource) == true;
     internal bool GetOutside(string item) => Sources?.GetValueOrDefault(item) == Planner.BuySource;
     internal Action<string, int, int>? LootProgress { get; set; }
     internal bool SearchLoot { get; } = request.AlwaysBestLoadout || request.LootEnemies is { Count: > 0 } ||
@@ -142,12 +142,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         {
             _first ??= world;
             return _outside.GetOrAdd(itemId, static (item, host) =>
-            {
-                string label = $"Get {host.ItemRef(item).Name} outside the plan";
-                return [new PlanRecipe(Planner.BuySource, Outside, label,
-                    new Dictionary<string, double> { [item] = 1 }, new Dictionary<string, double>(),
-                    new Dictionary<string, double>(), true, null, null, new Dictionary<string, double>())];
-            }, planner);
+                [WorldSources.Order(item, host.ItemRef(item).Name)], planner);
         }
         var context = ContextFor(world);
         return context.Recipes.GetOrAdd((SupplyLevels(world), itemId), static (key, state) =>

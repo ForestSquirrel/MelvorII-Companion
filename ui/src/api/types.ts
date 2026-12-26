@@ -2056,6 +2056,8 @@ export interface WorldPlanRequest {
   luck?: LuckLevel;
   /** Inputs cost nothing (a what-if); else they come from the bank. */
   freeInputs?: boolean;
+  /** Make missing fight consumables as steps (default). False puts them on the shopping list. */
+  fightSupplies?: boolean;
   /** Unlimited inputs. Does not grant equipment or complete a goal. */
   whitelist?: string[];
   /** Excluded inputs and primary products. Overrides freeInputs. */
@@ -2230,7 +2232,7 @@ export interface WorldGoalSkill {
   combat: boolean;
 }
 
-export type WorldSequenceGoal =
+export type WorldSequenceGoal = { fightSupplies?: boolean } & (
   | { mode: "note"; text: string }
   | ({ mode: "kills" } & WorldEnemyRequest)
   | { mode: "drops"; item: string; quantity: number }
@@ -2239,7 +2241,8 @@ export type WorldSequenceGoal =
     | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
     | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
     | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean }
-  ));
+  ))
+);
 
 /** A goal after the first: a skill to a level. */
 export interface WorldThen {

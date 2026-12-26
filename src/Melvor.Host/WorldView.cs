@@ -11,6 +11,7 @@ namespace Melvor.Host;
 /// <see cref="TargetLevel"/>; mode <c>advance</c>: what to do for the next <see cref="Hours"/> hours, measured on reference
 /// <see cref="Goals"/> (null: the generated set). <see cref="Luck"/>: a <see cref="LuckLevel"/> name.
 /// <see cref="FreeInputs"/> treats supplies as free. Otherwise they come from the bank, including toolbelt consumables.
+/// <see cref="FightSupplies"/> makes missing combat consumables. False adds them to the shopping list.
 /// Offline time comes from the saves when tracking a plan.
 /// </summary>
 public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = null, int? TargetLevel = null, double? Hours = null,
@@ -25,10 +26,11 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
     bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null,
-    TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null, IReadOnlyList<string>? BestLoadout = null)
+    TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null, IReadOnlyList<string>? BestLoadout = null,
+    bool FightSupplies = true)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
-    internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout)
+    internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout, FightSupplies: FightSupplies)
         { LootEnemies = BestLoadout?.ToHashSet(StringComparer.Ordinal) };
 }
 
@@ -353,6 +355,7 @@ internal sealed partial class WorldView
                 Suppliers = req.FreeInputs ? [] :
                     req.Sources?.Values.Any(v => v.StartsWith("row:agility/", StringComparison.Ordinal)) == true ? GearSkills : SupplySkills,
                 CombatSuppliers = !req.FreeInputs && req.CombatSuppliers,
+                FightShopping = req.FreeInputs || req.FightSupplies ? null : new(rates.Lists, ItemName),
                 Passive = req.Sources?.Values.Any(SavedSupplies.IsSource) == true ? SavedLanes(rates, req) : null,
             },
             Luck = LuckOf(req.Luck),

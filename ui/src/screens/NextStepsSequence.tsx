@@ -24,10 +24,28 @@ export function ChecklistInput({ text, onChange, next }: { text: string; onChang
   </label>;
 }
 
+/** Override a list's default without losing the choice when this goal moves. */
+export function FightSupplyChoice({ number, plan, value, onChange }: {
+  number: number; plan: boolean; value?: boolean; onChange: (choice?: boolean) => void;
+}) {
+  return (
+    <label className="field field--inline" data-help="next.goalSupplies">
+      <span className="field-label">{number === 1 ? "Goal 1 · " : ""}Fight supplies</span>
+      <Select aria-label={`Fight supplies for goal ${number}`} value={value == null ? "plan" : value ? "steps" : "shop"}
+        onChange={v => onChange(v === "plan" ? undefined : v === "steps")}>
+        <option value="plan">Plan ({plan ? "steps" : "shopping"})</option>
+        <option value="steps">Make as steps</option>
+        <option value="shop">Shopping list</option>
+      </Select>
+    </label>
+  );
+}
+
 /** Goals share the bank and gear search settings. Each counter starts on its own turn. */
-export function SequenceEditor({ goals, onChange, skills, enemies, drops, initialStances, free, saveReadAt, spot }: {
+export function SequenceEditor({ goals, onChange, skills, enemies, drops, initialStances, free, saveReadAt, spot, supplies }: {
   enemies: EnemySummary[];
   initialStances?: CombatChoice[];
+  supplies?: { plan: boolean; applies: (goal: WorldSequenceGoal) => boolean };
   drops: ObjectRef[];
   spot?: TrainingLink;
   goals: QueuedGoal[];
@@ -107,6 +125,10 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
                 {"hunting" in g.step && g.step.hunting &&
                   " · " + huntingSummary(g.step.hunting, id => lookup(id, "Item")?.name ?? id)}
               </span>
+              {supplies?.applies(g.step) && (
+                <FightSupplyChoice number={i + 2} plan={supplies.plan} value={g.step.fightSupplies} onChange={value =>
+                  onChange(goals.map((other, j) => j === i ? { ...g, step: { ...g.step, fightSupplies: value } } : other))} />
+              )}
               {goals.length > 1 && <>
                 <button type="button" className="btn btn--ghost btn--small" disabled={!i} aria-label={`Move goal ${i + 2} earlier`}
                   data-help="next.reorder" onClick={() => move(i, -1)}>↑</button>

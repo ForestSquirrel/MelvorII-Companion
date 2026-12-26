@@ -592,6 +592,35 @@ public class WorldTrainingTests
         Assert.Equal(expected, new RunnablePolicy().Choose(choice)!.Variant);
     }
 
+    [Fact]
+    public void Fight_shopping_prices_the_training_window_and_only_orders_ammo_for_the_time_used()
+    {
+        var opts = new LoopOptions
+        {
+            Suppliers = ["workshop"], FightShopping = new(PlanLists.None, x => x),
+            HorizonHours = .2, FitSuppliesToHorizon = true,
+        };
+        var world = Start with { Bank = Start.Bank.Add("bolts", new Flow(5)) };
+        var make = new PlanRow("make", "Bolts", true, 0, 1, 10, new Dictionary<string, double> { ["bolts"] = 10 }, new Dictionary<string, double>());
+        var rates = new Rates(_ => [Fight(), Fight(Crossbow, 2, ammo: "bolts")], make);
+        WorldRun Run(LoopOptions options) =>
+            EventLoop.Run(world, rates, "ranged", new WorldGoal.Xp(Ranged, LevelTwo), new RunnablePolicy(), options);
+        var paid = Run(opts with { FightShopping = null });
+        Assert.Equal(Bow, Assert.Single(paid.Merged()).Variant);
+        Assert.Equal(.2 * LevelTwo, paid.End.Xp[Ranged].Value, 8);
+        var shop = Run(opts);
+        Assert.All(shop.Merged(), s => Assert.Equal(Crossbow, s.Variant));
+        var receipt = Assert.Single(shop.Events, e => e.Event is Converted);
+        Assert.Equal(.05, receipt.Hours, 8);
+        Assert.Equal(15, Assert.IsType<Converted>(receipt.Event).Uses);
+        Assert.Equal(.4 * LevelTwo, shop.End.Xp[Ranged].Value, 8);
+        Assert.Equal(0, shop.End.Stock("bolts"), 8);
+        var full = Run(opts with { HorizonHours = 2 });
+        Assert.True(full.Reached);
+        Assert.Equal(.5, full.Hours, 8);
+        Assert.Equal(45, Assert.Single(full.Events.Select(e => e.Event).OfType<Converted>()).Uses);
+    }
+
     [GameDataFact]
     public void Training_compares_a_measured_setup_without_prayers_when_the_wallet_is_empty()
     {

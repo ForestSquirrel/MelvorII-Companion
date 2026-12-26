@@ -142,6 +142,7 @@ public sealed record ActionTaken(string Id, string Label, double Hours) : WorldE
 /// </summary>
 public sealed record Converted(string Id, string Label, string Item, double Uses) : WorldEvent
 {
+    internal bool FightSupply { get; init; }
     public override EventKind Kind => EventKind.RateChange;
     public override int Order => 4;
     public override string Key => "convert|" + Id;
@@ -367,10 +368,12 @@ public sealed record LoopOptions
 
     /// <summary>Also consider fights for skilling inputs. Supplies for a fight must come from outside combat.</summary>
     public bool CombatSuppliers { get; init; }
+    /// <summary>When set, put combat consumables missing from the bank on the shopping list.</summary>
+    public FightShopping? FightShopping { get; init; }
     /// <summary>Skills for equipment orders, including when ordinary action inputs are free.</summary>
     public IReadOnlyList<string>? EquipmentSuppliers { get; init; }
     internal bool GatherEquipment => EquipmentSuppliers is not null;
-    internal bool HasSuppliers => Suppliers.Count > 0 || CombatSuppliers;
+    internal bool HasSuppliers => Suppliers.Count > 0 || CombatSuppliers || FightShopping is not null;
     /// <summary>A fight already gathering materials at the observed save.</summary>
     internal WorldStretch? SupplyFight { get; init; }
     /// <summary>A recommended setup confirmed by the save. Recheck it before deciding to change equipment.</summary>
