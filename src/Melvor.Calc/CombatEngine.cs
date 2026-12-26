@@ -136,7 +136,7 @@ public sealed class CombatEngine
         public bool AppliedDuringTurn, Active = true;
         public double ModMult; // > 0: its modifiers are on
         public string DamageType = "MelvorBase:Normal";
-        public string Key => $"{Target.Side}:{Def.Id}";
+        public readonly string Key = $"{target.Side}:{def.Id}";
     }
 
     /// <summary>Stats for one combination of active effect modifiers (cached: effects come and go often).</summary>
@@ -179,6 +179,7 @@ public sealed class CombatEngine
     private CombatLoadout _loadout;
     private readonly Random _rng;
     private readonly Fighter _p = new(true), _e = new(false);
+    private readonly Fighter[] _fighters;
     private readonly List<Fighter> _effectOrder = [];
     private readonly Dictionary<string, StatState> _cache = new(StringComparer.Ordinal);
     private StatState _s = null!;
@@ -244,6 +245,7 @@ public sealed class CombatEngine
         _defs = CombatDefs.Of(_data);
         _rng = seed is { } s ? new Random(s) : new Random();
         _p.Other = _e; _e.Other = _p;
+        _fighters = [_p, _e];
         _levels = new Dictionary<string, int>(input.Levels, StringComparer.Ordinal);
         foreach (var lvl in _data.OfType("CombatLevel"))
             if (lvl.Json.TryGetProperty("Component", out var lc) && ActionCtx.Str(lc, "Entity") is { } skillEntity) _levelOfSkill[skillEntity] = lvl.Id;
@@ -491,7 +493,7 @@ public sealed class CombatEngine
         if (!_dirty) return;
         _dirty = false;
         var parts = new List<string>();
-        foreach (var f in new[] { _p, _e })
+        foreach (var f in _fighters)
             foreach (var e in f.Effects)
                 if (e.ModMult > 0 && e.Def.Modifiers is not null) parts.Add($"{e.Key}×{e.ModMult}");
         parts.Sort(StringComparer.Ordinal);
@@ -591,7 +593,7 @@ public sealed class CombatEngine
     {
         long m = long.MaxValue;
         void T(int t) { if (t > 0 && t < m) m = t; }
-        foreach (var f in new[] { _p, _e })
+        foreach (var f in _fighters)
         {
             T(f.TurnTicks);
             if (f.Current.IsExecuting) T(f.Current.HitTicks);
@@ -603,7 +605,7 @@ public sealed class CombatEngine
 
     private void Advance(long n)
     {
-        foreach (var f in new[] { _p, _e })
+        foreach (var f in _fighters)
         {
             if (f.TurnTicks > 0) f.TurnTicks -= (int)n;
             if (f.Current.IsExecuting && f.Current.HitTicks > 0) f.Current.HitTicks -= (int)n;
@@ -621,11 +623,12 @@ public sealed class CombatEngine
 
     private void DoTick()
     {
-        foreach (var f in new[] { _p, _e })
+        foreach (var f in _fighters)
             foreach (var e in f.Effects) Tally.Uptime[e.Key] = Tally.Uptime.GetValueOrDefault(e.Key) + 1;
         // CombatEffectsComponent.Tick: every active effect's timer, per character in first-use order.
-        foreach (var f in _effectOrder.ToArray())
-            foreach (var e in f.Effects.ToArray())
+        // The list only grows. A fighter first seen during this tick waits until the next one.
+        for (int i = 0, count = _effectOrder.Count; i < count; i++)
+            foreach (var e in _effectOrder[i].Effects.ToArray())
                 if (e.Active && e.ProcTicks > 0 && --e.ProcTicks == 0) DotFired(e);
         FighterTick(_p);
         FighterTick(_e);

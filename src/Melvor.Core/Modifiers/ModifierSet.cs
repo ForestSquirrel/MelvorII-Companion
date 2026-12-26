@@ -350,6 +350,13 @@ public sealed class ModifierSet
 
     private static bool Subset(IReadOnlySet<string> part, IReadOnlySet<string> whole)
     {
+        // Parsed contexts are HashSets. Iterating via the interface boxes an
+        // enumerator for every matching stat in every combat setup.
+        if (part is HashSet<string> keys)
+        {
+            foreach (var key in keys) if (!whole.Contains(key)) return false;
+            return true;
+        }
         foreach (var x in part) if (!whole.Contains(x)) return false;
         return true;
     }

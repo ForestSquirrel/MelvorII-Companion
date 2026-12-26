@@ -647,6 +647,31 @@ public class CombatOptimizerFastPathTests
     }
 
     [Fact]
+    public void Modifier_contexts_use_the_query_sets_membership_rules_for_both_sides()
+    {
+        var m = new ModifierSet();
+        var source = new ModifierSource("Test", "Context");
+        m.AddRange([
+            new(source, "type", "stat", new HashSet<string> { "player", "melee" }, 1, false,
+                new SortedSet<string> { "slash" }, null),
+            new(source, "type", "stat", new SortedSet<string> { "player" }, 2, false,
+                new HashSet<string> { "stab" }, null),
+            new(source, "type", "stat", new HashSet<string>(), 4, false, null, null),
+        ]);
+        IReadOnlySet<string> target = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "PLAYER", "MELEE" };
+        IReadOnlySet<string> from = new SortedSet<string>(StringComparer.OrdinalIgnoreCase) { "SLASH", "STAB" };
+        foreach (bool indexed in new[] { false, true })
+        {
+            if (indexed) m.WarmIndex();
+            Assert.Equal(7, m.QueryTotal("type", "stat", target, from));
+            Assert.Equal(4, m.QueryTotal("type", "stat", target));
+            Assert.Equal(6, m.QueryTotal("type", "stat", new HashSet<string> { "player" }, from));
+            Assert.Equal(5, m.QueryTotal("type", "stat", target, new HashSet<string> { "slash" }));
+            Assert.Equal(4, m.QueryTotal("type", "stat", new HashSet<string> { "PLAYER" }, from));
+        }
+    }
+
+    [Fact]
     public void QueryTotal_matches_Query_across_small_and_indexed_sets()
     {
         foreach (int extra in new[] { 0, 80 })
