@@ -11,7 +11,19 @@ namespace Melvor.Calc.World;
 /// </summary>
 public sealed record FarmCycle(string Recipe, int LevelRequired, double GrowHours, double RegrowHours, int Regrows, double GrownHours,
     string? Product, int ProductPerHarvest, double Doubling, double XpPerHarvest, IReadOnlyDictionary<string, double> PerPlanting,
-    IReadOnlyDictionary<string, double> AutomationCost, bool Automatable, bool IsFlower);
+    IReadOnlyDictionary<string, double> AutomationCost, bool Automatable, bool IsFlower)
+{
+    public IReadOnlyDictionary<string, double> Required { get; init; } = PerPlanting;
+    public bool CanWater { get; init; }
+    public bool FreeWatering { get; init; }
+
+    public static FarmCycle From(FarmingResult r, bool automatable, bool freeWatering) =>
+        new(r.RecipeId, r.LevelRequired, r.GrowHours, r.RegrowHours, r.Regrows, r.GrownHours, r.ProductItem,
+            (int)r.ProductPerHarvest, r.DoublingChance, r.XpPerHarvest, r.PerPlanting, r.AutomationCost, automatable, r.IsFlower)
+        {
+            Required = r.IsFlower ? r.PerPlanting : r.Required, CanWater = r.CanWater, FreeWatering = freeWatering,
+        };
+}
 
 /// <summary>The farming rate function: a recipe's cycle on a plot, with or without compost, for the player in a snapshot.</summary>
 public interface IFarmRates
@@ -41,6 +53,14 @@ public sealed record PlotHarvested(string Plot, string Recipe, string? Item, dou
 
 /// <summary>A plot was planted (<see cref="Auto"/>: by auto-plant), with <see cref="Compost"/> if any.</summary>
 public sealed record PlotPlanted(string Plot, string Recipe, string? Compost, bool Auto) : LaneEvent(Plot)
+{
+    internal bool AddCompost { get; init; }
+    public override EventKind Kind => EventKind.RateChange;
+    protected override int Step => 2;
+}
+
+/// <summary>Auto Compost runs on becoming empty, even if Auto Plant is off or out of seeds.</summary>
+internal sealed record PlotComposted(string Plot, string Recipe, string Compost) : LaneEvent(Plot)
 {
     public override EventKind Kind => EventKind.RateChange;
     protected override int Step => 2;
@@ -79,8 +99,17 @@ public sealed record FlowerDone(string Plot, string Recipe) : LaneEvent(Plot)
 public sealed class FarmLane(string plot, IFarmRates rates) : ILane
 {
     public string Id => plot;
+    // A saved order starts after any automation triggered by the last
+    // state change. A continuous-rate run can start at the change itself.
+    internal bool SavedActions { get; init; }
 
-    public (double At, LaneEvent Event)? Next(LaneView view)
+    public (double At, LaneEvent Event)? Next(LaneView view) => Next(view, !SavedActions);
+
+    // ActiveFarmingPlot.HandleStateChange runs automation synchronously.
+    // No manual work can intervene, even with the player online.
+    internal LaneEvent? AfterChange(LaneView view) => Next(view with { Online = false }, true)?.Event;
+
+    private (double At, LaneEvent Event)? Next(LaneView view, bool automate)
     {
         var w = view.World;
         if (!w.Plots.TryGetValue(plot, out var p) || p.Recipe is null && p.State != FarmingPlotSave.Empty) return null;
@@ -96,14 +125,18 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
             case FarmingPlotSave.Grown when p.Recipe is { } r:
             {
                 var c = rates.Cycle(w, plot, r, p.Compost);
-                bool auto = p.AutoHarvest && c is not null && Pays(c, w.Bank);
+                bool auto = automate && p.AutoHarvest && c is not null && Pays(c, w.Bank);
                 if (!auto && !view.Online) return null;
                 bool emptied = p.RegrowsLeft <= 0;
                 double qty = p.ProductQuantity * (1 + (c?.Doubling ?? 0));
                 return (view.Hours, new PlotHarvested(plot, r, p.Product, qty, auto, emptied));
             }
             case FarmingPlotSave.Empty when p.Selected is { } sel:
-                return Planting(view, p, sel) is { } plant ? (view.Hours, plant.Event) : null;
+                if (automate && SavedActions && p.AutoCompost && p.Compost is null && p.SelectedCompost is { } compost &&
+                    rates.Cycle(w, plot, sel, compost) is { } composted && composted.Required.ContainsKey(compost) &&
+                    Value(w.Bank, compost) >= 1 && Pays(composted, w.Bank))
+                    return (view.Hours, new PlotComposted(plot, sel, compost));
+                return Planting(view, p, sel, automate) is { } plant ? (view.Hours, plant.Event) : null;
             default:
                 return null;
         }
@@ -134,22 +167,45 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
                 if (c is { XpPerHarvest: > 0 }) xp = xp.SetItem(rates.Skill, new Flow(Value(xp, rates.Skill) + c.XpPerHarvest));
                 var next = p.RegrowsLeft > 0 && c is not null
                     ? p with { State = FarmingPlotSave.Regrowing, Due = view.TimeAt(view.Hours + c.RegrowHours), Product = null, ProductQuantity = 0 }
-                    : p with { State = FarmingPlotSave.Empty, Recipe = null, Due = null, RegrowsLeft = -1, Product = null, ProductQuantity = 0, Compost = null };
+                    : p with { State = FarmingPlotSave.Empty, Recipe = null, Due = null, RegrowsLeft = -1, Product = null, ProductQuantity = 0, Compost = null,
+                        Watered = !SavedActions && p.Watered };
                 return new LaneOutcome(w with { Bank = bank, Xp = xp, Plots = w.Plots.SetItem(plot, next) },
-                    ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Xp, WorldInput.Plots));
+                    ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Xp, WorldInput.Plots)) { Costs = h.Auto ? c?.AutomationCost : null };
+            }
+            case PlotComposted compost:
+            {
+                var c = rates.Cycle(w, plot, compost.Recipe, compost.Compost)!;
+                var costs = new Dictionary<string, double>(c.AutomationCost, StringComparer.Ordinal)
+                {
+                    [compost.Compost] = c.PerPlanting.GetValueOrDefault(compost.Compost),
+                };
+                var next = w with { Bank = Spend(w.Bank, costs), Plots = w.Plots.SetItem(plot, p with { Compost = compost.Compost }) };
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Plots)) { Costs = costs };
             }
             case PlotPlanted pl:
             {
-                if (Planting(view, p, pl.Recipe) is not { } plan) return LaneOutcome.Same(w);
-                var bank = Spend(w.Bank, plan.Cycle.PerPlanting);
-                if (plan.Event.Auto) bank = Spend(bank, plan.Cycle.AutomationCost);
-                if (plan.AutoCompost) bank = Spend(bank, plan.Cycle.AutomationCost);
+                if (Planting(view, p, pl.Recipe, !SavedActions || pl.Auto) is not { } plan) return LaneOutcome.Same(w);
+                var costs = new Dictionary<string, double>(plan.Cycle.PerPlanting, StringComparer.Ordinal);
+                if (p.Compost is { } paid) costs.Remove(paid);
+                if (plan.Event.Auto) Plus(costs, plan.Cycle.AutomationCost);
+                if (plan.AutoCompost) Plus(costs, plan.Cycle.AutomationCost);
+                bool watered = p.Watered;
+                if (SavedActions && plan.Cycle.CanWater && !watered)
+                {
+                    if (plan.Cycle.FreeWatering) watered = true;
+                    else if (p.AutoWater && Pays(plan.Cycle, Spend(w.Bank, costs)))
+                    {
+                        Plus(costs, plan.Cycle.AutomationCost);
+                        watered = true;
+                    }
+                }
                 var planted = p with
                 {
                     State = FarmingPlotSave.Growing, Recipe = pl.Recipe, Due = view.TimeAt(view.Hours + plan.Cycle.GrowHours), RegrowsLeft = -1,
-                    Product = null, ProductQuantity = 0, Compost = plan.Event.Compost,
+                    Product = null, ProductQuantity = 0, Compost = plan.Event.Compost, Watered = watered,
                 };
-                return new LaneOutcome(w with { Bank = bank, Plots = w.Plots.SetItem(plot, planted) }, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Plots));
+                return new LaneOutcome(w with { Bank = Spend(w.Bank, costs), Plots = w.Plots.SetItem(plot, planted) },
+                    ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Plots)) { Costs = costs };
             }
             case FlowerBlooms fb:
             {
@@ -176,30 +232,31 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
     /// How the plot gets planted with <paramref name="recipe"/> now, or null when it can't be: the level, the seeds (and
     /// the compost, when it goes on), and automation or the player's presence.
     /// </summary>
-    private Plan? Planting(LaneView view, FarmingPlotSave p, string recipe)
+    private Plan? Planting(LaneView view, FarmingPlotSave p, string recipe, bool automate)
     {
         var w = view.World;
-        var bare = rates.Cycle(w, plot, recipe, null);
-        if (bare is null || Level(w, rates.Skill) < bare.LevelRequired) return null;
-        bool auto = p.AutoPlant && bare.Automatable && Pays(bare, w.Bank);
+        var current = rates.Cycle(w, plot, recipe, p.Compost);
+        if (current is null || Level(w, rates.Skill) < current.LevelRequired) return null;
+        bool auto = automate && p.AutoPlant && Pays(current, w.Bank);
         if (!auto && !view.Online) return null;
         // Compost (only when the bank has it): auto-compost when it is on and its own automation cost is paid (online or
         // not, as the game runs it on the state change), else by hand while online.
-        if (p.SelectedCompost is { } compost && rates.Cycle(w, plot, recipe, compost) is { } with
-            && Value(w.Bank, compost) + 1e-9 >= Math.Max(1e-9, with.PerPlanting.GetValueOrDefault(compost)))
+        if (p.Compost is null && p.SelectedCompost is { } compost && rates.Cycle(w, plot, recipe, compost) is { } with
+            && with.Required.ContainsKey(compost) && Value(w.Bank, compost) >= 1)
         {
-            var cost = new Dictionary<string, double>(with.PerPlanting, StringComparer.Ordinal);
+            var cost = new Dictionary<string, double>(with.Required, StringComparer.Ordinal);
             if (auto) Plus(cost, with.AutomationCost);
             var autoCost = new Dictionary<string, double>(cost, StringComparer.Ordinal);
             Plus(autoCost, with.AutomationCost);
-            if (p.AutoCompost && with.Automatable && Affords(w.Bank, autoCost))
+            if (!SavedActions && p.AutoCompost && with.Automatable && Affords(w.Bank, autoCost))
                 return new Plan(new PlotPlanted(plot, recipe, compost, auto), with, true);
-            if (view.Online && Affords(w.Bank, cost))
-                return new Plan(new PlotPlanted(plot, recipe, compost, auto), with, false);
+            if (!auto && view.Online && Affords(w.Bank, cost))
+                return new Plan(new PlotPlanted(plot, recipe, compost, false) { AddCompost = true }, with, false);
         }
-        var need = new Dictionary<string, double>(bare.PerPlanting, StringComparer.Ordinal);
-        if (auto) Plus(need, bare.AutomationCost);
-        return Affords(w.Bank, need) ? new Plan(new PlotPlanted(plot, recipe, null, auto), bare, false) : null;
+        var need = new Dictionary<string, double>(current.Required, StringComparer.Ordinal);
+        if (p.Compost is { } paid) need.Remove(paid);
+        if (auto) Plus(need, current.AutomationCost);
+        return Affords(w.Bank, need) ? new Plan(new PlotPlanted(plot, recipe, p.Compost, auto), current, false) : null;
     }
 
     private static bool Pays(FarmCycle c, ImmutableSortedDictionary<string, Flow> bank) => c.Automatable && Affords(bank, c.AutomationCost);

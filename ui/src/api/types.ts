@@ -2166,7 +2166,7 @@ export interface WorldPairGoal {
 export interface WorldItemSource {
   key: string;
   name: string;
-  kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside";
+  kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside" | "farm" | "ranch";
   itemName?: string;
   available: boolean;
   reason?: string;
@@ -2210,7 +2210,7 @@ export interface WorldPart {
 }
 
 export interface WorldNext {
-  kind: "run" | "get" | "buy" | "equip" | "unlock" | "earn" | "done";
+  kind: "run" | "get" | "buy" | "equip" | "unlock" | "earn" | "done" | "wait" | "manual";
   what: string;
   untilHours: number;
   /** The event that ends it. */
@@ -2289,7 +2289,7 @@ export interface WorldStretch {
   };
   from: number;
   to: number;
-  kind: "run" | "detour" | "idle" | "get" | "equip";
+  kind: "run" | "detour" | "idle" | "get" | "equip" | "wait" | "manual";
   rowId?: string;
   name?: string;
   fromLevel: number;
@@ -2402,7 +2402,19 @@ export interface WorldSkillPlan {
   why: WorldChoice[];
 }
 
+export interface WorldPassive {
+  skill: "farming" | "ranching";
+  batches: number;
+  manual: number;
+  firstHours?: number;
+  waitHours: number;
+  supplies: PlanQuantity[];
+  products: PlanQuantity[];
+  goalNumber?: number;
+}
+
 export interface WorldPlanResult {
+  passive?: WorldPassive[];
   merge?: { applied: boolean; originalHours?: number; groupedHours?: number; reason?: string };
   /** Whole copies needed from outside the chosen example, excluding alternatives. */
   shopping?: PlanShopping[];
@@ -2476,6 +2488,8 @@ export interface WorldListProgress {
 }
 
 export interface WorldTrack {
+  passive?: WorldPassive[];
+  waitHours?: number;
   /** Remaining shopping for the active goal on this save. */
   shopping?: PlanShopping[];
   /** Of the original reserves, how much is still held on the latest save. */

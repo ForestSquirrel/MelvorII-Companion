@@ -118,12 +118,16 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         {
             if (at is not { } t) return;
             double h = Math.Max(view.Hours, view.HoursAt(t));
+            if (best is { } soon && h > soon.At + 1e-12) return;
             var e = make();
             if (best is null || h < best.Value.At - 1e-12 || Math.Abs(h - best.Value.At) <= 1e-12 && Compare(e, best.Value.Event) < 0) best = (h, e);
         }
         Consider(clock.Food, () => new RanchFed());
         Consider(clock.Maintenance, () => new RanchWorn());
-        Consider(clock.Product, () => Produce(w));
+        // Food and wear win ties and change the yield. Only calculate
+        // production after those events have run.
+        if (clock.Product is { } at && (best is null || Math.Max(view.Hours, view.HoursAt(at)) < best.Value.At - 1e-12))
+            Consider(at, () => Produce(w));
         Consider(clock.Treat, () => new RanchTreats());
         foreach (var (land, l) in w.Pastures)
             for (int i = 0; i < l.Animals.Count; i++)
@@ -158,6 +162,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
             case RanchFed:
             {
                 var bank = w.Bank;
+                Dictionary<string, double>? costs = view.ReportCosts ? [] : null;
                 var lands = w.Pastures;
                 foreach (var (land, l) in w.Pastures)
                 {
@@ -170,13 +175,13 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                         double eat = 1 - r.FoodKeep;
                         bool fed = r.Eats.All(kv => Value(bank, kv.Key) + 1e-9 >= kv.Value);
                         double hunger = fed ? eat * 1 + r.FoodKeep * a.Hunger : eat * Math.Max(0, a.Hunger - 0.1) + r.FoodKeep * a.Hunger;
-                        if (fed) bank = Spend(bank, r.Eats, eat);
+                        if (fed) bank = Spend(bank, r.Eats, eat, costs);
                         animals[i] = a with { Hunger = hunger };
                     }
                     lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
                 }
                 var next = w with { Bank = bank, Pastures = lands, RanchClock = clock with { Food = Later(rates.FoodHours(w)) } };
-                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures));
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures)) { Costs = costs };
             }
             case RanchWorn:
             {
@@ -193,6 +198,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
             case RanchTreats:
             {
                 var bank = w.Bank;
+                Dictionary<string, double>? costs = view.ReportCosts ? [] : null;
                 var lands = w.Pastures;
                 foreach (var (land, l) in w.Pastures)
                 {
@@ -200,11 +206,11 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                     var animals = l.Animals.ToList();
                     for (int i = 0; i < animals.Count; i++)
                         if (rates.Animal(w, land, animals[i].Animal, animals[i].Variant) is { } r)
-                            (animals[i], bank) = Treat(animals[i], r, bank);
+                            (animals[i], bank) = Treat(animals[i], r, bank, costs);
                     lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
                 }
                 var next = w with { Bank = bank, Pastures = lands, RanchClock = clock with { Treat = Later(TreatHours) } };
-                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures));
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures)) { Costs = costs };
             }
             case AnimalGrewUp g:
             {
@@ -219,23 +225,24 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 var animals = l.Animals.ToList();
                 animals.RemoveAt(d.Index);
                 var next = w;
+                Dictionary<string, double>? costs = view.ReportCosts ? [] : null;
                 if (Rebuy(w, l, d.Animal) is { } r)
                 {
-                    var bank = Spend(w.Bank, r.PriceItems, 1);
+                    var bank = Spend(w.Bank, r.PriceItems, 1, costs);
                     var currencies = Spend(w.Currencies, r.PriceCurrencies, 1);
                     var child = new RanchingAnimalSave(d.Animal, false, 1, l.Maintenance, 0, false, 0, r.ChildVariant, [], r.LifeHours * 60, r.ChildHours * 60)
                     {
                         DiesAt = Later(r.LifeHours),
                         GrowsAt = r.ChildHours > 0 ? Later(r.ChildHours) : null,
                     };
-                    (child, bank) = Treat(child, r, bank); // Init: ConsumeTreats
+                    (child, bank) = Treat(child, r, bank, costs); // Init: ConsumeTreats
                     if (r.ChildHours <= 0) child = child with { Variant = AdultMix };
                     animals.Add(child);
                     var xp = r.PurchaseXp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + r.PurchaseXp)) : w.Xp;
                     next = w with { Bank = bank, Currencies = currencies, Xp = xp };
                 }
                 next = next with { Pastures = next.Pastures.SetItem(d.Land, Settle(next, d.Land, l with { Animals = animals })) };
-                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures));
+                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures)) { Costs = costs };
             }
             default:
                 return LaneOutcome.Same(w);
@@ -260,7 +267,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
     /// The product tick now: per animal (hunger and safety above 0) each product × happiness × (1 + doubling), summed per
     /// item over every pasture and floored; XP × happiness, summed.
     /// </summary>
-    private RanchProduced Produce(WorldSnapshot w)
+    internal RanchProduced Produce(WorldSnapshot w)
     {
         var items = new Dictionary<string, double>(StringComparer.Ordinal);
         double xp = 0;
@@ -303,13 +310,15 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         return l with { Animals = animals };
     }
 
-    private static (RanchingAnimalSave, ImmutableSortedDictionary<string, Flow>) Treat(RanchingAnimalSave a, RanchAnimal r, ImmutableSortedDictionary<string, Flow> bank)
+    private static (RanchingAnimalSave, ImmutableSortedDictionary<string, Flow>) Treat(RanchingAnimalSave a, RanchAnimal r,
+        ImmutableSortedDictionary<string, Flow> bank, Dictionary<string, double>? costs)
     {
         var given = new List<string>();
         foreach (var t in r.Treats)
             if (Value(bank, t.Item) + 1e-9 >= t.Quantity)
             {
                 bank = bank.SetItem(t.Item, new Flow(Value(bank, t.Item) - t.Quantity));
+                if (costs is not null) costs[t.Item] = costs.GetValueOrDefault(t.Item) + t.Quantity;
                 given.Add(t.Item);
             }
         return (a with { TreatsGiven = given }, bank);
@@ -324,10 +333,15 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         return affords ? r : null;
     }
 
-    private static ImmutableSortedDictionary<string, Flow> Spend(ImmutableSortedDictionary<string, Flow> map, IReadOnlyDictionary<string, double> cost, double times)
+    private static ImmutableSortedDictionary<string, Flow> Spend(ImmutableSortedDictionary<string, Flow> map,
+        IReadOnlyDictionary<string, double> cost, double times, Dictionary<string, double>? costs = null)
     {
         foreach (var (k, v) in cost)
-            if (v > 0) map = map.SetItem(k, new Flow(Math.Max(0, Value(map, k) - v * times)));
+            if (v > 0 && times > 0)
+            {
+                map = map.SetItem(k, new Flow(Math.Max(0, Value(map, k) - v * times)));
+                if (costs is not null) costs[k] = costs.GetValueOrDefault(k) + v * times;
+            }
         return map;
     }
 

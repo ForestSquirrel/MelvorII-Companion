@@ -9,6 +9,7 @@ namespace Melvor.Calc.World;
 /// </summary>
 public sealed record LaneView(WorldSnapshot World, double Hours, DateTime Start, bool Online)
 {
+    internal bool ReportCosts { get; init; }
     /// <summary>Run hours of an absolute time.</summary>
     public double HoursAt(DateTime at) => (at - Start).TotalHours;
 
@@ -19,6 +20,7 @@ public sealed record LaneView(WorldSnapshot World, double Hours, DateTime Start,
 /// <summary>A lane event's effect: the new snapshot and the inputs it touched (bank, XP, plots…).</summary>
 public sealed record LaneOutcome(WorldSnapshot World, IReadOnlySet<WorldInput> Touched)
 {
+    internal IReadOnlyDictionary<string, double>? Costs { get; init; }
     public static LaneOutcome Same(WorldSnapshot w) => new(w, ImmutableHashSet<WorldInput>.Empty);
 }
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { PlanShopping, WorldPart, WorldPlanResult } from "../api/types";
+import type { PlanShopping, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
@@ -8,6 +8,7 @@ import { useGameData } from "../data/GameDataContext";
 import { orderLabel } from "../data/worldPlans";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
+import { Quantities } from "./PlannerCommon";
 
 type Choices = Record<string, string>;
 
@@ -39,6 +40,12 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
       <button type="button" className="btn btn--ghost btn--small" data-help="next.removeSource" disabled={!canClear}
         aria-label={`Clear source of ${name}`} onClick={() => onChange("")}>Clear</button>
       {error || unavailable ? <span className="sim-error">{error ?? "Review this source or switch to Automatic."}</span> : null}
+      {selected?.available && (selected.kind === "farm" || selected.kind === "ranch") && (
+        <span className="planner-hint" data-help="next.passive">
+          {selected.kind === "farm" ? "Uses planted crops and the selected seeds. Check the timeline for manual work."
+            : "Uses the herd, feed and automatic replacements on this save."}
+        </span>
+      )}
     </div>
   );
 }
@@ -84,6 +91,35 @@ export function AppliedSources({ sources }: { sources: WorldPlanResult["sources"
     <div className="planner-hint next-applied-lists" data-help="next.sources">
       {Object.entries(sources).map(([id, choice]) => (
         <div key={id}>Source of {choice.itemName ?? lookup(id, "Item")?.name ?? id} · {choice.name}</div>
+      ))}
+    </div>
+  );
+}
+
+export function PassiveReport({ lines, shared, duration, following }: {
+  lines?: WorldPassive[]; shared: number; duration: (hours?: number) => string; following?: boolean;
+}) {
+  if (!lines?.length) return null;
+  return (
+    <div className="next-passive" data-help="next.passive">
+      {lines.map((p) => (
+        <details key={`${p.goalNumber ?? 0}-${p.skill}`} className="next-loot">
+          <summary>
+            {p.goalNumber != null && `${orderLabel(p.goalNumber, shared)} · `}
+            <strong>{p.skill === "farming" ? "Saved plots" : "Saved pastures"}</strong>
+            {following && " · remaining"}
+            {p.firstHours != null && ` · first yield ${p.firstHours === 0 ? "now" : "at " + duration(p.firstHours)}`}
+            {p.waitHours > 0 ? ` · ${duration(p.waitHours)} waiting` : " · no extra wait"}
+            {p.manual > 0 && ` · ${p.manual} manual ${p.manual === 1 ? "step" : "steps"}`}
+          </summary>
+          {!!p.supplies.length && <div><strong>Uses</strong> <Quantities list={p.supplies} /></div>}
+          {!!p.products.length && <div><strong>Expected output</strong> <Quantities list={p.products} /></div>}
+          <div className="planner-hint">
+            {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"} for the selected items. `}
+            {p.skill === "ranching" ? "Totals include other products and upkeep for all occupied pastures." :
+              "Manual steps assume you plant and harvest at the times shown."}
+          </div>
+        </details>
       ))}
     </div>
   );

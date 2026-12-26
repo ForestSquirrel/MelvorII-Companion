@@ -178,7 +178,8 @@ internal sealed partial class WorldView
         if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
             return new(NoItemRun(w, req, true, [], "You already have enough."));
         if (req.CombatSuppliers && (item || !req.FreeInputs && !WorldCombat.IsTraining(req.Skill!)) &&
-            (!item || req.Blacklist?.Contains(req.Item!) != true && req.Sources?.GetValueOrDefault(req.Item!) != Planner.BuySource))
+            (!item || req.Blacklist?.Contains(req.Item!) != true && req.Sources?.GetValueOrDefault(req.Item!) != Planner.BuySource &&
+                !SavedSupplies.IsSource(req.Sources?.GetValueOrDefault(req.Item!))))
             planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
         var rates = new WorldPlanRates(planner, req.RateSettings()) { Sources = req.Sources };
         rates.OnSave(w);
@@ -260,6 +261,7 @@ internal sealed partial class WorldView
     {
         var parts = new List<WorldPartDto>();
         var stretches = new List<WorldStretchDto>();
+        var passive = new List<WorldPassiveDto>();
         var why = new List<WorldChoiceDto>();
         WorldPlanResultDto? first = null;
         PlannedGoal? active = null;
@@ -284,6 +286,8 @@ internal sealed partial class WorldView
                 Fraction = (i + Math.Clamp(p.Fraction, 0, 1)) / goals.Length,
             }), cancel);
             var r = plan.Result;
+            if (r.Passive is not null)
+                passive.AddRange(r.Passive.Select(p => p with { GoalNumber = i + 1, FirstHours = p.FirstHours + timelineAt }));
             first ??= r;
             if (active is null && (plan.Path is not null || !r.Reached))
             {
@@ -337,6 +341,7 @@ internal sealed partial class WorldView
             BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
             Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
             LootForecast = loot, Parts = parts, Shopping = Shopping(parts),
+            Passive = passive.Count > 0 ? passive : null,
         };
         return new(result, active, new(req, parts, index, legacy));
     }

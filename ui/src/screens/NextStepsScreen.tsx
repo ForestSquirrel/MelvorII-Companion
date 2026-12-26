@@ -11,7 +11,7 @@ import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout,
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
-import { AppliedSources, ShoppingList, SourceChoices } from "./NextStepsSources";
+import { AppliedSources, PassiveReport, ShoppingList, SourceChoices } from "./NextStepsSources";
 import { SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
@@ -54,7 +54,7 @@ const perKillChance = (p: number) => {
   return p > 0.999 ? ">99.9% per kill" : `${Number((p * 100).toPrecision(4))}% per kill`;
 };
 const deathRisk = (p: number) => p > 0.999 ? "Over 99.9%" : p < 0.001 ? "Under 0.1%" : `About ${chance(p)}`;
-const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Earn ", get: "", run: "", done: "" };
+const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Earn ", get: "", run: "", done: "", manual: "", wait: "" };
 const taskGroup = (task: WorldSkillTask) => task.pet ? "pets" : task.equipItem ? "equipment" : task.combat ? "levels" : "skilltask";
 const units: Record<WorldCombatMeasure, string> = {
   kills: "kills", damage: "HP damage", hits: "hits", evades: "evades", prayerPoints: "base Prayer Points",
@@ -1070,6 +1070,7 @@ function PlanView({ request, result, since, saved, onItem }: {
           </p>
         ) : null}
         <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />
+        <PassiveReport lines={result.passive} shared={shared} duration={hrs} />
         <SkillFood stretches={result.stretches} />
         {slayer?.risk ? <FightRisk name={slayer.risk.enemy} deaths={slayer.risk.deathsPerHour} />
           : risk && <FightRisk fight={risk.fight} name={risk.name} />}
@@ -1096,7 +1097,8 @@ function PlanView({ request, result, since, saved, onItem }: {
             </div>
             {result.next.until ? (
               <div className="next-do-sub">
-                {result.next.kind !== "run"
+                {result.next.kind === "wait" ? `About ${hrs(result.next.untilHours)}. ${result.next.until}`
+                  : result.next.kind !== "run"
                   ? result.next.until
                   : studyTarget && result.next.untilHours === result.bestHours
                   ? `Until ${result.next.until} · ${chance(studyTarget.chance)} chance by ${hrs(studyTarget.hours)}`
@@ -1296,12 +1298,14 @@ function PlanView({ request, result, since, saved, onItem }: {
               {result.stretches.map((s, i) => (
                 <tr key={`${skillTask?.id ?? ""}/${s.rowId ?? ""}/${i}`} className={s.online ? undefined : "next-away"}>
                   <td className="num">{elapsed(s.from)}</td>
-                  <td className="num">{s.kind === "get" || s.kind === "equip" ? "" : elapsed(s.to)}</td>
+                  <td className="num">{s.kind === "get" || s.kind === "equip" || s.kind === "manual" ? "" : elapsed(s.to)}</td>
                   <td>
                     {s.goalNumber != null && result.stretches[i - 1]?.goalNumber !== s.goalNumber && (
                       <div className="planner-hint" data-help="next.parts">{orderLabel(s.goalNumber, shared)}</div>
                     )}
                     {s.kind === "equip" ? <strong data-help="next.equipment">{s.name}</strong>
+                      : s.kind === "manual" ? <strong data-help="next.passive">{s.name} · by hand</strong>
+                      : s.kind === "wait" ? <span data-help="next.passive">{s.name}</span>
                       : skillTask?.nodeTask && s.kind === "get" ? <strong data-help="next.astrologyNodes">{s.name?.replace(/^unlock /, "Unlock ")}</strong>
                       : s.kind === "idle" ? "nothing (stalled)" : s.name}
                     {s.online ? "" : " · away"}
@@ -1313,7 +1317,7 @@ function PlanView({ request, result, since, saved, onItem }: {
                     {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} goals={pairGoals} changes={gearChanges[i]} />}
                   </td>
                   {slayer ? <SlayerRates step={s} /> : <>
-                    <td className="next-step-level">{s.rowId?.startsWith("enemy:") && "HP "}{s.kind === "get" || s.kind === "equip" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
+                    <td className="next-step-level">{s.rowId?.startsWith("enemy:") && "HP "}{s.kind === "get" || s.kind === "equip" || s.kind === "manual" || s.kind === "wait" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
                     <td className="num">{s.kind === "run" ? formatNumber(Math.round(s.xpPerHour)) : ""}</td>
                   </>}
                 </tr>
@@ -1510,6 +1514,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
       </div>
       <ReservedStock stock={track.reservedBank} />
       <ShoppingList lines={track.shopping} duration={hrs} following />
+      <PassiveReport lines={track.passive} shared={shared} duration={hrs} following />
       {list && (
         <details className="next-level-list" data-help="next.levelList">
           <summary>{complete ? "Completed goals" : `${orderLabel(list.position, shared)} of ${list.position <= shared ? shared : goalCount}`} · {track.sequence ? "saved progress" : "saved levels"}</summary>
@@ -1537,6 +1542,9 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
       <div className="next-do">
         <div className="next-do-k">{complete ? "Result" : "Now"}</div>
         <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : needsSource ? track.why : "—")}</div>
+        {!complete && track.waitHours != null && <div className="next-do-sub" data-help="next.passive">
+          About {hrs(track.waitHours)} until the next step
+        </div>}
         {!complete && step?.kind === "run" && (
           <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
         )}

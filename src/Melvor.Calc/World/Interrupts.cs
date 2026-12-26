@@ -152,6 +152,7 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
         var o = (loop ?? new LoopOptions()) with
         {
             HorizonHours = spent.Total,
+            Passive = null, // Replay actual harvests, never the plan's manual instructions.
             Away = spent.Offline > 0 ? [new AwayPeriod(0, spent.Offline)] : [],
         };
         // Consumables on the skill's toolbelt (potions, Blackstone) are spent before the bank's: stock is both.
@@ -1065,6 +1066,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     {
         if (_run is null) return null;
         if (Complete) return "done";
+        if (!_run.Reached && _search.Loop.Passive is { } passive && goal is ProductGoal product && passive.Supplies(product.Item))
+            return passive.Shortfall(product.Item);
+        if (_run.FirstSupply() is { } supply) return supply.Label;
         if (ReadyToEquip) return Equip!.Instruction(_base!.World);
         if (goal is StudyGoal or HuntingGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
         if (goal is HuntingGoal && !double.IsFinite(PlanHours)) return "Too few Hunting routes finish with these supplies.";

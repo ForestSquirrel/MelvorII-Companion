@@ -50,6 +50,23 @@ internal sealed partial class WorldView
         }
         foreach (var r in rates.Recipes(item, world))
             choices.Add(new(r.Key, r.Name, r.Kind, r.Available, r.Why));
+        var producers = lk.Index.SourcesOf(item).ToList();
+        var plants = producers.Where(e => e.SourceType == "FarmingRecipe").Select(e => e.SourceId).ToHashSet(StringComparer.Ordinal);
+        if (plants.Count > 0)
+        {
+            bool selected = world.Plots.Values.Any(p => p.State != FarmingPlotSave.Locked &&
+                (p.State == FarmingPlotSave.Empty ? p.Selected : p.Recipe) is { } r && plants.Contains(r));
+            choices.Add(new(SavedSupplies.Plots, "Saved plots · Farming", "farm", selected,
+                selected ? null : "Select this crop on an empty unlocked plot or finish the current crop first."));
+        }
+        var animals = producers.Where(e => e.SourceType == "RanchingAnimal").Select(e => e.SourceId).ToHashSet(StringComparer.Ordinal);
+        if (animals.Count > 0)
+        {
+            bool stocked = world.RanchClock?.Product is not null && world.Pastures.Values.Any(p =>
+                p.Enclosure is not null && p.Animals.Any(a => animals.Contains(a.Animal)));
+            choices.Add(new(SavedSupplies.Pastures, "Saved pastures · Ranching", "ranch", stocked,
+                stocked ? null : "No active pasture has these animals."));
+        }
         foreach (var (id, open) in planner.DropEnemies(item))
             choices.Add(new(WorldSources.Enemy(id), $"{EnemyRef(id).Name} · Combat", "enemy", open,
                 open ? null : "No accessible area for this enemy."));

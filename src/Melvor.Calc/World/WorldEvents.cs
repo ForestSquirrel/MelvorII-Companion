@@ -340,6 +340,8 @@ public sealed record LoopOptions
     public int MaxEvents { get; init; } = 20_000;
     /// <summary>Lanes running beside the active action (farming plots, ranching), on their own clocks.</summary>
     public IReadOnlyList<ILane> Lanes { get; init; } = [];
+    /// <summary>Explicit item sources that can run during other activities.</summary>
+    public SavedSupplies? Passive { get; init; }
 
     /// <summary>
     /// Skills (keys) whose rows may make what the chosen activity lacks: an input running short is gathered first, by the

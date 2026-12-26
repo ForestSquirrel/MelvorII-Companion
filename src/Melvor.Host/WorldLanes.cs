@@ -26,14 +26,11 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
         bool water = world.Plots.TryGetValue(plot, out var p) && p.Watered;
         if (calc.FarmRecipe(world, recipe, compost, water) is not var (r, state) || lk.Data.Get("FarmingRecipe", recipe) is not { } obj) return null;
         var j = obj.Json;
-        var wine = new Dictionary<string, double>(StringComparer.Ordinal);
-        if (j.TryGetProperty("AutomationCosts", out var ac) && ac.ValueKind == JsonValueKind.Object && ac.TryGetProperty("Items", out var items))
-            foreach (var it in items.EnumerateArray())
-                if (ActionCtx.Str(it, "Item") is { } id) wine[id] = wine.GetValueOrDefault(id) + ActionCtx.Num(it, "Quantity");
         bool automatable = !j.TryGetProperty("AutomationRequirements", out var req) || req.ValueKind != JsonValueKind.Array
             || state?.AllMet(req) == true;
-        return new FarmCycle(recipe, r.LevelRequired, r.GrowHours, r.RegrowHours, r.Regrows, r.GrownHours, r.ProductItem, (int)r.ProductPerHarvest,
-            r.DoublingChance, r.XpPerHarvest, r.PerPlanting, wine, automatable, r.IsFlower);
+        bool freeWatering = j.TryGetProperty("FreeAutoWateringRequirements", out var waterReq) &&
+            waterReq.ValueKind == JsonValueKind.Array && state?.AllMet(waterReq) == true;
+        return FarmCycle.From(r, automatable, freeWatering);
     }
 }
 

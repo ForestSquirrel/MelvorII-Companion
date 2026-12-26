@@ -114,7 +114,10 @@ internal sealed partial class WorldView
             }
             if (product.Equip is { } equip && equip.Ready(world))
                 return new(ReadyToEquip(save, world, rates, req, task!, product, equip, cancel));
-            bool outside = rates.GetOutside(product.Item);
+            string? source = rates.Sources?.GetValueOrDefault(product.Item);
+            if (SavedSupplies.IsSource(source))
+                sources.Add(new Source(ProductGoal.Inventory, product with { Recipe = source }, []));
+            bool outside = rates.GetOutside(product.Item) || SavedSupplies.IsSource(source);
             List<string> keys = outside ? [] : Keys;
             if (!outside && req.CombatSuppliers && planner.CombatDropItems.Contains(product.Item))
                 keys.Add(WorldCombat.DropPrefix + product.Item);
@@ -212,7 +215,7 @@ internal sealed partial class WorldView
             ways, Alts(winner.Alternatives, best, "buy"), blocked,
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
             null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), false, Production: info, LootForecast: LootOutlook(s),
-            Shopping: incomplete ? null : Shopping(timeline, rates));
+            Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates));
         return new(result, path);
     }
 
@@ -255,7 +258,7 @@ internal sealed partial class WorldView
         {
             BaselineHours = null, BestHours = routes.Hours, Tracking = following, Confidence = confidence,
             Next = NextOf(run, task.Info.Key, production: goal), Stretches = Stretches(run, task.Info.Key, production: goal),
-            Rollouts = samples, LootForecast = forecast, Shopping = Shopping(run, rates),
+            Rollouts = samples, LootForecast = forecast, Shopping = Shopping(run, rates), Passive = Passive(run, rates),
         };
     }
 
@@ -300,8 +303,9 @@ internal sealed partial class WorldView
         SearchOptions opts, CancellationToken cancel)
     {
         var (key, goal, rows, recipe) = source;
-        if (recipe is not null || WorldCombat.DropOf(key) is not null) shop = new AnyUpgrades();
-        if (recipe is not null) opts = opts with { MaxDepth = 0 };
+        bool saved = goal is ProductGoal p && SavedSupplies.IsSource(p.Recipe);
+        if (recipe is not null || saved || WorldCombat.DropOf(key) is not null) shop = new AnyUpgrades();
+        if (recipe is not null || saved) opts = opts with { MaxDepth = 0 };
         if (key == WorldSims.Thieving && goal is ProductGoal && opts.Odds is null)
             opts = opts with { Odds = new SimOdds(lk.Data) };
         bool compareGear = rates.SearchLoot && WorldCombat.DropOf(key) is not null;
@@ -309,11 +313,12 @@ internal sealed partial class WorldView
         var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal, goal.Work);
         var s = HorizonSearch.Solve(w, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
-        var alts = recipe is not null ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
+        var alts = recipe is not null || saved ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
         (s, alts) = HorizonSearch.CompareLoot(s, alts, w, rates, shop, key, goal, policy, opts);
         if (compareGear) alts = WithGear(alts, rows);
         string? blocked = double.IsFinite(s.BestScore) ? null : s.Tree is { LootIncomplete: true } ? LootLimit
             : s.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of routes finish with these supplies."
+            : saved ? PassiveShortfall(((ProductGoal)goal).Item, rates)
             : recipe is not null ? MissingRecipe(recipe, s.Best.End, rates, opts.Loop.IsFree)
             : rows.Count == 0 ? "Every selected action uses or produces an excluded item. Check the item lists."
             : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
@@ -326,6 +331,9 @@ internal sealed partial class WorldView
     private static string Locked(PlanRow row) => row.Requirement is { } req
         ? $"{row.Name} requires {req}." : $"{row.Name} is locked. Check level {row.LevelRequired} and requirements.";
 
+    private string PassiveShortfall(string item, IWorldRates rates) =>
+        SavedSupplies.Shortfall(rates.Sources?.GetValueOrDefault(item), ItemName(item));
+
     private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run, IWorldRates rates,
         Func<string, bool>? free, bool whole = true, WorldGoal.Actions? actions = null)
     {
@@ -336,6 +344,8 @@ internal sealed partial class WorldView
             .Distinct().Take(4).ToList();
         if (inputs.Count == 0) return run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why
             ?? "The plan could not supply enough materials.";
+        if (inputs.FirstOrDefault(id => SavedSupplies.IsSource(rates.Sources?.GetValueOrDefault(id))) is { } saved)
+            return PassiveShortfall(saved, rates);
 
         // Full-batch pricing can reject a route before the first purchase, even
         // when the wallet covers many uses. Quote the cheapest remaining order
@@ -441,7 +451,7 @@ internal sealed partial class WorldView
             var reasons = ways.Select(w => w.Reason).OfType<string>().Distinct().Take(2).ToList();
             if (reasons.Count > 0) return string.Join(" ", reasons);
         }
-        return "No available activity, purchase, container or upgrade supplies enough. Farming and Ranching are not yet planned as sources.";
+        return "No available activity, purchase, container or upgrade supplies enough. Check Item sources for saved plots and pastures.";
     }
 
     private static string SourceLabel(string key, string name) =>
@@ -450,6 +460,12 @@ internal sealed partial class WorldView
     private WorldAltDto SourceTime(Route route, double best)
     {
         var (key, _, rows, recipe) = route.Source;
+        if (route.Source.Goal is ProductGoal p && SavedSupplies.IsSource(p.Recipe))
+        {
+            double hours = route.Search.BestScore;
+            return new WorldAltDto("row", p.Recipe!, p.Recipe == SavedSupplies.Plots ? "Saved plots · Farming" : "Saved pastures · Ranching",
+                double.IsFinite(hours) ? hours : null, double.IsFinite(hours) ? hours - best : null, null, route.Blocked);
+        }
         var step = route.Search.Timeline.Stretches.FirstOrDefault(x => x.Skill == key && x.Running
             && route.Source.Goal is ProductGoal p && (x.RolledItem == p.Item || x.Gives.GetValueOrDefault(p.Item) > 0));
         string activity = step?.Name ?? rows.FirstOrDefault()?.Name ?? "";

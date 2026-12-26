@@ -19,6 +19,10 @@ public sealed record FarmingResult(
     public string? ProductItem { get; init; }
     /// <summary>Items one planting spends (seeds after preservation, and the compost when composted), expected.</summary>
     public IReadOnlyDictionary<string, double> PerPlanting { get; init; } = new Dictionary<string, double>();
+    // Plant validates the full transaction before rolling preservation.
+    internal IReadOnlyDictionary<string, double> Required { get; init; } = new Dictionary<string, double>();
+    internal IReadOnlyDictionary<string, double> AutomationCost { get; init; } = new Dictionary<string, double>();
+    internal bool CanWater { get; init; }
     public bool IsFlower { get; init; }
 }
 
@@ -159,14 +163,19 @@ public static class Farming
         a.Add("Seeds / compost kept", keep, $"seeds kept {keep:P0} per planting; compost kept {Math.Clamp(compostKeep.Total, 0, 1):P0}",
             ("PreservationChance", pres), ("PercentIngredientCost", costPct), ("CompostPreservationChance", compostKeep));
         var costs = new List<IngredientRate>();
+        var required = new Dictionary<string, double>(StringComparer.Ordinal);
         if (j.TryGetProperty("Ingredients", out var ing) && ing.TryGetProperty("Items", out var its))
             foreach (var it in its.EnumerateArray())
             {
-                double q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total))) * (1 - keep);
-                costs.Add(new IngredientRate(it.GetProperty("Item").GetString()!, "Item", q, q * cyclesPerHour));
+                string item = it.GetProperty("Item").GetString()!;
+                int count = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
+                required[item] = required.GetValueOrDefault(item) + count;
+                double q = count * (1 - keep);
+                costs.Add(new IngredientRate(item, "Item", q, q * cyclesPerHour));
             }
         if (compost is not null && Flag("CanCompost"))
         {
+            required[compost] = required.GetValueOrDefault(compost) + 1;
             double q = 1 - Math.Clamp(compostKeep.Total, 0, 1);
             costs.Add(new IngredientRate(compost, "Item", q, q * cyclesPerHour));
         }
@@ -177,7 +186,24 @@ public static class Farming
         {
             GrowHours = grow / 3_600_000, RegrowHours = regrowI / 3_600_000, Regrows = regrows, GrownHours = grown / 3_600_000, ProductItem = productItem,
             PerPlanting = costs.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Sum(c => c.PerAction), StringComparer.Ordinal),
+            Required = required, AutomationCost = Automation(j, a), CanWater = Flag("CanWater"),
         };
+    }
+
+    // FarmingActionStats.GetItemCost applies flat then percent and rounds
+    // automation up. Planting ingredients use a different rounding rule.
+    private static IReadOnlyDictionary<string, double> Automation(JsonElement recipe, ActionCtx a)
+    {
+        var wine = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (recipe.TryGetProperty("AutomationCosts", out var costs) && costs.ValueKind == JsonValueKind.Object
+            && costs.TryGetProperty("Items", out var items))
+        {
+            double flat = a.Q("FlatAutomationCost").Total, pct = a.Q("PercentAutomationCost").Total;
+            foreach (var it in items.EnumerateArray())
+                if (ActionCtx.Str(it, "Item") is { } id)
+                    wine[id] = wine.GetValueOrDefault(id) + Math.Max(0, Math.Ceiling((ActionCtx.Num(it, "Quantity") + flat) * (1 + pct)));
+        }
+        return wine;
     }
 
     /// <summary>A flower row: no harvest (no product, no XP); cycle = grow + grown, bonus uptime over a replanting cycle.</summary>
@@ -216,6 +242,7 @@ public static class Farming
         {
             GrowHours = grow / 3_600_000, GrownHours = grown / 3_600_000, IsFlower = true,
             PerPlanting = costs.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Sum(c => c.PerAction), StringComparer.Ordinal),
+            AutomationCost = Automation(j, a),
         };
     }
 }

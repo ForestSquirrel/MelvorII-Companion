@@ -472,6 +472,40 @@ automatic selection. The result echoes the chosen entries in `sources`
 with `itemName` for display. Named plans keep the keys and reruns
 recheck their availability.
 
+### Saved plots and pastures
+
+The source keys `farm:saved` (kind `farm`) and `ranch:saved` (kind
+`ranch`) opt in to the production timers in the save. For example,
+`{"mode":"actions","skill":"cooking","rows":["MelvorBase:Cheese"],"count":12,"sources":{"MelvorBase:Milk":"ranch:saved"}}`
+uses available Milk first, then waits for pasture production if needed.
+Automatic source selection and stored requests without these keys keep
+their existing behavior.
+
+Plots use the planted recipe or the selection on an empty unlocked plot.
+A ready harvest has its saved quantity. Planting needs the full seed
+payment before applying expected preservation. Each automatic harvest,
+compost, planting and watering checks its own cost. Sprinklers can water
+for free. Automation runs when the plot changes state. Loading a ready
+crop leaves any pending manual work to the player. A saved pasture runs
+all occupied enclosures on the same clock, including upkeep, growth,
+death and affordable automatic replacements. Each product tick floors
+the total for each item. Forecasts average doubling and assume bank
+space. Saved orders use available supplies after reserves and exclusions.
+
+`next` and `stretches` can have kind `manual` for a planting or harvest
+at a specific plot and `wait` for time other work cannot cover. A manual
+step can start and finish at the same instant. Following still requires
+the next save to confirm the new stock or find count. It reports
+`waitHours` when the first instruction is a wait.
+
+The optional `passive` array groups actual events on the example route
+by `skill` and, for ordered lists, one-based `goalNumber`. Each entry
+reports `batches` producing a selected item, `manual` steps, the first
+such yield in hours from the start (`firstHours`, when present), idle
+`waitHours`, and `supplies` and `products` as `PlanQuantity[]`. Production
+and payments include incidental outputs and upkeep. The tracking report
+covers the remaining work of the active goal on the latest save.
+
 ### Shopping for Next steps
 
 The explicit source key `buy` has kind `outside`. For example,
