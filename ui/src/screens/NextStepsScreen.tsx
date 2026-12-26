@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
 import type { GuildLink, TrainingLink } from "../data/Navigation";
+import { HuntingInputs } from "./NextStepsHunting";
 import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueInputs, TrainingInputs, productTitle, studyChance, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
@@ -20,7 +21,7 @@ import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
-import { combatTitle, deletePlan, fightSetup, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
+import { canHunt, combatTitle, deletePlan, fightSetup, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
 import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
@@ -255,6 +256,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const drops = useFetch(hostConnected ? api.worldDrops : null, hostConnected ? "world-drops" : "");
   const [item, setItem] = useState<string>();
   const [quantity, setQuantity] = useState(100);
+  const [hunting, setHunting] = useState<WorldPlanRequest["hunting"]>();
   const [activity, setActivity] = useState<ActionChoice>({ skill: "woodcutting", rows: [], count: 100 });
   const [scratch, setScratch] = useState(false);
   const [product, setProduct] = useState<ItemChoice>({ quantity: 100 });
@@ -287,6 +289,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const [mergeShared, setMergeShared] = useState(false);
   const activityGoal = mode === "actions" || mode === "technique";
   const canList = mode === "goal" || activityGoal || mode === "item" || mode === "note";
+  const showHunting = canHunt(mode, mode === "actions" ? activity.skill : skill, free);
   const selectedTechnique = techniqueGoal(technique, scratch && !free);
   const then = canList ? queue.map(({ step }) => (step.mode === "actions" || step.mode === "technique") && free ? { ...step, fromScratch: false } : step) : [];
   const onlyNotes = mode === "note" && then.every(g => g.mode === "note");
@@ -388,8 +391,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           if (invalidAction || !activity.count) return;
           first = { mode, ...activity, count: activity.count, fromScratch: scratch && !free };
         }
+        if (showHunting && hunting) first = { ...first, hunting };
         if (!then.length) req = { ...first, ...options };
-        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt))
+        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch && !g.trainWith && !g.trainAt && !g.hunting))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;
@@ -715,6 +719,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           Plan enclosure repairs below 75% maintenance
         </label>}
         {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each chosen crop.</p>}
+        {showHunting && <HuntingInputs value={hunting} onChange={setHunting} saveReadAt={saveReadAt} />}
         {searchGear && (
           <details className="next-loadout">
             <summary data-help="next.loadout">Combat loadout · {loadoutSummary(loadout)}{!customLoadout && " (recommended)"}</summary>

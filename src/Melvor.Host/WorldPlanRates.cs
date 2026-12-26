@@ -21,6 +21,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     internal WorldTraining Training { get; } = planner.Training(request.Loadout, request.ItemLists(), trainingAt);
     public PlanLists Lists => Training.Lists;
     public IReadOnlyDictionary<string, string>? Sources { get; init; }
+    internal IReadOnlyDictionary<string, string>? Hunting { get; init; }
     internal const string Outside = "outside";
     internal bool GetOutside(string item) => Sources?.GetValueOrDefault(item) == Planner.BuySource;
     internal Action<string, int, int>? LootProgress { get; set; }
@@ -29,10 +30,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     internal void OnSave(WorldSnapshot world)
     {
         Training.OnSave(world);
-        if (!SearchLoot) return;
-        // A new save can change owned copies or exhaust the leading setup's
-        // supplies without a level or gear change. Rebuild the input to the
-        // search. Exact gear/assignment matches still use the host's fight cache.
+        _actual?.OnSave(world);
+        if (!SearchLoot && (_first is null || !planner.TrapsChanged(_first, world))) return;
+        // A new save can change the best trap in the bank, owned equipment
+        // or remaining supplies without changing levels or worn gear.
+        // Exact gear/assignment matches still use the host's fight cache.
         _byShape.Clear();
         _first = world;
     }
@@ -43,7 +45,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     private readonly ConditionalWeakTable<IReadOnlyList<PlanRow>, List<PlanRow>> _allowed = new();
 
     private IReadOnlyList<PlanRow> Allowed(IReadOnlyList<PlanRow> rows) =>
-        Lists.Banned.Count == 0 ? rows : _allowed.GetValue(rows, Filter);
+        Lists.Banned.Count == 0 && (Hunting is null || rows.FirstOrDefault()?.Hunt is null)
+            ? rows : _allowed.GetValue(rows, Filter);
 
     private List<PlanRow> Filter(IReadOnlyList<PlanRow> rows)
     {
@@ -52,6 +55,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         {
             if (row.EnemyId is null ? Lists.Bans(row) : Lists.Banned.Overlaps(row.Costs.Keys)) continue;
             if (row.Meal?.Item is { } meal && Lists.Banned.Contains(meal)) continue;
+            if (Hunting is not null && row.Hunt is { } hunt)
+            {
+                kept.Add(row with { Name = $"{row.Name} · {hunt.Name}" });
+                continue;
+            }
             // Keep the measured HP demand even if the simulator used an excluded
             // food. The event loop must find a replacement or block the fight.
             kept.Add(row.Eats is { Food: { } food } need && Lists.Banned.Contains(food)
@@ -187,7 +195,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     // A banned row can still be the activity the player actually ran.
     private WorldPlanRates? _actual;
-    public IWorldRates SavedRates => !SearchLoot && Lists.Banned.Count == 0 && Lists.Free.Count == 0 && Sources is null ? this :
+    public IWorldRates SavedRates => !SearchLoot && Lists.Banned.Count == 0 && Lists.Free.Count == 0 && Sources is null && Hunting is null ? this :
         _actual ??= new WorldPlanRates(planner, request with { Whitelist = null, Blacklist = null, AlwaysBestLoadout = false });
 
     public IWorldRates ForObservation(string entity, HuntingActivity? hunting = null) =>
@@ -206,6 +214,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
         var options = observedHunt is not null
             ? new Dictionary<string, IReadOnlyDictionary<string, string>> { ["hunting"] = planner.ObservedHunting(observedHunt, world) }
+            : Hunting is not null ? new Dictionary<string, IReadOnlyDictionary<string, string>> { ["hunting"] = Hunting }
             : preferredBait ? Bait : null;
         // Charge the food in either mode. A replay can spend only what is in the bank and
         // recalculates without the bonus on the last serving. A plan can also get supplies.

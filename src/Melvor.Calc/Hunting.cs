@@ -14,6 +14,9 @@ public sealed record HuntingSetup(IReadOnlyDictionary<string, string> TrapByType
     public static readonly HuntingSetup Default = new(new Dictionary<string, string>(), false, false);
 }
 
+/// <summary>What one animal actually uses after checking its trapless requirements and preferred bait.</summary>
+public sealed record HuntingMethod(string? Trap, bool Trapless, string? Bait, string Name);
+
 public sealed record HuntingResult(
     string AnimalId, string Name, string? Icon, string? Location, int LevelRequired, bool Unlocked,
     string Method, string? TrapTypeId, string? TrapItemId, double SecondsPerCatch, double TrapSuccess, double TrackSuccess, double StepsPerHunt, double SizeMultiplier,

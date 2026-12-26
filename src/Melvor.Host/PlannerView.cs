@@ -201,6 +201,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), req.ItemLists());
     }
 
+    // Bank quantities move during every plan. Only gaining the first or losing
+    // the last available trap can change the calculator's automatic choice.
+    private readonly Lazy<string[]> _traps = new(() => lk.Data.OfType("HuntingTrapType")
+        .SelectMany(t => Melvor.Calc.Hunting.TrapsOfType(lk.Data, t.Id)).Select(t => t.Id).ToArray());
+
+    internal bool TrapsChanged(Melvor.Calc.World.WorldSnapshot before, Melvor.Calc.World.WorldSnapshot after) =>
+        !ReferenceEquals(before.Bank, after.Bank) && _traps.Value.Any(id => (before.Stock(id) >= 1) != (after.Stock(id) >= 1));
+
     // ActiveHuntingAnimal keeps the chosen trap until it runs out. With auto-swap on, the
     // last compatible item in registry order with at least one left replaces it.
     internal IReadOnlyDictionary<string, string> ObservedHunting(HuntingActivity hunt, Melvor.Calc.World.WorldSnapshot world)
@@ -916,7 +924,10 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             return new PlanRow(r.Id, r.Name, r.Unlocked, r.LevelRequired, xp, actions, gives, costs,
                 Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null)
-                { KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal, Guild = r.Guild };
+            {
+                KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Hunt = r.Hunt, SimToolbelt = r.SimToolbelt,
+                Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal, Guild = r.Guild,
+            };
         }
 
         public (string Name, int Cap)? Technique(string techniqueId) =>

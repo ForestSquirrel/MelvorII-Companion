@@ -2044,6 +2044,8 @@ export interface WorldPlanRequest {
   /** Additional combat skill keys that must reach the same target. */
   trainWith?: string[];
   trainAt?: TrainingSelection;
+  /** Calculator trap, trapless and bait options for Hunting in this goal, including supplies. */
+  hunting?: Record<string, string>;
   /** Eligible training rows for a non-combat level goal, or the rows counted for an action goal. */
   rows?: string[];
   /** Set aside the initial bank for this goal and its inputs. */
@@ -2228,10 +2230,12 @@ export interface WorldGoalSkill {
 
 export type WorldSequenceGoal =
   | { mode: "note"; text: string }
-  | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
-  | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
-  | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
-  | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean };
+  | ({ hunting?: Record<string, string> } & (
+    | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
+    | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
+    | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
+    | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean }
+  ));
 
 /** A goal after the first: a skill to a level. */
 export interface WorldThen {

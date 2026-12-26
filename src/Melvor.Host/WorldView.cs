@@ -25,7 +25,7 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
     bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null,
-    TrainingSelection? TrainAt = null)
+    TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
@@ -441,6 +441,7 @@ internal sealed partial class WorldView
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
+        req = req with { Hunting = HuntingChoice(mode, req.Hunting) };
         if (mode == "technique") req = req with { Mode = mode, Skill = req.Skill ?? "agility" };
         else if (req.Technique is not null) throw new InvalidOperationException("Choose a technique goal to train a specific Agility technique.");
         if (mode == "goal")
@@ -544,7 +545,7 @@ internal sealed partial class WorldView
                 planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, req.RateSettings(),
                 combatResupply: fight is not null && !req.FreeInputs,
-                preferredBait: skillTask?.Work?.Measure == GuildMeasure.Bait, trainingAt: req.TrainAt) { Sources = req.Sources };
+                preferredBait: skillTask?.Work?.Measure == GuildMeasure.Bait, trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting };
             rates.Training.Cancellation = cancel;
             if (rates.SearchLoot)
                 rates.LootProgress = (_, done, total) => report(new("", "loot-gear", done, total, 0, 0, false, null, null));
@@ -621,6 +622,25 @@ internal sealed partial class WorldView
         }).GroupBy(r => (r.Activity, r.Item, r.Dropped, r.OnReturn, r.What))
             .Select(g => g.First() with { ByHours = g.Max(r => r.ByHours), Chance = g.Sum(r => r.Chance) })
             .OrderByDescending(r => r.Chance).ToList();
+    }
+
+    // The old Planner stores these same calculator options under options.hunting.
+    // Accept only choices the Hunting calculator offers. An invalid trap would
+    // otherwise silently fall back to a different item in the bank.
+    private IReadOnlyDictionary<string, string>? HuntingChoice(string mode, IReadOnlyDictionary<string, string>? options)
+    {
+        if (options is not { Count: > 0 }) return null;
+        if (mode is not ("goal" or "actions" or "item" or "technique"))
+            throw new InvalidOperationException("Set up Hunting on an individual level, activity, item or technique goal.");
+        var copy = new Dictionary<string, string>(options, StringComparer.Ordinal);
+        foreach (var (key, value) in copy)
+        {
+            if (key is "bait" or "trapless" && value == "on") continue;
+            if (key.StartsWith("trap:", StringComparison.Ordinal) && lk.Data.Get("HuntingTrapType", key[5..]) is { } type &&
+                type.Id == key[5..] && Hunting.TrapsOfType(lk.Data, type.Id).Any(t => t.Id == value)) continue;
+            throw new InvalidOperationException("Choose a valid trap for each type, trapless mode or preferred bait.");
+        }
+        return copy;
     }
 
     private static void ValidateTraining(string? key, IReadOnlyList<string>? rows, bool scratch, IReadOnlyList<string>? trainWith)
@@ -1432,7 +1452,7 @@ internal sealed partial class WorldView
         // The same activity through going away and coming back is one step, up to the next manual action.
         double to = first.To;
         for (int i = i0 + 1; first.Hunt is null && i < merged.Count && merged[i].RowId == first.RowId && merged[i].Variant == first.Variant
-            && merged[i].FightLoadout == first.FightLoadout; i++) to = merged[i].To;
+            && merged[i].FightLoadout == first.FightLoadout && merged[i].HuntMethod == first.HuntMethod; i++) to = merged[i].To;
         var stop = run.Events.FirstOrDefault(e => e.Hours > first.From + 1e-9 && e.Hours <= to + 1e-9 &&
             (e.Event is Converted or ActionTaken or TargetComplete or SlayerCompleted || e.Hours < to - 1e-9 && e.Supply?.Manual == true));
         if (stop is not null) to = stop.Hours;

@@ -29,6 +29,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public double? TaskProgress { get; init; }
     public StudyKnowledge? Knowledge { get; init; }
     public HuntStep? Hunt { get; init; }
+    public HuntingMethod? HuntMethod { get; init; }
     public double? ObservationChance { get; init; }
     public IReadOnlyDictionary<string, double>? TechniqueCredit { get; init; }
     public SlayerGain? Slayer { get; init; }
@@ -114,6 +115,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
             if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
                 && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.FightFood == s.FightFood && a.Online == s.Online && a.Meal == s.Meal
                 && a.Prayer.BaseCost == s.Prayer.BaseCost && a.Prayer.ActivationCost == s.Prayer.ActivationCost
+                && a.HuntMethod == s.HuntMethod
                 && a.Hunt is null && s.Hunt is null && a.ObservationChance == s.ObservationChance && a.ForUpgrade == s.ForUpgrade && a.SupplyItem == s.SupplyItem
                 && a.Loot == s.Loot && a.RolledItem == s.RolledItem && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime)
             {
@@ -2122,7 +2124,7 @@ public static class EventLoop
             row.ActionsPerHour > 0 ? actions : 0, gives!, costs!, online)
         {
             EnemyId = row.EnemyId, FightXp = fightXp, GroupStartXp = groupStart, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
-            Dungeon = DungeonStep.For(row, goal, combatAdvances),
+            Dungeon = DungeonStep.For(row, goal, combatAdvances), HuntMethod = row.Hunt,
             ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,

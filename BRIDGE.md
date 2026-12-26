@@ -234,6 +234,41 @@ assignments run out. Clear the setup to search for another.
 entry and Following report. Each fight’s `loadout` gives the full
 measured setup. Save the original request to rerun it on a later save.
 
+### Hunting setup for a goal
+
+A level, item, action or technique request can include `hunting`. The
+same field is available on each of those entries in `sequence`. For
+example, to hunt 25 Wild Chickens with a Reinforced Snare and Seed Bait,
+send the following request.
+
+```json
+{
+  "mode": "actions",
+  "skill": "hunting",
+  "rows": ["MelvorBase:WildChicken"],
+  "count": 25,
+  "hunting": {
+    "trap:MelvorBase:Snare": "MelvorBase:ReinforcedSnare",
+    "bait": "on"
+  }
+}
+```
+
+Use the option keys and item IDs from `GET /api/calc/hunting`. Omit
+unset keys. `"trapless": "on"` takes priority on animals where the
+character meets the requirements. Otherwise each animal uses its
+specified trap, falling back to the best available after reserves or a
+basic trap when the type is unset. `"bait": "on"` uses each animal’s
+preferred bait where applicable. A mismatched trap type or an unknown
+setting is rejected.
+
+Choices cover hunts for ingredients too. Supplies use the goal’s normal
+bank, item and source settings. A shared order that hunts for multiple
+goals requires matching Hunting options. The plan labels each customized
+hunt with its actual method. Following uses the saved trap, bait and
+auto-swap flags to replay past activity and the requested choices to
+plan the remaining work.
+
 ### Next steps for Agility techniques
 
 Send `{"mode":"technique","technique":"MelvorBase:Climbing","targetLevel":30}`.

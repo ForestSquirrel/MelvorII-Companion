@@ -9,14 +9,16 @@ namespace Melvor.Host;
 /// <summary>One ordered objective. Supply, luck, equipment and bank settings belong to the list.</summary>
 public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int? TargetLevel = null,
     string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false,
-    string? Technique = null, string? Text = null, IReadOnlyList<string>? TrainWith = null, TrainingSelection? TrainAt = null)
+    string? Technique = null, string? Text = null, IReadOnlyList<string>? TrainWith = null, TrainingSelection? TrainAt = null,
+    IReadOnlyDictionary<string, string>? Hunting = null)
 {
     internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
         new(Mode, Mode == "technique" && Skill is null ? "agility" : Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
             CombatSuppliers: list.CombatSuppliers, Count: Count, Rows: Rows, FromScratch: FromScratch, Loadout: list.Loadout,
             Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout,
             ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources,
-            GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique, TrainWith: TrainWith, TrainAt: TrainAt)
+            GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
+            TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting)
             { PlotOrders = list.PlotOrders };
 }
 
@@ -151,7 +153,7 @@ internal sealed partial class WorldView
             int from = (request.TrainWith ?? []).Select(k => LevelEntity(k)!).Prepend(e)
                 .Min(id => ExperienceTable.LevelFromXp(Value(world.Xp, id), Planner.LevelCap));
             goals = [new("goal", request.Skill, Math.Clamp(request.TargetLevel ?? from + 1, 1, Planner.LevelCap),
-                    Rows: request.Rows, FromScratch: request.FromScratch, TrainWith: request.TrainWith, TrainAt: request.TrainAt),
+                    Rows: request.Rows, FromScratch: request.FromScratch, TrainWith: request.TrainWith, TrainAt: request.TrainAt, Hunting: request.Hunting),
                 .. request.Then!.Select(g => new WorldSequenceGoalDto("goal", g.Skill, Math.Clamp(g.Level, 1, Planner.LevelCap)))];
         }
         else
@@ -161,7 +163,7 @@ internal sealed partial class WorldView
                 throw new InvalidOperationException("Enter an ordered list of goals.");
             goals = [.. entries.Select(g => g is null ? throw new InvalidOperationException("Choose a goal.")
                 : g with { Rows = g.Rows?.ToArray(), Text = g.Text?.Trim(), TrainWith = g.TrainWith?.ToArray(),
-                    TrainAt = TrainingChoice(g.Skill, g.TrainAt) })];
+                    TrainAt = TrainingChoice(g.Skill, g.TrainAt), Hunting = HuntingChoice(g.Mode, g.Hunting) })];
         }
         if (request.MergeShared && goals.Length < 2)
             throw new InvalidOperationException("Add a second goal to group shared supplies.");
@@ -191,7 +193,7 @@ internal sealed partial class WorldView
                     throw new InvalidOperationException($"Choose a checklist line, item, activity, Agility technique or skill level from 1 to {Planner.LevelCap}.");
             }
         }
-        var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false, TrainWith = null, TrainAt = null };
+        var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false, TrainWith = null, TrainAt = null, Hunting = null };
         req = req with { Loadout = SearchLoadout(req) };
         return _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, goals.Length, 0, 0, false, null, null),
             (_, cancel, report) =>
@@ -215,7 +217,7 @@ internal sealed partial class WorldView
             (!item || req.Blacklist?.Contains(req.Item!) != true && req.Sources?.GetValueOrDefault(req.Item!) != Planner.BuySource &&
                 !SavedSupplies.IsSource(req.Sources?.GetValueOrDefault(req.Item!))))
             planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
-        var rates = new WorldPlanRates(planner, req.RateSettings(), trainingAt: req.TrainAt) { Sources = req.Sources };
+        var rates = new WorldPlanRates(planner, req.RateSettings(), trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting };
         rates.OnSave(w);
         rates.Training.Cancellation = cancel;
         rates.Training.FreeInputs = req.FreeInputs;
@@ -228,7 +230,11 @@ internal sealed partial class WorldView
             : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);
     }
 
-    private sealed record Preview(WorldPlanResultDto Result, PlannedGoal? Active, GoalList List);
+    private sealed record Preview(WorldPlanResultDto Result, PlannedGoal? Active, GoalList List, bool ConflictingHunt);
+
+    private static bool SameHunting(WorldSequenceGoalDto one, WorldSequenceGoalDto two) =>
+        one.Hunting is null ? two.Hunting is null : two.Hunting is { } options &&
+            one.Hunting.Count == options.Count && one.Hunting.All(p => p.Value == options.GetValueOrDefault(p.Key));
 
     private WorldPlanResultDto Sequence(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req,
         WorldSequenceGoalDto[] goals, bool legacy, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
@@ -258,11 +264,12 @@ internal sealed partial class WorldView
                 void TryGroup(IReadOnlyList<SharedOrder> batch, double start, double span)
                 {
                     WorldSequenceGoalDto[] grouped = [.. batch.Select(o =>
-                        new WorldSequenceGoalDto("item", Item: o.Item, Quantity: o.Target)), .. goals];
+                        new WorldSequenceGoalDto("item", Item: o.Item, Quantity: o.Target, Hunting: goals[o.Goals[0] - 1].Hunting)), .. goals];
                     var attempt = PreviewList(save, w, req with { Sequence = grouped }, grouped, false, null, batch,
                         p => report(p with { Fraction = start + span * p.Fraction }), cancel);
                     rollouts += attempt.Result.Rollouts;
-                    string? reason = KeepOrder(original, attempt.Result);
+                    string? reason = attempt.ConflictingHunt ? "The goals need different Hunting setups for these supplies."
+                        : KeepOrder(original, attempt.Result);
                     if (reason is null || merge?.GroupedHours is null || attempt.Result.BestHours < merge.GroupedHours)
                         merge = new(reason is null, original.BestHours, attempt.Result.BestHours, reason);
                     if (reason is null) chosen = attempt;
@@ -306,7 +313,7 @@ internal sealed partial class WorldView
         double at = 0, timelineAt = 0, median = 0;
         double? baseline = 0;
         WorldLootForecastDto? loot = null;
-        bool forked = false, exact = true;
+        bool forked = false, exact = true, conflictingHunt = false;
         string? blocked = null;
         for (int i = 0; i < goals.Length; i++)
         {
@@ -375,6 +382,11 @@ internal sealed partial class WorldView
             forked |= r.Confidence?.Forked == true;
             exact &= r.Confidence is { Forked: false };
             var timeline = path.Search.Timeline;
+            // A shared order inherits its first consumer's settings. Keep the
+            // original order if the batch hunts for goals with other choices.
+            if (i < orders.Count && timeline.Stretches.Any(s => s.Skill == "hunting" && s.Running) &&
+                orders[i].Goals.Any(n => !SameHunting(goals[i], goals[orders.Count + n - 1])))
+                conflictingHunt = true;
             if (!step.FromScratch) demand?.Observe(i + 1, path.Key, path.Goal, timeline);
             timelineAt += timeline.Hours;
             w = path.After(timeline);
@@ -395,7 +407,7 @@ internal sealed partial class WorldView
             LootForecast = loot, Parts = parts, Shopping = Shopping(parts),
             Passive = passive.Count > 0 ? passive : null,
         };
-        return new(result, active, new(req, parts, index, legacy));
+        return new(result, active, new(req, parts, index, legacy), conflictingHunt);
     }
 
     private WorldPartDto NotRun(WorldPlanRequestDto req, WorldSnapshot world, double at)

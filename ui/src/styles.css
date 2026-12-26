@@ -9047,6 +9047,11 @@ button.sync-badge:focus-visible,
 .next-loadout summary { width: fit-content; color: var(--text-muted); cursor: pointer; }
 .next-loadout > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0.1rem 0.8rem; margin-top: 0.3rem; }
 .next-loadout label:has(input:disabled) { cursor: default; }
+.next-hunting > div { gap: 0.5rem 1rem; }
+.next-hunting .planner-setup-pick { flex-wrap: wrap; }
+.next-hunting summary { overflow-wrap: anywhere; }
+.next-ask-row > .next-hunting { margin-top: 0; min-width: 0; }
+.next-ask-row > .next-hunting[open] { flex: 1 1 100%; }
 .next-enemy, .next-guild, .next-slayer { display: flex; align-items: center; gap: 0.5rem 0.9rem; flex-wrap: wrap; min-width: 0; flex-basis: 100%; }
 .next-production, .next-chosen { display: flex; flex-wrap: wrap; align-items: center; flex-basis: 100%; gap: 0.5rem 0.9rem; min-width: 0; }
 .next-production .ui-select { min-width: 11rem; }

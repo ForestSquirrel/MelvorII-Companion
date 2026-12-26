@@ -58,7 +58,7 @@ public sealed class NoOdds : IWorldOdds
 /// new one starts from full health). Deaths per hour is deaths over hours at risk (the exponential's estimate); when at
 /// least 90% of at least 20 runs ended in a death, the death time's mean and variance are kept too (<see cref="ActivityOdds.DeathTime"/>).
 /// The mean quantity of a drop is items gained over drops seen. The cache key is what the simulator reads from the snapshot for the
-/// row: the skill's and Hitpoints' levels, the food, the skill's toolbelt and the row's rates.
+/// row: levels, food, toolbelt and overrides, Hunting method, journal entry and the row's rates.
 /// </summary>
 public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int seed = 1, int deaths = 400) : IWorldOdds
 {
@@ -103,7 +103,12 @@ public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int
     {
         int Lv(string e) => ExperienceTable.SkillLevel(world.Xp.TryGetValue(e, out var f) ? f.Value : 0);
         string belt = world.Toolbelts.TryGetValue(entity, out var b) ? string.Join(",", b.Select(kv => kv.Key + "=" + kv.Value.Item)) : "";
-        return string.Join("|", skillKey, row.RowId, row.Variant, Lv(entity), Lv("MelvorBase:Hitpoints"), world.Food.GetValueOrDefault(entity), belt,
+        string changes = row.SimToolbelt is null ? "" : string.Join(",", row.SimToolbelt
+            .OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => k.Key + "=" + k.Value));
+        string journal = skillKey == WorldSims.Hunting && world.Journal.TryGetValue(row.RowId, out var entry)
+            ? entry.Discovered + "/" + entry.Xp.Value.ToString("R", CultureInfo.InvariantCulture) : "";
+        return string.Join("|", skillKey, row.RowId, row.Variant, row.Hunt?.Trap, row.Hunt?.Trapless, row.Hunt?.Bait, journal,
+            Lv(entity), Lv("MelvorBase:Hitpoints"), world.Food.GetValueOrDefault(entity), belt, changes,
             row.XpPerHour.ToString("R", CultureInfo.InvariantCulture), row.ActionsPerHour.ToString("R", CultureInfo.InvariantCulture));
     }
 
@@ -116,9 +121,11 @@ public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int
         var seen = new Dictionary<string, int>(StringComparer.Ordinal);
         var deathTimes = new List<double>();
         int started = 0;
+        var loadout = new SimLoadout(row.RowId, Toolbelt: row.SimToolbelt, Trap: row.Hunt?.Trap, Trapless: row.Hunt?.Trapless == true,
+            Bait: row.Hunt?.Bait is not null, Unlimited: true);
         for (int i = 0; atRisk < hours * (1 - 1e-9) && died < deaths && i < 100_000; i++)
         {
-            var build = WorldSims.Build(data, world, skillKey, new SimLoadout(row.RowId, Unlimited: true),
+            var build = WorldSims.Build(data, world, skillKey, loadout,
                 new SimStop(StopKind.Hours, Math.Min(hours / runs, hours - atRisk)), seed + i);
             if (build is null) return ActivityOdds.None;
             var r = build.Sim.Run();
@@ -127,7 +134,8 @@ public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int
             int d = r.Occurrences.GetValueOrDefault("death");
             died += d;
             if (d > 0) deathTimes.Add(r.Hours);
-            foreach (var (id, n) in r.Occurrences)
+            var drops = build.Sim is HuntingSim hunting ? hunting.Stacks : r.Occurrences;
+            foreach (var (id, n) in drops)
                 if (id != "death" && r.Gained.TryGetValue(id, out var q))
                 {
                     gained[id] = gained.GetValueOrDefault(id) + q;

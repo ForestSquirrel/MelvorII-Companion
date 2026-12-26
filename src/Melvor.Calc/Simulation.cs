@@ -470,6 +470,10 @@ public sealed class HuntingSim : SkillSim
     private double _nextJournalXp;
     internal double JournalXp => _journalXp;
     internal long RequiredTraps { get; private set; }
+    // Occurrences tracks stop targets such as species and collectables.
+    // Drop odds also need a count for ordinary catches and survey products.
+    private readonly Dictionary<string, int> _stacks = new(StringComparer.Ordinal);
+    internal IReadOnlyDictionary<string, int> Stacks => _stacks;
     // A Guild route can stop mid-track at a journal milestone, or at
     // the first still-missing species or collectable in this hunt.
     internal int? JournalTarget { get; init; }
@@ -504,6 +508,13 @@ public sealed class HuntingSim : SkillSim
     private bool _usesBait;
     private void Restat() => _s = _statsAt(Level, _journalLevel, _usesBait && _bait > 0, AuroraActive);
     protected override void OnStatsChanged() => Restat();
+
+    private void Product(string item, int quantity)
+    {
+        if (quantity <= 0) return;
+        Gain(item, quantity);
+        _stacks[item] = _stacks.GetValueOrDefault(item) + 1;
+    }
 
     protected override long Start()
     {
@@ -551,7 +562,7 @@ public sealed class HuntingSim : SkillSim
                         if (Roll(p.Chance))
                         {
                             double q = p.Quantity * (Roll(_s.Doubling) ? 2 : 1);
-                            Gain(p.Item, (int)q);
+                            Product(p.Item, (int)q);
                             _allowSurvey = false;
                         }
                     }
@@ -646,7 +657,7 @@ public sealed class HuntingSim : SkillSim
                 double q = Math.Max(1, p.Quantity * size);
                 if (Roll(dbl)) q *= 2;
                 if (_currentSpecies is not null) q *= 2;
-                Gain(p.Item, Math.Max(1, (int)Math.Floor(q)));
+                Product(p.Item, Math.Max(1, (int)Math.Floor(q)));
             }
         }
         if (_currentSpecies is { } sp)
@@ -659,7 +670,7 @@ public sealed class HuntingSim : SkillSim
                 if (Roll(chance))
                 {
                     int q = qty * (Roll(dbl) ? 2 : 1);
-                    Gain(item, q);
+                    Product(item, q);
                     if (collectable && FindAny?.Contains(item) == true) Found = item;
                     Occur(item, collectable ? "collectable" : "extra", $"{(collectable ? "Collectable" : "Extra")}: {q} × {_name(item)} ({spName})", log: true);
                 }

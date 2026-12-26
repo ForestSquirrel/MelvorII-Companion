@@ -33,6 +33,8 @@ public sealed record CalcRowDto(
     // animal size) can change XP without adding another action.
     internal double? CompletionsPerHour { get; init; }
     internal ThievingStats? Thieving { get; init; }
+    internal HuntingMethod? Hunt { get; init; }
+    internal IReadOnlyDictionary<string, string?>? SimToolbelt { get; init; }
     internal SkillMeal? Meal { get; init; }
     internal GuildEvents? Guild { get; init; }
 }
@@ -589,11 +591,17 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                         Items(r.Items), Costs(r.Costs), r.Breakdown,
                         detail: $"{(r.TrapTypeId is null ? "" : lk.Data.Get("HuntingTrapType", r.TrapTypeId)?.DisplayName + ": ")}{r.Method} · journal {r.JournalLevel}",
                         tags: r.TrapItemId is null ? null : [lk.Ref("Item", r.TrapItemId)])
-                        with { CompletionsPerHour = r.CatchesPerHour, Guild = new GuildEvents
+                        with
                         {
-                            FirstTryCatches = r.CatchesPerHour * r.TrapSuccess,
-                            Bait = bait && lk.Data.Get("HuntingAnimal", r.AnimalId) is { } animal ? ActionCtx.Str(animal.Json, "PreferredBait") : null,
-                        } }).ToList();
+                            CompletionsPerHour = r.CatchesPerHour,
+                            Hunt = new(r.TrapItemId, r.Stats!.Trapless, r.Stats.BaitItem,
+                                r.Stats.BaitItem is { } id ? $"{r.Method} · {lk.NameOf("Item", id)}" : r.Method),
+                            Guild = new GuildEvents
+                            {
+                                FirstTryCatches = r.CatchesPerHour * r.TrapSuccess,
+                                Bait = r.Stats.BaitItem,
+                            },
+                        }).ToList();
                 break;
             }
 
@@ -703,6 +711,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         var toolbelt = WithOverride(w, w?.ToolbeltOf(skill.Entity), tbOver);
         var picked = tbOver?.Keys.ToHashSet(StringComparer.Ordinal);
         if (toolbelt is { Count: > 0 }) rows = rows.Select(r => WithTools(key, skill.Entity, mods, toolbelt, r, picked)).ToList();
+        if (tbOver is not null && WorldSims.EntityOf(key) is not null)
+            for (int i = 0; i < rows.Count; i++) rows[i] = rows[i] with { SimToolbelt = tbOver };
         if (fundFood && survival is not null)
         {
             string? food = survival.FoodId;

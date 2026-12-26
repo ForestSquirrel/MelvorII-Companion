@@ -31,6 +31,18 @@ function trainingKey(spot?: TrainingSelection) {
   return JSON.stringify([spot.enemy, spot.stance, slots(spot.equipment), slots(spot.toolbelt), [...spot.prayers].sort(), spot.spell, spot.imbuement]);
 }
 
+/** An item can come directly from Hunting. Other skills can hunt for their inputs. */
+export function canHunt(mode: string, skill: string, free: boolean) {
+  return mode === "item" || ((mode === "actions" || mode === "goal" || mode === "technique") && (!free || (mode !== "technique" && skill === "hunting")));
+}
+
+export function huntingSummary(choices: Record<string, string>, itemName: (id: string) => string) {
+  const traps = Object.keys(choices).filter(k => k.startsWith("trap:")).sort().map(k => itemName(choices[k]));
+  if (choices.trapless) traps.push("trapless where unlocked");
+  if (choices.bait) traps.push("preferred bait");
+  return traps.join(", ");
+}
+
 export interface TechniqueChoice {
   id: string;
   name: string;
@@ -192,6 +204,9 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     const place = (p: NamedPlan) => p.result.levelChoice?.spot ?? p.result.parts?.[0]?.levelChoice?.spot ?? "automatic search";
     out.push(place(a) === place(b) ? `Selected loadouts differ at ${place(a)}.` : `Training setups differ (${place(a)} vs ${place(b)}).`);
   }
+  const hunt = (options?: Record<string, string>) => Object.entries(options ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  if (JSON.stringify(hunt(ra.hunting)) !== JSON.stringify(hunt(rb.hunting)))
+    out.push("Hunting setups differ. Check the traps and preferred bait for this goal.");
   const actions = (r: WorldPlanRequest) => [...new Set(r.rows)].sort().join("|");
   if (ra.mode === "goal" && rb.mode === "goal" && actions(ra) !== actions(rb)) {
     const training = (p: NamedPlan) => Object.values(p.result.levelChoice?.rows ?? {}).join(" / ") || "any activity";
@@ -304,12 +319,14 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     out.push(`Only "${a.result.merge?.applied ? a.name : b.name}" makes shared supplies first.`);
   let differentLists = false;
   if (ra.sequence || rb.sequence) {
-    const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify(
-      g.mode === "note" ? [g.mode, g.text.trim()]
-        : g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]
-        : g.mode === "actions" ? [g.mode, g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
-        : g.mode === "technique" ? [g.mode, g.technique, g.targetLevel, !!g.fromScratch]
-        : [g.mode, g.skill, g.targetLevel, g.trainWith ?? [], trainingKey(g.trainAt), [...new Set(g.rows)].sort(), !!g.fromScratch]));
+    const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify([
+      g.mode, g.mode === "note" ? [] : hunt(g.hunting),
+      g.mode === "note" ? g.text.trim()
+        : g.mode === "item" ? [g.item, g.quantity, !!g.fromScratch]
+        : g.mode === "actions" ? [g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
+        : g.mode === "technique" ? [g.technique, g.targetLevel, !!g.fromScratch]
+        : [g.skill, g.targetLevel, g.trainWith ?? [], trainingKey(g.trainAt), [...new Set(g.rows)].sort(), !!g.fromScratch],
+    ]));
     const one = ids(ra), two = ids(rb);
     const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)
       .filter(i => one[i] !== two[i]).map(i => i + 1);

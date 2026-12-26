@@ -203,6 +203,14 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     [System.Text.Json.Serialization.JsonIgnore]
     public ThievingStats? Thieving { get; init; }
 
+    /// <summary>Resolved trap and bait choices for the Hunting simulator.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HuntingMethod? Hunt { get; init; }
+
+    /// <summary>Toolbelt slots changed for a simulator row, including empty slots on a no-consumables route.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string, string?>? SimToolbelt { get; init; }
+
     /// <summary>Qualifying rates for skill-specific Mastery Guild goals.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public World.GuildEvents? Guild { get; init; }

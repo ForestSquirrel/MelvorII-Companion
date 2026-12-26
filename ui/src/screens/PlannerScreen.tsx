@@ -3,7 +3,8 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { api } from "../api/client";
 import type { CalcRow, CalcSkill, PlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
-import { IconPicker, itemChoice } from "../components/IconPicker";
+import { IconPicker } from "../components/IconPicker";
+import { HuntingOptions } from "../components/HuntingOptions";
 import { enemyPickerOptions } from "../components/combat/enemyOptions";
 import { ItemList, ItemPicker } from "../components/PlannerItemPicker";
 import { ItemIcon } from "../components/ItemIcon";
@@ -1402,40 +1403,17 @@ function FightView({ step }: { step: PlanStep }) {
 function SetupView({ step, skill }: { step: PlanStep; skill: string }) {
   const { goals } = usePlan();
   const goal = goals.find((g) => g.id === step.goalId);
-  const chosen = goal?.options?.[skill] ?? {};
-  const set = (key: string, value: string | undefined) => {
+  const set = (mine?: Record<string, string>) => {
     if (!goal) return;
-    const mine = { ...chosen };
-    if (value) mine[key] = value;
-    else delete mine[key];
-    const all = { ...(goal.options ?? {}) };
-    if (Object.keys(mine).length) all[skill] = mine;
+    const all = { ...goal.options };
+    if (mine) all[skill] = mine;
     else delete all[skill];
     updateGoal(goal.id, { options: Object.keys(all).length ? all : undefined });
   };
   return (
     <div className="planner-line planner-setup" data-help="planner.setup">
       <span className="planner-line-k">Setup</span>
-      {step.options!.map((o) =>
-        o.toggle ? (
-          <label key={o.key} className="toggle" title={o.hint}>
-            <input type="checkbox" checked={chosen[o.key] === "on"} disabled={!goal} onChange={(e) => set(o.key, e.target.checked ? "on" : undefined)} />
-            {o.label}
-          </label>
-        ) : (
-          <span key={o.key} className="planner-setup-pick">
-            <span className="planner-hint">{o.label}</span>
-            <IconPicker
-              value={chosen[o.key]}
-              options={o.choices.map(itemChoice)}
-              noneLabel={o.noneLabel ?? "None"}
-              disabled={!goal}
-              portal
-              onChange={(id) => set(o.key, id)}
-            />
-          </span>
-        ),
-      )}
+      <HuntingOptions options={step.options!} value={goal?.options?.[skill]} onChange={set} disabled={!goal} />
     </div>
   );
 }

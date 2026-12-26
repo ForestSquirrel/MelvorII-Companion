@@ -3,8 +3,9 @@ import type { WorldGoalSkill, WorldSequenceGoal } from "../api/types";
 import { Select } from "../components/Select";
 import type { TrainingLink } from "../data/Navigation";
 import { useGameData } from "../data/GameDataContext";
-import { techniqueGoal, validCount, type TechniqueChoice } from "../data/worldPlans";
+import { canHunt, huntingSummary, techniqueGoal, validCount, type TechniqueChoice } from "../data/worldPlans";
 import { formatLevel, formatNumber, VIRTUAL_CAP } from "../lib/format";
+import { HuntingInputs } from "./NextStepsHunting";
 import { ActionInputs, ItemInputs, TechniqueInputs, TrainingInputs, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 
 export interface QueuedGoal {
@@ -35,6 +36,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
   const [note, setNote] = useState("");
   const [skill, setSkill] = useState("mining");
   const [training, setTraining] = useState<TrainingChoice>({});
+  const [hunting, setHunting] = useState<Record<string, string>>();
   const [level, setLevel] = useState<number | "">();
   const [product, setProduct] = useState<ItemChoice>({ quantity: 100 });
   const [activity, setActivity] = useState<ActionChoice>({ skill: "mining", rows: [], count: 100 });
@@ -70,7 +72,9 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
       return { mode: kind, ...activity, count: activity.count, fromScratch: scratch && !free };
     }
   };
-  const add = entry();
+  const showHunting = canHunt(kind, kind === "actions" ? activity.skill : skill, free);
+  const draft = entry();
+  const add = draft && draft.mode !== "note" && showHunting && hunting ? { ...draft, hunting } : draft;
   const move = (i: number, step: number) => {
     const next = [...goals];
     next.splice(i + step, 0, ...next.splice(i, 1));
@@ -82,7 +86,10 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
         <ol className="next-queued" start={2} aria-label="Following goals">
           {goals.map((g, i) => <li key={i}>
             <div>
-              <span>{describe(g)}</span>
+              <span>{describe(g)}
+                {g.step.mode !== "note" && g.step.hunting &&
+                  " · " + huntingSummary(g.step.hunting, id => lookup(id, "Item")?.name ?? id)}
+              </span>
               {goals.length > 1 && <>
                 <button type="button" className="btn btn--ghost btn--small" disabled={!i} aria-label={`Move goal ${i + 2} earlier`}
                   data-help="next.reorder" onClick={() => move(i, -1)}>↑</button>
@@ -124,6 +131,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
             Start this goal from scratch
           </label>
         )}
+        {showHunting && <HuntingInputs next value={hunting} onChange={setHunting} saveReadAt={saveReadAt} />}
         <button type="button" className="btn btn--ghost btn--small" data-help="next.addGoal" disabled={!add}
           onClick={() => {
             if (!add) return;
@@ -131,6 +139,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt, spot
             onChange([...goals, { step: add, names: kind === "goal" ? trainingNames
               : kind === "actions" ? names : kind === "technique" && technique ? [technique.name] : [] }]);
             if (kind === "note") setNote("");
+            if (showHunting) setHunting(undefined);
           }}>
           Add goal
         </button>
