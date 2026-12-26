@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Melvor.Calc;
 using Melvor.Calc.World;
+using Melvor.Core.Data;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -91,7 +92,16 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
     private readonly RateCache<RanchAnimal?> _animals = new();
     private readonly RateCache<(double FoodHours, double MaintenanceHours, double Skip)> _clock = new();
 
+    private readonly RateCache<IReadOnlyList<ToolUse>> _uses = new();
+    private readonly Lazy<Dictionary<string, int>> _order = new(() =>
+        MasteryView.Ids(lk.Data.Get(GameData.EntityConfigType, Ranching.Entity)!, "Land")
+            .Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i, StringComparer.Ordinal));
+
     public string Skill => Ranching.Entity;
+    public int LandPriority(string id) => _order.Value.GetValueOrDefault(id, int.MaxValue);
+    public IReadOnlyList<ToolUse> Tools(WorldSnapshot w) =>
+        _uses.GetOrAdd(w, "ranch:tools", DeclaredInputs.Player,
+            () => ToolbeltUse.For(lk.Data, calc.Modifiers(w), Skill, w.ToolbeltOf(Skill), null));
     public EnclosureRepair? Repair(RanchingLandSave land) => WorldHerd.Repair(lk, land);
 
     // Pastures and the Grain Mill can level their respective skills.
@@ -104,9 +114,37 @@ internal sealed class WorldRanchRates(Lookups lk, CalcView calc) : IRanchRates
         private readonly Dictionary<((int, int) Levels, string Animal, string? Variant), RanchAnimal?> _variants = [];
         private readonly Dictionary<(int, int), (double FoodHours, double MaintenanceHours, double Skip)> _timers = [];
         public string Skill => source.Skill;
+        private readonly Dictionary<(int, int), IReadOnlyList<ToolUse>> _uses = [];
+        private ImmutableSortedDictionary<string, ToolSlot>? _belt;
+        public int LandPriority(string id) => source.LandPriority(id);
         public EnclosureRepair? Repair(RanchingLandSave land) => source.Repair(land);
-        private (int, int) Levels(WorldSnapshot w) => (ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value),
-            ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Farming.Entity).Value));
+
+        private (int, int) Levels(WorldSnapshot w)
+        {
+            // A smaller stack has the same modifiers and spend chance.
+            // PassiveTools reads the remaining quantity from the current snapshot.
+            var belt = w.Toolbelts.GetValueOrDefault(Skill);
+            if (!ReferenceEquals(belt, _belt))
+            {
+                if (belt is null || _belt is null || belt.Count != _belt.Count ||
+                    belt.Any(kv => _belt.GetValueOrDefault(kv.Key).Item != kv.Value.Item))
+                {
+                    _variants.Clear();
+                    _timers.Clear();
+                    _uses.Clear();
+                }
+                _belt = belt;
+            }
+            return (ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value),
+                ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Farming.Entity).Value));
+        }
+
+        public IReadOnlyList<ToolUse> Tools(WorldSnapshot w)
+        {
+            var levels = Levels(w);
+            if (!_uses.TryGetValue(levels, out var value)) _uses[levels] = value = source.Tools(w);
+            return value;
+        }
 
         public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant)
         {

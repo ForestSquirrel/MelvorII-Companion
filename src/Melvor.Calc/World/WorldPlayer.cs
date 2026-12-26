@@ -150,7 +150,7 @@ public static class WorldInputs
         var belt = s.Toolbelts.GetValueOrDefault(entity) ?? WorldSnapshot.Empty<ToolSlot>();
         foreach (var (slot, item) in slots)
             belt = item is null ? belt.Remove(slot)
-                : belt.SetItem(slot, new ToolSlot(item, belt.TryGetValue(slot, out var had) && had.Item == item ? had.Quantity : 1));
+                : belt.SetItem(slot, belt.TryGetValue(slot, out var had) && had.Item == item ? had : new ToolSlot(item, 1));
         return s with { Toolbelts = s.Toolbelts.SetItem(entity, belt) };
     }
 }

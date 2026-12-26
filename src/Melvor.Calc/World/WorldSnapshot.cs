@@ -9,7 +9,11 @@ using Melvor.Core.Saves;
 namespace Melvor.Calc.World;
 
 /// <summary>A tool on a skill's toolbelt slot.</summary>
-public readonly record struct ToolSlot(string Item, int Quantity);
+public readonly record struct ToolSlot(string Item, int Quantity)
+{
+    /// <summary>Expected use toward the next charge. Saved quantities are always whole.</summary>
+    public double PartialUse { get; init; }
+}
 
 /// <summary>A worn equipment slot (<see cref="EquippedSlot"/> without its slot id, which is the map key).</summary>
 public readonly record struct WornSlot(string? Item, int Quantity, bool IsOccupied);

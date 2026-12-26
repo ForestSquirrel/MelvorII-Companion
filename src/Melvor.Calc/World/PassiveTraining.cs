@@ -82,10 +82,8 @@ public sealed record PassiveTraining : WorldGoal
             if (ready > 0)
             {
                 var pets = new AnimalsPetted(ready);
-                var result = supplies.FireRanch(pets, Now(), out _);
-                double xp = result.World.Xp.GetValueOrDefault(Entity).Value - w.Xp.GetValueOrDefault(Entity).Value;
-                string label = ready == 1 ? "Pet one animal asking for attention" : $"Pet {ready} animals asking for attention";
-                Apply(pets, result, new SupplyChange(label, true, empty, empty, empty) { Xp = xp });
+                var result = supplies.FireRanch(pets, Now(), out var change);
+                Apply(pets, result, change);
                 if (Earned()) break;
             }
             if (supplies.NextRepair(Now()) is { } repair)

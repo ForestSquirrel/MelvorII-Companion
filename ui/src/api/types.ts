@@ -2441,6 +2441,7 @@ export interface WorldPassive {
   firstHours?: number;
   waitHours: number;
   supplies: PlanQuantity[];
+  toolbelt?: PlanQuantity[];
   products: PlanQuantity[];
   goalNumber?: number;
 }

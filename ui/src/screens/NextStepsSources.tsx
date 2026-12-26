@@ -217,6 +217,7 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
             {p.manual > 0 && ` · ${p.manual} manual ${p.manual === 1 ? "step" : "steps"}`}
           </summary>
           {!!p.supplies.length && <div><strong>{p.grainMill ? "From mill storage" : "Uses"}</strong> <Quantities list={p.supplies} /></div>}
+          {!!p.toolbelt?.length && <div><strong>From toolbelt</strong> <Quantities list={p.toolbelt} /></div>}
           {!!p.products.length && <div><strong>Expected output</strong> <Quantities list={p.products} /></div>}
           <div className="planner-hint">
             {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"}${p.grainMill || p.xp != null || unit === "animals petted" || unit === "animal hours" ? "" : " for the selected items"}. `}

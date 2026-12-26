@@ -128,10 +128,10 @@ public sealed record RanchGoal : WorldGoal
                     Wait();
                     int count = (int)Math.Min(ready, left);
                     var action = new AnimalsPetted(count);
-                    w = supplies.FireRanch(action, Now(), out _).World;
-                    string label = count == 1 ? "Pet one animal asking for attention" : $"Pet {count} animals asking for attention";
-                    events.Add(new(t, action, new HashSet<WorldInput> { WorldInput.Pastures, WorldInput.Xp })
-                        { Supply = new(label, true, empty, empty, empty, count) });
+                    var result = supplies.FireRanch(action, Now(), out var receipt);
+                    if (receipt is null) return Stop("Check which animals are asking for attention.");
+                    w = result.World;
+                    events.Add(new(t, action, result.Touched) { Supply = receipt with { TaskProgress = count } });
                     left -= count;
                     if (left == 0) break;
                     next = supplies.NextRanch(Now());

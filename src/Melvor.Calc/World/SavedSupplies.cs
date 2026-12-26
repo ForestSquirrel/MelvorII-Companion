@@ -8,6 +8,7 @@ public sealed record SupplyChange(string Label, bool Manual, IReadOnlyDictionary
     IReadOnlyDictionary<string, double> Costs, IReadOnlyDictionary<string, double> Currencies, double? TaskProgress = null)
 {
     public double Xp { get; init; }
+    public IReadOnlyDictionary<string, double>? Toolbelt { get; init; }
 }
 
 /// <summary>
@@ -400,7 +401,9 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
             next = next with { Bank = bank };
             outcome = outcome with { World = next };
         }
-        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied or HerdPurchase or EnclosureRepair)) return outcome;
+        if (e is not (PlotPlanted or PlotConfigured or PlotComposted or PlotHarvested or RanchProduced or RanchFed or RanchTreats or AnimalDied or AnimalsPetted or HerdPurchase or EnclosureRepair)) return outcome;
+        string skill = lane is FarmLane ? farm.Skill : ranch.Skill;
+        var tools = PassiveTools.Spent(w, next, skill);
         Dictionary<string, double> gives = [], costs = [], currencies = [];
         if (e is PlotHarvested { Item: { } product, Quantity: > 0 } picked) gives[product] = picked.Quantity;
         if (e is RanchProduced tick)
@@ -422,7 +425,9 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
             PlotComposted c => $"Apply {itemName(c.Compost)} on {plotName(c.Plot)}",
             PlotHarvested { Item: { } id } h => $"Harvest {itemName(id)} on {plotName(h.Plot)}",
             RanchProduced p when gives.Count > 0 || p.Xp > 0 => "Pasture production",
-            RanchFed when costs.Count > 0 => "Animal feed",
+            RanchFed when costs.Count > 0 || tools is not null => "Animal feed",
+            AnimalsPetted pets when !ReferenceEquals(w.Pastures, next.Pastures) =>
+                pets.Count == 1 ? "Pet one animal asking for attention" : $"Pet {pets.Count} animals asking for attention",
             RanchTreats when costs.Count > 0 => "Animal treats",
             AnimalDied { Rebought: true } => "Replace animal",
             HerdPurchase order when !ReferenceEquals(outcome.World.Pastures, w.Pastures) => order.Label,
@@ -431,10 +436,9 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         };
         if (label is not null)
         {
-            string skill = lane is FarmLane ? farm.Skill : ranch.Skill;
-            change = new(label, e is PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false } or HerdPurchase or EnclosureRepair,
+            change = new(label, e is AnimalsPetted or PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false } or HerdPurchase or EnclosureRepair,
                 gives, costs, currencies, e is HerdPurchase { Animal: not null } ? 1 : null)
-                { Xp = next.Xp.GetValueOrDefault(skill).Value - w.Xp.GetValueOrDefault(skill).Value };
+                { Xp = next.Xp.GetValueOrDefault(skill).Value - w.Xp.GetValueOrDefault(skill).Value, Toolbelt = tools };
         }
         return outcome;
     }

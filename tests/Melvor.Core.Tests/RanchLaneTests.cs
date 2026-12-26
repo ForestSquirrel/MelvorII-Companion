@@ -265,4 +265,32 @@ public class RanchLaneTests
         var restored = world with { Pastures = paid.World.Pastures };
         Assert.Same(restored, Pay(restored).World);
     }
+
+    [Fact]
+    public void Expected_tool_use_keeps_fractional_progress_between_events_and_same_item_loadouts()
+    {
+        var belt = WorldSnapshot.Empty<ToolSlot>().Add("utility", new ToolSlot("comb", 2)).Add("other", new ToolSlot("boots", 1));
+        var start = World([Hen()]);
+        var world = start with { Toolbelts = start.Toolbelts.Add(Skill, belt) };
+        ToolUse use = new("utility", "comb", "RanchingAnimalFed", 1, .25, 2, null);
+        var tools = new PassiveTools(world, Skill, [use]);
+        tools.Spend("GainExperience");
+        Assert.Null(tools.Changed);
+        tools.Spend("RanchingAnimalFed", 2);
+        Assert.Same(world, tools.Rates);
+        var applied = PassiveTools.Apply(LaneOutcome.Same(world), Skill, tools.Changed);
+        Assert.Contains(WorldInput.Toolbelts, applied.Touched);
+        var same = applied.World.WithToolbelt(Skill, new Dictionary<string, string?> { ["utility"] = "comb" });
+        Assert.Equal(1, same.Toolbelts[Skill]["utility"].Quantity);
+        Assert.Equal(.5, same.Toolbelts[Skill]["utility"].PartialUse);
+        Assert.Equal(1.5, PassiveTools.Spent(world, same, Skill)!["comb"]);
+        var fresh = same with { Toolbelts = same.Toolbelts.SetItem(Skill, belt.SetItem("utility", new ToolSlot("comb", 1))) };
+        Assert.False(same.SameState(fresh));
+
+        var next = new PassiveTools(same, Skill, [use]);
+        next.Spend("RanchingAnimalFed");
+        Assert.Equal("boots", Assert.Single(next.Rates.Toolbelts[Skill]).Value.Item);
+        Assert.Equal(.5, PassiveTools.Spent(same, next.Rates, Skill)!["comb"]);
+        Assert.Same(world.Bank, next.Rates.Bank);
+    }
 }

@@ -564,6 +564,18 @@ death and affordable automatic replacements. Each product tick floors
 the total for each item. Forecasts average doubling and assume bank
 space. Saved orders use available supplies after reserves and exclusions.
 
+Pastures share food in the game's configured land order. Every animal
+triggers a feeding attempt before the preservation roll. The payment
+uses the recipe's full food quantities, even if the stats panel shows
+a reduction. The game totals the herd's products before it awards XP
+to individual animals. A positive item stack can spend a Repair Kit,
+an XP award can spend a potion and a feeding attempt can spend Honeycomb.
+The passive report's optional `toolbelt` lists expected charges as
+`PlanQuantity[]` separately from bank `supplies`. The UI rounds up to
+whole charges, just as for other supplies. Preservation carries
+fractional expected use across ticks. An empty slot loses its bonus
+immediately. Following starts each new forecast with saved quantities.
+
 Set `repairPastures: true` to suggest manual enclosure repairs below
 75% maintenance. The default is off. For a requested pasture item this
 applies to enclosures that produce it. For Ranching levels and pets it

@@ -30,6 +30,8 @@ public sealed record RanchAnimal(
 public interface IRanchRates
 {
     string Skill { get; }
+    int LandPriority(string id) => int.MaxValue;
+    IReadOnlyList<ToolUse> Tools(WorldSnapshot w) => [];
     /// <summary>A fresh, isolated forecast in which only the herd advances.</summary>
     IRanchRates ForHerdForecast() => this;
     RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant);
@@ -46,6 +48,7 @@ public sealed record RanchProduced(IReadOnlyDictionary<string, double> Items, do
 {
     public override EventKind Kind => EventKind.RateChange;
     protected override int Step => 0;
+    internal ImmutableSortedDictionary<string, ToolSlot>? Toolbelt { get; init; }
 }
 
 /// <summary>The food timer: every animal eats (or gets hungrier).</summary>
@@ -140,6 +143,27 @@ public sealed class RanchLane(IRanchRates rates) : ILane
 
     public string Id => LaneId;
 
+    // ActiveLand follows the game's configured order, including Land 10 after Land 9.
+    // Only the IDs stay fixed across ticks. Read each enclosure from the current save.
+    private volatile string[]? _order;
+    internal IEnumerable<KeyValuePair<string, RanchingLandSave>> InOrder(WorldSnapshot w)
+    {
+        var ids = _order;
+        if (ids is null || ids.Length != w.Pastures.Count || !SameLands(ids, w))
+            _order = ids = w.Pastures.Keys.OrderBy(rates.LandPriority).ToArray();
+        foreach (var id in ids) yield return new(id, w.Pastures[id]);
+    }
+
+    private static bool SameLands(string[] ids, WorldSnapshot w)
+    {
+        foreach (string id in ids) if (!w.Pastures.ContainsKey(id)) return false;
+        return true;
+    }
+
+    private PassiveTools? Tools(WorldSnapshot w) =>
+        w.Toolbelts.GetValueOrDefault(rates.Skill) is { Count: > 0 } && rates.Tools(w) is { Count: > 0 } uses
+            ? new PassiveTools(w, rates.Skill, uses) : null;
+
     public (double At, LaneEvent Event)? Next(LaneView view)
     {
         var w = view.World;
@@ -163,7 +187,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         if (Earlier(clock.Treat)) first = new RanchTreats();
         // The enclosure handles animals in reverse, so a replacement
         // added at the end never receives this minute's tick.
-        foreach (var (land, l) in w.Pastures)
+        foreach (var (land, l) in InOrder(w))
             for (int i = l.Animals.Count - 1; i >= 0; i--)
             {
                 var a = l.Animals[i];
@@ -191,7 +215,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         if (!view.Online || count < 1) return LaneOutcome.Same(w);
         var lands = w.Pastures;
         double xp = 0;
-        foreach (var (land, l) in w.Pastures)
+        foreach (var (land, l) in InOrder(w))
         {
             if (count == 0) break;
             if (!l.Purchased || l.Enclosure is null || !l.Animals.Any(a => a.WantsPets)) continue;
@@ -207,8 +231,11 @@ public sealed class RanchLane(IRanchRates rates) : ILane
             }
             lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
         }
+        var tools = xp > 0 ? Tools(w) : null;
+        tools?.Spend("GainExperience", (int)(xp / 10));
         var levels = xp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + xp)) : w.Xp;
-        return new LaneOutcome(w with { Pastures = lands, Xp = levels }, ImmutableHashSet.Create(WorldInput.Pastures, WorldInput.Xp));
+        return PassiveTools.Apply(new LaneOutcome(w with { Pastures = lands, Xp = levels },
+            ImmutableHashSet.Create(WorldInput.Pastures, WorldInput.Xp)), rates.Skill, tools?.Changed);
     }
 
     public LaneOutcome Fire(LaneEvent e, LaneView view)
@@ -226,21 +253,26 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                     if (q > 0) bank = bank.SetItem(item, new Flow(Value(bank, item) + q));
                 var xp = p.Xp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + p.Xp)) : w.Xp;
                 var next = w with { Bank = bank, Xp = xp, RanchClock = clock with { Product = Later(1) } };
-                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Xp));
+                return PassiveTools.Apply(new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Xp)),
+                    rates.Skill, p.Toolbelt);
             }
             case RanchFed:
             {
                 var bank = w.Bank;
+                var tools = Tools(w);
                 Dictionary<string, double>? costs = view.ReportCosts ? [] : null;
                 var lands = w.Pastures;
-                foreach (var (land, l) in w.Pastures)
+                foreach (var (land, l) in InOrder(w))
                 {
                     if (l.Enclosure is null) continue;
                     var animals = l.Animals.ToList();
                     for (int i = 0; i < animals.Count; i++)
                     {
                         var a = animals[i];
-                        if (rates.Animal(w, land, a.Animal, a.Variant) is not { } r) continue;
+                        // UpdateHunger raises AnimalFed even for an animal
+                        // with no feed cost, before rolling food preservation.
+                        tools?.Spend("RanchingAnimalFed");
+                        if (rates.Animal(tools?.Rates ?? w, land, a.Animal, a.Variant) is not { } r) continue;
                         double eat = 1 - r.FoodKeep;
                         bool fed = r.Eats.All(kv => Value(bank, kv.Key) + 1e-9 >= kv.Value);
                         double hunger = fed ? eat * 1 + r.FoodKeep * a.Hunger : eat * Math.Max(0, a.Hunger - 0.1) + r.FoodKeep * a.Hunger;
@@ -249,13 +281,14 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                     }
                     lands = lands.SetItem(land, Settle(w, land, l with { Animals = animals }));
                 }
-                var next = w with { Bank = bank, Pastures = lands, RanchClock = clock with { Food = Later(rates.FoodHours(w)) } };
-                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures)) { Costs = costs };
+                var next = w with { Bank = bank, Pastures = lands, RanchClock = clock with { Food = Later(rates.FoodHours(tools?.Rates ?? w)) } };
+                return PassiveTools.Apply(new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Pastures))
+                    { Costs = costs }, rates.Skill, tools?.Changed);
             }
             case RanchWorn:
             {
                 var lands = w.Pastures;
-                foreach (var (land, l) in w.Pastures)
+                foreach (var (land, l) in InOrder(w))
                 {
                     if (l.Enclosure is null || l.Animals.Count == 0) continue;
                     double m = Math.Max(0, l.Maintenance - 0.01 * (1 - Math.Clamp(rates.MaintenanceSkip(w, land), 0, 1)));
@@ -269,7 +302,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 var bank = w.Bank;
                 Dictionary<string, double>? costs = view.ReportCosts ? [] : null;
                 var lands = w.Pastures;
-                foreach (var (land, l) in w.Pastures)
+                foreach (var (land, l) in InOrder(w))
                 {
                     if (l.Enclosure is null) continue;
                     var animals = l.Animals.ToList();
@@ -327,7 +360,7 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 if (Rebuy(w, l, d.Animal) is { } r)
                     next = AddAnimal(w, l, animals, d.Animal, r, view.TimeAt(view.Hours), costs);
                 next = next with { Pastures = next.Pastures.SetItem(d.Land, Settle(next, d.Land, l with { Animals = animals })) };
-                return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures)) { Costs = costs };
+                return Paid(w, next, costs);
             }
             default:
                 return LaneOutcome.Same(w);
@@ -352,7 +385,13 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         (child, bank) = Treat(child, r, bank, costs);
         animals.Add(child);
         var xp = r.PurchaseXp > 0 ? w.Xp.SetItem(rates.Skill, new Flow(Value(w.Xp, rates.Skill) + r.PurchaseXp)) : w.Xp;
-        return w with { Bank = bank, Currencies = currencies, Xp = xp };
+        var tools = r.PurchaseXp > 0 ? Tools(w) : null;
+        tools?.Spend("GainExperience");
+        return w with
+        {
+            Bank = bank, Currencies = currencies, Xp = xp,
+            Toolbelts = tools?.Changed is { } belt ? w.Toolbelts.SetItem(rates.Skill, belt) : w.Toolbelts,
+        };
     }
 
     private LaneOutcome Purchase(LaneView view, HerdPurchase order)
@@ -391,7 +430,14 @@ public sealed class RanchLane(IRanchRates rates) : ILane
             next = w with { Bank = Spend(w.Bank, order.Items, 1, costs), Currencies = Spend(w.Currencies, order.Currencies, 1) };
         }
         next = next with { Pastures = next.Pastures.SetItem(order.Land, land) };
-        return new LaneOutcome(next, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures)) { Costs = costs };
+        return Paid(w, next, costs);
+    }
+
+    private static LaneOutcome Paid(WorldSnapshot w, WorldSnapshot next, Dictionary<string, double>? costs)
+    {
+        var changed = ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Currencies, WorldInput.Xp, WorldInput.Pastures);
+        if (!ReferenceEquals(w.Toolbelts, next.Toolbelts)) changed = changed.Add(WorldInput.Toolbelts);
+        return new LaneOutcome(next, changed) { Costs = costs };
     }
 
     internal static bool CanPay(WorldSnapshot w, IReadOnlyDictionary<string, double> items, IReadOnlyDictionary<string, double> currencies) =>
@@ -423,8 +469,9 @@ public sealed class RanchLane(IRanchRates rates) : ILane
     internal RanchProduced Produce(WorldSnapshot w)
     {
         var items = new Dictionary<string, double>(StringComparer.Ordinal);
+        var tools = Tools(w);
         double xp = 0;
-        foreach (var (land, l) in w.Pastures)
+        foreach (var (land, l) in InOrder(w))
         {
             if (l.Enclosure is null) continue;
             foreach (var a in l.Animals)
@@ -433,14 +480,32 @@ public sealed class RanchLane(IRanchRates rates) : ILane
                 foreach (var (weight, t) in r.Phases)
                 {
                     double happy = Happiness(a, t.FlatHappiness);
-                    xp += weight * t.Xp * happy;
+                    if (tools is null) xp += weight * t.Xp * happy;
                     if (a.Hunger <= 0 || a.Safety <= 0) continue;
                     foreach (var (item, q) in t.Products)
                         items[item] = items.GetValueOrDefault(item) + weight * q * happy * (1 + t.Doubling);
                 }
             }
         }
-        return new RanchProduced(items.ToDictionary(kv => kv.Key, kv => Math.Floor(kv.Value + 1e-9), StringComparer.Ordinal), xp);
+        var output = items.ToDictionary(kv => kv.Key, kv => Math.Floor(kv.Value + 1e-9), StringComparer.Ordinal);
+        if (tools is null) return new RanchProduced(output, xp);
+
+        // Roll the whole herd's products first. The game then adds each
+        // positive product once, followed by one XP award per animal.
+        tools.Spend("ActionGainItem", output.Values.Count(q => q > 0));
+        foreach (var (land, l) in InOrder(w))
+        {
+            if (l.Enclosure is null) continue;
+            foreach (var a in l.Animals)
+            {
+                if (rates.Animal(tools.Rates, land, a.Animal, a.Variant) is not { } r) continue;
+                double award = 0;
+                foreach (var (weight, t) in r.Phases) award += weight * t.Xp * Happiness(a, t.FlatHappiness);
+                xp += award;
+                if (award > 0) tools.Spend("GainExperience");
+            }
+        }
+        return new RanchProduced(output, xp) { Toolbelt = tools.Changed };
     }
 
     /// <summary>UpdateHappiness: 0.3 hunger + 0.3 safety (1 from 0.75 up) + 0.4 satisfaction − 0.3 when sick + flat, at least 0.</summary>

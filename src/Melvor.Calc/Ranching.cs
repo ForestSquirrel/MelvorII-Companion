@@ -98,7 +98,9 @@ public static class Ranching
         var eats = new Dictionary<string, double>(StringComparer.Ordinal);
         if (j.TryGetProperty("Eats", out var es) && es.ValueKind == JsonValueKind.Array)
             foreach (var e in es.EnumerateArray())
-                eats[e.GetProperty("Item").GetString()!] = Math.Max(1, (int)((ActionCtx.Num(e, "Quantity") + a.Q("FlatEatsQuantity").Total) * (1 + a.Q("PercentEatsQuantity").Total)));
+                // UpdateHunger pays Recipe.Eats. The animal breakdown
+                // displays Stats.Eats, which can include a quantity bonus.
+                eats[e.GetProperty("Item").GetString()!] = ActionCtx.Num(e, "Quantity");
         var treats = new List<World.RanchTreat>();
         if (j.TryGetProperty("Treats", out var ts) && ts.ValueKind == JsonValueKind.Array)
             foreach (var t in ts.EnumerateArray())

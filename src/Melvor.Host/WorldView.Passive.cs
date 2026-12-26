@@ -6,7 +6,7 @@ namespace Melvor.Host;
 /// <summary>Totals for one saved source on the chosen path. Wait is only time no activity could cover.</summary>
 public sealed record WorldPassiveDto(string Skill, int Batches, int Manual, double? FirstHours, double WaitHours,
     IReadOnlyList<PlanQuantityDto> Supplies, IReadOnlyList<PlanQuantityDto> Products, int? GoalNumber = null, bool ChosenPlots = false,
-    double? TaskProgress = null, bool GrainMill = false, double? Xp = null);
+    double? TaskProgress = null, bool GrainMill = false, double? Xp = null, IReadOnlyList<PlanQuantityDto>? Toolbelt = null);
 
 /// <summary>Actual XP awards covered by the forecast, including the funded part of a blocked route.</summary>
 public sealed record WorldPassiveXpDto(double From, double To, double Target, int Level, double Hours, double? PetChance, bool Truncated);
@@ -95,6 +95,7 @@ internal sealed partial class WorldView
                 : group.Key == SavedSupplies.Pastures && ranchTask || sources?.GetValueOrDefault(id) == group.Key);
             var costs = new Dictionary<string, double>(StringComparer.Ordinal);
             var products = new Dictionary<string, double>(StringComparer.Ordinal);
+            var tools = new Dictionary<string, double>(StringComparer.Ordinal);
             int batches = 0, manual = 0;
             double xp = 0;
             double? first = null, credit = null;
@@ -102,6 +103,8 @@ internal sealed partial class WorldView
             {
                 var change = e.Supply!;
                 xp += change.Xp;
+                if (change.Toolbelt is { } spent)
+                    foreach (var (id, count) in spent) tools[id] = tools.GetValueOrDefault(id) + count;
                 if (change.TaskProgress is { } amount) credit = (credit ?? 0) + amount;
                 if (change.Manual) manual++;
                 if (group.Key == SavedSupplies.Mill || change.Gives.Keys.Any(Selected))
@@ -120,7 +123,8 @@ internal sealed partial class WorldView
             reports.Add(new(group.Key == SavedSupplies.Pastures ? "ranching" : "farming", batches, manual, first, waited,
                 planner.Quantities(costs), planner.Quantities(products),
                 ChosenPlots: group.Key == SavedSupplies.Plots && sources?.Values.Contains(SavedSupplies.ChosenPlots) == true,
-                TaskProgress: credit, GrainMill: group.Key == SavedSupplies.Mill, Xp: training ? xp : null));
+                TaskProgress: credit, GrainMill: group.Key == SavedSupplies.Mill, Xp: training ? xp : null,
+                Toolbelt: tools.Count > 0 ? planner.Quantities(tools) : null));
         }
         return reports.Count > 0 ? reports : null;
     }

@@ -19,7 +19,7 @@ public sealed partial class SavedSupplies
     {
         if (!RepairPastures || !view.Online || view.World.RanchClock?.Product is not { } tick) return null;
         var paid = Funded(view.World);
-        foreach (var (id, land) in paid.Pastures)
+        foreach (var (id, land) in _herd.InOrder(paid))
         {
             if (land.Maintenance >= .75 || !land.Animals.Any(a =>
                 (item is null || Producer(paid, id, a, item) is not null) &&
@@ -34,7 +34,7 @@ public sealed partial class SavedSupplies
     {
         if (!RepairPastures || sources.GetValueOrDefault(item) != Pastures) return null;
         var paid = Funded(end);
-        foreach (var (id, land) in paid.Pastures)
+        foreach (var (id, land) in _herd.InOrder(paid))
         {
             if (land.Maintenance > 0 || !land.Animals.Any(a => Producer(paid, id, a, item) is not null) ||
                 Quote(land) is not { } repair) continue;

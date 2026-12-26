@@ -14,7 +14,7 @@ public partial class WorldViewTests
     private const string Fertiliser = "MelvorBase:Fertiliser", Watermelon = "MelvorBase:Watermelon";
     private const string RepairLog = "MelvorBase:MahoganyLog", RepairBar = "MelvorBase:RuniteBar";
     private sealed record AnimalState(double CowHours = 0, int Ready = 0, int Pets = 0, int? NextTick = 900,
-        int Cows = 3, long Gold = 0, bool HerdMet = false, double Maintenance = 1, int Logs = 0, int Bars = 0);
+        int Cows = 3, long Gold = 0, bool HerdMet = false, double Maintenance = 1, int Logs = 0, int Bars = 0, int Potions = 0);
     private sealed record MillState(int Wheat, int? Ticks, int Grain = 0);
 
     // Complete version-34 save components. Poll the same character at known instants so
@@ -150,6 +150,16 @@ public partial class WorldViewTests
                 if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching(animals);
                 if (skill == "Ranching" && animals is not null)
                 {
+                    if (animals.Potions > 0)
+                        parts["Toolbelt"] = Region(w =>
+                        {
+                            w.Write(1);
+                            Nested(w, "MelvorBase:RanchingPotion", slot =>
+                            {
+                                slot.Write(animals.Potions); slot.Write(true); slot.Write("MelvorBase:SuperRanchingPotionP2B");
+                            });
+                            w.Write(0);
+                        });
                     parts["Statistics"] = FormatTests.KeyedStatistics(RanchGoal.AliveStat,
                         new Dictionary<string, double> { ["MelvorBase:Cow"] = animals.CowHours });
                     parts[MasteryGuild.ComponentId] = Region(w =>
@@ -977,5 +987,33 @@ public partial class WorldViewTests
             Assert.Equal(result.Next.What, saves.Seen(0).Next);
             Assert.Equal(1, Assert.Single(result.Passive!).Manual);
         }
+    }
+
+    [GameDataFact]
+    public void Pasture_charges_are_reported_separately_and_follow_the_equipped_stack_on_each_save()
+    {
+        using var saves = new SupplySaves(animals: new(Potions: 5));
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("item", Item: Milk, Quantity: 10, Sources: Via(Milk, SavedSupplies.Pastures));
+        var r = Wait(w, w.Start(req));
+        Assert.True(r.Reached && r.Tracking, r.OutOfReach);
+        Assert.Equal(.5, r.BestHours);
+        void Check(WorldPassiveDto report, int count)
+        {
+            var tool = Assert.Single(report.Toolbelt!);
+            Assert.Equal("MelvorBase:SuperRanchingPotionP2B", tool.Item.Id);
+            Assert.Equal(count, tool.Quantity);
+            Assert.DoesNotContain(report.Supplies, s => s.Item.Id == tool.Item.Id);
+        }
+        Check(Assert.Single(r.Passive!), 3);
+        Check(Assert.Single(saves.Seen(0).Passive!), 3);
+        saves.Load(1, FarmingPlotSave.Empty, animals: new(Potions: 1));
+        var one = saves.Seen(1);
+        Check(Assert.Single(one.Passive!), 1);
+        Assert.Equal(.5, one.PlanHours);
+        saves.Load(2, FarmingPlotSave.Empty, animals: new());
+        var none = saves.Seen(2);
+        Assert.Null(Assert.Single(none.Passive!).Toolbelt);
+        Assert.Equal(1.5, none.PlanHours);
     }
 }
