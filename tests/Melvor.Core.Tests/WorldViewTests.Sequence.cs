@@ -144,7 +144,7 @@ public partial class WorldViewTests
             (View, _) = Setup(out _, source: _watch);
         }
 
-        public void Load(int hour, int mining, int coal, int found, int studies, int trails = 50)
+        public void Load(int hour, int mining, int coal, int found, int studies, int trails = 50, int steel = 0)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddHours(hour);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -160,8 +160,10 @@ public partial class WorldViewTests
                         new Dictionary<string, double> { ["MelvorBase:DenseCaveTrail"] = trails });
                 entities["MelvorBase:" + skill] = parts;
             }
+            var bank = new Dictionary<string, int> { [Coal] = coal, [IronOre] = 40 };
+            if (steel > 0) bank[Steel] = steel;
             File.WriteAllBytes(_path, FormatTests.SyntheticSave(version: 34, character: _id, timestamp: time,
-                bankItems: new Dictionary<string, int> { [Coal] = coal, [IronOre] = 40 }, components: entities,
+                bankItems: bank, components: entities,
                 found: new Dictionary<string, double> { [Coal] = found },
                 opened: new Dictionary<string, double> { ["MelvorBase:BirdNest"] = 10 + hour }));
             File.SetLastWriteTimeUtc(_path, time);

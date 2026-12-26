@@ -1438,6 +1438,8 @@ export interface JobStatus<T> {
     | "training-done"
     | "optimizing"
     | "searching"
+    | "sequence"
+    | "grouping"
     | "alternatives"
     | "confidence"
     | "done";
@@ -2020,6 +2022,8 @@ export interface WorldPlanRequest {
   mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "item" | "sequence";
   /** All goals in order, including the first. Preferences apply to the entire sequence. */
   sequence?: WorldSequenceGoal[];
+  /** Compare making common ingredients at the start with making them as needed. */
+  mergeShared?: boolean;
   /** Restrictions on combat loadout searches. Omit for the recommended settings. */
   loadout?: PlanLoadout;
   /** Any selected row in the named skill contributes to count. */
@@ -2189,6 +2193,8 @@ export interface WorldThen {
 
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  /** Original goal numbers that need this shared preparation step. */
+  sharedFor?: number[];
   shopping?: PlanShopping[];
   production?: WorldProduction;
   skill: string;
@@ -2397,6 +2403,7 @@ export interface WorldSkillPlan {
 }
 
 export interface WorldPlanResult {
+  merge?: { applied: boolean; originalHours?: number; groupedHours?: number; reason?: string };
   /** Whole copies needed from outside the chosen example, excluding alternatives. */
   shopping?: PlanShopping[];
   /** Selected source labels from the starting save. */
@@ -2457,7 +2464,15 @@ export interface WorldInterrupt {
 /** The tracked plan against the saves. */
 export interface WorldListProgress {
   position: number;
-  goals: { skill: string; skillName: string; level: number; targetLevel: number; production?: WorldProduction }[];
+  goals: {
+    skill: string;
+    skillName: string;
+    level: number;
+    targetLevel: number;
+    production?: WorldProduction;
+    sharedFor?: number[];
+    skipped?: boolean;
+  }[];
 }
 
 export interface WorldTrack {

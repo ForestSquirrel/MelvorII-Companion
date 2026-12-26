@@ -38,6 +38,8 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public IReadOnlyDictionary<string, double>? CombatAdvances { get; init; }
     /// <summary>Stock the gathering row was asked to reach, including any already in the bank.</summary>
     public double? StockTarget { get; init; }
+    /// <summary>Ingredient this row was gathering. Other outputs are incidental.</summary>
+    public string? SupplyItem { get; init; }
     /// <summary>The upgrade this activity is supplying, if any.</summary>
     public string? ForUpgrade { get; init; }
 }
@@ -86,7 +88,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
             if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
                 && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online && a.Meal == s.Meal
                 && a.Prayer.BaseCost == s.Prayer.BaseCost && a.Prayer.ActivationCost == s.Prayer.ActivationCost
-                && a.Hunt is null && s.Hunt is null && a.ObservationChance == s.ObservationChance && a.ForUpgrade == s.ForUpgrade
+                && a.Hunt is null && s.Hunt is null && a.ObservationChance == s.ObservationChance && a.ForUpgrade == s.ForUpgrade && a.SupplyItem == s.SupplyItem
                 && a.Loot == s.Loot && a.RolledItem == s.RolledItem && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime)
             {
                 double hours = a.Hours + s.Hours;
@@ -815,8 +817,9 @@ public static class EventLoop
             // Opening, upgrading or buying an item never fires a skill's ItemGained statistic.
             if (Goal is ProductGoal { Gain: true, Work: null } p) Counter += r.Gives.GetValueOrDefault(p.Item) * uses;
             var conversion = new Converted(r.Key, r.Name, item, uses);
-            // A Guild level goal uses the training policy but still shows its materials.
-            if (Production || Goal.Work is not null || r.Kind == PlanRecipe.Bury)
+            // Training can share converted supplies across goals. Keep the
+            // material quantities on the chosen run, including level goals.
+            if (Production || Goal.Work is not null || r.Kind == PlanRecipe.Bury || Goal is WorldGoal.Xp && !_timingOnly)
             {
                 Dictionary<string, double> Total(IReadOnlyDictionary<string, double> amounts) =>
                     amounts.ToDictionary(kv => kv.Key, kv => kv.Value * uses, StringComparer.Ordinal);
@@ -1406,7 +1409,7 @@ public static class EventLoop
             _batch = null;
             (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, Done(row, hours, _phase, O), Goal, Counter,
                 row is null ? Entity! : RowEntity, _isFree, _timingOnly ? null : _stretches, SkillKey, _session.Online, T, _gather?.Target, O.Slayer?.Sample ?? 0,
-                paid, SharedStats, CombatOdds, _equipment?.Equip.Id);
+                paid, SharedStats, CombatOdds, _equipment?.Equip.Id, _gather?.Item);
             if (row is not null) _phase = NextPhase(_phase, hours * row.ActionsPerHour);
             T += hours;
         }
@@ -1713,7 +1716,7 @@ public static class EventLoop
     internal static (WorldSnapshot, double) Advance(WorldSnapshot s, WorldSnapshot start, double at, PlanRow? row, double hours, double actions, WorldGoal goal,
         double counter, string entity, Func<string, bool> isFree, List<WorldStretch>? stretches, string skillKey, bool online, double from,
         double? stockTarget = null, int slayerSample = 0, LootRolls.Batch? paid = null, WorldSlayer.SharedStats? shared = null,
-        ActivityOdds? combatOdds = null, string? forUpgrade = null)
+        ActivityOdds? combatOdds = null, string? forUpgrade = null, string? supplyItem = null)
     {
         var time = start.Time + TimeSpan.FromTicks((long)Math.Round(at * TimeSpan.TicksPerHour));
         if (row is null || hours <= 0)
@@ -1815,7 +1818,7 @@ public static class EventLoop
             row.ActionsPerHour > 0 ? actions : 0, gives!, costs!, online)
         {
             EnemyId = row.EnemyId, FightXp = fightXp, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
-            ForUpgrade = forUpgrade,
+            ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,
             FightProgress = fightProgress, FightLoadout = row.FightLoadout, Training = row.Training,

@@ -14,6 +14,10 @@ export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = 
 
 export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
 
+/** Shared steps come before the goals the player entered. Keep the original goal numbers. */
+export const orderLabel = (position: number, shared: number) =>
+  position <= shared ? `Shared step ${position}` : `Goal ${position - shared}`;
+
 const LUCK_KEY = "melvor-calc.luck";
 const PLANS_KEY = "melvor-calc.worldPlans";
 
@@ -223,6 +227,9 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   else if (reserves(a.result.reservedBank) !== reserves(b.result.reservedBank)) out.push("The bank stock set aside for each plan differs.");
   if (!!ra.alwaysBestLoadout !== !!rb.alwaysBestLoadout) out.push(`Only "${ra.alwaysBestLoadout ? a.name : b.name}" compares owned gear for loot.`);
   if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for items.`);
+  if (!!ra.mergeShared !== !!rb.mergeShared) out.push(`Only "${ra.mergeShared ? a.name : b.name}" compares shared supplies.`);
+  if (!!a.result.merge?.applied !== !!b.result.merge?.applied)
+    out.push(`Only "${a.result.merge?.applied ? a.name : b.name}" makes shared supplies first.`);
   if (ra.sequence || rb.sequence) {
     const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify(
       g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]

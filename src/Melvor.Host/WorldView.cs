@@ -22,7 +22,8 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     IReadOnlyList<string>? Rows = null, bool FromScratch = false, PlanLoadoutDto? Loadout = null,
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool AlwaysBestLoadout = false,
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
-    IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null)
+    IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
+    bool MergeShared = false)
 {
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
 }
@@ -44,7 +45,11 @@ public sealed record WorldThenDto(string Skill, int Level);
 
 /// <summary>Saved progress on an ordered plan. Position is one-based. Production goals use their own units.</summary>
 public sealed record WorldListProgressDto(int Position, IReadOnlyList<WorldTrackedGoalDto> Goals);
-public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Level, int TargetLevel, WorldProductionDto? Production = null);
+public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Level, int TargetLevel, WorldProductionDto? Production = null,
+    IReadOnlyList<int>? SharedFor = null, bool Skipped = false);
+
+/// <summary>Whole-list comparisons from the same save. A reason explains keeping the original order.</summary>
+public sealed record WorldMergeDto(bool Applied, double? OriginalHours, double? GroupedHours, string? Reason);
 
 /// <summary>
 /// One goal of a goal list: its skill, levels, when it starts and how long it takes in the plan, today's planner's way from
@@ -52,7 +57,7 @@ public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Lev
 /// </summary>
 public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
     double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
-    IReadOnlyList<PlanShoppingDto>? Shopping = null);
+    IReadOnlyList<PlanShoppingDto>? Shopping = null, IReadOnlyList<int>? SharedFor = null);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -132,7 +137,8 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     int? Quantity = null, WorldCombatGoalDto? Combat = null, WorldGuildTaskDto? GuildTask = null, WorldGuildPairDto? GuildPair = null,
     WorldCombatPairDto? CombatPair = null, WorldSlayerPlanDto? Slayer = null, WorldLootForecastDto? LootForecast = null,
     WorldProductionDto? Production = null, IReadOnlyDictionary<string, long>? ReservedBank = null,
-    IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null);
+    IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null,
+    WorldMergeDto? Merge = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -358,6 +364,7 @@ internal sealed partial class WorldView
         var mode = req.Mode.ToLowerInvariant();
         if (mode == "sequence" || mode == "goal" && req.Then is { Count: > 0 })
             return StartSequence(save, world, req, selected);
+        if (req.MergeShared) throw new InvalidOperationException("Add a second goal to group shared supplies.");
         if (req.Sequence is not null) throw new InvalidOperationException("Choose sequence mode for a goal list.");
         if (string.Equals(req.Mode, "slayer", StringComparison.OrdinalIgnoreCase)) return StartSlayer(save, world, req, selected);
         var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
@@ -932,18 +939,25 @@ internal sealed partial class WorldView
                     var world = Available(full, t.SetAside);
                     if (world.Time > t.Seen)
                     {
+                        var resume = t.List?.SkipSupplies(full);
                         SyncReport r;
-                        if (t.Pending is null)
+                        if (t.Pending is null && resume is null)
                         {
                             t.Rates.OnSave(world);
                             r = t.Tracker.Observe(Observation.Of(save, world, t.Rates, Keys));
                             t.Rates.Retain(world);
                         }
                         else r = new SyncReport(world.Time, 0, [], null, false, false, null, 0);
-                        next = NextGoal(t, save, full, r);
+                        next = NextGoal(t, save, full, r, resume);
                         if (next is null)
                         {
-                            status = StatusOf(t, r, t.Status.Saves + 1, full);
+                            status = resume is null ? StatusOf(t, r, t.Status.Saves + 1, full)
+                                : new WorldTrackDto(true, t.Skill, t.Status.SkillName, null, "done", "complete", null, 0,
+                                    null, world.Time.ToString("o"), [], false, false, "All goals reached on this save.",
+                                    t.Status.Saves + 1, t.Status.DriftEntries, driftLog)
+                                {
+                                    ReservedBank = Reserved(full), Sequence = resume.Progress(full, true, null),
+                                };
                             t.Seen = world.Time;
                         }
                     }

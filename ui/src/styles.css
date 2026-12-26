@@ -9080,6 +9080,7 @@ button.sync-badge:focus-visible,
 .next-level-list { margin: 0.4rem 0; font-size: 0.825rem; color: var(--text-muted); }
 .next-level-list summary { width: fit-content; cursor: pointer; }
 .next-level-list [aria-current="step"] { color: var(--text); font-weight: 600; }
+.next-list .next-shared { list-style: none; }
 .next-num { width: 5.5rem; }
 .next-target-count { width: 8rem; }
 .next-goals { margin-top: 0.75rem; display: grid; gap: 0.4rem; }

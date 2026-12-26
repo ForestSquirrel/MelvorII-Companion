@@ -20,7 +20,7 @@ import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
-import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, validCount, type NamedPlan } from "../data/worldPlans";
+import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, validCount, type NamedPlan } from "../data/worldPlans";
 import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
@@ -259,6 +259,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
   const [goals, setGoals] = useState<WorldRefGoal[]>();
   const [queue, setQueue] = useState<QueuedGoal[]>([]);
+  const [mergeShared, setMergeShared] = useState(false);
   const canList = mode === "goal" || mode === "actions" || mode === "item";
   const then = canList ? queue.map(({ step }) => step.mode === "actions" && free ? { ...step, fromScratch: false } : step) : [];
   const levels = [...(mode === "goal" ? [skill] : []), ...then.flatMap(g => g.mode === "goal" ? [g.skill] : [])];
@@ -311,6 +312,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       blacklist: lists.blacklist.length ? lists.blacklist : undefined,
       protectLocked: protectLocked || undefined,
       keep: Object.keys(keep).length ? keep : undefined,
+      mergeShared: then.length && !free && mergeShared ? true : undefined,
       sources: Object.keys(sources).length ? sources : undefined,
     };
     const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
@@ -635,6 +637,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         ) : canList ? (
           <SequenceEditor goals={queue} onChange={setQueue} skills={skills.value ?? []} free={free} saveReadAt={saveReadAt} />
         ) : null}
+        {!!then.length && !free && (
+          <label className="toggle" data-help="next.mergeShared">
+            <input type="checkbox" checked={mergeShared} onChange={(e) => setMergeShared(e.target.checked)} />
+            Make shared supplies first when it’s as fast or faster
+          </label>
+        )}
         {atLimit && <p className="planner-hint" data-help="next.target">
           You’ve reached virtual level {VIRTUAL_CAP}. Choose another skill or plan a different goal.
         </p>}
@@ -718,6 +726,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           <BusyBar key="loot-gear" messages={[`Comparing owned gear for loot… ${job.status.done} / ${job.status.total}`]} />
         ) : job.status?.phase === "fighting" ? (
           <BusyBar key="fights" messages={[`Checking enemies with your current gear… ${job.status.done} / ${job.status.total}`]} />
+        ) : job.status?.phase === "grouping" ? (
+          <BusyBar key="grouping" messages={[`Checking shared supplies… ${job.status.done} / ${job.status.total}`]} />
+        ) : job.status?.phase === "sequence" ? (
+          <BusyBar key="sequence" messages={[`Planning goal ${job.status.done + 1} of ${job.status.total}…`]} />
         ) : job.status?.phase === "hunting" ? (
           <BusyBar key="hunting" messages={[`Simulating hunts and supplies… ${job.status.done} / ${job.status.total}`]} />
         ) : asked?.mode === "slayer" || (asked?.mode === "skilltask" && skillTask?.key === "slayer") ? (
@@ -764,7 +776,7 @@ function planTitle(result: WorldPlanResult): string {
     case "skilltask": return result.production ? productTitle(result.production) : `${result.skillName} · Guild task`;
     case "drops": return `Collect ${formatNumber(result.quantity ?? 0)} × ${result.skillName} in combat`;
     case "advance": return `The next ${hrs(result.horizonHours)}`;
-    case "sequence": return result.parts?.map((p) => p.production ? productTitle(p.production) : `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ") ?? "Goal list";
+    case "sequence": return result.parts?.filter(p => !p.sharedFor).map((p) => p.production ? productTitle(p.production) : `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ") ?? "Goal list";
     case "goal": return result.parts && result.parts.length > 1
       ? result.parts.map((p) => `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ")
       : `${result.skillName} ${formatLevelRange(result.fromLevel, result.targetLevel)}`;
@@ -896,6 +908,7 @@ function PlanView({ request, result, since, saved, onItem }: {
 }) {
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
+  const shared = result.parts?.filter(p => p.sharedFor).length ?? 0;
   const skillTask = result.production?.guild;
   const study = skillTask?.nodeTask || skillTask?.observationTask;
   const journal = skillTask?.journalTask;
@@ -1022,10 +1035,19 @@ function PlanView({ request, result, since, saved, onItem }: {
             {!alreadyDone && guild.searchLimit < guild.openEnemies && `. ${guildSearch(guild)}`}
           </p>
         )}
+        {result.merge && (
+          <p className="planner-hint" data-help="next.mergeShared">
+            {result.merge.applied
+              ? <><strong>{shared} shared {shared === 1 ? "step" : "steps"} first.</strong> {hrs(result.merge.groupedHours)} total · {hrs(result.merge.originalHours)} making supplies as needed.</>
+              : <>Kept the original order. {result.merge.reason}
+                {result.merge.groupedHours != null && ` Grouping would take ${hrs(result.merge.groupedHours)}.`}</>}
+          </p>
+        )}
         {result.parts && result.parts.length > 1 ? (
           <ol className="next-list next-parts" data-help="next.parts">
             {result.parts.map((p, i) => (
-              <li key={i}>
+              <li key={i} className={p.sharedFor ? "next-shared" : undefined} value={p.sharedFor ? undefined : i + 1 - shared}>
+                {p.sharedFor && <strong>Shared step {i + 1} for goals {p.sharedFor.join(", ")} · </strong>}
                 {p.skillIcon ? <img className="planner-step-icon" src={iconUrl(p.skillIcon)} alt="" /> : null}
                 {p.production ? productTitle(p.production) :
                   <>{p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)}</>}
@@ -1277,7 +1299,7 @@ function PlanView({ request, result, since, saved, onItem }: {
                   <td className="num">{s.kind === "get" || s.kind === "equip" ? "" : elapsed(s.to)}</td>
                   <td>
                     {s.goalNumber != null && result.stretches[i - 1]?.goalNumber !== s.goalNumber && (
-                      <div className="planner-hint" data-help="next.parts">Goal {s.goalNumber}</div>
+                      <div className="planner-hint" data-help="next.parts">{orderLabel(s.goalNumber, shared)}</div>
                     )}
                     {s.kind === "equip" ? <strong data-help="next.equipment">{s.name}</strong>
                       : skillTask?.nodeTask && s.kind === "get" ? <strong data-help="next.astrologyNodes">{s.name?.replace(/^unlock /, "Unlock ")}</strong>
@@ -1434,6 +1456,8 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
   if (!track?.tracking) return null;
   const complete = track.status === "complete";
   const list = track.sequence ?? track.levelList;
+  const shared = list?.goals.filter(g => g.sharedFor).length ?? 0;
+  const goalCount = (list?.goals.length ?? 0) - shared;
   const goals = track.combatGoals ?? track.guildTasks?.map(guildGoal);
   const step = track.combatStep ?? track.guildStep;
   const fight = track.combatFight ?? track.guildFight;
@@ -1468,7 +1492,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
     <section className="planner-card next-track" data-help="next.track">
       <div className="planner-card-head">
         <h3>
-          {complete ? "Completed" : "Following"} · {complete && list ? `All ${list.goals.length} goals` : goal}
+          {complete ? "Completed" : "Following"} · {complete && list ? `All ${goalCount} goals` : goal}
         </h3>
         <button
           type="button"
@@ -1488,14 +1512,15 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
       <ShoppingList lines={track.shopping} duration={hrs} following />
       {list && (
         <details className="next-level-list" data-help="next.levelList">
-          <summary>{complete ? "Completed goals" : `Goal ${list.position} of ${list.goals.length}`} · {track.sequence ? "saved progress" : "saved levels"}</summary>
+          <summary>{complete ? "Completed goals" : `${orderLabel(list.position, shared)} of ${list.position <= shared ? shared : goalCount}`} · {track.sequence ? "saved progress" : "saved levels"}</summary>
           <ol className="next-list">
             {list.goals.map((g, i) => {
               const active = !complete && i + 1 === list.position;
-              return <li key={i} aria-current={active ? "step" : undefined}>
+              return <li key={i} aria-current={active ? "step" : undefined} className={g.sharedFor ? "next-shared" : undefined} value={g.sharedFor ? undefined : i + 1 - shared}>
+                {g.sharedFor && <strong>Shared step {i + 1} for goals {g.sharedFor.join(", ")} · </strong>}
                 {g.production ? <>
                   {productTitle(g.production, active)}
-                  {complete || i + 1 < list.position ? " · reached" : active ? " · now" : ""}
+                  {g.skipped ? " · no longer needed" : complete || i + 1 < list.position ? " · reached" : active ? " · now" : ""}
                 </> : <>{g.skillName} {g.level >= g.targetLevel
                   ? <>{formatLevel(g.targetLevel)} · reached{g.level > g.targetLevel && ` (now ${formatLevel(g.level)})`}</>
                   : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}</>}

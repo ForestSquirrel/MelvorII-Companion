@@ -211,6 +211,7 @@
   "next.removeGoal": {"screen": "next", "tip": "Remove this goal from the list you are editing. Plans you already saved stay unchanged."},
   "next.levelList": {"screen": "next", "level": "advanced", "title": "Following a list", "tip": "Check saved progress against your list. Time left and time ahead or behind apply to the current goal.", "more": "When you finish a goal, Following skips any later levels or stock targets you already meet. Actions and new finds count from the start of their turn. A blocked item is checked again on the next save."},
   "next.parts": {"screen": "next", "level": "advanced", "tip": "See when each goal starts, how long it takes and how much time it saves compared with the default plan from that starting point."},
+  "next.mergeShared": {"screen": "next", "level": "advanced", "title": "Shared supplies", "tip": "Compare gathering common ingredients up front with gathering them as needed. Keep the faster plan and group supplies on a tie.", "more": "Shared steps show which goals use the stock. Each search starts from the same save. It can group just the raw ingredients if making everything in advance costs more. Item targets, outside purchases and goals that start from scratch stay separate. Following checks for finished goals before asking you to gather supplies again."},
   "money.tabs": {"screen": "money", "tip": "Overall, or the best ways to make money within one skill."},
   "money.fullChain": {"screen": "money", "tip": "Count the whole production chain from raw materials, not just the last step."},
 

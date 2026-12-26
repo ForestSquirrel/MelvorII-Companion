@@ -5,6 +5,7 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 import { useGameData } from "../data/GameDataContext";
+import { orderLabel } from "../data/worldPlans";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 
@@ -94,6 +95,7 @@ export function ShoppingList({ lines, parts, following, duration }: {
   lines?: PlanShopping[]; parts?: WorldPart[]; following?: boolean; duration: (hours?: number) => string;
 }) {
   if (!lines?.length) return null;
+  const shared = parts?.filter(p => p.sharedFor).length ?? 0;
   return (
     <div className="next-shopping" data-help="next.shopping">
       <strong>{following ? "Shopping left for this goal" : "Shopping list"}</strong>
@@ -113,7 +115,7 @@ export function ShoppingList({ lines, parts, following, duration }: {
               <td><ObjectRefChip objectRef={item} quantity={quantity} /></td>
               {parts && <td>{parts.flatMap((part, i) => {
                 const line = part.shopping?.find(p => p.item.id === item.id);
-                return line ? [`Goal ${i + 1} ×${formatNumber(line.quantity)}`] : [];
+                return line ? [`${orderLabel(i + 1, shared)} ×${formatNumber(line.quantity)}`] : [];
               }).join(", ")}</td>}
               <td className="num">{hours == null ? "Unknown" : `≈ ${duration(hours)}`}</td>
             </tr>

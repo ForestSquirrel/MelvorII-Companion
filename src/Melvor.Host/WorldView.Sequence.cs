@@ -52,13 +52,21 @@ internal sealed partial class WorldView
     }
 
     private sealed record GoalList(WorldPlanRequestDto Request, IReadOnlyList<WorldPartDto> Parts,
-        int Index, bool Legacy, int Drift = 0)
+        int Index, bool Legacy, int Drift = 0, IReadOnlyDictionary<int, double>? Skipped = null)
     {
+        private int SharedCount { get; } = Parts.TakeWhile(p => p.SharedFor is not null).Count();
+
+        public string Description => Index < SharedCount
+            ? $"Planned shared step {Index + 1} of {SharedCount} from this save."
+            : $"Planned goal {Index + 1 - SharedCount} of {Parts.Count - SharedCount} from this save.";
+
         // Only absolute targets can be met before their turn. Actions and
         // new finds get a fresh counter on the save that starts the goal.
-        public int Next(WorldSnapshot w)
+        public int Next(WorldSnapshot w) => FirstUnmet(w, Index + 1);
+
+        private int FirstUnmet(WorldSnapshot w, int start)
         {
-            for (int i = Index + 1; i < Parts.Count; i++)
+            for (int i = start; i < Parts.Count; i++)
             {
                 var part = Parts[i];
                 if (part.Production is { } work)
@@ -70,15 +78,36 @@ internal sealed partial class WorldView
             return Parts.Count;
         }
 
+        // An order is a shortcut, never a player goal. If the player has
+        // already made its products, replan the remaining goals from stock
+        // instead of asking for the ingredients they may just have spent.
+        public GoalList? SkipSupplies(WorldSnapshot w)
+        {
+            if (Index >= SharedCount) return null;
+            int reached = FirstUnmet(w, SharedCount) - SharedCount;
+            if (reached == 0 || !Parts.Skip(Index).Take(SharedCount - Index)
+                    .Any(p => p.SharedFor!.Any(n => n <= reached))) return null;
+            var skipped = new Dictionary<int, double>();
+            for (int i = Index; i < SharedCount; i++)
+            {
+                var work = Parts[i].Production!;
+                double owned = w.OwnedStock(work.Item!);
+                if (owned < work.Target) skipped[i] = owned;
+            }
+            return skipped.Count == 0 ? null : this with { Index = SharedCount - 1, Skipped = skipped };
+        }
+
         public WorldListProgressDto Progress(WorldSnapshot w, bool complete, WorldProductionDto? active) =>
             new(complete ? Parts.Count : Index + 1, Parts.Select((part, i) =>
             {
                 if (part.Production is { } work)
                 {
+                    if (Skipped is not null && Skipped.TryGetValue(i, out var saved))
+                        return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, work with { Done = saved }, part.SharedFor, true);
                     double done = complete || i < Index ? work.Target
                         : work.Item is not null && !work.FromScratch ? Math.Min(work.Target, w.OwnedStock(work.Item)) : 0;
                     var progress = i == Index && active is not null ? active : work with { Done = done };
-                    return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, progress);
+                    return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, progress, part.SharedFor);
                 }
                 string entity = LevelEntity(part.Skill)!;
                 return new WorldTrackedGoalDto(part.Skill, part.SkillName,
@@ -112,6 +141,8 @@ internal sealed partial class WorldView
             goals = [.. entries.Select(g => g is null ? throw new InvalidOperationException("Choose a goal.")
                 : g with { Rows = g.Rows?.ToArray() })];
         }
+        if (request.MergeShared && goals.Length < 2)
+            throw new InvalidOperationException("Add a second goal to group shared supplies.");
         foreach (var goal in goals)
         {
             switch (goal)
@@ -162,10 +193,70 @@ internal sealed partial class WorldView
             : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);
     }
 
-    // The total adds each goal's selected quantile. The timeline carries
-    // one concrete outcome forward, so its clock can differ from the total.
+    private sealed record Preview(WorldPlanResultDto Result, PlannedGoal? Active, GoalList List);
+
     private WorldPlanResultDto Sequence(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req,
         WorldSequenceGoalDto[] goals, bool legacy, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
+    {
+        var demand = req.MergeShared ? new SharedSupplies(w,
+            goals.Where(g => g.Item is not null).Select(g => g.Item!).ToHashSet(StringComparer.Ordinal)) : null;
+        var chosen = PreviewList(save, w, req, goals, legacy, demand, [],
+            p => report(demand is null ? p : p with { Fraction = p.Fraction / 2 }), cancel);
+        var original = chosen.Result;
+        int rollouts = original.Rollouts;
+        WorldMergeDto? merge = null;
+        if (demand is not null)
+        {
+            var orders = demand.Orders();
+            if (!original.Reached || orders.Count == 0)
+                merge = new(false, original.BestHours, null, !original.Reached
+                    ? "Resolve the blocked goal before grouping supplies."
+                    : "The goals have no ingredients to make together.");
+            else
+            {
+                // Stockpiling a crafted ingredient can unlock an upgrade
+                // that spends the stock a later goal needed. In that case
+                // also try gathering just the raw ingredients together.
+                var raw = demand.RawIngredients(orders);
+                bool retry = raw.Count > 0 && raw.Count < orders.Count;
+                void TryGroup(IReadOnlyList<SharedOrder> batch, double start, double span)
+                {
+                    WorldSequenceGoalDto[] grouped = [.. batch.Select(o =>
+                        new WorldSequenceGoalDto("item", Item: o.Item, Quantity: o.Target)), .. goals];
+                    var attempt = PreviewList(save, w, req with { Sequence = grouped }, grouped, false, null, batch,
+                        p => report(p with { Fraction = start + span * p.Fraction }), cancel);
+                    rollouts += attempt.Result.Rollouts;
+                    string? reason = KeepOrder(original, attempt.Result);
+                    if (reason is null || merge?.GroupedHours is null || attempt.Result.BestHours < merge.GroupedHours)
+                        merge = new(reason is null, original.BestHours, attempt.Result.BestHours, reason);
+                    if (reason is null) chosen = attempt;
+                }
+                TryGroup(orders, .5, retry ? .25 : .5);
+                if (retry && merge is { Applied: false }) TryGroup(raw, .75, .25);
+            }
+        }
+        // A later obstacle does not prevent following a reachable prefix.
+        // Never publish the comparison's tracker, even briefly.
+        cancel.ThrowIfCancellationRequested();
+        bool tracking = chosen.Active is { } active && Activate(save, active, cancel, chosen.List).Tracking;
+        return chosen.Result with { Tracking = tracking, Rollouts = rollouts, Merge = merge };
+    }
+
+    private static string? KeepOrder(WorldPlanResultDto original, WorldPlanResultDto grouped)
+    {
+        if (!grouped.Reached) return "The shared supplies cannot all be made in advance with this setup.";
+        if (grouped.BestHours > original.BestHours + 1e-8) return "Grouping the supplies takes longer.";
+        if (grouped.Shopping?.Any(line => line.Quantity >
+            (original.Shopping?.FirstOrDefault(old => old.Item.Id == line.Item.Id)?.Quantity ?? 0)) == true)
+            return "Grouping the supplies would require extra items from outside the plan.";
+        return null;
+    }
+
+    // The total adds each goal's selected quantile. The timeline carries
+    // one concrete outcome forward, so its clock can differ from the total.
+    private Preview PreviewList(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req, WorldSequenceGoalDto[] goals,
+        bool legacy, SharedSupplies? demand, IReadOnlyList<SharedOrder> orders,
+        Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         var parts = new List<WorldPartDto>();
         var stretches = new List<WorldStretchDto>();
@@ -187,7 +278,7 @@ internal sealed partial class WorldView
                 parts.Add(NotRun(step, w, at));
                 continue;
             }
-            report(new("", "sequence", i, goals.Length, (double)i / goals.Length, 0, false, null, null));
+            report(new("", orders.Count == 0 ? "sequence" : "grouping", i, goals.Length, (double)i / goals.Length, 0, false, null, null));
             var plan = PlanPart(save, w, step, p => report(p with
             {
                 Fraction = (i + Math.Clamp(p.Fraction, 0, 1)) / goals.Length,
@@ -201,7 +292,8 @@ internal sealed partial class WorldView
             }
             string name = r.SkillName!;
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
-                at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping));
+                at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping,
+                i < orders.Count ? orders[i].Goals : null));
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -227,6 +319,7 @@ internal sealed partial class WorldView
             forked |= r.Confidence?.Forked == true;
             exact &= r.Confidence is { Forked: false };
             var timeline = path.Search.Timeline;
+            if (!step.FromScratch) demand?.Observe(i + 1, path.Key, path.Goal, timeline);
             timelineAt += timeline.Hours;
             w = path.After(timeline);
         }
@@ -237,17 +330,15 @@ internal sealed partial class WorldView
         var confidence = reached && (exact || forked)
             ? new WorldConfidenceDto(luck.ToString(), LuckLabel(luck), at, median, forked ? [] : [new(at, 1)], forked)
                 { Responses = opening.Confidence?.Responses ?? [] } : null;
-        // A later obstacle does not prevent following a reachable prefix.
-        // Rerunning a completed list leaves any existing tracker untouched.
-        bool tracking = active is not null && Activate(save, active, cancel, new(req, parts, index, legacy)).Tracking;
-        return first! with
+        var result = first! with
         {
             Mode = legacy ? "goal" : "sequence", Reached = reached, OutOfReach = blocked,
             Next = opening.Next, BestWays = opening.BestWays, Upgrades = opening.Upgrades,
             BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
             Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
-            LootForecast = loot, Parts = parts, Tracking = tracking, Shopping = Shopping(parts),
+            LootForecast = loot, Parts = parts, Shopping = Shopping(parts),
         };
+        return new(result, active, new(req, parts, index, legacy));
     }
 
     private WorldPartDto NotRun(WorldPlanRequestDto req, WorldSnapshot world, double at)
@@ -276,10 +367,11 @@ internal sealed partial class WorldView
     // starting stock. A later save may unlock it, or settle it outright.
     private sealed record PendingItem(ProductGoal Goal, double Found);
 
-    private Tracked? NextGoal(Tracked previous, SaveFile save, WorldSnapshot w, SyncReport finished)
+    private Tracked? NextGoal(Tracked previous, SaveFile save, WorldSnapshot w, SyncReport finished, GoalList? resume)
     {
-        if (previous.List is not { } list || !previous.Tracker.Complete) return null;
-        var pending = previous.Pending;
+        var list = resume ?? previous.List;
+        if (list is null || resume is null && !previous.Tracker.Complete) return null;
+        var pending = resume is null ? previous.Pending : null;
         double found = pending is { Goal.Gain: true } ? Math.Max(0, pending.Goal.Found(w) - pending.Found) : 0;
         bool retry = pending is not null && (pending.Goal.Gain ? found : pending.Goal.Owned(w)) < pending.Goal.Quantity;
         int i = retry ? list.Index : list.Next(w);
@@ -289,7 +381,7 @@ internal sealed partial class WorldView
         if (found > 0) step = step with { Quantity = step.Quantity - checked((int)found) };
         var plan = PlanPart(save, w, step, _ => { }, default, retry ? previous.SetAside : null);
         int saves = previous.Status.Saves + 1;
-        var current = list with { Index = i, Drift = list.Drift + (pending is null ? previous.Tracker.Drift.Count : 0) };
+        var current = list with { Index = i, Drift = list.Drift + (previous.Pending is null ? previous.Tracker.Drift.Count : 0) };
         if (plan.Path is not { } p || step.Mode == "item" && !plan.Result.Reached)
         {
             var item = new ProductGoal(step.Item!, list.Parts[i].Production!.Target, step.FromScratch);
@@ -312,7 +404,7 @@ internal sealed partial class WorldView
         var report = tracker.Adopt(Observation.Of(save, p.Start, p.Rates, Keys), p.Search.Steps, p.Search.Tree) with
         {
             Replanned = true, Switched = true, Interrupts = finished.Interrupts,
-            Why = $"Planned goal {i + 1} of {list.Parts.Count} from this save.",
+            Why = current.Description,
         };
         p.Rates.Retain(p.Start);
         var next = new Tracked(tracker, p.Rates, p.Key, p.Target, previous.Character, w.Time, report.PlanHours)

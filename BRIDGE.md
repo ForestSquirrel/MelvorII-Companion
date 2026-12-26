@@ -186,6 +186,34 @@ finds start at the handoff. A blocked later item can report
 a route or advance the count while the source stays blocked. A blocked
 first goal or a fully satisfied list leaves any previous tracker alone.
 
+### Shared supplies for a goal list
+
+Set `mergeShared` to true with at least two goals to compare making common
+ingredients first against gathering them as needed. It defaults to false.
+The first run measures the actual supply work for each goal, including
+conversions, net output, leftover batches and protected stock. Explicit
+item targets, outside purchases and goals starting from scratch stay
+separate. Each comparison starts from the same save and puts ingredients
+before the items that need them. If grouping the entire chain fails the
+comparison, the planner can also try just the raw ingredients. Each order
+targets whole copies in the bank. The full run still pays for any remaining
+shortfall.
+
+The optional `merge` result has `applied`, `originalHours`, `groupedHours`
+and a `reason` when keeping the original order. A time is absent if that
+search was unnecessary or blocked. Grouping must finish every goal, take
+at most the original time and require no extra outside items.
+
+When grouping wins, `parts` starts with the shared orders. Each one's
+`sharedFor` lists the original one-based goal numbers. `goalNumber` in
+the timeline and `sequence.position` in Following count all parts including
+these orders. Even a level list submitted as `goal` plus `then` becomes a
+`sequence` when shared orders are added. Following keeps `sharedFor` on
+the corresponding entries. If a new save already satisfies the goals
+that used the ingredients, the tracker can skip obsolete orders and plan
+from current stock. Such entries have `skipped` set to true and retain
+the actual count seen at that point.
+
 ### Next steps for actions and items
 
 Send `{"mode":"actions","skill":"mining","rows":["MelvorBase:Stone"],"count":1000}`
