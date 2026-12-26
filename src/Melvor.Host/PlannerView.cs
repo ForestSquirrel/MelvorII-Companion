@@ -34,7 +34,12 @@ public sealed record PlanSourceDto(string Key, string Name, ObjectRefDto? Skill,
 /// </summary>
 public sealed record PlanRequestDto(IReadOnlyList<PlanGoalDto> Goals, bool AlwaysBestLoadout = false,
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool Overnight = false, bool FightSupplies = true,
-    PlanFarmingDto? Farming = null, bool MergeShared = false, PlanLoadoutDto? Loadout = null);
+    PlanFarmingDto? Farming = null, bool MergeShared = false, PlanLoadoutDto? Loadout = null)
+{
+    internal PlanLists ItemLists() => Whitelist is not { Count: > 0 } && Blacklist is not { Count: > 0 }
+        ? PlanLists.None
+        : new PlanLists((Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
+}
 
 /// <summary>Farming for the plan: compost on every plot that takes it (null: none); plots per category id the plan may use (missing: every unlocked one).</summary>
 public sealed record PlanFarmingDto(string? Compost = null, Dictionary<string, int>? Plots = null);
@@ -193,8 +198,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, _loadoutCache,
             req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, fundFood: fundFood);
-        var lists = new PlanLists((req.Whitelist ?? []).ToHashSet(StringComparer.Ordinal), (req.Blacklist ?? []).ToHashSet(StringComparer.Ordinal));
-        return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), lists);
+        return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), req.ItemLists());
     }
 
     // ActiveHuntingAnimal keeps the chosen trap until it runs out. With auto-swap on, the
@@ -221,7 +225,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// gear, toolbelts and modifiers instead of the save's. Its bank and levels are the plan's to move.
     /// </summary>
     internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null,
-        bool combatResupply = false, bool fundFood = false)
+        bool combatResupply = false, bool fundFood = false, PlanLists? itemsInPlan = null,
+        IReadOnlyDictionary<string, string>? sources = null)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -232,7 +237,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         var bestFor = req.Goals.SelectMany(g => g.BestLoadout ?? []).ToHashSet(StringComparer.Ordinal);
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood);
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood, itemsInPlan, sources);
     }
 
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
@@ -313,6 +318,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// <summary>Potential drops for the picker. Access and yield are checked when the job runs.</summary>
     internal IEnumerable<string> CombatDropItems => DroppedBy().Keys;
 
+    internal IEnumerable<(string Id, bool Open)> DropEnemies(string item) =>
+        DroppedBy().TryGetValue(item, out var ids)
+            ? ids.Where(id => !lk.Locations.IsDungeonOnly(id)).Select(id => (id, sim.Unlocks?.Enemy(id) != Access.Locked))
+            : [];
+
     /// <summary>Fill the current-gear fight cache before the timed world search, with cancellation and progress.</summary>
     internal void PrepareFights(CancellationToken cancel, Action<int, int> progress) =>
         combat.Compute(new CombatRequest(null, null, null, null, null), cancel, progress);
@@ -349,7 +359,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         new(calc.State is { } state ? Signature(state, skills, combat) : "");
 
     private string Signature(PlayerState state, IReadOnlyList<string> skills, bool combat) =>
-        string.Join(",", skills.Order(StringComparer.Ordinal).Select(s => $"{s}={state.Level(s)}")) + (combat ? "|" + CombatSignature(state) : "");
+        string.Join(",", skills.Order(StringComparer.Ordinal).Select(s => $"{s}={state.VirtualLevel(s)}")) + (combat ? "|" + CombatSignature(state) : "");
 
     public bool Cancel(string id) => _job.Cancel(id);
 
@@ -511,7 +521,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     private readonly WorldTraining.Library _training = new();
 
-    internal WorldTraining Training(PlanLoadoutDto? settings) => new(sim, lk.Data, settings, _training);
+    internal WorldTraining Training(PlanLoadoutDto? settings, PlanLists? lists = null) =>
+        new(sim, lk.Data, settings, _training) { Lists = lists ?? PlanLists.None };
 
     internal OptimizeCandidateDto? FightLoadout(string? key, Melvor.Calc.OptimizerCandidate? training = null) =>
         training is not null ? sim.CandidateDto(training) : key is null ? null : _loadoutCache.GetValueOrDefault(key)?.Loadout;
@@ -738,7 +749,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         System.Collections.Concurrent.ConcurrentDictionary<string, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)?> loadoutCache,
         bool alwaysBest, IReadOnlyDictionary<string, Dictionary<string, (string Item, int Quantity)>> belts, PassiveSetup setup,
         IReadOnlyDictionary<string, double> stock, PlanLoadoutDto loadout, Melvor.Calc.World.WorldSnapshot? world = null, string? observedBonus = null,
-        bool combatResupply = false, bool fundFood = false) : IPlanRates
+        bool combatResupply = false, bool fundFood = false, PlanLists? itemsInPlan = null,
+        IReadOnlyDictionary<string, string>? sources = null) : IPlanRates
     {
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
@@ -771,7 +783,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             string levels = string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
                 .Select(kv => Technique(kv.Key) is { } t ? "t" + Melvor.Core.Saves.MoreProgressReader.TechniqueLevel(kv.Value, t.Cap).ToString(CultureInfo.InvariantCulture)
-                    : Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+                    : Melvor.Core.Saves.ExperienceTable.SkillLevel(kv.Value).ToString(CultureInfo.InvariantCulture)));
             string key = skillKey + "|" + OptionsKey(options) + "|" + levels;
             if (_rows.TryGetValue(key, out var cached)) return cached;
             // Farming and Ranching are passive: one row, every plot (or pasture) the plan may use at once.
@@ -879,7 +891,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         public IReadOnlyList<PlanRecipe> Recipes(string itemId, IReadOnlyDictionary<string, double> xp)
         {
             string key = itemId + "|" + string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
-                .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+                .Select(kv => Melvor.Core.Saves.ExperienceTable.SkillLevel(kv.Value).ToString(CultureInfo.InvariantCulture)));
             if (_recipes.TryGetValue(key, out var cached)) return cached;
             var player = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
             return _recipes[key] = itemId == Melvor.Calc.PrayerRules.Points && world is not null
@@ -932,7 +944,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         private readonly Dictionary<string, IReadOnlyList<CalcRowDto>> _passiveTables = new(StringComparer.Ordinal);
 
         private static string Levels(IReadOnlyDictionary<string, double> xp) => string.Join(",", xp.OrderBy(kv => kv.Key, StringComparer.Ordinal)
-            .Select(kv => Melvor.Core.Saves.ExperienceTable.LevelFromXp(kv.Value).ToString(CultureInfo.InvariantCulture)));
+            .Select(kv => Melvor.Core.Saves.ExperienceTable.SkillLevel(kv.Value).ToString(CultureInfo.InvariantCulture)));
 
         /// <summary>A calculator's rows at the plan's levels with these options (per plot / per animal), cached.</summary>
         private IReadOnlyList<CalcRowDto> PassiveTable(string skillKey, IReadOnlyDictionary<string, string> options, IReadOnlyDictionary<string, double> xp)
@@ -1154,15 +1166,20 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return kinds;
         }
 
-        public IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel)
+        // Apply the chosen enemy before ranking droppers for the gear search.
+        // A specific enemy can be outside the usual shortlist for common loot.
+        private bool SelectedEnemy(string item, string enemy) =>
+            sources?.GetValueOrDefault(item) is not { } choice || choice == Melvor.Calc.World.WorldSources.Enemy(enemy);
+
+        public IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel, Action<string, int, int>? progress = null)
         {
             if (!droppedBy.TryGetValue(itemId, out var enemyIds)) return [];
-            var ids = enemyIds.Where(id => !lk.Locations.IsDungeonOnly(id) && sim.Unlocks?.Enemy(id) != Access.Locked)
+            var ids = enemyIds.Where(id => SelectedEnemy(itemId, id) && !lk.Locations.IsDungeonOnly(id) && sim.Unlocks?.Enemy(id) != Access.Locked)
                 .ToHashSet(StringComparer.Ordinal);
             if (ids.Count == 0) return [];
             var suppliers = combat.TaskEnemies(ids, cancel, prayersOff: true);
             if (_assignments is not null) suppliers = combat.ProjectTasks(suppliers, _assignments, cancel, prayersOff: true);
-            return [.. suppliers.Select(e => CurrentFight(e) with { Name = $"{e.Name} (current gear, prayers off)" })];
+            return LootChoices(itemId, suppliers, progress, cancel, prayersOff: true);
         }
 
         private PlanCombatSource CurrentFight(CombatEnemyRowDto e) => new(e.Id, e.Name, e.Values["kills"] ?? 0,
@@ -1177,12 +1194,10 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             if (!droppedBy.TryGetValue(itemId, out var enemyIds) || !EnsureFights(progress, cancel)) return [];
             var reachable = _fights!.Enemies
-                .Where(e => enemyIds.Contains(e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked).ToList();
-            // "Always best loadout": search the enemies that drop the most of it per kill (a common drop like bones has
-            // dozens of droppers; each search takes seconds).
+                .Where(e => enemyIds.Contains(e.Id) && SelectedEnemy(itemId, e.Id) && (sim.Unlocks?.Enemy(e.Id) ?? Access.Open) != Access.Locked).ToList();
+            if (world is not null && alwaysBest) return LootChoices(itemId, reachable, progress, cancel);
             var searched = alwaysBest
-                ? reachable.OrderByDescending(e => e.Drops.Where(d => d.Item.Id == itemId).Sum(d => d.Chance * d.Quantity))
-                    .Take(AlwaysBestMax).Select(e => e.Id).ToHashSet(StringComparer.Ordinal)
+                ? Droppers(reachable, itemId).Select(e => e.Id).ToHashSet(StringComparer.Ordinal)
                 : [];
             return [.. reachable.Select(e => bestFor.Contains(e.Id) || searched.Contains(e.Id) ? Best(e) : CurrentFight(e))];
 
@@ -1195,6 +1210,44 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 return WithStocked(e, found, key, exclude => sim.BestLoadout(e.Id, progress is null ? null : p => progress("optimizing (bank supplies)", p.Done, p.Total),
                     cancel, exclude: exclude, settings: loadout));
             }
+        }
+
+        // Use the same shortlist in both planners. One common item can drop
+        // from dozens of enemies, and each loadout search can take seconds.
+        private static List<CombatEnemyRowDto> Droppers(IEnumerable<CombatEnemyRowDto> rows, string itemId) =>
+            [.. rows.OrderByDescending(e => e.Drops.Where(d => d.Item.Id == itemId).Sum(d => d.Chance * d.Quantity))
+                .Take(AlwaysBestMax)];
+
+        // A faster kill can still lose on supplies, drop doubling or deaths.
+        // Compare compatible saved gear and the searched setups as separate
+        // rows in the world model, each with its own loot odds and food needs.
+        private IReadOnlyList<PlanCombatSource> LootChoices(string itemId, IReadOnlyList<CombatEnemyRowDto> enemies,
+            Action<string, int, int>? progress, CancellationToken cancel, bool prayersOff = false)
+        {
+            var list = new List<PlanCombatSource>();
+            bool compare = world is not null && alwaysBest;
+            if (!compare || SavedGearAllowed(world!, prayersOff))
+                foreach (var e in enemies)
+                {
+                    var saved = CurrentFight(e);
+                    list.Add(prayersOff ? saved with { Name = $"{e.Name} (current gear, prayers off)" }
+                        : compare ? saved with { Name = $"{e.Name} (current gear)" } : saved);
+                }
+            if (!compare) return list;
+            var picks = Droppers(enemies, itemId);
+            list.AddRange(LoadoutFights(picks, null, null, progress, cancel, null, "kills", 0, loot: true, prayersOff));
+            return list;
+        }
+
+        private bool SavedGearAllowed(Melvor.Calc.World.WorldSnapshot w, bool prayersOff)
+        {
+            if (!prayersOff && loadout.Prayers == "none" && w.Prayers.Count > 0) return false;
+            if (loadout.Imbuement == "none" && w.Spell.Imbuement is not null) return false;
+            var banned = itemsInPlan?.Banned;
+            if (w.Worn.Values.Any(s => s.Item is { } id && banned?.Contains(id) == true)) return false;
+            return !w.Toolbelts.TryGetValue(Melvor.Calc.CombatFight.Entity, out var belt) ||
+                !belt.Values.Any(t => banned?.Contains(t.Item) == true ||
+                    loadout.NonConsumableToolbelt && Melvor.Calc.World.WorldSims.ToolbeltConsumable(lk.Data, t.Item));
         }
 
         private string? _food;
@@ -1228,7 +1281,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         /// <summary>Consumables a run uses (ammo, runes, potions) that the plan's starting stock has for under an hour of it.</summary>
         private HashSet<string> Short(Melvor.Calc.RunSummary run) =>
             run.UsedPerHour.Where(kv => kv.Value > 0 && double.IsFinite(kv.Value) && lk.Data.Get("Item", kv.Key) is not null
-                    && stock.GetValueOrDefault(kv.Key) < kv.Value)
+                    && itemsInPlan?.Free.Contains(kv.Key) != true && stock.GetValueOrDefault(kv.Key) < kv.Value)
                 .Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
 
         /// <summary>
@@ -1307,6 +1360,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 .ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToArray(), StringComparer.Ordinal);
 
         private SimView.TaskSearch? _taskSearch;
+        private SimView.TaskSearch? _prayersOffSearch;
         private sealed record TaskChoice(string Key, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Best,
             (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Faster);
 
@@ -1340,12 +1394,21 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (_assignments is not null && wanted.Count > 1 && _fights is null)
                 candidates = combat.ProjectTasks(candidates.ToList(), _assignments, cancel);
             var picks = WorldFightSearch.Enemies(candidates, damage, minHit, measure);
+            return LoadoutFights(picks, style, stance, progress, cancel, minHit, measure, minPrayerCost);
+        }
+
+        private IReadOnlyList<PlanCombatSource> LoadoutFights(IReadOnlyList<CombatEnemyRowDto> picks, string? style, string? stance,
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost,
+            bool loot = false, bool prayersOff = false)
+        {
             var list = new List<PlanCombatSource>();
             for (int i = 0; i < picks.Count; i++)
             {
                 var e = picks[i];
                 if (sim.Target(e.Id) is not { } target) continue;
-                var gear = _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout, _assignments);
+                var gear = prayersOff
+                    ? _prayersOffSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout with { Prayers = "none" }, _assignments, world?.ReservedBank)
+                    : _taskSearch ??= new SimView.TaskSearch(sim, target.Enemy, target.Area, loadout, _assignments, world?.ReservedBank);
                 string key = $"{e.Id}|{target.Area?.Id}|{style}|{stance}|{minHit}|{gear.Key}";
                 bool spendPrayer = measure == "prayerPoints";
                 if (minPrayerCost > 0) key += $"|prayer|{minPrayerCost}|{spendPrayer}";
@@ -1355,6 +1418,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     cancel.ThrowIfCancellationRequested();
                     // Stock changes between saves. Cache the exact exclusions, then recheck the
                     // bank on each request rather than retaining a stock decision for this enemy.
+                    if (itemsInPlan?.Banned is { Count: > 0 } banned)
+                        exclude = exclude is null ? banned : exclude.Concat(banned).ToHashSet(StringComparer.Ordinal);
                     string k = exclude is null ? key : key + "|omit|" + string.Join(",", exclude.Order(StringComparer.Ordinal));
                     string variant = k + "|rate|" + measure;
                     if (!loadoutCache.TryGetValue(k, out var best) || (measure is not null && !loadoutCache.ContainsKey(variant)))
@@ -1369,7 +1434,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 }
 
                 var direct = Search();
-                var primary = FromRun(e, direct.Best, key);
+                var primary = FromRun(e, direct.Best, direct.Key);
                 var bank = direct.Best is { Run.KillsPerHour: > 0 } normal
                     ? StockedSearch(normal.Run, ex => Search(ex, "bank supplies"), b => b.Best?.Run) : null;
                 if (bank?.Best is { Run.KillsPerHour: > 0 } stocked)
@@ -1380,7 +1445,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 if (bank?.Best is { } available) offered.Add(available.Loadout);
                 AddMeasured(direct);
                 if (bank is not null) AddMeasured(bank);
-                if (combatResupply && direct.Best is { } original)
+                if (!loot && combatResupply && direct.Best is { } original)
                 {
                     PlanCombatSource? Without(IReadOnlySet<string> exclude)
                     {

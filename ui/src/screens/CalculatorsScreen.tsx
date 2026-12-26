@@ -7,7 +7,7 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ToolbeltPopup } from "../components/ToolbeltPopup";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import { formatNumber } from "../lib/format";
+import { formatNumber, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
 import { AddToPlanButton } from "../components/AddToPlanButton";
 import { newGoalId } from "../data/planStore";
 import { Select } from "../components/Select";
@@ -384,6 +384,7 @@ function CalcRowView(props: {
 }) {
   const { r, table, open, best, colCount, itemGives, onToggle } = props;
   const chips = compactRates(r.items);
+  const target = (table.virtualLevel ?? table.level) + 1;
   return (
     <>
       <tr
@@ -439,13 +440,13 @@ function CalcRowView(props: {
         <tr className="calc-breakdown-row">
           <td colSpan={colCount}>
             <div className="calc-plan">
-              <AddToPlanButton
+              {target <= VIRTUAL_CAP && <AddToPlanButton
                 label={`+ Plan: level ${table.name} with this`}
-                title={`A goal to reach level ${Math.min(120, table.level + 1)} in ${table.name} using only this action (change the level in the Planner)`}
+                title={`A goal to reach ${target > SKILL_CAP ? "virtual " : ""}level ${target} in ${table.name} using only this action (change the level in the Planner)`}
                 goals={() => [
-                  { id: newGoalId(), kind: "level", skill: table.skill, target: Math.min(120, table.level + 1), method: "chosen", rows: [r.id] },
+                  { id: newGoalId(), kind: "level", skill: table.skill, target, method: "chosen", rows: [r.id] },
                 ]}
-              />
+              />}
               <AddToPlanButton
                 label="+ Plan: do ×100"
                 title="A goal to do this 100 times (change the count in the Planner)"

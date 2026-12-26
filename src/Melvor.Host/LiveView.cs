@@ -73,8 +73,8 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
                 {
                     int lv = state.Level(kv.Key);
                     double have = state.Xp.GetValueOrDefault(kv.Key);
-                    double toNext = Math.Max(0, ExperienceTable.XpForLevel(lv + 1) - have);
-                    return new LiveSkillXpDto(kv.Key, Skills.Name(kv.Key), Skills.Icon(kv.Key), lv, have, kv.Value, toNext / kv.Value);
+                    return new LiveSkillXpDto(kv.Key, Skills.Name(kv.Key), Skills.Icon(kv.Key), lv, have, kv.Value,
+                        HoursToNext(lv, have, kv.Value));
                 }).ToList();
                 if (row.Risk is "deadly") activityNote = "This fight can kill you at your current gear and food.";
             }
@@ -98,12 +98,7 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         // Time to the next level from this activity's XP rate (combat: per skill, in SkillXp).
         int level = entityId is null ? 0 : state.Level(entityId);
         double xp = entityId is null ? 0 : state.Xp.GetValueOrDefault(entityId);
-        double? hoursToNext = null;
-        if (entityId is not null && entityId != CombatFight.Entity && xpPerHour is { } xph and > 0)
-        {
-            double toNext = ExperienceTable.XpForLevel(level + 1) - xp;
-            hoursToNext = Math.Max(0, toNext) / xph;
-        }
+        double? hoursToNext = entityId is not null && entityId != CombatFight.Entity ? HoursToNext(level, xp, xpPerHour) : null;
 
         return new LiveDto(
             entityId, entityName, StripRes(header.ActiveEntityIcon),
@@ -112,6 +107,9 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
             Loadout(current, entityId), Pets(state, xpRates), activity, Openables(current), skillXp,
             Auroras.Live(lk, current, state, entityId), save?.WrittenAtUtc);
     }
+
+    private static double? HoursToNext(int level, double xp, double? perHour) =>
+        level < ExperienceTable.SkillCap && perHour is > 0 ? Math.Max(0, ExperienceTable.XpForLevel(level + 1) - xp) / perHour : null;
 
     /// <summary>
     /// The calculator row for what the save says the player is doing. Agility is special: the save's
@@ -172,21 +170,17 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
         foreach (var pet in Data.OfType("Pet"))
         {
             bool obtained = state.Pets.Contains(pet.Id);
-            var (triggerEntity, scaleFactor) = TriggerOf(pet.Json);
-
-            // Drop odds per hour for the current activity (the pets of the skills being trained).
-            double? perHour = null;
-            if (!obtained && triggerEntity is not null && scaleFactor > 0
-                && xpRates.TryGetValue(triggerEntity, out var xph) && xph > 0)
-                perHour = xph / scaleFactor;
-
-            // Cumulative odds at the player's current total XP in that skill: P(have) = 1 − e^(−X/SF).
-            double? chanceHave = null, chanceMissing = null;
-            if (triggerEntity is not null && scaleFactor > 0
-                && state.Xp.TryGetValue(triggerEntity, out var totalXp) && totalXp >= 0)
+            var rule = SkillPet.From(pet);
+            double? perHour = null, chanceHave = null, chanceMissing = null;
+            if (rule is not null)
             {
-                chanceMissing = Math.Exp(-totalXp / scaleFactor);
-                chanceHave = 1 - chanceMissing;
+                if (!obtained && xpRates.TryGetValue(rule.Entity, out var xph) && xph > 0)
+                    perHour = rule.ChanceAtXp(xph);
+                if (state.Xp.TryGetValue(rule.Entity, out var totalXp) && totalXp >= 0)
+                {
+                    chanceHave = rule.ChanceAtXp(totalXp);
+                    chanceMissing = rule.MissAtXp(totalXp);
+                }
             }
 
             result.Add(new LivePetDto(pet.Id, pet.DisplayName ?? Skills.Name(pet.Id), pet.Icon, obtained, perHour,
@@ -243,18 +237,6 @@ internal sealed class LiveView(Lookups lk, SaveWatcher? save)
                 bank?.GetValueOrDefault(item.Id) ?? 0, drops));
         }
         return result.OrderByDescending(o => o.Opened).ThenBy(o => o.Name, StringComparer.Ordinal).ToList();
-    }
-
-    /// <summary>The skill entity and scale factor a ChancePerExperience pet listens to, or (null, 0).</summary>
-    private static (string? Entity, double ScaleFactor) TriggerOf(System.Text.Json.JsonElement pet)
-    {
-        if (pet.TryGetProperty("Trigger", out var trig) && trig.ValueKind == System.Text.Json.JsonValueKind.Object
-            && trig.TryGetProperty("Data", out var d) && d.ValueKind == System.Text.Json.JsonValueKind.Object
-            && d.TryGetProperty("Component", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
-            && c.TryGetProperty("Entity", out var e) && e.ValueKind == System.Text.Json.JsonValueKind.String
-            && d.TryGetProperty("ScaleFactor", out var sf) && sf.ValueKind == System.Text.Json.JsonValueKind.Number)
-            return (e.GetString(), sf.GetDouble());
-        return (null, 0);
     }
 
     private string? ResolveEntity(string name, string? icon)

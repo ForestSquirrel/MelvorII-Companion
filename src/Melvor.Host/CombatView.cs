@@ -69,7 +69,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         return Data.OfType("CombatLevel").ToDictionary(l => l.Id, l =>
         {
             string? entity = l.Json.TryGetProperty("Component", out var c) ? ActionCtx.Str(c, "Entity") : null;
-            return entity is not null && xp.TryGetValue(entity, out var v) ? ExperienceTable.LevelFromXp(v) : 99;
+            return entity is not null && xp.TryGetValue(entity, out var v) ? ExperienceTable.SkillLevel(v) : 99;
         }, StringComparer.Ordinal);
     }
 

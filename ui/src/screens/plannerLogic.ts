@@ -1,7 +1,7 @@
 import { createContext } from "react";
 import type { CalcSkill, ItemSummary, PlanGoal, PlanStep, PlanTrackNode, TrainSpot } from "../api/types";
 import { newGoalId, type PlanTab } from "../data/planStore";
-import { formatHours, formatNumber } from "../lib/format";
+import { formatHours, formatNumber, formatLevel, VIRTUAL_CAP } from "../lib/format";
 
 type Lookup = (id: string, type?: "Item" | "Pet") => ItemSummary | undefined;
 
@@ -118,13 +118,13 @@ export function goalTitle(g: PlanGoal, skills: CalcSkill[], lookup: Lookup): str
   const skill = () => skills.find((s) => s.key === g.skill)?.name ?? g.skill ?? "Skill";
   switch (g.kind) {
     case "level":
-      return `${skill()} ${g.target ?? ""}`.trim();
+      return `${skill()} ${g.target ? formatLevel(g.target) : ""}`.trim();
     case "action":
       return `${g.rowName ?? skill()} ×${formatNumber(g.count ?? 0)}`;
     case "item":
       return g.item ? `${lookup(g.item, "Item")?.name ?? idName(g.item)} ×${formatNumber(g.quantity ?? 0)}` : "Get an item";
     case "combat":
-      return `${(g.skills ?? []).map((s) => COMBAT_SHORT[s] ?? idName(s)).join(" / ") || "Combat"} ${g.target ?? ""}`.trim();
+      return `${(g.skills ?? []).map((s) => COMBAT_SHORT[s] ?? idName(s)).join(" / ") || "Combat"} ${g.target ? formatLevel(g.target) : ""}`.trim();
     case "kill":
       return g.label && !g.group ? `${g.label} ×${formatNumber(g.count ?? 0)}` : `Fight ×${formatNumber(g.count ?? 0)}`;
     case "technique":
@@ -185,10 +185,10 @@ export const GOAL_KINDS: [PlanGoal["kind"], string][] = [
 
 /** A new goal of this kind with sensible defaults. */
 export function newGoal(kind: PlanGoal["kind"], skills: CalcSkill[]): PlanGoal {
-  const first = skills[0];
+  const first = kind === "level" ? skills.find((s) => (s.virtualLevel ?? s.level) < VIRTUAL_CAP) ?? skills[0] : skills[0];
   switch (kind) {
     case "level":
-      return { id: newGoalId(), kind, skill: first?.key, target: Math.min(120, (first?.level ?? 1) + 1), method: "selfsufficient" };
+      return { id: newGoalId(), kind, skill: first?.key, target: Math.min(VIRTUAL_CAP, (first?.virtualLevel ?? first?.level ?? 1) + 1), method: "selfsufficient" };
     case "action":
       return { id: newGoalId(), kind, skill: first?.key, count: 100 };
     case "item":

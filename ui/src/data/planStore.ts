@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { JobStatus, PlanGoal, PlanResult, PlanFarming, PlanLoadout, PlanTrack } from "../api/types";
+import { DEFAULT_PLAN_LOADOUT } from "./planLoadout";
+import { defaultLists, loadLists, saveLists, updateLists, type PlanItemLists } from "./planLists";
 import { plannerLayout } from "./plannerLayout";
 
 /**
@@ -122,8 +124,6 @@ function loadFightSupplies(): boolean {
 
 const LOADOUT_KEY = "planner.loadout";
 
-export const DEFAULT_PLAN_LOADOUT: PlanLoadout = { prayers: "search", imbuement: "search", nonConsumableToolbelt: false };
-
 function loadLoadout(): PlanLoadout {
   try {
     const raw = localStorage.getItem(LOADOUT_KEY);
@@ -159,25 +159,6 @@ function loadFarming(): PlanFarming {
     return { compost: typeof p.compost === "string" ? p.compost : undefined, plots: p.plots && typeof p.plots === "object" ? p.plots : undefined };
   } catch {
     return {};
-  }
-}
-
-const LISTS_KEY = "planner.lists";
-/** v2: logs left the whitelist (the old default, every Farming product, had the tree plots' logs). */
-const LISTS_VERSION = 2;
-
-function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
-  try {
-    const raw = localStorage.getItem(LISTS_KEY);
-    if (!raw) return undefined;
-    const p = JSON.parse(raw) as { v?: unknown; whitelist?: unknown; blacklist?: unknown };
-    const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-    let whitelist = ids(p.whitelist);
-    // Lists saved before v2: take the logs off (they come from Woodcutting or the tree plots now).
-    if (typeof p.v !== "number" || p.v < 2) whitelist = whitelist.filter((id) => !/^MelvorBase:\w*Log$/.test(id));
-    return { whitelist, blacklist: ids(p.blacklist) };
-  } catch {
-    return undefined;
   }
 }
 
@@ -296,24 +277,13 @@ let state: PlanState = {
 };
 state = { ...state, meta: withMeta(state.goals, state.meta) };
 
-function saveLists() {
-  try {
-    localStorage.setItem(LISTS_KEY, JSON.stringify({ v: LISTS_VERSION, whitelist: state.whitelist, blacklist: state.blacklist }));
-  } catch {
-    /* kept for this session */
-  }
-}
 // Writes the lists back at once, so a migration (logs off the whitelist) sticks.
-if (storedLists) saveLists();
+if (storedLists) saveLists(state);
 
 /** Replaces the whitelist and/or blacklist (an item is on at most one: adding it to one takes it off the other). */
-export function setLists(patch: { whitelist?: string[]; blacklist?: string[] }) {
-  let whitelist = patch.whitelist ?? state.whitelist;
-  let blacklist = patch.blacklist ?? state.blacklist;
-  if (patch.whitelist) blacklist = blacklist.filter((id) => !whitelist.includes(id));
-  else if (patch.blacklist) whitelist = whitelist.filter((id) => !blacklist.includes(id));
-  set({ whitelist, blacklist, listsReady: true });
-  saveLists();
+export function setLists(patch: Partial<PlanItemLists>) {
+  set({ ...updateLists(state, patch), listsReady: true });
+  saveLists(state);
 }
 
 let seeding: Promise<void> | undefined;
@@ -321,10 +291,9 @@ let seeding: Promise<void> | undefined;
 /** Seeds the lists from the host's defaults the first time (nothing stored yet); no-op afterwards. */
 export function ensureLists(): Promise<void> {
   if (state.listsReady) return Promise.resolve();
-  seeding ??= api
-    .planListDefaults()
-    .then((d) => {
-      if (!state.listsReady) setLists({ whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+  seeding ??= defaultLists()
+    .then((lists) => {
+      if (!state.listsReady) setLists(lists);
     })
     .catch(() => {
       seeding = undefined;
@@ -334,8 +303,7 @@ export function ensureLists(): Promise<void> {
 
 /** Puts both lists back to the host's defaults. */
 export async function resetLists() {
-  const d = await api.planListDefaults();
-  setLists({ whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+  setLists(await defaultLists());
 }
 
 /** Turns "always use the best loadout" on or off (the plan recomputes: the key changes). */

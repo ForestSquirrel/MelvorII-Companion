@@ -134,7 +134,10 @@ public sealed class PlayerState
         Quests = save.ReadQuests();
     }
 
-    public int Level(string skill) => ExperienceTable.LevelFromXp(Xp.GetValueOrDefault(skill));
+    public int Level(string skill) => ExperienceTable.SkillLevel(Xp.GetValueOrDefault(skill));
+
+    /// <summary>For progress toward XP goals only. Use Level for every game requirement and effect.</summary>
+    public int VirtualLevel(string skill) => ExperienceTable.LevelFromXp(Xp.GetValueOrDefault(skill));
 
     /// <summary>All requirements met? null when one can't be checked. IsOr entries form an any-of group.</summary>
     public bool? AllMet(JsonElement requirements)

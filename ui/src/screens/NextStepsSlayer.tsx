@@ -2,7 +2,7 @@ import { iconUrl } from "../api/icons";
 import type { SlayerMeasure, WorldAssignment, WorldAssignments, WorldSlayerPlan, WorldSlayerStatus, WorldStretch } from "../api/types";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
-import { formatNumber } from "../lib/format";
+import { formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
 
 type AssignmentProps = { assignment: WorldAssignment; level: number; coins: number };
 
@@ -23,7 +23,7 @@ export function AssignmentProgress({ assignment: a, level, coins }: AssignmentPr
       </div>
       <div className="next-assignment-account">
         <strong>{formatNumber(coins)} Slayer coins</strong>
-        <div>Slayer {level} · Auto Slayer {a.autoSlayer ? "on" : "off"}</div>
+        <div>Slayer {formatLevel(level)} · Auto Slayer {a.autoSlayer ? "on" : "off"}</div>
       </div>
     </div>
   );
@@ -70,7 +70,7 @@ export function SlayerInputs({ data, assignment, measure, count, onMaster, onMea
       <label className="field field--inline" data-help="next.slayerTarget">
         <span className="field-label">{label}</span>
         <input aria-label={label} className={measure === "coins" ? "input next-target-count" : "input next-num"} type="number" min={1}
-          max={measure === "level" ? 120 : 2147483647} value={count} step={1}
+          max={measure === "level" ? VIRTUAL_CAP : 2147483647} value={count} step={1}
           onChange={(e) => onCount(e.target.value === "" ? "" : Number(e.target.value))} />
       </label>
       {data && assignment && <AssignmentProgress assignment={assignment} level={data.level} coins={data.coins} />}
@@ -79,6 +79,7 @@ export function SlayerInputs({ data, assignment, measure, count, onMaster, onMea
           : !assignment ? "Choose a master with an active assignment." : assignment.locked ? "This enemy is locked. Choose another assignment."
           : measure === "tasks" ? "The current assignment counts as the first. Later assignments come from this master’s draw list."
           : measure === "coins" ? "The target is the balance in your wallet. Spending coins increases what’s left to earn."
+          : Number(count) > SKILL_CAP ? "This virtual Slayer level measures XP. Assignment access and stats stop changing at level 99."
           : "Keep completing this master’s assignments until you reach the target level.")}
       </div>
     </div>
@@ -86,8 +87,9 @@ export function SlayerInputs({ data, assignment, measure, count, onMaster, onMea
 }
 
 export function slayerTitle(s: WorldSlayerStatus) {
+  if (s.measure === "xp") return `${s.assignment.master.name} · ${formatNumber(s.target)} more Slayer XP`;
   const current = s.measure === "level" ? s.level : s.measure === "coins" ? s.coins : s.assignment.completed;
-  const unit = s.measure === "level" ? "Slayer level" : s.measure === "coins" ? "Slayer coins" : "completed assignments";
+  const unit = s.measure === "level" ? s.target > SKILL_CAP ? "Virtual Slayer level" : "Slayer level" : s.measure === "coins" ? "Slayer coins" : "completed assignments";
   return `${s.assignment.master.name} · ${unit} ${formatNumber(current)} / ${formatNumber(s.target)}`;
 }
 

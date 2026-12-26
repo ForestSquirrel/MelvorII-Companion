@@ -387,4 +387,36 @@ public partial class CombatDropTests
         Assert.Equal(0, run.End.Stock("pie"), 8);
         Assert.Equal(7, run.End.Stock("fish"), 8);
     }
+
+    [Fact]
+    public void Loot_rows_keep_the_same_enemy_separate_by_setup_when_the_bank_changes()
+    {
+        var current = Bare with { KillsPerHour = 5, Gives = D(("hide", 10)) };
+        var geared = Bare with
+        {
+            Loadout = "wand", Costs = D(("rune", 30)),
+            Stocked = Bare with { Loadout = "bow", KillsPerHour = 8, Gives = D(("hide", 16)), Costs = D(("arrow", 8)) },
+        };
+        var rates = new Rates(current, geared);
+        var rows = new PlanRatesWorld(rates).Rows(Start(), Key);
+        Assert.Equal([null, "wand", "bow"], rows.Select(x => x.Variant));
+        Assert.All(rows, x => Assert.Equal(x.Variant, x.FightLoadout));
+        Assert.Single(rows.Select(r => r.RowId).Distinct());
+
+        void Check(WorldSnapshot w, string? gear, double hours, string? used = null, double quantity = 0)
+        {
+            var run = Drops(rates, w, 20);
+            Assert.True(run.Reached);
+            var step = Assert.Single(run.Merged());
+            Assert.Equal(gear, step.Variant);
+            Assert.Equal(gear, step.FightLoadout);
+            Assert.Equal(hours, run.Hours, 8);
+            Assert.Equal(20, step.Gives["hide"], 8);
+            if (used is null) Assert.Empty(step.Costs);
+            else Assert.Equal(quantity, step.Costs[used], 8);
+        }
+        Check(Start(), null, 2);
+        Check(Start(("arrow", 30)), "bow", 1.25, "arrow", 10);
+        Check(Start(("arrow", 30), ("rune", 90)), "wand", 1, "rune", 30);
+    }
 }

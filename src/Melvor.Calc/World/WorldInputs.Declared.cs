@@ -70,7 +70,7 @@ public static class DeclaredInputs
     /// <summary>The canonical text of one input's value in a snapshot (derived inputs computed, sections as they are).</summary>
     public static object? ValueOf(WorldSnapshot s, WorldInput input) => input switch
     {
-        WorldInput.Levels => s.Xp.ToDictionary(kv => kv.Key, kv => ExperienceTable.LevelFromXp(kv.Value.Value), StringComparer.Ordinal),
+        WorldInput.Levels => s.Xp.ToDictionary(kv => kv.Key, kv => ExperienceTable.SkillLevel(kv.Value.Value), StringComparer.Ordinal),
         WorldInput.Xp => s.Xp,
         WorldInput.Bank => s.Bank,
         WorldInput.Currencies => s.Currencies,

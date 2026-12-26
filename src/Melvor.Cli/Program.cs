@@ -129,7 +129,7 @@ switch (cmd)
         var skills = new Melvor.Core.Data.Skills(data, index);
         var save = args.Length > 2 ? Melvor.Core.Saves.SaveFile.Load(args[2]) : null;
         var mods = Melvor.Core.Modifiers.PlayerModifiers.Build(data, save);
-        int level = save is null ? 99 : Melvor.Core.Saves.ExperienceTable.LevelFromXp(
+        int level = save is null ? 99 : Melvor.Core.Saves.ExperienceTable.SkillLevel(
             Melvor.Core.Saves.ProgressReader.ReadExperience(save).GetValueOrDefault(Melvor.Calc.Woodcutting.Entity));
         Console.WriteLine($"Woodcutting level {level}; modifier entries {mods.Entries.Count}; not read yet: {string.Join(", ", mods.NotYetRead)}");
         foreach (var g in mods.Guild)
@@ -158,7 +158,7 @@ switch (cmd)
         var save = Melvor.Core.Saves.SaveFile.Load(args[2]);
         var xp = Melvor.Core.Saves.ProgressReader.ReadExperience(save);
         var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, l =>
-            Melvor.Core.Saves.ExperienceTable.LevelFromXp(xp.GetValueOrDefault(l.Json.GetProperty("Component").GetProperty("Entity").GetString()!)));
+            Melvor.Core.Saves.ExperienceTable.SkillLevel(xp.GetValueOrDefault(l.Json.GetProperty("Component").GetProperty("Entity").GetString()!)));
         var eq = Melvor.Core.Saves.EquipmentReader.ReadEquipment(save)!;
         var gear = eq.Slots.Where(x => x.ItemId is not null && !x.IsOccupied).ToDictionary(x => x.SlotId, x => x.ItemId!);
         var stances = Melvor.Core.Saves.MoreProgressReader.ReadSelectedStances(save, data.OfType("WeaponType").Select(o => o.Id).ToHashSet(), data.OfType("AttackStance").Select(o => o.Id).ToHashSet());

@@ -677,6 +677,8 @@ export interface CalcTable {
   name: string;
   icon: IconPath;
   level: number;
+  /** Present above level 99 for Planner XP goals. */
+  virtualLevel?: number;
   modifierCount: number;
   read: string[];
   notYetRead: string[];
@@ -706,6 +708,7 @@ export interface CalcSkill {
   name: string;
   icon: IconPath;
   level: number;
+  virtualLevel?: number;
 }
 
 // ---------- Quests ----------
@@ -737,7 +740,7 @@ export interface LivePet {
   name: string;
   icon?: IconPath;
   obtained: boolean;
-  /** Drop odds per hour for the activity you're doing now (only the matching pet). */
+  /** Estimated chance at one hour of the current XP rate, for a missing pet. */
   chancePerHour?: number;
   /** Cumulative odds at your current total XP in this skill: 1 − e^(−X/ScaleFactor). */
   chanceHave?: number;
@@ -1139,6 +1142,9 @@ export interface SimSetup {
   icon: IconPath;
   level: number;
   xp: number;
+  virtualLevel: number;
+  /** Combat skill XP levels, including Prayer and Slayer, for training targets. */
+  trainingLevels?: Record<string, number>;
   takesDamage: boolean;
   actions: SimAction[];
   toolbelt: SimSlot[];
@@ -1425,8 +1431,10 @@ export interface JobStatus<T> {
     | "training"
     | "training-screening"
     | "training-simulating"
+    | "hunting"
     | "training-equipment"
     | "training-rechecking"
+    | "loot-gear"
     | "training-done"
     | "optimizing"
     | "searching"
@@ -2010,6 +2018,8 @@ export interface WorldEnemyRequest {
 /** A Next steps question about levels, skilling, combat, or a time budget. */
 export interface WorldPlanRequest {
   mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "item";
+  /** Restrictions on combat loadout searches. Omit for the recommended settings. */
+  loadout?: PlanLoadout;
   /** Any selected row in the named skill contributes to count. */
   rows?: string[];
   /** Set aside the initial bank for this goal and its inputs. */
@@ -2020,6 +2030,16 @@ export interface WorldPlanRequest {
   luck?: LuckLevel;
   /** Inputs cost nothing (a what-if); else they come from the bank. */
   freeInputs?: boolean;
+  /** Unlimited inputs. Does not grant equipment or complete a goal. */
+  whitelist?: string[];
+  /** Excluded inputs and primary products. Overrides freeInputs. */
+  blacklist?: string[];
+  /** Set aside starting bank stock locked in the game. Absent on older plans. */
+  protectLocked?: boolean;
+  /** Units to leave in the bank per item, up to the number held at the start. */
+  keep?: Record<string, number>;
+  /** Item ID to a Planner source key, including supplies nested under the target. */
+  sources?: Record<string, string>;
   /** Advance mode's goals (absent: the generated set). */
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */
@@ -2042,8 +2062,10 @@ export interface WorldPlanRequest {
   /** In item mode quantity means stock, or new receipts from scratch. Drops counts new combat loot. */
   item?: string;
   quantity?: number;
-  /** Consider fighting for missing skilling inputs with the current combat setup. */
+  /** Consider fighting for missing skilling inputs or Prayer supplies. */
   combatSuppliers?: boolean;
+  /** Compare owned gear and the compatible saved setup for direct or supply loot. */
+  alwaysBestLoadout?: boolean;
 }
 
 export type SlayerMeasure = "tasks" | "coins" | "level";
@@ -2072,8 +2094,8 @@ export interface WorldSlayerStatus {
   assignment: WorldAssignment;
   level: number;
   coins: number;
-  measure: SlayerMeasure;
-  /** Lifetime assignments for this master, wallet balance or level. */
+  measure: SlayerMeasure | "xp";
+  /** Lifetime assignments for this master, wallet balance, level or extra Slayer XP for a pet. */
   target: number;
 }
 
@@ -2135,6 +2157,15 @@ export interface WorldPairGoal {
 }
 
 /** A skill a goal can name: skilling skills, then combat ones (trained by fighting at the best training spot). */
+export interface WorldItemSource {
+  key: string;
+  name: string;
+  kind: "row" | "enemy" | "open" | "upgrade" | "shop";
+  itemName?: string;
+  available: boolean;
+  reason?: string;
+}
+
 export interface WorldGoalSkill {
   key: string;
   name: string;
@@ -2169,6 +2200,8 @@ export interface WorldNext {
   untilHours: number;
   /** The event that ends it. */
   until: string;
+  /** Unmet item costs of this upgrade, with the full quantity to have in stock. */
+  neededItems?: PlanQuantity[];
 }
 
 export interface WorldSkillTask {
@@ -2177,8 +2210,11 @@ export interface WorldSkillTask {
   master?: ObjectRef;
   combatItem?: ObjectRef;
   equipItem?: ObjectRef;
+  pet?: ObjectRef;
+  paidLoadout?: PlanLoadout;
   nodeTask?: boolean;
   observationTask?: boolean;
+  journalTask?: boolean;
   key: string;
   skill: ObjectRef;
   category: string;
@@ -2201,6 +2237,8 @@ export interface WorldProduction {
   uncertain: boolean;
   item?: string;
   guild?: WorldSkillTask;
+  /** Time estimates refer to the XP. Only a saved unlock gives credit. */
+  pet?: { chance: number; additionalXp: number; scaleFactor: number; loadout?: PlanLoadout };
 }
 
 export interface WorldProductionStep {
@@ -2209,6 +2247,11 @@ export interface WorldProductionStep {
   techniqueCredit?: PlanQuantity[];
   knowledge?: { from: number; to: number };
   observationChance?: number;
+  hunt?: {
+    fromXp: number; toXp: number; fromLevel: number; toLevel: number;
+    tracks: number; attempts: number; trap?: ObjectRef; requiredTraps: number;
+    found?: ObjectRef; training: boolean;
+  };
   conversion: boolean;
   rolledItem?: ObjectRef;
   main: boolean;
@@ -2260,6 +2303,9 @@ export interface WorldFight {
 
 /** A fight for the goal or a supply. With chancePerKill, target.quantity holds actual stacks on this example route. */
 export interface WorldLoot {
+  loadout?: OptimizeCandidate;
+  prayerBaseCost?: number;
+  prayerActivation?: number;
   chancePerKill?: number;
   minStack?: number;
   maxStack?: number;
@@ -2287,6 +2333,8 @@ export interface WorldAlt {
   hours?: number;
   vsPlanHours?: number;
   detourHours?: number;
+  /** Chance of equipping the item before the level goal ends, when gathering it. */
+  equipChance?: number;
   reason?: string;
 }
 
@@ -2336,6 +2384,10 @@ export interface WorldSkillPlan {
 }
 
 export interface WorldPlanResult {
+  /** Selected source labels from the starting save. */
+  sources?: Record<string, WorldItemSource>;
+  /** Bank copies set aside for this plan, taking the larger of each lock and manual amount. */
+  reservedBank?: Record<string, number>;
   production?: WorldProduction;
   lootForecast?: { samples: number; reachedChance?: number; approximate: boolean; deathChance?: number };
   mode: WorldPlanRequest["mode"];
@@ -2389,6 +2441,13 @@ export interface WorldInterrupt {
 
 /** The tracked plan against the saves. */
 export interface WorldTrack {
+  /** Of the original reserves, how much is still held on the latest save. */
+  reservedBank?: Record<string, number>;
+  /** Position is one-based. Times, expected hours and drift in hours refer to the current goal. */
+  levelList?: {
+    position: number;
+    goals: { skill: string; skillName: string; level: number; targetLevel: number }[];
+  };
   production?: WorldProduction;
   tracking: boolean;
   skill?: string;
@@ -2406,11 +2465,12 @@ export interface WorldTrack {
   combatGoals?: WorldPairGoal[];
   combatStep?: WorldNext;
   combatFight?: WorldFight;
+  combatLoot?: WorldLoot;
   slayer?: WorldSlayerStatus;
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to unlock" | "waiting for sightings" | "needs assignments" | "complete";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

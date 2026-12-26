@@ -202,4 +202,43 @@ public class WorldRatesTests
         world = world.WithToolbelt(thieving, new Dictionary<string, string?> { ["MelvorBase:ThievingTorso"] = "MelvorBase:FireWizardRobes" });
         Assert.True(Row(world, "WizardScholar").Unlocked);
     }
+
+    [GameDataFact]
+    public void Virtual_xp_keeps_real_requirements_combat_stats_modifiers_and_rate_keys_at_99()
+    {
+        var data = TestEnv.Data;
+        var calc = new CalcView(new Lookups(data, TestEnv.Index), null);
+        const string attack = "MelvorBase:Attack";
+        var all = CalcView.SkillKeys.Concat(WorldCombat.Skills).Select(s => s.Entity).Distinct();
+        WorldSnapshot At(int level) => new()
+        {
+            Xp = all.ToImmutableSortedDictionary(id => id, _ => new Flow(ExperienceTable.XpForLevel(level)), StringComparer.Ordinal),
+        };
+        var cap = At(99);
+        var above = At(120);
+        var state = above.State(data);
+        Assert.Equal(120, ExperienceTable.LevelFromXp(state.Xp[attack]));
+        Assert.Equal(99, state.Level(attack));
+        Assert.Equal(99, above.Modifiers(data).LevelOf!(attack));
+        var combat = above.CombatLevels(data);
+        Assert.Equal(6, combat.Count);
+        Assert.All(combat.Values, value => Assert.Equal(99, value));
+        Assert.Equal(DeclaredInputs.Key(cap, [WorldInput.Levels]), DeclaredInputs.Key(above, [WorldInput.Levels]));
+        Assert.NotEqual(DeclaredInputs.Key(cap, [WorldInput.Xp]), DeclaredInputs.Key(above, [WorldInput.Xp]));
+        var requires100 = JsonSerializer.SerializeToElement(new
+        {
+            Type = "MelvorBase:Level", Data = new { Component = new { Entity = attack }, Level = 100 },
+        });
+        Assert.False(state.Check(requires100));
+        Assert.Equal(99, new GuildWork("id", "attack", GuildMeasure.Level, 100) { Subject = attack }.Read(above));
+
+        foreach (var key in new[] { "astrology", "cooking", "thieving", "agility" })
+        {
+            var a = calc.Table(key, None, world: cap)!;
+            var b = calc.Table(key, None, world: above)!;
+            Assert.Equal(99, b.Level);
+            Assert.NotEmpty(a.Rows);
+            Assert.Equal(JsonSerializer.Serialize(a.Rows), JsonSerializer.Serialize(b.Rows));
+        }
+    }
 }

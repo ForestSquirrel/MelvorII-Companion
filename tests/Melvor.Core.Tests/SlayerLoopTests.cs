@@ -588,4 +588,67 @@ public class SlayerLoopTests
         Assert.True(tracker.Complete);
         Assert.Equal(11, tracker.GuildDone);
     }
+
+    [Fact]
+    public void Slayer_pet_restarts_the_same_XP_budget_on_a_miss_and_finishes_on_the_unlock()
+    {
+        var w = Start(30);
+        var pet = new SkillPet("pet", CombatEngine.SlayerEntity, 10);
+        var work = new GuildWork("guild", "slayer", GuildMeasure.Pet, 1) { Pet = pet };
+        var tracker = Tracker(new SlayerGoal(A, SlayerMeasure.Level, work.PetTarget(w, Luck.Default)) { Work = work });
+        Assert.Equal(0.2, tracker.Start(At(w, 0)).PlanHours, 8);
+        var later = w with { Xp = w.Xp.Add(pet.Entity, new Flow(2000)) };
+        Assert.Equal(0.2, tracker.Observe(At(later, 20)).PlanHours, 8);
+        Assert.Equal(2019, tracker.AssignmentGoal!.Target);
+        Assert.Equal(2020, SlayerGoal.Experience(tracker.Run!.End), 8);
+        Assert.Equal(0, tracker.GuildDone);
+        Assert.False(tracker.Complete);
+        var unlocked = later with { Pets = later.Pets.Add(pet.Id) };
+        Assert.Equal(0, tracker.Observe(At(unlocked, 21)).PlanHours);
+        Assert.True(tracker.Complete);
+        Assert.Equal(1, tracker.GuildDone);
+        Assert.Null(tracker.Forecast);
+        Assert.Equal(2000, tracker.AssignmentGoal!.Target);
+    }
+
+    [Fact]
+    public void A_later_limited_sample_keeps_its_full_route_and_never_counts_as_a_miss()
+    {
+        // The first sample draws a locked enemy. The second keeps fighting into the guard.
+        var w = Start(1);
+        var goal = Tasks(30);
+        var loop = Draws(new SlayerEnemy("locked", Area, true), new SlayerEnemy(Enemy, Area)) with { MaxEvents = 1 };
+        var result = SlayerForecast.Solve(w, new Rates(), goal, new SearchOptions { Loop = loop });
+        Assert.True(result.Incomplete);
+        Assert.Equal(1, result.ExampleIndex);
+        Assert.Single(result.Times);
+        Assert.False(result.Reached);
+        Assert.Equal(Stuck.Limit, Assert.IsType<Stuck>(result.Example.Events[^1].Event).Why);
+        var expected = Run(w, goal, loop with { Slayer = loop.Slayer! with { Sample = 1, Samples = 128 } });
+        Assert.NotEmpty(expected.Stretches);
+        Assert.Equal(expected.End.Hash, result.Example.End.Hash);
+        Assert.Equal(expected.Stretches.Select(s => (s.RowId, s.From, s.To)),
+            result.Example.Stretches.Select(s => (s.RowId, s.From, s.To)));
+    }
+
+    [Fact]
+    public void Sampling_without_a_timeline_preserves_each_draw_supply_and_final_state()
+    {
+        var w = Start(2, 1);
+        var goal = new SlayerGoal(A, SlayerMeasure.Level, 2000);
+        var loop = Draws(new SlayerEnemy(Enemy, Area), new SlayerEnemy(Other, "cave")) with { Suppliers = ["cook"] };
+        for (int seed = 0; seed < 16; ++seed)
+        {
+            var options = loop with { Slayer = loop.Slayer! with { Sample = seed, Samples = 16 } };
+            var expected = EventLoop.Run(w, new CookingRates(true), goal.Key, goal, new RunnablePolicy(), options);
+            var runner = new EventLoop.Runner(w, new CookingRates(true), goal.Key, goal, new RunnablePolicy(), options);
+            var (hours, limited) = runner.TimeToGoal();
+            Assert.True(expected.Reached);
+            Assert.Contains(expected.Stretches, s => s.Skill == "cook");
+            Assert.False(limited);
+            Assert.Equal(expected.Hours, hours);
+            Assert.Equal(expected.End.Hash, runner.Result().End.Hash);
+            Assert.Empty(runner.Result().Stretches);
+        }
+    }
 }

@@ -146,7 +146,10 @@ public class StochasticGateTests(ITestOutputHelper output)
         var tree = ForkLoop.Optimize(w, rates, tools, "thieving", goal, new FastestPolicy(), steps, o);
         Assert.Equal(1, tree.TotalProbability, 9);
         var hit = Assert.Single(tree.Leaves, l => l.Path.Any(p => p.Event is RareDrop { Item: item }));
-        double rate = odds.Odds(w, "thieving", stone).DropRate(item, stone.Gives[item]);
+        var table = Assert.IsType<StackDistribution>(odds.StacksFor("thieving", item)!(stone));
+        Assert.Equal(stone.Gives[item], table.Mean * stone.ActionsPerHour, 8);
+        double rate = table.Chance * stone.ActionsPerHour;
+        Assert.Equal(0, odds.Measured);
         Assert.Equal(Poisson.AtLeastChance(1, 3 * rate), hit.Probability, 8);
         var buy = Assert.IsType<SearchStep.Buy>(Assert.Single(hit.Decisions).Step);
         Assert.Contains(item, buy.Upgrade.Items.Keys);

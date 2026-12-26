@@ -20,7 +20,7 @@ public sealed record ActionProgress(double Done = 0, bool Uncertain = false)
     {
         string entity = rates.SkillEntity(skill)!;
         var ids = goal.RowIds!;
-        var start = before.World;
+        var start = before.World.WithAllStock();
         var end = after.World;
         double Delta(string suffix, string? id = null)
         {
@@ -55,7 +55,7 @@ public sealed record ActionProgress(double Done = 0, bool Uncertain = false)
             double stages = skill == "thieving" ? ids.Sum(id => Delta("SuccessfulAction", id)) : double.PositiveInfinity;
             if (stages == 0) return this;
             if (!selected || (first is not null && last is not null && first != last)) return ambiguous;
-            var row = rates.Rows(start, skill).FirstOrDefault(r => r.RowId == (first ?? last) && r.Variant == (first is null ? after.Variant : before.Variant));
+            var row = rates.SavedRates.Rows(start, skill).FirstOrDefault(r => r.RowId == (first ?? last) && r.Variant == (first is null ? after.Variant : before.Variant));
             if (row is not { XpPerHour: > 0, ActionsPerHour: > 0 }) return ambiguous;
             double estimate = Math.Round(xp * row.ActionsPerHour / row.XpPerHour);
             return Add(Math.Min(stages, estimate));

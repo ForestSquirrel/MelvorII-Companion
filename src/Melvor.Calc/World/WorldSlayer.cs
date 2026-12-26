@@ -81,8 +81,8 @@ internal static class WorldSlayer
         // combat skill. Only completed kills pay that XP, including double credit.
         if (goal is WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } || row.Training is not null)
         {
-            int current = ExperienceTable.LevelFromXp(SlayerGoal.Experience(w), Planner.LevelCap);
-            if (current < Planner.LevelCap && ExperienceTable.XpForLevel(current + 1) - SlayerGoal.Experience(w) is var edge && edge > 0 && edge < gap)
+            int current = ExperienceTable.SkillLevel(SlayerGoal.Experience(w));
+            if (current < ExperienceTable.SkillCap && ExperienceTable.XpForLevel(current + 1) - SlayerGoal.Experience(w) is var edge && edge > 0 && edge < gap)
             {
                 level = current + 1;
                 gap = edge;
@@ -197,7 +197,7 @@ internal static class WorldSlayer
         string enemy = "MelvorBase:EnemyTasksCompleted|" + ev.Enemy;
         var old = w.SlayerTasks[ev.Master];
         int ordinal = (int)(w.Statistics.GetValueOrDefault(master) - start.Statistics.GetValueOrDefault(master));
-        int level = ExperienceTable.LevelFromXp(SlayerGoal.Experience(w) - ev.LaterXp, Planner.LevelCap);
+        int level = ExperienceTable.SkillLevel(SlayerGoal.Experience(w) - ev.LaterXp);
         // Outside a Slayer forecast, stop at the last known task. A later observation supplies the actual redraw.
         var (next, auto, locked) = draws?.Draw(old, area, ev.LengthModifier, level, ordinal, focus) ?? (null, false, false);
         var cleared = old with { EnemyId = null, Progress = 0, Length = 0, Extended = false };

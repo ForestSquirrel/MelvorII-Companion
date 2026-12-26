@@ -32,7 +32,7 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
     /// <summary>Time left in the initial comparison window. After it ends, price the full level again.</summary>
     internal double TrainingWindowHours { get; init; }
 
-    /// <summary>The level of a skill entity in <see cref="World"/>.</summary>
+    /// <summary>The planner segment level, including virtual XP targets, for replaying a script.</summary>
     public int Level(string entity) => ExperienceTable.LevelFromXp(World.Xp.TryGetValue(entity, out var f) ? f.Value : 0, Planner.LevelCap);
 }
 
@@ -90,7 +90,8 @@ public sealed class ScriptPolicy(string entity, IReadOnlyList<PlanSegment> segme
 /// rewrite (an upgrade bought, its costs paid) and the <see cref="Hours"/> of detour it needs first (getting what the bank
 /// lacks), during which the activity does not run.
 /// </summary>
-public sealed record WorldAction(string Id, string Label, double Hours, Func<WorldSnapshot, WorldSnapshot> Apply);
+public sealed record WorldAction(string Id, string Label, double Hours, Func<WorldSnapshot, WorldSnapshot> Apply,
+    IReadOnlyDictionary<string, double>? ItemCosts = null);
 
 /// <summary>
 /// What the game does without the player (EVENT_WORLD_MODEL §4.9): keeps the activity it was given, and stops when that
@@ -120,11 +121,11 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         bool enemy = WorldCombat.IsTarget(c.Skill);
         var gather = c.Gather;
         if (!enemy && item is null && gather is null && c.TrainingXp is null)
-            return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList());
+            return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree, c.WholeActions)).ToList());
         // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper
         // for one step. Re-ranking here can spend the coal on arrows and repeat the same switch forever.
         if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
-            || c.World.Stock(kv.Key) > 1e-9 || gather(kv.Key) is not null)) return want;
+            || EventLoop.HasInput(c.World, kv.Key, kv.Value, want.ActionsPerHour, c.WholeActions) || gather(kv.Key) is not null)) return want;
         if (c.TrainingXp is > 0 and { } xp && Training(c, xp) is { } fight) return fight;
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
         // Yield per hour ÷ (1 + Σ input per hour × hours to gather one).
@@ -144,7 +145,8 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             bool ok = true;
             foreach (var (id, perHour) in r.Costs)
             {
-                if (perHour <= 0 || (isFree?.Invoke(id) ?? false) || c.World.Stock(id) > 1e-9) continue;
+                if (perHour <= 0 || (isFree?.Invoke(id) ?? false)
+                    || EventLoop.HasInput(c.World, id, perHour, r.ActionsPerHour, c.WholeActions)) continue;
                 if (gather?.Invoke(id) is { } h) extra += perHour * h;
                 else { ok = false; break; }
             }
@@ -153,8 +155,8 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             if (rate > bestRate + 1e-12 || (best is null && rate > 0)) { best = r; bestRate = rate; }
         }
         // Nothing needs gathering: today's pick among the ready rows (its tie rules).
-        return !enemy && item is null && best is not null && CanRun(best, c.World, isFree)
-            ? Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree)).ToList()) : best;
+        return !enemy && item is null && best is not null && CanRun(best, c.World, isFree, c.WholeActions)
+            ? Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree, c.WholeActions)).ToList()) : best;
     }
 
     // A few arrows in the bank can make a very short switch look attractive.
@@ -197,7 +199,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             if (r.Variant == c.Current?.Variant) { current = r; keep = total; }
             if (total < fastest) { best = r; fastest = total; }
         }
-        return current is not null && keep - fastest <= minTrainingGain && CanRun(current, c.World, isFree) ? current : best;
+        return current is not null && keep - fastest <= minTrainingGain && CanRun(current, c.World, isFree, c.WholeActions) ? current : best;
     }
 
     public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree, bool wholeActions = false) =>

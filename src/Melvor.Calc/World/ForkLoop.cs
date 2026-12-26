@@ -24,6 +24,11 @@ public sealed record ForkOptions
     public int MaxNodes { get; init; } = 5_000;
     /// <summary>Maximum samples for a loot wait. The same sample follows subsequent supply fights.</summary>
     public int CombatSamples { get; init; } = 256;
+    /// <summary>Whole journal routes. Each includes its own supply waits.</summary>
+    public int HuntingSamples { get; init; } = 128;
+    // The parent forecast has already drawn one sample per route. Reuse
+    // its sample index for supply waits instead of multiplying the paths.
+    internal LootRolls? SupplyRolls { get; init; }
     public CancellationToken Cancellation { get; init; }
 
     /// <summary>Items an unlocked activity can drop that would pay the last outstanding unit of an upgrade.</summary>
@@ -222,6 +227,20 @@ public static class ForkLoop
         IActivityPolicy policy, LoopOptions options, ForkOptions fo, ForkChoices? choices, ForkObservation? observed = null, double elapsed = 0)
     {
         var forked = new HashSet<string>(fo.Watch, StringComparer.Ordinal);
+        // An opening equipment order rolls its supplier directly and stops as soon as
+        // the item is available. A second watch would roll the same upgrade again.
+        if (forked.Count > 0 && fo.WatchOnce && options.GatherEquipment && goal is WorldGoal.Xp
+            && HorizonSearch.PendingSteps(policy) is [SearchStep.Buy { IfFound: false } first, ..] steps
+            && Upgrades.Verb(first.Upgrade.Id) == "equip")
+        {
+            forked.ExceptWith(first.Upgrade.Items.Keys);
+            // Once the only scripted action is paid, the default XP policy has no
+            // further equipment decisions. Other gear stays in the ordinary flows.
+            // Retain every other watch when comparing choices or replaying a script.
+            if (choices is null && steps.Skip(1).All(s => s is SearchStep.Default)
+                && HorizonSearch.Fallback(policy) is RunnablePolicy)
+                forked.Clear();
+        }
         var target = goal switch { WorldGoal.Made m => m.Item, ProductGoal p => p.Item, _ => null };
         var stacks = target is null ? null : odds.StacksFor(skillKey, target);
         var equipment = stacks is null ? [] : HorizonSearch.PendingSteps(policy).OfType<SearchStep.Buy>()
@@ -234,7 +253,7 @@ public static class ForkLoop
         // For pure combat loot the underlying rows are unchanged. Reuse the same supplier
         // tables across the search and the percentile comparisons of each opening action.
         var split = forked.Count > 0 ? new ForkedRates(rates, forked) : rates;
-        var root = new EventLoop.Runner(start, split, skillKey, goal, policy, options) { SharedStats = new() };
+        var root = new EventLoop.Runner(start, split, skillKey, goal, policy, options) { SharedStats = new(), Rolls = fo.SupplyRolls };
 
         var leaves = new List<BranchLeaf>();
         var queue = new PriorityQueue<Node, (double, long)>();
@@ -276,14 +295,31 @@ public static class ForkLoop
             if (r.Row is not { } row) return list;
             var removed = (r.Rates as ForkedRates)?.Removed(row);
             if (removed is null && (!fo.Deaths || r.Online)) return list;
-            var o = odds.Odds(r.S, row.Skill ?? skillKey, row);
+            string key = row.Skill ?? skillKey;
+            // A one-off upgrade needs the first paying action. Use the same
+            // per-completion table as a Thieving item goal when available.
+            // Offline death risk still needs the survival simulation.
+            ActivityOdds? measured = null;
+            ActivityOdds Measure() => measured ??= odds.Odds(r.S, key, row);
             if (removed is not null)
                 foreach (var (item, perHour) in removed.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-                    if (o.DropRate(item, perHour) is var lambda and > 0)
-                        list.Add((new RareDrop(item, o.Quantity(item)), lambda, o.Quantity(item)));
+                {
+                    if (fo.WatchOnce && fo.Watch.Contains(item) && row.ActionsPerHour > 0
+                        && odds.StacksFor(key, item)?.Invoke(row) is { } table)
+                    {
+                        double quantity = table.Mean / table.Chance;
+                        list.Add((new RareDrop(item, quantity), row.ActionsPerHour * table.Chance, quantity));
+                    }
+                    else
+                    {
+                        var o = Measure();
+                        if (o.DropRate(item, perHour) is var lambda and > 0)
+                            list.Add((new RareDrop(item, o.Quantity(item)), lambda, o.Quantity(item)));
+                    }
+                }
             // Online a death only restarts the activity at once (no decision changes); in a gap it stops it until the return.
-            if (fo.Deaths && !r.Online && o.DeathTime is null && o.DeathsPerHour > 0 && r.Entity is { } e)
-                list.Add((new Died(row.EnemyId is null ? e : CombatFight.Entity), o.DeathsPerHour, 0));
+            if (fo.Deaths && !r.Online && Measure() is { DeathTime: null, DeathsPerHour: > 0 } risk && r.Entity is { } e)
+                list.Add((new Died(row.EnemyId is null ? e : CombatFight.Entity), risk.DeathsPerHour, 0));
             return list;
         }
 
@@ -578,6 +614,8 @@ public static class ForkLoop
 
         public ForkedRates Without(string item) => new(inner, forked.Where(id => id != item).ToHashSet(StringComparer.Ordinal));
 
+        public IWorldRates EquipmentSources => inner;
+        public IReadOnlyDictionary<string, string>? Sources => inner.Sources;
         public string? SkillEntity(string skillKey) => inner.SkillEntity(skillKey);
         public int TechniqueCap(string techniqueId) => inner.TechniqueCap(techniqueId);
         public string? SkillKey(string entity) => inner.SkillKey(entity);

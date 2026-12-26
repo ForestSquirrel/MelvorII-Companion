@@ -410,6 +410,12 @@ public static class ExperienceTable
     /// <summary>ExperienceComponent caps skill effects at 99. XP and virtual level goals can continue beyond it.</summary>
     public const int SkillCap = 99;
 
+    /// <summary>The companion supports XP targets through this virtual level.</summary>
+    public const int VirtualCap = 120;
+
+    /// <summary>The in-game level used by requirements, modifiers and combat stats.</summary>
+    public static int SkillLevel(double xp) => LevelFromXp(xp, SkillCap);
+
     /// <summary>Read precomputed levels without a lock. Above this range the locked list grows.</summary>
     private const int Precomputed = 200;
     private static readonly double[] Table = Build(Precomputed);
@@ -451,7 +457,7 @@ public static class ExperienceTable
     }
 
     /// <summary>The level of an XP total (at most <paramref name="cap"/>): the highest level whose threshold it reaches.</summary>
-    public static int LevelFromXp(double xp, int cap = 120)
+    public static int LevelFromXp(double xp, int cap = VirtualCap)
     {
         if (cap > Precomputed)
         {

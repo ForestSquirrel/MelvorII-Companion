@@ -32,10 +32,11 @@ internal sealed class SlayerStock(WorldSnapshot start, IWorldRates rates, Slayer
         {
             if (WorldCombat.Entity(key) is not null) return 0;
             foreach (var r in rates.Rows(start, key))
-                if (r.Unlocked && r.Gives.GetValueOrDefault(item) - r.Costs.GetValueOrDefault(item) is var rate and > 0)
+                if (r.Unlocked && r.Gives.GetValueOrDefault(item) - r.Costs.GetValueOrDefault(item) is var rate and > 0 &&
+                    rates.AllowsSource(item, key, r))
                     best = Math.Min(best, 1 / rate);
         }
-        foreach (var recipe in rates.Recipes(item, start))
+        foreach (var recipe in rates.SelectedRecipes(item, start))
         {
             if (!(recipe.Gives.GetValueOrDefault(item) is var yield and > 0)) continue;
             double hours = 0;
@@ -76,7 +77,7 @@ internal sealed class SlayerStock(WorldSnapshot start, IWorldRates rates, Slayer
         double xp = SlayerGoal.Experience(start), coins = SlayerGoal.Balance(start), completed = goal.Completed(start);
         double total = 0;
         // Allow for HP level-ups in the loop's event guard. No other events are needed if the proof succeeds.
-        for (int ordinal = 0; ordinal < options.MaxEvents - Planner.LevelCap; ordinal++)
+        for (int ordinal = 0; ordinal < options.MaxEvents - ExperienceTable.SkillCap; ordinal++)
         {
             cancel.ThrowIfCancellationRequested();
             if (task?.EnemyId is null) return double.PositiveInfinity;
@@ -119,7 +120,7 @@ internal sealed class SlayerStock(WorldSnapshot start, IWorldRates rates, Slayer
                 _ => xp,
             }) >= goal.Target - 1e-9) return total;
 
-            int level = ExperienceTable.LevelFromXp(xp, Planner.LevelCap);
+            int level = ExperienceTable.SkillLevel(xp);
             task = draws.Draw(task, row.FightArea, reward.LengthModifier, level, ordinal, goal.Master).Next;
         }
         return null;

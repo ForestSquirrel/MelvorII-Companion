@@ -89,7 +89,7 @@ internal sealed class ForkChoices(IWorldRates rates, IUpgradeSource upgrades, Se
                 if (expired() || buys.Count >= options.TopUpgrades) break;
                 if (incumbent is SearchStep.Buy b && b.Upgrade.Id == u.Id) continue;
                 if (options.Price(c.World, u) is not { } hours || hours + c.Hours >= options.Loop.HorizonHours) continue;
-                buys.Add(new SearchStep.Buy(u, hours) { Price = options.Price });
+                buys.Add(options.Buy(c.World, u, hours));
             }
         }
         // Interleave the two kinds of choice so that an assortment of gear cannot crowd out switching rows.

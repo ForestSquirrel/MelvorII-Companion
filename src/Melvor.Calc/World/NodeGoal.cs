@@ -100,7 +100,7 @@ public sealed record NodeGoal : StudyGoal
     private Choice? Choose(WorldSnapshot w, List<Path> paths)
     {
         var state = w.State(_data);
-        int level = Math.Min(ExperienceTable.SkillCap, state.Level(Entity));
+        int level = state.Level(Entity);
         var open = new List<(Path Path, double Next, double Counted)>();
         foreach (var p in paths)
         {

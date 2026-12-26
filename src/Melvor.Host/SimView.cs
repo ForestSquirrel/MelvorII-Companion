@@ -28,7 +28,11 @@ public sealed record SimSlotDto(string Id, string Name, int X, int Y, ObjectRefD
 public sealed record SimFoodDto(ObjectRefDto Item, int Healing, long Owned, string? Bonus);
 
 public sealed record SimSetupDto(string Skill, string Name, string Icon, int Level, double Xp, bool TakesDamage,
-    IReadOnlyList<SimActionDto> Actions, IReadOnlyList<SimSlotDto> Toolbelt, ObjectRefDto? SavedFood, IReadOnlyList<SimFoodDto> Foods);
+    IReadOnlyList<SimActionDto> Actions, IReadOnlyList<SimSlotDto> Toolbelt, ObjectRefDto? SavedFood, IReadOnlyList<SimFoodDto> Foods)
+{
+    public int VirtualLevel => ExperienceTable.LevelFromXp(Xp);
+    public IReadOnlyDictionary<string, int>? TrainingLevels { get; init; }
+}
 
 /// <summary>A rare thing an action can give: expected per hour (calculator) and how many times the save has seen it.</summary>
 public sealed record SimTargetDto(string Id, string Name, string? Icon, string Kind, double? PerHour, double? Found, int? InRun = null);

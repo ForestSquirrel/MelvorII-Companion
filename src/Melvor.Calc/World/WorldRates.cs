@@ -15,6 +15,9 @@ public interface IWorldRates
     /// <summary>The skill's rows for the player in <paramref name="world"/>.</summary>
     IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey);
 
+    /// <summary>Rows with the original yields for sourcing an upgrade, even when its drop is watched.</summary>
+    IWorldRates EquipmentSources => this;
+
     /// <summary>Supply fights measured without the prayers that need replenishment.</summary>
     IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) => [];
 
@@ -27,6 +30,15 @@ public interface IWorldRates
     /// <summary>A cancellable search for a fight encountered while sampling future assignments.</summary>
     IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel)
         => TaskRows(world, target);
+
+    /// <summary>Alternative simulated methods also need to check the plan's item restrictions.</summary>
+    PlanLists Lists => PlanLists.None;
+
+    /// <summary>Specific activities, enemies or recipes chosen per item, using the Planner's source keys.</summary>
+    IReadOnlyDictionary<string, string>? Sources => null;
+
+    /// <summary>Observed actions and their actual costs are independent of the plan's item lists.</summary>
+    IWorldRates SavedRates => this;
 
     /// <summary>Replay with the saved bonus, actual food stock and the active animal's trap and bait.</summary>
     IWorldRates ForObservation(string entity, HuntingActivity? hunting = null) => this;
@@ -48,6 +60,27 @@ public interface IWorldRates
     /// and recipe lists? Return null if these also depend on inventory, exact XP or other moving inputs.
     /// </summary>
     string? SupplyLevels(WorldSnapshot world) => null;
+}
+
+/// <summary>
+/// A choice constrains how a particular item is acquired. The same action
+/// can still make other items, and its incidental output always counts.
+/// </summary>
+public static class WorldSources
+{
+    public static string Row(string skill, string id) => $"row:{skill}/{id}";
+    public static string Enemy(string id) => WorldCombat.EnemyPrefix + id;
+
+    public static bool AllowsSource(this IWorldRates rates, string item, string skill, PlanRow row) =>
+        rates.Sources?.GetValueOrDefault(item) is not { } choice ||
+        choice == (row.EnemyId is { } id ? Enemy(id) : Row(skill, row.RowId));
+
+    public static IReadOnlyList<PlanRecipe> SelectedRecipes(this IWorldRates rates, string item, WorldSnapshot w)
+    {
+        if (rates.Sources?.GetValueOrDefault(item) is not { } choice) return rates.Recipes(item, w);
+        if (choice.StartsWith("row:", StringComparison.Ordinal) || WorldCombat.EnemyOf(choice) is not null) return [];
+        return [.. rates.Recipes(item, w).Where(r => r.Key == choice)];
+    }
 }
 
 /// <summary>
@@ -83,16 +116,21 @@ public sealed class PlanRatesWorld(IPlanRates rates, IReadOnlyDictionary<string,
     public IReadOnlyList<PlanFood> Foods() => rates.Foods();
 
     public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) =>
+        PrayerDropRows(item, null, cancel);
+
+    public IReadOnlyList<PlanRow> PrayerDropRows(string item, Action<string, int, int>? progress, CancellationToken cancel) =>
         _prayerDrops.TryGetValue(item, out var rows) ? rows :
-            _prayerDrops[item] = WorldCombat.Fights(rates.PrayerSupplies(item, cancel), item);
+            _prayerDrops[item] = WorldCombat.Fights(rates.PrayerSupplies(item, cancel, progress), item);
 
     public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world) =>
         rates.Recipes(itemId, world.Xp.ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal));
 
+    public IReadOnlyList<PlanRow> DropRows(string item, Action<string, int, int>? progress, CancellationToken cancel) =>
+        _drops.TryGetValue(item, out var rows) ? rows : _drops[item] = WorldCombat.DropRows(rates, item, progress, cancel);
+
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
     {
-        if (WorldCombat.DropOf(skillKey) is { } item)
-            return _drops.TryGetValue(item, out var rows) ? rows : _drops[item] = WorldCombat.DropRows(rates, item);
+        if (WorldCombat.DropOf(skillKey) is { } item) return DropRows(item, null, default);
         if (WorldCombat.EnemyOf(skillKey) is { } enemy) return WorldCombat.EnemyRows(rates, enemy);
         // A task can only be searched through WorldGoal.Combat, with the proper restrictions.
         if (WorldCombat.IsTarget(skillKey)) return [];

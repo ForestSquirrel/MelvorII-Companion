@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { LuckLevel, OptimizeCandidate, WorldPlanRequest, WorldPlanResult } from "../api/types";
+import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
 import { formatNumber } from "../lib/format";
 
 /** The five luck levels in plain words (host WorldView.LuckLabel), most hopeful first. */
@@ -145,7 +146,9 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const saGoal = a.result.slayer?.status;
   const sbGoal = b.result.slayer?.status;
   if (saGoal && sbGoal) {
-    if (ra.masterId !== rb.masterId || saGoal.measure !== sbGoal.measure || saGoal.target !== sbGoal.target)
+    if (saGoal.assignment.master.id !== sbGoal.assignment.master.id)
+      out.push(`The Slayer master changed from ${saGoal.assignment.master.name} to ${sbGoal.assignment.master.name}.`);
+    if (saGoal.measure !== sbGoal.measure || (saGoal.measure !== "xp" && saGoal.target !== sbGoal.target))
       out.push(`The Slayer goals differ (${a.result.skillName} vs ${b.result.skillName}).`);
     const task = (s: typeof saGoal) => `${s.assignment.enemy?.name ?? "No assignment"} (${s.assignment.progress}/${s.assignment.length})`;
     if (task(saGoal) !== task(sbGoal)) out.push(`The assignment changed from ${task(saGoal)} to ${task(sbGoal)}.`);
@@ -182,6 +185,13 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
         out.push(`Task ${index + 1} (${t.skill.name}) changed from ${formatNumber(t.progress)} to ${formatNumber(current.progress)} of ${formatNumber(t.max)}.`);
     }
   }
+  const pa = a.result.production?.pet;
+  const pb = b.result.production?.pet;
+  if (pa && pb && pa.additionalXp !== pb.additionalXp)
+    out.push(`The extra XP for the pet chance changed from ${formatNumber(pa.additionalXp)} to ${formatNumber(pb.additionalXp)}.`);
+  const gearA = loadoutSummary(ra.loadout ?? pa?.loadout ?? DEFAULT_PLAN_LOADOUT);
+  const gearB = loadoutSummary(rb.loadout ?? pb?.loadout ?? DEFAULT_PLAN_LOADOUT);
+  if (gearA !== gearB) out.push(`Combat loadout searches differ (${gearA} vs ${gearB}).`);
   const differentItems = ra.item !== rb.item || ra.quantity !== rb.quantity;
   if (differentItems) {
     const item = (p: NamedPlan) => p.request.item ? `${formatNumber(p.request.quantity ?? 0)} × ${p.result.skillName}` : "none";
@@ -191,22 +201,46 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     a.result.production?.done !== b.result.production?.done) {
     out.push(`Starting stock changed from ${formatNumber(a.result.production?.done ?? 0)} to ${formatNumber(b.result.production?.done ?? 0)}.`);
   }
+  for (const id of new Set([...Object.keys(ra.sources ?? {}), ...Object.keys(rb.sources ?? {})])) {
+    if (ra.sources?.[id] !== rb.sources?.[id]) {
+      const via = (p: NamedPlan) => p.result.sources?.[id]?.name ?? p.request.sources?.[id] ?? "automatic";
+      const name = a.result.sources?.[id]?.itemName ?? b.result.sources?.[id]?.itemName ?? id;
+      out.push(`The source for ${name} changed from ${via(a)} to ${via(b)}.`);
+    }
+  }
+  if (!!ra.protectLocked !== !!rb.protectLocked) out.push(`Only "${ra.protectLocked ? a.name : b.name}" protects locked bank stock.`);
+  const reserves = (r?: Record<string, number>) => JSON.stringify(Object.entries(r ?? {}).sort(([x], [y]) => x.localeCompare(y)));
+  if (reserves(ra.keep) !== reserves(rb.keep)) out.push("The amounts requested to keep in the bank differ.");
+  else if (reserves(a.result.reservedBank) !== reserves(b.result.reservedBank)) out.push("The bank stock set aside for each plan differs.");
+  if (!!ra.alwaysBestLoadout !== !!rb.alwaysBestLoadout) out.push(`Only "${ra.alwaysBestLoadout ? a.name : b.name}" compares owned gear for loot.`);
   if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for items.`);
   const thenText = (r: typeof ra) => (r.then ?? []).map((t) => `${t.skill} ${t.level}`).join(", ") || "none";
   if (thenText(ra) !== thenText(rb)) out.push(`Then: ${thenText(ra)} vs ${thenText(rb)}.`);
+  for (const key of ["whitelist", "blacklist"] as const) {
+    const before = new Set(ra[key]);
+    const after = new Set(rb[key]);
+    if (before.size !== after.size || [...before].some((id) => !after.has(id))) {
+      const label = key === "whitelist" ? "Free inputs" : "Excluded items";
+      out.push(`${label} differ between the two plans.`);
+    }
+  }
   if (!!ra.freeInputs !== !!rb.freeInputs) out.push(`Inputs: ${ra.freeInputs ? "free" : "from the bank"} vs ${rb.freeInputs ? "free" : "from the bank"}.`);
   if (ra.luck !== rb.luck) out.push(`Luck: ${ra.luck ?? "Practical"} vs ${rb.luck ?? "Practical"}.`);
   if (a.result.snapshotTime !== b.result.snapshotTime)
     out.push(`Made from different saves (${new Date(a.result.snapshotTime).toLocaleString()} vs ${new Date(b.result.snapshotTime).toLocaleString()}).`);
   const sa = a.result.stretches;
   const sb = b.result.stretches;
-  const action = (s: typeof sa[number]) => (s.name ?? "idle") + (s.fight?.loadout ? ` · ${fightSetup(s.fight.loadout)}` : "");
+  const setup = (s?: typeof sa[number]) => s?.fight?.loadout ?? s?.loot?.loadout;
+  const action = (s: typeof sa[number]) => {
+    const gear = setup(s);
+    return (s.name ?? "idle") + (gear ? ` · ${fightSetup(gear)}` : "");
+  };
   const i = sa.findIndex((s, k) => sb[k]?.kind !== s.kind || sb[k].rowId !== s.rowId || action(sb[k]) !== action(s)
-    || setupChanges(s.fight?.loadout, sb[k].fight?.loadout).length > 0);
+    || setupChanges(setup(s), setup(sb[k])).length > 0);
   if (i >= 0 || sa.length !== sb.length) {
     const k = i >= 0 ? i : Math.min(sa.length, sb.length);
     const step = (s: typeof sa[number] | undefined) => s ? `${action(s)} at ${hours(s.from)}` : "end of plan";
-    const changes = setupChanges(sa[k]?.fight?.loadout, sb[k]?.fight?.loadout);
+    const changes = setupChanges(setup(sa[k]), setup(sb[k]));
     out.push(`Step ${k + 1} differs (${step(sa[k])} vs ${step(sb[k])}).`);
     if (changes.length) out.push(`Loadout changes for step ${k + 1} include ${changes.join(", ")}.`);
   } else out.push("Same steps in the same order.");
@@ -216,7 +250,11 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   for (const c of b.result.why) if (!wa.has(c.what)) out.push(`Only "${b.name}": ${c.what} (saves ${hours(c.savesHours)}).`);
   if (a.result.mode === b.result.mode && a.result.mode !== "advance" && !differentActions && !differentItems && !!ra.fromScratch === !!rb.fromScratch) {
     const d = (b.result.bestHours ?? NaN) - (a.result.bestHours ?? NaN);
-    if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 3600 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
+    if (pa && b.result.production?.guild?.pet && !pb && b.result.reached && b.result.bestHours === 0)
+      out.push(`${b.result.production.guild.pet.name} is now unlocked.`);
+    else if (pa && pb && Number.isFinite(d))
+      out.push(Math.abs(d) < 1 / 3600 ? "Same time to earn the XP." : `"${d > 0 ? a.name : b.name}" takes ${hours(Math.abs(d))} less to earn the XP.`);
+    else if (Number.isFinite(d)) out.push(Math.abs(d) < 1 / 3600 ? "Same time to the goal." : `"${d > 0 ? a.name : b.name}" is faster by ${hours(Math.abs(d))}.`);
   } else if (a.result.mode === "advance" && b.result.mode === "advance") {
     const refs = (p: NamedPlan) => (p.result.referenceGoals ?? []).map((g) => `${g.skillName} ${g.level}`).sort();
     const left = refs(a), right = refs(b);

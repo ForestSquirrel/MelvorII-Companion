@@ -5,7 +5,7 @@ import type { CalcRow, CalcSkill, PlanGoal, PlanResult, PlanSource, PlanStep, Pl
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
 import { enemyPickerOptions } from "../components/combat/enemyOptions";
-import { ItemPicker } from "../components/PlannerItemPicker";
+import { ItemList, ItemPicker } from "../components/PlannerItemPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { JobProgress } from "../components/combat/JobProgress";
@@ -37,7 +37,7 @@ import {
   GOAL_COLORS,
   type PlanTab,
 } from "../data/planStore";
-import { formatHours, formatNumber } from "../lib/format";
+import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 import { ProgressBar, Quantities } from "./PlannerCommon";
 import { goalTitle, LiveContext, n, pathIndex, planHours, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
 import { PlannerOverview } from "./PlannerOverview";
@@ -269,7 +269,7 @@ function planDrift(result: PlanResult, xp: Record<string, number>): string[] {
   for (const k of result.skills) {
     if (k.xpGained <= 0) continue;
     const end = k.startXp + k.xpGained;
-    if ((xp[k.skill.id] ?? 0) > end + Math.max(1, end * 0.002)) out.push(`${k.skill.name} is past where the plan ends it (level ${k.toLevel})`);
+    if ((xp[k.skill.id] ?? 0) > end + Math.max(1, end * 0.002)) out.push(`${k.skill.name} is past where the plan ends it (level ${formatLevel(k.toLevel)})`);
   }
   return out;
 }
@@ -507,14 +507,15 @@ function TargetStrip({
         const now = !!step && !!live && stepIsNow(step, live, g.spot);
         const item = g.kind === "item" && g.item ? lookup(g.item, "Item") : undefined;
         const have = item ? (live?.bank(item.id) ?? item.owned ?? 0) : undefined;
-        const level = g.kind === "level" ? skills.find((s) => s.key === g.skill)?.level : undefined;
+        const skill = g.kind === "level" ? skills.find((s) => s.key === g.skill) : undefined;
+        const level = skill?.virtualLevel ?? skill?.level;
         const sub =
           g.kind === "note"
             ? "checklist"
             : item && g.quantity
               ? `have ${formatNumber(Math.min(have ?? 0, g.quantity))} of ${formatNumber(g.quantity)}`
               : level !== undefined
-                ? `level ${level} of ${g.target ?? "?"}`
+                ? `${(g.target ?? 0) > SKILL_CAP ? "virtual level" : "level"} ${level} of ${g.target ?? "?"}`
                 : fraction !== undefined
                   ? `${Math.round(fraction * 100)} % done`
                   : step && !done
@@ -610,7 +611,7 @@ function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?:
       {value ? null : <option value="">Skill…</option>}
       {skills.map((s) => (
         <option key={s.key} value={s.key}>
-          {s.name} ({s.level})
+          {s.name} ({formatLevel(s.virtualLevel ?? s.level)})
         </option>
       ))}
     </Select>
@@ -686,8 +687,8 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
       return (
         <>
           <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rows: [] })} />
-          <span>to level</span>
-          <NumberInput value={goal.target} max={120} onChange={(target) => set({ target })} width={52} />
+          <span data-help="planner.levels">{(goal.target ?? 0) > SKILL_CAP ? "to virtual level" : "to level"}</span>
+          <NumberInput value={goal.target} max={VIRTUAL_CAP} onChange={(target) => set({ target })} width={52} />
           <Select value={goal.method ?? "fastest"} data-help="planner.method" onChange={(v) => set({ method: v as PlanGoal["method"] })}>
             <option value="selfsufficient">fastest, counting inputs</option>
             <option value="fastest">fastest XP/h (inputs free)</option>
@@ -745,8 +746,8 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
               </label>
             ))}
           </span>
-          <span>to level</span>
-          <NumberInput value={goal.target} max={120} onChange={(target) => set({ target })} width={52} />
+          <span data-help="planner.levels">{(goal.target ?? 0) > SKILL_CAP ? "to virtual level" : "to level"}</span>
+          <NumberInput value={goal.target} max={VIRTUAL_CAP} onChange={(target) => set({ target })} width={52} />
           {goal.xpPerHour ? (
             <span className="planner-combat-rate" title="XP per hour from the training spot it was added from">
               at {goal.label ?? "a training spot"}{" "}
@@ -981,7 +982,7 @@ function StepView({
             {step.segments.map((s, i) => (
               <tr key={i} className={live?.action === s.row.name ? "planner-seg--now" : undefined} title={live?.action === s.row.name ? "Doing this now" : undefined}>
                 <td className="planner-seg-lv">
-                  {s.fromLevel === s.toLevel ? `Lv ${s.fromLevel}` : `Lv ${s.fromLevel}→${s.toLevel}`}
+                  {s.toLevel > SKILL_CAP ? "Virtual" : "Lv"} {s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel}→${s.toLevel}`}
                 </td>
                 <td>
                   <button type="button" className="planner-link" title="Open in Calculators" onClick={() => onOpenCalc(s.skill, s.row.id)}>
@@ -1054,7 +1055,7 @@ function StepView({
           {step.skills.map((s) => (
             <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
               <ItemIcon icon={s.skill.icon} name={s.skill.name} size={14} />
-              {COMBAT_NAME[s.skill.id] ?? s.skill.name} {s.fromLevel}→{s.toLevel}
+              {COMBAT_NAME[s.skill.id] ?? s.skill.name} {formatLevelRange(s.fromLevel, s.toLevel)}
             </span>
           ))}
         </div>
@@ -1236,38 +1237,6 @@ function ListsDialog({ onClose }: { onClose: () => void }) {
         </footer>
       </div>
     </div>
-  );
-}
-
-function ItemList({ title, hint, ids, onChange }: { title: string; hint: string; ids: string[]; onChange: (ids: string[]) => void }) {
-  const { lookup } = useGameData();
-  const [adding, setAdding] = useState(0);
-  const sorted = useMemo(
-    () => [...ids].sort((a, b) => (lookup(a, "Item")?.name ?? a).localeCompare(lookup(b, "Item")?.name ?? b)),
-    [ids, lookup],
-  );
-  return (
-    <section className="planner-list">
-      <h3>
-        {title} <span className="planner-hint">{ids.length}</span>
-      </h3>
-      <p className="sim-hint">{hint}</p>
-      <ItemPicker key={adding} onChange={(id) => (ids.includes(id) ? undefined : onChange([...ids, id]), setAdding((n) => n + 1))} />
-      <div className="planner-list-items">
-        {sorted.map((id) => {
-          const it = lookup(id, "Item");
-          return (
-            <span key={id} className="planner-list-item">
-              <ItemIcon icon={it?.icon} name={it?.name ?? id} size={16} />
-              {it?.name ?? id}
-              <button type="button" className="btn btn--ghost btn--small" title="Remove from the list" onClick={() => onChange(ids.filter((x) => x !== id))}>
-                ✕
-              </button>
-            </span>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 

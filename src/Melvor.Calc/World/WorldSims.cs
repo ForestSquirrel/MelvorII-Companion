@@ -124,6 +124,16 @@ public static class WorldSims
         return (rates, null);
     }
 
+    internal static (string Name, IReadOnlyList<(string Item, int Qty, double Chance, bool Collectable)> Extras)
+        Species(GameData data, string id)
+    {
+        var sp = data.Get("HuntingAnimalSpecies", id);
+        return (sp?.DisplayName ?? id, sp is not null && sp.Json.TryGetProperty("ExtraProducts", out var ex)
+            ? [.. ex.EnumerateArray().Select(e => (ActionCtx.Str(e, "Item") ?? "", (int)ActionCtx.Num(e, "Quantity"),
+                ActionCtx.Num(e, "Chance"), e.TryGetProperty("IsCollectable", out var ic) && ic.ValueKind == JsonValueKind.True))]
+            : []);
+    }
+
     /// <summary>
     /// A Thieving or Hunting simulator for the snapshot and loadout, with the calculator's expected rates; null for an
     /// unknown key or action.
@@ -139,7 +149,7 @@ public static class WorldSims
         string? activeFood = count > 0 ? foodId : null;
         var (mods, state) = Loadout(data, world, entity, l.Toolbelt, activeFood);
         double xp = state?.Xp.GetValueOrDefault(entity) ?? ExperienceTable.XpForLevel(99);
-        int level = ExperienceTable.LevelFromXp(xp);
+        int level = ExperienceTable.SkillLevel(xp);
         string Name(string id) => data.Get("Item", id)?.DisplayName ?? Skills.Name(id);
 
         switch (key)
@@ -191,7 +201,7 @@ public static class WorldSims
             {
                 if (data.Get("HuntingAnimal", l.Action) is not { } animal) return null;
                 var journal = world?.HuntingJournal() ?? new Dictionary<string, (bool, double)>();
-                var entry = journal.TryGetValue(animal.Id, out var je) ? je : (false, 0.0);
+                var entry = journal.TryGetValue(animal.Id, out var je) ? je : (true, 0.0);
                 var trapType = ActionCtx.Str(animal.Json, "TrapType");
                 var byType = new Dictionary<string, string>();
                 if (l.Trap is { Length: > 0 } t && trapType is not null) byType[trapType] = t;
@@ -211,15 +221,7 @@ public static class WorldSims
                 long Have(string? id) => id is null ? 0 : l.Unlimited ? long.MaxValue / 4 : bank?.GetValueOrDefault(id) ?? 0;
                 var loadout = l;
                 var sim = new HuntingSim((lv, jl, bait, au) => At(lv, jl, bait && l.Bait, au), xp, entry.Item2, st.Trapless ? 0 : Have(st.TrapItem), l.Bait ? Have(st.BaitItem) : 0,
-                    Name, sid =>
-                    {
-                        var sp = data.Get("HuntingAnimalSpecies", sid);
-                        var extras = sp is not null && sp.Json.TryGetProperty("ExtraProducts", out var ex)
-                            ? ex.EnumerateArray().Select(e => (ActionCtx.Str(e, "Item") ?? "", (int)ActionCtx.Num(e, "Quantity"), ActionCtx.Num(e, "Chance"),
-                                e.TryGetProperty("IsCollectable", out var ic) && ic.ValueKind == JsonValueKind.True)).ToList()
-                            : new List<(string, int, double, bool)>();
-                        return (sp?.DisplayName ?? sid, (IReadOnlyList<(string, int, double, bool)>)extras);
-                    }, stop, seed).WithAurora(aurora).WithTools(Tools(data, world, entity, l, mods, animal), slot =>
+                    Name, sid => Species(data, sid), stop, seed).WithAurora(aurora).WithTools(Tools(data, world, entity, l, mods, animal), slot =>
                     {
                         var overrideNow = new Dictionary<string, string?>(loadout.Toolbelt ?? new Dictionary<string, string?>(), StringComparer.Ordinal) { [slot] = null };
                         loadout = loadout with { Toolbelt = overrideNow };

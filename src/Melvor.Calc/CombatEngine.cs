@@ -825,7 +825,7 @@ public sealed class CombatEngine
         return this;
     }
 
-    public int LevelOf(string skill) => ExperienceTable.LevelFromXp(_xpNow?.GetValueOrDefault(skill) ?? 0);
+    public int LevelOf(string skill) => ExperienceTable.SkillLevel(XpOf(skill));
 
     /// <summary>The skill's XP now (with <see cref="WithProgress"/>; 0 without).</summary>
     public double XpOf(string skill) => _xpNow?.GetValueOrDefault(skill) ?? 0;
@@ -839,10 +839,11 @@ public sealed class CombatEngine
         _xpNow[skill] = before + amount;
         int l1 = ExperienceTable.LevelFromXp(before + amount);
         if (l1 == l0) return;
-        Log.Add(new SimLogEntry(Tally.Hours, "level", skill, $"{skill.Replace("MelvorBase:", "")} level {l1}"));
-        if (_levelOfSkill.TryGetValue(skill, out var lvlId))
+        string label = l1 > ExperienceTable.SkillCap ? "virtual level" : "level";
+        Log.Add(new SimLogEntry(Tally.Hours, "level", skill, $"{skill.Replace("MelvorBase:", "")} {label} {l1}"));
+        if (l0 < ExperienceTable.SkillCap && _levelOfSkill.TryGetValue(skill, out var lvlId))
         {
-            _levels[lvlId] = l1;
+            _levels[lvlId] = Math.Min(l1, ExperienceTable.SkillCap);
             _cache.Clear();
             Dirty();
         }

@@ -200,6 +200,23 @@ public class AdvanceSearchTests
         Assert.True(worst < 0.1, $"worst {worst:F3} levels");
     }
 
+    [Fact]
+    public void Generated_goals_stop_at_the_game_cap_and_explicit_goals_still_credit_virtual_xp()
+    {
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>()
+                .Add("S:A", new Flow(EffectiveLevel.Xp(96.5)))
+                .Add("S:B", new Flow(EffectiveLevel.Xp(104))),
+        };
+        var rates = new TwoSkills();
+        var goal = Assert.Single(AdvanceSearch.Goals(world, rates, ["a", "b"]));
+        Assert.Equal("S:A", goal.Entity);
+        Assert.Equal(ExperienceTable.XpForLevel(99), goal.Xp);
+        var custom = new ReferenceGoal("b", "S:B", EffectiveLevel.Xp(105));
+        Assert.Equal((custom.Xp - EffectiveLevel.Xp(104)) / 1000, AdvanceSearch.Estimate(world, rates, custom), 8);
+    }
+
     /// <summary>Two skills, each 100 XP/h; skill B's "big" row (1,000 XP/h) opens at level 10.</summary>
     private sealed class TwoSkills : IWorldRates
     {

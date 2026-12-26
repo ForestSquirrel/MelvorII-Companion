@@ -101,7 +101,7 @@ public sealed class SimOdds(GameData data, double hours = 400, int runs = 4, int
 
     private static string Key(WorldSnapshot world, string skillKey, string entity, PlanRow row)
     {
-        int Lv(string e) => ExperienceTable.LevelFromXp(world.Xp.TryGetValue(e, out var f) ? f.Value : 0);
+        int Lv(string e) => ExperienceTable.SkillLevel(world.Xp.TryGetValue(e, out var f) ? f.Value : 0);
         string belt = world.Toolbelts.TryGetValue(entity, out var b) ? string.Join(",", b.Select(kv => kv.Key + "=" + kv.Value.Item)) : "";
         return string.Join("|", skillKey, row.RowId, row.Variant, Lv(entity), Lv("MelvorBase:Hitpoints"), world.Food.GetValueOrDefault(entity), belt,
             row.XpPerHour.ToString("R", CultureInfo.InvariantCulture), row.ActionsPerHour.ToString("R", CultureInfo.InvariantCulture));

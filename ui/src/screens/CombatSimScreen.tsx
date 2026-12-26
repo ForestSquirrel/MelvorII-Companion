@@ -14,7 +14,7 @@ import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout }
 import type { CombatLoadoutState } from "../data/combatLoadout";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import { formatNumber } from "../lib/format";
+import { formatNumber, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
 import { useCombatResult } from "../data/useCombatResult";
 import { CombatEnemies, CombatStats } from "./CombatEnemies";
 import { CombatTraining } from "./CombatTraining";
@@ -137,6 +137,9 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const [stopKind, setStopKind] = useState<SimStopKind>("hours");
   const [stopValue, setStopValue] = useState<Record<SimStopKind, string>>({ hours: "8", level: "", supplies: "", event: "100" });
   const [levelSkill, setLevelSkill] = useState("");
+  const firstLevel = (setup?.trainingLevels?.[levelSkill] ?? 1) + 1;
+  const targetLevel = Number(stopValue.level);
+  const invalidLevel = stopKind === "level" && (!Number.isInteger(targetLevel) || targetLevel < firstLevel || targetLevel > VIRTUAL_CAP);
   const [stopTarget, setStopTarget] = useState<string>();
   const sim = usePolledJob(SIM_JOB);
   const result = sim.status?.result;
@@ -347,7 +350,8 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                       </option>
                     ))}
                   </Select>{" "}
-                  level <input className="input sim-number sim-number--small" type="number" min={2} max={120} placeholder="80" value={stopValue.level}
+                  {targetLevel > SKILL_CAP ? "virtual level" : "level"}{" "}
+                  <input className="input sim-number sim-number--small" type="number" min={Math.min(firstLevel, VIRTUAL_CAP)} max={VIRTUAL_CAP} placeholder={String(Math.min(Math.max(80, firstLevel), VIRTUAL_CAP))} value={stopValue.level}
                     onChange={(e) => setStopValue((v) => ({ ...v, level: e.target.value }))} />
                 </StopRow>
                 <StopRow kind="supplies" current={stopKind} onPick={setStopKind}>
@@ -369,11 +373,14 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                     Cancel
                   </button>
                 ) : (
-                  <button type="button" className="btn btn--primary sim-run" data-help="csim.simulate" disabled={!actionId || (stopKind === "level" && !stopValue.level)} onClick={run}>
+                  <button type="button" className="btn btn--primary sim-run" data-help="csim.simulate" disabled={!actionId || invalidLevel} onClick={run}>
                     Simulate
                   </button>
                 )}
-                {sim.error ? <p className="sim-error">{sim.error}</p> : null}
+                {invalidLevel ? <p className="sim-hint" data-help="csim.stop">{firstLevel > VIRTUAL_CAP
+                  ? "Already at the highest XP target. Choose another stop condition."
+                  : `Choose a whole level from ${firstLevel} to ${VIRTUAL_CAP}.`}</p>
+                  : sim.error ? <p className="sim-error">{sim.error}</p> : null}
               </section>
             </div>
 
@@ -448,7 +455,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
             ) : tab === "train" ? (
               <CombatTraining
                 job={training}
-                levels={fs?.levels}
+                levels={setup?.trainingLevels ?? fs?.levels}
                 request={() => ({
                   combat: creq,
                   pinned: pinnedKeep(pinned, loadout, equipment, setup.toolbelt, toolbelt, fs, prayerMode, imbMode),

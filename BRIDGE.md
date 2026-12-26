@@ -111,13 +111,14 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node or sighting Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more goals in `then`. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal or skill pet Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
-| `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node and sighting Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
+| `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting and Hunting journal Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
+| `GET /api/world/sources?item=` | [Item sources](#next-steps-item-sources) with stable Planner keys, access and lock reasons for the current save (`WorldItemSource[]`). |
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an action or item goal, an unrestricted kill, damage or evade goal, one skilling or up to two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or the first goal in a list. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an action or item goal, an unrestricted kill, damage or evade goal, one skilling or up to two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or an ordered list of level goals. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -125,6 +126,25 @@ How to handle it:
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
+
+### Skill levels and XP targets
+
+Skill effects, unlocks, combat stats and new level events stop at 99.
+XP keeps accumulating. The companion labels higher XP thresholds as virtual
+levels, up to 120.
+
+- Calculators and simulator setup return the in-game `level`. Calculator
+  summaries and tables add `virtualLevel` above 99. Simulator setup always
+  supplies `virtualLevel`. With a save, combat setup includes `trainingLevels`
+  keyed by skill entity ID for the eight trainable skills.
+- A simulator stop of kind `level` requires a whole number from 2 through
+  120 above the current XP level. It stops on the XP threshold. Results
+  report XP levels in `startLevel` and `endLevel`. Live & Stats omits
+  `hoursToNextLevel` once the in-game level is 99.
+- Next steps suggests goals through 99. Explicit targets, the skill and
+  Slayer pickers, plan `fromLevel` and `targetLevel`, and Following use XP
+  levels. A plan for a virtual level still needs the full XP. A character
+  that has already reached 120 can still plan action counts and items.
 
 ### Next steps for actions and items
 
@@ -194,8 +214,9 @@ remaining catches on Calm Shallows. A task in `GET /api/mastery/{skill}` with
 Planner import still uses `GET /api/plan/mastery-task`.
 
 - `GET /api/world/skill-tasks` lists unfinished tasks from the active skilling
-  Guilds, combat levels, Slayer assignments, Prayer loot, equipment, Astrology nodes and sightings. Each
-  `WorldSkillTask` gives the skill,
+  Guilds, combat levels, Slayer assignments, Prayer loot, equipment,
+  Astrology nodes and sightings, the Hunting journal and active skill pets.
+  Each `WorldSkillTask` gives the skill,
   category, points, label, progress, target (`max`), unit and counting rule.
   For counted activities, `setup` warns that no matching action currently
   earns credit. An upgrade may help. `unavailable` gives a reason the task
@@ -203,7 +224,7 @@ Planner import still uses `GET /api/plan/mastery-task`.
 - `combat` distinguishes the combat subset. A Slayer assignment task fixes
   its `master` and uses the lifetime number of assignments completed for that
   master. For instance, `MelvorBase:SlayerTask10` targets 20 for Kuren. With
-  13 completed, plan seven more. Only a Slayer level task accepts an optional
+  13 completed, plan seven more. Slayer level and pet tasks accept an optional
   `masterId`. By default it uses the open assignment with the fewest kills left.
   If an assignment is needed, the result says so and leaves Following intact.
   A Slayer forecast gives a sampled success chance and one possible route.
@@ -266,6 +287,50 @@ Planner import still uses `GET /api/plan/mastery-task`.
   preservation. Following reports `waiting for sightings` until the
   saved count reaches the target. Each save updates the estimate even
   after the original time has elapsed.
+- `journalTask: true` identifies Hunting journal conditions. The units are
+  `journals` for animals at or above a required journal level, `species` for
+  distinct rare species, `collectables` for unique finds or `catches` for
+  a named species. For example, `MelvorBase:HuntingTask23` needs a Tame
+  Caribou. Read journal XP and the saved statistics for each species or
+  collectable. Selling an item leaves the discovery intact.
+- The job reports phase `hunting` with `done` and `total` routes. The model
+  compares the expected time to the next credit, then simulates surveys,
+  tracking, retries, catches, rewards and spending. Use the best trap owned
+  at the start or the basic trap, and consider trapless when unlocked.
+  Keep starting modifiers and use no bait or timed bonuses. With paid
+  inputs, obtain supplies for each hunt. A route may first train Hunting
+  to open a new animal or Crafting to make a necessary trap.
+- A hunt reports catches in `production.actions`, even zero when tracking
+  earns the last XP. `production.hunt` carries journal XP (`fromXp`, `toXp`),
+  journal levels (`fromLevel`, `toLevel`), `tracks`, `attempts`, the chosen
+  `trap` if any, `requiredTraps` including a possible final preserved trap,
+  the example discovery `found` if any, and `training` for a prerequisite.
+  `production.supplies` and `products` are the actual example amounts.
+  The outer levels and XP rate refer to the skill.
+- `lootForecast.samples` counts whole journal routes. Use 1,024 for named
+  species, 128 or 256 for journal levels and 256 or 512 for other finds.
+  `confidence` reports the chosen percentile, median and empirical chances.
+  The example includes one possible supply order and sequence of finds.
+  `baselineHours` is absent. Following reports `following journal`, checks
+  the new counters and replans from the current save.
+- A task with `pet` uses `unit: "unlock"`. For example,
+  `{"mode":"skilltask","taskId":"MelvorBase:MiningPetTask1"}` plans
+  the XP for a chance at Stanley. `production.guild.pet` describes the
+  pet and `done` is zero until the saved unlock. While planning a wait,
+  `production.pet` gives the requested `chance`, the fresh `additionalXp`
+  and the trigger's `scaleFactor`. For Practical, the target is 23,886,657
+  additional XP for at least 84% by that XP. The bound assumes independent
+  rolls for positive XP gains. It applies to XP earned. Time estimates,
+  confidence and assignment samples refer to earning that XP.
+- A pet has no `targetLevel`. XP can keep increasing above virtual level
+  120. Stop on the unlock even in the middle of a step. Following reports
+  `waiting for pet`, replans a full budget after a miss and drops the
+  forecast when the saved pet unlocks. Slayer accepts a master and returns
+  `slayer.status.measure: "xp"` with the additional XP in `target`.
+  On paid Slayer, Ranged, Magic and Hitpoints pet goals, `paidLoadout`
+  recommends prayers off and reusable combat tools only. An explicit
+  `loadout` overrides that recommendation. `production.pet.loadout`
+  reports the restrictions used for the search.
 - The server derives the goal, skill, eligible rows and amount from the ID and
   the current save. The request accepts `freeInputs`, `combatSuppliers` and
   `luck`. A conflicting goal or count is an error. Reopening a completed task
@@ -288,6 +353,85 @@ Planner import still uses `GET /api/plan/mastery-task`.
   products and other random bonuses. Whole-drop forecasts apply to eligible
   loot as described above.
 
+### Next steps item lists
+
+`whitelist` and `blacklist` are optional arrays of qualified Item IDs.
+Neither list is loaded implicitly. Next steps can copy the Planner lists
+without changing them. The host rejects unknown items and overlapping
+lists before replacing a running job. Named plans retain both lists.
+
+For example, `{"mode":"actions","skill":"smithing","rows":["MelvorBase:SteelBar"],"count":10,"whitelist":["MelvorBase:Coal"]}`
+uses free Coal and still pays for Iron Ore. Material totals include the free
+quantities. Actions and ordinary recipes leave that stock untouched. An
+explicit target still needs actual production or inventory. Equipment orders
+still require the gear and any parts used to assemble it. Currency, shop
+limits and unlocks still apply.
+
+An exclusion rules out actions spending the item and skilling rows whose
+largest output is that item. Incidental drops remain possible. Exclusions
+also restrict recipes, food, combat gear searches and upgrades, even with
+`freeInputs`. Fixed combat sources use the saved setup and are unavailable
+if they consume an excluded input. A Hunting journal plan can use a
+different trap or hunt trapless when unlocked. Following carries the
+lists through later goals, while replay uses the actual saved activities,
+inventory and food.
+
+### Next steps item sources
+
+`GET /api/world/sources?item=MelvorBase%3ACoal` lists the activities,
+recipes and non-dungeon enemies that produce Coal. Each entry has a
+`key`, `name`, `kind`, `available` and an optional `reason` if locked.
+The picker reuses calculator rows from this save. The job still checks
+stock, gear, area access and actual yield.
+
+`sources` on a plan request maps qualified Item IDs to picker keys.
+For example, `{"mode":"actions","skill":"smithing","rows":["MelvorBase:SteelBar"],"count":10,"sources":{"MelvorBase:Coal":"row:mining/MelvorBase:DenseCoal"}}`
+uses Dense Coal when the plan needs to get Coal. Row keys identify the
+activity, so its variants with or without consumables remain available.
+Treat the key as opaque. An Agility route can contain several slashes.
+Other keys include `open:MelvorBase:Geode`, `upgrade:MelvorBase:BankChestKey`,
+`shop:MelvorBase:TanLeather` and `enemy:MelvorBase:MagicCow`.
+
+Each choice applies to direct targets and nested supplies. The plan
+still credits bank stock and incidental products of other work. It
+keeps item list, reserve and combat rules in force. A combat drop goal
+needs an enemy. The search applies that choice before comparing owned
+gear and shortlisting enemies. A missing item or unknown key fails
+validation before replacing a running plan. If the chosen source cannot
+supply an item, the plan reports the obstacle. Clear the entry for
+automatic selection. The result echoes the chosen entries in `sources`
+with `itemName` for display. Named plans keep the keys and reruns
+recheck their availability.
+
+Following processes one save at a time for the active plan. If several
+arrive during a calculation, it next reads the newest one. The report's
+`saves` counts processed updates. A superseded worker cannot replace a
+new plan or restore a stopped plan.
+
+### Next steps bank reserves
+
+`protectLocked` reserves the positive quantities locked in the starting
+bank. The Next steps screen turns it on for new requests. An absent flag
+means off, so older named plans still run with their original bank rules.
+`keep` maps qualified Item IDs to positive whole quantities up to
+2,147,483,647. For example, `{"mode":"actions","skill":"smithing","rows":["MelvorBase:SteelBar"],"count":10,"protectLocked":true,"keep":{"MelvorBase:Coal":500}}`
+leaves the greater of 500 Coal and the locked Coal alone, up to the amount
+in the bank when the plan starts.
+
+Supplies, recipes, food and equipment choices use the remaining stock.
+Worn and stored equipment are separate. A goal to have an item counts
+protected copies too. Starting from scratch still sets aside all initial
+supplies. Free inputs keep their usual meaning. The optional
+`reservedBank` map in the result and in Following shows the quantities
+currently set aside, excluding the additional from-scratch restriction.
+
+Following keeps the original reserve across saves and goal changes. New
+copies above that amount can pay for later steps. If stock falls below
+the reserve, the plan can use none of it until the balance recovers.
+Running a saved plan again reads current quantities and locks. This
+setting guides the planner only. The game can use locked supplies for
+ordinary activities, so replay accounts for the stock it actually spent.
+
 ### Next steps and combat level goals
 
 Send `{"mode":"goal","skill":"ranged","targetLevel":75}` to train Ranged. Other keys are
@@ -295,6 +439,18 @@ Send `{"mode":"goal","skill":"ranged","targetLevel":75}` to train Ranged. Other 
 `"then":[{"skill":"attack","level":76}]` for an ordered list. Each leg starts with the
 previous leg's levels, supplies and known assignments. A Slayer leg can exhaust those
 assignments. Choose `mode: "slayer"` and a master to include future draws.
+
+Set `loadout` to restrict the search for every combat leg, for example
+`{"prayers":"none","imbuement":"none","nonConsumableToolbelt":true}`.
+`"search"` permits an unlocked prayer or imbuement, `"none"` excludes it.
+The toolbelt switch limits the search to items that are never used up.
+These settings apply to a combat goal in a level list or a custom `advance`
+window, to fights, paired fights, Slayer and the corresponding Guild tasks.
+They also apply to combat loot and supplier fights when `alwaysBestLoadout`
+is on. A Prayer level, Prayer pet or a fight requiring active prayers
+rejects `"prayers":"none"`. Named plans keep
+explicit restrictions when rerun. Omitting `loadout` selects the recommended
+settings for the goal, normally both searches on and any owned tool allowed.
 
 The search checks enemies, spells, equipment in the bank and saved loadouts, toolbelts
 and slot requirements against the projected account. A simulated average equipment drop
@@ -319,8 +475,18 @@ The client highlights changes from the preceding fight.
 
 `GET /api/world/track` supplies `combatStep` and, while fighting, `combatFight` for the
 current plan. Following uses actual saved levels to recognize a recommended switch.
-Only the first goal in a list is followed. If that goal is already complete the result
-shows the next unfinished action and leaves any existing tracker alone.
+Following starts with the first unfinished level in an ordered list. When a save
+reaches the active target it also skips any other goals already reached, including
+XP from offline play or another skill’s training. It plans the next one from
+the saved inventory with the original free input, combat supply, loadout and
+luck settings. A fully completed list leaves any active tracker in place.
+
+For a list, `levelList.position` is one-based and `levelList.goals` contains
+`skill`, `skillName`, the current saved `level` and `targetLevel` for every entry.
+`planHours`, `expectedHours` and `aheadHours` refer to the current goal. The
+clock starts again on a handoff while `saves` and `driftEntries` accumulate
+across the list. A blocked later goal can wait for an updated save. Stopping
+Following discards the whole list.
 
 ### Next steps and single-enemy combat goals
 
@@ -457,8 +623,9 @@ hits and evades.
   so earning points between saves does not hide combat spending.
 - With `combatSuppliers: true`, a Prayer level goal or a Guild fight that requires
   active prayers can gather items for burial or Firemaking in combat. For a pair,
-  both tasks must require active prayers. The supplier uses current gear with prayers
-  off and pays for its own food, ammunition and runes without another fight. It earns
+  both tasks must require active prayers. The supplier always disables prayers,
+  including when searching owned gear. It pays for its own food, ammunition
+  and runes without another fight. It earns
   no credit toward those prayer requirements. Its `loot` entries use average drop
   rates and omit `chancePerKill`. Leave this option off to use the bank, recipes
   and skilling alone. Training other combat skills can compare a setup without
@@ -522,7 +689,7 @@ entry appears before the stretch that consumes those supplies.
 
 For example, `{"mode":"drops","item":"MelvorBase:MagicCowhide","quantity":5}` asks for five
 new Magic Cowhides. The quantity must be a positive integer. The plan uses the Planner's
-accessible enemies and the current combat setup. Expected yield, including the cost of
+accessible enemies and defaults to the current combat setup. Expected yield, including the cost of
 resupplying, seeds the search. It compares finish times at the requested `luck` level,
 including the first fights in the comparison table. The result includes `quantity` and
 uses `drop:<item id>` as its `skill`. The tracker subtracts the starting save's
@@ -533,6 +700,23 @@ Set `combatSuppliers: true` to allow fights to supply missing skilling inputs in
 action, item and advance plans. The default is off. `freeInputs` bypasses gathering. Combat can supply a
 recipe ingredient, but its own supplies must come from the bank, recipes or skilling.
 The first request may report phase `fighting` with `done` and `total` enemies.
+
+Set `alwaysBestLoadout: true` to compare owned gear for loot with the
+compatible saved setup. This applies to `drops`, combat-item Guild tasks
+and any supplier fights enabled by `combatSuppliers`. By default these
+fights use the saved setup alone. The optimizer checks up to four accessible
+droppers per item, ranked by average yield per kill. Other enemies still
+offer the saved gear if it meets the restrictions. The job reports phase
+`loot-gear` while searching. A setup can also have an alternative for
+scarce supplies or a faster measured kill. The timing comparison includes
+the food, ammo, runes, Prayer Points and other supplies for each setup.
+
+For a searched fight, `stretches[].loot.loadout` carries the same equipment
+and stance details as `fight.loadout`. An absent loadout means saved gear.
+`loot.prayerBaseCost` and `loot.prayerActivation` describe active prayers.
+Following shows `combatStep` and `combatLoot` while the next step is a loot
+fight with this option on. New saves update the available gear and stock.
+Replay of what the player actually did still uses the saved setup.
 
 When planning whole kills, the current food must cover the next kill. Otherwise the
 planner checks other stocked food and then meals it can make. It orders ingredients
@@ -549,7 +733,7 @@ can include part of a kill at a level or supply boundary. `supplies` (including 
 
 `lootForecast` describes the selected route. Older saved plans may omit it.
 
-- `samples` is 1 for fixed stacks or up to 256 for random loot. Branches with little
+- Outside the Hunting journal, `samples` is 1 for fixed stacks or up to 256 for random loot. Branches with little
   probability can get fewer samples. `approximate` flags a folded branch or a large
   block of kills sampled with a normal approximation.
 - `reachedChance` is the estimated probability of finishing with these supplies. It is
@@ -586,7 +770,7 @@ after the requested window.
   Training progress includes the optional display name `trainingSkill` on the job.
   Skilling-only plans skip these searches. `combatSuppliers` applies to skilling
   inputs and Prayer replenishment. Prayer supply fights use the same average
-  drops and current gear with prayers off as in a level plan, including in Following.
+  drops and gear restrictions as in a level plan, with prayers off even in Following.
 - `bestHours` measures total time saved across the references by the chosen plan.
   `baselineHours` measures the default plan for that same skill. Top-level
   `savedHours` is the difference. Each `referenceGoals[]` entry has its own
@@ -629,9 +813,41 @@ For level goals, `bestHours`, `baselineHours` and `savedHours` compare both rout
 requested luck level. Thieving and Hunting can watch a drop that covers the last missing
 unit for an upgrade. The winning tree supplies `confidence`, including the probability of
 reaching the goal by each quoted time. `stretches` shows one possible timeline, preferring
-the route without drops or deaths for skilling alone. With sampled combat supplies, it
-shows an example near the selected time. First moves follow fixed opening scripts.
-Alternatives with combat loot account for the wait for their own drops.
+the route without drops or deaths for skilling alone. With sampled Thieving or combat
+supplies, it shows an example near the selected time. Each alternative starts with its
+named activity or upgrade and follows the default policy afterwards. The
+comparison replays watched drops and combat supplies at the requested luck
+level. A faster opening can win after the search budget runs out. Following
+then adopts the winning opening and its forecast. For a one-off Thieving
+upgrade the arrival rate uses the whole drop table for the chosen activity,
+including same-area pickpockets. Offline death risk still uses the simulator.
+
+Skilling level and pet goals gather missing equipment through the same
+supply steps as an item goal. `freeInputs` waives activity inputs, including
+those of a supplier. Equipment and the recipes that provide it still need
+the actual items, currency, shop access and remaining purchases. A gear
+order can earn Agility Marks, with technique levels affecting course
+rates. Mark drops use their mean yields. Each leg starts with the supplies
+and XP left by the preceding leg. The route pays for whole actions while
+obtaining gear, credits XP as it goes and stops at the goal even if the
+item has yet to drop. The equipment price used to rank candidates adds
+no time to the actual steps. Gear alternatives include `equipChance`
+from 0 to 1 when gathering is required. This is the chance of equipping
+the gear before the plan ends. `detourHours` is absent for these orders.
+The timeline exposes the materials through `stretches[].production`,
+including when the top-level `production` field is absent. After the gear
+arrives, level training still uses rates and can show fractional actions.
+Following retains the order across saves and checks the updated stock.
+
+When an initial upgrade is priced as a detour, `next.neededItems` lists the unmet
+costs. Each entry has an `item` reference and the full `quantity` to have
+in the bank, including any copies set aside for the plan. For missing gear the `get` instruction includes both getting
+and equipping it. Equipment in stock keeps the `equip` instruction. The
+item shortcut fills the form with `fromScratch` and `freeInputs` off. It
+does not start a job or replace Following. A separate item plan can differ
+from a detour priced at average rates. When the first activity gathers
+gear, the shortcut also lists that gear if the example equips it before
+the XP target. The activity and its stop condition stay visible.
 
 `confidence.responses` lists the first conditional actions. Older saved plans may omit it.
 Each entry gives the source `activity`, `item`, whether it `dropped`, the window end
@@ -647,8 +863,8 @@ and time left. When there is a forecast, `reachedChance` is the probability of r
 the goal. If it falls below the requested luck level, `planHours` is absent and the
 status is `off track`. An outcome can still appear in `responses` if it misses the goal.
 
-Goal lists follow the first goal and estimate the total by adding the individual times
-at the chosen luck level. Later goals start from the example timeline's inventory.
+A list preview estimates total time by adding the individual times at the chosen luck
+level. Each later goal in that preview starts with the example timeline's inventory.
 
 ## Adding / changing an endpoint
 

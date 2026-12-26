@@ -10,7 +10,7 @@ import { RichTooltip } from "../components/RichTooltip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import type { LiveOpenable, LivePet } from "../api/types";
-import { formatHours, formatNumber, formatProbability } from "../lib/format";
+import { formatHours, formatNumber, formatProbability, SKILL_CAP } from "../lib/format";
 import { AstrologySection } from "./AstrologySection";
 import { MasteriesSection } from "./MasteriesSection";
 
@@ -103,12 +103,13 @@ export function LiveScreen({ hostConnected }: { hostConnected: boolean }) {
                     <span className="live-kv" key={k.entity} title={`Level ${k.level} · ${formatNumber(Math.round(k.xp))} XP`}>
                       <ItemIcon icon={k.icon} name={k.name} size={16} />
                       {k.name} {k.level} <strong>{formatNumber(Math.round(k.xpPerHour))} / h</strong>
-                      <span className="live-sub">next {k.hoursToNextLevel != null ? formatHours(k.hoursToNextLevel) : "—"}</span>
+                      <span className="live-sub">{k.level >= SKILL_CAP ? "max level" : k.hoursToNextLevel != null ? `next ${formatHours(k.hoursToNextLevel)}` : "next —"}</span>
                     </span>
                   ))
                 ) : (
                   <span className="live-kv">
-                    Next level <strong>{s.hoursToNextLevel != null ? formatHours(s.hoursToNextLevel) : "—"}</strong>
+                    {s.level >= SKILL_CAP ? <strong>Max level</strong>
+                      : <>Next level <strong>{s.hoursToNextLevel != null ? formatHours(s.hoursToNextLevel) : "—"}</strong></>}
                   </span>
                 )}
                 {s.activityNote ? (
@@ -328,13 +329,13 @@ function PetTile({ pet: p }: { pet: LivePet }) {
         <div className="pet-tile-body">
           <div className="pet-tile-name">{p.name}</div>
           {live ? (
-            <span className="pet-tile-live" title="Drop chance per hour at your current rate">
+            <span className="pet-tile-live" title="Estimated chance in the next hour at your current XP rate">
               <span className="pet-tile-dot" />
-              {(p.chancePerHour! * 100).toPrecision(2)}% / h now
+              {formatProbability(p.chancePerHour!)} in 1 h
             </span>
           ) : null}
           {!p.obtained && p.chanceHave != null ? (
-            <div className="pet-tile-luck" title="Odds you'd have it by now at your total XP in this skill">
+            <div className="pet-tile-luck" title="Estimated chance at your total XP in this skill. Earlier misses leave the same odds on your next roll.">
               <div className="pet-tile-luck-bar">
                 <div className="pet-tile-luck-fill" style={{ width: `${Math.min(100, p.chanceHave * 100)}%` }} />
               </div>

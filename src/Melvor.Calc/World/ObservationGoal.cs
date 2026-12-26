@@ -71,7 +71,7 @@ public sealed record ObservationGoal : StudyGoal
     {
         var state = w.State(_data);
         return Astrology.Calculate(_data, star, w.Modifiers(_data, state),
-            Math.Min(ExperienceTable.SkillCap, state.Level(Entity)), state, _global, wholeTicks: true);
+            state.Level(Entity), state, _global, wholeTicks: true);
     }
 
     public override StudyForecast Forecast(WorldSnapshot start, LuckLevel luck, CancellationToken cancel = default)
@@ -91,7 +91,7 @@ public sealed record ObservationGoal : StudyGoal
             cancel.ThrowIfCancellationRequested();
             var bare = AstrologyUpgrades.WithoutConsumables(_data, route.World);
             var state = bare.State(_data);
-            int level = Math.Min(ExperienceTable.SkillCap, state.Level(Entity));
+            int level = state.Level(Entity);
             var rows = _stars.Where(s => Eligible(s, state)).Select(s => (Star: s, Row: Rate(bare, s))).ToList();
             var best = rows.Where(x => x.Row.Unlocked && x.Row.StudiesPerHour > 0)
                 .Select(x => (x.Star, x.Row, Chance: Chance(x.Row, state))).Where(x => x.Chance > 0)

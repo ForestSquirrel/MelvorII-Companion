@@ -18,7 +18,45 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 {
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Bait =
         new Dictionary<string, IReadOnlyDictionary<string, string>> { ["hunting"] = new Dictionary<string, string> { ["bait"] = "on" } };
-    internal WorldTraining Training { get; } = planner.Training(request.Loadout);
+    internal WorldTraining Training { get; } = planner.Training(request.Loadout, request.ItemLists());
+    public PlanLists Lists => Training.Lists;
+    public IReadOnlyDictionary<string, string>? Sources { get; init; }
+    internal Action<string, int, int>? LootProgress { get; set; }
+    internal bool SearchLoot => request.AlwaysBestLoadout;
+
+    internal void OnSave(WorldSnapshot world)
+    {
+        Training.OnSave(world);
+        if (!SearchLoot) return;
+        // A new save can change owned copies or exhaust the leading setup's
+        // supplies without a level or gear change. Rebuild the input to the
+        // search. Exact gear/assignment matches still use the host's fight cache.
+        _byShape.Clear();
+        _first = world;
+    }
+
+    // Filter the original yields, before a watched drop is stripped out for sampling.
+    // Reuse the filtered table across rollouts. Fights produce incidental loot, so
+    // only their costs, explicit drop targets and selected food are restricted.
+    private readonly ConditionalWeakTable<IReadOnlyList<PlanRow>, List<PlanRow>> _allowed = new();
+
+    private IReadOnlyList<PlanRow> Allowed(IReadOnlyList<PlanRow> rows) =>
+        Lists.Banned.Count == 0 ? rows : _allowed.GetValue(rows, Filter);
+
+    private List<PlanRow> Filter(IReadOnlyList<PlanRow> rows)
+    {
+        var kept = new List<PlanRow>(rows.Count);
+        foreach (var row in rows)
+        {
+            if (row.EnemyId is null ? Lists.Bans(row) : Lists.Banned.Overlaps(row.Costs.Keys)) continue;
+            if (row.Meal?.Item is { } meal && Lists.Banned.Contains(meal)) continue;
+            // Keep the measured HP demand even if the simulator used an excluded
+            // food. The event loop must find a replacement or block the fight.
+            kept.Add(row.Eats is { Food: { } food } need && Lists.Banned.Contains(food)
+                ? row with { Eats = need with { Food = null, FoodItemHp = 0 } } : row);
+        }
+        return kept;
+    }
 
     private sealed class Context(PlanRatesWorld rates)
     {
@@ -40,6 +78,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     /// <summary>Discard what-if contexts and old statistics after a solve or save. Foods and technique caps use the root.</summary>
     internal void Retain(WorldSnapshot current)
     {
+        _actual?.Retain(current);
+        LootProgress = null;
         Training.Progress = null;
         Training.Cancellation = default;
         string shape = _shapes.GetValue(current, RateShape);
@@ -53,46 +93,63 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public string? SkillKey(string entity) => CalcView.SkillKeys.FirstOrDefault(s => s.Entity == entity).Key ?? WorldCombat.Key(entity);
 
-    public IReadOnlyList<PlanFood> Foods() => For(null).Foods();
+    public IReadOnlyList<PlanFood> Foods()
+    {
+        var foods = For(null).Foods();
+        return Lists.Banned.Count == 0 ? foods : [.. foods.Where(f => !Lists.Banned.Contains(f.ItemId))];
+    }
 
     public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) =>
-        For(world).PrayerSupplies(world, item, cancel.CanBeCanceled ? cancel : Training.Cancellation);
+        Lists.Banned.Contains(item) ? [] :
+            Allowed(For(world).PrayerDropRows(item, LootProgress, cancel.CanBeCanceled ? cancel : Training.Cancellation));
 
     // Sampled waits reach the same levels with different XP and inventory. Avoid rebuilding
     // and sorting a full XP dictionary for every ingredient. Costs still use the current bank.
     public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot world)
     {
+        if (Lists.Banned.Contains(itemId)) return [];
         var context = ContextFor(world);
-        return context.Recipes.GetOrAdd((SupplyLevels(world), itemId),
-            static (key, state) => state.Rates.Recipes(key.Item, state.World), (context.Rates, World: world));
+        return context.Recipes.GetOrAdd((SupplyLevels(world), itemId), static (key, state) =>
+        {
+            var recipes = state.Rates.Recipes(key.Item, state.World);
+            return state.Banned.Count == 0 ? recipes : [.. recipes.Where(r => !state.Banned.Overlaps(r.Costs.Keys))];
+        }, (context.Rates, World: world, Lists.Banned));
     }
 
     // Same dependency as PlannerView.Rates.Recipes. WorldSnapshot.Xp is sorted by entity.
     public string SupplyLevels(WorldSnapshot world) => _levels.GetValue(world, static w => string.Join('|', w.Xp.Select(p =>
-        $"{p.Key}/{Melvor.Core.Saves.ExperienceTable.LevelFromXp(p.Value.Value)}")));
+        $"{p.Key}/{Melvor.Core.Saves.ExperienceTable.SkillLevel(p.Value.Value)}")));
 
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
     {
-        if (!WorldCombat.IsTraining(skillKey)) return For(world).Rows(world, skillKey);
+        if (WorldCombat.DropOf(skillKey) is { } drop)
+            return Lists.Banned.Contains(drop) ? [] :
+                Allowed(For(world).DropRows(drop, LootProgress, Training.Cancellation));
+        if (!WorldCombat.IsTraining(skillKey)) return Allowed(For(world).Rows(world, skillKey));
         _first ??= world;
-        return Training.Rows(world, WorldCombat.Entity(skillKey)!, Foods());
+        return Allowed(Training.Rows(world, WorldCombat.Entity(skillKey)!, For(null).Foods()));
     }
 
     public IReadOnlyList<PlanRow> TrainingRows(WorldSnapshot world, string skillKey, string enemy, OptimizerCandidate current) =>
-        Training.Rows(world, WorldCombat.Entity(skillKey)!, Foods(), enemy, current);
+        Allowed(Training.Rows(world, WorldCombat.Entity(skillKey)!, For(null).Foods(), enemy, current));
 
-    public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => For(world).TaskRows(world, target);
+    public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => Allowed(For(world).TaskRows(world, target));
 
     public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
-        For(world).TaskRows(target, progress, cancel);
+        Allowed(For(world).TaskRows(target, progress, cancel));
 
     internal void PrepareTask(WorldSnapshot world, CombatTarget target, Action<string, int, int> progress, CancellationToken cancel) =>
         For(world).TaskRows(target, progress, cancel);
 
+    // A banned row can still be the activity the player actually ran.
+    private WorldPlanRates? _actual;
+    public IWorldRates SavedRates => !SearchLoot && Lists.Banned.Count == 0 && Lists.Free.Count == 0 && Sources is null ? this :
+        _actual ??= new WorldPlanRates(planner, request with { Whitelist = null, Blacklist = null, AlwaysBestLoadout = false });
+
     public IWorldRates ForObservation(string entity, HuntingActivity? hunting = null) =>
-        new WorldPlanRates(planner, request, entity, observedHunt: hunting);
+        new WorldPlanRates(planner, request with { Whitelist = null, Blacklist = null, AlwaysBestLoadout = false }, entity, observedHunt: hunting);
 
     private WorldSnapshot? _first;
 
@@ -110,7 +167,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
             : preferredBait ? Bait : null;
         // Charge the food in either mode. A replay can spend only what is in the bank and
         // recalculates without the bonus on the last serving. A plan can also get supplies.
-        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply, fundFood: observedEntity is null || HasMeal(world)),
+        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply,
+            fundFood: observedEntity is null || HasMeal(world), itemsInPlan: Lists, sources: Sources),
             options: options, skillKeys: CalcView.SkillKeys.Select(s => s.Key));
         return _byShape.GetOrAdd(shape, new Context(rates));
     }

@@ -4,7 +4,7 @@ import { iconUrl } from "../api/icons";
 import type { WorldGoalSkill, WorldRefGoal, WorldRefGoalResult } from "../api/types";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
-import { formatNumber } from "../lib/format";
+import { formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
 
 /** The generated skilling set stays quick. Combat comparisons are opt-in per skill. */
 export function GoalsEditor({ goals, onChange, skills }: {
@@ -20,7 +20,7 @@ export function GoalsEditor({ goals, onChange, skills }: {
   const selected = find(skill);
   const current = selected?.level ?? 1;
   const entry = list.find((g) => g.skill === skill);
-  const target = level ?? entry?.level ?? Math.min(120, current + 5);
+  const target = level ?? entry?.level ?? Math.min(current < SKILL_CAP ? SKILL_CAP : VIRTUAL_CAP, current + 5);
   const add = () => {
     if (!target || target <= current) return;
     const goal = { skill, level: target };
@@ -37,7 +37,7 @@ export function GoalsEditor({ goals, onChange, skills }: {
         <div className="next-goal-chips">
           {list.map((g) => (
             <span key={g.skill} className="planner-level-chip">
-              {find(g.skill)?.name ?? g.skill} {g.level}
+              {find(g.skill)?.name ?? g.skill} {formatLevel(g.level)}
               <button type="button" className="btn btn--ghost btn--small" aria-label={`Remove ${find(g.skill)?.name ?? g.skill}`}
                 onClick={() => onChange(list.filter((other) => other.skill !== g.skill))}>×</button>
             </span>
@@ -47,13 +47,13 @@ export function GoalsEditor({ goals, onChange, skills }: {
       <div className="next-ask-row">
         <Select value={skill} onChange={(v) => { setSkill(String(v)); setLevel(undefined); }} aria-label="Goal skill">
           {skills.filter((s) => !["farming", "ranching", "agility"].includes(s.key)).map((s) => (
-            <option key={s.key} value={s.key}>{`${s.name} (${s.level})${s.combat ? " · combat" : ""}`}</option>
+            <option key={s.key} value={s.key}>{`${s.name} (${formatLevel(s.level)})${s.combat ? " · combat" : ""}`}</option>
           ))}
         </Select>
         <input
           className="input next-num" type="number" aria-label="Reference level"
-          min={Math.min(120, current + 0.1)} step={0.1} max={120} value={target}
-          onChange={(e) => setLevel(e.target.value === "" ? "" : Math.min(120, Math.round(Number(e.target.value) * 10) / 10))}
+          min={Math.min(VIRTUAL_CAP, current + 0.1)} step={0.1} max={VIRTUAL_CAP} value={target}
+          onChange={(e) => setLevel(e.target.value === "" ? "" : Math.min(VIRTUAL_CAP, Math.round(Number(e.target.value) * 10) / 10))}
         />
         <button type="button" className="btn btn--ghost btn--small" onClick={add}
           disabled={!selected || !target || target <= current || target === entry?.level || (!goals && generated.loading)}>
@@ -69,6 +69,7 @@ export function GoalsEditor({ goals, onChange, skills }: {
         {generated.error && !goals ? generated.error : combat
           ? "Each combat skill adds a gear search. A fight can advance several goals at once."
           : "Add combat skills to compare training fights. Clear the list to focus on just your own goals."}
+        {(Number(target) > SKILL_CAP || list.some((g) => g.level > SKILL_CAP)) && " Above 99, virtual levels measure XP only."}
         {list.some((g) => g.skill === "slayer") && " Slayer uses current assignments only."}
       </p>
     </div>
@@ -103,7 +104,7 @@ export function ReferenceSavings({ goals, duration }: { goals: WorldRefGoalResul
         <tbody>
           {goals.map((g) => (
             <tr key={g.skill}>
-              <td><img className="planner-step-icon" src={iconUrl(g.skillIcon)} alt="" /> {g.skillName} {g.level}</td>
+              <td><img className="planner-step-icon" src={iconUrl(g.skillIcon)} alt="" /> {g.skillName} {formatLevel(g.level)}</td>
               {combat && <>
                 <td className="num">{g.creditedXp != null ? formatNumber(Math.round(g.creditedXp)) : "—"}</td>
                 <td className="num">{g.combatXpPerHour ? formatNumber(Math.round(g.combatXpPerHour)) : "—"}</td>

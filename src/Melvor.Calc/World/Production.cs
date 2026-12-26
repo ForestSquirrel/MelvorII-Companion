@@ -16,7 +16,7 @@ public sealed record ProductGoal(string Item, double Quantity, bool Gain = false
     /// <summary>For a Guild trigger the timed part ends when a copy is available. The next save must confirm the equip.</summary>
     public GuildEquipment? Equip { get; init; }
 
-    public double Owned(WorldSnapshot w) => Equip?.Ready(w) == true ? 1 : Math.Max(0, w.Bank.GetValueOrDefault(Item).Value);
+    public double Owned(WorldSnapshot w) => Equip?.Ready(w) == true ? 1 : Math.Max(0, Equip is null ? w.OwnedStock(Item) : w.Stock(Item));
 
     public double Found(WorldSnapshot w) =>
         w.Statistics.GetValueOrDefault(BankEntity + "ItemFound" + WorldSnapshot.StatisticKeySeparator + Item);

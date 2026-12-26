@@ -57,9 +57,9 @@ public sealed record CalcTableDto(
     string Skill, string Name, string Icon, int Level, int ModifierCount,
     IReadOnlyList<string> Read, IReadOnlyList<string> NotYetRead, IReadOnlyList<string> Notes, IReadOnlyList<string> NotModelled,
     IReadOnlyList<CalcColumnDto> Columns, IReadOnlyList<CalcOptionDto> Options, IReadOnlyList<CalcRowDto> Rows,
-    bool GroupRows = false, SurvivalDto? Survival = null, IReadOnlyList<SimSlotDto>? Toolbelt = null);
+    bool GroupRows = false, SurvivalDto? Survival = null, IReadOnlyList<SimSlotDto>? Toolbelt = null, int? VirtualLevel = null);
 
-public sealed record CalcSkillDto(string Key, string Name, string Icon, int Level);
+public sealed record CalcSkillDto(string Key, string Name, string Icon, int Level, int? VirtualLevel = null);
 
 /// <summary>One calculator row as a way to get items: per-hour gains with the save's modifiers (default options).</summary>
 public sealed record RateEntry(string Skill, string RowId, string Name, bool Unlocked, IReadOnlyDictionary<string, double> Gives);
@@ -213,7 +213,10 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return _rates!.Value.Producers.TryGetValue(itemId, out var list) ? list : [];
     }
 
-    private int Level(PlayerState? state, string entity) => state is null ? 99 : state.Level(entity);
+    private static int Level(PlayerState? state, string entity) => state?.Level(entity) ?? ExperienceTable.SkillCap;
+
+    private static int? VirtualLevel(PlayerState? state, string entity) =>
+        state?.VirtualLevel(entity) is int level && level > ExperienceTable.SkillCap ? level : null;
 
     /// <summary>The player state the calculators use (null without a save), for what-ifs on it.</summary>
     public PlayerState? State => Load().State;
@@ -230,7 +233,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     public IReadOnlyList<CalcSkillDto> List()
     {
         var (_, state) = Load();
-        return Skills.Select(s => new CalcSkillDto(s.Key, Melvor.Core.Data.Skills.Name(s.Entity), Melvor.Core.Data.Skills.Icon(s.Entity), Level(state, s.Entity))).ToList();
+        return Skills.Select(s => new CalcSkillDto(s.Key, Melvor.Core.Data.Skills.Name(s.Entity), Melvor.Core.Data.Skills.Icon(s.Entity),
+            Level(state, s.Entity), VirtualLevel(state, s.Entity))).ToList();
     }
 
     private static ModifierPartDto Part(ModifierPart p) => new(p.Stat, p.Total,
@@ -716,7 +720,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return new CalcTableDto(key, Melvor.Core.Data.Skills.Name(skill.Entity), Melvor.Core.Data.Skills.Icon(skill.Entity), level,
             mods.Entries.Count, PlayerModifiers.Read, mods.NotYetRead, [.. mods.Notes, .. notes], notModelled, cols, opts, rows, groupRows,
             survival is null ? null : new SurvivalDto(survival.MaxHp, survival.Threshold, survival.AutoEatHp, survival.FoodId is null ? null : lk.Ref("Item", survival.FoodId)),
-            requestedRows is null ? ToolbeltSlotsOf?.Invoke(skill.Entity) : null);
+            requestedRows is null ? ToolbeltSlotsOf?.Invoke(skill.Entity) : null, VirtualLevel(state, skill.Entity));
     }
 
     /// <summary>

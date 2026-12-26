@@ -61,7 +61,9 @@ public class FormatTests
         IReadOnlyDictionary<string, (string? Selected, int State, string? Activated)>? prayers = null,
         IReadOnlyDictionary<string, int>? bankItems = null,
         IReadOnlyDictionary<string, string[]>? triggered = null, Guid? character = null, DateTime? timestamp = null,
-        IReadOnlyDictionary<string, (string Component, byte[] Bytes)>? extra = null)
+        IReadOnlyDictionary<string, (string Component, byte[] Bytes)>? extra = null,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, byte[]>>? components = null,
+        IReadOnlySet<string>? locked = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -81,7 +83,7 @@ public class FormatTests
             if (bankItems is not null)
                 foreach (var (id, quantity) in bankItems)
                 {
-                    w.Write(quantity); w.Write(false); w.Write(false); w.Write(id);
+                    w.Write(quantity); w.Write(false); w.Write(locked?.Contains(id) == true); w.Write(id);
                 }
             w.Write("Main"); w.Write(0);                  // label, tags
             if (version < 32) return;
@@ -90,21 +92,12 @@ public class FormatTests
             w.Write(1); w.Write(3); w.Write(false); w.Write(false); w.Write("T:Ore");
             w.Write("Second"); w.Write(1); w.Write(true); w.Write(false); w.Write("T:Tag");
             w.Write(false);                               // no tab icon
+            w.Write(locked?.Count ?? 0);
+            if (locked is not null) foreach (string id in locked) w.Write(id);
         });
         static void WriteItems(BinaryWriter writer, string stat, IReadOnlyDictionary<string, double> counts)
         {
-            // StatisticsComponent.WriteTo writes a region per keyed statistic.
-            byte[] items = Region(w =>
-            {
-                w.Write(counts.Count);
-                foreach (var (item, count) in counts) { w.Write(count); w.Write(item); }
-            });
-            byte[] stats = Region(w =>
-            {
-                w.Write(0); // simple statistics
-                w.Write(1); w.Write(stat); w.Write(items.Length); w.Write(items);
-                w.Write(0); // currency statistics
-            });
+            var stats = KeyedStatistics(stat, counts);
             writer.Write("Statistics"); writer.Write(stats.Length); writer.Write(stats);
         }
         byte[] bankEntity = Region(w =>
@@ -130,12 +123,25 @@ public class FormatTests
             w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
             bool hasCombat = combatLoot is not null || prayers is not null;
-            w.Write((hasCombat ? 2 : 1) + (triggered?.Count ?? 0) + (extra?.Count ?? 0));
+            w.Write((hasCombat ? 2 : 1) + (triggered?.Count ?? 0) + (extra?.Count ?? 0) + (components?.Count ?? 0));
             w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
             if (extra is not null)
                 foreach (var (id, (component, bytes)) in extra)
                 {
                     var entity = Region(e => { e.Write(1); e.Write(component); e.Write(bytes.Length); e.Write(bytes); });
+                    w.Write(id); w.Write(entity.Length); w.Write(entity);
+                }
+            if (components is not null)
+                foreach (var (id, parts) in components)
+                {
+                    var entity = Region(e =>
+                    {
+                        e.Write(parts.Count);
+                        foreach (var (component, bytes) in parts)
+                        {
+                            e.Write(component); e.Write(bytes.Length); e.Write(bytes);
+                        }
+                    });
                     w.Write(id); w.Write(entity.Length); w.Write(entity);
                 }
             if (triggered is not null)
@@ -188,6 +194,41 @@ public class FormatTests
         brotli.Write(raw);
         brotli.Flush(); // like the game: flushed, never disposed, so no end marker
         return outMs.ToArray();
+    }
+
+    internal static byte[] KeyedStatistics(string stat, IReadOnlyDictionary<string, double> counts)
+    {
+        // StatisticsComponent.WriteTo writes a region per keyed statistic.
+        using var items = new MemoryStream();
+        using var i = new BinaryWriter(items);
+        i.Write(counts.Count);
+        foreach (var (item, count) in counts) { i.Write(count); i.Write(item); }
+        using var stats = new MemoryStream();
+        using var w = new BinaryWriter(stats);
+        w.Write(0); // simple statistics
+        w.Write(1); w.Write(stat); w.Write((int)items.Length); w.Write(items.ToArray());
+        w.Write(0); // currency statistics
+        return stats.ToArray();
+    }
+
+    [Fact]
+    public void Bank_locks_respect_mixed_stacks_remembered_items_and_empty_placeholders()
+    {
+        var old = SaveFile.Parse(SaveFile.Decompress(SyntheticSave()));
+        Assert.Equal(12, old.ReadBank(out var original)["T:Ore"]);
+        Assert.Equal(7, original["T:Ore"]);
+        var ids = new HashSet<string> { "T:Gem", "T:Missing", "T:Bar", "T:Wood" };
+        var save = SaveFile.Parse(SaveFile.Decompress(SyntheticSave(version: 34, locked: ids,
+            bankItems: new Dictionary<string, int> { ["T:Wood"] = 20 })));
+        var bank = save.ReadBank(out var locked);
+        Assert.Equal(save.ReadBank(), bank);
+        Assert.Equal(15, bank["T:Ore"]);
+        Assert.Equal(7, locked["T:Ore"]);
+        Assert.Equal(9, locked["T:Bar"]); // persisted item lock, even with no stack flag
+        Assert.Equal(20, locked["T:Wood"]); // stack and persisted locks cover the same units
+        Assert.Equal(3, locked.Count);
+        Assert.DoesNotContain("T:Gem", locked.Keys);
+        Assert.DoesNotContain("T:Missing", locked.Keys);
     }
 
     [Fact]
@@ -462,6 +503,38 @@ public class FormatTests
             {
                 ["MelvorBase:Astrology"] = ("Statistics", stats),
                 ["MelvorBase:Woodcutting"] = ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(8))),
+            });
+    }
+
+    internal static byte[] SyntheticJournal(Guid character, DateTime timestamp, int tameCount, double journalXp, int snares)
+    {
+        const string animal = "MelvorBase:WildCaribou";
+        byte[] counts = Region(w =>
+        {
+            w.Write(2);
+            w.Write(17d); w.Write("MelvorBase:FrostcrownCaribou");
+            w.Write((double)tameCount); w.Write("MelvorBase:TameCaribou");
+        });
+        byte[] stats = Region(w =>
+        {
+            w.Write(0); w.Write(0); w.Write(0); // simple, item and currency statistics
+            w.Write(0); // animal statistics
+            w.Write(1); w.Write("MelvorBase:HuntingAnimalSpeciesTrapped"); w.Write(counts.Length); w.Write(counts);
+        });
+        byte[] journal = Region(w =>
+        {
+            w.Write(1); w.Write(animal); w.Write(9); w.Write(true); w.Write(journalXp);
+            w.Write(71); w.Write(35); // deliberately stale totals, rebuilt on load from keyed counters
+        });
+        return SyntheticSave(version: 34, character: character, timestamp: timestamp,
+            bankItems: new Dictionary<string, int> { ["MelvorBase:BasicSnare"] = snares },
+            components: new Dictionary<string, IReadOnlyDictionary<string, byte[]>>
+            {
+                ["MelvorBase:Hunting"] = new Dictionary<string, byte[]>
+                {
+                    ["Experience"] = BitConverter.GetBytes(ExperienceTable.XpForLevel(85)),
+                    ["Statistics"] = stats, ["Journal"] = journal,
+                },
             });
     }
 }

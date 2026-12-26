@@ -97,7 +97,7 @@ public sealed record Observation(WorldSnapshot World, string? Entity, string? Ro
                 continue;
             if (key == "hunting" && save.ReadHuntingActivity() is { } hunt)
                 return new Observation(world, e, hunt.Animal) { Hunt = hunt };
-            var rows = rates.Rows(world, key);
+            var rows = rates.SavedRates.Rows(world.WithAllStock(), key);
             PlanRow? row;
             if (key == "agility" && save.ReadAgilityCurrentPath() is ({ } course, var path))
                 row = rows.FirstOrDefault(r => r.RowId == $"{course}/{path}") ?? rows.FirstOrDefault(r => r.RowId.StartsWith(course + "/", StringComparison.Ordinal));
@@ -140,6 +140,9 @@ public sealed record ProgressCheck(string Entity, string RowId, TimeSpent Spent,
     {
         if (rates.SkillEntity(skillKey) is not { } entity) return null;
         var spent = SaveClock.Has(to, entity) ? SaveClock.Spent(from, to, entity) : new TimeSpent(Math.Max(0, (to.Time - from.Time).TotalHours), 0);
+        from = from.WithAllStock();
+        to = to.WithAllStock();
+        rates = rates.SavedRates;
         var aurora = ObservedAurora.From(from, entity);
         // Food and bait depend on stock even without an Aurora. Never replay a planned restock.
         if (aurora is not null || skillKey is "agility" or "thieving" or "hunting") rates = rates.ForObservation(entity, hunt);
@@ -299,8 +302,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public double? ProductDone => goal is ProductGoal p && _base is { } current
         ? Math.Min(p.Quantity, p.Current(current.World, Count(current.World))) : null;
     public WorldGoal.Combat? CombatGoal => goal as WorldGoal.Combat;
-    public SlayerGoal? AssignmentGoal => goal as SlayerGoal;
-    public SlayerForecast? Forecast { get; private set; }
+    public SlayerGoal? AssignmentGoal => goal is SlayerGoal && _base is { } current
+        ? (SlayerGoal)Remaining(current.World) : goal as SlayerGoal;
+    public RouteForecast? Forecast { get; private set; }
     public IReadOnlyDictionary<string, double>? PairDone => goal is PairedFights tasks && _base is { } current
         ? tasks.Tasks.ToDictionary(t => t.Target.GoalId, t => PairCount(t, current.World), StringComparer.Ordinal) : null;
     public CombatTarget? CombatTarget => CombatGoal?.Target;
@@ -327,6 +331,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     // to the very first observed save, even across a deviation or a long offline interval.
     private WorldGoal Remaining(WorldSnapshot w) => goal switch
     {
+        // Each miss leaves the same odds. A forecast never grants the pet.
+        WorldGoal.Xp { Work: { Pet: not null } task } x => x with { Total = task.PetTarget(w, _search.Luck) },
+        SlayerGoal { Work: { Pet: not null } task } s => s with { Target = task.PetTarget(w, _search.Luck) },
         WorldGoal.Actions { Work: { } task } a => a with { Count = task.Left(w) },
         ProductGoal { Work: { } task } p => p with { Quantity = task.Left(w) },
         WorldGoal.Made { Work: { } task } m => m with { Quantity = task.Left(w) },
@@ -361,7 +368,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (tree is { LootSamples: > 0 }) _run = tree.ExampleAt(_search.Luck) ?? _run;
         // A fixed-window choice is followed to its reference goal. Its sampled progress
         // in that window cannot be reused as a time-to-goal distribution.
-        else if (tree is null && _search.Odds is not null && _run!.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null))
+        else if (tree is null && _search.Odds is not null &&
+            (_run!.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null) || HasEquipmentRolls))
             Reforecast(null, 0);
     }
 
@@ -371,7 +379,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public SyncReport Start(Observation first)
     {
         Begin(first);
-        if (goal is SlayerGoal or StudyGoal) Replay();
+        if (goal is SlayerGoal or StudyGoal or HuntingGoal) Replay();
         else
         {
             var s = Solve(first.World);
@@ -381,12 +389,12 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     }
 
     /// <summary>Starts from a plan already searched from <paramref name="first"/> (no second search).</summary>
-    public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps, BranchTree? tree = null, SlayerForecast? forecast = null,
+    public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps, BranchTree? tree = null, RouteForecast? forecast = null,
         WorldRun? studyPlan = null)
     {
         Begin(first);
         if (goal is StudyGoal && studyPlan is not null) _run = studyPlan;
-        else if (goal is SlayerGoal && forecast is not null)
+        else if (goal is SlayerGoal or HuntingGoal && forecast is not null)
         {
             Forecast = forecast;
             _run = forecast.Example;
@@ -459,10 +467,11 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         CombatCheck? combat = null;
         if (_base.Combat is { Enemy: not null, Paused: false } activity && same)
         {
-            actual = _o.Fight?.Invoke(b, activity);
+            var observedStock = b.WithAllStock();
+            actual = _o.Fight?.Invoke(observedStock, activity);
             if (actual is not null && ObservedAurora.From(b, CombatFight.Entity) is { } bonus
                 && SaveClock.Spent(b, w, CombatFight.Entity).Total is var duration && duration > bonus.Hours
-                && _o.Fight?.Invoke(b with { Auroras = b.Auroras.Remove(CombatFight.Entity) }, activity) is { } after)
+                && _o.Fight?.Invoke(observedStock with { Auroras = b.Auroras.Remove(CombatFight.Entity) }, activity) is { } after)
                 actual = actual.UntilExpiry(bonus.Hours / duration, after);
             if (actual is not null && CombatCheck.Of(_base, obs, actual, _o.Tolerance) is { } check)
             {
@@ -494,7 +503,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         }
 
         // Even when the foreground activity is unknown, the passive clocks kept running.
-        passive ??= lanes?.Check(b, w, _o.Tolerance, _search.Loop.OfflineCapHours);
+        passive ??= lanes?.Check(b.WithAllStock(), w.WithAllStock(), _o.Tolerance, _search.Loop.OfflineCapHours);
         double passiveOffline = Math.Min(dt, SaveClock.Spent(b, w).Values.Sum(t => t.Offline));
         if (passive is not null)
             foreach (var f in passive.Flows)
@@ -536,7 +545,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             foreach (var e in planned.Events)
             {
                 if (e.Event is not LevelUp { ReviewTraining: true } up) continue;
-                if (ExperienceTable.LevelFromXp(Value(w.Xp, up.Skill), Planner.LevelCap) < up.Level)
+                if (ExperienceTable.SkillLevel(Value(w.Xp, up.Skill)) < up.Level)
                 {
                     planTime = Math.Min(planTime, Math.Max(0, e.Hours - 1e-8));
                     break;
@@ -586,34 +595,48 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             _base = obs;
             _steps = [];
             _points = [];
-            if (Equip is not null) _tree = null;
+            if (Equip is not null || goal.Work?.Pet is not null) _tree = null;
             _run = new WorldRun(w, w, [], [], true, 0);
             Forecast = null;
             return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), Next(), false, false, null, 0);
         }
 
-        // The player can study beyond a point or a predicted wait. Only
-        // saved unlocks and event counters decide credit, including offline.
-        if (goal is StudyGoal)
+        // The player can progress beyond a predicted wait. Only saved
+        // unlocks, journal entries and counters decide credit, including offline.
+        if (goal is StudyGoal or HuntingGoal)
         {
             string? previousNext = Next();
             double gained = goal.Work!.Read(w) - goal.Work.Read(b);
-            bool sightings = goal is ObservationGoal;
-            if (gained > 0) list.Add(new(InterruptKind.Milestone, dt, sightings
-                ? $"{gained:N0} more Astrology sighting{(gained == 1 ? "" : "s")}"
-                : $"{gained:N0} more Astrology node{(gained == 1 ? "" : "s")} unlocked"));
+            if (gained > 0) list.Add(new(InterruptKind.Milestone, dt, goal switch
+            {
+                HuntingGoal => $"Hunting journal progress reached {goal.Work.Read(w):N0}/{goal.Work.Max:N0}",
+                ObservationGoal => $"{gained:N0} more Astrology sighting{(gained == 1 ? "" : "s")}",
+                _ => $"{gained:N0} more Astrology node{(gained == 1 ? "" : "s")} unlocked",
+            }));
             _base = obs;
-            Replay();
+            if (goal is not HuntingGoal || !w.SameState(b)) Replay();
             string? after = Next();
             bool change = previousNext != after || gained != 0;
-            string reason = sightings ? "Updated the wait from the saved event count and current study rates."
-                : "Updated the remaining studies from saved knowledge and unlocked nodes.";
+            string reason = goal switch
+            {
+                HuntingGoal => "Updated the route from the saved Hunting journal, discoveries and supplies.",
+                ObservationGoal => "Updated the wait from the saved event count and current study rates.",
+                _ => "Updated the remaining studies from saved knowledge and unlocked nodes.",
+            };
             return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), after, change, previousNext != after,
                 change ? reason : null, PlanHours);
         }
 
         // The activity against the plan's.
         var plannedRow = StretchAt(planned, planTime);
+        // The example can finish gathering well before or after a real drop.
+        // Match the source the player is still running until the gear is equipped.
+        if (_steps.FirstOrDefault() is SearchStep.Buy { Gather: true } order
+            && obs.Entity is not null && obs.RowId is not null
+            && planned.Stretches.TakeWhile(s => s.ForUpgrade == order.Upgrade.Id)
+                .FirstOrDefault(s => s.RowId == obs.RowId && rates.SkillEntity(s.Skill) == obs.Entity) is { } collecting
+            && upgrades.Ids(w, _entity).Contains(order.Upgrade.Id))
+            plannedRow = collecting;
         // A supply fight ends at the required stock, which can arrive on either side of the
         // mean time. A save partway through the batch must not spend the first drop immediately.
         WorldStretch? supply = null;
@@ -691,14 +714,14 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             list.Add(new Interrupt(InterruptKind.Milestone, dt, $"switched to {plannedRow?.Name ?? obs.RowId} as planned"));
 
         // The plan's decision events since the last save that really fired.
-        int level = ExperienceTable.LevelFromXp(Value(w.Xp, _entity), Planner.LevelCap);
+        int level = ExperienceTable.SkillLevel(Value(w.Xp, _entity));
         double through = goal is SlayerGoal || WorldCombat.IsTraining(skillKey) ? planTime : dt;
         foreach (var e in planned.Events.Where(e => e.Hours > 1e-9 && e.Hours <= through + 1e-9 && e.Event.Kind == EventKind.Decision))
         {
             string? what = e.Event switch
             {
                 LevelUp l when l.Skill == _entity && level >= l.Level => $"level {l.Level}",
-                LevelUp { ReviewTraining: true } l when ExperienceTable.LevelFromXp(Value(w.Xp, l.Skill), Planner.LevelCap) >= l.Level =>
+                LevelUp { ReviewTraining: true } l when ExperienceTable.SkillLevel(Value(w.Xp, l.Skill)) >= l.Level =>
                     $"{Local(l.Skill)} level {l.Level}",
                 GoalReached when Met(w) => "the goal is reached",
                 ActionTaken a when w.ShopPurchases.GetValueOrDefault(a.Id) > b.ShopPurchases.GetValueOrDefault(a.Id) => $"bought {a.Label}",
@@ -893,12 +916,20 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private void Replay()
     {
         var w = _base!.World;
+        if (goal is HuntingGoal hunt)
+        {
+            Searches++;
+            Forecast = HuntingForecast.Solve(w, rates, hunt, _search);
+            _run = Forecast.Example;
+            return;
+        }
         if (goal is StudyGoal study)
         {
             _run = study.Forecast(w, _search.Luck).Run;
             return;
         }
-        if (goal is SlayerGoal slayer)
+        var remaining = Remaining(w);
+        if (remaining is SlayerGoal slayer)
         {
             if (_o.SlayerPools is { } pools)
                 _search = _search with { Loop = _search.Loop with { Slayer = new SlayerDraws(pools(w)) } };
@@ -907,7 +938,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             _run = Forecast.Example;
             return;
         }
-        (_run, _points) = HorizonSearch.Evaluate(w, rates, upgrades, skillKey, Remaining(w), policy, _steps, _search.Loop);
+        (_run, _points) = HorizonSearch.Evaluate(w, rates, upgrades, skillKey, remaining, policy, _steps, _search.Loop);
     }
 
     // The final online hit is known at the save, possibly well before or after its
@@ -982,9 +1013,13 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         };
     }
 
+    private bool HasEquipmentRolls => _search.Loop.GatherEquipment
+        && _run!.Stretches.Any(s => s.ForUpgrade is not null && s.Skill == WorldSims.Thieving && s.StockTarget.HasValue);
+
     private void Reforecast(ForkObservation? observed, double dt)
     {
         bool loot = _search.Odds is not null && (_drop is not null || _search.Loop.CombatSuppliers
+            || HasEquipmentRolls
             || (goal is ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique { Work: not null } or TechniqueSet)
                 && _search.Loop.Suppliers.Contains(WorldSims.Thieving)
             || goal is ProductGoal p && _search.Odds.StacksFor(skillKey, p.Item) is not null);
@@ -1031,11 +1066,12 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (_run is null) return null;
         if (Complete) return "done";
         if (ReadyToEquip) return Equip!.Instruction(_base!.World);
-        if (goal is StudyGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
+        if (goal is StudyGoal or HuntingGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
+        if (goal is HuntingGoal && !double.IsFinite(PlanHours)) return "Too few Hunting routes finish with these supplies.";
         switch (_run.InitialAction())
         {
             case Converted c: return c.Description();
-            case ActionTaken a: return $"{Upgrades.Verb(a.Id)} {a.Label}";
+            case ActionTaken a: return a.Instruction;
         }
         if (_run.Reached && _run.Hours <= 1e-9) return "done";
         return _run.Stretches.FirstOrDefault(s => s.Running) is { } s

@@ -94,8 +94,9 @@ public static class WorldCombat
         Fights(rates.TargetFights(target, progress, cancel), target: target);
 
     /// <summary>CombatSources checks access. Some listed enemies still have zero kills or no yield with this setup.</summary>
-    public static IReadOnlyList<PlanRow> DropRows(IPlanRates rates, string item) =>
-        Fights(rates.CombatSources(item, null, CancellationToken.None), item);
+    public static IReadOnlyList<PlanRow> DropRows(IPlanRates rates, string item,
+        Action<string, int, int>? progress = null, CancellationToken cancel = default) =>
+        Fights(rates.CombatSources(item, progress, cancel), item);
 
     internal static IReadOnlyList<PlanRow> Fights(IEnumerable<PlanCombatSource> fights, string? item = null, CombatTarget? target = null)
     {
@@ -112,6 +113,10 @@ public static class WorldCombat
         {
             if (item is not null && !(f.Gives.GetValueOrDefault(item) is > 0 and < double.PositiveInfinity)) return;
             if (Fight(f, variant) is not { } row) return;
+            // Keep each measured setup distinct from the saved one and from
+            // other setups on the same enemy, including the stocked variant.
+            if (item is not null && f.Loadout is { } gear)
+                row = row with { Variant = gear, FightLoadout = gear };
             if (target is not null)
             {
                 var config = f.Config(f.Loadout ?? row.RowId, f.Style ?? target.Style, f.Stance ?? target.Stance, target.MinHit)

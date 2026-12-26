@@ -222,7 +222,7 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
     private static ImmutableSortedDictionary<string, Flow> Add(ImmutableSortedDictionary<string, Flow> bank, string item, double q) =>
         bank.SetItem(item, new Flow(Value(bank, item) + q));
 
-    private static int Level(WorldSnapshot w, string skill) => ExperienceTable.LevelFromXp(Value(w.Xp, skill), Planning.Planner.LevelCap);
+    private static int Level(WorldSnapshot w, string skill) => ExperienceTable.SkillLevel(Value(w.Xp, skill));
 
     private static double Value(ImmutableSortedDictionary<string, Flow> map, string key) => map.TryGetValue(key, out var f) ? f.Value : 0;
 }

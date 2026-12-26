@@ -3,6 +3,7 @@ using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Xunit.Abstractions;
 using Melvor.Core.Modifiers;
+using Melvor.Core.Saves;
 
 namespace Melvor.Core.Tests;
 
@@ -59,6 +60,33 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
     {
         var levels = TestEnv.Data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
         return (new CombatLoadout(new Dictionary<string, string> { ["MelvorBase:Weapon"] = weapon }, "MelvorBase:Slash", null, [], null), levels);
+    }
+
+    [GameDataFact]
+    public void Crossing_virtual_levels_in_combat_leaves_the_seeded_fight_unchanged()
+    {
+        var (loadout, levels) = Melee99("MelvorBase:DragonSword");
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Wolf")!;
+        var mods = new ModifierSet();
+        var input = new CombatSetupInput(data, levels, loadout, mods, enemy, null, new CombatFood("MelvorBase:Shark", null, mods));
+        CombatEngine Run(double xp)
+        {
+            var fight = new CombatEngine(input, 12345).WithProgress(levels.Keys.ToDictionary(k => k, _ => xp));
+            fight.Run(e => e.Tally.Kills >= 300, (long)(10 * CombatEngine.TicksPerHour));
+            Assert.Equal(300, fight.Tally.Kills);
+            return fight;
+        }
+        var normal = Run(ExperienceTable.XpForLevel(99));
+        var beyond = Run(ExperienceTable.XpForLevel(100) - 0.1);
+        Assert.Contains(beyond.Log, e => e.Text.Contains("virtual level 100"));
+        Assert.Equal(99, beyond.LevelOf("MelvorBase:Hitpoints"));
+        Assert.True(beyond.XpOf("MelvorBase:Hitpoints") >= ExperienceTable.XpForLevel(100));
+        Assert.Equal(normal.Tally.Ticks, beyond.Tally.Ticks);
+        Assert.Equal(normal.Tally.PlayerHits, beyond.Tally.PlayerHits);
+        Assert.Equal(normal.Tally.DamageTaken, beyond.Tally.DamageTaken);
+        Assert.Equal(normal.Tally.Xp, beyond.Tally.Xp);
+        Assert.Equal(normal.Tally.Drops, beyond.Tally.Drops);
     }
 
     [GameDataFact]

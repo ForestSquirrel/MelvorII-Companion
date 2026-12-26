@@ -18,7 +18,10 @@ public sealed record HuntingResult(
     string AnimalId, string Name, string? Icon, string? Location, int LevelRequired, bool Unlocked,
     string Method, string? TrapTypeId, string? TrapItemId, double SecondsPerCatch, double TrapSuccess, double TrackSuccess, double StepsPerHunt, double SizeMultiplier,
     int JournalLevel, double RareSpeciesChance, double XpPerCatch, double CatchesPerHour, double XpPerHour,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown, HuntingStats? Stats = null);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown, HuntingStats? Stats = null)
+{
+    internal double JournalXpPerCatch { get; init; }
+}
 
 /// <summary>One product roll: item, modified quantity, chance.</summary>
 public sealed record ProductRoll(string Item, int Quantity, double Chance);
@@ -94,8 +97,10 @@ public static class Hunting
             mods.Add(new ModifierSource("Bait", data.Get("Item", baitItem)?.DisplayName ?? baitItem), bt);
 
         // Journal level bonuses (HuntingJournalBonus, every tier up to this animal's journal level), for this animal only.
-        int journalCap = j.TryGetProperty("LogToJournal", out var ltj) && ltj.ValueKind == JsonValueKind.False ? 1 : Melvor.Core.Saves.MoreProgressReader.JournalLevelCap;
-        int journalLevel = Melvor.Core.Saves.MoreProgressReader.JournalLevel(journal.TryGetValue(animal.Id, out var jEntry) ? jEntry.Xp : 0, journalCap);
+        // HuntingAnimalJournalEntry.OnSaveLoaded sets the cap to 25 on every
+        // configured entry. The three quest-only animals give zero journal XP.
+        var (discovered, jxp) = journal.TryGetValue(animal.Id, out var je) ? je : (true, 0.0);
+        int journalLevel = Melvor.Core.Saves.MoreProgressReader.JournalLevel(jxp);
         foreach (var jb in data.OfType("HuntingJournalBonus"))
             if (ActionCtx.Num(jb.Json, "UnlockLevel") is var ul && ul <= journalLevel
                 && jb.Json.TryGetProperty("JournalModifierTemplate", out var jt) && jt.ValueKind == JsonValueKind.Array)
@@ -144,7 +149,6 @@ public static class Hunting
         if (sMax < sMin) sMax = sMin;
         sMin = Math.Max(1, sMin);
         sMax = Math.Max(sMin, sMax);
-        var (discovered, jxp) = journal.TryGetValue(animal.Id, out var je) ? je : (false, 0.0);
         double sk = Math.Clamp(skip.Total, 0, 1);
         double steps = discovered
             ? Enumerable.Range(sMin, sMax - sMin + 1).Average(n => Artisan.StepsDp(n, sk))
@@ -179,7 +183,8 @@ public static class Hunting
             dbl += reach * pk * Math.Clamp(doubling.Total + (k - 1) * dDbl, 0, 1);
             reach *= 1 - pk;
         }
-        double retrack = (attempts - 1) * (1 - Math.Clamp(reattempt.Total, 0, 1)) * Artisan.StepsDp(sMin, sk) * trackI;
+        double extraSteps = (attempts - 1) * (1 - Math.Clamp(reattempt.Total, 0, 1)) * Artisan.StepsDp(sMin, sk);
+        double retrack = extraSteps * trackI;
         a.Add("Trap attempts per catch", attempts,
             $"trapping chance {p:P1}{(dFlat != 0 || dInc != 0 ? $", +{dFlat + bp * dInc:P1} per failed attempt until a catch" : "")}; a failed attempt re-tracks {sMin} steps unless reattempted",
             ("FlatTrappingSuccessChance", flatTrap), ("IncreasedTrappingSuccessChance", incTrap), ("TrappingReattemptChance", reattempt));
@@ -272,7 +277,10 @@ public static class Hunting
         int lvl = ActionCtx.LevelRequired(animal, Entity);
         return new HuntingResult(animal.Id, animal.DisplayName ?? animal.Id, animal.Icon,
             location is null ? null : data.Get("HuntingLocation", location)?.DisplayName, lvl, level >= lvl,
-            method, trapType, trapItem, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown, stats);
+            method, trapType, trapItem, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown, stats)
+        {
+            JournalXpPerCatch = stats.JournalTrapXp + (discovered ? (steps + extraSteps) * stats.JournalTrackXp : 0),
+        };
     }
 
     private static JsonElement? Trap(GameObject item) =>

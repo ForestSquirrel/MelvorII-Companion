@@ -99,7 +99,7 @@ public static class PlayerModifiers
         var set = new ModifierSet();
         set.NotYetRead.AddRange(Pending);
         var xp = inputs.Xp;
-        set.LevelOf = skill => ExperienceTable.LevelFromXp(xp.GetValueOrDefault(skill));
+        set.LevelOf = skill => ExperienceTable.SkillLevel(xp.GetValueOrDefault(skill));
 
         // Equipment: each worn item's bonuses, and set bonuses whose item count is reached.
         AddEquipment(data, set, inputs.Worn);

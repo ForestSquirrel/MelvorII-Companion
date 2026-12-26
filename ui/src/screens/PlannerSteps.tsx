@@ -4,7 +4,7 @@ import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { planTabs, selectTab, usePlan, type PlanTab } from "../data/planStore";
 import { usePlannerLayout, type PlannerView } from "../data/plannerLayout";
-import { formatHours, formatNumber } from "../lib/format";
+import { formatHours, formatNumber, formatLevel, formatLevelRange } from "../lib/format";
 import {
   phases,
   rowFraction,
@@ -195,7 +195,7 @@ function Stretches({
         {list.map((g, i) => (
           <span key={i}>
             {i ? " → " : ""}
-            {g.row.name} {g.fromLevel}–{g.toLevel}
+            {g.row.name} {formatLevelRange(g.fromLevel, g.toLevel)}
           </span>
         ))}{" "}
         <button
@@ -226,7 +226,7 @@ function Stretches({
               {g.row.name}
             </button>
             <span className="planner-stretch-facts">
-              level {g.fromLevel} → {g.toLevel} ·{" "}
+              level {formatLevelRange(g.fromLevel, g.toLevel)} ·{" "}
               {formatNumber(Math.round(g.actions))} actions ·{" "}
               {formatHours(g.hours)}
               {g.bankInputs === true ? " · bank inputs" : ""}
@@ -505,7 +505,7 @@ function StepRow({
   for (const l of split && levels.length === 1 ? [] : levels)
     sub.push(
       <span key={`l${l.skill.id}`}>
-        {l.skill.name} {l.from} → {l.to}
+        {l.skill.name} {formatLevelRange(l.from, l.to)}
       </span>,
     );
   if (r.actions && !mains.length)
@@ -576,7 +576,7 @@ function StepRow({
           <span className="planner-flat-no">{no}</span>
           {split && levels.length === 1 ? (
             <b>
-              {levels[0].skill.name} {levels[0].from} → {levels[0].to}
+              {levels[0].skill.name} {formatLevelRange(levels[0].from, levels[0].to)}
             </b>
           ) : r.kind === "action" && r.firstSeg && !split ? (
             <button
@@ -801,7 +801,7 @@ export function GoalSide({
             {t.levels.map((l) => (
               <span key={l.skill.id} className="planner-level-chip">
                 <ItemIcon icon={l.skill.icon} name={l.skill.name} size={14} />
-                {l.skill.name} {l.from} → {l.to}
+                {l.skill.name} {formatLevelRange(l.from, l.to)}
               </span>
             ))}
           </span>
@@ -813,7 +813,7 @@ export function GoalSide({
           <p className="planner-side-text">
             {next.name} starts
             {nextLevels.length
-              ? ` at ${nextLevels.map((l) => `${l.skill.name} ${l.to}`).join(", ")}`
+              ? ` at ${nextLevels.map((l) => `${l.skill.name} ${formatLevel(l.to)}`).join(", ")}`
               : " from here"}
             {handed.length
               ? ` with ${handed.map((id) => `${formatNumber(Math.max(0, Math.floor((left.get(id) ?? 0) + 1e-9)))} ${t.refs.get(id)?.name ?? id}`).join(", ")} left`

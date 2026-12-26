@@ -150,22 +150,23 @@ public class SkillGuildTests
         var guild = new MasteryGuild(TestEnv.Data);
         var tasks = skills.SelectMany(entity => guild.AnalyzeSkill(entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks).ToList();
         Assert.Equal(1777, tasks.Count);
-        Assert.Equal(1741, tasks.Count(t => !t.HasTrigger && catalogue.Supports(t.TaskId)));
+        Assert.Equal(1773, tasks.Count(t => !t.HasTrigger && catalogue.Supports(t.TaskId)));
         Assert.Equal(4, tasks.Count(t => t.HasTrigger && catalogue.Supports(t.TaskId)));
         foreach (var t in tasks.Where(t => catalogue.Supports(t.TaskId)))
         {
             var task = catalogue.Resolve(Start, new WorldPlanRequestDto("skilltask", TaskId: t.TaskId));
             Assert.Equal(t.TaskId, task.Info.Id);
             Assert.Equal(t.BasePoints, task.Info.Points);
-            Assert.Equal(t.HasTrigger ? 1 : t.GoalMax ?? t.ConditionMax, task.Info.Max);
-            Assert.Equal(t.HasTrigger ? 0 : t.GoalProgress ?? t.ConditionProgress, task.Info.Progress);
+            bool binary = t.HasTrigger || task.Info.Pet is not null;
+            Assert.Equal(binary ? 1 : t.GoalMax ?? t.ConditionMax, task.Info.Max);
+            Assert.Equal(binary ? 0 : t.GoalProgress ?? t.ConditionProgress, task.Info.Progress);
             Assert.False(string.IsNullOrWhiteSpace(task.Info.Rule));
             if (task.Goal(Start) is WorldGoal.Actions a) Assert.NotEmpty(a.RowIds!);
         }
         var original = Request("ThievingTask64");
         foreach (var request in new[] { original with { Count = 1 }, original with { Skill = "mining" }, original with { FromScratch = true },
             original with { Rows = ["MelvorBase:Carpenter"] }, original with { SecondTaskId = original.TaskId }, Request("AttackTask10"),
-            Request("FishingPetTask1"), Request("NotATask") })
+            Request("FishingPetTask1") with { Count = 2 }, Request("NotATask") })
             Assert.Throws<InvalidOperationException>(() => catalogue.Resolve(Start, request));
     }
 
@@ -318,23 +319,32 @@ public class SkillGuildTests
     }
 
     [GameDataFact]
-    public void The_combat_progress_catalogue_reads_attached_levels_assignments_and_Prayer_loot()
+    public void The_combat_progress_catalogue_reads_attached_levels_assignments_pets_and_Prayer_loot()
     {
         var catalogue = Catalogue();
         var guild = new MasteryGuild(TestEnv.Data);
         var tasks = WorldCombat.Skills.SelectMany(s =>
             guild.AnalyzeSkill(s.Entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks)
             .Where(t => !t.HasTrigger && catalogue.Supports(t.TaskId)).ToList();
-        Assert.Equal(118, tasks.Count);
-        int levels = 0, counts = 0;
+        Assert.Equal(126, tasks.Count);
+        int levels = 0, counts = 0, pets = 0;
         var drops = new List<string>();
         foreach (var t in tasks)
         {
             var task = catalogue.Resolve(Start, new("skilltask", TaskId: t.TaskId));
             Assert.True(task.Info.Combat);
+            Assert.Equal(t.BasePoints, task.Info.Points);
+            if (task.Info.Pet is { } pet)
+            {
+                Assert.False(t.ConditionMet);
+                Assert.Equal(1, task.Info.Max);
+                Assert.Equal(0, task.Info.Progress);
+                Assert.Equal(pet.Id, task.Work!.Pet!.Id);
+                pets++;
+                continue;
+            }
             Assert.Equal(t.ConditionMax, task.Info.Max);
             Assert.Equal(t.ConditionProgress, task.Info.Progress);
-            Assert.Equal(t.BasePoints, task.Info.Points);
             if (task.Info.Master is { } master)
             {
                 var goal = Assert.IsType<SlayerGoal>(task.Goal(Start));
@@ -361,6 +371,7 @@ public class SkillGuildTests
                 levels++;
             }
         }
+        Assert.Equal(8, pets);
         Assert.Equal(48, levels);
         Assert.Equal(36, counts);
         Assert.Equal(34, drops.Count);

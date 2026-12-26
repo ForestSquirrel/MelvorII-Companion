@@ -102,6 +102,30 @@ public class EventLoopTests
         Assert.Equal(0.55, EventLoop.Lasts(11, 20, 10, new LoopOptions()), 12);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Whole_action_training_switches_rows_when_a_fraction_of_an_input_is_all_that_remains(bool gather)
+    {
+        double start = ExperienceTable.XpForLevel(3);
+        var goal = new WorldGoal.Xp(Skill, start + 35);
+        var rates = new Rates();
+        var options = new LoopOptions { WholeActions = true, Suppliers = gather ? ["other"] : [] };
+        var run = EventLoop.Run(At(start, ore: .15), rates, "skill", goal, new RunnablePolicy(), options);
+        Assert.True(run.Reached);
+        Assert.Equal(["fast", "slow"], run.Stretches.Select(s => s.RowId));
+        Assert.Equal(1, run.Stretches[0].Actions, 9);
+        Assert.Equal(2, run.Stretches[1].Actions, 9);
+        Assert.Equal(.05, run.End.Stock("ore"), 9);
+        Assert.Equal(.25, run.Hours, 9);
+
+        var continuous = EventLoop.Run(At(start, ore: .15), rates, "skill", goal, new RunnablePolicy(),
+            options with { WholeActions = false });
+        Assert.True(continuous.Reached);
+        Assert.Equal(0, continuous.End.Stock("ore"), 9);
+        Assert.Equal(.2, continuous.Hours, 9);
+    }
+
     // An input running out stalls the activity at the closed-form time (whole actions: the last affordable one).
     [Fact]
     public void Input_runs_out_and_the_run_stalls()
@@ -327,5 +351,20 @@ public class EventLoopTests
         for (int i = 0; i < a.Count; i++) Assert.Equal(a[i], b[i], 9);
         Assert.Equal(plain.Hours, cut.Hours, 9);
         Assert.True(cut.Events.Count(e => e.Event is LaneEvent) > 100);
+    }
+
+    [Fact]
+    public void Crossing_the_skill_cap_only_fires_real_level_events_and_still_reaches_a_virtual_xp_target()
+    {
+        double start = ExperienceTable.XpForLevel(99) - 25;
+        double goal = ExperienceTable.XpForLevel(101);
+        var run = EventLoop.Run(At(start), new Rates(true), "skill", new WorldGoal.Xp(Skill, goal), new Fixed("late"));
+        Assert.True(run.Reached);
+        Assert.Equal((goal - start) / 1000, run.Hours, 8);
+        Assert.Equal(goal, run.End.Xp[Skill].Value, 7);
+        Assert.Equal(99, Assert.Single(run.Events.Select(e => e.Event).OfType<LevelUp>()).Level);
+        Assert.IsType<GoalReached>(run.Events[^1].Event);
+        Assert.Equal(98, run.Stretches[0].FromLevel);
+        Assert.Equal(99, run.Stretches[^1].ToLevel);
     }
 }

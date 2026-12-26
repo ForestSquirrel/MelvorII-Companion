@@ -129,6 +129,8 @@ public sealed record InputAvailable(string Item) : WorldEvent
 /// </summary>
 public sealed record ActionTaken(string Id, string Label, double Hours) : WorldEvent
 {
+    public IReadOnlyDictionary<string, double>? ItemCosts { get; init; }
+    public string Instruction => Upgrades.Instruction(Id, Label, Hours);
     public override EventKind Kind => EventKind.Decision;
     public override int Order => 4;
     public override string Key => "action|" + Id;
@@ -243,14 +245,21 @@ public abstract record WorldGoal
     /// <summary>This many of an item made in the run.</summary>
     public sealed record Made(string Item, double Quantity) : WorldGoal;
 
+    // A simulator can request a whole batch of supplies before applying its
+    // own measured catches and costs. No fake production or extra action.
+    internal sealed record Stock(IReadOnlyDictionary<string, double> Items) : WorldGoal
+    {
+        public bool Ready(WorldSnapshot w) => Items.All(i => w.Stock(i.Key) + 1e-9 >= i.Value);
+    }
+
     /// <summary>Only the main activity uses the target's search constraints. Suppliers use ordinary rows.</summary>
     public IReadOnlyList<PlanRow> Rows(IWorldRates rates, WorldSnapshot world, string key) => this switch
     {
         Combat c => WorldSlayer.TaskRows(rates, world, c.Target),
         SlayerGoal s => s.Fights(rates, world),
         PairedFights g => g.Fights(rates, world),
-        ProductGoal { Recipe: not null } => [],
-        ProductGoal g => [.. rates.Rows(world, key).Where(r => r.Gives.GetValueOrDefault(g.Item) > 0)],
+        ProductGoal { Recipe: not null } or Stock => [],
+        ProductGoal g => [.. rates.Rows(world, key).Where(r => r.Gives.GetValueOrDefault(g.Item) > 0 && rates.AllowsSource(g.Item, key, r))],
         Actions { RowIds: { } ids } => [.. rates.Rows(world, key).Where(r => ids.Contains(r.RowId))],
         Technique { Work: { } work } => [.. rates.Rows(world, key).Where(r => work.Rate(r) > 0)],
         TechniqueSet set => set.Paths(world, rates.Rows(world, key)),
@@ -264,6 +273,7 @@ public abstract record WorldGoal
         Xp x => $"xp:{x.Skill}",
         Technique t => $"technique:{t.Id}",
         TechniqueSet => "techniques",
+        Stock => "supplies",
         Actions => "actions",
         Combat c => c.Target.Measure,
         SlayerGoal s => s.Key,
@@ -337,9 +347,15 @@ public sealed record LoopOptions
     /// its skill's next decision.
     /// </summary>
     public IReadOnlyList<string> Suppliers { get; init; } = [];
+    // A series of supply orders in one forecast shares the same starting
+    // loadout. Price each supplier at its updated level as in a single run.
+    internal WorldSnapshot? SupplierStart { get; init; }
 
     /// <summary>Also consider fights for skilling inputs. Supplies for a fight must come from outside combat.</summary>
     public bool CombatSuppliers { get; init; }
+    /// <summary>Skills for equipment orders, including when ordinary action inputs are free.</summary>
+    public IReadOnlyList<string>? EquipmentSuppliers { get; init; }
+    internal bool GatherEquipment => EquipmentSuppliers is not null;
     internal bool HasSuppliers => Suppliers.Count > 0 || CombatSuppliers;
     /// <summary>A fight already gathering materials at the observed save.</summary>
     internal WorldStretch? SupplyFight { get; init; }

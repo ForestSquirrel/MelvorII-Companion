@@ -51,9 +51,9 @@ public static class AdvanceSearch
         {
             if (rates.SkillEntity(key) is not { } e) continue;
             double xp = world.Xp.TryGetValue(e, out var f) ? f.Value : 0;
-            double now = EffectiveLevel.Of(xp);
-            if (now >= Planner.LevelCap) continue;
-            list.Add(new ReferenceGoal(key, e, EffectiveLevel.Xp(Math.Min(now + step, Planner.LevelCap))));
+            double now = EffectiveLevel.Of(xp, ExperienceTable.SkillCap);
+            if (now >= ExperienceTable.SkillCap) continue;
+            list.Add(new ReferenceGoal(key, e, EffectiveLevel.Xp(now + step, ExperienceTable.SkillCap)));
         }
         return list;
     }

@@ -35,6 +35,12 @@ public static class Upgrades
         _ => "buy",
     };
 
+    public static string Instruction(string id, string label, double hours)
+    {
+        string verb = Verb(id);
+        return hours > 0 && verb == "equip" ? $"get and equip {label}" : $"{verb} {label}";
+    }
+
     internal static IReadOnlyDictionary<string, double> NoCost { get; } = System.Collections.Immutable.ImmutableDictionary<string, double>.Empty;
 
     internal static bool Affects(JsonElement bonuses, string entity)

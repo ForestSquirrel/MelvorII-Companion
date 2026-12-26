@@ -429,4 +429,63 @@ public class BranchChoiceTests
         Assert.Equal(1, tree.TotalProbability, 10);
         Assert.Equal(1, tree.ReachedChance, 10);
     }
+
+    [Fact]
+    public void A_fixed_upgrade_that_beats_a_timed_out_search_with_a_watch_is_followed()
+    {
+        var o = Options with { Budget = TimeSpan.Zero, UnitHours = new Dictionary<string, double?> { [Gem] = 1 } };
+        var rates = new Rates();
+        var shop = new Shop();
+        var fallback = new Fallback();
+        var search = HorizonSearch.Solve(Start, rates, shop, "skill", Target, fallback, o);
+        Assert.True(search.OutOfTime);
+        Assert.Equal(9, search.BestScore, 9);
+        var alts = HorizonSearch.Alternatives(Start, rates, shop, "skill", Target, fallback, o);
+        var (result, compared) = HorizonSearch.CompareLoot(search, alts, Start, rates, shop, "skill", Target, fallback, o);
+        var buy = Assert.IsType<SearchStep.Buy>(Assert.Single(result.Steps));
+        Assert.Equal("tool", buy.Upgrade.Id);
+        Assert.Equal(2.25, result.BestScore, 9);
+        Assert.Equal(6.75, Assert.Single(result.Choices).SavesHours, 9);
+        Assert.All(compared.Where(a => a.Reached), a => Assert.True(a.Hours >= result.BestScore - 1e-9));
+        Assert.Equal(result.BestScore, result.Tree!.HoursAt(o.Luck), 9);
+        Assert.Equal("train", result.Timeline.Stretches.First(s => s.Running).RowId);
+        var action = Assert.IsType<ActionTaken>(result.Timeline.InitialAction());
+        Assert.Equal(1, action.ItemCosts![Gem]);
+        var tracker = new PlanTracker(rates, shop, "skill", Target, fallback, new TrackerOptions { Search = o });
+        var report = tracker.Adopt(Dig(0, 0), result.Steps, result.Tree);
+        Assert.Contains("Tool", report.Next);
+        Assert.Equal(result.BestScore, report.PlanHours, 9);
+    }
+
+    private sealed class FindToUnlock : IWorldRates
+    {
+        public string? SkillEntity(string key) => Skill;
+        public int TechniqueCap(string id) => 1;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) =>
+            [.. new SlowerSource().Rows(w, key).Select(r => r.RowId == "train"
+                ? r with { Unlocked = w.Bank.GetValueOrDefault(Gem).Value >= 1 } : r)];
+    }
+
+    [Theory]
+    [InlineData(LuckLevel.Optimistic, "dig")]
+    [InlineData(LuckLevel.Paranoid, "work")]
+    public void An_opening_that_only_sometimes_unlocks_training_has_to_win_at_the_requested_chance(LuckLevel luck, string best)
+    {
+        var o = Options with { Budget = TimeSpan.Zero, Luck = luck };
+        var rates = new FindToUnlock();
+        var shop = new AnyUpgrades();
+        var fallback = new RunnablePolicy();
+        var search = HorizonSearch.Solve(Start, rates, shop, "skill", Target, fallback, o);
+        var alts = HorizonSearch.Alternatives(Start, rates, shop, "skill", Target, fallback, o);
+        var dig = Assert.Single(alts, a => a.Step is SearchStep.Run { RowId: "dig" });
+        Assert.Equal(2.15, dig.Hours, 9); // The mean gives one gem just as the fuel runs out.
+        var (result, compared) = HorizonSearch.CompareLoot(search, alts, Start, rates, shop, "skill", Target, fallback, o);
+        var tree = ForkLoop.Run(Start, rates, o.Odds!, "skill", Target,
+            HorizonSearch.Follow([dig.Step], fallback, shop, Skill), o.Loop, o.Fork);
+        Assert.Equal(2, tree.Leaves.Count);
+        Assert.Equal(Math.Exp(-1), Assert.Single(tree.Leaves, l => l.Path.Count == 0).Probability, 10);
+        Assert.Equal(tree.HoursAt(luck), Assert.Single(compared, a => a.Step == dig.Step).Hours, 9);
+        Assert.Equal(best, result.Timeline.Stretches[0].RowId);
+        Assert.Equal(result.BestScore, result.Tree!.HoursAt(luck), 9);
+    }
 }

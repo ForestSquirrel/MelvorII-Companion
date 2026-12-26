@@ -7,7 +7,7 @@ import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
-import { formatNumber } from "../lib/format";
+import { formatNumber, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
 import { PinButton, pinnableClass } from "../components/combat/PinButton";
 import type { PinProps } from "../components/combat/PinButton";
 import { Select } from "../components/Select";
@@ -117,7 +117,9 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
   }, [actionId]);
 
   if (!setup) return <p className="empty-inline calc-body">{setupFetch.error ?? "Loading…"}</p>;
-  const levelDefault = String(Math.min(setup.level + 1, 120));
+  const levelDefault = String(Math.min(setup.virtualLevel + 1, VIRTUAL_CAP));
+  const target = Number(stopValue.level || levelDefault);
+  const invalidLevel = stopKind === "level" && (!Number.isInteger(target) || target <= setup.virtualLevel || target > VIRTUAL_CAP);
   const chosenFood: SimFood | undefined =
     food === "none" ? undefined : setup.foods.find((f) => f.item.id === (food || setup.savedFood?.id));
 
@@ -224,7 +226,8 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
               onChange={(e) => setStopValue((v) => ({ ...v, hours: e.target.value }))} /> hours
           </StopRow>
           <StopRow kind="level" current={stopKind} onPick={setStopKind}>
-            level <input className="input sim-number" type="number" min={2} max={120} placeholder={levelDefault} value={stopValue.level}
+            {target > SKILL_CAP ? "virtual level" : "level"}{" "}
+            <input className="input sim-number" type="number" min={Math.min(VIRTUAL_CAP, setup.virtualLevel + 1)} max={VIRTUAL_CAP} placeholder={levelDefault} value={stopValue.level}
               onChange={(e) => setStopValue((v) => ({ ...v, level: e.target.value }))} />
           </StopRow>
           <StopRow kind="supplies" current={stopKind} onPick={setStopKind}>
@@ -245,10 +248,13 @@ function SkillSim({ skill, version }: { skill: string; version: string }) {
             <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
             Unlimited supplies
           </label>
-          <button type="button" className="btn btn--primary sim-run" data-help="sim.run" disabled={running || !actionId} onClick={run}>
+          <button type="button" className="btn btn--primary sim-run" data-help="sim.run" disabled={running || !actionId || invalidLevel} onClick={run}>
             {running ? "Simulating…" : "Simulate"}
           </button>
-          {error ? <p className="sim-error">{error}</p> : null}
+          {invalidLevel ? <p className="sim-hint" data-help="sim.stop">{setup.virtualLevel >= VIRTUAL_CAP
+            ? "Already at the highest XP target. Choose another stop condition."
+            : `Choose a whole level from ${setup.virtualLevel + 1} to ${VIRTUAL_CAP}.`}</p>
+            : error ? <p className="sim-error">{error}</p> : null}
         </section>
       </aside>
 
@@ -379,7 +385,9 @@ export function Results({ result: r }: { result: SimResult }) {
         {r.wallMs < 1000 ? `${Math.round(r.wallMs)} ms` : `${(r.wallMs / 1000).toFixed(1)} s`}
       </div>
       <div className="sim-cards">
-        <Card label="Level" value={r.startLevel === r.endLevel ? `${r.endLevel}` : `${r.startLevel} → ${r.endLevel}`} />
+        <Card label={r.endLevel > SKILL_CAP ? "Virtual level" : "Level"}
+          value={r.startLevel === r.endLevel ? `${r.endLevel}` : `${r.startLevel} → ${r.endLevel}`}
+          sub={r.endLevel > SKILL_CAP ? "Skill effects stop at 99" : undefined} />
         <Card
           label="XP"
           value={formatNumber(Math.round(r.xpGained))}

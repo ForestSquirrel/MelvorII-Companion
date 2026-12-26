@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { PlanGoal, PlanSource, PlanStep } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { selectTab, updateGoal, usePlan, type PlanTab } from "../data/planStore";
-import { formatHours, formatNumber } from "../lib/format";
+import { formatHours, formatNumber, formatLevelRange } from "../lib/format";
 import type { TabIndex } from "./plannerFlat";
 import type { OtherGoal } from "./PlannerSteps";
 import { GoalDot } from "./PlannerTabs";
@@ -104,7 +104,7 @@ function nodeSub(s: PlanStep): string {
     }
     for (const sk of s.skills) {
       const l = s.skills.length === 1 ? [...bySkill.values()][0] : undefined;
-      if (l || sk.toLevel > sk.fromLevel) parts.push(`${sk.skill.name} ${l?.from ?? sk.fromLevel}${(l?.to ?? sk.toLevel) > (l?.from ?? sk.fromLevel) ? ` → ${l?.to ?? sk.toLevel}` : ""}`);
+      if (l || sk.toLevel > sk.fromLevel) parts.push(`${sk.skill.name} ${formatLevelRange(l?.from ?? sk.fromLevel, l?.to ?? sk.toLevel)}`);
     }
     const rows = [...new Set(segs.map((g) => g.row.name))];
     if (!s.item || rows.some((r) => r !== s.item?.name)) parts.push(rows.join(" / "));

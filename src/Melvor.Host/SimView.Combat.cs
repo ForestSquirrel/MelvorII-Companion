@@ -34,7 +34,10 @@ internal sealed partial class SimView
         string? savedFood = save?.Current?.ReadSelectedFood(CombatFight.Entity);
         return new SimSetupDto("combat", "Combat", Skills.Icon("MelvorBase:Attack"), state?.Level("MelvorBase:Hitpoints") ?? 99,
             state?.Xp.GetValueOrDefault("MelvorBase:Hitpoints") ?? ExperienceTable.XpForLevel(99), true, actions,
-            ToolbeltSlotDtos(CombatFight.Entity), savedFood is null ? null : Item(savedFood), FoodChoices(CombatFight.Entity));
+            ToolbeltSlotDtos(CombatFight.Entity), savedFood is null ? null : Item(savedFood), FoodChoices(CombatFight.Entity))
+        {
+            TrainingLevels = state is null ? null : TrainableSkills.ToDictionary(s => s, state.VirtualLevel, StringComparer.Ordinal),
+        };
     }
 
     private static bool Unlocked(Melvor.Core.Progress.PlayerState? state, GameObject area) =>
@@ -170,12 +173,14 @@ internal sealed partial class SimView
         var gains = Data.Get("AttackStance", r.Loadout.StanceId ?? "") is { } so && so.Json.TryGetProperty("ExperienceGain", out var g)
             ? g.EnumerateArray().Select(x => x.TryGetProperty("Component", out var c) ? ActionCtx.Str(c, "Entity") : null).OfType<string>().ToList() : [];
         string mainSkill = req.StopKind == "level" && req.StopTarget is { } ls ? ls : gains.FirstOrDefault(s => s != "MelvorBase:Hitpoints") ?? "MelvorBase:Hitpoints";
-        int startLevel = engine.LevelOf(mainSkill);
+        int XpLevel(CombatEngine e) => ExperienceTable.LevelFromXp(e.XpOf(mainSkill));
+        int startLevel = XpLevel(engine);
+        if (req.StopKind == "level") SimStop.CheckLevel(startLevel, req.StopValue);
 
         string reason = "";
         bool cap = false;
         double v = Math.Max(0, req.StopValue);
-        double xpFrom = engine.XpOf(mainSkill), xpTo = req.StopKind == "level" ? ExperienceTable.XpForLevel((int)Math.Clamp(v, 1, 200)) : 0;
+        double xpFrom = engine.XpOf(mainSkill), xpTo = req.StopKind == "level" ? ExperienceTable.XpForLevel((int)v) : 0;
         double Fraction(CombatEngine e)
         {
             var tl = e.Tally;
@@ -211,7 +216,11 @@ internal sealed partial class SimView
             switch (req.StopKind)
             {
                 case "hours" when tl.Hours >= v: reason = $"Simulated {v:N0} hours"; return true;
-                case "level" when e.LevelOf(mainSkill) >= v: reason = $"Reached {Skills.Name(mainSkill)} level {e.LevelOf(mainSkill)}"; return true;
+                case "level" when e.XpOf(mainSkill) >= xpTo:
+                    int level = XpLevel(e);
+                    string label = level > ExperienceTable.SkillCap ? "virtual level" : "level";
+                    reason = $"Reached {Skills.Name(mainSkill)} {label} {level}";
+                    return true;
                 case "supplies" when e.OutOfFood: reason = "Ran out of food"; return true;
                 case "event" when req.StopTarget is { } target:
                     long n = target switch { "kills" => tl.Kills, "death" => tl.Deaths, "dungeons" => tl.Dungeons, _ => tl.DropEvents.GetValueOrDefault(target) };
@@ -287,7 +296,7 @@ internal sealed partial class SimView
             r.Food is null ? null : Item(r.Food));
 
         double xpTotal = tally.Xp.Values.Sum();
-        return new SimResultDto(tally.Hours, tally.Events, xpTotal, xpTotal / h, expected?.XpPerHour, startLevel, engine.LevelOf(mainSkill),
+        return new SimResultDto(tally.Hours, tally.Events, xpTotal, xpTotal / h, expected?.XpPerHour, startLevel, XpLevel(engine),
             reason, cap, clock.Elapsed.TotalMilliseconds, gained, spent, counters, log, inRun, survival,
             r.Food is null ? null : Item(r.Food), foodCount);
     }

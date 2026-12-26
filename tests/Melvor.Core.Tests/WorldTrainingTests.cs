@@ -634,4 +634,87 @@ public class WorldTrainingTests
         var risky = new TrainingSpot(input.Targets.Single(), safe.Training with { Prayers = [] }, null, 0, 0);
         Assert.True(Assert.Single(CombatTrainer.Replay(input, [risky])).Best.Run.DeathsPerHour > 0);
     }
+
+    [GameDataFact]
+    public void Reuse_training_inputs_only_while_access_levels_and_owned_gear_agree()
+    {
+        const string arrow = "MelvorBase:DragonBoneArrow", bow = "MelvorBase:HarpyBow", pet = "MelvorBase:Sparrow";
+        var lookup = new Lookups(TestEnv.Data, TestEnv.Index);
+        var enemies = new EnemyView(lookup, new ItemView(lookup, null));
+        var sim = new SimView(lookup, null, new CombatView(lookup, enemies, null), enemies);
+        var library = new WorldTraining.Library();
+        var study = new WorldTraining(sim, TestEnv.Data, null, library);
+        double xp = ExperienceTable.XpForLevel(64);
+        var origin = new WorldSnapshot
+        {
+            Xp = Start.Xp.SetItem(Ranged, new Flow(xp)),
+            Bank = Start.Bank.Add(arrow, new Flow(10)),
+        };
+        study.OnSave(origin);
+        var original = study.Prepare(origin, Ranged);
+        var use = origin with
+        {
+            Xp = origin.Xp.SetItem(Ranged, new Flow(xp + 1)),
+            Bank = origin.Bank.SetItem(arrow, new Flow(0, -300)).Add("MelvorBase:CopperOre", new Flow(1500)),
+            Time = origin.Time.AddHours(1),
+        };
+        Assert.Same(original, study.Prepare(use, Ranged));
+        Assert.DoesNotContain(arrow, original.Input.Template.Slots.SelectMany(s => s.Pool));
+
+        var ranged = use with { Xp = use.Xp.SetItem(Ranged, new Flow(ExperienceTable.XpForLevel(65))) };
+        var locked = study.Prepare(ranged, Ranged);
+        Assert.NotSame(original, locked);
+        Assert.DoesNotContain(arrow, locked.Input.Template.Slots.SelectMany(s => s.Pool));
+        var next = ranged with { Xp = ranged.Xp.SetItem(TrainingObjective.Slayer, new Flow(ExperienceTable.XpForLevel(55))) };
+        var unlocked = study.Prepare(next, Ranged);
+        Assert.NotSame(locked, unlocked);
+        Assert.NotSame(original, unlocked);
+        Assert.Contains(arrow, unlocked.Input.Template.Slots.SelectMany(s => s.Pool));
+        Assert.Same(unlocked, study.Prepare(next with { Bank = next.Bank.Add(bow, new Flow(1, .2)) }, Ranged));
+        var bought = next with { Bank = next.Bank.Add(bow, new Flow(1)) };
+        var equipped = study.Prepare(bought, Ranged);
+        Assert.Contains(bow, equipped.Input.Template.Slots.SelectMany(s => s.Pool));
+        var second = study.Prepare(bought with { Bank = bought.Bank.SetItem(bow, new Flow(2)) }, Ranged);
+        Assert.Equal(2, second.Input.Template.Copies![bow]);
+        Assert.NotSame(equipped, study.Prepare(bought with { Pets = bought.Pets.Add(pet) }, Ranged));
+        var task = new SlayerTask("MelvorBase:Kuren", "MelvorBase:Golbin", 10, 9, false, false, []);
+        var assigned = bought with { SlayerTasks = bought.SlayerTasks.Add(task.MasterId, task) };
+        Assert.Contains(task.EnemyId!, study.Prepare(assigned, Ranged).Input.Template.SlayerTargets!.Keys);
+        var restricted = new WorldTraining(sim, TestEnv.Data, new PlanLoadoutDto(Prayers: "none", NonConsumableToolbelt: true), library);
+        Assert.NotEqual(equipped.Key, restricted.Prepare(bought, Ranged).Key);
+
+        // A fresh save can remove spent ammunition from the optimizer's candidates too.
+        study.OnSave(next with { Bank = next.Bank.Remove(arrow) });
+        Assert.DoesNotContain(arrow, study.Prepare(next, Ranged).Input.Template.Slots.SelectMany(s => s.Pool));
+    }
+
+    [Fact]
+    public void Loadout_searches_cover_the_whole_question_and_keep_required_prayers()
+    {
+        var settings = new PlanLoadoutDto("none", "none", true);
+        var training = new WorldPlanRequestDto(Skill: "magic", Loadout: settings);
+        var series = training with { Skill = "mining", Then = [new("ranged", 66)] };
+        var window = new WorldPlanRequestDto("advance", Goals: [new("mining", 85), new("attack", 80)], Loadout: settings);
+        var fight = new WorldPlanRequestDto("kills", Enemy: Enemy, Loadout: settings);
+        var guild = new WorldPlanRequestDto("task", TaskId: "task", Loadout: settings);
+        foreach (var question in new[] { training, series, window, fight, guild, new WorldPlanRequestDto("slayer", Loadout: settings) })
+        {
+            Assert.Equal(settings, WorldView.SearchLoadout(question));
+            Assert.Equal(settings, WorldView.SearchLoadout(question with { FreeInputs = true }));
+            Assert.Null(WorldView.SearchLoadout(question with { Loadout = null }));
+        }
+        foreach (var prayer in new[] { training with { Skill = "prayer" }, series with { Then = [new("prayer", 80)] },
+            window with { Goals = [new("prayer", 70)] } })
+        {
+            Assert.Throws<InvalidOperationException>(() => WorldView.SearchLoadout(prayer));
+            Assert.Equal(new PlanLoadoutDto("search", "none", true),
+                WorldView.SearchLoadout(prayer with { Loadout = settings with { Prayers = "unknown" } }));
+        }
+        Assert.Throws<InvalidOperationException>(() => WorldView.SearchLoadout(guild, prayerTask: true));
+        Assert.Throws<InvalidOperationException>(() => WorldView.SearchLoadout(fight with { SecondTaskId = "prayer" }, prayerTask: true));
+        foreach (var invalid in new[] { series with { Then = null }, window with { Goals = null },
+            window with { Goals = [new("mining", 80)] }, new WorldPlanRequestDto("drops", Loadout: settings),
+            new WorldPlanRequestDto("item", Loadout: settings), new WorldPlanRequestDto("actions", Loadout: settings) })
+            Assert.Throws<InvalidOperationException>(() => WorldView.SearchLoadout(invalid));
+    }
 }

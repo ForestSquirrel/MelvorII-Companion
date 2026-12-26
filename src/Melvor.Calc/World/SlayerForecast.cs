@@ -2,19 +2,10 @@ using Melvor.Calc.Planning;
 
 namespace Melvor.Calc.World;
 
-/// <summary>
-/// Empirical completion times, counting blocked or unfinished paths as infinite. The timeline is one real path
-/// near the requested percentile. Only the opening assignment is known when the plan is made.
-/// </summary>
+/// <summary>Only the opening assignment is known when the plan is made.</summary>
 public sealed record SlayerForecast(WorldRun Example, IReadOnlyList<double> Times, LuckLevel Luck, int ExampleIndex)
+    : RouteForecast(Example, Times, Luck, ExampleIndex)
 {
-    public double ReachedChance => (double)Times.Count(double.IsFinite) / Times.Count;
-    public double HoursAt(double p) => Times[Math.Clamp((int)Math.Ceiling(p * Times.Count) - 1, 0, Times.Count - 1)];
-    public double Hours => HoursAt(Luck.Quantile());
-    public bool Reached => double.IsFinite(Hours);
-    public bool Incomplete => AtLimit(Example);
-    private static bool AtLimit(WorldRun run) => run.Events.LastOrDefault()?.Event is Stuck { Why: Stuck.Limit };
-
     public static SlayerForecast Solve(WorldSnapshot start, IWorldRates rates, SlayerGoal goal, SearchOptions options,
         Action<string, int, int>? progress = null, CancellationToken cancel = default)
     {
@@ -24,11 +15,11 @@ public sealed record SlayerForecast(WorldRun Example, IReadOnlyList<double> Time
         // Equal numbers of first draws per list entry. Avoid sampling if the known assignments suffice.
         int samples = n * (int)Math.Ceiling(128.0 / n);
         var shared = new SampleRates(start, rates, draws, goal, progress, cancel);
-        WorldRun Run(int sample, IWorldRates? worker = null)
+        LoopOptions Options(int sample) => options.Loop with { Slayer = draws with { Sample = sample, Samples = samples } };
+        WorldRun Run(int sample)
         {
             cancel.ThrowIfCancellationRequested();
-            var loop = options.Loop with { Slayer = draws with { Sample = sample, Samples = samples } };
-            return EventLoop.Run(start, worker ?? shared, goal.Key, goal, new RunnablePolicy(loop.IsFree), loop);
+            return EventLoop.Run(start, shared, goal.Key, goal, new RunnablePolicy(options.Loop.IsFree), Options(sample));
         }
 
         static double Time(WorldRun run) => run.Reached ? run.Hours : double.PositiveInfinity;
@@ -57,7 +48,7 @@ public sealed record SlayerForecast(WorldRun Example, IReadOnlyList<double> Time
         // their local tables and event loops. Cache misses go to the same serialized gear and recipe
         // searches. The sample index fixes each outcome, regardless of completion order.
         var gate = new Lock();
-        SlayerForecast? incomplete = null;
+        int incomplete = int.MaxValue;
         if (pending.Count > 1 && first.Events.Count > 128 && options.Loop.Away.Count == 0 &&
             options.Loop.Lanes.Count == 0 && rates.SupplyLevels(start) is not null && Environment.ProcessorCount > 1)
         {
@@ -73,21 +64,22 @@ public sealed record SlayerForecast(WorldRun Example, IReadOnlyList<double> Time
             foreach (int i in pending)
                 if (!Evaluate(i, shared)) break;
 
-        if (incomplete is not null) return incomplete;
+        if (incomplete < int.MaxValue) return new SlayerForecast(Run(incomplete), [double.PositiveInfinity], options.Luck, incomplete);
 
         bool Evaluate(int i, IWorldRates worker)
         {
-            var run = Run(i, worker);
+            cancel.ThrowIfCancellationRequested();
+            var runner = new EventLoop.Runner(start, worker, goal.Key, goal, new RunnablePolicy(options.Loop.IsFree), Options(i));
+            var (hours, limited) = runner.TimeToGoal();
             lock (gate)
             {
                 // A guard stop says nothing about the player's odds. Never count it as a failed draw.
-                if (AtLimit(run))
+                if (limited)
                 {
-                    if (incomplete is null || i < incomplete.ExampleIndex)
-                        incomplete = new SlayerForecast(run, [double.PositiveInfinity], options.Luck, i);
+                    incomplete = Math.Min(incomplete, i);
                     return false;
                 }
-                Finish(i, Time(run));
+                Finish(i, hours);
                 return true;
             }
         }
@@ -98,11 +90,7 @@ public sealed record SlayerForecast(WorldRun Example, IReadOnlyList<double> Time
             if (++done % 4 == 1) progress?.Invoke("confidence", done, samples);
         }
 
-        Array.Sort(results);
-        int selected = (int)Math.Ceiling(options.Luck.Quantile() * samples) - 1;
-        // When the chosen percentile is out of reach, show the median successful route, if there is one.
-        int index = double.IsFinite(results[selected].Hours) ? selected : results.Count(p => double.IsFinite(p.Hours)) / 2;
-        int seed = results[index].Sample;
+        int seed = SelectSample(results, options.Luck);
         return new SlayerForecast(seed == 0 ? first : Run(seed), results.Select(p => p.Hours).ToArray(), options.Luck, seed);
     }
 
@@ -116,6 +104,7 @@ public sealed record SlayerForecast(WorldRun Example, IReadOnlyList<double> Time
         private readonly Lock _gate = gate ?? new Lock();
         private readonly Dictionary<(string Enemy, string Masters), IReadOnlyList<PlanRow>> _rows = [];
         public bool RandomProgress { get; private set; }
+        public IReadOnlyDictionary<string, string>? Sources => rates.Sources;
 
         public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot w, CombatTarget target)
         {

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { LoadoutOptions } from "../components/combat/LoadoutOptions";
 import type { CalcSkill } from "../api/types";
 import { useGameData } from "../data/GameDataContext";
 import {
@@ -107,18 +108,7 @@ export function PlanOptions({
           </label>
           <div className="planner-pop-sep" />
           <p className="planner-pop-hint" data-help="planner.loadout">Loadout searches (items you own)</p>
-          <label className="planner-pop-check" data-help="planner.loadoutNonConsumable" title="Only toolbelt items with no use-up trigger (e.g. Bruiser Belt): no potions, butterflies or charges">
-            <input type="checkbox" checked={plan.loadout.nonConsumableToolbelt} onChange={(e) => setPlanLoadout({ nonConsumableToolbelt: e.target.checked })} />
-            Non-consumable toolbelt items only
-          </label>
-          <label className="planner-pop-check" data-help="planner.loadoutPrayers" title="Off: loadouts without prayers (no prayer points to restore)">
-            <input type="checkbox" checked={plan.loadout.prayers === "search"} onChange={(e) => setPlanLoadout({ prayers: e.target.checked ? "search" : "none" })} />
-            Use prayers
-          </label>
-          <label className="planner-pop-check" data-help="planner.loadoutImbuement" title="Off: loadouts without an imbuement">
-            <input type="checkbox" checked={plan.loadout.imbuement === "search"} onChange={(e) => setPlanLoadout({ imbuement: e.target.checked ? "search" : "none" })} />
-            Use an imbuement
-          </label>
+          <LoadoutOptions value={plan.loadout} onChange={setPlanLoadout} />
           <div className="planner-pop-sep" />
           <LayoutOptions />
           <div className="planner-pop-sep" />

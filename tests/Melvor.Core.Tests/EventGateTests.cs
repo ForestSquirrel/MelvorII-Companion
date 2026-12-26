@@ -49,6 +49,9 @@ public class EventGateTests(ITestOutputHelper output)
         var whole = continuous with { WholeActions = true };
         var problems = new List<string>();
         int compared = 0;
+        // Planner segments describe XP levels. The game uses capped skill
+        // levels for rates and unlocks, even while XP continues to accrue.
+        static int Gameplay(int level) => Math.Min(level, ExperienceTable.SkillCap);
 
         foreach (var (key, entity) in CalcView.SkillKeys)
         {
@@ -70,13 +73,24 @@ public class EventGateTests(ITestOutputHelper output)
 
             Same("fastest", fastest);
             Same("script", script);
+            if (step.Reached)
+            {
+                Assert.Equal(level, step.Segments[0].FromLevel);
+                Assert.Equal(target, step.Segments[^1].ToLevel);
+            }
+            foreach (var run in new[] { fastest, script, rounded })
+                Assert.All(run.Events.Select(e => e.Event).OfType<LevelUp>(),
+                    e => Assert.InRange(e.Level, 1, ExperienceTable.SkillCap));
 
-            // Whole actions: the same rows over the same levels; at most one action more per stretch than fractional.
+            // Whole actions may overshoot the XP threshold by part of one action.
             var m = rounded.Merged();
             if (rounded.Reached != step.Reached) problems.Add($"{key} whole: reached {rounded.Reached} vs {step.Reached}");
             else if (step.Reached)
             {
-                if (!m.Select(x => (x.RowId, x.Variant, x.FromLevel, x.ToLevel)).SequenceEqual(step.Segments.Select(x => ((string?)x.RowId, x.Variant, x.FromLevel, x.ToLevel))))
+                double xp = rounded.End.Xp.GetValueOrDefault(entity).Value;
+                if (xp < goalXp && !Close(xp, goalXp)) problems.Add($"{key} whole: {xp} XP short of {goalXp}");
+                if (!m.Select(x => (x.RowId, x.Variant, x.FromLevel, x.ToLevel)).SequenceEqual(
+                    step.Segments.Select(x => ((string?)x.RowId, x.Variant, Gameplay(x.FromLevel), Gameplay(x.ToLevel)))))
                     problems.Add($"{key} whole: rows/levels {Rows(m)} vs {Rows(step.Segments)}");
                 // One action's time per event at most (an action's leftover XP carries on, so a slower next row can even gain).
                 double slack = rounded.Stretches.Where(x => x.Running && x.Actions > 0).Sum(x => x.Hours / x.Actions);
@@ -101,12 +115,13 @@ public class EventGateTests(ITestOutputHelper output)
                 for (int i = 0; i < merged.Count; i++)
                 {
                     var (a, b) = (merged[i], step.Segments[i]);
-                    if (a.RowId != b.RowId || a.Variant != b.Variant || a.FromLevel != b.FromLevel || a.ToLevel != b.ToLevel
+                    if (a.RowId != b.RowId || a.Variant != b.Variant || a.FromLevel != Gameplay(b.FromLevel) || a.ToLevel != Gameplay(b.ToLevel)
                         || !Close(a.Hours, b.Hours) || !Close(a.Actions, b.Actions) || !Close(a.XpPerHour, b.XpPerHour))
                         problems.Add($"{key} {name} stretch {i}: {a.RowId}/{a.Variant} {a.FromLevel}-{a.ToLevel} {a.Hours} h {a.Actions} " +
                             $"vs {b.RowId}/{b.Variant} {b.FromLevel}-{b.ToLevel} {b.Hours} h {b.Actions}");
                 }
                 double xp = run.End.Xp.TryGetValue(entity, out var f) ? f.Value : 0;
+                if (step.Reached && !Close(xp, goalXp)) problems.Add($"{key} {name}: {xp} XP vs target {goalXp}");
                 double gained = step.Skills.FirstOrDefault(sk => sk.Skill == entity)?.XpGained ?? 0;
                 if (!Close(xp - ctx.Xp.GetValueOrDefault(entity), gained)) problems.Add($"{key} {name}: XP gained {xp - ctx.Xp.GetValueOrDefault(entity)} vs {gained}");
                 foreach (var (id, d) in result.BankChange)

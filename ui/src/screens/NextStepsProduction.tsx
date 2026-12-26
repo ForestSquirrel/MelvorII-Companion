@@ -6,6 +6,7 @@ import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
+import { taskUnit as goalUnit } from "./NextStepsSkillTasks";
 
 export interface ActionChoice {
   skill: string;
@@ -95,9 +96,9 @@ export function ItemInputs({ value, onChange, scratch }: {
 export function productTitle(goal: WorldProduction, progress = false): string {
   const count = `${progress ? `${formatNumber(goal.done)} / ` : ""}${formatNumber(goal.target)}`;
   if (goal.guild) {
-    const { skill, label, unit } = goal.guild;
+    const { skill, label } = goal.guild;
     const name = label.startsWith(skill.name + " ") ? label : `${skill.name} · ${label}`;
-    return progress ? `${name} · ${count} ${goal.guild.observationTask && goal.target === 1 ? "sighting" : unit}` : name;
+    return progress ? `${name} · ${count} ${goalUnit(goal.guild)}` : name;
   }
   if (goal.item) return `${goal.fromScratch ? "Gain" : "Have"} ${count} × ${goal.name}`;
   if (progress) return `${goal.name} · ${goal.trackingNote ? "about " : ""}${count} actions`;
@@ -123,15 +124,33 @@ export function studyChance(p: number) {
 }
 
 export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProductionStep; unit?: string }) {
+  if (step.hunt) {
+    const h = step.hunt;
+    return (
+      <details className="next-loot" data-help="next.journal">
+        <summary>
+          {h.training ? "Training" : "Journal"} · {h.fromLevel === h.toLevel ? `level ${h.toLevel}` : `level ${h.fromLevel} → ${h.toLevel}`}
+          {h.found && ` · ${h.found.name}`} · {formatNumber(step.actions)} {step.actions === 1 ? "catch" : "catches"}
+        </summary>
+        <div><strong>Journal XP</strong> {formatNumber(h.fromXp)} → {formatNumber(h.toXp)}</div>
+        <div>{formatNumber(h.tracks)} tracking {h.tracks === 1 ? "step" : "steps"} · {formatNumber(h.attempts)} trap {h.attempts === 1 ? "attempt" : "attempts"}</div>
+        {h.trap && <div><strong>Have ready</strong> {formatNumber(h.requiredTraps)} × {h.trap.name}</div>}
+        {!!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
+        {!!step.products.length && <div><strong>In this example</strong> {quantities(step.products)}</div>}
+      </details>
+    );
+  }
   const unit = step.conversion ? "use" : "action";
-  const xp = taskUnit === "levels" || taskUnit === "techniques";
+  const amount = Math.abs(step.actions - Math.round(step.actions)) > 1e-8
+    ? `≈${formatNumber(step.actions)}` : formatNumber(Math.round(step.actions));
+  const xp = taskUnit === "levels" || taskUnit === "techniques" || taskUnit === "unlock";
   const techniques = step.techniqueCredit;
   const credit = step.taskProgress != null && step.taskProgress > 0
     ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : taskUnit ?? "credit"}` : "";
   const odds = step.observationChance ? ` · ${studyChance(step.observationChance)} per study` : "";
   const label = step.knowledge
     ? `${formatNumber(step.actions)} ${step.actions === 1 ? "study" : "studies"} · Knowledge ${formatNumber(Math.floor(step.knowledge.from))} → ${formatNumber(Math.floor(step.knowledge.to))}${odds}`
-    : `${step.main ? "Goal" : "Supplies"} · ${formatNumber(step.actions)} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
+    : `${step.main ? "Goal" : "Supplies"} · ${amount} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
   if (!techniques?.length && !rolled && !step.products.length && !step.supplies.length) return <div className="planner-hint">{label}</div>;

@@ -398,7 +398,13 @@ public class ProductionTests
         public int TechniqueCap(string id) => 1;
         public string? SkillEntity(string key) => key == "cook" ? key : Entity;
         public string? SupplyLevels(WorldSnapshot w) => cache ? "fixed" : null;
-        public IReadOnlyList<PlanFood> Foods() => [new("pie", 10), new("fish", 10)];
+        public int MenuChecks { get; private set; }
+        public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot w)
+        {
+            if (itemId == "unavailable") MenuChecks++;
+            return [];
+        }
+        public IReadOnlyList<PlanFood> Foods() => [new("pie", 10), new("fish", 10), new("unavailable", 20)];
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => key == "cook"
             ? [
                 Row("spice", 1, "spice", 1),
@@ -409,6 +415,42 @@ public class ProductionTests
                 Row("fight", 1, Product, 1, xp: Melvor.Core.Saves.ExperienceTable.XpForLevel(2)) with { Eats = new(10, "pie", 10) },
                 Row("locked", 1, Product, 1) with { Unlocked = false, LevelRequired = 2 },
             ];
+    }
+
+    [Fact]
+    public void Sampled_food_choices_share_only_matching_stock_levels_and_rates()
+    {
+        var rates = new CookingRates(true);
+        var goal = new ProductGoal(Product, 2);
+        var loop = new LoopOptions { Suppliers = ["cook"], WholeActions = true };
+        var first = new EventLoop.Runner(Start, rates, Skill, goal, new ProductionPolicy(product: goal), loop);
+        int checks = rates.MenuChecks;
+        Assert.True(checks > 0);
+        Assert.Equal("fish", first.Row?.RowId);
+
+        string? Branch(int spice, CookingRates? other = null)
+        {
+            var branch = first.Clone();
+            branch.Rates = other ?? rates;
+            var after = branch.S with { Bank = branch.S.Bank.Add("spice", new Flow(spice)) };
+            branch.Inject(new RareDrop("spice", spice), after, 0, false, new HashSet<WorldInput> { WorldInput.Bank });
+            var fresh = new EventLoop.Runner(after, new CookingRates(false), Skill, goal, new ProductionPolicy(product: goal), loop);
+            Assert.Equal(fresh.Row?.RowId, branch.Row?.RowId);
+            return branch.Row?.RowId;
+        }
+
+        Assert.Equal("fish", Branch(1));
+        Assert.Equal(checks, rates.MenuChecks);
+        Assert.Equal("pie", Branch(2));
+        Assert.True(rates.MenuChecks > checks);
+        checks = rates.MenuChecks;
+        Assert.Equal("pie", Branch(3));
+        Assert.Equal("fish", Branch(1));
+        Assert.Equal(checks, rates.MenuChecks);
+        var changed = new CookingRates(true);
+        Assert.Equal("pie", Branch(3, changed));
+        Assert.True(changed.MenuChecks > 0);
+        Assert.Equal("fish", first.Row?.RowId);
     }
 
     [Fact]
@@ -516,7 +558,7 @@ public class ProductionTests
     private sealed class LimitedKitchen(bool limitedFruit = false, double hpPerFight = 10, bool cache = true) : IWorldRates
     {
         public int TechniqueCap(string id) => 1;
-        public string? SkillEntity(string key) => key == "cook" ? key : Entity;
+        public string? SkillEntity(string key) => key switch { "cook" => key, "prayer" => "MelvorBase:Prayer", _ => Entity };
         public string? SupplyLevels(WorldSnapshot w) => cache ? "fixed" : null;
         public IReadOnlyList<PlanFood> Foods() => [new("pie", 10), new("fish", 10)];
         public IReadOnlyList<PlanRecipe> Recipes(string id, WorldSnapshot w) => id == "spice"
@@ -573,5 +615,81 @@ public class ProductionTests
         Assert.Equal(2000 - 100 * pies, run.End.Currencies["gp"].Value);
         Assert.Equal(0, run.End.Stock("spice"), 8);
         Assert.Equal(5 * hp / 10 - pies, run.Stretches.Sum(s => s.Costs.GetValueOrDefault("fish")), 8);
+    }
+
+    [Theory]
+    [InlineData(235, 2)]
+    [InlineData(99, 0)]
+    [InlineData(500, 5)]
+    public void Pricing_food_for_combat_XP_respects_the_remaining_wallet(int gp, int pies)
+    {
+        const string prayer = "MelvorBase:Prayer";
+        var start = Start with
+        {
+            Xp = Start.Xp.Add(prayer, Flow.Zero),
+            Currencies = Start.Currencies.Add("gp", new Flow(gp)),
+        };
+        WorldRun Run(bool cache) => EventLoop.Run(start, new LimitedKitchen(cache: cache), "prayer",
+            new WorldGoal.Xp(prayer, 5), new RunnablePolicy(), new LoopOptions { Suppliers = ["cook"] });
+        var run = Run(true);
+        var reference = Run(false);
+        Assert.True(run.Reached);
+        Assert.Equal(reference.End.Hash, run.End.Hash);
+        Assert.Equal(reference.Merged().Select(s => (s.RowId, s.Hours)), run.Merged().Select(s => (s.RowId, s.Hours)));
+        Assert.Equal(5, run.End.Xp[prayer].Value, 9);
+        Assert.Equal(gp - 100 * pies, run.End.Currencies["gp"].Value);
+        Assert.Equal(5 + pies / 10d + (5 - pies) / 5d, run.Hours, 8);
+        Assert.Equal(pies, run.Events.Select(e => e.Event).OfType<Converted>().Sum(c => c.Uses));
+    }
+
+    private sealed class ItemRates(bool cached, string? choice) : IWorldRates
+    {
+        public string? SkillEntity(string key) => Entity;
+        public int TechniqueCap(string id) => 1;
+        public string? SupplyLevels(WorldSnapshot w) => cached ? "constant" : null;
+        public IReadOnlyDictionary<string, string>? Sources { get; } = choice is null ? null :
+            new Dictionary<string, string> { [Input] = choice };
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) =>
+        [
+            Shafts, Row("Fast", 100, Input, 100),
+            Row("Bird", 10) with { Gives = new Dictionary<string, double> { ["Feathers"] = 10, [Input] = 10 } },
+            Arrows with { Costs = new Dictionary<string, double> { ["Feathers"] = 5, [Input] = 15 } },
+        ];
+        public IReadOnlyList<PlanRecipe> Recipes(string itemId, WorldSnapshot w) => itemId == Input
+            ? [new PlanRecipe("shop:bundle", PlanRecipe.Shop, "Buy shafts", new Dictionary<string, double> { [Input] = 10 },
+                new Dictionary<string, double>(), new Dictionary<string, double> { ["coins"] = 1 },
+                true, null, null, new Dictionary<string, double>())] : [];
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Source_choices_only_constrain_the_item_being_sourced_and_still_credit_incidental_items(bool cached)
+    {
+        var world = Start with
+        {
+            Bank = WorldSnapshot.Empty<Flow>(),
+            Currencies = WorldSnapshot.Empty<Flow>().Add("coins", new Flow(2)),
+        };
+        WorldRun Run(string? choice) => EventLoop.Run(world, new ItemRates(cached, choice), Skill, Do(5, Product),
+            new ProductionPolicy(), Options.Loop with { WholeActions = true });
+
+        // Five birds pay for the feathers and also give five shafts. The
+        // selected row only needs to make the other ten, even with a shop open.
+        var slow = Run(WorldSources.Row(Skill, Input));
+        Assert.True(slow.Reached);
+        Assert.Equal(2.5, slow.Hours, 8);
+        Assert.Equal(10, slow.Stretches.Where(s => s.RowId == Input).Sum(s => s.Actions), 8);
+        Assert.Equal(5, slow.Stretches.Where(s => s.RowId == "Bird").Sum(s => s.Actions), 8);
+        Assert.Equal(2, slow.End.Currencies["coins"].Value);
+        Assert.Equal(0, slow.End.Stock(Input), 8);
+        Assert.Equal(50, slow.End.Stock(Product), 8);
+        Assert.Equal(1.6, Run(WorldSources.Row(Skill, "Fast")).Hours, 8);
+        var buy = Run("shop:bundle");
+        Assert.True(buy.Reached);
+        Assert.Equal(1.5, buy.Hours, 8);
+        Assert.Equal(1, buy.End.Currencies["coins"].Value);
+        Assert.Equal(buy.Hours, Run(null).Hours);
+        Assert.False(Run("shop:missing").Reached);
     }
 }

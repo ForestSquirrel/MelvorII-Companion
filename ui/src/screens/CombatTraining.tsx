@@ -6,7 +6,7 @@ import { CandidateGear } from "../components/combat/CandidateGear";
 import { JobProgress } from "../components/combat/JobProgress";
 import { ItemIcon } from "../components/ItemIcon";
 import { trainingFraction, type TrainingJob } from "../data/useTrainingJob";
-import { formatNumber } from "../lib/format";
+import { formatNumber, formatLevel, VIRTUAL_CAP } from "../lib/format";
 
 const TRAIN_SKILLS: [string, string][] = [
   ["MelvorBase:Attack", "Attack"],
@@ -87,7 +87,7 @@ export function CombatTraining({
               onClick={() => toggle(id)}
             >
               {name}
-              {levels?.[id] !== undefined ? <span className="csim-train-level">{levels[id]}</span> : null}
+              {levels?.[id] !== undefined ? <span className="csim-train-level">{formatLevel(levels[id])}</span> : null}
             </button>
           ))}
         </div>
@@ -181,7 +181,7 @@ function TrainingSpotRow({
       id: newGoalId(),
       kind: "combat",
       skills,
-      target: Math.min(120, (Number.isFinite(lowest) ? lowest : 1) + 1),
+      target: Math.min(VIRTUAL_CAP, (Number.isFinite(lowest) ? lowest : 1) + 1),
       xpPerHour: spot.xpBySkill,
       spot,
       label: `${spot.enemy.name}${spot.area ? ` (${spot.area})` : ""}`,
@@ -220,7 +220,7 @@ function TrainingSpotRow({
         <button type="button" className="btn btn--small" onClick={() => onUse(spot, c)} title="Wear this loadout and pick this enemy in the Simulation tab">
           Use this
         </button>
-        <AddToPlanButton title="A goal to train these skills here (change the target level in the Planner)" goals={planGoal} />
+        {lowest < VIRTUAL_CAP && <AddToPlanButton title="A goal to train these skills here (change the target level in the Planner)" goals={planGoal} />}
       </div>
       <div className="csim-train-xp">
         {(alt ? [] : others).map(([id, v]) => (

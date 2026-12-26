@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
@@ -6,16 +6,21 @@ import type { GuildLink } from "../data/Navigation";
 import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTitle, studyChance, type ActionChoice, type ItemChoice } from "./NextStepsProduction";
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
-import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
+import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
   WorldCombatMeasure, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSkillTask, WorldThen, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
+import type { PlanItemLists } from "../data/planLists";
+import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
+import { AppliedSources, SourceChoices } from "./NextStepsSources";
+import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
+import { LoadoutOptions } from "../components/combat/LoadoutOptions";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
 import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, type NamedPlan } from "../data/worldPlans";
-import { formatHours, formatNumber } from "../lib/format";
+import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
   start: api.worldPlan,
@@ -27,7 +32,7 @@ const BUSY = [
   "Trying the other activities at every decision point...",
   "Pricing the detours to each upgrade...",
   "Rolling the dice on rare drops and bad luck...",
-  "Comparing against what today's planner would do...",
+  "Comparing with the default plan...",
 ] as const;
 
 const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : h <= 0 ? "0" : h < 1 / 60 ? `${Math.max(1, Math.round(h * 3600))} s` : formatHours(h));
@@ -49,7 +54,7 @@ const perKillChance = (p: number) => {
 };
 const deathRisk = (p: number) => p > 0.999 ? "Over 99.9%" : p < 0.001 ? "Under 0.1%" : `About ${chance(p)}`;
 const actionLabel = { buy: "Buy ", equip: "Equip ", unlock: "Unlock ", earn: "Earn ", get: "", run: "", done: "" };
-const taskGroup = (task: WorldSkillTask) => task.equipItem ? "equipment" : task.combat ? "levels" : "skilltask";
+const taskGroup = (task: WorldSkillTask) => task.pet ? "pets" : task.equipItem ? "equipment" : task.combat ? "levels" : "skilltask";
 const units: Record<WorldCombatMeasure, string> = {
   kills: "kills", damage: "HP damage", hits: "hits", evades: "evades", prayerPoints: "base Prayer Points",
 };
@@ -188,7 +193,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const wantsSkillTask = hostConnected && mode === "skilltask";
   const skillTasks = useFetch(wantsSkillTask ? api.worldSkillTasks : null, wantsSkillTask ? `world-skill-tasks-${saveReadAt}` : "");
   const skillTask = wantsSkillTask ? skillTasks.value?.find((t) => t.id === skillTaskId) : undefined;
-  const [guildFilter, setGuildFilter] = useState<"skilltask" | "levels" | "equipment">("skilltask");
+  const [guildFilter, setGuildFilter] = useState<ReturnType<typeof taskGroup>>("skilltask");
   const skillGroup = skillTask ? taskGroup(skillTask) : guildFilter;
   const guildGroup = mode === "task" ? "task" : skillGroup;
   const guildChoices = useMemo(() => skillTasks.value?.filter((t) => taskGroup(t) === skillGroup), [skillTasks.value, skillGroup]);
@@ -205,10 +210,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       if (first) setMasterId(first.master.id);
     }
     if (mode === "slayer" && slayerCount === undefined)
-      setSlayerCount(slayerMeasure === "coins" ? slayer.value.coins + 1000 : slayerMeasure === "level" ? Math.min(120, slayer.value.level + 1) : 1);
+      setSlayerCount(slayerMeasure === "coins" ? slayer.value.coins + 1000 : slayerMeasure === "level" ? Math.min(VIRTUAL_CAP, slayer.value.level + 1) : 1);
   }, [wantsSlayer, slayer.value, masterId, slayerMeasure, slayerCount, mode, chooseMaster, assignment]);
   const invalidSlayer = mode === "slayer" && (!assignment || assignment.locked || !!slayer.error || !slayerCount ||
-    !validCount(slayerCount) || (slayerMeasure === "level" && slayerCount > 120));
+    !validCount(slayerCount) || (slayerMeasure === "level" && slayerCount > VIRTUAL_CAP));
   const [taskId, setTaskId] = useState<string | undefined>(initialTask?.mode === "task" ? initialTask.id : undefined);
   const [secondTaskId, setSecondTaskId] = useState<string>();
   const manual = [...(mode === "kills" ? [primary] : []), ...(extra === "kills" ? [secondary] : [])];
@@ -237,14 +242,21 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [activity, setActivity] = useState<ActionChoice>({ skill: "woodcutting", rows: [], count: 100 });
   const [scratch, setScratch] = useState(false);
   const [product, setProduct] = useState<ItemChoice>({ quantity: 100 });
+  const askCard = useRef<HTMLElement>(null);
   const invalidProduct = mode === "item" && (!product.item || !product.quantity || !validCount(product.quantity));
   const invalidAction = mode === "actions" && (!activity.rows.length || !activity.count || !validCount(activity.count));
   const [fight, setFight] = useState(false);
   const [prayerFights, setPrayerFights] = useState(false);
+  const [bestLoot, setBestLoot] = useState(false);
   const [skill, setSkill] = useState("woodcutting");
   const [target, setTarget] = useState<number>();
   const [hours, setHours] = useState(4);
   const [free, setFree] = useState(false);
+  const [lists, setLists] = useState<PlanItemLists>({ whitelist: [], blacklist: [] });
+  const [protectLocked, setProtectLocked] = useState(true);
+  const [keep, setKeep] = useState<Record<string, number>>({});
+  const [sources, setSources] = useState<Record<string, string>>({});
+  const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
   const [goals, setGoals] = useState<WorldRefGoal[]>();
   const [then, setThen] = useState<WorldThen[]>([]);
   const job = usePolledJob(ENDPOINTS);
@@ -252,18 +264,33 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   // A saved plan being run again from the current save: the answer is shown with what changed since it was saved.
   const [rerun, setRerun] = useState<NamedPlan>();
   const level = skills.value?.find((s) => s.key === skill)?.level ?? 1;
-  const goalLevel = target ?? Math.min(120, level + 1);
+  const goalLevel = target ?? Math.min(VIRTUAL_CAP, level + 1);
+  const atLimit = mode === "goal" && level >= VIRTUAL_CAP && !then.length;
   const training = mode === "goal" && [skill, ...then.map((g) => g.skill)].some((k) => skills.value?.some((s) => s.key === k && s.combat));
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
   const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
   const observationTask = mode === "skilltask" && !!skillTask?.observationTask;
+  const invalidReserve = !nodeTask && !observationTask && Object.values(keep).some((n) => !validCount(n));
   const findItem = mode === "item" || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
-    : findItem || mode === "actions" || (mode === "skilltask" && skillGroup === "skilltask" && !nodeTask && !observationTask) || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
+    : findItem || mode === "actions" || (mode === "skilltask" && !nodeTask && !observationTask &&
+        (skillGroup === "skilltask" || (!!skillTask?.pet && !skillTask.combat))) ||
+      (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
   const prayerLevel = mode === "goal" ? [skill, ...then.map((g) => g.skill)].includes("prayer")
     : mode === "advance" ? goals?.some((g) => g.skill === "prayer")
-    : mode === "skilltask" && skillTask?.key === "prayer" && skillTask.unit === "levels";
+    : mode === "skilltask" && skillTask?.key === "prayer" && (skillTask.unit === "levels" || !!skillTask.pet);
   const fundPrayers = !free && !skilling && (prayerLevel || ((task?.minPrayerCost ?? 0) > 0 && (!extra || (second?.minPrayerCost ?? 0) > 0)));
+
+  const combatSuppliers = fundPrayers ? prayerFights : skilling && (!free || findItem) && fight;
+  const offerLoot = mode === "drops" || (mode === "skilltask" && !!skillTask?.combatItem) || combatSuppliers;
+  const searchLoot = offerLoot && bestLoot;
+  const searchGear = searchLoot || training || mode === "slayer" || mode === "kills" || mode === "task"
+    || (mode === "advance" && goals?.some((g) => skills.value?.some((s) => s.key === g.skill && s.combat)))
+    || (mode === "skilltask" && skillTask?.combat && !skillTask.combatItem && !skillTask.equipItem);
+  const requiresPrayers = !!prayerLevel || (task?.minPrayerCost ?? 0) > 0 || (second?.minPrayerCost ?? 0) > 0;
+  const preferred = customLoadout ?? (!free ? skillTask?.paidLoadout : undefined) ?? DEFAULT_PLAN_LOADOUT;
+  // A Prayer goal must allow prayers. Remember the preference for the next goal.
+  const loadout: PlanLoadout = requiresPrayers ? { ...preferred, prayers: "search" } : preferred;
 
   // A finished job is the plan shown (a named plan opened replaces it until the next run).
   const finished = job.status?.finished ? job.status.result : undefined;
@@ -273,7 +300,15 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   }, [finished, asked, rerun]);
 
   const ask = () => {
-    const options = { luck, freeInputs: free, combatSuppliers: fundPrayers ? prayerFights : skilling && (!free || findItem) && fight };
+    const options = {
+      luck, freeInputs: free, combatSuppliers, alwaysBestLoadout: searchLoot || undefined,
+      loadout: searchGear && customLoadout ? loadout : undefined,
+      whitelist: !free && lists.whitelist.length ? lists.whitelist : undefined,
+      blacklist: lists.blacklist.length ? lists.blacklist : undefined,
+      protectLocked: protectLocked || undefined,
+      keep: Object.keys(keep).length ? keep : undefined,
+      sources: Object.keys(sources).length ? sources : undefined,
+    };
     const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
     let req: WorldPlanRequest;
     switch (mode) {
@@ -311,6 +346,19 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
     void job.start(p.request);
   };
 
+  const prepareItem = ({ item, quantity }: PlanQuantity) => {
+    setMode("item");
+    pairWith();
+    // A free recipe would skip the ingredients this shortcut is meant to find.
+    setScratch(false);
+    setFree(false);
+    setProduct({ item: item.id, quantity });
+    requestAnimationFrame(() => {
+      askCard.current?.scrollIntoView({ block: "start" });
+      askCard.current?.querySelector<HTMLInputElement>(".next-production .next-target-count")?.focus({ preventScroll: true });
+    });
+  };
+
   if (!hostConnected)
     return (
       <div className="screen">
@@ -331,7 +379,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
         {!nodeTask && (mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
           <label className="field field--inline" data-help="next.luck">
-            <span className="field-label">Times quoted</span>
+            <span className="field-label">{mode === "skilltask" && skillGroup === "pets" ? "Pet chance" : "Times quoted"}</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
               {LUCK_LEVELS.map((l) => (
                 <option key={l.value} value={l.value}>
@@ -345,7 +393,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
 
       <TrackCard refresh={finished} />
 
-      <section className="planner-card next-ask">
+      <section className="planner-card next-ask" ref={askCard}>
         <div className="planner-card-head">
           <h3>Ask</h3>
         </div>
@@ -377,9 +425,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           </div>
           {tab === "task" && (
             <div className="segmented" role="radiogroup" aria-label="Guild task type" data-help="next.guildType">
-              {([["task", "Fights"], ["skilltask", "Skilling"], ["levels", "Levels, Slayer & loot"], ["equipment", "Equipment"]] as const).map(([v, label]) => (
+              {([["task", "Fights"], ["skilltask", "Skilling"], ["levels", "Levels, Slayer & loot"], ["equipment", "Equipment"], ["pets", "Pets"]] as const).map(([v, label]) => (
                 <button key={v} type="button" role="radio" aria-checked={guildGroup === v}
-                  data-help={v === "equipment" ? "next.equipment" : undefined}
+                  data-help={v === "equipment" ? "next.equipment" : v === "pets" ? "next.pet" : undefined}
                   className={guildGroup === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
                   onClick={() => {
                     if (v === guildGroup) return;
@@ -413,20 +461,20 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
                 >
                   {(skills.value ?? []).map((s) => (
                     <option key={s.key} value={s.key}>
-                      {`${s.name} (${s.level})${s.combat ? " · combat" : ""}`}
+                      {`${s.name} (${formatLevel(s.level)})${s.combat ? " · combat" : ""}`}
                     </option>
                   ))}
                 </Select>
               </label>
               <label className="field field--inline" data-help="next.target">
-                <span className="field-label">to level</span>
+                <span className="field-label">{goalLevel > SKILL_CAP ? "to virtual level" : "to level"}</span>
                 <input
                   className="input next-num"
                   type="number"
-                  min={level + 1}
-                  max={120}
+                  min={Math.min(VIRTUAL_CAP, level + 1)}
+                  max={VIRTUAL_CAP}
                   value={goalLevel}
-                  onChange={(e) => setTarget(Math.max(1, Math.min(120, Math.floor(Number(e.target.value) || level + 1))))}
+                  onChange={(e) => setTarget(Math.max(1, Math.min(VIRTUAL_CAP, Math.floor(Number(e.target.value) || level + 1))))}
                 />
               </label>
             </>
@@ -516,6 +564,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               Inputs are free
             </label>
           )}
+          {!nodeTask && !observationTask && (
+            <label className="toggle" data-help="next.protectLocked">
+              <input type="checkbox" checked={protectLocked} onChange={(e) => setProtectLocked(e.target.checked)} />
+              Protect locked bank stock
+            </label>
+          )}
           {skilling && (!free || findItem) && (
             <label className="toggle" data-help="next.combatSuppliers">
               <input type="checkbox" checked={fight} onChange={(e) => setFight(e.target.checked)} />
@@ -528,8 +582,14 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               Fight for Prayer supplies
             </label>
           )}
+          {offerLoot && (
+            <label className="toggle" data-help="next.bestLoadout">
+              <input type="checkbox" checked={bestLoot} onChange={(e) => setBestLoot(e.target.checked)} />
+              Compare owned gear for loot
+            </label>
+          )}
           <button type="button" className="btn btn--primary" data-help="next.go"
-            disabled={running || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidProduct || (mode === "drops" && !item)
+            disabled={running || atLimit || invalidReserve || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidProduct || (mode === "drops" && !item)
               || (mode === "advance" && goals?.length === 0)}
             onClick={ask}>
             {running ? "Planning…" : "Plan"}
@@ -540,11 +600,32 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             </button>
           ) : null}
         </div>
+        {!nodeTask && !observationTask && <ItemLists lists={lists} onChange={setLists} free={free} keep={keep} onKeep={setKeep} />}
+        {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
+        {!nodeTask && !observationTask && (
+          <SourceChoices choices={sources} onChange={setSources} saveReadAt={saveReadAt} fight={combatSuppliers}
+            target={mode === "item" ? product.item : skillTask?.equipItem?.id}
+            drop={mode === "drops" ? item : skillTask?.combatItem?.id} />
+        )}
+        {searchGear && (
+          <details className="next-loadout">
+            <summary data-help="next.loadout">Combat loadout · {loadoutSummary(loadout)}{!customLoadout && " (recommended)"}</summary>
+            <div>
+              <LoadoutOptions value={loadout} onChange={(patch) => setCustomLoadout({ ...preferred, ...patch })}
+                requiresPrayers={requiresPrayers} />
+              <button type="button" className="btn btn--ghost btn--small" data-help="next.resetLoadout"
+                disabled={!customLoadout} onClick={() => setCustomLoadout(undefined)}>Reset to recommended</button>
+            </div>
+          </details>
+        )}
         {mode === "advance" ? (
           <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} />
         ) : mode === "goal" ? (
           <ThenEditor then={then} onChange={setThen} skills={skills.value ?? []} />
         ) : null}
+        {atLimit && <p className="planner-hint" data-help="next.target">
+          You’ve reached virtual level {VIRTUAL_CAP}. Choose another skill or plan a different goal.
+        </p>}
         {training && (
           <p className="planner-hint" data-help="next.training">
             Combat training compares enemies and gear you own, then checks them again as you gain levels.
@@ -559,13 +640,14 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           </p>
         )}
         {mode === "drops" && (
-          <p className="planner-hint">{drops.error ?? "All new combat loot counts, even if you spend it. Luck sets the time estimate for random drops with your current setup."}</p>
+          <p className="planner-hint">{drops.error ?? `All new combat loot counts, even if you spend it. Luck sets the time estimate for random drops${searchLoot ? "" : " with your current setup"}.`}</p>
         )}
         {mode === "skilltask" && (
           <>
             <SkillTaskHint task={skillTask} chosen={skillTaskId} error={skillTasks.error} loading={skillTasks.loading} count={guildChoices?.length} />
             {chooseMaster && (
               <p className="planner-hint">{slayer.error ?? (assignment?.locked ? "This enemy is locked. Choose another assignment."
+                : assignment && skillTask?.pet ? "Earn Slayer XP on this master’s assignments. Check the new enemy after each draw."
                 : assignment ? "Continue with this master’s future assignments until you reach the required Slayer level." : null)}</p>
             )}
           </>
@@ -593,7 +675,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               ? "Each prayer counts at its base cost on the attack turns it uses, even when you preserve the points."
               : "Only active prayers count. The task checks their combined cost before discounts."}
             {" "}Fight supplies show the expected wallet cost after discounts and preservation.
-            {fundPrayers && prayerFights && " Supply fights use your current gear with prayers off and estimate drops at their average rate."}
+            {fundPrayers && prayerFights && ` Supply fights use ${searchLoot ? "owned" : "your current"} gear with prayers off and estimate drops at their average rate.`}
           </p>
         )}
         {mode === "kills" && extra === "task" && (
@@ -620,8 +702,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             : job.status.phase === "training-simulating" ? `Simulating the top fights… ${job.status.done} / ${job.status.total}`
             : job.status.phase === "training-rechecking" ? `Checking setups at level ${job.status.done}…`
             : "Comparing equipment and supplies for the next fight…")]} />
+        ) : job.status?.phase === "loot-gear" ? (
+          <BusyBar key="loot-gear" messages={[`Comparing owned gear for loot… ${job.status.done} / ${job.status.total}`]} />
         ) : job.status?.phase === "fighting" ? (
           <BusyBar key="fights" messages={[`Checking enemies with your current gear… ${job.status.done} / ${job.status.total}`]} />
+        ) : job.status?.phase === "hunting" ? (
+          <BusyBar key="hunting" messages={[`Simulating hunts and supplies… ${job.status.done} / ${job.status.total}`]} />
         ) : asked?.mode === "slayer" || (asked?.mode === "skilltask" && skillTask?.key === "slayer") ? (
           <BusyBar key="slayer" messages={[job.status?.phase === "confidence"
             ? `Checking future assignments… ${job.status.done} / ${job.status.total}`
@@ -635,7 +721,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {job.status?.error ? <p className="empty-inline">{job.status.error}</p> : null}
       </section>
 
-      {shown ? <PlanView {...shown} /> : null}
+      {shown ? <PlanView {...shown} onItem={prepareItem} /> : null}
 
       <NamedPlans onOpen={(p) => setShown({ request: p.request, result: p.result, saved: true })} onRerun={runAgain} />
     </div>
@@ -667,8 +753,8 @@ function planTitle(result: WorldPlanResult): string {
     case "drops": return `Collect ${formatNumber(result.quantity ?? 0)} × ${result.skillName} in combat`;
     case "advance": return `The next ${hrs(result.horizonHours)}`;
     case "goal": return result.parts && result.parts.length > 1
-      ? result.parts.map((p) => `${p.skillName} ${p.targetLevel}`).join(", then ")
-      : `${result.skillName} ${result.fromLevel} → ${result.targetLevel}`;
+      ? result.parts.map((p) => `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ")
+      : `${result.skillName} ${formatLevelRange(result.fromLevel, result.targetLevel)}`;
   }
 }
 
@@ -746,7 +832,7 @@ function FightDetails({ fight, measure, goals, changes }: {
 }) {
   const amount = fightAmount;
   const item = (p: PlanQuantity) => `${amount(p.quantity)} × ${p.item.name}`;
-  const loadout = "loadout" in fight ? fight.loadout : undefined;
+  const loadout = fight.loadout;
   const drops = "target" in fight ? fight.otherDrops : fight.drops;
   const perKill = "target" in fight ? fight.chancePerKill : undefined;
   const progress = "target" in fight ? item(fight.target)
@@ -775,14 +861,14 @@ function FightDetails({ fight, measure, goals, changes }: {
           ` · ${amount(fight.slayer.paidKills)} completed ${fight.slayer.paidKills === 1 ? "kill" : "kills"} including progress carried between steps`}
       </div>}
       {loadout && <CandidateGear c={loadout} />}
-      {"prayerBaseCost" in fight && !!fight.prayerBaseCost && (
+      {!!fight.prayerBaseCost && (
         <div data-help="next.prayers">
           <strong>Active prayers</strong> {loadout?.prayers.map((p) => p.name).join(" + ")}
           {" · "}Combined base cost {fight.prayerBaseCost}
           {!!fight.prayerActivation && ` · Have ${fight.prayerActivation} points ready to start`}
         </div>
       )}
-      {loadout && loadout.deathsPerHour > 0 && <div><strong>Risk</strong> {amount(loadout.deathsPerHour)} simulated deaths per hour</div>}
+      {!("target" in fight) && loadout && loadout.deathsPerHour > 0 && <div><strong>Risk</strong> {amount(loadout.deathsPerHour)} simulated deaths per hour</div>}
       {fight.supplies.length > 0 && <div><strong>Uses</strong> {fight.supplies.map(item).join(", ")}</div>}
       {fight.xp.length > 0 && <div><strong>XP</strong> {fight.xp.map((x) => `${amount(x.xp)} ${x.skill.name}`).join(", ")}</div>}
       {drops.length > 0 && <div><strong>{"target" in fight ? "Other loot" : "Loot"}</strong> {drops.map(item).join(", ")}</div>}
@@ -791,11 +877,16 @@ function FightDetails({ fight, measure, goals, changes }: {
 }
 
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
-function PlanView({ request, result, since, saved }: { request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean }) {
+function PlanView({ request, result, since, saved, onItem }: {
+  request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean;
+  onItem: (cost: PlanQuantity) => void;
+}) {
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
   const skillTask = result.production?.guild;
   const study = skillTask?.nodeTask || skillTask?.observationTask;
+  const journal = skillTask?.journalTask;
+  const pet = result.production?.pet;
   const firstChance = result.stretches.find((s) => s.production?.observationChance)?.production?.observationChance;
   const studyTarget = skillTask?.observationTask && result.confidence?.chances[0];
   const elapsed = study ? elapsedStudyTime : hrs;
@@ -813,12 +904,14 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
   const gearChanges = useMemo(() => {
     let previous: WorldFight["loadout"];
     return result.stretches.map((s) => {
-      if (!training || !s.fight?.loadout) return [];
-      const changes = setupChanges(previous, s.fight.loadout);
-      previous = s.fight.loadout;
+      if (!training && !request.alwaysBestLoadout) return [];
+      const next = s.fight?.loadout ?? s.loot?.loadout;
+      if (!next && !s.loot) return [];
+      const changes = previous && !next ? ["return to your saved gear"] : setupChanges(previous, next);
+      previous = next;
       return changes;
     });
-  }, [training, result.stretches]);
+  }, [training, request.alwaysBestLoadout, result.stretches]);
   const guild = result.guildTask;
   const pair = result.combatPair ?? result.guildPair;
   const pairGoals = result.combatPair?.goals ?? result.guildPair?.tasks.map(guildGoal);
@@ -857,6 +950,16 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           </h3>
         </div>
         {skillTask && <SkillTaskSummary task={skillTask} />}
+        <AppliedLists request={request} />
+        <AppliedSources sources={result.sources} />
+        <ReservedStock stock={result.reservedBank} request={request} />
+        {request.alwaysBestLoadout && <p className="planner-hint" data-help="next.bestLoadout">Loot fights compare owned gear with any compatible saved setup.</p>}
+        {request.loadout && <p className="planner-hint" data-help="next.loadout">Combat loadout · {loadoutSummary(request.loadout)}</p>}
+        {((result.targetLevel ?? 0) > SKILL_CAP || result.parts?.some((p) => p.targetLevel > SKILL_CAP)) && (
+          <p className="planner-hint" data-help="next.target">
+            Virtual levels track XP beyond 99. The timeline shows the in-game levels used for rates and unlocks.
+          </p>
+        )}
         {skillTask?.nodeTask && !alreadyDone && result.reached && (
           <p className="planner-hint" data-help="next.astrologyNodes">
             Study without consumables. At each unlock, choose any eligible node of that type in the named constellation.
@@ -872,7 +975,22 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             Following updates the wait from each save.
           </p>
         )}
-        {result.production && !study && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
+        {journal && !alreadyDone && result.reached && (
+          <p className="planner-hint" data-help="next.journal">
+            Hunt without bait using the method shown. {request.freeInputs ? "Inputs are free. " : "Gather supplies as needed. "}
+            Following checks your journal and saved discoveries after each save.
+          </p>
+        )}
+        {pet && skillTask?.pet && (
+          <p className="planner-hint" data-help="next.pet">
+            {request.freeInputs && "Inputs are free. "}
+            {!request.loadout && pet.loadout?.nonConsumableToolbelt && "Use reusable combat tools only. "}
+            {!request.loadout && pet.loadout?.prayers === "none" && "Leave prayers off. "}
+            Stop when {skillTask.pet.name} unlocks. The game rolls once per XP gain, with a chance of
+            {" "}XP gained ÷ {formatNumber(pet.scaleFactor)}. Following checks each save for the unlock.
+          </p>
+        )}
+        {result.production && !pet && !study && !journal && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && "Inputs are free. "}
@@ -896,7 +1014,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             {result.parts.map((p, i) => (
               <li key={i}>
                 {p.skillIcon ? <img className="planner-step-icon" src={iconUrl(p.skillIcon)} alt="" /> : null}
-                {p.skillName} {p.fromLevel} → {p.targetLevel}:{" "}
+                {p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)} ·{" "}
                 {p.reached
                   ? p.hours === 0
                     ? "already there"
@@ -946,7 +1064,18 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
                   ? `Until ${result.next.until} · ${chance(studyTarget.chance)} chance by ${hrs(studyTarget.hours)}`
                   : study && result.stretches[0]?.production
                   ? `${formatNumber(result.stretches[0].production.actions)} ${result.stretches[0].production.actions === 1 ? "study" : "studies"} · ${elapsedStudyTime(result.next.untilHours)}, until ${result.next.until}`
+                  : journal ? `Until ${result.next.until} · ${hrs(result.next.untilHours)} in this example`
                   : `${responses.length ? "up to" : combat || loot || training ? "about" : "for"} ${hrs(result.next.untilHours)}, until ${result.next.until}`}
+              </div>
+            ) : null}
+            {result.next.neededItems?.length ? (
+              <div className="next-needed">
+                {result.next.neededItems.map((cost) => (
+                  <button type="button" className="btn btn--ghost btn--small" key={cost.item.id}
+                    data-help="next.neededItem" onClick={() => onItem(cost)}>
+                    Plan how to get {cost.quantity > 1 ? `${formatNumber(cost.quantity)} × ` : ""}{cost.item.name}
+                  </button>
+                ))}
               </div>
             ) : null}
           </div>
@@ -958,12 +1087,28 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           </div>
         ) : null}
         <div className="planner-kpis" data-help="next.kpis">
-          {slayer ? (
+          {pet ? (
+            <>
+              <Kpi k="Time for XP" v={hrs(result.bestHours)}
+                sub={slayer?.samples === 0 || unavailable ? "forecast limit" : !result.reached ? "out of reach"
+                  : byLuck || (slayer && slayer.samples > 1) ? `at ${request.luck ?? "Practical"} luck` : "at estimated rates"} />
+              <Kpi k="Extra XP" v={formatNumber(pet.additionalXp)} sub={`${skillTask?.skill.name} XP from now`} />
+              <Kpi k="Pet chance" v={chance(pet.chance)} sub="at this much extra XP" />
+            </>
+          ) : slayer ? (
             <>
               <Kpi k="Time to goal" v={hrs(result.bestHours)} sub={slayer.samples > 1 ? `at ${request.luck ?? "Practical"} luck` : "at average combat rates"} />
               <Kpi k="Median time" v={hrs(slayer.medianHours)} sub={slayer.samples > 1 ? "half of sampled routes" : "known assignment"} />
               <Kpi k="Reached" v={slayer.reachedChance == null ? "—" : chance(slayer.reachedChance)}
                 sub={slayer.samples === 0 ? "forecast incomplete" : slayer.samples > 1 ? `${slayer.samples} sampled routes` : "with current access"} />
+            </>
+          ) : journal ? (
+            <>
+              <Kpi k="Time to goal" v={hrs(result.bestHours)}
+                sub={alreadyDone ? "already reached" : !result.reached ? "out of reach" : `at ${result.confidence?.luck} luck`} />
+              <Kpi k="Median time" v={hrs(result.confidence?.medianHours)} sub="half of sampled routes" />
+              <Kpi k="Reached" v={outlook?.reachedChance == null ? "—" : chance(outlook.reachedChance)}
+                sub={outlook?.samples ? `${outlook.samples} sampled routes` : alreadyDone ? "already reached" : "forecast incomplete"} />
             </>
           ) : study ? (
             <>
@@ -981,7 +1126,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             <>
               <Kpi k="This plan" v={result.bestHours === 0 && result.production ? "No time needed" : hrs(result.bestHours)}
                 sub={result.bestHours === 0 && result.production ? result.tracking ? "complete the listed steps" : "already reached" : unavailable ? "forecast limit" : !result.reached ? "out of reach" : byLuck ? `at ${result.confidence?.luck} luck` : theft ? "at average Thieving speed" : outlook || training ? "at average combat speed" : "to the goal, as expected"} />
-              <Kpi k={pair ? "Separate fights" : combat || training || result.production || result.mode === "drops" ? "Default plan" : "Today's planner"} v={hrs(result.baselineHours)}
+              <Kpi k={pair ? "Separate fights" : "Default plan"} v={hrs(result.baselineHours)}
                 sub={unavailable ? "forecast limit" : result.baselineHours == null ? "out of reach" : result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
             </>
           ) : (
@@ -990,8 +1135,13 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <Kpi k={battleGoals ? "Default plan" : "Today's pick"} v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
-          {!slayer && !study && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
+          {!pet && !slayer && !study && !journal && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
         </div>
+        {pet && slayer && slayer.samples > 1 && slayer.reachedChance != null && (
+          <div className="next-confidence">
+            {chance(slayer.reachedChance)} of {slayer.samples} sampled routes earned the XP. Median time for the XP was {hrs(slayer.medianHours)}.
+          </div>
+        )}
         {slayer && !alreadyDone && <SlayerOutlook plan={slayer} duration={hrs} />}
         {pair && result.reached && !alreadyDone && (
           <div className="next-confidence" data-help="next.guildSharing">
@@ -1001,12 +1151,17 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               : `No loadout checked could advance both ${pairLabel} at once. The plan uses separate fights.`}
           </div>
         )}
-        {outlook && outlook.samples > 0 ? (
+        {journal ? (result.reached && !alreadyDone && (
+          <div className="next-confidence" data-help="next.journal">
+            The timeline shows one sampled route. Your catches, discoveries and trap use can change the next hunt.
+            Expand a hunt for journal XP, attempts and items.
+          </div>
+        )) : outlook && outlook.samples > 0 ? (
           <div className="next-confidence" data-help="next.lootForecast">
             {outlook.samples > 1 || outlook.approximate ? <>
               {outlook.reachedChance != null && (outlook.reachedChance >= 1 - 1e-12
-                ? "All sampled routes finished with these supplies. "
-                : `${chance(outlook.reachedChance)} estimated chance of finishing with these supplies. `)}
+                ? pet ? "All sampled routes earned the XP with these supplies. " : "All sampled routes finished with these supplies. "
+                : `${chance(outlook.reachedChance)} estimated chance of ${pet ? "earning the XP" : "finishing"} with these supplies. `)}
               The timeline shows one example from up to {outlook.samples} loot samples{result.parts ? " per goal" : ""}.
             </> : "The target drops in fixed stacks."}
             {theft
@@ -1036,13 +1191,13 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           <div className="next-confidence" data-help="next.confidence">
             {result.confidence.forked ? (
               <>
-                {result.confidence.luckLabel} by <strong>{hrs(result.confidence.atLuckHours)}</strong>
+                {pet && "For earning XP · "}{result.confidence.luckLabel} by <strong>{hrs(result.confidence.atLuckHours)}</strong>
                 {result.confidence.luck !== "Optimistic" ? ` · median ${hrs(result.confidence.medianHours)}` : ""}
                 {result.confidence.chances.filter((c) => c.hours !== result.confidence?.atLuckHours)
                   .map((c) => ` · ${outlook && c.chance >= 1 - 1e-12 ? "all samples" : chance(c.chance)} by ${hrs(c.hours)}`)}
               </>
             ) : (
-              <>No chance events in this plan: its time is exact.</>
+              <>Time is estimated from the listed rates. Actual results can vary.</>
             )}
           </div>
         ) : null}
@@ -1057,7 +1212,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
       {result.why.length > 0 ? (
         <section className="planner-card" data-help="next.why">
           <div className="planner-card-head">
-            <h3>{combat || training || result.production || result.mode === "drops" ? "What saves time" : "Why not today's planner's way"}</h3>
+            <h3>What saves time</h3>
           </div>
           <ul className="next-list">
             {result.why.map((c, i) => (
@@ -1101,7 +1256,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             </thead>
             <tbody>
               {result.stretches.map((s, i) => (
-                <tr key={i} className={s.online ? undefined : "next-away"}>
+                <tr key={`${skillTask?.id ?? ""}/${s.rowId ?? ""}/${i}`} className={s.online ? undefined : "next-away"}>
                   <td className="num">{elapsed(s.from)}</td>
                   <td className="num">{s.kind === "get" || s.kind === "equip" ? "" : elapsed(s.to)}</td>
                   <td>
@@ -1113,7 +1268,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
                       {s.meal.keepOne ? "Keep one" : `About ${fightAmount(s.meal.quantity)} ×`} {s.meal.food.name}
                     </div>}
                     {s.production && <ProductionDetails step={s.production} unit={skillTask?.unit} />}
-                    {s.loot && <FightDetails key={s.rowId} fight={s.loot} />}
+                    {s.loot && <FightDetails key={s.rowId} fight={s.loot} changes={gearChanges[i]} />}
                     {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} goals={pairGoals} changes={gearChanges[i]} />}
                   </td>
                   {slayer ? <SlayerRates step={s} /> : <>
@@ -1127,13 +1282,13 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         </section>
       ) : null}
 
-      {goal && !slayer && !study && !alreadyDone ? (
+      {goal && !slayer && !study && !journal && !alreadyDone ? (
         <div className="next-columns">
           <div data-help="next.bestWays">
-            <AltTable title="Best ways" alts={result.bestWays} empty="No other activity moves this goal." />
+            <AltTable title="Best ways" pet={!!pet} alts={result.bestWays} empty="No other activity moves this goal." />
           </div>
           <div data-help="next.upgrades">
-            <AltTable title="Next upgrades" alts={result.upgrades} empty="No upgrades to compare for this goal." />
+            <AltTable title="Next upgrades" pet={!!pet} alts={result.upgrades} empty="No upgrades to compare for this goal." />
           </div>
         </div>
       ) : null}
@@ -1198,7 +1353,7 @@ function Kpi({ k, v, sub }: { k: string; v: string; sub: string }) {
   );
 }
 
-function AltTable({ title, alts, empty }: { title: string; alts: WorldAlt[]; empty: string }) {
+function AltTable({ title, alts, empty, pet }: { title: string; alts: WorldAlt[]; empty: string; pet?: boolean }) {
   return (
     <section className="planner-card">
       <div className="planner-card-head">
@@ -1211,7 +1366,7 @@ function AltTable({ title, alts, empty }: { title: string; alts: WorldAlt[]; emp
           <thead>
             <tr>
               <th>{title === "Best ways" ? "Start with" : "Upgrade"}</th>
-              <th className="num">To the goal</th>
+              <th className="num">{pet ? "Time for XP" : "To the goal"}</th>
               <th className="num">vs plan</th>
             </tr>
           </thead>
@@ -1221,6 +1376,12 @@ function AltTable({ title, alts, empty }: { title: string; alts: WorldAlt[]; emp
                 <td>
                   {a.name}
                   {a.detourHours ? <span className="planner-hint"> · {hrs(a.detourHours)} detour</span> : null}
+                  {a.equipChance != null && a.hours != null && (
+                    <span className="planner-hint"> · {a.equipChance >= 1 - 1e-12
+                      ? "includes gathering gear"
+                      : a.equipChance <= 0 ? `reached the ${pet ? "XP target" : "level"} before equipping`
+                      : `${chance(a.equipChance)} chance to equip before reaching the ${pet ? "XP target" : "level"}`}</span>
+                  )}
                   {a.reason ? <span className="planner-hint"> · {a.reason}</span> : null}
                 </td>
                 <td className="num">{hrs(a.hours)}</td>
@@ -1248,13 +1409,14 @@ function ThenEditor({
   const [addLevel, setAddLevel] = useState<number>();
   const name = (k: string) => skills.find((s) => s.key === k)?.name ?? k;
   const level = skills.find((s) => s.key === addSkill)?.level ?? 1;
+  const target = addLevel ?? Math.min(VIRTUAL_CAP, level + 1);
   return (
     <div className="next-goals" data-help="next.then">
       {then.length ? (
         <div className="next-goal-chips">
           {then.map((g, i) => (
             <span key={`${g.skill}-${i}`} className="planner-level-chip">
-              then {name(g.skill)} {g.level}
+              then {name(g.skill)} {formatLevel(g.level)}
               <button type="button" className="btn btn--ghost btn--small" aria-label="Remove" onClick={() => onChange(then.filter((_, j) => j !== i))}>
                 ×
               </button>
@@ -1264,22 +1426,23 @@ function ThenEditor({
       ) : null}
       <div className="next-ask-row">
         <span className="field-label">then</span>
-        <Select value={addSkill} onChange={(v) => setAddSkill(String(v))} aria-label="Next goal skill">
+        <Select value={addSkill} onChange={(v) => { setAddSkill(String(v)); setAddLevel(undefined); }} aria-label="Next goal skill">
           {skills.map((s) => (
             <option key={s.key} value={s.key}>
-              {`${s.name} (${s.level})`}
+              {`${s.name} (${formatLevel(s.level)})`}
             </option>
           ))}
         </Select>
         <input
           className="input next-num"
           type="number"
-          min={level + 1}
-          max={120}
-          value={addLevel ?? level + 1}
-          onChange={(e) => setAddLevel(Math.max(1, Math.min(120, Number(e.target.value) || level + 1)))}
+          min={Math.min(VIRTUAL_CAP, level + 1)}
+          max={VIRTUAL_CAP}
+          value={target}
+          onChange={(e) => setAddLevel(Math.max(1, Math.min(VIRTUAL_CAP, Number(e.target.value) || level + 1)))}
         />
-        <button type="button" className="btn btn--ghost btn--small" onClick={() => onChange([...then, { skill: addSkill, level: addLevel ?? level + 1 }])}>
+        <button type="button" className="btn btn--ghost btn--small" disabled={level >= VIRTUAL_CAP}
+          onClick={() => onChange([...then, { skill: addSkill, level: target }])}>
           Add goal
         </button>
       </div>
@@ -1306,6 +1469,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
   }, [refresh]);
   if (!track?.tracking) return null;
   const complete = track.status === "complete";
+  const list = track.levelList;
   const goals = track.combatGoals ?? track.guildTasks?.map(guildGoal);
   const step = track.combatStep ?? track.guildStep;
   const fight = track.combatFight ?? track.guildFight;
@@ -1317,11 +1481,13 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
       ? `${track.skillName} · ${formatNumber(track.killsDone ?? 0)} / ${formatNumber(track.targetKills)} kills`
       : track.targetDrops != null
         ? `${track.skillName} · ${formatNumber(track.dropsDone ?? 0)} / ${formatNumber(track.targetDrops)} collected in combat`
-        : `${track.skillName} to ${track.referenceLevel ?? track.targetLevel}`;
+        : `${track.skillName} to ${formatLevel(track.referenceLevel ?? track.targetLevel)}`;
   const waiting = track.status === "needs assignments";
   const status = track.status === "ready to equip" ? "Waiting for the Guild to record the equip action"
     : track.status === "ready to unlock" ? "Spend an available point in Astrology"
+    : track.status === "waiting for pet" ? "Waiting for pet"
     : track.status === "waiting for sightings" ? "Waiting for sightings"
+    : track.status === "following journal" ? "Following saved journal progress"
     : waiting ? "More Slayer assignments needed for a finish time"
     : track.status === "ahead"
       ? `Ahead by ${hrs(track.aheadHours)}`
@@ -1329,14 +1495,14 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         ? `Behind by ${hrs(-(track.aheadHours ?? 0))}`
         : track.status === "off track"
           ? track.reachedChance
-            ? `Off track · ${chance(track.reachedChance)} chance of reaching the goal`
+            ? `Off track · ${chance(track.reachedChance)} chance of ${work?.pet ? "earning the XP" : "reaching the goal"}`
             : "Off track · the plan no longer reaches the goal"
           : "On plan";
   return (
     <section className="planner-card next-track" data-help="next.track">
       <div className="planner-card-head">
         <h3>
-          {complete ? "Completed" : "Following"} · {goal}
+          {complete ? "Completed" : "Following"} · {complete && list ? `All ${list.goals.length} goals` : goal}
         </h3>
         <button
           type="button"
@@ -1352,6 +1518,22 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
           {complete ? "Dismiss" : "Stop following"}
         </button>
       </div>
+      <ReservedStock stock={track.reservedBank} />
+      {list && (
+        <details className="next-level-list" data-help="next.levelList">
+          <summary>{complete ? "Completed goals" : `Goal ${list.position} of ${list.goals.length}`} · saved levels</summary>
+          <ol className="next-list">
+            {list.goals.map((g, i) => {
+              const active = !complete && i + 1 === list.position;
+              return <li key={i} aria-current={active ? "step" : undefined}>
+                {g.skillName} {g.level >= g.targetLevel
+                  ? <>{formatLevel(g.targetLevel)} · reached{g.level > g.targetLevel && ` (now ${formatLevel(g.level)})`}</>
+                  : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}
+              </li>;
+            })}
+          </ol>
+        </details>
+      )}
       {work && <ProductionNote goal={work} />}
       {goals && <PairProgress goals={goals} />}
       {track.slayer && <AssignmentProgress {...track.slayer} />}
@@ -1359,9 +1541,15 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         <p className="next-out">{track.slayer.assignment.locked ? "The assigned enemy is locked." : "This master has no active assignment."} Following will check again on the next save.</p>}
       <div className="next-do">
         <div className="next-do-k">{complete ? "Result" : "Now"}</div>
-        <div className="next-do-v">{complete ? work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : "—")}</div>
+        <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : "—")}</div>
         {!complete && step?.kind === "run" && (
           <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
+        )}
+        {!complete && track.combatLoot && (
+          <>
+            <FightRisk deaths={track.combatLoot.deathsPerHour} />
+            <FightDetails fight={track.combatLoot} />
+          </>
         )}
         {!complete && fight && (
           <>
@@ -1370,7 +1558,9 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
           </>
         )}
         <div className="next-do-sub">
-          {!complete && <>{status} · {track.status !== "ready to equip" && track.planHours != null && `${hrs(track.planHours)} ${track.status === "waiting for sightings" ? "estimated" : "left"} · `}</>}
+          {!complete && <>{status} · {track.status !== "ready to equip" && track.planHours != null &&
+            (work?.pet ? `${hrs(track.planHours)} for ${formatNumber(work.pet.additionalXp)} more XP (${chance(work.pet.chance)} pet chance) · `
+              : `${hrs(track.planHours)} ${list ? "left for this goal" : track.status === "waiting for sightings" ? "estimated" : "left"} · `)}</>}
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked
           {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
         </div>

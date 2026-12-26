@@ -56,7 +56,7 @@ internal sealed class StudyRoute(GameData data, WorldSnapshot start, StudyGoal g
     {
         var saved = World.Astrology.GetValueOrDefault(r.ConstellationId) ?? new([], []);
         double xp = World.Xp.GetValueOrDefault(Entity).Value;
-        int level = ExperienceTable.LevelFromXp(xp, ExperienceTable.SkillCap);
+        int level = ExperienceTable.SkillLevel(xp);
         double levelXp = level < ExperienceTable.SkillCap ? ExperienceTable.XpForLevel(level + 1) : double.PositiveInfinity;
         double gain = r.KnowledgePerStudy, per = r.XpPerStudy;
         double knowledge = saved.Knowledge;
@@ -77,7 +77,7 @@ internal sealed class StudyRoute(GameData data, WorldSnapshot start, StudyGoal g
         double rate = timerRate ?? r.StudiesPerHour;
         double duration = actions / rate;
         if (actions == 0 || !double.IsFinite(duration) || duration >= (DateTime.MaxValue - World.Time).TotalHours) return 0;
-        int after = ExperienceTable.LevelFromXp(xp, ExperienceTable.SkillCap);
+        int after = ExperienceTable.SkillLevel(xp);
         var gives = r.Items.Where(i => i.PerHour > 0).GroupBy(i => i.ItemId)
             .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour) * (rate / r.StudiesPerHour), StringComparer.Ordinal);
         // The study that crosses a level grants its XP before the event rolls.

@@ -375,4 +375,35 @@ public class WorldSnapshotTests
         Assert.Equal([4d, 7d], Values("T:First", 2));
         Assert.Equal([1d, 8d, 7d], Values("T:Upper", 4));
     }
+
+    [Fact]
+    public void Bank_reserves_overlap_clamp_and_leave_fractional_progress_and_rates_intact()
+    {
+        var all = Sample() with
+        {
+            Bank = Map(("a", new Flow(10)), ("b", new Flow(3.5, 2)), ("c", new Flow(5))),
+            LockedBank = Map(("a", 7L), ("c", 1L)),
+        };
+        Assert.Same(all, all.ReserveStock(false, null));
+        var held = all.ReserveStock(true, Map(("a", 4L), ("b", 9L), ("c", 5L), ("missing", 10L)));
+        Assert.Equal(3, held.Stock("a"));
+        Assert.Equal(10, held.OwnedStock("a"));
+        Assert.Equal(new Flow(0.5, 2), held.Bank["b"]);
+        Assert.Equal(3.5, held.OwnedStock("b"));
+        Assert.DoesNotContain("c", held.Bank.Keys);
+        Assert.Equal(5, held.OwnedStock("c"));
+        Assert.Equal(Map(("a", 7L), ("b", 3L), ("c", 5L)), held.ReservedBank);
+        Assert.Equal(all, held.WithAllStock());
+        Assert.Equal(all, held.ReserveStock(false, null));
+        Assert.Equal(6, held.ReserveStock(false, Map(("a", 4L))).Stock("a"));
+        var changed = held with { Bank = held.Bank.SetItem("a", new Flow(6)) };
+        Assert.Equal(13, changed.WithAllStock().Stock("a"));
+        Assert.Equal(10, all.Stock("a"));
+        var unlocked = all with { LockedBank = WorldSnapshot.Empty<long>() };
+        Assert.NotEqual(all.Hash, unlocked.Hash);
+        Assert.All(WorldDiff.Diff(all, unlocked), c => Assert.Equal("lockedBank", c.Section));
+        var spent = held with { ReservedBank = WorldSnapshot.Empty<long>() };
+        Assert.NotEqual(held.Hash, spent.Hash);
+        Assert.Equal(3, WorldDiff.Diff(held, spent).Count(c => c.Section == "reservedBank"));
+    }
 }

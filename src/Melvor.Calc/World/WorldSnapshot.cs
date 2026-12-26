@@ -63,11 +63,57 @@ public sealed record WorldSnapshot
     public ImmutableSortedDictionary<string, Flow> Xp { get; init; } = Empty<Flow>();
     /// <summary>Item id → bank count (fractional for expected, not yet forked, drops).</summary>
     public ImmutableSortedDictionary<string, Flow> Bank { get; init; } = Empty<Flow>();
+    /// <summary>Positive locked quantities on the save. The game still allows using them for ordinary activities.</summary>
+    public ImmutableSortedDictionary<string, long> LockedBank { get; init; } = Empty<long>();
+    /// <summary>Physical bank units set aside for a plan. Only the remainder is in Bank for spending.</summary>
+    public ImmutableSortedDictionary<string, long> ReservedBank { get; init; } = Empty<long>();
     /// <summary>Currency id → amount. The header also supplies gold and Slayer coins in older saves.</summary>
     public ImmutableSortedDictionary<string, Flow> Currencies { get; init; } = Empty<Flow>();
 
     /// <summary>Stock for an activity input. Prayer Points live only in the wallet.</summary>
     public double Stock(string id) => (id == PrayerRules.Points ? Currencies : Bank).GetValueOrDefault(id).Value;
+
+    /// <summary>Stock goals count every copy, including the ones a plan must leave alone.</summary>
+    public double OwnedStock(string id) => Stock(id) + ReservedBank.GetValueOrDefault(id);
+
+    /// <summary>
+    /// Apply a floor to physical bank stock before counting supplies already worn or
+    /// on a toolbelt. A lock and a manual reserve can protect the same units.
+    /// </summary>
+    public WorldSnapshot ReserveStock(bool protectLocked, IReadOnlyDictionary<string, long>? keep)
+    {
+        if (ReservedBank.Count > 0) return WithAllStock().ReserveStock(protectLocked, keep);
+        if ((!protectLocked || LockedBank.Count == 0) && keep is not { Count: > 0 }) return this;
+        var held = (protectLocked ? LockedBank : Empty<long>()).ToBuilder();
+        if (keep is not null)
+            foreach (var (id, amount) in keep)
+                if (amount > 0 && (!held.TryGetValue(id, out long covered) || amount > covered)) held[id] = amount;
+        var free = Bank.ToBuilder();
+        foreach (var id in held.Keys.ToArray())
+        {
+            var flow = Bank.GetValueOrDefault(id);
+            long count = Math.Min(held[id], (long)flow.Value);
+            if (count < 1) { held.Remove(id); continue; }
+            held[id] = count;
+            if (flow.Value == count && flow.Rate == 0) free.Remove(id);
+            else free[id] = flow with { Value = flow.Value - count };
+        }
+        return held.Count == 0 ? this : this with { Bank = free.ToImmutable(), ReservedBank = held.ToImmutable() };
+    }
+
+    /// <summary>The game can consume locked supplies. Replay reads the entire observed stock.</summary>
+    public WorldSnapshot WithAllStock()
+    {
+        if (ReservedBank.Count == 0) return this;
+        var bank = Bank.ToBuilder();
+        foreach (var (id, amount) in ReservedBank)
+        {
+            var flow = Bank.GetValueOrDefault(id);
+            bank[id] = flow with { Value = flow.Value + amount };
+        }
+        return this with { Bank = bank.ToImmutable(), ReservedBank = Empty<long>() };
+    }
+
     /// <summary>Items ever found.</summary>
     public ImmutableSortedSet<string> Found { get; init; } = ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
     /// <summary>Equipment slot id → what is worn.</summary>
@@ -142,6 +188,8 @@ public sealed record WorldSnapshot
     {
         v.Map("xp", a.Xp, b.Xp);
         v.Map("bank", a.Bank, b.Bank);
+        v.Map("lockedBank", a.LockedBank, b.LockedBank);
+        v.Map("reservedBank", a.ReservedBank, b.ReservedBank);
         v.Map("currency", a.Currencies, b.Currencies);
         v.Set("found", a.Found, b.Found);
         v.Map("worn", a.Worn, b.Worn);
@@ -209,6 +257,7 @@ public sealed record WorldSnapshot
         var stances = data.OfType("AttackStance").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var stats = save.ReadAllStatistics();
         var wallet = save.ReadWallet();
+        var bank = save.ReadBank(out var locked);
         var (selected, active) = save.ReadPrayerSlots();
         wallet.TryAdd("MelvorBase:GoldPieces", save.Header.GP);
         wallet.TryAdd("MelvorBase:SlayerCoins", save.Header.SlayerCoins);
@@ -222,7 +271,8 @@ public sealed record WorldSnapshot
         {
             Time = save.Header.UtcTimestamp,
             Xp = Flows(save.ReadExperience()),
-            Bank = Flows(save.ReadBank().Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
+            Bank = Flows(bank.Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
+            LockedBank = Sorted(locked),
             Currencies = Flows(wallet.Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
             Found = save.ReadFoundItems().ToImmutableSortedSet(StringComparer.Ordinal),
             Worn = Sorted((equipment?.Slots ?? []).Select(s => KeyValuePair.Create(s.SlotId, new WornSlot(s.ItemId, s.Quantity, s.IsOccupied)))),

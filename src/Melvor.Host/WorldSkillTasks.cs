@@ -15,20 +15,34 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
     public bool Combat => WorldCombat.IsTraining(Key);
     public ObjectRefDto? CombatItem { get; init; }
     public ObjectRefDto? EquipItem { get; init; }
+    public ObjectRefDto? Pet { get; init; }
+    // Long pet routes can otherwise spend most of the time on points and potions.
+    public PlanLoadoutDto? PaidLoadout => Pet is not null && Key is "slayer" or "ranged" or "magic" or "hitpoints"
+        ? new PlanLoadoutDto(Prayers: "none", NonConsumableToolbelt: true) : null;
     public bool NodeTask { get; init; }
     public bool ObservationTask { get; init; }
+    public bool JournalTask { get; init; }
 }
 
 internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadOnlySet<string>? Rows = null)
 {
     public WorldEquipment? Equipment { get; init; }
     public StudyGoal? Study { get; init; }
+    public HuntingGoal? Hunt { get; init; }
 
-    public WorldGoal Goal(WorldSnapshot w, string? master = null)
+    public WorldGoal Goal(WorldSnapshot w, string? master = null, LuckLevel luck = Luck.Default)
     {
         if (Study is { } study) return study;
+        if (Hunt is { } hunt) return hunt;
         if (Equipment is { Target: var equip }) return new ProductGoal(equip.Item, 1) { Equip = equip };
         var work = Work ?? throw new InvalidOperationException(Info.Unavailable);
+        if (work.Pet is { } pet)
+        {
+            double xp = work.PetTarget(w, luck);
+            return work.Key == "slayer" && master is not null
+                ? new SlayerGoal(master, SlayerMeasure.Level, xp) { Work = work }
+                : new WorldGoal.Xp(pet.Entity, xp) { Work = work };
+        }
         double left = work.Left(w);
         return work.Measure switch
         {
@@ -64,7 +78,9 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             {
                 var info = task.Info;
                 var saved = infos[info.Id];
-                if (saved.Complete is true) continue;
+                // The game rebuilds discovery counts from keyed statistics
+                // on load. A cached journal total can lag those counters.
+                if (task.Hunt is { } hunt ? hunt.Target.Left(world) <= 0 : saved.Complete is true) continue;
                 if (task.Equipment is { } gear)
                 {
                     result.Add(gear.Describe(lk, info, world));
@@ -86,7 +102,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     // and distinguish the opening equipment from an unsupported rule.
     private static string? Setup(SkillTask task, WorldSnapshot w, IWorldRates rates, IWorldRates baited)
     {
-        if (task.Work is not { } work || task.Study is not null) return null;
+        if (task.Work is not { } work || task.Study is not null || task.Hunt is not null) return null;
         if (task.Info.Master is { } master)
         {
             var assignment = w.SlayerTasks.GetValueOrDefault(master.Id);
@@ -97,7 +113,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             return "Get a Slayer assignment first.";
         // Enemy access and drop rates are checked by the combat job. Opening
         // the picker must not launch simulations for every possible enemy.
-        if (work.Measure is GuildMeasure.Level or GuildMeasure.CombatLoot) return null;
+        if (work.Measure is GuildMeasure.Level or GuildMeasure.Pet or GuildMeasure.CombatLoot) return null;
         var rows = task.Goal(w).Rows(work.Measure == GuildMeasure.Bait ? baited : rates, w, work.Key);
         if (rows.Any(r => r.Unlocked && work.Rate(r) > 0)) return null;
         if (rows.Any(r => r.Unlocked)) return "No credit with the current setup. Plan to check available upgrades.";
@@ -109,9 +125,9 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     public SkillTask Resolve(WorldSnapshot world, WorldPlanRequestDto req)
     {
         if (req.TaskId is null || !_tasks.Value.TryGetValue(req.TaskId, out var task))
-            throw new InvalidOperationException("Choose a Guild task for skilling, levels, Slayer, loot or equipment.");
+            throw new InvalidOperationException("Choose a Guild task for skilling, levels, Slayer, loot, equipment or pets.");
         if (req.SecondTaskId is not null || req.SecondFight is not null || req.Then is not null || req.Goals is not null ||
-            (req.MasterId is not null && task.Work is not { Key: "slayer", Measure: GuildMeasure.Level }) ||
+            (req.MasterId is not null && task.Work is not { Key: "slayer", Measure: GuildMeasure.Level or GuildMeasure.Pet }) ||
             req.Skill is not null || req.TargetLevel is not null || req.Item is not null || req.Quantity is not null ||
             req.Count is not null || req.Rows is not null || req.FromScratch || req.Enemy is not null || req.Kills is not null ||
             req.Measure is not null || req.MinHit is not null || req.Style is not null || req.Stance is not null || req.Hours is not null)
@@ -155,7 +171,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
 
     private static bool SupportedCombatCondition(string key, string? type) => type switch
     {
-        "MelvorBase:Level" => true,
+        "MelvorBase:Level" or "MelvorBase:PetUnlocked" => true,
         "MelvorBase:SlayerMasterStatistic" => key == "slayer",
         "MelvorBase:ItemStatistic" => key == "prayer",
         _ => false,
@@ -189,8 +205,49 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
 
         if (parts[0] == "ConditionGoal")
         {
+            if (type == "MelvorBase:PetUnlocked")
+            {
+                if (Str(c, "Component") != "Pets" || Str(d, "Pet") is not { } petId ||
+                    data.Get("Pet", petId) is not { } definition || SkillPet.From(definition) is not { } pet ||
+                    pet.Entity != info.Skill.Id)
+                    return Blocked("This pet has no supported XP trigger for this skill.");
+                return new SkillTask(info with
+                {
+                    Pet = lk.Ref("Pet", pet.Id), Unit = "unlock", Max = 1,
+                    Rule = $"Each {info.Skill.Name} XP gain rolls for {definition.DisplayName}. Stop when the pet unlocks. Earlier misses leave the same odds.",
+                }, new GuildWork(info.Id, info.Key, GuildMeasure.Pet, 1) { Pet = pet });
+            }
             var stat = Str(d, "Statistic");
             string StatKey(string id) => stat + WorldSnapshot.StatisticKeySeparator + id;
+            if (info.Key == WorldSims.Hunting)
+            {
+                bool journal = c.ValueKind == JsonValueKind.Object && Str(c, "Component") == "Journal";
+                GuildMeasure? journalMeasure = type switch
+                {
+                    "MelvorBase:HuntingMaxLevelAnimals" when journal => GuildMeasure.JournalLevels,
+                    "MelvorBase:HuntingUniqueRareSpeciesFound" when journal => GuildMeasure.RareSpecies,
+                    "MelvorBase:HuntingUniqueCollectablesFound" when journal => GuildMeasure.Collectables,
+                    "MelvorBase:HuntingAnimalSpecies" when stat == HuntingGoal.SpeciesStat => GuildMeasure.NamedSpecies,
+                    _ => null,
+                };
+                if (journalMeasure is { } kind)
+                {
+                    double count = Num(d, kind == GuildMeasure.NamedSpecies ? "Value" : "Count");
+                    if (HuntingGoal.Create(data, info.Id, kind, count, Num(d, "Level"), Str(d, "Species")) is not { } goal)
+                        return Blocked("This Hunting journal target has no supported animal or discovery.");
+                    var (unit, rule) = kind switch
+                    {
+                        GuildMeasure.JournalLevels => ("journals", $"Reach journal level {goal.JournalLevel} on each animal. Tracking and catches give journal XP."),
+                        GuildMeasure.RareSpecies => ("species", "Trap distinct rare species. Repeat catches of a known species give no extra credit."),
+                        GuildMeasure.Collectables => ("collectables", "Find different journal collectables. A rare catch can miss its collectable. Selling a find keeps the credit."),
+                        _ => ("catches", $"Trap {lk.NameOf("HuntingAnimalSpecies", goal.Target.Subject!)}. Other variants do not count."),
+                    };
+                    return new SkillTask(info with
+                    {
+                        JournalTask = true, Unit = unit, Rule = rule, Max = count,
+                    }, goal.Target) { Hunt = goal };
+                }
+            }
             if (info.Key == "astrology")
             {
                 if (type == "MelvorBase:AstrologyEventStatistic" && stat == ObservationGoal.Statistic && Str(d, "Event") is { } id)
@@ -249,7 +306,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                 obj.Json.TryGetProperty("Paths", out var paths) && paths.ValueKind == JsonValueKind.Array)
                 return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Action, Num(d, "Value")) { Statistic = StatKey(course) },
                     paths.EnumerateArray().Select(p => course + "/" + GameData.Qualify("MelvorBase", p.GetString()!)).ToHashSet(StringComparer.Ordinal));
-            if (type == "MelvorBase:Level" && Num(d, "Level") is > 0 and <= Melvor.Calc.Planning.Planner.LevelCap)
+            if (type == "MelvorBase:Level" && Num(d, "Level") is > 0 and <= ExperienceTable.SkillCap)
                 return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Level, Num(d, "Level")) { Subject = info.Skill.Id });
             if (type == "MelvorBase:AgilityTechniqueLevel" && Str(d, "Technique") is { } tech &&
                 data.Get("AgilityTechnique", tech) is { } technique && (int)Num(technique.Json, "LevelCap") is var cap && cap >= Num(d, "Level"))
@@ -264,7 +321,6 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             }
             return Blocked(type switch
             {
-                "MelvorBase:PetUnlocked" => "Pet unlocks have no planned time yet.",
                 "MelvorBase:AgilityNumTechniquesLevel" => "Choose the individual technique tasks for now.",
                 "MelvorBase:AgilityShortcutsCreated" => "Building shortcuts is not planned yet.",
                 _ => "This condition has no planned route yet. Check its progress in Mastery.",

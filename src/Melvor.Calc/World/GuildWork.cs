@@ -23,6 +23,7 @@ public enum GuildMeasure
 {
     Action, Fish, Products, Steps, ItemGained, Value, Preserved, Skipped, Damage, Instant, Early,
     FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot, MinorNodes, MajorNodes, AstrologyEvent,
+    JournalLevels, RareSpecies, Collectables, NamedSpecies, Pet,
 }
 
 /// <summary>
@@ -57,16 +58,22 @@ public sealed record GuildWork(string Id, string Key, GuildMeasure Measure, doub
     public GuildTaskCounter? Counter { get; init; }
     public string? Statistic { get; init; }
     public string? Subject { get; init; }
+    public SkillPet? Pet { get; init; }
     public int TechniqueCap { get; init; }
-    // Base recipe steps, units of an ingredient per recipe, sale value per item, or required XP per technique.
+    // Base recipe steps, ingredient counts, sale value, XP thresholds or unique discovery counters.
     public IReadOnlyDictionary<string, double>? Units { get; init; }
 
     public double Read(WorldSnapshot world) => Math.Clamp(Measure switch
     {
-        GuildMeasure.Level => ExperienceTable.LevelFromXp(world.Xp.GetValueOrDefault(Subject!).Value, Planner.LevelCap),
+        GuildMeasure.Pet => world.Pets.Contains(Pet!.Id) ? 1 : 0,
+        GuildMeasure.Level => ExperienceTable.SkillLevel(world.Xp.GetValueOrDefault(Subject!).Value),
         GuildMeasure.Technique => MoreProgressReader.TechniqueLevel(world.Techniques.GetValueOrDefault(Subject!).Value, TechniqueCap),
         GuildMeasure.Techniques => Units!.Count(t => world.Techniques.GetValueOrDefault(t.Key).Value >= t.Value),
         GuildMeasure.MinorNodes or GuildMeasure.MajorNodes => Nodes(world),
+        GuildMeasure.JournalLevels => Units!.Count(a => world.Journal.GetValueOrDefault(a.Key).Xp.Value >= a.Value),
+        // The game rebuilds both counts when loading a save. Only the first
+        // qualifying occurrence matters, even when the item stack doubled.
+        GuildMeasure.RareSpecies or GuildMeasure.Collectables => Units!.Count(t => world.Statistics.GetValueOrDefault(t.Key) >= 1),
         _ when Counter is not null => Counter.Read(world.GuildTasks),
         _ => world.Statistics.GetValueOrDefault(Statistic!),
     }, 0, Max);
@@ -79,6 +86,10 @@ public sealed record GuildWork(string Id, string Key, GuildMeasure Measure, doub
     }
 
     public double Left(WorldSnapshot world) => Max - Read(world);
+
+    // Only rebase this target on an actual save. Inside a rollout the XP budget is fixed.
+    public double PetTarget(WorldSnapshot world, LuckLevel luck) =>
+        world.Xp.GetValueOrDefault(Pet!.Entity).Value + (Left(world) > 0 ? Pet.AdditionalXp(luck.Quantile()) : 0);
 
     internal bool Accepts(PlanRow row) => row.Skill is null || row.Skill == Key;
 

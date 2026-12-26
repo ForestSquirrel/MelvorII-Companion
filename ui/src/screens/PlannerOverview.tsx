@@ -4,7 +4,7 @@ import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
 import { addGoalTab, computePlan, newGoalId, selectTab, setMergeShared, usePlan, type PlanTab } from "../data/planStore";
-import { formatHours, formatNumber } from "../lib/format";
+import { formatHours, formatNumber, formatLevelRange } from "../lib/format";
 import { Quantities } from "./PlannerCommon";
 import { n, planHours, tabName, type TabStats } from "./plannerLogic";
 import { GoalDot } from "./PlannerTabs";
@@ -176,7 +176,7 @@ function PlanSummary({ result, tabs }: { result: PlanResult; tabs: PlanTab[] }) 
             {gained.map((s) => (
               <span key={s.skill.id} className="planner-level-chip" title={`${n(s.xpGained)} XP`}>
                 <ItemIcon icon={s.skill.icon} name={s.skill.name} size={16} />
-                {s.skill.name} {s.fromLevel}→{s.toLevel}
+                {s.skill.name} {formatLevelRange(s.fromLevel, s.toLevel)}
               </span>
             ))}
             {techniques.map((s) => (

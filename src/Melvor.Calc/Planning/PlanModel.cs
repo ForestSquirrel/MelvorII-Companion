@@ -78,9 +78,11 @@ public sealed record PlanLists(IReadOnlySet<string> Free, IReadOnlySet<string> B
     public static readonly PlanLists None = new(new HashSet<string>(), new HashSet<string>());
 
     /// <summary>Whether a row spends a banned item or makes one as its main product (byproducts don't count).</summary>
-    public bool Bans(PlanRow row) =>
-        Banned.Count > 0 && (row.Costs.Keys.Any(Banned.Contains)
-            || row.Gives.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() is { } main && Banned.Contains(main));
+    public bool Bans(PlanRow row) => Banned.Count > 0 && (Banned.Overlaps(row.Costs.Keys) || BansProduct(row));
+
+    internal bool BansProduct(PlanRow row) => Banned.Count > 0 &&
+        row.Gives.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() is { } main &&
+        Banned.Contains(main);
 }
 
 /// <summary>
@@ -333,7 +335,7 @@ public interface IPlanRates
     IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel);
 
     /// <summary>Potential Prayer supplies from a fight in current gear with prayers off.</summary>
-    IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel) => [];
+    IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel, Action<string, int, int>? progress = null) => [];
     /// <summary>
     /// The likeliest of these enemies (in areas you can enter) for a kill or damage task, each with the best loadout you own
     /// for the style and stance given (null: any). Only a few are searched (each search takes seconds).

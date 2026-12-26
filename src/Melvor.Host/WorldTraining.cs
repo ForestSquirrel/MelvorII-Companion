@@ -56,10 +56,13 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
     internal Action<string, string, int, int>? Progress { get; set; }
     internal CancellationToken Cancellation { get; set; }
     internal bool FreeInputs { get; set; }
+    internal PlanLists Lists { get; init; } = PlanLists.None;
 
     internal void OnSave(WorldSnapshot world)
     {
         _origin = world;
+        _prepared.Clear();
+        _supplies.Clear();
         if (_measured.Count > 128) _measured.Clear();
     }
 
@@ -105,6 +108,9 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         library.Find("all|" + key, () => CombatTrainer.Run(input with { Top = input.Simulate },
             p => Progress?.Invoke(input.Objective.Skills[0], p.Phase, p.Done, p.Total), Cancellation).Spots);
 
+    // A few active targets are enough for alternating rune shortages.
+    private readonly Dictionary<string, CombatOptimizer.SupplySearch> _supplies = new(StringComparer.Ordinal);
+
     private IReadOnlyList<TrainingSpot> FindOne(TrainingInput input, string key, TrainingTarget target, IReadOnlySet<string>? exclude = null)
     {
         // Supplying a fight often levels a gathering skill. Reuse an expensive single-enemy
@@ -115,18 +121,47 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         {
             Cancellation.ThrowIfCancellationRequested();
             Progress?.Invoke(input.Objective.Skills[0], "equipment", 0, 1);
-            var best = CombatTrainer.Best(request, target, Cancellation);
+            string basis = key + "|" + (exclude is null ? pool : WorldFightSearch.GearKey(input.Template));
+            if (!_supplies.TryGetValue(basis, out var variants))
+            {
+                if (_supplies.Count >= 4) _supplies.Remove(_supplies.Keys.First());
+                _supplies[basis] = variants = CombatTrainer.ForSupplies(input, target);
+            }
+            var best = variants.Best(exclude, Cancellation);
             return best is null ? [] : [new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0)];
         });
     }
 
-    internal IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string entity, IReadOnlyList<PlanFood> foods,
-        string? enemy = null, OptimizerCandidate? current = null)
+    // Every supply break rechecks the bank, even when the eligible equipment,
+    // enemies and combat modifiers are unchanged. Cache only the optimizer input.
+    // RunnablePolicy and Stocked below still use the current costs and quantities.
+    private static readonly WorldInput[] PreparationInputs =
+    [
+        .. DeclaredInputs.Player, WorldInput.StoredGear, WorldInput.Food, WorldInput.Stances,
+        WorldInput.Prayers, WorldInput.Spell, WorldInput.SlayerTasks,
+    ];
+    private Dictionary<string, int>? _equipment;
+    private readonly Dictionary<(string Entity, string State, string Copies), Preparation> _prepared = [];
+    internal sealed record Preparation(TrainingInput Input, string Gear, string Access, int Level, string Key);
+
+    internal Preparation Prepare(WorldSnapshot w, string entity)
     {
-        Cancellation.ThrowIfCancellationRequested();
+        // Only equipment and toolbelt items can appear in the optimizer's owned
+        // slots. Include whole copies of each. A second ring may fill another slot.
+        _equipment ??= data.OfType("Item").Where(item =>
+            item.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object &&
+            (c.TryGetProperty("MelvorBase:Equipment", out _) || c.TryGetProperty("MelvorBase:Toolbelt", out _)))
+            .Select((item, index) => (item.Id, index)).ToDictionary(x => x.Id, x => x.index, StringComparer.Ordinal);
         var projected = Inventory(w);
+        var copies = new StringBuilder();
+        foreach (var (id, flow) in projected.Bank)
+            if (flow.Value >= 1 && _equipment.TryGetValue(id, out int index))
+                copies.Append(index).Append('=').Append((long)flow.Value).Append(';');
+        var signature = (entity, DeclaredInputs.Key(w, PreparationInputs), copies.ToString());
+        if (_prepared.TryGetValue(signature, out var prepared)) return prepared;
+
         var input = sim.TrainingAt(projected, entity, settings);
-        if (input.Targets.Count == 0) return [];
+        if (Lists.Banned.Count > 0) input = input with { Template = CombatOptimizer.Without(input.Template, Lists.Banned) };
         // A list's Slayer leg can exhaust every known assignment. Simulate all its
         // distinct enemies once to avoid another full search for each permutation.
         if (entity == TrainingObjective.Slayer) input = input with { Simulate = input.Targets.Count };
@@ -134,7 +169,16 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         string access = gear + "|" + string.Join(";", input.Targets.Select(t => FightKey(input, t)));
         int level = projected.State(data).Level(entity);
         string levels = DeclaredInputs.Key(w, [WorldInput.Levels]);
-        string key = $"{entity}|{access}|{levels}";
+        if (_prepared.Count >= 24) _prepared.Remove(_prepared.Keys.First());
+        return _prepared[signature] = new Preparation(input, gear, access, level, $"{entity}|{access}|{levels}");
+    }
+
+    internal IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string entity, IReadOnlyList<PlanFood> foods,
+        string? enemy = null, OptimizerCandidate? current = null)
+    {
+        Cancellation.ThrowIfCancellationRequested();
+        var (input, gear, access, level, key) = Prepare(w, entity);
+        if (input.Targets.Count == 0) return [];
         if (!_studies.TryGetValue(entity, out var study))
         {
             var first = FindAll(input, key);
@@ -262,7 +306,8 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
             {
                 int before = exclude.Count;
                 foreach (var (item, use) in spot.Best.Run.UsedPerHour)
-                    if (use > 0 && double.IsFinite(use) && data.Get("Item", item) is not null && w.Bank.GetValueOrDefault(item).Value < use)
+                    if (use > 0 && double.IsFinite(use) && data.Get("Item", item) is not null &&
+                        !Lists.Free.Contains(item) && w.Bank.GetValueOrDefault(item).Value < use)
                         exclude.Add(item);
                 if (exclude.Count == before) return before == 0 ? null : spot;
                 if (Optimize(m, spot.Target, exclude).FirstOrDefault() is not { } next) break;

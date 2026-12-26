@@ -9,7 +9,7 @@ using Xunit.Abstractions;
 namespace Melvor.Core.Tests;
 
 /// <summary>The "Next steps" engine API (EVENT_WORLD_MODEL Phase 8) on the live save.</summary>
-public class WorldViewTests(ITestOutputHelper output)
+public partial class WorldViewTests(ITestOutputHelper output)
 {
     private static (WorldView View, SaveWatcher Watch) Setup(string? driftLog = null) => Setup(out _, driftLog);
 
@@ -287,8 +287,14 @@ public class WorldViewTests(ITestOutputHelper output)
         Assert.Equal(0, later.Parts![0].Hours);
         Assert.Equal(later.Parts[1].Hours, later.BestHours);
         Assert.NotEmpty(later.Stretches);
-        Assert.False(later.Tracking);
-        Assert.Equal(tracked.TargetLevel, w.Track().TargetLevel);
+        // The first part is already reached. Follow the first unfinished
+        // target and its chosen equipment without replaying the completed leg.
+        Assert.True(later.Tracking);
+        var resumed = w.Track();
+        Assert.Equal(2, resumed.LevelList!.Position);
+        Assert.Equal(tracked.TargetLevel, resumed.TargetLevel);
+        Assert.Equal(later.BestHours, resumed.PlanHours);
+        Assert.Equal(later.Next, resumed.CombatStep);
 
         // A window can spend less time than it would take to reach the reference. Following
         // still works toward the same XP amount and starts with the proposed setup.
@@ -683,6 +689,7 @@ public class WorldViewTests(ITestOutputHelper output)
         var mastery = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch)));
         var skills = CalcView.SkillKeys.Where(s => s.Key is not ("farming" or "ranching")).Select(s => s.Entity).ToHashSet();
         var save = watch.Current!;
+        var pets = save.ReadUnlockedPets();
         var actual = new MasteryGuild(lk.Data).Analyze(save, new PlayerState(save, lk.Data))
             .Where(s => skills.Contains(s.Skill)).SelectMany(s => s.Tasks).ToList();
         var tasks = w.SkillTasks().Where(t => !t.Combat).ToDictionary(t => t.Id);
@@ -692,6 +699,19 @@ public class WorldViewTests(ITestOutputHelper output)
             var option = tasks[t.TaskId];
             Assert.Equal(t.BasePoints, option.Points);
             if (option.Unavailable is not null) continue;
+            if (option.Pet is { } pet)
+            {
+                // The save stores an unlock flag. Only the displayed task
+                // progress turns that condition into a count out of one.
+                Assert.True(t.HasCondition);
+                Assert.False(t.HasTrigger);
+                Assert.Null(t.ConditionMax);
+                Assert.Equal(pets.Contains(pet.Id), t.ConditionMet);
+                Assert.Equal(1, option.Max);
+                Assert.Equal(t.ConditionMet == true ? 1 : 0, option.Progress);
+                Assert.Null(option.EquipItem);
+                continue;
+            }
             Assert.Equal(t.HasTrigger ? 1 : t.GoalMax ?? t.ConditionMax, option.Max);
             Assert.Equal(t.HasTrigger ? t.TriggerMet ? 1 : 0 : Math.Min(option.Max, t.GoalProgress ?? t.ConditionProgress ?? 0), option.Progress);
             Assert.Equal(t.HasTrigger, option.EquipItem is not null);
@@ -1090,6 +1110,468 @@ public class WorldViewTests(ITestOutputHelper output)
             Assert.True(complete.Reached);
             Assert.False(complete.Tracking);
             Assert.Equal(3, w.Track().Saves);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Following_a_virtual_level_waits_for_xp_and_preserves_the_level_cap_in_live_stats()
+    {
+        var character = Guid.NewGuid();
+        var start = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, int level)
+        {
+            var time = start.AddHours(hour);
+            var xp = CalcView.SkillKeys.Concat(WorldCombat.Skills).Select(s => s.Entity).Distinct()
+                .ToDictionary(id => id, id => ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(
+                    id == "MelvorBase:Mining" ? level : 99))));
+            File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, character: character, timestamp: time, extra: xp));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 98);
+            var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+            var calc = new CalcView(lk, watch);
+            var live = new LiveView(lk, watch) { Calc = calc };
+            var (w, _) = Setup(out var planner, source: watch);
+            Assert.Equal(99, Assert.Single(w.Goals()).Level);
+            Assert.True(live.Get()!.HoursToNextLevel > 0);
+            var req = new WorldPlanRequestDto("goal", "mining", 101, FreeInputs: true);
+            var plan = Wait(w, w.Start(req));
+            Assert.True(plan.Reached, plan.OutOfReach);
+            Assert.True(plan.Tracking);
+            Assert.Equal(98, plan.FromLevel);
+            Assert.Equal(101, plan.TargetLevel);
+            Assert.Equal(101, w.Track().TargetLevel);
+            Assert.All(plan.Stretches, step => Assert.InRange(step.ToLevel, 0, 99));
+
+            Load(1, 100);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(10)));
+            var after = w.Track();
+            Assert.NotEqual("complete", after.Status);
+            Assert.True(after.PlanHours > 0 && after.PlanHours < plan.BestHours);
+            var activity = live.Get()!;
+            Assert.Equal(99, activity.Level);
+            Assert.Equal(ExperienceTable.XpForLevel(100), activity.Xp);
+            Assert.Null(activity.HoursToNextLevel);
+            Assert.Empty(w.Goals());
+            Assert.Equal(100, Assert.Single(w.GoalSkills(), s => s.Key == "mining").Level);
+            var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
+            var state = calc.Live!;
+            var cap = state with { Xp = state.Xp.SetItem("MelvorBase:Mining", new Flow(ExperienceTable.XpForLevel(99))) };
+            Assert.Equal(rates.SupplyLevels(cap), rates.SupplyLevels(state));
+            double best = rates.Rows(state, "mining").Where(r => r.Unlocked).Max(r => r.XpPerHour);
+            // The baseline holds the setup fixed. Following can choose a
+            // pickaxe or an Astrology detour that improves the remaining rate.
+            var fresh = Wait(w, w.Start(req));
+            double baseline = (ExperienceTable.XpForLevel(101) - activity.Xp) / best;
+            Assert.Equal(baseline, fresh.BaselineHours!.Value, 6);
+            Assert.InRange(after.PlanHours!.Value, double.Epsilon, baseline + 1e-8);
+            Assert.True(fresh.Tracking);
+            Assert.Equal(100, fresh.FromLevel);
+            Assert.Equal(fresh.BestHours, w.Track().PlanHours);
+            Assert.Equal(ExperienceTable.XpForLevel(101) - activity.Xp,
+                fresh.Stretches.Where(s => s.Kind == "run").Sum(s => (s.To - s.From) * s.XpPerHour), 5);
+
+            Load(2, 101);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(10)));
+            Assert.Equal("complete", w.Track().Status);
+            Assert.Equal(0, w.Track().PlanHours);
+            Assert.False(Wait(w, w.Start(req)).Tracking);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Upgrade_shortcuts_request_the_full_stock_of_only_the_missing_materials()
+    {
+        const string key = "MelvorBase:BankChestKey", logs = "MelvorBase:MagicLog";
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var start = new WorldSnapshot { Bank = WorldSnapshot.Empty<Flow>().Add(logs, new Flow(2)) };
+        var needingKey = new ActionTaken("toolbelt:slot:" + key, "Bank Chest Key (toolbelt)", 3)
+        {
+            ItemCosts = new Dictionary<string, double> { [key] = 1 },
+        };
+        var get = WorldView.UpgradeStep(lk, start, needingKey);
+        Assert.Equal("get", get.Kind);
+        Assert.Equal("get and equip Bank Chest Key (toolbelt)", get.What);
+        Assert.Equal(3, get.UntilHours);
+        Assert.Equal(key, Assert.Single(get.NeededItems!).Item.Id);
+
+        var withKey = start with { Bank = start.Bank.Add(key, new Flow(1)) };
+        var equip = WorldView.UpgradeStep(lk, withKey, needingKey with { Hours = 0 });
+        Assert.Equal("equip", equip.Kind);
+        Assert.Null(equip.NeededItems);
+        Assert.Equal("already in the bank", equip.Until);
+        var upgrade = new ActionTaken("shop", "Shop purchase", 2)
+        {
+            ItemCosts = new Dictionary<string, double> { [key] = 1, [logs] = 5 },
+        };
+        var needed = Assert.Single(WorldView.UpgradeStep(lk, withKey, upgrade).NeededItems!);
+        Assert.Equal(logs, needed.Item.Id);
+        Assert.Equal(5, needed.Quantity);
+
+        var held = withKey.ReserveStock(false, new Dictionary<string, long> { [logs] = 1, [key] = 1 });
+        var targets = WorldView.UpgradeStep(lk, held, upgrade).NeededItems!;
+        Assert.Equal(2, targets.Single(x => x.Item.Id == key).Quantity);
+        Assert.Equal(6, targets.Single(x => x.Item.Id == logs).Quantity);
+        Assert.Equal(4, targets.Single(x => x.Item.Id == logs).Quantity - held.OwnedStock(logs));
+    }
+
+    [GameDataFact]
+    public void Following_the_Hunting_journal_uses_saved_discoveries_and_replans_after_missing_a_rare_species()
+    {
+        const string task = "MelvorBase:HuntingTask23";
+        var character = Guid.NewGuid();
+        var time = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, int tame, int level, int traps)
+        {
+            var stamp = time.AddHours(hour);
+            var data = FormatTests.SyntheticJournal(character, stamp, tame, MoreProgressReader.JournalXpFor(level), traps);
+            File.WriteAllBytes(path, data);
+            File.SetLastWriteTimeUtc(path, stamp);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 0, 1, 20000);
+            var (w, _) = Setup(out _, source: watch);
+            var entries = w.SkillTasks();
+            Assert.True(Assert.Single(entries, t => t.Id == task).JournalTask);
+            Assert.Equal(1, Assert.Single(entries, t => t.Id == "MelvorBase:HuntingTask15").Progress);
+            Assert.Equal(0, Assert.Single(entries, t => t.Id == "MelvorBase:HuntingTask19").Progress);
+            var req = new WorldPlanRequestDto("skilltask", TaskId: task, Luck: "Cautious", FreeInputs: true);
+            var result = Wait(w, w.Start(req));
+            Assert.True(result.Tracking);
+            Assert.True(result.Reached);
+            Assert.Equal(1024, result.LootForecast!.Samples);
+            Assert.Equal(result.BestHours, result.Confidence!.AtLuckHours);
+            Assert.Equal("Cautious", result.Confidence.Luck);
+            var hunt = Assert.Single(result.Stretches).Production!.Hunt!;
+            Assert.Equal("MelvorBase:TameCaribou", hunt.Found!.Id);
+            Assert.Equal("MelvorBase:BasicSnare", hunt.Trap!.Id);
+            Assert.Equal(1, hunt.FromLevel);
+            Assert.True(hunt.Attempts > 0);
+            Assert.Contains("Tame Caribou", result.Next!.Until);
+            Assert.Equal(result.Next.What, w.Track().Next);
+            Assert.Equal(result.BestHours, w.Track().PlanHours);
+
+            // The example ended long ago. The player advanced the journal,
+            // spent traps and still hasn't found this particular species.
+            Assert.True(result.BestHours < 480);
+            Load(480, 0, 25, 1000);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(15)));
+            var held = w.Track();
+            Assert.Equal("following journal", held.Status);
+            Assert.Equal(0, held.Production!.Done);
+            Assert.Null(held.AheadHours);
+            Assert.True(held.PlanHours > 0);
+            Assert.NotEqual(result.BestHours, held.PlanHours);
+            Assert.Contains(held.Interrupts, i => i.Kind == "Gap");
+            var rerun = Wait(w, w.Start(req));
+            Assert.Equal(held.PlanHours, rerun.BestHours);
+            Assert.Equal(25, Assert.Single(rerun.Stretches).Production!.Hunt!.FromLevel);
+
+            Load(481, 3, 25, 0);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Status == "complete", TimeSpan.FromSeconds(10)));
+            var complete = w.Track();
+            Assert.Equal(1, complete.Production!.Guild!.Progress);
+            Assert.Equal(0, complete.PlanHours);
+            Assert.DoesNotContain(w.SkillTasks(), t => t.Id == task);
+            Assert.False(Wait(w, w.Start(req)).Tracking);
+            Assert.Equal(complete, w.Track());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Following_a_skill_pet_requires_the_saved_unlock_even_past_the_virtual_level_table()
+    {
+        const string id = "MelvorBase:Stanley", task = "MelvorBase:MiningPetTask1";
+        var character = Guid.NewGuid();
+        var time = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, double xp, bool unlocked)
+        {
+            var stamp = time.AddHours(hour);
+            using var pets = new MemoryStream();
+            using var writer = new BinaryWriter(pets);
+            writer.Write(1);
+            writer.Write(id);
+            writer.Write(3);
+            writer.Write(unlocked);
+            writer.Write(false); // No active goal.
+            writer.Write(false); // No obtained info.
+            var components = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>
+            {
+                ["MelvorBase:Mining"] = new Dictionary<string, byte[]>
+                    { ["Experience"] = BitConverter.GetBytes(xp), ["Pets"] = pets.ToArray() },
+            };
+            File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, character: character, timestamp: stamp, components: components));
+            File.SetLastWriteTimeUtc(path, stamp);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            double start = ExperienceTable.XpForLevel(120) + .25;
+            Load(0, start, false);
+            var (w, _) = Setup(out _, source: watch);
+            var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+            var live = new LiveView(lk, watch) { Calc = new CalcView(lk, watch) };
+            var activity = live.Get()!;
+            var pet = Assert.Single(activity.Pets, p => p.Id == id);
+            Assert.False(pet.Obtained);
+            Assert.True(activity.XpPerHour > 0);
+            Assert.Equal(1 - Math.Exp(-activity.XpPerHour!.Value / 13_034_431), pet.ChancePerHour!.Value, 12);
+            Assert.Equal(Math.Exp(-start / 13_034_431), pet.ChanceMissing!.Value, 12);
+            Assert.Equal(id, Assert.Single(w.SkillTasks(), t => t.Id == task).Pet!.Id);
+            var req = new WorldPlanRequestDto("skilltask", TaskId: task, Luck: "Optimistic", FreeInputs: true);
+            var plan = Wait(w, w.Start(req));
+            Assert.True(plan.Reached, plan.OutOfReach);
+            Assert.True(plan.Tracking);
+            Assert.Null(plan.TargetLevel);
+            var odds = plan.Production!.Pet!;
+            Assert.Equal(.5, odds.Chance);
+            Assert.Equal(Math.Ceiling(13_034_431 * Math.Log(2)), odds.AdditionalXp);
+            Assert.Equal("waiting for pet", w.Track().Status);
+            Assert.True(plan.BestHours is > 0 and < 2400);
+            Assert.Equal(plan.BestHours, w.Track().PlanHours);
+
+            Load(2400, start + odds.AdditionalXp * 2, false);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(30)));
+            var dry = w.Track();
+            Assert.Equal("waiting for pet", dry.Status);
+            Assert.Equal(odds, dry.Production!.Pet);
+            Assert.Equal(0, dry.Production.Done);
+            Assert.Null(dry.AheadHours);
+            Assert.True(dry.PlanHours > 0);
+
+            Load(2401, start + odds.AdditionalXp * 2 + 1, true);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 2, TimeSpan.FromSeconds(10)));
+            var done = w.Track();
+            Assert.Equal("complete", done.Status);
+            Assert.Equal(1, done.Production!.Done);
+            Assert.Null(done.Production.Pet);
+            Assert.Equal(0, done.PlanHours);
+            Assert.DoesNotContain(w.SkillTasks(), t => t.Id == task);
+            var found = Assert.Single(live.Get()!.Pets, p => p.Id == id);
+            Assert.True(found.Obtained);
+            Assert.Null(found.ChancePerHour);
+            var again = Wait(w, w.Start(req));
+            Assert.True(again.Reached);
+            Assert.False(again.Tracking);
+            Assert.Equal(0, again.BestHours);
+            Assert.Equal(done, w.Track());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Following_a_level_list_skips_saved_goals_and_restarts_the_clock_at_each_handoff()
+    {
+        var character = Guid.NewGuid();
+        var start = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, int mining, int woodcutting, int fishing, double fraction = 0)
+        {
+            var time = start.AddHours(hour);
+            var xp = CalcView.SkillKeys.Concat(WorldCombat.Skills).Select(s => s.Entity).Distinct()
+                .ToDictionary(id => id, id =>
+                {
+                    int level = id switch
+                    {
+                        "MelvorBase:Mining" => mining, "MelvorBase:Woodcutting" => woodcutting,
+                        "MelvorBase:Fishing" => fishing, _ => 99,
+                    };
+                    double total = ExperienceTable.XpForLevel(level);
+                    if (id == "MelvorBase:Mining") total += fraction * (ExperienceTable.XpForLevel(level + 1) - total);
+                    return ("Experience", BitConverter.GetBytes(total));
+                });
+            File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, character: character, timestamp: time, extra: xp));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 98, 98, 98);
+            var (w, _) = Setup(out _, source: watch);
+            var req = new WorldPlanRequestDto("goal", "mining", 99, FreeInputs: true,
+                Then: [new("woodcutting", 99), new("fishing", 99), new("mining", 101)]);
+            var plan = Wait(w, w.Start(req));
+            Assert.True(plan.Reached, plan.OutOfReach);
+            Assert.True(plan.Tracking);
+            WorldTrackDto Seen(int saves)
+            {
+                Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == saves, TimeSpan.FromSeconds(30)));
+                var t = w.Track();
+                Assert.True(t.Tracking);
+                Assert.Equal(4, t.LevelList!.Goals.Count);
+                return t;
+            }
+            var first = Seen(0);
+            Assert.Equal(1, first.LevelList!.Position);
+            Assert.Equal(plan.Parts![0].Hours, first.PlanHours);
+            Assert.Equal(98, first.LevelList.Goals[0].Level);
+
+            // The player finished two goals and trained part of the fourth one.
+            Load(500, 100, 99, 98, .5);
+            var fish = Seen(1);
+            Assert.Equal(3, fish.LevelList!.Position);
+            Assert.Equal("fishing", fish.Skill);
+            Assert.Equal(99, fish.TargetLevel);
+            Assert.Equal([100, 99, 98, 100], fish.LevelList.Goals.Select(g => g.Level));
+            Assert.True(fish.Replanned && fish.Switched);
+            Assert.True(fish.PlanHours > 0);
+            Assert.Equal(fish.PlanHours, fish.ExpectedHours);
+            Assert.Equal(0, fish.AheadHours);
+            Assert.NotNull(fish.Next);
+
+            Load(530, 100, 99, 99, .5);
+            var last = Seen(2);
+            Assert.Equal(4, last.LevelList!.Position);
+            Assert.Equal("mining", last.Skill);
+            Assert.Equal(101, last.TargetLevel);
+            Assert.True(last.PlanHours > 0);
+            Assert.Equal(last.PlanHours, last.ExpectedHours);
+            Assert.Equal(0, last.AheadHours);
+            Load(531, 100, 99, 99, .9);
+            var closer = Seen(3);
+            Assert.True(closer.PlanHours > 0 && closer.PlanHours < last.PlanHours);
+            Assert.Equal(Math.Max(0, last.PlanHours!.Value - 1), closer.ExpectedHours!.Value, 8);
+            Load(532, 101, 99, 99);
+            var done = Seen(4);
+            Assert.Equal("complete", done.Status);
+            Assert.All(done.LevelList!.Goals, g => Assert.True(g.Level >= g.TargetLevel));
+            Assert.Equal(0, done.PlanHours);
+            Assert.False(Wait(w, w.Start(req)).Tracking);
+            Assert.Equal(done, w.Track());
+            w.StopTracking();
+            Assert.False(w.Track().Tracking);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Following_a_list_keeps_combat_choices_and_waits_for_missing_assignments()
+    {
+        var character = Guid.NewGuid();
+        var start = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, int mining, int attack, int slayer)
+        {
+            var time = start.AddHours(hour);
+            var xp = CalcView.SkillKeys.Concat(WorldCombat.Skills).Select(s => s.Entity).Distinct()
+                // A short final fight avoids a profitable Astrology detour
+                // before the combat step whose equipment this test checks.
+                .ToDictionary(id => id, id => ("Experience", BitConverter.GetBytes(
+                    id == "MelvorBase:Attack" && attack == 75 ? ExperienceTable.XpForLevel(76) - 5 :
+                    ExperienceTable.XpForLevel(id switch
+                    {
+                        "MelvorBase:Mining" => mining, "MelvorBase:Attack" => attack,
+                        "MelvorBase:Slayer" => slayer, _ => 99,
+                    }))));
+            File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, character: character, timestamp: time, extra: xp));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 98, 75, 35);
+            var (w, _) = Setup(out _, source: watch);
+            var req = new WorldPlanRequestDto("goal", "mining", 99, FreeInputs: true,
+                Then: [new("attack", 76), new("slayer", 36), new("mining", 100)],
+                Loadout: new("none", "none", true));
+            var plan = Wait(w, w.Start(req));
+            Assert.True(plan.Tracking);
+            Assert.True(plan.Parts![1].Reached, plan.Parts[1].OutOfReach);
+            Assert.False(plan.Parts[2].Reached);
+            WorldTrackDto Next(int count)
+            {
+                Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == count, TimeSpan.FromSeconds(40)));
+                return w.Track();
+            }
+            Load(12, 99, 75, 35);
+            var fighting = Next(1);
+            Assert.Equal(2, fighting.LevelList!.Position);
+            Assert.Equal("attack", fighting.Skill);
+            Assert.True(fighting.PlanHours > 0);
+            Assert.True(fighting.CombatFight?.Loadout is not null,
+                $"Expected a fight. Status {fighting.Status}, step {fighting.CombatStep}, next {fighting.Next}, fight {fighting.CombatFight}");
+            var setup = fighting.CombatFight.Loadout;
+            Assert.Empty(setup.Prayers);
+            Assert.Null(setup.Imbuement);
+            Assert.Empty(setup.NotOwned);
+
+            Load(14, 99, 76, 35);
+            var waiting = Next(2);
+            Assert.Equal(3, waiting.LevelList!.Position);
+            Assert.Equal("needs assignments", waiting.Status);
+            Assert.Equal("slayer", waiting.Skill);
+            Assert.Null(waiting.PlanHours);
+            Assert.Null(waiting.ExpectedHours);
+
+            // The assignment and its completion can both occur between saves.
+            Load(20, 99, 76, 36);
+            var again = Next(3);
+            Assert.Equal("mining", again.Skill);
+            Assert.Equal(4, again.LevelList!.Position);
+            Assert.True(again.PlanHours > 0);
+            w.StopTracking();
+            Load(21, 100, 76, 36);
+            Assert.False(w.Track().Tracking);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Following_processes_the_latest_save_in_a_burst_and_leaves_a_stopped_plan_alone()
+    {
+        const string id = "MelvorBase:AstrologyTask127";
+        var character = Guid.NewGuid();
+        var start = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, int seen)
+        {
+            var time = start.AddHours(hour);
+            File.WriteAllBytes(path, FormatTests.SyntheticSightings(character, time, seen, 4000, hour));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 6);
+            var (w, _) = Setup(out _, source: watch);
+            var req = new WorldPlanRequestDto("skilltask", TaskId: id);
+            Assert.True(Wait(w, w.Start(req)).Tracking);
+            for (int hour = 1; hour <= 32; hour++) Load(hour, 6 + hour / 8);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Status == "complete", TimeSpan.FromSeconds(10)));
+            var done = w.Track();
+            Assert.Equal(10, done.Production!.Guild!.Progress);
+            Assert.Equal(start.AddHours(32).ToString("o"), done.LastSave);
+            Assert.InRange(done.Saves, 1, 32);
+
+            Load(33, 6);
+            Assert.True(Wait(w, w.Start(req)).Tracking);
+            Load(34, 7);
+            w.StopTracking();
+            Load(35, 10);
+            Assert.False(w.Track().Tracking);
         }
         finally { File.Delete(path); }
     }

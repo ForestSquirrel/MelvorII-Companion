@@ -35,6 +35,10 @@ public sealed class SaveFile
     /// <summary>SaveVersion.Localization: header gains entity/action name+icon strings.</summary>
     public const int VersionLocalization = 9;
     public const int VersionAlpha0_4_4 = 1;
+    public const int VersionAlpha0_4_5 = 2;
+    public const int VersionAlpha0_5_0 = 4;
+    public const int VersionAlpha0_8_0 = 13;
+    public const int VersionAlpha0_9_0 = 16;
     /// <summary>SaveVersion.Alpha0_11_7: bank tabs gain an optional icon item.</summary>
     public const int VersionAlpha0_11_7 = 32;
     /// <summary>

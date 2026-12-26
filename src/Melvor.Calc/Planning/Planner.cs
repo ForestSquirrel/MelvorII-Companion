@@ -9,8 +9,8 @@ namespace Melvor.Calc.Planning;
 /// </summary>
 public sealed class Planner
 {
-    /// <summary>Highest level the planner aims for (the XP table's cap).</summary>
-    public const int LevelCap = 120;
+    /// <summary>Highest XP target. Rates and unlocks still use in-game skill levels.</summary>
+    public const int LevelCap = ExperienceTable.VirtualCap;
     private const int MaxSegments = 20_000;
     private const int MaxItemDepth = 8;
     /// <summary>Combat rates without a snapshot are re-searched every this many levels.</summary>

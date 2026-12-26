@@ -9,7 +9,8 @@ namespace Melvor.Calc.World;
 /// A route to the next Mastery Guild rank, using the save's remaining task counts. Only tasks for which
 /// we can name a row and measure its progress are priced. Unread conditions never supply points.
 /// </summary>
-public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDictionary<string, double?> unitHours) : IUpgradeSource
+public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDictionary<string, double?> unitHours,
+    IReadOnlySet<string>? free = null) : IUpgradeSource
 {
     private readonly MasteryGuild _guild = new(data);
     private readonly Dictionary<string, List<GameObject>> _ranks = new(StringComparer.Ordinal);
@@ -41,7 +42,11 @@ public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDic
         if (info is null || info.TotalPoints != standing.TotalPoints || info.PointsMin < standing.Points.Min) return [];
         int target = MasteryGuild.PointsForRank(data, rank.Id, info.TotalPoints);
         int missing = Math.Max(0, target - info.PointsMin);
-        var rows = rates.Rows(world, key).Where(r => r.Unlocked).ToList();
+        // A rank detour can itself finish an item goal. Do not select work
+        // whose main product has a different chosen source. Other outputs
+        // still arrive as usual, including incidental gains toward a goal.
+        var rows = rates.Rows(world, key).Where(r => r.Unlocked &&
+            (rates.Sources is null || r.Gives.Count == 0 || rates.AllowsSource(r.Gives.MaxBy(p => p.Value).Key, key, r))).ToList();
         var route = Cheapest(world, info, rows, missing);
         if (route is null) return [];
         var runs = new List<TaskRun>();
@@ -53,7 +58,7 @@ public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDic
         var costs = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var (row, hours) in work)
             foreach (var (item, quantity) in row.Costs)
-                if (quantity > 0) costs[item] = costs.GetValueOrDefault(item) + quantity * hours;
+                if (quantity > 0 && free?.Contains(item) != true) costs[item] = costs.GetValueOrDefault(item) + quantity * hours;
 
         var detail = runs.Count == 0 ? "requirements met" : string.Join(", ", runs.GroupBy(r => (r.Item, r.Row)).Select(group =>
         {
@@ -145,11 +150,14 @@ public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDic
         {
             double rate = item is not null ? row.Gives.GetValueOrDefault(item) : row.RowId == recipe ? row.ActionsPerHour : 0;
             if (rate <= 0) continue;
+            if (item is not null && rates.Sources is not null && rates.SkillKey(entity) is { } skill &&
+                !rates.AllowsSource(item, skill, row)) continue;
             double hours = amount / rate;
             if (row.ActionsPerHour > 0) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-10) / row.ActionsPerHour;
             double price = hours;
             foreach (var (id, perHour) in row.Costs)
             {
+                if (free?.Contains(id) == true) continue;
                 double lack = perHour * hours - w.Bank.GetValueOrDefault(id).Value;
                 if (lack <= 1e-9) continue;
                 if (unitHours.GetValueOrDefault(id) is not { } unit || !double.IsFinite(unit) || unit < 0) { price = double.PositiveInfinity; break; }

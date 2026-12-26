@@ -32,7 +32,7 @@ public static class WorldPlayer
     public static Dictionary<string, int> CombatLevels(this WorldSnapshot world, GameData data) =>
         data.OfType("CombatLevel").ToDictionary(l => l.Id, l =>
             l.Json.TryGetProperty("Component", out var c) && ActionCtx.Str(c, "Entity") is { } skill && world.Xp.TryGetValue(skill, out var xp)
-                ? ExperienceTable.LevelFromXp(xp.Value) : 99, StringComparer.Ordinal);
+                ? ExperienceTable.SkillLevel(xp.Value) : 99, StringComparer.Ordinal);
 
     /// <summary>Skill entity id → XP now (the flows' values at the snapshot's time).</summary>
     public static IReadOnlyDictionary<string, double> XpNow(this WorldSnapshot s) =>
