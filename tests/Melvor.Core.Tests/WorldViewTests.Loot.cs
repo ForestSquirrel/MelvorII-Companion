@@ -123,4 +123,58 @@ public partial class WorldViewTests
         Assert.Equal(JsonSerializer.Serialize(penalty, Json), JsonSerializer.Serialize(fight.DeathPenalty, Json));
         Assert.Equal(JsonSerializer.Serialize(fight, Json), JsonSerializer.Serialize(w.Track().CombatFight, Json));
     }
+
+    [GameDataFact]
+    public void Following_replays_the_next_fight_from_new_HP_without_changing_the_rate_or_claiming_extra_kills()
+    {
+        var character = Guid.NewGuid();
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int minute, int hp)
+        {
+            var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
+            var combat = new Dictionary<string, byte[]>
+            {
+                ["Equipment"] = SavedBow(),
+                ["Player"] = FormatTests.Region(w => { w.Write(4); w.Write(hp); }),
+            };
+            File.WriteAllBytes(path, ListSave(99, new() { ["MelvorBase:IronArrows"] = 100_000 },
+                character: character, timestamp: time, combat: combat));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 990);
+            var (w, _) = Setup(out _, source: watch);
+            var kills = Wait(w, w.Start(new("kills", Enemy: "MelvorBase:RainbowSlime", Kills: 5, Loadout: new("none"))));
+            Assert.True(kills.Reached && kills.Tracking, kills.OutOfReach);
+            var risk = Assert.IsType<CombatRisk>(kills.CombatRisk);
+            Assert.Equal(990, risk.StartHp);
+            Assert.Equal(5, risk.Kills);
+            Assert.Equal(JsonSerializer.Serialize(risk, Json), JsonSerializer.Serialize(w.Track().CombatRisk, Json));
+            Load(1, 695);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(15)));
+            var after = w.Track();
+            Assert.Equal(695, after.CombatRisk!.StartHp);
+            Assert.True(after.CombatRisk.DeathChance > risk.DeathChance);
+            Assert.Equal(risk.Kills, after.CombatRisk.Kills);
+            Assert.Equal(kills.BestHours!.Value, after.PlanHours!.Value, 8);
+            Assert.Equal(0, after.KillsDone);
+            Assert.Equal(Assert.Single(kills.Stretches).Fight!.DeathsPerHour, after.CombatFight!.DeathsPerHour);
+
+            // The short rate run survived. A longer run still has to start with the actual HP.
+            var drop = Wait(w, w.Start(new("drops", Item: "MelvorBase:MagicCowhide", Quantity: 10)));
+            Assert.True(drop.Reached && drop.Tracking, drop.OutOfReach);
+            var fight = Assert.IsType<WorldLootDto>(Assert.Single(drop.Stretches).Loot);
+            Assert.Equal(0, fight.DeathsPerHour);
+            Assert.Equal(fight.Kills, (double)drop.CombatRisk!.Kills!.Value, 6);
+            Assert.True(drop.CombatRisk.Deaths > 0);
+            Assert.Equal(drop.CombatRisk.DeathChance, drop.LootForecast!.DeathChance);
+            Assert.Equal(2, fight.DeathPenalty!.Items.Count);
+            Assert.Equal(JsonSerializer.Serialize(fight, Json), JsonSerializer.Serialize(w.Track().CombatLoot, Json));
+        }
+        finally { File.Delete(path); }
+    }
 }

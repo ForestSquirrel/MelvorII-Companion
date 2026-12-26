@@ -172,7 +172,7 @@ public static class WorldCombat
             f.Costs, variant)
         {
             XpTo = others,
-            Slayer = f.Slayer, FightArea = f.FightArea, Chances = f.Chances,
+            Slayer = f.Slayer, FightArea = f.FightArea, Chances = f.Chances, Replay = f.Replay,
             EnemyId = f.EnemyId,
             Eats = f.FoodHp,
         };
@@ -217,7 +217,7 @@ public static class WorldCombat
             food is null ? null : new PlanFoodNeed(food.Hp * run.FoodPerHour, food.ItemId, food.Hp))
         {
             EnemyId = enemy.Id, Enemy = enemy.DisplayName ?? enemy.Id, FightArea = training.Target.Area?.Id,
-            KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, Chances = run.Chances,
+            KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, Chances = run.Chances, Replay = run.Replay,
         };
         return Row(spot, entity, key) is { } row
             ? WithPrayers(row with { Training = training.Best, FightLoadout = key }, run.Prayer) : null;
@@ -233,7 +233,7 @@ public static class WorldCombat
             spot.Gives ?? new Dictionary<string, double>(), spot.Costs ?? new Dictionary<string, double>(), variant)
         {
             XpTo = others,
-            EnemyId = spot.EnemyId, Slayer = spot.Slayer, FightArea = spot.FightArea, Chances = spot.Chances,
+            EnemyId = spot.EnemyId, Slayer = spot.Slayer, FightArea = spot.FightArea, Chances = spot.Chances, Replay = spot.Replay,
             Eats = spot.FoodHp is { PerHour: > 0 } f ? f : null,
         };
     }

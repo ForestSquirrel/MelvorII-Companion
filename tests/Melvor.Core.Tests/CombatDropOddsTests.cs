@@ -742,19 +742,24 @@ public partial class CombatDropTests
         Assert.Empty(CombatFight.DeathPenalty(data, l, new ModifierSet())!.Items);
     }
 
-    [GameDataFact]
-    public void Protect_item_stops_equipment_loss_but_combat_still_stops_and_the_restart_uses_the_same_rolls()
+    private static CombatSetupInput BowFight(int level = 99)
     {
         const string bow = "MelvorBase:OakBow", ammo = "MelvorBase:IronArrows";
         var data = TestEnv.Data;
-        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 99);
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => level);
         var gear = new Dictionary<string, string> { ["MelvorBase:Weapon"] = bow, ["MelvorBase:Ammo"] = ammo };
         var mods = new ModifierSet();
         PlayerModifiers.AddEquipment(data, mods, gear.Values.ToHashSet());
         var l = new CombatLoadout(gear, "MelvorBase:Accurate", null, [], null);
-        var input = new CombatSetupInput(data, levels, l, mods, data.Get("Enemy", "MelvorBase:RainbowSlime")!, null, null);
+        return new CombatSetupInput(data, levels, l, mods, data.Get("Enemy", "MelvorBase:RainbowSlime")!, null, null);
+    }
+
+    [GameDataFact]
+    public void Protect_item_stops_equipment_loss_but_combat_still_stops_and_the_restart_uses_the_same_rolls()
+    {
+        var input = BowFight();
         var plain = new CombatEngine(input, 19);
-        var protectedFight = new CombatEngine(input with { Loadout = l with { Prayers = ["MelvorBase:ProtectItem"] } }, 19);
+        var protectedFight = new CombatEngine(input with { Loadout = input.Loadout with { Prayers = ["MelvorBase:ProtectItem"] } }, 19);
 
         foreach (var engine in new[] { plain, protectedFight })
         {

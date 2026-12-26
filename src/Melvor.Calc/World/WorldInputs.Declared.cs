@@ -53,6 +53,7 @@ public enum WorldInput
     CombatProgress,
     StoredGear,
     GrainMill,
+    CurrentHitpoints,
 }
 
 /// <summary>Declared inputs: the key of a snapshot's values for a set of them, and the sets every calculator shares.</summary>
@@ -106,6 +107,7 @@ public static class DeclaredInputs
         WorldInput.CombatProgress => s.CombatProgress,
         WorldInput.StoredGear => s.StoredGear,
         WorldInput.GrainMill => s.GrainMill,
+        WorldInput.CurrentHitpoints => s.CurrentHitpoints,
         _ => throw new ArgumentOutOfRangeException(nameof(input), input, null),
     };
 

@@ -32,6 +32,10 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public SlayerGain? Slayer { get; init; }
     public double DeathsPerHour { get; init; }
     public CombatDeathPenalty? DeathPenalty { get; init; }
+    internal CombatReplay? Replay { get; init; }
+    internal string? FightFood { get; init; }
+    internal CombatSetupInput? CombatSetup => Replay?.WithFood(FightFood);
+    internal bool CountKills { get; init; }
     internal ActivityOdds? CombatOdds { get; init; }
     public CombatDrop? Loot => CombatOdds?.Loot;
     public string? FightLoadout { get; init; }
@@ -105,7 +109,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
         {
             if (s.Hours <= 0 && s.Actions <= 0) continue;
             if (list.Count > 0 && !stops.Contains(s.From) && list[^1] is var a && a.Skill == s.Skill && a.RowId == s.RowId && a.Variant == s.Variant
-                && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.Online == s.Online && a.Meal == s.Meal
+                && a.EnemyId == s.EnemyId && a.FightLoadout == s.FightLoadout && a.FightFood == s.FightFood && a.Online == s.Online && a.Meal == s.Meal
                 && a.Prayer.BaseCost == s.Prayer.BaseCost && a.Prayer.ActivationCost == s.Prayer.ActivationCost
                 && a.Hunt is null && s.Hunt is null && a.ObservationChance == s.ObservationChance && a.ForUpgrade == s.ForUpgrade && a.SupplyItem == s.SupplyItem
                 && a.Loot == s.Loot && a.RolledItem == s.RolledItem && a.DeathsPerHour == s.DeathsPerHour && a.CombatOdds?.DeathTime == s.CombatOdds?.DeathTime)
@@ -118,6 +122,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                     Gives = Plus(a.Gives, s.Gives), Costs = Plus(a.Costs, s.Costs),
                     FightXp = a.FightXp is { } xp && s.FightXp is { } more ? Plus(xp, more) : a.FightXp,
                     FightProgress = a.FightProgress + s.FightProgress,
+                    CountKills = a.CountKills && s.CountKills,
                     TaskProgress = a.TaskProgress + s.TaskProgress,
                     Knowledge = a.Knowledge is { } before && s.Knowledge is { } after ? new(before.From, after.To) : null,
                     TechniqueCredit = a.TechniqueCredit is { } credit && s.TechniqueCredit is { } other ? Plus(credit, other) : a.TechniqueCredit,
@@ -414,7 +419,7 @@ public static class EventLoop
             if (pick is null) return r with { Unlocked = false };
             var costs = new Dictionary<string, double>(r.Costs, StringComparer.Ordinal);
             costs[pick.ItemId] = costs.GetValueOrDefault(pick.ItemId) + need.PerHour / pick.Hp;
-            return r with { Costs = costs };
+            return r with { Costs = costs, FightFood = pick.ItemId };
         }
 
         // Fights at the same decision share a bank and a menu. How many
@@ -2023,7 +2028,10 @@ public static class EventLoop
             ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,
-            DeathPenalty = row.Chances?.Penalty,
+            DeathPenalty = row.Chances?.Penalty, Replay = row.Replay, FightFood = row.FightFood,
+            CountKills = row.EnemyId is not null && (paid?.Next.Drop is not null || row.Skill is null &&
+                (goal is WorldGoal.Combat { Target: { Measure: "kills", Dungeon: null } } ||
+                goal is PairedFights pair && pair.Tasks.All(t => t.Target is { Measure: "kills", Dungeon: null }))),
             FightProgress = fightProgress, FightLoadout = row.FightLoadout, Training = row.Training,
             Prayer = row.Prayer,
             TechniqueCredit = techniqueCredit,

@@ -7,7 +7,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTit
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
-  WorldCombatMeasure, WorldFarmChoice, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatMeasure, WorldCombatRisk, WorldFarmChoice, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
@@ -903,11 +903,29 @@ function EquipmentRisk({ penalty, details }: { penalty: WorldFightRisk["deathPen
 
 function FightRisk({ fight, name }: { fight?: WorldFightRisk; name?: string }) {
   const deaths = fight?.deathsPerHour;
-  if (!deaths || deaths <= 0) return null;
+  if (!fight || (!deaths && !fight.deathPenalty)) return null;
   return (
     <p className="next-out" data-help="next.fightRisk">
-      {name && `${name} · `}{fightAmount(deaths)} simulated deaths per hour. <EquipmentRisk penalty={fight.deathPenalty} />
+      {name && `${name} · `}{!!deaths && `${fightAmount(deaths)} simulated deaths per hour. `}
+      <EquipmentRisk penalty={fight.deathPenalty} />
       {" "}Death stops combat. The estimate assumes immediate restarts with gear intact.
+    </p>
+  );
+}
+
+function HealthReplay({ risk, following }: { risk: WorldCombatRisk; following?: boolean }) {
+  const end = risk.kills != null
+    ? `before completing ${risk.kills.toLocaleString()} ${risk.kills === 1 ? "kill" : "kills"}`
+    : following ? "during this step" : "over the fighting time shown";
+  return (
+    <p className={risk.deaths ? "next-out" : "planner-hint"} data-help="next.healthReplay">
+      {following ? "This step" : "Combat"} from {risk.startHp}/{risk.maxHp} HP{risk.savedHp > risk.startHp && ` (capped from ${risk.savedHp} saved)`} ·{" "}
+      {risk.deaths
+        ? <><strong>{risk.deaths} of {risk.samples} replays</strong> ended in death {end}.</>
+        : <>No deaths {end} in {risk.samples} replays. A death is still possible.</>}
+      {risk.steps > 1 && ` HP carried across ${risk.steps} combat steps.`}
+      {risk.deaths > 0 && risk.lossChance != null && risk.lossChance > 0 &&
+        ` Across all replays, the estimated chance of a first death with gear loss was ${chance(risk.lossChance)}.`}
     </p>
   );
 }
@@ -1016,8 +1034,9 @@ function FightDetails({ fight, measure, goals, changes }: {
           {!!fight.prayerActivation && ` · Have ${fight.prayerActivation} points ready to start`}
         </div>
       )}
-      {!!fight.deathsPerHour && <div data-help="next.fightRisk">
-        <strong>Risk</strong> {amount(fight.deathsPerHour)} simulated deaths per hour. <EquipmentRisk penalty={fight.deathPenalty} details />
+      {(!!fight.deathsPerHour || !!fight.deathPenalty) && <div data-help="next.fightRisk">
+        <strong>Risk</strong> {fight.deathsPerHour ? `${amount(fight.deathsPerHour)} simulated deaths per hour.` : "A replay from saved HP ended in a death."}
+        {" "}<EquipmentRisk penalty={fight.deathPenalty} details />
       </div>}
       {fight.supplies.length > 0 && <div><strong>Uses</strong> {fight.supplies.map(item).join(", ")}</div>}
       {fight.xp.length > 0 && <div><strong>XP</strong> {fight.xp.map((x) => `${amount(x.xp)} ${x.skill.name}`).join(", ")}</div>}
@@ -1074,7 +1093,8 @@ function PlanView({ request, result, since, saved, onItems }: {
   const alreadyDone = pairGoals ? completeCount === pairGoals.length : slayer ? result.bestHours === 0
     : skillTask ? skillTask.progress >= skillTask.max : guild && guild.progress >= guild.max;
   const pairLabel = result.guildPair ? "tasks" : "goals";
-  const risk = result.stretches.find((s) => ((s.fight ?? s.loot)?.deathsPerHour ?? 0) > 0);
+  const risk = result.stretches.find((s) => ((s.fight ?? s.loot)?.deathsPerHour ?? 0) > 0)
+    ?? result.stretches.find((s) => (s.fight ?? s.loot)?.deathPenalty);
   const evades = result.combat?.measure === "evades" || pairGoals?.some((g) => g.measure === "evades");
   const responses = result.confidence?.responses ?? [];
   const byLuck = result.confidence?.forked && result.confidence.responses !== undefined;
@@ -1229,7 +1249,7 @@ function PlanView({ request, result, since, saved, onItems }: {
         <SkillFood stretches={result.stretches} />
         {slayer?.risk ? <FightRisk name={slayer.risk.enemy} fight={slayer.risk} />
           : risk && <FightRisk fight={risk.fight ?? risk.loot} name={risk.name} />}
-        {outlook?.deathChance != null && (
+        {result.combatRisk ? <HealthReplay risk={result.combatRisk} /> : outlook?.deathChance != null && (
           <p className="next-out" data-help="next.fightRisk">
             {deathRisk(outlook.deathChance)} chance of dying at least once over the fighting time shown, starting at full health.
             {!risk && !slayer?.risk && " Death stops combat. The estimate assumes immediate restarts with gear intact."}
@@ -1723,6 +1743,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         {!complete && step?.kind === "run" && (
           <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
         )}
+        {!complete && track.combatRisk && <HealthReplay risk={track.combatRisk} following />}
         {!complete && track.combatLoot && (
           <>
             <FightRisk fight={track.combatLoot} />

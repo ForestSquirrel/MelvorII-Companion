@@ -120,6 +120,8 @@ public sealed record WorldSnapshot
 
     /// <summary>Items ever found.</summary>
     public ImmutableSortedSet<string> Found { get; init; } = ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
+    /// <summary>HP in the save. Used to replay the chosen fights, independent of long-run rates.</summary>
+    public int? CurrentHitpoints { get; init; }
     /// <summary>Equipment slot id → what is worn.</summary>
     public ImmutableSortedDictionary<string, WornSlot> Worn { get; init; } = Empty<WornSlot>();
     /// <summary>Copies of equipment in other loadouts. Available to equip, outside the bank and currently worn set.</summary>
@@ -202,6 +204,8 @@ public sealed record WorldSnapshot
         v.Map("reservedBank", a.ReservedBank, b.ReservedBank);
         v.Map("currency", a.Currencies, b.Currencies);
         v.Set("found", a.Found, b.Found);
+        if (a.CurrentHitpoints is not null || b.CurrentHitpoints is not null)
+            v.Value("hitpoints", a.CurrentHitpoints, b.CurrentHitpoints);
         v.Map("worn", a.Worn, b.Worn);
         v.Map("storedGear", a.StoredGear, b.StoredGear);
         v.Map("toolbelt", a.Toolbelts, b.Toolbelts);
@@ -304,6 +308,7 @@ public sealed record WorldSnapshot
             LockedBank = Sorted(locked),
             Currencies = Flows(wallet.Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
             Found = save.ReadFoundItems().ToImmutableSortedSet(StringComparer.Ordinal),
+            CurrentHitpoints = save.ReadCurrentHitpoints(),
             Worn = Sorted((equipment?.Slots ?? []).Select(s => KeyValuePair.Create(s.SlotId, new WornSlot(s.ItemId, s.Quantity, s.IsOccupied)))),
             StoredGear = Sorted((equipment?.Loadouts.Values.SelectMany(slots => slots) ?? [])
                 .Where(s => s.ItemId is not null && !s.IsOccupied).GroupBy(s => s.ItemId!, StringComparer.Ordinal)

@@ -850,6 +850,29 @@ The game takes the whole item or, for a stack, 10% of the quantity equipped at d
 rounded down with a minimum of one. Estimates keep the gear intact and exclude the time
 to restart or replace lost items. The same fields appear in Following.
 
+`combatRisk` on a result gives the first-death estimate over the selected example.
+Following rechecks its next combat step using current HP at each save. The game saves one
+HP value shared with Agility and Thieving in the first region of Combat / Player. `savedHp`
+is that value and `startHp` caps it at the first setup's `maxHp`. Each subsequent encounter
+starts with the HP remaining after the last one, capped at its own maximum. Assume the
+planned supplies are available and no healing or damage outside combat. When the
+plan picks a different meal, replay the new food and its bonuses. The long-run
+rates still come from the original setup.
+
+For a route of whole kill targets or sampled loot fights, `kills` gives the total number
+of kills replayed. A loot plan uses the example's kill count, so this is conditional
+on the selected route. If a fight has a fractional kill or uses another measure, `kills`
+is absent. Replay each fight for its displayed duration in that case, stopping before
+the next tick beyond each boundary. `steps` counts combat stretches. `deaths` of `samples`
+trials died at least once. `deathChance` is their proportion. `lossChance` averages the
+slot odds on the first fatal setup across **all** trials, with zero for survivors.
+A long or low-HP replay can expose a death and its `deathPenalty` even with a zero hourly
+rate. A sample with zero deaths cannot establish safety.
+
+The check uses 16–256 seeded trials, selected from the estimated work before sampling.
+Missing health or setup data, a truncated route or exhausting the 200,000 event or 1,024
+encounter budget omits the estimate. The replay does not change the rate tables or ETA.
+
 For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
 `combat: {measure, target, done}`. Progress uses the change since the first save, including
 offline combat and partial fights. Kills retain `targetKills` and `killsDone` for older clients.
@@ -1092,8 +1115,8 @@ For a searched fight, `stretches[].loot.loadout` carries the same equipment
 and stance details as `fight.loadout`. An absent loadout means saved gear.
 `loot.prayerBaseCost` and `loot.prayerActivation` describe active prayers.
 Following shows `combatStep` and `combatLoot` while the next step is a loot
-fight with this option on or a saved setup with observed deaths. New saves
-update the available gear and stock.
+fight with this option on, a saved-HP estimate or a setup with observed deaths.
+New saves update the available gear and stock.
 Replay of what the player actually did still uses the saved setup.
 
 When planning whole kills, the current food must cover the next kill. Otherwise the
@@ -1118,9 +1141,10 @@ can include part of a kill at a level or supply boundary. `supplies` (including 
   null for a list of goals or a fixed time window. A single goal below the selected
   probability returns `reached: false` and no finish time. Random drops can yield
   `confidence` with median, selected time and chances by time. Fixed drops alone omit it.
-- `deathChance` estimates at least one death over the example’s fighting time from full
-  health. It is null if the simulator observed no deaths. Each stretch reports
-  `deathsPerHour`. The time estimate assumes immediate restarts with gear intact.
+- `deathChance` uses `combatRisk.deathChance` when available. Otherwise it estimates at
+  least one death over the example’s loot fighting time from full health, using measured
+  lifetimes or the average rate. This fallback is null if the simulator observed no deaths.
+  Each stretch reports `deathsPerHour`. The time estimate assumes immediate restarts with gear intact.
   Death stops combat in the game and can cost equipment.
 - A time or event limit returns `samples: 0`, no ETA or partial timeline for that goal,
   and leaves the existing tracker alone. A window that hits the limit reports a job error.

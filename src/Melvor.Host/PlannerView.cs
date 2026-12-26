@@ -1187,7 +1187,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood()))
         {
             Slayer = e.Measures?.Slayer ?? [], FightArea = lk.Locations.AreasOf(e.Id).FirstOrDefault()?.Id,
-            Chances = e.Measures?.Chances, Prayer = e.Measures?.Prayer ?? default,
+            Chances = e.Measures?.Chances, Replay = e.Measures?.Replay, Prayer = e.Measures?.Prayer ?? default,
         };
 
         public IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel)
@@ -1353,7 +1353,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             {
                 EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour, Prayer = run.Prayer,
                 Stance = stance, HitRates = run.HitRates, Slayer = run.Slayer, FightArea = run.Dungeon?.Id ?? sim.Target(e.Id)?.Area?.Id,
-                Dungeon = run.Dungeon, Guild = guild, Chances = run.Chances,
+                Dungeon = run.Dungeon, Guild = guild, Chances = run.Chances, Replay = run.Replay,
                 Style = lk.Data.Get("AttackStance", stance) is { } st ? Melvor.Calc.ActionCtx.Str(st.Json, "CombatStyle") : null,
             };
 
@@ -1605,7 +1605,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var gives = run.DropsPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
             return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food))
-                { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id, KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, FightArea = spot.Target?.Area?.Id, Chances = run.Chances };
+                { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id, KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, FightArea = spot.Target?.Area?.Id,
+                    Chances = run.Chances, Replay = run.Replay };
         }
 
         public PlanCombatSpot? CombatXpPerHour(IReadOnlyList<string> skills, IReadOnlyDictionary<string, double> xp,

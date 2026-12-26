@@ -71,7 +71,11 @@ public sealed record WorldNextDto(string Kind, string What, double UntilHours, s
 /// <summary>A stretch of the plan: run hours, what runs (or a detour / nothing), the levels, XP per hour, online or away.</summary>
 public sealed record WorldStretchDto(double From, double To, string Kind, string? RowId, string? Name, int FromLevel, int ToLevel, double XpPerHour, bool Online,
     WorldLootDto? Loot = null, WorldFightDto? Fight = null, WorldProductionStepDto? Production = null, WorldMealDto? Meal = null,
-    int? GoalNumber = null, PlanQuantityDto? Outside = null);
+    int? GoalNumber = null, PlanQuantityDto? Outside = null)
+{
+    // Keep the measured encounter through goal-list assembly. The wire format only carries the result.
+    internal WorldStretch? Encounter { get; init; }
+}
 
 /// <summary>Expected auto-eat use in a skill. KeepOne is an unspent bonus requirement.</summary>
 public sealed record WorldMealDto(string Skill, ObjectRefDto? Food, double Quantity, string? Risk, bool KeepOne);
@@ -150,7 +154,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     WorldProductionDto? Production = null, IReadOnlyDictionary<string, long>? ReservedBank = null,
     IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null,
     WorldMergeDto? Merge = null, IReadOnlyList<WorldPassiveDto>? Passive = null,
-    IReadOnlyList<PlanQuantityDto>? StockTargets = null);
+    IReadOnlyList<PlanQuantityDto>? StockTargets = null, CombatRisk? CombatRisk = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -184,6 +188,7 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     public WorldNextDto? CombatStep { get; init; }
     public WorldFightDto? CombatFight { get; init; }
     public WorldLootDto? CombatLoot { get; init; }
+    public CombatRisk? CombatRisk { get; init; }
     public WorldSlayerStatusDto? Slayer { get; init; }
     public WorldProductionDto? Production { get; init; }
 }
@@ -452,7 +457,7 @@ internal sealed partial class WorldView
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             JobStatusDto<WorldPlanResultDto> Finish(WorldPlanResultDto plan) => new("", "done", 3, 3, 1, 0, true, null,
-                plan with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+                WithCombatRisk(plan, world, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
             if (skillTask is { } finishedSkill && finishedSkill.Info.Progress >= finishedSkill.Info.Max)
                 return Finish(NoTaskRun(world, finishedSkill, true, "Guild task already complete"));
             if (skillTask is { Info.Unavailable: { } blocked })
@@ -695,6 +700,31 @@ internal sealed partial class WorldView
             [.. new[] { 1.0, 1.1, 1.25, 1.5 }.Select(f => new WorldChanceDto(best * f, tree.ChanceBy(best * f)))], tree.Forks > 0)
             { Responses = Responses(tree) };
 
+    /// <summary>Replay the selected route once after assembling the goals, without sampling every search candidate.</summary>
+    private WorldPlanResultDto WithCombatRisk(WorldPlanResultDto plan, WorldSnapshot world, CancellationToken cancel)
+    {
+        if (!plan.Stretches.Any(s => s.Encounter is not null)) return plan;
+        var risk = plan.Slayer?.MoreSteps == true || plan.LootForecast is { Samples: 0 } ? null
+            : CombatRisk.Measure(world.CurrentHitpoints, plan.Stretches.Select(s => s.Encounter).OfType<WorldStretch>(), cancel);
+        int index = 0;
+        WorldStretchDto Finish(WorldStretchDto s)
+        {
+            if (s.Encounter is null) return s;
+            var penalty = risk?.PenaltyAt(index++);
+            return s with
+            {
+                Encounter = null,
+                Fight = penalty is not null && s.Fight is { DeathPenalty: null } f ? f with { DeathPenalty = DeathPenalty(penalty) } : s.Fight,
+                Loot = penalty is not null && s.Loot is { DeathPenalty: null } l ? l with { DeathPenalty = DeathPenalty(penalty) } : s.Loot,
+            };
+        }
+        return plan with
+        {
+            CombatRisk = risk, Stretches = [.. plan.Stretches.Select(Finish)],
+            LootForecast = risk is not null && plan.LootForecast is { } loot ? loot with { DeathChance = risk.DeathChance } : plan.LootForecast,
+        };
+    }
+
     private static WorldLootForecastDto? LootOutlook(SearchResult search)
     {
         if (search.Tree is not { } tree) return null;
@@ -866,7 +896,7 @@ internal sealed partial class WorldView
             Reserve = Reserved(world),
             ReferenceLevel = double.IsFinite(reviewHours) && goal is WorldGoal.Xp xp ? Math.Round(EffectiveLevel.Of(xp.Total), 1) : null,
         };
-        t.Status = StatusOf(t, first, 0, list is not null && setAside is not null ? Now(save, keep: t.Reserve) : world);
+        t.Status = StatusOf(t, first, 0, list is not null && setAside is not null ? Now(save, keep: t.Reserve) : world, cancel);
         lock (_gate)
         {
             cancel.ThrowIfCancellationRequested();
@@ -1048,7 +1078,7 @@ internal sealed partial class WorldView
             new WorldTrackDto(false, null, null, null, null, "none", null, null, null, null, [], false, false, null, 0, 0, driftLog);
     }
 
-    private WorldTrackDto StatusOf(Tracked t, SyncReport r, int saves, WorldSnapshot world)
+    private WorldTrackDto StatusOf(Tracked t, SyncReport r, int saves, WorldSnapshot world, CancellationToken cancel = default)
     {
         // A waiting item has no route of its own. If a save satisfied it
         // and every remaining goal, retire the waiting report without
@@ -1105,9 +1135,12 @@ internal sealed partial class WorldView
         bool combat = t.PairGoals is not null || t.Tracker.CombatGoal is not null || slayer is not null || WorldCombat.IsTraining(t.Skill);
         var combatRun = t.Tracker.Complete ? null : t.Tracker.Run;
         // A risky loot step needs the same warning even if there was no gear search.
-        var first = combatRun is not null && (combat || t.Rates.SearchLoot || combatRun.Stretches.Any(s => s.DeathsPerHour > 0))
+        var first = combatRun is not null && (combat || t.Rates.SearchLoot || combatRun.Stretches.Any(s => s.EnemyId is not null))
             ? combatRun.Merged().FirstOrDefault(s => s.Running) : null;
-        bool showLoot = first is not null && (t.Rates.SearchLoot || first.DeathsPerHour > 0) && WorldCombat.DropOf(first.Skill) is not null;
+        var risk = first?.EnemyId is not null ? CombatRisk.Measure(world.CurrentHitpoints, [first], cancel) : null;
+        if (risk?.PenaltyAt(0) is { } penalty && first is { DeathPenalty: null }) first = first with { DeathPenalty = penalty };
+        bool showLoot = first is not null && (t.Rates.SearchLoot || first.DeathsPerHour > 0 || risk is not null)
+            && WorldCombat.DropOf(first.Skill) is not null;
         var step = combatRun is not null && (showLoot || combat)
             ? NextOf(combatRun, t.Skill, t.PairGoals, production: t.Product, pet: t.Production?.Guild?.Pet?.Name) : null;
         var nextFight = step?.Kind == "run" && first is not null ? Fight(first) : null;
@@ -1142,6 +1175,7 @@ internal sealed partial class WorldView
             CombatStep = guild is null ? step : null,
             CombatFight = guild is null ? nextFight : null,
             CombatLoot = showLoot && step?.Kind == "run" ? Loot(first!) : null,
+            CombatRisk = step?.Kind == "run" ? risk : null,
         };
     }
 
@@ -1284,7 +1318,7 @@ internal sealed partial class WorldView
     private static string Label(WorldStretch s, string key, WorldGoal? production = null) =>
         (s.Name ?? s.RowId ?? "") + ((s.Skill != key || production is ProductGoal) && EntityOf(s.Skill) is { } e ? $" ({(s.EnemyId is null ? Skills.Name(e) : "Combat")})" : "");
 
-    private WorldDeathPenaltyDto? DeathPenalty(WorldStretch s) => s.DeathPenalty is { } p
+    private WorldDeathPenaltyDto? DeathPenalty(CombatDeathPenalty? penalty) => penalty is { } p
         ? new(p.Slots, p.Protected, [.. p.Items.Select(i => new WorldLossSlotDto(i.Slot, lk.Ref("Item", i.Item), i.Stack))]) : null;
 
     private WorldLootDto? Loot(WorldStretch s)
@@ -1296,7 +1330,7 @@ internal sealed partial class WorldView
             s.Loot?.Chance, s.Loot?.Min, s.Loot?.Max, s.DeathsPerHour)
         {
             Loadout = planner.FightLoadout(s.FightLoadout, s.Training),
-            DeathPenalty = DeathPenalty(s),
+            DeathPenalty = DeathPenalty(s.DeathPenalty),
             PrayerBaseCost = s.Prayer.BaseCost,
             PrayerActivation = s.Prayer.ActivationCost,
         };
@@ -1314,7 +1348,7 @@ internal sealed partial class WorldView
             guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null)
         {
             PrayerBaseCost = s.Prayer.BaseCost, PrayerActivation = s.Prayer.ActivationCost,
-            DeathsPerHour = s.DeathsPerHour, DeathPenalty = DeathPenalty(s),
+            DeathsPerHour = s.DeathsPerHour, DeathPenalty = DeathPenalty(s.DeathPenalty),
             Dungeon = s.Dungeon is { } d ? new(lk.Ref("Dungeon", d.Id), lk.Ref("Enemy", d.Boss), d.Samples, d.Deadlines) : null,
         };
     }
@@ -1350,7 +1384,8 @@ internal sealed partial class WorldView
             if (s.Running) return new WorldStretchDto(s.From, s.To, "run", s.RowId, Label(s, key, production), s.FromLevel, s.ToLevel, s.XpPerHour, s.Online,
                 Loot(s), Fight(s), production is null || s.EnemyId is not null ? null : ProductionStep(s, key, production),
                 s.Meal is { } meal ? new WorldMealDto(s.Skill, meal.Item is { } food ? lk.Ref("Item", food) : null,
-                    meal.Item is { } id ? s.Costs.GetValueOrDefault(id) : 0, meal.Risk, meal.KeepOne) : null);
+                    meal.Item is { } id ? s.Costs.GetValueOrDefault(id) : 0, meal.Risk, meal.KeepOne) : null)
+                { Encounter = s.EnemyId is null ? null : s };
             if (s.SupplyItem is not null) return new WorldStretchDto(s.From, s.To, "wait", s.SupplyItem, s.Name, 0, 0, 0, s.Online);
             var got = detours.Where(d => d.Hours < s.To - 1e-9 && d.Hours + d.Item2.Hours > s.From + 1e-9)
                 .Select(d => d.Item2.Instruction).ToList();

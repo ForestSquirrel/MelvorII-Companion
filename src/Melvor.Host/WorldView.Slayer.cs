@@ -137,7 +137,7 @@ internal sealed partial class WorldView
             const int preview = 32;
             var steps = Stretches(run, goal.Key, preview + 1);
             var risk = fights.Where(s => s.DeathsPerHour > 0).MaxBy(s => s.DeathsPerHour) is { } worst
-                ? new WorldSlayerRiskDto(worst.Name!, worst.DeathsPerHour, DeathPenalty(worst)) : null;
+                ? new WorldSlayerRiskDto(worst.Name!, worst.DeathsPerHour, DeathPenalty(worst.DeathPenalty)) : null;
             var plan = new WorldSlayerPlanDto(status, forecast.Incomplete ? 0 : forecast.Times.Count, forecast.Incomplete ? null : forecast.ReachedChance,
                 double.IsFinite(forecast.HoursAt(0.5)) ? forecast.HoursAt(0.5) : null, run.Hours, fights.Sum(s => s.Slayer?.Coins ?? 0),
                 fights.Sum(s => s.Slayer?.Xp ?? 0), fights.Sum(s => s.Actions), planner.Quantities(supplies), lengths?.Min, lengths?.Max,
@@ -161,7 +161,8 @@ internal sealed partial class WorldView
                 w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, tracking, Slayer: plan, Production: info,
                 ReservedBank: Reserved(w), Sources: selected, Shopping: forecast.Incomplete ? null : Shopping(run, rates),
                 Passive: forecast.Incomplete ? null : Passive(run, rates));
-            return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null, result);
+            return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null,
+                WithCombatRisk(result, w, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
     }

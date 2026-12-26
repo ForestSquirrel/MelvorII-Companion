@@ -206,6 +206,7 @@ public class WorldSnapshotTests
 
         Assert.Equal(save.Header.Timestamp.Kind == DateTimeKind.Local ? save.Header.Timestamp.ToUniversalTime() : save.Header.Timestamp, s.Time);
         Assert.Equal(DateTimeKind.Utc, s.Time.Kind);
+        Assert.Equal(save.ReadCurrentHitpoints(), s.CurrentHitpoints);
         Assert.Equal(save.ReadExperience().OrderBy(k => k.Key, StringComparer.Ordinal), s.Xp.Select(kv => KeyValuePair.Create(kv.Key, kv.Value.Value)));
         Assert.All(s.Xp.Values, f => Assert.Equal(0, f.Rate));
         Assert.Equal(save.ReadBank().OrderBy(k => k.Key, StringComparer.Ordinal), s.Bank.Select(kv => KeyValuePair.Create(kv.Key, (long)kv.Value.Value)));
@@ -420,5 +421,42 @@ public class WorldSnapshotTests
         Assert.False(a.SharesSections(a with { ReservedBank = a.ReservedBank.Add("grain", 2) }));
         Assert.False(a.SharesSections(a with { Statistics = a.Statistics.Add("kills", 1) }));
         Assert.True(a.SharesSections(a with { CombatProgress = WorldSnapshot.Empty<double>() }));
+    }
+
+    [Fact]
+    public void Player_health_reads_only_the_first_length_delimited_integer()
+    {
+        static int? Read(params int[] values)
+        {
+            var bytes = FormatTests.Region(w => { foreach (int i in values) w.Write(i); });
+            var save = FormatTests.SyntheticSave(version: 34,
+                extra: new Dictionary<string, (string, byte[])> { ["MelvorBase:Combat"] = ("Player", bytes) });
+            return SaveFile.Parse(SaveFile.Decompress(save)).ReadCurrentHitpoints();
+        }
+        Assert.Equal(695, Read(4, 695, 900, 12));
+        Assert.Equal(1, Read(4, 1));
+        Assert.Null(Read(4));
+        Assert.Null(Read(8, 41, 12));
+        Assert.Null(Read(4, 0));
+        Assert.Null(Read(4, -1));
+        Assert.Null(SaveFile.Parse(SaveFile.Decompress(FormatTests.SyntheticSave())).ReadCurrentHitpoints());
+    }
+
+    [GameDataFact]
+    public void Current_health_changes_the_snapshot_and_the_diff()
+    {
+        var bytes = FormatTests.Region(w => { w.Write(4); w.Write(700); });
+        var data = FormatTests.SyntheticSave(version: 34,
+            extra: new Dictionary<string, (string, byte[])> { ["MelvorBase:Combat"] = ("Player", bytes) });
+        var w = WorldSnapshot.FromSave(SaveFile.Parse(SaveFile.Decompress(data)), TestEnv.Data);
+        Assert.Equal(700, w.CurrentHitpoints);
+        Assert.True(w.SharesSections(w with { Time = w.Time.AddMinutes(2) }));
+        foreach (int? hp in new int?[] { null, 640 })
+        {
+            var changed = w with { CurrentHitpoints = hp };
+            Assert.NotEqual(w.Hash, changed.Hash);
+            Assert.False(w.SharesSections(changed));
+            Assert.Equal("hitpoints", Assert.Single(WorldDiff.Changes(w, changed)).Section);
+        }
     }
 }

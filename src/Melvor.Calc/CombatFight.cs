@@ -53,6 +53,8 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
 }
 
 /// <summary>Final-wave kills from the measured runs. The denominator includes earlier waves and restarts.</summary>
@@ -109,6 +111,8 @@ public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPer
     public PrayerUsage Prayer { get; init; }
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
 }
 
 /// <summary>One simulated loadout. Item doubling is rolled once per kill, burial doubling once per eligible stack.</summary>
@@ -614,7 +618,7 @@ public static class CombatFight
             Guild = t.GuildRates(h),
             Dungeon = t.BossKills is { } kills ? new DungeonRates(input.Area!.Id, kills, h) : null,
             Prayer = engine.PrayerRates(h),
-            Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances,
+            Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances, Replay = new(input, t.Events / h),
         };
     }
 
@@ -708,7 +712,10 @@ public static class CombatFight
             EnemyAttacksPerHour = t.EnemyAttacks / h,
             Measures = new FightMeasures(t.EnemyHpDamage / h, (t.EnemyAttacks - t.EnemyHits) / h,
                 t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null)
-                { Prayer = engine.PrayerRates(h), Guild = t.GuildRates(h), Slayer = engine.SlayerRewards, Chances = CombatLife.Observe(engine, input, seed) },
+                {
+                    Prayer = engine.PrayerRates(h), Guild = t.GuildRates(h), Slayer = engine.SlayerRewards,
+                    Chances = CombatLife.Observe(engine, input, seed), Replay = new(input, t.Events / h),
+                },
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
             FoodPerHour = t.FoodEaten / h,

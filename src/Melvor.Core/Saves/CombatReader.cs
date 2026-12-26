@@ -8,6 +8,20 @@ public static class CombatReader
     private const string Entity = "MelvorBase:Combat";
 
     /// <summary>
+    /// PlayerComponent writes GlobalHealth first, in its own region. CharacterHealth
+    /// stores one Int32 shared with Agility and Thieving. Only a live HP value can
+    /// start a new fight. Leave it unknown for missing or unfamiliar layouts.
+    /// </summary>
+    public static int? ReadCurrentHitpoints(this SaveFile save)
+    {
+        if (!save.HasComponent(Entity, "Player")) return null;
+        using var r = save.OpenComponent(Entity, "Player");
+        if (r.BaseStream.Length < 2 * sizeof(int) || r.ReadInt32() != sizeof(int)) return null;
+        int hp = r.ReadInt32();
+        return hp > 0 ? hp : null;
+    }
+
+    /// <summary>
     /// CombatActionComponent starts with IsStarted, the spawn TickTimer, action state and pause flag.
     /// CombatAreasComponent stores the actual selection independently of the localised header. A
     /// dungeon has no fixed selected enemy, even when a particular wave is being fought.

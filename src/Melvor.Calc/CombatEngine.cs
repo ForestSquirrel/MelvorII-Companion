@@ -250,6 +250,15 @@ public sealed class CombatEngine
     /// <summary>Why the player can no longer attack (no ammo, out of runes).</summary>
     public string? OutOfSuppliesReason { get; private set; }
     public long Tick { get; private set; }
+    internal int CurrentHitpoints => _p.Hp;
+    internal int MaxHitpoints => _s.P.MaxHitpoints;
+
+    // Changing fights can reduce the maximum. A larger maximum does not heal the player.
+    internal CombatEngine(CombatSetupInput input, int seed, int hitpoints) : this(input, seed)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(hitpoints, 1);
+        _p.Hp = Math.Min(hitpoints, MaxHitpoints);
+    }
 
     public CombatEngine(CombatSetupInput input, int? seed)
     {
@@ -586,12 +595,29 @@ public sealed class CombatEngine
     // ---------------------------------------------------------------- the loop
 
     /// <summary>Starts combat (StartSpawning) and runs until <paramref name="stop"/> says so (checked after every event).</summary>
-    public void Run(Func<CombatEngine, bool> stop, long maxTicks)
+    public void Run(Func<CombatEngine, bool> stop, long maxTicks) => Run(stop, maxTicks, false);
+
+    /// <summary>A timed replay cannot count an attack after the player would have switched activities.</summary>
+    internal void RunUntilDeath(long maxTicks, long maxEvents, CancellationToken cancel, long? kills = null)
+    {
+        Run(e =>
+        {
+            if ((e.Tally.Events & 1023) == 0) cancel.ThrowIfCancellationRequested();
+            return e.Tally.Deaths != 0 || e.Tally.Kills >= kills || e.Tally.Events >= maxEvents || e.OutOfSupplies;
+        }, kills is null ? maxTicks : long.MaxValue, true);
+    }
+
+    private void Run(Func<CombatEngine, bool> stop, long maxTicks, bool exact)
     {
         if (_state == State.Idle) StartSpawning();
         while (Tick < maxTicks && !stop(this))
         {
             long dt = NextEvent();
+            if (exact && dt > maxTicks - Tick)
+            {
+                Advance(maxTicks - Tick);
+                break;
+            }
             if (dt > 1) Advance(dt - 1);
             DoTick();
             Tally.Events++;

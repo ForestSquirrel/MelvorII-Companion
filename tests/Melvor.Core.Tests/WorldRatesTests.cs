@@ -82,6 +82,7 @@ public class WorldRatesTests
         WorldInput.Overgrowth => s with { Overgrowth = WorldSnapshot.Empty<ImmutableSortedDictionary<string, int>>() },
         WorldInput.FishingPriorities => s with { FishingPriorities = WorldSnapshot.Empty<string>() },
         WorldInput.Food => s with { Food = WorldSnapshot.Empty<string>() },
+        WorldInput.CurrentHitpoints => s with { CurrentHitpoints = s.CurrentHitpoints == 1 ? 2 : 1 },
         WorldInput.Auroras => s with { Auroras = WorldSnapshot.Empty<RareEventsState>() },
         WorldInput.Stances => s with { Stances = WorldSnapshot.Empty<string>() },
         WorldInput.Prayers => s with { Prayers = WorldSnapshot.Empty<string>() },

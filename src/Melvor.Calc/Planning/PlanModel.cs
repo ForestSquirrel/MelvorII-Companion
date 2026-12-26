@@ -183,6 +183,7 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
 
     /// <summary>The actual loadout's restrictions and measured rates for credit across Guild tasks.</summary>
     public CombatConfig? FightConfig { get; init; }
+    internal string? FightFood { get; init; }
 
     /// <summary>Active prayer costs and measured combat rates, including observed setups.</summary>
     public PrayerUsage Prayer { get; init; }
@@ -192,6 +193,8 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
     public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
 
     /// <summary>Per-attempt stats for the selected belt, including same-area targets. Used to price whole loot stacks.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -246,6 +249,8 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
     public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
 }
 
 /// <summary>
@@ -276,6 +281,8 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
     public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
     public string? FightArea { get; init; }
     public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
 
     /// <summary>The rates of this particular loadout under the constraints it was searched with.</summary>
     public CombatConfig Config(string key, string? style, string? stance, int? minHit, double factor = 1) =>

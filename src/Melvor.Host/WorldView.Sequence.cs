@@ -168,7 +168,7 @@ internal sealed partial class WorldView
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var result = Sequence(save, world, req, goals, legacy, report, cancel);
                 return new("", "done", goals.Length, goals.Length, 1, 0, true, null,
-                    result with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+                    WithCombatRisk(result, world, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
             }).Status();
     }
 

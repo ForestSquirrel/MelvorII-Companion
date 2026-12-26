@@ -2351,6 +2351,20 @@ export interface WorldFightRisk {
   };
 }
 
+/** Replays of the planned kills or combat time, carrying remaining HP between fights. */
+export interface WorldCombatRisk {
+  savedHp: number;
+  startHp: number;
+  maxHp: number;
+  steps: number;
+  kills?: number;
+  samples: number;
+  deaths: number;
+  deathChance: number;
+  /** Loss on the first death, counting survivors as no loss. */
+  lossChance?: number;
+}
+
 export interface WorldFight extends WorldFightRisk {
   progress?: number;
   prayerBaseCost?: number;
@@ -2481,6 +2495,7 @@ export interface WorldPlanResult {
   reservedBank?: Record<string, number>;
   production?: WorldProduction;
   lootForecast?: { samples: number; reachedChance?: number; approximate: boolean; deathChance?: number };
+  combatRisk?: WorldCombatRisk;
   mode: WorldPlanRequest["mode"];
   skill?: string;
   skillName?: string;
@@ -2572,6 +2587,7 @@ export interface WorldTrack {
   combatStep?: WorldNext;
   combatFight?: WorldFight;
   combatLoot?: WorldLoot;
+  combatRisk?: WorldCombatRisk;
   slayer?: WorldSlayerStatus;
   targetDrops?: number;
   dropsDone?: number;
