@@ -56,7 +56,7 @@ public class SkillPetTests
     }
 
     [GameDataFact]
-    public void Each_active_Guild_pet_uses_its_own_trigger_and_only_its_saved_unlock()
+    public void Each_Guild_pet_uses_its_own_trigger_and_only_its_saved_unlock()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
         var tasks = new WorldSkillTasks(lk, new CalcView(lk, null),
@@ -71,11 +71,7 @@ public class SkillPetTests
             var task = Assert.Single(MasteryView.Ids(lk.Data.Get(GameData.EntityConfigType, entity)!, "MasteryGuildTasks")
                 .Select(id => lk.Data.Get("MasteryGuildTask", id)!), t =>
                     t.Json.TryGetProperty("ConditionGoal", out var c) && ActionCtx.Str(c, "Type") == "MelvorBase:PetUnlocked");
-            if (key is "ranching" or "farming")
-            {
-                Assert.False(tasks.Supports(task.Id));
-                continue;
-            }
+            Assert.True(tasks.Supports(task.Id));
             var req = new WorldPlanRequestDto("skilltask", TaskId: task.Id);
             string id = task.Json.GetProperty("ConditionGoal").GetProperty("Data").GetProperty("Pet").GetString()!;
             Assert.True(ids.Add(id));
@@ -103,7 +99,15 @@ public class SkillPetTests
             {
                 double target = xp + Math.Ceiling(-Math.Log(1 - luck.Quantile()) * 13_034_431);
                 var goal = pet.Goal(missing, "master", luck);
-                if (key == "slayer")
+                if (key is "ranching" or "farming")
+                {
+                    var passive = Assert.IsType<PassiveTraining>(goal);
+                    Assert.True(pet.Info.PassiveTraining);
+                    Assert.Equal(entity, passive.Entity);
+                    Assert.Equal(target, passive.Target(missing, luck));
+                    Assert.Throws<InvalidOperationException>(() => tasks.Resolve(missing, req with { MasterId = "master" }));
+                }
+                else if (key == "slayer")
                 {
                     var slayer = Assert.IsType<SlayerGoal>(goal);
                     Assert.Equal("master", slayer.Master);
@@ -121,6 +125,6 @@ public class SkillPetTests
             Assert.Equal(1, tasks.Resolve(unlocked, req).Info.Progress);
             Assert.Equal(0, pet.Work.Left(unlocked));
         }
-        Assert.Equal(23, ids.Count);
+        Assert.Equal(25, ids.Count);
     }
 }

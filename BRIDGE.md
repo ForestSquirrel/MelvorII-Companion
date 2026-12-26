@@ -283,12 +283,34 @@ Planner import still uses `GET /api/plan/mastery-task`.
 
 - `GET /api/world/skill-tasks` lists unfinished tasks from the active skilling
   Guilds, Farming, Ranching, combat levels, Slayer assignments, Prayer loot, equipment,
-  Astrology nodes and sightings, the Hunting journal and active skill pets.
+  Astrology nodes and sightings, the Hunting journal and all 25 skill pets.
   Each `WorldSkillTask` gives the skill,
   category, points, label, progress, target (`max`), unit and counting rule.
   For counted activities, `setup` warns that no matching action currently
   earns credit. An upgrade may help. `unavailable` gives a reason the task
   cannot be planned.
+- `passiveTraining` identifies level and pet tasks for Farming and Ranching.
+  For example, send
+  `{"mode":"skilltask","taskId":"MelvorBase:FarmingTask4","protectLocked":true}`
+  for Farming 80 or
+  `{"mode":"skilltask","taskId":"MelvorBase:RanchingTask141","luck":"Optimistic"}`
+  for a 50% chance at Caramel. Farming uses growing crops, saved selections
+  and running mill batches. Ranching credits hourly XP, purchases through
+  Auto Buy and the first petting of each animal that asks. Later petting
+  can improve happiness. These tasks use saved timers, item lists and
+  reserves. They reject source or planting choices and ignore
+  `freeInputs` and `combatSuppliers`.
+- `production.passiveXp` gives the saved XP (`from`), projected XP (`to`),
+  target XP (`target`), projected `level` and elapsed `hours`. For pets,
+  `petChance` gives the conservative chance from this XP gain.
+  `passive[].xp` separates gains by source. A mill earns Farming XP
+  even while supplying Grain for Ranching. The timeline shows the
+  first 120 steps when `truncated` is true. Totals cover the whole run.
+  A partial forecast reports `reached: false`, no `bestHours`, and
+  the reason in `outOfReach`. A `stockTargets` entry can give the
+  absolute bank goal for another planting. Only a forecast that reaches
+  the XP target starts Following. Each new save resets the forecast.
+  Completion requires the saved level or pet flag.
 - `ranchTask` uses the saved herd. For example, send
   `{"mode":"skilltask","taskId":"MelvorBase:RanchingTask147","protectLocked":true}`.
   If `animal` is set, the task counts `animal hours`. Each animal of that

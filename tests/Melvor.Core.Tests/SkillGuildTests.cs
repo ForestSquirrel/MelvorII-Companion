@@ -657,4 +657,32 @@ public class SkillGuildTests
         Assert.Equal(10, pet.Info.Progress);
         Assert.Equal(50, pet.Work!.Left(linked));
     }
+
+    [GameDataFact]
+    public void Passive_training_uses_the_Guild_level_and_the_pet_trigger_for_both_skills()
+    {
+        var catalogue = Catalogue();
+        var guild = new MasteryGuild(TestEnv.Data);
+        foreach (var entity in new[] { Farming.Entity, Ranching.Entity })
+        {
+            var all = guild.AnalyzeSkill(entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks;
+            Assert.All(all, t => Assert.True(catalogue.Supports(t.TaskId), t.TaskId));
+            var tasks = all.Select(t => catalogue.Resolve(Start, new("skilltask", TaskId: t.TaskId)))
+                .Where(t => t.Info.PassiveTraining).ToList();
+            Assert.Equal(7, tasks.Count);
+            var pet = Assert.Single(tasks, t => t.Info.Pet is not null);
+            Assert.Equal(entity, pet.Work!.Pet!.Entity);
+            Assert.Equal(GuildMeasure.Pet, pet.Work.Measure);
+            var levels = tasks.Where(t => t.Info.Pet is null).OrderBy(t => t.Info.Max).ToList();
+            Assert.Equal([10, 30, 60, 80, 92, 99], levels.Select(t => t.Info.Max));
+            foreach (var t in levels)
+            {
+                Assert.Equal(GuildMeasure.Level, t.Work!.Measure);
+                Assert.Equal(entity, t.Work.Subject);
+                var goal = Assert.IsType<PassiveTraining>(t.Goal(Start));
+                Assert.Equal(entity, goal.Entity);
+                Assert.Equal(ExperienceTable.XpForLevel((int)t.Info.Max), goal.Target(Start, Luck.Default));
+            }
+        }
+    }
 }

@@ -29,15 +29,43 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
         _mill.GetOrAdd(world, recipe, DeclaredInputs.Player, () => lk.Data.Get("GrainMillRecipe", recipe) is { } r
             ? Farming.Mill(r, calc.Modifiers(world)) : null);
 
-    public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
-    {
-        bool water = world.Plots.TryGetValue(plot, out var p) && p.Watered;
-        var flowers = _bonuses.GetValue(world.Plots, plots => string.Join('|', plots.Values
+    private string Bonuses(WorldSnapshot world) =>
+        _bonuses.GetValue(world.Plots, plots => string.Join('|', plots.Values
             .Where(s => s.State is FarmingPlotSave.ProvidingBonus or FarmingPlotSave.Growing &&
                 s.Recipe is not null && _flowers.Contains(s.Recipe))
             .Select(s => $"{s.State}:{s.Recipe}")));
-        return _cycles.GetOrAdd(world, $"farm:{recipe}|{compost}|{water}|{flowers}", DeclaredInputs.Player,
+
+    public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
+    {
+        bool water = world.Plots.TryGetValue(plot, out var p) && p.Watered;
+        return _cycles.GetOrAdd(world, $"farm:{recipe}|{compost}|{water}|{Bonuses(world)}", DeclaredInputs.Player,
             () => Compute(world, recipe, compost, water));
+    }
+
+    // Single forecast, no changes to equipment or the player's other skills.
+    // A pet plan can check thousands of plots before the next level change.
+    public IFarmRates ForTraining() => new TrainingRates(this);
+
+    private sealed class TrainingRates(WorldFarmRates source) : IFarmRates
+    {
+        private readonly Dictionary<(int, string, string?, bool, string), FarmCycle?> _crops = [];
+        private readonly Dictionary<(int, int, string), GrainBatch?> _batches = [];
+        public string Skill => source.Skill;
+        private int Level(WorldSnapshot w) => ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Skill).Value);
+
+        public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
+        {
+            var key = (Level(world), recipe, compost, world.Plots[plot].Watered, source.Bonuses(world));
+            if (!_crops.TryGetValue(key, out var value)) _crops[key] = value = source.Cycle(world, plot, recipe, compost);
+            return value;
+        }
+
+        public GrainBatch? Mill(WorldSnapshot world, string recipe)
+        {
+            var key = (Level(world), ExperienceTable.SkillLevel(world.Xp.GetValueOrDefault(Ranching.Entity).Value), recipe);
+            if (!_batches.TryGetValue(key, out var value)) _batches[key] = value = source.Mill(world, recipe);
+            return value;
+        }
     }
 
     private FarmCycle? Compute(WorldSnapshot world, string recipe, string? compost, bool water)

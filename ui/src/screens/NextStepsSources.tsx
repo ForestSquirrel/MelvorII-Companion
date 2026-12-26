@@ -210,15 +210,16 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
             {p.goalNumber != null && `${orderLabel(p.goalNumber, shared)} · `}
             <strong>{p.grainMill ? "Grain Mill" : unit === "herd" ? "Herd setup" : p.skill === "ranching" ? "Saved pastures" : p.chosenPlots ? "Farming plots" : "Saved plots"}</strong>
             {following && " · remaining"}
+            {p.xp != null && ` · ${formatNumber(p.xp)} ${p.skill === "farming" ? "Farming" : "Ranching"} XP`}
             {p.taskProgress != null && credit(p.taskProgress)}
             {p.firstHours != null && ` · first yield ${p.firstHours === 0 ? "now" : "at " + duration(p.firstHours)}`}
-            {p.waitHours > 0 ? ` · ${duration(p.waitHours)} waiting` : " · no extra wait"}
+            {p.xp == null && (p.waitHours > 0 ? ` · ${duration(p.waitHours)} waiting` : " · no extra wait")}
             {p.manual > 0 && ` · ${p.manual} manual ${p.manual === 1 ? "step" : "steps"}`}
           </summary>
           {!!p.supplies.length && <div><strong>{p.grainMill ? "From mill storage" : "Uses"}</strong> <Quantities list={p.supplies} /></div>}
           {!!p.products.length && <div><strong>Expected output</strong> <Quantities list={p.products} /></div>}
           <div className="planner-hint">
-            {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"}${p.grainMill || unit === "animals petted" || unit === "animal hours" ? "" : " for the selected items"}. `}
+            {p.batches > 0 && `${p.batches} ${p.batches === 1 ? "batch" : "batches"}${p.grainMill || p.xp != null || unit === "animals petted" || unit === "animal hours" ? "" : " for the selected items"}. `}
             {p.grainMill ? "The running recipe stops when its stored ingredients run out. Output goes to the bank." :
               unit === "herd" ? "Costs include land, construction and animals as needed, plus any treats eaten on purchase." :
               p.skill === "ranching" ? "Totals include other products and upkeep for all occupied pastures." :

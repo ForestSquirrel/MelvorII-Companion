@@ -5,14 +5,17 @@ namespace Melvor.Calc.World;
 
 /// <summary>A real change to the supply bank. An automated change needs no click.</summary>
 public sealed record SupplyChange(string Label, bool Manual, IReadOnlyDictionary<string, double> Gives,
-    IReadOnlyDictionary<string, double> Costs, IReadOnlyDictionary<string, double> Currencies, double? TaskProgress = null);
+    IReadOnlyDictionary<string, double> Costs, IReadOnlyDictionary<string, double> Currencies, double? TaskProgress = null)
+{
+    public double Xp { get; init; }
+}
 
 /// <summary>
 /// A per-item choice of plots, the running Grain Mill or the saved herd. The existing
 /// lanes own every timer, harvest, replant, animal and payment. Each run
 /// can wait for a particular input and let other work cover the wait.
 /// </summary>
-public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, IFarmRates farm, IRanchRates ranch,
+public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> sources, IFarmRates farm, IRanchRates ranch,
     PlanLists lists, Func<string, string> itemName, Func<string, string> plotName,
     IReadOnlyDictionary<string, PlotChoice>? choices = null)
 {
@@ -30,7 +33,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     private readonly RanchLane _herd = new(ranch);
     private readonly GrainMillLane _mill = new(farm);
 
-    internal SavedSupplies HerdForRun() => new(sources, farm, ranch.ForHerdForecast(), lists, itemName, plotName);
+    internal SavedSupplies HerdForRun() => new(sources, farm.ForTraining(), ranch.ForHerdForecast(), lists, itemName, plotName);
     internal PlanLists Lists => lists;
 
     internal string? ReplacementProblem(WorldSnapshot world, AnimalDied death)
@@ -370,7 +373,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             var result = mill.Complete(view, out var batch);
             change = batch is null ? null : new("Grain Mill", false,
                 new Dictionary<string, double> { [batch.Product] = batch.Quantity },
-                batch.Costs.ToDictionary(c => c.Key, c => (double)c.Value), new Dictionary<string, double>());
+                batch.Costs.ToDictionary(c => c.Key, c => (double)c.Value), new Dictionary<string, double>()) { Xp = batch.Xp };
             return result;
         }
         var w = view.World;
@@ -408,12 +411,12 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         string? label = e switch
         {
             PlotConfigured setup => setup.Label,
-            PlotPlanted p => $"Plant {choices?.GetValueOrDefault(p.Plot)?.CropName ?? itemName(Crop(next, next.Plots[p.Plot])!.Product!)} on {plotName(p.Plot)}" +
+            PlotPlanted p => $"Plant {choices?.GetValueOrDefault(p.Plot)?.CropName ?? itemName(farm.Cycle(next, p.Plot, p.Recipe, p.Compost)?.Product ?? p.Recipe)} on {plotName(p.Plot)}" +
                 (p.AddCompost ? $" with {itemName(p.Compost!)}" : ""),
             PlotComposted { Applied: false } c => $"Auto Compost on {plotName(c.Plot)} ran out of {itemName(c.Compost)}",
             PlotComposted c => $"Apply {itemName(c.Compost)} on {plotName(c.Plot)}",
             PlotHarvested { Item: { } id } h => $"Harvest {itemName(id)} on {plotName(h.Plot)}",
-            RanchProduced when gives.Count > 0 => "Pasture production",
+            RanchProduced p when gives.Count > 0 || p.Xp > 0 => "Pasture production",
             RanchFed when costs.Count > 0 => "Animal feed",
             RanchTreats when costs.Count > 0 => "Animal treats",
             AnimalDied { Rebought: true } => "Replace animal",
@@ -421,8 +424,12 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             _ => null,
         };
         if (label is not null)
+        {
+            string skill = lane is FarmLane ? farm.Skill : ranch.Skill;
             change = new(label, e is PlotConfigured or PlotPlanted { Auto: false } or PlotHarvested { Auto: false } or HerdPurchase,
-                gives, costs, currencies, e is HerdPurchase { Animal: not null } ? 1 : null);
+                gives, costs, currencies, e is HerdPurchase { Animal: not null } ? 1 : null)
+                { Xp = next.Xp.GetValueOrDefault(skill).Value - w.Xp.GetValueOrDefault(skill).Value };
+        }
         return outcome;
     }
 

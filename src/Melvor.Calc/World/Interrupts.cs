@@ -380,7 +380,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public SyncReport Start(Observation first)
     {
         Begin(first);
-        if (goal is SlayerGoal or StudyGoal or HuntingGoal or RanchGoal) Replay();
+        if (goal is SlayerGoal or StudyGoal or HuntingGoal or RanchGoal or PassiveTraining) Replay();
         else
         {
             var s = Solve(first.World);
@@ -394,7 +394,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldRun? initialRun = null)
     {
         Begin(first);
-        if (goal is StudyGoal or RanchGoal && initialRun is not null) _run = initialRun;
+        if (goal is StudyGoal or RanchGoal or PassiveTraining && initialRun is not null) _run = initialRun;
         else if (goal is SlayerGoal or HuntingGoal && forecast is not null)
         {
             Forecast = forecast;
@@ -604,13 +604,14 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // The player can progress beyond a predicted wait. Only saved
         // unlocks, journal entries and counters decide credit, including offline.
-        if (goal is StudyGoal or HuntingGoal or RanchGoal)
+        if (goal is StudyGoal or HuntingGoal or RanchGoal or PassiveTraining)
         {
             string? previousNext = Next();
             double gained = goal.Work!.Read(w) - goal.Work.Read(b);
             if (gained > 0) list.Add(new(InterruptKind.Milestone, dt, goal switch
             {
                 HuntingGoal => $"Hunting journal progress reached {goal.Work.Read(w):N0}/{goal.Work.Max:N0}",
+                PassiveTraining training => $"{Local(training.Entity)} reached level {goal.Work.Read(w):N0}",
                 RanchGoal => $"Ranching progress reached {goal.Work.Read(w):#,##0.###}/{goal.Work.Max:N0}",
                 ObservationGoal => $"{gained:N0} more Astrology sighting{(gained == 1 ? "" : "s")}",
                 _ => $"{gained:N0} more Astrology node{(gained == 1 ? "" : "s")} unlocked",
@@ -624,6 +625,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 HuntingGoal => "Updated the route from the saved Hunting journal, discoveries and supplies.",
                 RanchGoal { Order: not null } => "Checked pasture capacity, purchases and the saved Guild flag.",
                 RanchGoal => "Updated the wait from the saved herd, enclosure timers and Guild progress.",
+                PassiveTraining training => $"Updated {Local(training.Entity)} from the saved XP, timers and supplies.",
                 ObservationGoal => "Updated the wait from the saved event count and current study rates.",
                 _ => "Updated the remaining studies from saved knowledge and unlocked nodes.",
             };
@@ -920,6 +922,11 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private void Replay()
     {
         var w = _base!.World;
+        if (goal is PassiveTraining training)
+        {
+            _run = training.Forecast(w, _search.Loop.Passive!, _search.Luck);
+            return;
+        }
         if (goal is RanchGoal ranch)
         {
             _run = ranch.Forecast(w, _search.Loop.Passive!);
@@ -1076,7 +1083,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (Complete) return "done";
         if (!_run.Reached && _search.Loop.Passive is { } passive && goal is ProductGoal product && passive.Supplies(product.Item))
             return passive.Shortfall(product.Item, _run.End);
-        if (goal is StudyGoal or HuntingGoal or RanchGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
+        if (goal is StudyGoal or HuntingGoal or RanchGoal or PassiveTraining && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
         if (_run.FirstSupply() is { } supply) return supply.Label;
         if (ReadyToEquip) return Equip!.Instruction(_base!.World);
         if (goal is HuntingGoal && !double.IsFinite(PlanHours)) return "Too few Hunting routes finish with these supplies.";

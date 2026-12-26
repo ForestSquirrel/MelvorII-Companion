@@ -16,6 +16,7 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
     public ObjectRefDto? CombatItem { get; init; }
     public ObjectRefDto? PassiveItem { get; init; }
     public bool RanchTask { get; init; }
+    public bool PassiveTraining { get; init; }
     public ObjectRefDto? Animal { get; init; }
     public int? HerdSize { get; init; }
     public int? LargestHerd { get; init; }
@@ -42,6 +43,7 @@ internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadO
         if (Hunt is { } hunt) return hunt;
         if (Equipment is { Target: var equip }) return new ProductGoal(equip.Item, 1) { Equip = equip };
         var work = Work ?? throw new InvalidOperationException(Info.Unavailable);
+        if (Info.PassiveTraining) return new PassiveTraining(work);
         if (work.Pet is { } pet)
         {
             double xp = work.PetTarget(w, luck);
@@ -210,7 +212,11 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             var (unit, rule) = info.Master is { } master
                 ? ("assignments", $"Finish whole assignments for {master.Name}. Rerolls and assignments for other masters give no credit.")
                 : Explain(work.Measure, info.Skill.Name);
-            return new SkillTask(info with { Max = work.Max, Unit = unit, Rule = rule }, work, rows);
+            return new SkillTask(info with
+            {
+                Max = work.Max, Unit = unit, Rule = rule,
+                PassiveTraining = work.Measure == GuildMeasure.Level && info.Key is "farming" or "ranching",
+            }, work, rows);
         }
 
         var parts = new[] { "Goal", "ConditionGoal", "TriggerGoal" }
@@ -236,7 +242,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             d.TryGetProperty("Component", out var c) && Str(c, "Entity") != info.Skill.Id)
             return Blocked("This task has additional conditions the planner cannot verify.");
 
-        if (info.Key is "farming" or "ranching")
+        if (info.Key is "farming" or "ranching" && !(parts[0] == "ConditionGoal" && type is "MelvorBase:Level" or "MelvorBase:PetUnlocked"))
         {
             if (info.Key == "ranching" && parts[0] == "ConditionGoal" && type == "MelvorBase:RanchingAnimalStatistic" &&
                 Str(d, "Statistic") == RanchGoal.AliveStat && Str(d, "Animal") is { } animal &&
@@ -282,6 +288,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                 return new SkillTask(info with
                 {
                     Pet = lk.Ref("Pet", pet.Id), Unit = "unlock", Max = 1,
+                    PassiveTraining = info.Key is "farming" or "ranching",
                     Rule = $"Each {info.Skill.Name} XP gain rolls for {definition.DisplayName}. Stop when the pet unlocks. Earlier misses leave the same odds.",
                 }, new GuildWork(info.Id, info.Key, GuildMeasure.Pet, 1) { Pet = pet });
             }

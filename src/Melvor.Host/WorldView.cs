@@ -374,6 +374,8 @@ internal sealed partial class WorldView
         if (skillTask?.Info.PassiveItem is not null) req = PassiveSources(req, save, skillTask.Info);
         if (skillTask?.Info.RanchTask == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting))
             throw new InvalidOperationException("This task uses the saved herd. Remove the ingredient sources.");
+        if (skillTask?.Info.PassiveTraining == true && (req.Sources?.Count > 0 || req.Farming?.Count > 0 || req.GatherPlanting))
+            throw new InvalidOperationException("This task uses the saved plots or pastures. Remove the ingredient sources.");
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
@@ -403,9 +405,10 @@ internal sealed partial class WorldView
         }
         else if (skillTask is { Info.CombatItem: null } named)
         {
-            production = named.Work!.Measure is not (GuildMeasure.Level or GuildMeasure.Pet);
+            production = named.Work!.Measure is not (GuildMeasure.Level or GuildMeasure.Pet) || named.Info.PassiveTraining;
             req = req with { Skill = named.Info.Key, TargetLevel = named.Work.Measure == GuildMeasure.Level ? (int)named.Info.Max : null };
-            if (named.Study is not null || named.Info.RanchTask) req = req with { CombatSuppliers = false, FreeInputs = false };
+            if (named.Study is not null || named.Info.RanchTask || named.Info.PassiveTraining)
+                req = req with { CombatSuppliers = false, FreeInputs = false };
         }
         var pair = req.SecondTaskId is null && req.SecondFight is null ? null : tasks.ResolvePair(world, req);
         (WorldGoal.Combat Goal, WorldGuildTaskDto Info)? task = pair is null && string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase)
@@ -1085,7 +1088,8 @@ internal sealed partial class WorldView
             Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t, world)) : null,
             ReservedBank = Reserved(world),
             Shopping = t.Tracker.Complete ? null : Shopping(t.Tracker.Run, t.Rates),
-            Passive = t.Tracker.Complete ? null : Passive(t.Tracker.Run, t.Rates, t.Production?.Guild?.RanchTask == true),
+            Passive = t.Tracker.Complete ? null : Passive(t.Tracker.Run, t.Rates, t.Production?.Guild?.RanchTask == true,
+                t.Production?.Guild?.PassiveTraining == true),
             WaitHours = !t.Tracker.Complete && double.IsFinite(r.PlanHours) && t.Tracker.Run?.FirstSupply() is { Hours: > 0 } wait ? wait.Hours : null,
             Production = Progress(t, world),
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],

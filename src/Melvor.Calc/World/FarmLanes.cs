@@ -33,6 +33,7 @@ public interface IFarmRates
 
     FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost);
     GrainBatch? Mill(WorldSnapshot world, string recipe) => null;
+    IFarmRates ForTraining() => this;
 }
 
 /// <summary>A crop finished growing (or regrowing): it waits for a harvest, by hand or by automation.</summary>

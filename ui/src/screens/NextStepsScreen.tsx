@@ -278,7 +278,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
   const observationTask = mode === "skilltask" && !!skillTask?.observationTask;
   const ranchTask = mode === "skilltask" && !!skillTask?.ranchTask;
-  const chooseSources = !nodeTask && !observationTask && !ranchTask;
+  const passiveTraining = mode === "skilltask" && !!skillTask?.passiveTraining;
+  const savedSetup = ranchTask || passiveTraining;
+  const chooseSources = !nodeTask && !observationTask && !savedSetup;
   const invalidReserve = !nodeTask && !observationTask && Object.values(keep).some((n) => !validCount(n));
   const missingPlot = chooseSources && Object.entries(sources)
     .some(([id, key]) => key === "farm:choose" && !farming[id]?.plots.length);
@@ -314,7 +316,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
 
   const ask = () => {
     const stock = {
-      whitelist: (ranchTask || !free) && lists.whitelist.length ? lists.whitelist : undefined,
+      whitelist: (savedSetup || !free) && lists.whitelist.length ? lists.whitelist : undefined,
       blacklist: lists.blacklist.length ? lists.blacklist : undefined,
       protectLocked: protectLocked || undefined,
       keep: Object.keys(keep).length ? keep : undefined,
@@ -354,7 +356,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       case "task": req = { mode, taskId, ...other, ...options }; break;
       case "skilltask":
         if (!skillTask || invalidTask) return;
-        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...(ranchTask ? stock : observationTask ? { luck } : !nodeTask && options) };
+        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}),
+          ...(savedSetup ? { ...stock, ...(skillTask.pet && { luck }) } : observationTask ? { luck } : !nodeTask && options) };
         break;
       case "kills": req = { mode, ...requestFight(primary), ...other, ...options }; break;
       case "drops": req = { mode, item, quantity, ...options }; break;
@@ -407,7 +410,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {!nodeTask && !ranchTask && (mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
+        {!nodeTask && (!savedSetup || skillTask?.pet) && (mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
           <label className="field field--inline" data-help="next.luck">
             <span className="field-label">{mode === "skilltask" && skillGroup === "pets" ? "Pet chance" : "Times quoted"}</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
@@ -630,7 +633,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
             </button>
           ) : null}
         </div>
-        {!nodeTask && !observationTask && <ItemLists lists={lists} onChange={setLists} free={free && !ranchTask} keep={keep} onKeep={setKeep} />}
+        {!nodeTask && !observationTask && <ItemLists lists={lists} onChange={setLists} free={free && !savedSetup} keep={keep} onKeep={setKeep} />}
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
         {chooseSources && (
           <SourceChoices choices={sources} onChange={setSources} farming={farming} onFarming={setFarming} saveReadAt={saveReadAt} fight={combatSuppliers}
@@ -941,6 +944,7 @@ function PlanView({ request, result, since, saved, onItems }: {
   const study = skillTask?.nodeTask || skillTask?.observationTask;
   const journal = skillTask?.journalTask;
   const pet = result.production?.pet;
+  const passiveXp = result.production?.passiveXp;
   const firstChance = result.stretches.find((s) => s.production?.observationChance)?.production?.observationChance;
   const studyTarget = skillTask?.observationTask && result.confidence?.chances[0];
   const elapsed = study ? elapsedStudyTime : hrs;
@@ -1047,7 +1051,13 @@ function PlanView({ request, result, since, saved, onItems }: {
             {" "}XP gained ÷ {formatNumber(pet.scaleFactor)}. Following checks each save for the unlock.
           </p>
         )}
-        {result.mode !== "sequence" && result.production && !pet && !study && !journal && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
+        {passiveXp && <p className="planner-hint" data-help="next.passiveXp">
+          {skillTask?.key === "farming" ? "Uses planted crops, the selections on unlocked plots and the running Grain Mill."
+            : "Uses the saved herd, automatic replacements and individual petting requests."}
+          {" "}Other activities can run during these waits.
+          {!result.reached && ` Another ${formatNumber(Math.ceil(passiveXp.target - passiveXp.to))} XP would still be needed${pet ? " for the selected chance" : ""}.`}
+        </p>}
+        {result.mode !== "sequence" && result.production && !passiveXp && !pet && !study && !journal && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && !skillTask?.passiveItem && "Inputs are free. "}
@@ -1100,13 +1110,13 @@ function PlanView({ request, result, since, saved, onItems }: {
         ) : null}
         {result.outOfReach ? (
           <p className={result.reached ? "planner-hint" : "next-out"} data-help="next.outOfReach">
-            {goal && !result.reached && slayer?.samples !== 0 && outlook?.samples !== 0 && "Out of reach: "}{result.outOfReach}
+            {passiveXp ? "Current limit · " : goal && !result.reached && slayer?.samples !== 0 && outlook?.samples !== 0 && "Out of reach: "}{result.outOfReach}
           </p>
         ) : null}
         {result.stockTargets?.length ? (
           <button type="button" className="btn btn--ghost btn--small" data-help="next.stockTargets"
             onClick={() => onItems(result.stockTargets!)}>
-            Plan building materials
+            {passiveXp ? "Plan missing supplies" : "Plan building materials"}
           </button>
         ) : null}
         <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />
@@ -1129,6 +1139,7 @@ function PlanView({ request, result, since, saved, onItems }: {
         {result.next ? (
           <div className="next-do">
             <div className="next-do-k">{result.next.kind === "done" ? "Result"
+              : passiveXp && !result.reached ? "First step with current supplies"
               : slayer && !result.reached ? "First step in the example" : "Do this next"}</div>
             <div className="next-do-v">
               {result.stretches[0]?.kind === "equip" ? result.stretches[0].name
@@ -1167,7 +1178,16 @@ function PlanView({ request, result, since, saved, onItems }: {
           </div>
         ) : null}
         <div className="planner-kpis" data-help="next.kpis">
-          {pet ? (
+          {passiveXp ? (
+            <>
+              <Kpi k={result.reached ? pet ? "Time for XP" : "Time to goal" : "Time covered"} v={hrs(passiveXp.hours)}
+                sub={result.reached ? "with saved timers" : "partial forecast"} />
+              <Kpi k="Estimated XP gain" v={formatNumber(passiveXp.to - passiveXp.from)}
+                sub={`${skillTask?.skill.name} level ${passiveXp.level} at the end`} />
+              {pet && <Kpi k="Pet chance" v={chance(passiveXp.petChance ?? 0)}
+                sub={`${chance(pet.chance)} needs ${formatNumber(pet.additionalXp)} extra XP`} />}
+            </>
+          ) : pet ? (
             <>
               <Kpi k="Time for XP" v={hrs(result.bestHours)}
                 sub={slayer?.samples === 0 || unavailable ? "forecast limit" : !result.reached ? "out of reach"
@@ -1223,7 +1243,7 @@ function PlanView({ request, result, since, saved, onItems }: {
               <Kpi k={battleGoals ? "Default plan" : "Today's pick"} v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
-          {!pet && !slayer && !study && !journal && !skillTask?.ranchTask && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
+          {!pet && !slayer && !study && !journal && !skillTask?.ranchTask && !skillTask?.passiveTraining && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
         </div>
         {pet && slayer && slayer.samples > 1 && slayer.reachedChance != null && (
           <div className="next-confidence">
@@ -1321,7 +1341,7 @@ function PlanView({ request, result, since, saved, onItems }: {
             Elapsed time in hours, minutes and seconds. Spend each point before continuing.
           </p>}
           {slayer && slayer.samples > 1 && <p className="planner-hint">This example spans {hrs(slayer.exampleHours)}. Check the actual enemy and loadout after each draw.</p>}
-          {slayer?.moreSteps && <p className="planner-hint">Showing the first {result.stretches.length} steps. Totals include all simulated steps.</p>}
+          {(slayer?.moreSteps || passiveXp?.truncated) && <p className="planner-hint">Showing the first {result.stretches.length} steps. Totals include all simulated steps.</p>}
           {skillTask?.observationTask && <p className="planner-hint" data-help="next.astrologyEvents">
             Elapsed time in hours, minutes and seconds. The number of studies gives the chosen chance of finishing.
             You may finish sooner or need more time.
@@ -1375,7 +1395,7 @@ function PlanView({ request, result, since, saved, onItems }: {
         </section>
       ) : null}
 
-      {goal && !slayer && !study && !journal && !alreadyDone ? (
+      {goal && !slayer && !study && !journal && !passiveXp && !alreadyDone ? (
         <div className="next-columns">
           <div data-help="next.bestWays">
             <AltTable title="Best ways" pet={!!pet} alts={result.bestWays} empty="No other activity moves this goal." />

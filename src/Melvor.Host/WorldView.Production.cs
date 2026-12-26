@@ -12,7 +12,8 @@ public sealed record WorldPetDto(double Chance, double AdditionalXp, double Scal
 
 /// <summary>A named activity or item goal, including progress since its first save.</summary>
 public sealed record WorldProductionDto(string Name, double Target, double Done, bool FromScratch,
-    string? TrackingNote = null, bool Uncertain = false, string? Item = null, WorldSkillTaskDto? Guild = null, WorldPetDto? Pet = null);
+    string? TrackingNote = null, bool Uncertain = false, string? Item = null, WorldSkillTaskDto? Guild = null, WorldPetDto? Pet = null,
+    WorldPassiveXpDto? PassiveXp = null);
 
 public sealed record WorldHuntStepDto(double FromXp, double ToXp, int FromLevel, int ToLevel, int Tracks, int Attempts,
     ObjectRefDto? Trap, long RequiredTraps, ObjectRefDto? Found, bool Training);
@@ -101,6 +102,8 @@ internal sealed partial class WorldView
                 return new(HuntPlan(save, world, rates, req, task, hunt, report, cancel));
             if (objective is RanchGoal ranch)
                 return new(RanchPlan(save, world, rates, req, task, ranch, cancel));
+            if (objective is PassiveTraining training)
+                return new(PassivePlan(save, world, rates, req, task, training, cancel));
             var rows = objective.Rows(rates, world, task.Info.Key);
             if (rows.Count == 0) return new(NoTaskRun(world, task, false, "No activity for this skill can currently earn credit."));
             sources.Add(new Source(task.Info.Key, objective, rows));
@@ -490,6 +493,7 @@ internal sealed partial class WorldView
         : p.Guild is { } task && t.Tracker.GuildDone is { } done ? p with
         {
             Done = done, Guild = task with { Progress = done, LargestHerd = WorldHerd.Largest(w, task) }, Pet = done >= p.Target ? null : p.Pet,
+            PassiveXp = task.PassiveTraining && done < p.Target && t.Tracker.Run is { } run ? PassiveXp(run, p) : null,
         }
         : t.Tracker.Actions is { } a ? p with { Done = a.Done, Uncertain = a.Uncertain }
         : p with { Done = t.Tracker.ProductDone is { } doneNow ? doneNow + (p.FromScratch ? p.Done : 0) : p.Done };

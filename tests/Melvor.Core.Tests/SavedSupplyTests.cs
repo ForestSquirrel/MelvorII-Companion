@@ -13,7 +13,7 @@ public class SavedSupplyTests
     private static Dictionary<string, double> Qty(string item, double n = 1) => new() { [item] = n };
     private static readonly Dictionary<string, string> Selected = new() { ["veg"] = SavedSupplies.Plots, ["egg"] = SavedSupplies.Pastures };
 
-    private sealed class Rates(bool pets = false) : IWorldRates, IFarmRates, IRanchRates
+    private sealed class Rates(bool pets = false, double purchaseXp = 0) : IWorldRates, IFarmRates, IRanchRates
     {
         public string SkillEntity(string key) => key;
         public int TechniqueCap(string id) => 1;
@@ -56,7 +56,7 @@ public class SavedSupplyTests
         public double MaintenanceSkip(WorldSnapshot world, string land) => 0;
         public RanchAnimal? Animal(WorldSnapshot world, string land, string animal, string? variant) =>
             new([(1, new RanchTick(0, 10, Qty("egg", variant == "child" ? 0 : 2.5), 0))], Qty("grain"), 0,
-                [new RanchTreat("fruit", 2, .1)], pets, [], 10, 1, "child", Qty("gp", 5), Qty("token"), 0);
+                [new RanchTreat("fruit", 2, .1)], pets, [], 10, 1, "child", Qty("gp", 5), Qty("token"), purchaseXp);
     }
 
     private static FarmingPlotSave Plot(string name = "P") =>
@@ -871,5 +871,120 @@ public class SavedSupplyTests
         Assert.Equal(1, run.End.Pastures["pen"].Animals.Single().PetCount);
         Assert.DoesNotContain(run.Events, e => e.Event is AnimalWantsPets);
         Assert.False(Pet(1).Forecast(w with { Bank = w.Bank.Remove("token") }, Herd(true)).Reached);
+    }
+
+    private static PassiveTraining Train(string key, string entity) =>
+        new(new GuildWork("level", key, GuildMeasure.Level, 2) { Subject = entity });
+
+    [Fact]
+    public void Passive_training_pays_for_automation_triggered_by_the_last_harvest()
+    {
+        var p = Plot() with { AutoHarvest = true, AutoPlant = true, AutoCompost = true, SelectedCompost = "compost" };
+        var w = World(p);
+        double target = ExperienceTable.XpForLevel(2);
+        w = w with
+        {
+            Bank = w.Bank.Add("wine", 3).Add("compost", 1).Add("seed", 1),
+            Xp = w.Xp.Add("farm", target - 10),
+        };
+        var goal = Train("farming", "farm");
+        var r = goal.Forecast(w, Herd(), Luck.Default);
+        Assert.True(r.Reached);
+        Assert.Equal(1.5, r.Hours);
+        Assert.Equal(10, r.Events.Sum(e => e.Supply?.Xp ?? 0));
+        Assert.Equal(3, r.Events.Sum(e => e.Supply?.Costs.GetValueOrDefault("wine") ?? 0));
+        Assert.Equal(target, r.End.Xp["farm"].Value);
+        Assert.Equal(FarmingPlotSave.Growing, r.End.Plots["P"].State);
+        Assert.Equal(0, r.End.Stock("seed"));
+        Assert.Equal(0, r.End.Stock("compost"));
+        Assert.DoesNotContain(r.Events, e => e.Supply?.Manual == true);
+        Assert.Throws<OperationCanceledException>(() => goal.Forecast(w, Herd(), Luck.Default, new(true)));
+    }
+
+    [Fact]
+    public void Passive_training_credits_pet_odds_only_for_new_XP_and_waits_for_the_saved_unlock()
+    {
+        var pet = new SkillPet("test", "farm", 14);
+        var task = new GuildWork("pet", "farming", GuildMeasure.Pet, 1) { Pet = pet };
+        var goal = new PassiveTraining(task);
+        var w = World(Plot() with { Recipe = "orchard", Selected = "orchard" });
+        w = w with { Xp = w.Xp.Add("farm", 20_000_000) };
+        var saved = Herd();
+        var quick = goal.Forecast(w, saved, LuckLevel.Optimistic);
+        Assert.Equal(1.5, quick.Hours);
+        Assert.Equal(20_000_010, quick.End.Xp["farm"].Value);
+        Assert.DoesNotContain("test", quick.End.Pets);
+        var tracker = new PlanTracker(new Rates(), new AnyUpgrades(), "farming", goal, new ProductionPolicy(), new TrackerOptions
+        {
+            Search = new SearchOptions { Luck = LuckLevel.Practical, Loop = new LoopOptions { Passive = saved } },
+        });
+        tracker.Start(new(w, null, null));
+        Assert.False(tracker.Complete);
+        Assert.Equal(3.5, tracker.Run!.Hours);
+        Assert.Equal(20_000_030, tracker.Run.End.Xp["farm"].Value);
+        Assert.Equal(3, tracker.Run.Events.Count(e => e.Event is PlotHarvested));
+        var stillLocked = w with { Time = Start.AddHours(5), Xp = w.Xp.SetItem("farm", 21_000_000),
+            Plots = w.Plots.SetItem("P", w.Plots["P"] with { Due = Start.AddHours(5.5) }) };
+        tracker.Observe(new(stillLocked, null, null));
+        Assert.False(tracker.Complete);
+        Assert.Equal(2.5, tracker.Run.Hours);
+        Assert.Equal(21_000_030, tracker.Run.End.Xp["farm"].Value);
+        tracker.Observe(new(stillLocked with { Time = Start.AddHours(6), Pets = w.Pets.Add("test") }, null, null));
+        Assert.True(tracker.Complete);
+        Assert.Equal(0, tracker.Run.Hours);
+    }
+
+    [Fact]
+    public void Passive_training_credits_XP_without_products_then_a_paid_replacement_then_its_first_pet()
+    {
+        var w = World();
+        var pen = w.Pastures["pen"];
+        var hen = pen.Animals.Single() with { Hunger = 0, Safety = 0, Satisfaction = 1, DiesAt = Start.AddHours(.75) };
+        double target = ExperienceTable.XpForLevel(2);
+        w = w with
+        {
+            Xp = w.Xp.Add("ranch", target - 21),
+            Bank = w.Bank.Add("token", 1), Currencies = w.Currencies.Add("gp", 5),
+            Pastures = w.Pastures.SetItem("pen", pen with { AutoBuy = ["hen"], Animals = [hen] }),
+        };
+        var rates = new Rates(true, 7);
+        var herd = new SavedSupplies(Selected, rates, rates, PlanLists.None, x => x, x => x);
+        var goal = Train("ranching", "ranch");
+        var r = goal.Forecast(w, herd, Luck.Default);
+        Assert.True(r.Reached);
+        Assert.Equal(.75, r.Hours);
+        Assert.Equal([4, 7, 10], r.Events.Where(e => e.Supply?.Xp > 0).Select(e => e.Supply!.Xp));
+        Assert.Equal(0, r.End.Stock("egg"));
+        Assert.Equal(0, r.End.Stock("token"));
+        Assert.Equal(0, r.End.Currencies["gp"].Value);
+        Assert.Equal(target, r.End.Xp["ranch"].Value);
+        var poor = goal.Forecast(w with { Currencies = w.Currencies.Clear() }, herd, Luck.Default);
+        Assert.False(poor.Reached);
+        Assert.Contains("Auto Buy", Assert.IsType<Stuck>(poor.Events.Last().Event).Why);
+        Assert.Equal(target - 17, poor.End.Xp["ranch"].Value);
+        Assert.Equal(1, poor.End.Stock("token"));
+    }
+
+    [Fact]
+    public void Passive_training_with_paused_production_only_waits_for_a_first_pet_or_replacement()
+    {
+        var goal = Train("ranching", "ranch");
+        var w = World();
+        var land = w.Pastures["pen"];
+        var hen = land.Animals.Single() with { WantsPetsAt = Start.AddHours(2) };
+        w = w with
+        {
+            RanchClock = w.RanchClock! with { Product = null },
+            Pastures = w.Pastures.SetItem("pen", land with { Animals = [hen] }),
+        };
+        var run = goal.Forecast(w, Herd(true), Luck.Default);
+        Assert.False(run.Reached);
+        Assert.Equal(2, run.Hours);
+        Assert.Equal(10, run.End.Xp["ranch"].Value);
+        Assert.Contains("production timer", Assert.IsType<Stuck>(run.Events.Last().Event).Why);
+        var idle = goal.Forecast(w, Herd(false), Luck.Default);
+        Assert.False(idle.Reached);
+        Assert.Equal(0, idle.Hours);
+        Assert.IsType<Stuck>(Assert.Single(idle.Events).Event);
     }
 }

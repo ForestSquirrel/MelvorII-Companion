@@ -129,13 +129,21 @@ public partial class WorldViewTests
         });
 
         public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0,
-            bool extraPlots = false, int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null)
+            bool extraPlots = false, int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null,
+            double? farmingXp = null, double? ranchXp = null, string? unlocked = null)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
             foreach (string skill in new[] { "Farming", "Ranching", "Mining", "Cooking" })
             {
-                var parts = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(ExperienceTable.XpForLevel(95)) };
+                double xp = (skill == "Farming" ? farmingXp : skill == "Ranching" ? ranchXp : null) ?? ExperienceTable.XpForLevel(95);
+                var parts = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(xp) };
+                if (skill == "Farming" && unlocked is not null)
+                    parts["Pets"] = Region(w =>
+                    {
+                        w.Write(1);
+                        Nested(w, unlocked, t => { t.Write(true); t.Write(false); t.Write(false); });
+                    });
                 if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots);
                 if (skill == "Farming" && mill is not null) GrainMillTests.AddMill(parts, mill.Wheat, mill.Ticks);
                 if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching(animals);
@@ -749,5 +757,114 @@ public partial class WorldViewTests
         Assert.Equal(2, w.Track().Production!.Guild!.LargestHerd);
         Assert.Equal(1, w.Track().Production!.Done);
         Assert.False(Wait(w, w.Start(req)).Tracking);
+    }
+
+    [GameDataFact]
+    public void Passive_training_follows_the_mill_then_a_manual_harvest_until_the_saved_level_changes()
+    {
+        using var saves = new SupplySaves();
+        double target = ExperienceTable.XpForLevel(80);
+        saves.Load(1, FarmingPlotSave.Growing, mill: new(20, 3600), farmingXp: target - 4);
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:FarmingTask4", ProtectLocked: true);
+        var r = Wait(w, w.Start(req));
+        Assert.True(r.Reached && r.Tracking, r.OutOfReach);
+        Assert.Equal("wait", r.Next!.Kind);
+        var xp = r.Production!.PassiveXp!;
+        Assert.Equal(79, r.Production.Done);
+        Assert.Equal((target - 4, target, 80), (xp.From, xp.Target, xp.Level));
+        Assert.Equal(target + 2, xp.To, 6);
+        Assert.Null(xp.PetChance);
+        Assert.False(xp.Truncated);
+        Assert.Equal(.1, xp.Hours, 9);
+        var mill = Assert.Single(r.Passive!);
+        Assert.True(mill.GrainMill);
+        Assert.Equal(2, mill.Batches);
+        Assert.Equal(6, mill.Xp);
+        Assert.Equal(r.BestHours, mill.WaitHours);
+        Assert.Equal(r.BestHours, saves.Seen(0).WaitHours);
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Sources = Via(Corn, Planner.BuySource) }));
+        saves.Load(2, FarmingPlotSave.Growing, mill: new(10, 18000, 20), farmingXp: target - 1);
+        var waiting = saves.Seen(1);
+        Assert.Equal(5d / 60, waiting.PlanHours!.Value, 9);
+        Assert.Equal(target - 1, waiting.Production!.PassiveXp!.From);
+        saves.Load(3, FarmingPlotSave.Grown, farmingXp: target - 1);
+        var harvest = saves.Seen(2);
+        Assert.Equal(0, harvest.PlanHours);
+        Assert.Contains("Harvest Corn", harvest.Next);
+        Assert.Equal(79, harvest.Production!.Done);
+        Assert.Equal(1, Assert.Single(harvest.Passive!).Manual);
+        saves.Load(4, FarmingPlotSave.Empty, farmingXp: target + 500);
+        var done = saves.Seen(3);
+        Assert.Equal("complete", done.Status);
+        Assert.Equal(80, done.Production!.Done);
+        Assert.Null(done.Production.PassiveXp);
+    }
+
+    [GameDataFact]
+    public void Passive_training_keeps_the_previous_plan_when_a_pet_forecast_runs_out_of_seeds()
+    {
+        using var saves = new SupplySaves();
+        var w = saves.View;
+        double target = ExperienceTable.XpForLevel(80);
+        saves.Load(1, FarmingPlotSave.Grown, seeds: 3, locked: true, farmingXp: target - 1);
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:FarmingTask4", ProtectLocked: true);
+        Assert.True(Wait(w, w.Start(req)).Tracking);
+        var before = saves.Seen(0);
+        const string billy = "MelvorBase:Billy";
+        var pet = req with { TaskId = "MelvorBase:FarmingPetTask1", Luck = "Optimistic" };
+        var r = Wait(w, w.Start(pet));
+        Assert.False(r.Reached || r.Tracking);
+        Assert.Null(r.BestHours);
+        Assert.Equal("manual", r.Next!.Kind);
+        var xp = r.Production!.PassiveXp!;
+        Assert.Equal(billy, r.Production.Guild!.Pet!.Id);
+        Assert.Equal(.5, r.Production.Pet!.Chance);
+        Assert.Equal(xp.From + Math.Ceiling(13_034_431 * Math.Log(2)), xp.Target);
+        Assert.True(xp.To > xp.From);
+        Assert.Equal(1 - Math.Exp(-(xp.To - xp.From) / 13_034_431), xp.PetChance!.Value, 13);
+        Assert.Equal(0, xp.Hours);
+        var missing = Assert.Single(r.StockTargets!);
+        Assert.Equal((CornSeed, 6d), (missing.Item.Id, missing.Quantity));
+        Assert.Equal(before, w.Track());
+        var available = Wait(w, w.Start(pet with { ProtectLocked = false }));
+        Assert.True(available.Production!.PassiveXp!.To > xp.To);
+        Assert.Equal(2, Assert.Single(available.Passive!).Batches);
+        Assert.Equal(before, w.Track());
+        saves.Load(2, FarmingPlotSave.Empty, farmingXp: target + 1, unlocked: billy);
+        Assert.Equal("complete", saves.Seen(1).Status);
+        var done = Wait(w, w.Start(pet));
+        Assert.True(done.Reached);
+        Assert.False(done.Tracking);
+        Assert.Equal(1, done.Production!.Done);
+        Assert.Null(done.Production.PassiveXp);
+    }
+
+    [GameDataFact]
+    public void Passive_training_uses_the_first_pet_request_and_replans_to_the_hourly_Ranching_tick()
+    {
+        using var saves = new SupplySaves();
+        var w = saves.View;
+        double target = ExperienceTable.XpForLevel(80);
+        saves.Load(1, FarmingPlotSave.Growing, animals: new(Ready: 1), ranchXp: target - 9);
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:RanchingTask4");
+        var r = Wait(w, w.Start(req));
+        Assert.True(r.Reached && r.Tracking, r.OutOfReach);
+        Assert.Equal(0, r.BestHours);
+        Assert.Equal("manual", r.Next!.Kind);
+        Assert.Contains("Pet one", r.Next.What);
+        Assert.Equal(target + 1, r.Production!.PassiveXp!.To);
+        Assert.Equal(10, Assert.Single(r.Passive!).Xp);
+        Assert.Equal(79, saves.Seen(0).Production!.Done);
+        saves.Load(2, FarmingPlotSave.Empty, animals: new(NextTick: null), ranchXp: target - 5);
+        var waiting = saves.Seen(1);
+        Assert.Equal(.5, waiting.WaitHours);
+        Assert.Equal(1, Assert.Single(waiting.Passive!).Batches);
+        Assert.Equal(target - 5, waiting.Production!.PassiveXp!.From);
+        Assert.True(waiting.Production.PassiveXp.To >= target);
+        saves.Load(32, FarmingPlotSave.Empty, animals: new(), ranchXp: target + 4);
+        var done = saves.Seen(2);
+        Assert.Equal("complete", done.Status);
+        Assert.Equal(80, done.Production!.Done);
     }
 }

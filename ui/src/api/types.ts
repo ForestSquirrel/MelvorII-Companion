@@ -2245,6 +2245,7 @@ export interface WorldSkillTask {
   combatItem?: ObjectRef;
   passiveItem?: ObjectRef;
   ranchTask?: boolean;
+  passiveTraining?: boolean;
   herdSize?: number;
   largestHerd?: number;
   animal?: ObjectRef;
@@ -2278,6 +2279,7 @@ export interface WorldProduction {
   guild?: WorldSkillTask;
   /** Time estimates refer to the XP. Only a saved unlock gives credit. */
   pet?: { chance: number; additionalXp: number; scaleFactor: number; loadout?: PlanLoadout };
+  passiveXp?: { from: number; to: number; target: number; level: number; hours: number; petChance?: number; truncated: boolean };
 }
 
 export interface WorldProductionStep {
@@ -2429,6 +2431,7 @@ export interface WorldSkillPlan {
 export interface WorldPassive {
   skill: "farming" | "ranching";
   grainMill?: boolean;
+  xp?: number;
   taskProgress?: number;
   chosenPlots?: boolean;
   batches: number;
