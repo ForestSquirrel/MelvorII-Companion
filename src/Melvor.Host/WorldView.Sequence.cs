@@ -237,7 +237,7 @@ internal sealed partial class WorldView
 
     private PlannedGoal PlanPart(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel,
-        IReadOnlyDictionary<string, Flow>? held = null)
+        IEnumerable<WorldSequenceGoalDto> following, IReadOnlyDictionary<string, Flow>? held = null)
     {
         if (req.Technique is not null && CompletedTechnique(w, req) is { } done) return new(done);
         bool item = req.Mode == "item";
@@ -260,7 +260,7 @@ internal sealed partial class WorldView
         }
         var shop = UpgradeSources(rates, forLevels: true, guild: true, level: req.Mode == "goal" ? req : null);
         return req.Mode == "goal" ? Goal(w, rates, shop, req, report, cancel)
-            : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);
+            : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held, following: following);
     }
 
     private sealed record Preview(WorldPlanResultDto Result, PlannedGoal? Active, GoalList List, string? Conflict);
@@ -380,7 +380,7 @@ internal sealed partial class WorldView
             var plan = PlanPart(save, w, step, p => report(p with
             {
                 Fraction = (i + Math.Clamp(p.Fraction, 0, 1)) / goals.Length,
-            }), cancel);
+            }), cancel, goals.Skip(i + 1));
             var r = plan.Result;
             if (r.Passive is not null)
                 passive.AddRange(r.Passive.Select(p => p with { GoalNumber = i + 1, FirstHours = p.FirstHours + timelineAt }));
@@ -515,7 +515,7 @@ internal sealed partial class WorldView
         var step = list.Request.Sequence![i].Request(list.Request);
         if (!retry) found = 0;
         if (found > 0) step = step with { Quantity = step.Quantity - checked((int)found) };
-        var plan = PlanPart(save, w, step, _ => { }, cancel, retry ? previous.SetAside : null);
+        var plan = PlanPart(save, w, step, _ => { }, cancel, list.Request.Sequence.Skip(i + 1), retry ? previous.SetAside : null);
         if (plan.Path is not { } p || step.Mode == "item" && !plan.Result.Reached)
         {
             var item = new ProductGoal(step.Item!, list.Parts[i].Production!.Target, step.FromScratch);

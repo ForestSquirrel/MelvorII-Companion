@@ -132,7 +132,7 @@ internal sealed partial class WorldView
 
     private PlannedGoal Production(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop,
         WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null,
-        IReadOnlyDictionary<string, Flow>? heldStock = null)
+        IReadOnlyDictionary<string, Flow>? heldStock = null, IEnumerable<WorldSequenceGoalDto>? following = null)
     {
         var held = req.FromScratch ? heldStock ?? world.Bank : null;
         if (held is not null) rates.SetAside = new(world, Available(world, held));
@@ -241,8 +241,30 @@ internal sealed partial class WorldView
             report(new("", "searching", routes.Count, sources.Count, (double)routes.Count / sources.Count, 0, false, null, null));
             routes.Add(TrySource(source, world, rates, shop, opts, cancel));
         }
+        // Prefer leaving later inventory targets intact. A checklist can
+        // change the bank, and a new-find counter cannot use old stock.
+        var later = item && following is not null
+            ? following.TakeWhile(g => g.Mode != "note").Where(g => g.Mode == "item" && !g.FromScratch)
+                .GroupBy(g => g.Item!).ToDictionary(g => g.Key, g => Math.Min(world.OwnedStock(g.Key), g.Max(x => x.Quantity!.Value)))
+            : null;
+        // Two different stacks can cover an order even when neither
+        // could pay for the whole thing. Keep the individual alternatives.
+        if (item && !req.FreeInputs && sources.Count(t => t.Recipe is not null) > 1)
+        {
+            var combined = (ProductGoal)sources.First(t => t.Recipe is not null).Goal with
+                { Recipe = ProductGoal.CombinedRecipes, LaterStock = later };
+            var candidate = TrySource(new(ProductGoal.Inventory, combined, []), world, rates, shop, opts, cancel);
+            if (candidate.Search.BestScore == 0 &&
+                candidate.Search.Timeline.Events.Select(e => e.Event).OfType<Converted>().Select(c => c.Id).Distinct().Skip(1).Any())
+                routes.Add(candidate);
+        }
         report(new("", "alternatives", 2, 3, 2 / 3.0, 0, false, null, null));
+        bool compareCosts = routes.Count(r => r.Search.BestScore == 0) > 1;
         var winner = routes.OrderBy(r => r.Search.BestScore).ThenByDescending(r => r.Search.Tree?.ReachedChance ?? 0)
+            .ThenBy(r => later is not null && r.Search.BestScore == 0
+                ? later.Sum(p => Math.Max(0, p.Value - r.Search.Timeline.End.OwnedStock(p.Key)) / Math.Max(1, p.Value)) : 0)
+            .ThenBy(r => compareCosts && r.Search.BestScore == 0
+                ? RecipeCost.Total(r.Search.Timeline, opts.Loop.ReplacementHours, opts.Loop.IsFree) : default)
             .ThenBy(r => r.Search.Timeline.Stretches.Count).First();
         var key = winner.Source.Key;
         var goal = winner.Source.Goal;
@@ -368,8 +390,9 @@ internal sealed partial class WorldView
     {
         var (key, goal, rows, recipe) = source;
         bool saved = goal is ProductGoal p && SavedSupplies.IsSource(p.Recipe);
-        if (recipe is not null || saved || WorldCombat.DropOf(key) is not null) shop = new AnyUpgrades();
-        if (recipe is not null || saved) opts = opts with { MaxDepth = 0 };
+        bool inventory = key == ProductGoal.Inventory;
+        if (inventory || WorldCombat.DropOf(key) is not null) shop = new AnyUpgrades();
+        if (inventory) opts = opts with { MaxDepth = 0 };
         if (saved)
         {
             // Search and replay need only the timeline at the chosen luck.
@@ -384,7 +407,7 @@ internal sealed partial class WorldView
         var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal, goal.Work, goal as WorldGoal.Technique);
         var s = HorizonSearch.Solve(w, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
-        var alts = recipe is not null || saved ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
+        var alts = inventory ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
         (s, alts) = HorizonSearch.CompareLoot(s, alts, w, rates, shop, key, goal, policy, opts);
         if (compareGear) alts = WithGear(alts, rows);
         string? blocked = double.IsFinite(s.BestScore) ? null : s.Tree is { LootIncomplete: true } ? LootLimit
@@ -535,6 +558,8 @@ internal sealed partial class WorldView
     private WorldAltDto SourceTime(Route route, double best)
     {
         var (key, _, rows, recipe) = route.Source;
+        if (route.Source.Goal is ProductGoal { Recipe: ProductGoal.CombinedRecipes })
+            return new WorldAltDto("row", ProductGoal.CombinedRecipes, "Combine banked supplies", 0, 0, null, null);
         if (route.Source.Goal is ProductGoal p && SavedSupplies.IsSource(p.Recipe))
         {
             double hours = route.Search.BestScore;

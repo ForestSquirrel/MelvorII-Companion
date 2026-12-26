@@ -742,6 +742,16 @@ automatic selection. The result echoes the chosen entries in `sources`
 with `itemName` for display. Named plans keep the keys and reruns
 recheck their availability.
 
+Automatic selection can combine whole conversions that the bank and
+wallet can pay for now. Each conversion appears separately in the
+timeline. The `inventory:combine` alternative describes the result
+and cannot be pinned as a source. The planner compares amounts left for
+the other ingredients and, for tied instant item routes, later inventory
+targets up to the next checklist line. It prefers spending supplies
+with less replacement work. An unknown price uses the share of the
+available stack at risk. Replacement time only ranks choices. It adds
+no waiting time to the plan. Chest results still use expected drops.
+
 ### Different item sources in an ordered list
 
 A `sequence` entry can replace individual entries in the plan’s

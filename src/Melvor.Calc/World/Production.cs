@@ -11,6 +11,10 @@ namespace Melvor.Calc.World;
 public sealed record ProductGoal(string Item, double Quantity, bool Gain = false, string? Recipe = null) : WorldGoal
 {
     public const string Inventory = "inventory";
+    /// <summary>Combine different immediately affordable recipes for one item.</summary>
+    public const string CombinedRecipes = "inventory:combine";
+    /// <summary>Prefer keeping these totals when several instant payments are possible.</summary>
+    public IReadOnlyDictionary<string, double>? LaterStock { get; init; }
     public const string BankEntity = "MelvorBase:Bank";
 
     /// <summary>For a Guild trigger the timed part ends when a copy is available. The next save must confirm the equip.</summary>

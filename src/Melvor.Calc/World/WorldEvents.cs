@@ -370,6 +370,8 @@ public sealed record LoopOptions
     /// its skill's next decision.
     /// </summary>
     public IReadOnlyList<string> Suppliers { get; init; } = [];
+    /// <summary>Time from scratch per ingredient, used only to compare payments that can be made now.</summary>
+    public IReadOnlyDictionary<string, double?>? ReplacementHours { get; init; }
     // A series of supply orders in one forecast shares the same starting
     // loadout. Price each supplier at its updated level as in a single run.
     internal WorldSnapshot? SupplierStart { get; init; }

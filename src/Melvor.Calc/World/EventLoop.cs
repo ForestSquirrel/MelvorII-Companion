@@ -311,7 +311,7 @@ public static class EventLoop
             public ILookup<string, Producer>[]? BySkill { get; set; }
             public Dictionary<(string Item, bool Fights), Producer[]> Activities { get; } = new();
             public Dictionary<string, PlanRecipe[]> Recipes { get; } = new(StringComparer.Ordinal);
-            public Dictionary<string, PlanRecipe?> Ready { get; } = new(StringComparer.Ordinal);
+            public Dictionary<string, ReadyRecipe[]> Ready { get; } = new(StringComparer.Ordinal);
         }
 
         private Sources? _sources;
@@ -687,7 +687,7 @@ public static class EventLoop
                     foreach (var (id, q) in recipe.Currencies) if (q > 0) checks.Add(new(id, q, Currency: true));
                 }
             // A recipe the bank and currencies pay for now: no time.
-            if (RecipeFor(item) is { } ready && (quantity <= 0 || Math.Floor(Affordable(ready)) * ready.Gives[item] >= quantity))
+            if (ReadyYield(item) is > 0 and var paid && paid >= quantity)
             {
                 if (cache) memo[key] = 1e-9;
                 return 1e-9;
@@ -883,33 +883,34 @@ public static class EventLoop
             return uses;
         }
 
-        /// <summary>
-        /// The recipe to get <paramref name="item"/> by, when one is paid for now (one use at least): an upgrade first, then
-        /// an openable, then the shop. Only in runs that get their inputs (with suppliers).
-        /// </summary>
-        private PlanRecipe? RecipeFor(string item)
+        // Eligibility depends on the bank, unlike the best payment which
+        // can also depend on the batch size and the other ingredients.
+        private ReadyRecipe[] Ready(string item)
         {
-            if (!O.HasSuppliers) return null;
+            if (!O.HasSuppliers) return [];
             var cache = CacheSources ? CurrentSources.Ready : null;
             if (cache is not null && cache.TryGetValue(item, out var found)) return found;
-            PlanRecipe? best = null;
-            foreach (var r in CacheSources ? Recipes(item) : Rates.SelectedRecipes(item, S))
-                if (r.Gives.GetValueOrDefault(item) > 0 && Affordable(r) >= 1 && (best is null || Rank(r) < Rank(best))) best = r;
-            if (cache is not null) cache[item] = best;
-            return best;
-
-            static int Rank(PlanRecipe r) => r.Kind switch { PlanRecipe.Upgrade => 0, PlanRecipe.Open => 1, PlanRecipe.Shop => 2, _ => 3 };
+            List<ReadyRecipe>? ready = null;
+            foreach (var recipe in Recipes(item))
+                if (Math.Floor(Affordable(recipe)) is >= 1 and var uses)
+                    (ready ??= []).Add(new(recipe, uses));
+            var result = ready?.ToArray() ?? [];
+            if (cache is not null) cache[item] = result;
+            return result;
         }
+
+        private double ReadyYield(string item) => ReadyRecipe.Coverage(Ready(item), item, S, RecipeFree);
 
         /// <summary>
         /// Gets <paramref name="qty"/> of <paramref name="item"/> (or what the bank and currencies pay for) by a recipe, now:
         /// whole uses, the costs out of the bank and currencies, everything it gives in. False when no recipe is paid for.
         /// </summary>
-        private bool Convert(string item, double qty)
+        private bool Convert(string item, double qty, PlanRow? consumer = null, double hours = 0)
         {
-            if (RecipeFor(item) is not { } r) return false;
-            double per = r.Gives[item];
-            return Convert(r, item, Math.Ceiling(Math.Max(qty, per) / per - 1e-10));
+            if (qty <= 0 || Ready(item) is not { Length: > 0 } choices) return false;
+            var paid = ReadyRecipe.Choose(choices, item, qty, S, O.ReplacementHours, RecipeFree, consumer, hours,
+                (Goal as ProductGoal)?.LaterStock);
+            return Convert(paid.Recipe, item, paid.Uses);
         }
 
         private bool Convert(PlanRecipe r, string item, double wanted, bool fightSupply = false)
@@ -977,6 +978,11 @@ public static class EventLoop
             {
                 double left = goal.Quantity - goal.Current(S, Counter);
                 if (left <= 1e-9) break;
+                if (goal.Recipe == ProductGoal.CombinedRecipes)
+                {
+                    if (!Convert(goal.Item, left)) break;
+                    continue;
+                }
                 var r = Rates.SelectedRecipes(goal.Item, S).FirstOrDefault(rec => rec.Key == goal.Recipe);
                 if (r is not { Available: true }) break;
                 double per = r.Gives.GetValueOrDefault(goal.Item)
@@ -1026,13 +1032,12 @@ public static class EventLoop
 
             // A chest in the bank can replace some crafting. A chest in the
             // catalogue matters only if we can actually get it more quickly.
-            var ready = RecipeFor(item);
-            double units = shortage - (ready is null ? 0 : Math.Floor(Affordable(ready)) * ready.Gives[item]);
+            double units = shortage - ReadyYield(item);
             if (units <= 1e-9) return default;
             foreach (var recipe in Recipes(item))
             {
                 // A single paid use says nothing about the rest of the batch.
-                double order = recipe.Key == ready?.Key ? shortage : 0;
+                double order = Affordable(recipe) >= 1 ? shortage : 0;
                 if (RecipeHours(recipe, item, memo, fights, tier, order, best) is { } h && h < best) return default;
             }
             return (units, xp);
@@ -1131,7 +1136,7 @@ public static class EventLoop
                     needed = 1;
                     continue;
                 }
-                bool paid = converted < 8 && Convert(item, qty - have);
+                bool paid = converted < 8 && Convert(item, qty - have, row, qty / use);
                 if (paid || depth == SupplyDepth)
                 {
                     if (paid) converted++;
@@ -1244,8 +1249,8 @@ public static class EventLoop
                 if (!(use > 0) || _isFree(id)) continue;
                 double stock = S.Stock(id);
                 double available = Math.Floor(stock * row.ActionsPerHour / use + 1e-9);
-                if (available < 1 && RecipeFor(id) is { } recipe)
-                    available = Math.Floor((stock + Math.Floor(Affordable(recipe)) * recipe.Gives[id]) * row.ActionsPerHour / use + 1e-9);
+                if (available < 1 && ReadyYield(id) is > 0 and var paid)
+                    available = Math.Floor((stock + paid) * row.ActionsPerHour / use + 1e-9);
                 if (available >= 1) count = Math.Min(count, available);
             }
             return Math.Min(batch, Math.Max(minimum, count * net / row.ActionsPerHour));
