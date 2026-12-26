@@ -63,7 +63,7 @@ public class FormatTests
         IReadOnlyDictionary<string, string[]>? triggered = null, Guid? character = null, DateTime? timestamp = null,
         IReadOnlyDictionary<string, (string Component, byte[] Bytes)>? extra = null,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, byte[]>>? components = null,
-        IReadOnlySet<string>? locked = null)
+        IReadOnlySet<string>? locked = null, IReadOnlyDictionary<string, double>? found = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -95,14 +95,13 @@ public class FormatTests
             w.Write(locked?.Count ?? 0);
             if (locked is not null) foreach (string id in locked) w.Write(id);
         });
-        static void WriteItems(BinaryWriter writer, string stat, IReadOnlyDictionary<string, double> counts)
+        static void WriteItems(BinaryWriter writer, byte[] stats)
         {
-            var stats = KeyedStatistics(stat, counts);
             writer.Write("Statistics"); writer.Write(stats.Length); writer.Write(stats);
         }
         byte[] bankEntity = Region(w =>
         {
-            w.Write(1 + (opened is null ? 0 : 1) + (wallet is null ? 0 : 1));
+            w.Write(1 + (opened is null && found is null ? 0 : 1) + (wallet is null ? 0 : 1));
             w.Write("Inventory"); w.Write(inventory.Length); w.Write(inventory);
             if (wallet is not null)
             {
@@ -113,7 +112,13 @@ public class FormatTests
                 });
                 w.Write("Wallet"); w.Write(currencies.Length); w.Write(currencies);
             }
-            if (opened is not null) WriteItems(w, "MelvorBase:BankItemOpened", opened);
+            if (opened is not null || found is not null)
+            {
+                var bankStats = new Dictionary<string, IReadOnlyDictionary<string, double>>();
+                if (opened is not null) bankStats["MelvorBase:BankItemOpened"] = opened;
+                if (found is not null) bankStats["MelvorBase:BankItemFound"] = found;
+                WriteItems(w, KeyedStatistics(bankStats));
+            }
         });
         byte[] raw = Region(w =>
         {
@@ -166,7 +171,7 @@ public class FormatTests
                 byte[] combat = Region(c =>
                 {
                     c.Write(prayers is not null && combatLoot is not null ? 2 : 1);
-                    if (combatLoot is not null) WriteItems(c, "MelvorBase:CombatItemGained", combatLoot);
+                    if (combatLoot is not null) WriteItems(c, KeyedStatistics("MelvorBase:CombatItemGained", combatLoot));
                     if (prayers is null) return;
                     byte[] choices = Region(p =>
                     {
@@ -196,18 +201,26 @@ public class FormatTests
         return outMs.ToArray();
     }
 
-    internal static byte[] KeyedStatistics(string stat, IReadOnlyDictionary<string, double> counts)
+    internal static byte[] KeyedStatistics(string stat, IReadOnlyDictionary<string, double> counts, bool constellation = false) =>
+        KeyedStatistics(new Dictionary<string, IReadOnlyDictionary<string, double>> { [stat] = counts }, constellation);
+
+    private static byte[] KeyedStatistics(IReadOnlyDictionary<string, IReadOnlyDictionary<string, double>> group, bool constellation = false)
     {
         // StatisticsComponent.WriteTo writes a region per keyed statistic.
-        using var items = new MemoryStream();
-        using var i = new BinaryWriter(items);
-        i.Write(counts.Count);
-        foreach (var (item, count) in counts) { i.Write(count); i.Write(item); }
         using var stats = new MemoryStream();
         using var w = new BinaryWriter(stats);
         w.Write(0); // simple statistics
-        w.Write(1); w.Write(stat); w.Write((int)items.Length); w.Write(items.ToArray());
-        w.Write(0); // currency statistics
+        if (constellation) { w.Write(0); w.Write(0); } // base item and currency groups
+        w.Write(group.Count);
+        foreach (var (stat, counts) in group)
+        {
+            using var items = new MemoryStream();
+            using var i = new BinaryWriter(items);
+            i.Write(counts.Count);
+            foreach (var (item, count) in counts) { i.Write(count); i.Write(item); }
+            w.Write(stat); w.Write((int)items.Length); w.Write(items.ToArray());
+        }
+        w.Write(0); // currency or Astrology event group
         return stats.ToArray();
     }
 

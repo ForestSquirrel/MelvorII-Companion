@@ -2017,7 +2017,9 @@ export interface WorldEnemyRequest {
 
 /** A Next steps question about levels, skilling, combat, or a time budget. */
 export interface WorldPlanRequest {
-  mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "item";
+  mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "item" | "sequence";
+  /** All goals in order, including the first. Preferences apply to the entire sequence. */
+  sequence?: WorldSequenceGoal[];
   /** Restrictions on combat loadout searches. Omit for the recommended settings. */
   loadout?: PlanLoadout;
   /** Any selected row in the named skill contributes to count. */
@@ -2174,6 +2176,11 @@ export interface WorldGoalSkill {
   combat: boolean;
 }
 
+export type WorldSequenceGoal =
+  | { mode: "goal"; skill: string; targetLevel: number }
+  | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
+  | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean };
+
 /** A goal after the first: a skill to a level. */
 export interface WorldThen {
   skill: string;
@@ -2182,6 +2189,7 @@ export interface WorldThen {
 
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  production?: WorldProduction;
   skill: string;
   skillName: string;
   skillIcon?: string;
@@ -2260,6 +2268,8 @@ export interface WorldProductionStep {
 }
 
 export interface WorldStretch {
+  /** One-based owner of this stretch in an ordered plan. */
+  goalNumber?: number;
   production?: WorldProductionStep;
   meal?: {
     skill: "agility" | "thieving";
@@ -2440,14 +2450,17 @@ export interface WorldInterrupt {
 }
 
 /** The tracked plan against the saves. */
+export interface WorldListProgress {
+  position: number;
+  goals: { skill: string; skillName: string; level: number; targetLevel: number; production?: WorldProduction }[];
+}
+
 export interface WorldTrack {
   /** Of the original reserves, how much is still held on the latest save. */
   reservedBank?: Record<string, number>;
   /** Position is one-based. Times, expected hours and drift in hours refer to the current goal. */
-  levelList?: {
-    position: number;
-    goals: { skill: string; skillName: string; level: number; targetLevel: number }[];
-  };
+  levelList?: WorldListProgress;
+  sequence?: WorldListProgress;
   production?: WorldProduction;
   tracking: boolean;
   skill?: string;
@@ -2470,7 +2483,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "needs assignments" | "complete";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

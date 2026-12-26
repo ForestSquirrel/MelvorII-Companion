@@ -40,14 +40,14 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   );
 }
 
-export function SourceChoices({ choices, onChange, target, drop, fight, saveReadAt }: {
+export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt }: {
   choices: Choices; onChange: (choices: Choices) => void;
-  target?: string; drop?: string; fight: boolean; saveReadAt?: string;
+  target?: string; laterItems?: string[]; drop?: string; fight: boolean; saveReadAt?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [extra, setExtra] = useState<string>();
   const picked = Object.keys(choices);
-  const ids = [...new Set([target, drop, ...picked, extra].filter((x): x is string => !!x))];
+  const ids = [...new Set([target, ...laterItems, drop, ...picked, extra].filter((x): x is string => !!x))];
   const choose = (id: string, key: string) => {
     const next = { ...choices };
     if (key) next[id] = key;
@@ -61,7 +61,7 @@ export function SourceChoices({ choices, onChange, target, drop, fight, saveRead
       {open && <div className="next-source-body">
         <p className="planner-hint">Choose how to get an item when the plan needs more. Bank stock and incidental drops still count.</p>
         {ids.map((id) => <SourceRow key={id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
-          dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target)} saveReadAt={saveReadAt} />)}
+          dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id))} saveReadAt={saveReadAt} />)}
         <div className="next-ask-row">
           <label data-help="next.addSource">Choose another item{" "}
             <ItemPicker key={extra} label="Choose an item source" autoFocus={false} onChange={setExtra} />

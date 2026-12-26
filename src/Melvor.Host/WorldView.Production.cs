@@ -42,6 +42,17 @@ internal sealed partial class WorldView
             throw new InvalidOperationException("Choose at least one action.");
     }
 
+    private static WorldGoal.Actions RequestedActions(WorldPlanRequestDto req) =>
+        new(req.Count!.Value) { RowIds = req.Rows!.ToHashSet(StringComparer.Ordinal) };
+
+    private static WorldProductionDto ActionInfo(string key, WorldGoal.Actions actions, IReadOnlyList<PlanRow> choices, bool scratch)
+    {
+        var names = choices.DistinctBy(r => r.RowId).Select(r => r.Name).ToList();
+        if (names.Count != actions.RowIds!.Count)
+            throw new InvalidOperationException($"One or more actions are missing from {Skills.Name(EntityOf(key)!)}. Choose again.");
+        return new(string.Join(" / ", names), actions.Count, 0, scratch, ActionProgress.TrackingNote(key));
+    }
+
     // From scratch sets the starting stock aside. Later saves may fund the rest of the
     // plan with newly gathered supplies. Equipped tools and currency stay available.
     internal static WorldSnapshot Available(WorldSnapshot world, IReadOnlyDictionary<string, Flow>? held)
@@ -73,8 +84,9 @@ internal sealed partial class WorldView
             null, null, world.Time.ToString("o"), 0, 0, false, Production: ItemInfo(world, req));
     }
 
-    private WorldPlanResultDto Production(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop,
-        WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null)
+    private PlannedGoal Production(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop,
+        WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null,
+        IReadOnlyDictionary<string, Flow>? heldStock = null)
     {
         var sources = new List<Source>();
         var ways = new List<WorldAltDto>();
@@ -84,11 +96,11 @@ internal sealed partial class WorldView
             info = TaskInfo(task);
             var objective = task.Goal(world);
             if (objective is StudyGoal study)
-                return StudyPlan(save, world, rates, req, task, study, cancel);
+                return new(StudyPlan(save, world, rates, req, task, study, cancel));
             if (objective is HuntingGoal hunt)
-                return HuntPlan(save, world, rates, req, task, hunt, report, cancel);
+                return new(HuntPlan(save, world, rates, req, task, hunt, report, cancel));
             var rows = objective.Rows(rates, world, task.Info.Key);
-            if (rows.Count == 0) return NoTaskRun(world, task, false, "No activity for this skill can currently earn credit.");
+            if (rows.Count == 0) return new(NoTaskRun(world, task, false, "No activity for this skill can currently earn credit."));
             sources.Add(new Source(task.Info.Key, objective, rows));
         }
         else if (item)
@@ -98,10 +110,10 @@ internal sealed partial class WorldView
             if (rates.Lists.Banned.Contains(product.Item))
             {
                 string why = $"{lk.Ref("Item", product.Item).Name} is excluded. Remove it from the item list to plan this goal.";
-                return task is null ? NoItemRun(world, req, false, ways, why) : NoTaskRun(world, task, false, why);
+                return new(task is null ? NoItemRun(world, req, false, ways, why) : NoTaskRun(world, task, false, why));
             }
             if (product.Equip is { } equip && equip.Ready(world))
-                return ReadyToEquip(save, world, rates, req, task!, product, equip, cancel);
+                return new(ReadyToEquip(save, world, rates, req, task!, product, equip, cancel));
             var keys = Keys;
             if (req.CombatSuppliers && planner.CombatDropItems.Contains(product.Item))
                 keys.Add(WorldCombat.DropPrefix + product.Item);
@@ -130,28 +142,25 @@ internal sealed partial class WorldView
                 string why = rates.Sources?.ContainsKey(product.Item) == true
                     ? ways.FirstOrDefault()?.Reason ?? $"The chosen source cannot supply {ItemName(product.Item)}. Check the source, item lists and combat settings."
                     : ExcludedSupplies(rates, world, product, keys) ?? NoSource(product.Item, req.CombatSuppliers, world, ways);
-                return task is null ? NoItemRun(world, req, false, ways, why)
-                    : NoTaskRun(world, task, false, why) with { BestWays = ways };
+                return new(task is null ? NoItemRun(world, req, false, ways, why)
+                    : NoTaskRun(world, task, false, why) with { BestWays = ways });
             }
         }
         else
         {
-            string k = req.Skill!, entity = EntityOf(k)!;
-            var actions = new WorldGoal.Actions(req.Count!.Value) { RowIds = req.Rows!.ToHashSet(StringComparer.Ordinal) };
+            string k = req.Skill!;
+            var actions = RequestedActions(req);
             var rows = actions.Rows(rates, world, k);
             // An excluded activity is still a valid selection. Keep the requested
             // names and let the other selected rows contribute to the count.
             var choices = rates.Lists.Banned.Count == 0 ? rows : actions.Rows(rates.SavedRates, world, k);
-            var names = choices.DistinctBy(r => r.RowId).Select(r => r.Name).ToList();
-            if (names.Count != actions.RowIds.Count)
-                throw new InvalidOperationException($"One or more actions are missing from {Skills.Name(entity)}. Choose again.");
-            info = new WorldProductionDto(string.Join(" / ", names), actions.Count, 0, req.FromScratch, ActionProgress.TrackingNote(k));
+            info = ActionInfo(k, actions, choices, req.FromScratch);
             sources.Add(new Source(k, actions, rows));
         }
 
         // Resolve current equipment and available calculator rows before setting aside
         // supplies. Each competing source starts from exactly the same inventory.
-        var held = req.FromScratch ? world.Bank : null;
+        var held = req.FromScratch ? heldStock ?? world.Bank : null;
         world = Available(world, held);
         var opts = Options(rates, req, TimeSpan.FromSeconds(3));
         opts = opts with
@@ -191,18 +200,18 @@ internal sealed partial class WorldView
         double baseline = routes.Min(r => r.Search.BaselineScore);
         string? blocked = !reached && item && routes.Count > 1 ? NoSource(req.Item!, req.CombatSuppliers) : winner.Blocked;
         cancel.ThrowIfCancellationRequested();
-        bool tracking = reached && Follow(save, world, rates, winner.Upgrades, key, goal, null, winner.Policy,
-            winner.Options, s.Steps, cancel, s.Tree, production: info, setAside: held);
+        var path = new GoalPath(world, rates, winner.Upgrades, key, goal, null, winner.Policy, winner.Options, s, held);
         var steps = incomplete ? [] : Stretches(timeline, key, production: goal);
         if (reached && task?.Equipment is { Target: var target })
             steps.Add(EquipmentStep(target, timeline.End, timeline.Hours));
-        return new WorldPlanResultDto(task is not null ? "skilltask" : item ? "item" : "actions", key, name?.Name ?? Skills.Name(EntityOf(key)!),
+        var result = new WorldPlanResultDto(task is not null ? "skilltask" : item ? "item" : "actions", key, name?.Name ?? Skills.Name(EntityOf(key)!),
             item ? name!.Icon : Skills.Icon(EntityOf(key)!), null, null, null, double.IsFinite(baseline) ? baseline : null,
             reached ? best : null, reached && double.IsFinite(baseline) ? Math.Max(0, baseline - best) : 0, reached,
             reached ? NextOf(timeline, key, production: goal) : null, steps, incomplete ? [] : Why(s.Choices),
             ways, Alts(winner.Alternatives, best, "buy"), blocked,
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
-            null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), tracking, Production: info, LootForecast: LootOutlook(s));
+            null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), false, Production: info, LootForecast: LootOutlook(s));
+        return new(result, path);
     }
 
     private WorldPlanResultDto HuntPlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
@@ -456,7 +465,7 @@ internal sealed partial class WorldView
             Done = done, Guild = task with { Progress = done }, Pet = done >= p.Target ? null : p.Pet,
         }
         : t.Tracker.Actions is { } a ? p with { Done = a.Done, Uncertain = a.Uncertain }
-        : p with { Done = t.Tracker.ProductDone ?? p.Done };
+        : p with { Done = t.Tracker.ProductDone is { } doneNow ? doneNow + (p.FromScratch ? p.Done : 0) : p.Done };
 
     private WorldProductionStepDto ProductionStep(WorldStretch s, string key, WorldGoal goal) =>
         new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.ObservationChance > 0 || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item

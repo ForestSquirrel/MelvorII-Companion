@@ -14,15 +14,17 @@ export interface ActionChoice {
   count: number | "";
 }
 
-export function ActionInputs({ value, onChange, skills, saveReadAt }: {
+export function ActionInputs({ value, onChange, skills, saveReadAt, next }: {
   value: ActionChoice;
-  onChange: (choice: ActionChoice) => void;
+  onChange: (choice: ActionChoice, names: string[]) => void;
+  next?: boolean;
   skills: WorldGoalSkill[];
   saveReadAt?: string;
 }) {
   const { skill, rows, count } = value;
   const table = useFetch(() => api.calc(skill, {}), `next-actions-${skill}-${saveReadAt}`);
   const choices = table.value?.skill === skill ? table.value.rows : [];
+  const change = (choice: ActionChoice) => onChange(choice, choice.rows.map(id => choices.find(r => r.id === id)?.name ?? id));
   const selected = rows.map((id) => choices.find((r) => r.id === id));
   const options = choices.filter((r) => !rows.includes(r.id)).map((r) => ({
     id: r.id, name: r.name, icon: r.icon, dim: !r.unlocked,
@@ -32,19 +34,19 @@ export function ActionInputs({ value, onChange, skills, saveReadAt }: {
     <div className="next-production">
       <label className="field field--inline" data-help="next.actionSkill">
         <span className="field-label">Skill</span>
-        <Select aria-label="Action skill" value={skill} onChange={(v) => onChange({ ...value, skill: String(v), rows: [] })}>
+        <Select aria-label={next ? "Next action skill" : "Action skill"} value={skill} onChange={(v) => change({ ...value, skill: String(v), rows: [] })}>
           {skills.filter((s) => !s.combat).map((s) => <option key={s.key} value={s.key}>{`${s.name} (${s.level})`}</option>)}
         </Select>
       </label>
       <div className="field field--inline next-guild-task" data-help="next.actionRows">
         <span className="field-label">Activity</span>
         <IconPicker key={skill} placeholder={table.loading ? "Loading…" : rows.length ? "Add another choice" : "Choose an activity"}
-          disabled={!options.length} options={options} onChange={(id) => id && onChange({ ...value, rows: [...rows, id] })} />
+          disabled={!options.length} options={options} onChange={(id) => id && change({ ...value, rows: [...rows, id] })} />
       </div>
       <label className="field field--inline" data-help="next.actionCount">
         <span className="field-label">Actions</span>
-        <input aria-label="Actions" type="number" className="input next-target-count" min={1} max={2147483647} step={1} value={count}
-          onChange={(e) => onChange({ ...value, count: e.target.value === "" ? "" : Number(e.target.value) })} />
+        <input aria-label={next ? "Next action count" : "Actions"} type="number" className="input next-target-count" min={1} max={2147483647} step={1} value={count}
+          onChange={(e) => change({ ...value, count: e.target.value === "" ? "" : Number(e.target.value) })} />
       </label>
       {table.error && <p className="next-out">{table.error}</p>}
       {rows.length > 0 && (
@@ -54,7 +56,7 @@ export function ActionInputs({ value, onChange, skills, saveReadAt }: {
             const row = selected[i];
             return (
               <button key={id} type="button" className="btn btn--ghost btn--small" aria-label={`Remove ${row?.name ?? id}`}
-                onClick={() => onChange({ ...value, rows: rows.filter((r) => r !== id) })}>
+                onClick={() => change({ ...value, rows: rows.filter((r) => r !== id) })}>
                 {row?.icon && <img className="planner-step-icon" alt="" src={iconUrl(row.icon)} />}
                 {row?.name ?? id}{row && !row.unlocked ? " · locked" : ""} ×
               </button>
@@ -73,20 +75,21 @@ export interface ItemChoice {
   quantity: number | "";
 }
 
-export function ItemInputs({ value, onChange, scratch }: {
+export function ItemInputs({ value, onChange, scratch, next }: {
   value: ItemChoice;
   onChange: (choice: ItemChoice) => void;
   scratch: boolean;
+  next?: boolean;
 }) {
   return (
     <div className="next-production">
       <div className="field field--inline" data-help="next.product">
         <span className="field-label">Item</span>
-        <ItemPicker value={value.item} onChange={(item) => onChange({ ...value, item })} />
+        <ItemPicker label={next ? "Next item" : undefined} value={value.item} onChange={(item) => onChange({ ...value, item })} />
       </div>
       <label className="field field--inline" data-help="next.productQuantity">
         <span className="field-label">{scratch ? "Gain" : "Have"}</span>
-        <input aria-label="Item quantity" type="number" className="input next-target-count" min={1} max={2147483647}
+        <input aria-label={next ? "Next item quantity" : "Item quantity"} type="number" className="input next-target-count" min={1} max={2147483647}
           value={value.quantity} step={1} onChange={(e) => onChange({ ...value, quantity: e.target.value === "" ? "" : Number(e.target.value) })} />
       </label>
     </div>

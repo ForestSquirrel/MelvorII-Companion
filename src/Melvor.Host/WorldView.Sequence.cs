@@ -1,0 +1,327 @@
+using Melvor.Calc;
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
+using Melvor.Core.Data;
+using Melvor.Core.Saves;
+
+namespace Melvor.Host;
+
+/// <summary>One ordered objective. Supply, luck, equipment and bank settings belong to the list.</summary>
+public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int? TargetLevel = null,
+    string? Item = null, int? Quantity = null, IReadOnlyList<string>? Rows = null, int? Count = null, bool FromScratch = false)
+{
+    internal WorldPlanRequestDto Request(WorldPlanRequestDto list) =>
+        new(Mode, Skill, TargetLevel, Luck: list.Luck, FreeInputs: list.FreeInputs, Item: Item, Quantity: Quantity,
+            CombatSuppliers: list.CombatSuppliers, Count: Count, Rows: Rows, FromScratch: FromScratch, Loadout: list.Loadout,
+            Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout,
+            ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: list.Sources);
+}
+
+internal sealed partial class WorldView
+{
+    // Previewing later goals must never publish an intermediate tracker. Keep
+    // only the first unfinished path for adoption after the search succeeds.
+    private sealed record PlannedGoal(WorldPlanResultDto Result, GoalPath? Path = null);
+
+    private sealed record GoalPath(WorldSnapshot Start, WorldPlanRates Rates, IUpgradeSource Shop, string Key,
+        WorldGoal Goal, int? Target, IActivityPolicy Policy, SearchOptions Options, SearchResult Search,
+        IReadOnlyDictionary<string, Flow>? Held = null)
+    {
+        public WorldSnapshot After(WorldRun timeline)
+        {
+            // A from-scratch goal hid its starting supplies. Restore them
+            // alongside everything the example actually earned on the way.
+            if (Held is null) return timeline.End;
+            var bank = timeline.End.Bank.ToBuilder();
+            foreach (var (id, flow) in Held)
+            {
+                var current = bank.GetValueOrDefault(id);
+                bank[id] = current with { Value = current.Value + flow.Value };
+            }
+            return timeline.End with { Bank = bank.ToImmutable() };
+        }
+    }
+
+    private WorldPlanResultDto Activate(SaveFile save, PlannedGoal plan, CancellationToken cancel, GoalList? list = null)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (!plan.Result.Reached || plan.Path is not { } p) return plan.Result;
+        bool tracking = Follow(save, p.Start, p.Rates, p.Shop, p.Key, p.Goal, p.Target, p.Policy, p.Options,
+            p.Search.Steps, cancel, p.Search.Tree, production: plan.Result.Production, setAside: p.Held, list: list);
+        return plan.Result with { Tracking = tracking };
+    }
+
+    private sealed record GoalList(WorldPlanRequestDto Request, IReadOnlyList<WorldPartDto> Parts,
+        int Index, bool Legacy, int Drift = 0)
+    {
+        // Only absolute targets can be met before their turn. Actions and
+        // new finds get a fresh counter on the save that starts the goal.
+        public int Next(WorldSnapshot w)
+        {
+            for (int i = Index + 1; i < Parts.Count; i++)
+            {
+                var part = Parts[i];
+                if (part.Production is { } work)
+                {
+                    if (work.Item is null || work.FromScratch || w.OwnedStock(work.Item) < work.Target) return i;
+                }
+                else if (Value(w.Xp, LevelEntity(part.Skill)!) < ExperienceTable.XpForLevel(part.TargetLevel)) return i;
+            }
+            return Parts.Count;
+        }
+
+        public WorldListProgressDto Progress(WorldSnapshot w, bool complete, WorldProductionDto? active) =>
+            new(complete ? Parts.Count : Index + 1, Parts.Select((part, i) =>
+            {
+                if (part.Production is { } work)
+                {
+                    double done = complete || i < Index ? work.Target
+                        : work.Item is not null && !work.FromScratch ? Math.Min(work.Target, w.OwnedStock(work.Item)) : 0;
+                    var progress = i == Index && active is not null ? active : work with { Done = done };
+                    return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, progress);
+                }
+                string entity = LevelEntity(part.Skill)!;
+                return new WorldTrackedGoalDto(part.Skill, part.SkillName,
+                    ExperienceTable.LevelFromXp(Value(w.Xp, entity), Planner.LevelCap), part.TargetLevel);
+            }).ToArray());
+    }
+
+    private JobStatusDto<WorldPlanResultDto> StartSequence(SaveFile save, WorldSnapshot world, WorldPlanRequestDto request,
+        IReadOnlyDictionary<string, WorldItemSourceDto>? selected)
+    {
+        if (request.SecondFight is not null || request.SecondTaskId is not null || request.TaskId is not null || request.MasterId is not null ||
+            request.Enemy is not null || request.Kills is not null || request.Goals is not null || request.Hours is not null ||
+            request.Rows is not null || request.Count is not null || request.Item is not null || request.Quantity is not null || request.FromScratch)
+            throw new InvalidOperationException("Choose only levels, items and activities for a goal list.");
+        bool legacy = string.Equals(request.Mode, "goal", StringComparison.OrdinalIgnoreCase);
+        WorldSequenceGoalDto[] goals;
+        if (legacy)
+        {
+            if (request.Sequence is not null || request.Skill is null || LevelEntity(request.Skill) is not { } e)
+                throw new InvalidOperationException("Choose a skill for the first goal.");
+            if (request.Then!.Any(g => g is null)) throw new InvalidOperationException("Choose a goal.");
+            int from = ExperienceTable.LevelFromXp(Value(world.Xp, e), Planner.LevelCap);
+            goals = [new("goal", request.Skill, Math.Clamp(request.TargetLevel ?? from + 1, 1, Planner.LevelCap)),
+                .. request.Then!.Select(g => new WorldSequenceGoalDto("goal", g.Skill, Math.Clamp(g.Level, 1, Planner.LevelCap)))];
+        }
+        else
+        {
+            if (request.Sequence is not { Count: > 0 } entries || request.Then is { Count: > 0 } ||
+                request.Skill is not null || request.TargetLevel is not null)
+                throw new InvalidOperationException("Enter an ordered list of goals.");
+            goals = [.. entries.Select(g => g is null ? throw new InvalidOperationException("Choose a goal.")
+                : g with { Rows = g.Rows?.ToArray() })];
+        }
+        foreach (var goal in goals)
+        {
+            switch (goal)
+            {
+                case { Mode: "goal", Skill: { } key, TargetLevel: >= 1 and <= Planner.LevelCap, FromScratch: false,
+                    Item: null, Quantity: null, Rows: null, Count: null } when LevelEntity(key) is not null:
+                    break;
+                case { Mode: "actions", TargetLevel: null, Item: null, Quantity: null }:
+                case { Mode: "item", TargetLevel: null, Skill: null, Rows: null, Count: null }:
+                    ValidateProduction(goal.Request(request), goal.Mode == "item");
+                    break;
+                default:
+                    throw new InvalidOperationException($"Choose an item, an activity or a skill level from 1 to {Planner.LevelCap}.");
+            }
+        }
+        var req = request with { Mode = "sequence", Then = null, Sequence = goals };
+        req = req with { Loadout = SearchLoadout(req) };
+        return _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, goals.Length, 0, 0, false, null, null),
+            (_, cancel, report) =>
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var result = Sequence(save, world, req, goals, legacy, report, cancel);
+                return new("", "done", goals.Length, goals.Length, 1, 0, true, null,
+                    result with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+            }).Status();
+    }
+
+    private PlannedGoal PlanPart(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req,
+        Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel,
+        IReadOnlyDictionary<string, Flow>? held = null)
+    {
+        bool item = req.Mode == "item";
+        if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
+            return new(NoItemRun(w, req, true, [], "You already have enough."));
+        if (req.CombatSuppliers && (item || !req.FreeInputs && !WorldCombat.IsTraining(req.Skill!)) &&
+            (!item || req.Blacklist?.Contains(req.Item!) != true))
+            planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
+        var rates = new WorldPlanRates(planner, req.RateSettings()) { Sources = req.Sources };
+        rates.OnSave(w);
+        rates.Training.Cancellation = cancel;
+        rates.Training.FreeInputs = req.FreeInputs;
+        rates.Training.Progress = (entity, phase, done, total) =>
+            report(new("", "training-" + phase, done, total, 0, 0, false, null, null, TrainingSkill: Skills.Name(entity)));
+        if (rates.SearchLoot)
+            rates.LootProgress = (_, done, total) => report(new("", "loot-gear", done, total, 0, 0, false, null, null));
+        var shop = UpgradeSources(rates, forLevels: true, guild: true);
+        return req.Mode == "goal" ? Goal(w, rates, shop, req, report, cancel)
+            : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held);
+    }
+
+    // The total adds each goal's selected quantile. The timeline carries
+    // one concrete outcome forward, so its clock can differ from the total.
+    private WorldPlanResultDto Sequence(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req,
+        WorldSequenceGoalDto[] goals, bool legacy, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
+    {
+        var parts = new List<WorldPartDto>();
+        var stretches = new List<WorldStretchDto>();
+        var why = new List<WorldChoiceDto>();
+        WorldPlanResultDto? first = null;
+        PlannedGoal? active = null;
+        int index = 0, rollouts = 0;
+        double at = 0, timelineAt = 0, median = 0;
+        double? baseline = 0;
+        WorldLootForecastDto? loot = null;
+        bool forked = false, exact = true;
+        string? blocked = null;
+        for (int i = 0; i < goals.Length; i++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var step = goals[i].Request(req);
+            if (blocked is not null)
+            {
+                parts.Add(NotRun(step, w, at));
+                continue;
+            }
+            report(new("", "sequence", i, goals.Length, (double)i / goals.Length, 0, false, null, null));
+            var plan = PlanPart(save, w, step, p => report(p with
+            {
+                Fraction = (i + Math.Clamp(p.Fraction, 0, 1)) / goals.Length,
+            }), cancel);
+            var r = plan.Result;
+            first ??= r;
+            if (active is null && (plan.Path is not null || !r.Reached))
+            {
+                index = i;
+                active = plan;
+            }
+            string name = r.SkillName!;
+            parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
+                at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production));
+            stretches.AddRange(r.Stretches.Select(s => s with
+            {
+                From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
+            }));
+            why.AddRange(r.Why.Select(choice => choice with { AtHours = choice.AtHours + timelineAt }));
+            rollouts += r.Rollouts;
+            baseline += r.BaselineHours;
+            if (r.LootForecast is { } more)
+            {
+                double death = 1 - (1 - (loot?.DeathChance ?? 0)) * (1 - (more.DeathChance ?? 0));
+                loot = new(more.Samples == 0 ? 0 : Math.Max(loot?.Samples ?? 0, more.Samples), null,
+                    more.Approximate || loot?.Approximate == true, death > 0 ? death : null);
+            }
+            if (!r.Reached)
+            {
+                blocked = $"Goal {i + 1} ({name}) — {r.OutOfReach ?? "no route found"}";
+                continue;
+            }
+            if (plan.Path is not { } path) continue;
+            double hours = r.BestHours!.Value;
+            at += hours;
+            median += r.Confidence?.MedianHours ?? hours;
+            forked |= r.Confidence?.Forked == true;
+            exact &= r.Confidence is { Forked: false };
+            var timeline = path.Search.Timeline;
+            timelineAt += timeline.Hours;
+            w = path.After(timeline);
+        }
+        cancel.ThrowIfCancellationRequested();
+        var opening = active?.Result ?? first!;
+        var luck = LuckOf(req.Luck);
+        bool reached = blocked is null;
+        var confidence = reached && (exact || forked)
+            ? new WorldConfidenceDto(luck.ToString(), LuckLabel(luck), at, median, forked ? [] : [new(at, 1)], forked)
+                { Responses = opening.Confidence?.Responses ?? [] } : null;
+        // A later obstacle does not prevent following a reachable prefix.
+        // Rerunning a completed list leaves any existing tracker untouched.
+        bool tracking = active is not null && Activate(save, active, cancel, new(req, parts, index, legacy)).Tracking;
+        return first! with
+        {
+            Mode = legacy ? "goal" : "sequence", Reached = reached, OutOfReach = blocked,
+            Next = opening.Next, BestWays = opening.BestWays, Upgrades = opening.Upgrades,
+            BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
+            Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
+            LootForecast = loot, Parts = parts, Tracking = tracking,
+        };
+    }
+
+    private WorldPartDto NotRun(WorldPlanRequestDto req, WorldSnapshot world, double at)
+    {
+        const string reason = "An earlier goal is out of reach.";
+        if (req.Mode == "item")
+        {
+            var item = lk.Ref("Item", req.Item!);
+            return new(ProductGoal.Inventory, item.Name, item.Icon, 0, 0, at, null, null, false, reason, ItemInfo(world, req));
+        }
+        var skill = req.Skill!;
+        string entity = LevelEntity(skill)!;
+        if (req.Mode == "actions")
+        {
+            var rates = new WorldPlanRates(planner, req.RateSettings());
+            var actions = RequestedActions(req);
+            var info = ActionInfo(skill, actions, actions.Rows(rates.SavedRates, world, skill), req.FromScratch);
+            return new(skill, Skills.Name(entity), Skills.Icon(entity), 0, 0, at, null, null, false, reason,
+                info);
+        }
+        return new(skill, Skills.Name(entity), Skills.Icon(entity), ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap),
+            req.TargetLevel!.Value, at, null, null, false, reason);
+    }
+
+    // If a later item has no source yet, keep its original counter and
+    // starting stock. A later save may unlock it, or settle it outright.
+    private sealed record PendingItem(ProductGoal Goal, double Found);
+
+    private Tracked? NextGoal(Tracked previous, SaveFile save, WorldSnapshot w, SyncReport finished)
+    {
+        if (previous.List is not { } list || !previous.Tracker.Complete) return null;
+        var pending = previous.Pending;
+        double found = pending is { Goal.Gain: true } ? Math.Max(0, pending.Goal.Found(w) - pending.Found) : 0;
+        bool retry = pending is not null && (pending.Goal.Gain ? found : pending.Goal.Owned(w)) < pending.Goal.Quantity;
+        int i = retry ? list.Index : list.Next(w);
+        if (i == list.Parts.Count) return null;
+        var step = list.Request.Sequence![i].Request(list.Request);
+        if (!retry) found = 0;
+        if (found > 0) step = step with { Quantity = step.Quantity - checked((int)found) };
+        var plan = PlanPart(save, w, step, _ => { }, default, retry ? previous.SetAside : null);
+        int saves = previous.Status.Saves + 1;
+        var current = list with { Index = i, Drift = list.Drift + (pending is null ? previous.Tracker.Drift.Count : 0) };
+        if (plan.Path is not { } p || step.Mode == "item" && !plan.Result.Reached)
+        {
+            var item = new ProductGoal(step.Item!, list.Parts[i].Production!.Target, step.FromScratch);
+            var info = plan.Result.Production! with { Target = item.Quantity, Done = item.Gain ? found : item.Owned(w) };
+            var waiting = new Tracked(previous.Tracker, previous.Rates, ProductGoal.Inventory, null, previous.Character, w.Time, 0)
+            {
+                Reserve = previous.Reserve, List = current, Production = info,
+                Pending = retry ? pending : new(item, item.Found(w)),
+                SetAside = item.Gain ? retry ? previous.SetAside : w.Bank : null,
+            };
+            waiting.Status = new(true, ProductGoal.Inventory, info.Name, null, null, "waiting for source", null, null, null,
+                w.Time.ToString("o"), [], true, !retry, plan.Result.OutOfReach, saves, current.Drift, driftLog)
+            {
+                ReservedBank = Reserved(w), Production = info, Sequence = current.Progress(w, false, info),
+            };
+            return waiting;
+        }
+
+        var tracker = CreateTracker(p.Rates, p.Shop, p.Key, p.Goal, p.Policy, p.Options);
+        var report = tracker.Adopt(Observation.Of(save, p.Start, p.Rates, Keys), p.Search.Steps, p.Search.Tree) with
+        {
+            Replanned = true, Switched = true, Interrupts = finished.Interrupts,
+            Why = $"Planned goal {i + 1} of {list.Parts.Count} from this save.",
+        };
+        p.Rates.Retain(p.Start);
+        var next = new Tracked(tracker, p.Rates, p.Key, p.Target, previous.Character, w.Time, report.PlanHours)
+        {
+            Reserve = previous.Reserve, List = current, SetAside = p.Held, Product = p.Goal as ProductGoal,
+            Production = found == 0 ? plan.Result.Production : plan.Result.Production! with
+                { Target = list.Parts[i].Production!.Target, Done = found },
+        };
+        next.Status = StatusOf(next, report, saves, w);
+        return next;
+    }
+}

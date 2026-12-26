@@ -12,6 +12,8 @@ export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = 
   { value: "Paranoid", label: "99 times in 100", hint: "Times you beat 99 times in 100: bad luck included." },
 ];
 
+export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
+
 const LUCK_KEY = "melvor-calc.luck";
 const PLANS_KEY = "melvor-calc.worldPlans";
 
@@ -214,6 +216,16 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   else if (reserves(a.result.reservedBank) !== reserves(b.result.reservedBank)) out.push("The bank stock set aside for each plan differs.");
   if (!!ra.alwaysBestLoadout !== !!rb.alwaysBestLoadout) out.push(`Only "${ra.alwaysBestLoadout ? a.name : b.name}" compares owned gear for loot.`);
   if (!!ra.combatSuppliers !== !!rb.combatSuppliers) out.push(`Only "${ra.combatSuppliers ? a.name : b.name}" allows fighting for items.`);
+  if (ra.sequence || rb.sequence) {
+    const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify(
+      g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]
+        : g.mode === "actions" ? [g.mode, g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
+        : [g.mode, g.skill, g.targetLevel]));
+    const one = ids(ra), two = ids(rb);
+    const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)
+      .filter(i => one[i] !== two[i]).map(i => i + 1);
+    if (changed.length) out.push(`The lists differ at ${changed.length === 1 ? "goal" : "goals"} ${changed.join(", ")}.`);
+  }
   const thenText = (r: typeof ra) => (r.then ?? []).map((t) => `${t.skill} ${t.level}`).join(", ") || "none";
   if (thenText(ra) !== thenText(rb)) out.push(`Then: ${thenText(ra)} vs ${thenText(rb)}.`);
   for (const key of ["whitelist", "blacklist"] as const) {

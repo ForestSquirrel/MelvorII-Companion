@@ -9080,6 +9080,10 @@ button.sync-badge:focus-visible,
 .next-num { width: 5.5rem; }
 .next-target-count { width: 8rem; }
 .next-goals { margin-top: 0.75rem; display: grid; gap: 0.4rem; }
+.next-queued { margin: 0; padding-left: 1.65rem; max-width: 46rem; font-size: 0.875rem; }
+.next-queued li > div { display: flex; align-items: center; gap: 0.35rem; padding: 0.2rem 0; }
+.next-queued li > div > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.next-queued .btn { flex: none; }
 .next-goal-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .next-goal-chips .btn { padding: 0 0.3rem; margin-left: 0.2rem; }
 .next-do { margin: 0.4rem 0 0.8rem; }

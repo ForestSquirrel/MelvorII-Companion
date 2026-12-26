@@ -7,11 +7,12 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, productTit
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldEnemyRequest, WorldFight,
-  WorldCombatMeasure, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSkillTask, WorldThen, WorldTrack } from "../api/types";
+  WorldCombatMeasure, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
 import { AppliedSources, SourceChoices } from "./NextStepsSources";
+import { SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
 import { CandidateGear } from "../components/combat/CandidateGear";
@@ -19,7 +20,7 @@ import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
-import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, type NamedPlan } from "../data/worldPlans";
+import { combatTitle, deletePlan, fightSetup, LUCK_LEVELS, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, validCount, type NamedPlan } from "../data/worldPlans";
 import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
@@ -63,7 +64,6 @@ const guildDetails = (t: WorldGuildTask) => `${t.skill.name} · ${t.category} ·
 const guildSearch = (t: WorldGuildTask) => t.searchLimit < t.openEnemies
   ? `The search compares gear and supplies for up to ${t.searchLimit} of ${t.openEnemies} accessible enemies.`
   : t.openEnemies === 1 ? "One matching enemy is accessible." : `${t.openEnemies} matching enemies are accessible.`;
-const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
 const signed = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : Math.abs(h) < 1 / 120 ? "same" : `${h > 0 ? "+" : "−"}${formatHours(Math.abs(h))}`);
 
 type FightChoice = WorldEnemyRequest & { minHit: number };
@@ -180,7 +180,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
 }) {
   const [luck, setLuck] = useLuck();
   const skills = useFetch(hostConnected ? api.worldSkills : null, "world-skills");
-  const [mode, setMode] = useState<WorldPlanRequest["mode"]>(initialTask?.mode ?? "goal");
+  const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence">>(initialTask?.mode ?? "goal");
   const tab = mode === "skilltask" ? "task" : mode;
   const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
   const [primary, setPrimary] = useState(defaultFight);
@@ -258,7 +258,11 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [sources, setSources] = useState<Record<string, string>>({});
   const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
   const [goals, setGoals] = useState<WorldRefGoal[]>();
-  const [then, setThen] = useState<WorldThen[]>([]);
+  const [queue, setQueue] = useState<QueuedGoal[]>([]);
+  const canList = mode === "goal" || mode === "actions" || mode === "item";
+  const then = canList ? queue.map(({ step }) => step.mode === "actions" && free ? { ...step, fromScratch: false } : step) : [];
+  const levels = [...(mode === "goal" ? [skill] : []), ...then.flatMap(g => g.mode === "goal" ? [g.skill] : [])];
+  const laterItems = then.flatMap(g => g.mode === "item" ? [g.item] : []);
   const job = usePolledJob(ENDPOINTS);
   const [shown, setShown] = useState<{ request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean }>();
   // A saved plan being run again from the current save: the answer is shown with what changed since it was saved.
@@ -266,17 +270,17 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const level = skills.value?.find((s) => s.key === skill)?.level ?? 1;
   const goalLevel = target ?? Math.min(VIRTUAL_CAP, level + 1);
   const atLimit = mode === "goal" && level >= VIRTUAL_CAP && !then.length;
-  const training = mode === "goal" && [skill, ...then.map((g) => g.skill)].some((k) => skills.value?.some((s) => s.key === k && s.combat));
+  const training = levels.some((k) => skills.value?.some((s) => s.key === k && s.combat));
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
   const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
   const observationTask = mode === "skilltask" && !!skillTask?.observationTask;
   const invalidReserve = !nodeTask && !observationTask && Object.values(keep).some((n) => !validCount(n));
-  const findItem = mode === "item" || (mode === "skilltask" && skillGroup === "equipment");
+  const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
     : findItem || mode === "actions" || (mode === "skilltask" && !nodeTask && !observationTask &&
         (skillGroup === "skilltask" || (!!skillTask?.pet && !skillTask.combat))) ||
-      (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
-  const prayerLevel = mode === "goal" ? [skill, ...then.map((g) => g.skill)].includes("prayer")
+      levels.some(skillingKey) || then.some(g => g.mode === "actions");
+  const prayerLevel = canList ? levels.includes("prayer")
     : mode === "advance" ? goals?.some((g) => g.skill === "prayer")
     : mode === "skilltask" && skillTask?.key === "prayer" && (skillTask.unit === "levels" || !!skillTask.pet);
   const fundPrayers = !free && !skilling && (prayerLevel || ((task?.minPrayerCost ?? 0) > 0 && (!extra || (second?.minPrayerCost ?? 0) > 0)));
@@ -312,15 +316,22 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
     const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
     let req: WorldPlanRequest;
     switch (mode) {
-      case "goal": req = { mode, skill, targetLevel: goalLevel, ...options, then: then.length ? then : undefined }; break;
-      case "item":
-        if (invalidProduct || !product.quantity) return;
-        req = { mode, item: product.item, quantity: product.quantity, fromScratch: scratch, ...options };
+      case "goal": case "item": case "actions": {
+        let first: WorldSequenceGoal;
+        if (mode === "goal") first = { mode, skill, targetLevel: goalLevel };
+        else if (mode === "item") {
+          if (invalidProduct || !product.item || !product.quantity) return;
+          first = { mode, item: product.item, quantity: product.quantity, fromScratch: scratch };
+        } else {
+          if (invalidAction || !activity.count) return;
+          first = { mode, ...activity, count: activity.count, fromScratch: scratch && !free };
+        }
+        if (!then.length) req = { ...first, ...options };
+        else if (mode === "goal" && then.every(g => g.mode === "goal"))
+          req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
+        else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;
-      case "actions":
-        if (invalidAction || !activity.count) return;
-        req = { mode, ...activity, count: activity.count, fromScratch: scratch && !free, ...options };
-        break;
+      }
       case "slayer":
         if (!slayerCount || invalidSlayer) return;
         req = { mode, masterId, measure: slayerMeasure, ...options,
@@ -351,6 +362,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
     pairWith();
     // A free recipe would skip the ingredients this shortcut is meant to find.
     setScratch(false);
+    setQueue([]);
     setFree(false);
     setProduct({ item: item.id, quantity });
     requestAnimationFrame(() => {
@@ -604,7 +616,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
         {!nodeTask && !observationTask && (
           <SourceChoices choices={sources} onChange={setSources} saveReadAt={saveReadAt} fight={combatSuppliers}
-            target={mode === "item" ? product.item : skillTask?.equipItem?.id}
+            target={mode === "item" ? product.item : skillTask?.equipItem?.id} laterItems={laterItems}
             drop={mode === "drops" ? item : skillTask?.combatItem?.id} />
         )}
         {searchGear && (
@@ -620,8 +632,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         )}
         {mode === "advance" ? (
           <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} />
-        ) : mode === "goal" ? (
-          <ThenEditor then={then} onChange={setThen} skills={skills.value ?? []} />
+        ) : canList ? (
+          <SequenceEditor goals={queue} onChange={setQueue} skills={skills.value ?? []} free={free} saveReadAt={saveReadAt} />
         ) : null}
         {atLimit && <p className="planner-hint" data-help="next.target">
           You’ve reached virtual level {VIRTUAL_CAP}. Choose another skill or plan a different goal.
@@ -629,7 +641,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {training && (
           <p className="planner-hint" data-help="next.training">
             Combat training compares enemies and gear you own, then checks them again as you gain levels.
-            {(skill === "slayer" || then.some((g) => g.skill === "slayer")) && " Level lists use current assignments only. Use Slayer for future draws."}
+            {levels.includes("slayer") && " Level lists use current assignments only. Use Slayer for future draws."}
           </p>
         )}
         {mode === "item" && (
@@ -752,6 +764,7 @@ function planTitle(result: WorldPlanResult): string {
     case "skilltask": return result.production ? productTitle(result.production) : `${result.skillName} · Guild task`;
     case "drops": return `Collect ${formatNumber(result.quantity ?? 0)} × ${result.skillName} in combat`;
     case "advance": return `The next ${hrs(result.horizonHours)}`;
+    case "sequence": return result.parts?.map((p) => p.production ? productTitle(p.production) : `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ") ?? "Goal list";
     case "goal": return result.parts && result.parts.length > 1
       ? result.parts.map((p) => `${p.skillName} ${formatLevel(p.targetLevel)}`).join(", then ")
       : `${result.skillName} ${formatLevelRange(result.fromLevel, result.targetLevel)}`;
@@ -899,7 +912,7 @@ function PlanView({ request, result, since, saved, onItem }: {
   const unavailable = outlook?.samples === 0;
   const slayer = result.slayer;
   const combat = result.mode === "kills" || result.mode === "task" || !!slayer;
-  const training = (result.mode === "goal" || (!slayer && !directLoot && skillTask?.combat) || !goal) && result.stretches.some((s) => s.fight?.loadout);
+  const training = (result.mode === "sequence" || result.mode === "goal" || (!slayer && !directLoot && skillTask?.combat) || !goal) && result.stretches.some((s) => s.fight?.loadout);
   const battleGoals = result.referenceGoals?.some((g) => g.combatXpPerHour != null);
   const gearChanges = useMemo(() => {
     let previous: WorldFight["loadout"];
@@ -990,7 +1003,7 @@ function PlanView({ request, result, since, saved, onItem }: {
             {" "}XP gained ÷ {formatNumber(pet.scaleFactor)}. Following checks each save for the unlock.
           </p>
         )}
-        {result.production && !pet && !study && !journal && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
+        {result.mode !== "sequence" && result.production && !pet && !study && !journal && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && "Inputs are free. "}
@@ -1014,10 +1027,12 @@ function PlanView({ request, result, since, saved, onItem }: {
             {result.parts.map((p, i) => (
               <li key={i}>
                 {p.skillIcon ? <img className="planner-step-icon" src={iconUrl(p.skillIcon)} alt="" /> : null}
-                {p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)} ·{" "}
+                {p.production ? productTitle(p.production) :
+                  <>{p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)}</>}
+                {p.production?.fromScratch && !p.production.item && " · from scratch"} ·{" "}
                 {p.reached
                   ? p.hours === 0
-                    ? "already there"
+                    ? result.stretches.some(s => s.goalNumber === i + 1) ? "ready now" : "already there"
                     : `${hrs(p.hours ?? undefined)} from ${hrs(p.startHours)}`
                   : `out of reach (${p.outOfReach ?? "nothing gets there"})`}
                 {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
@@ -1260,6 +1275,9 @@ function PlanView({ request, result, since, saved, onItem }: {
                   <td className="num">{elapsed(s.from)}</td>
                   <td className="num">{s.kind === "get" || s.kind === "equip" ? "" : elapsed(s.to)}</td>
                   <td>
+                    {s.goalNumber != null && result.stretches[i - 1]?.goalNumber !== s.goalNumber && (
+                      <div className="planner-hint" data-help="next.parts">Goal {s.goalNumber}</div>
+                    )}
                     {s.kind === "equip" ? <strong data-help="next.equipment">{s.name}</strong>
                       : skillTask?.nodeTask && s.kind === "get" ? <strong data-help="next.astrologyNodes">{s.name?.replace(/^unlock /, "Unlock ")}</strong>
                       : s.kind === "idle" ? "nothing (stalled)" : s.name}
@@ -1396,61 +1414,6 @@ function AltTable({ title, alts, empty, pet }: { title: string; alts: WorldAlt[]
 }
 
 /** Ordered goals after the first level. */
-function ThenEditor({
-  then,
-  onChange,
-  skills,
-}: {
-  then: WorldThen[];
-  onChange: (t: WorldThen[]) => void;
-  skills: { key: string; name: string; level: number }[];
-}) {
-  const [addSkill, setAddSkill] = useState("mining");
-  const [addLevel, setAddLevel] = useState<number>();
-  const name = (k: string) => skills.find((s) => s.key === k)?.name ?? k;
-  const level = skills.find((s) => s.key === addSkill)?.level ?? 1;
-  const target = addLevel ?? Math.min(VIRTUAL_CAP, level + 1);
-  return (
-    <div className="next-goals" data-help="next.then">
-      {then.length ? (
-        <div className="next-goal-chips">
-          {then.map((g, i) => (
-            <span key={`${g.skill}-${i}`} className="planner-level-chip">
-              then {name(g.skill)} {formatLevel(g.level)}
-              <button type="button" className="btn btn--ghost btn--small" aria-label="Remove" onClick={() => onChange(then.filter((_, j) => j !== i))}>
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-      ) : null}
-      <div className="next-ask-row">
-        <span className="field-label">then</span>
-        <Select value={addSkill} onChange={(v) => { setAddSkill(String(v)); setAddLevel(undefined); }} aria-label="Next goal skill">
-          {skills.map((s) => (
-            <option key={s.key} value={s.key}>
-              {`${s.name} (${formatLevel(s.level)})`}
-            </option>
-          ))}
-        </Select>
-        <input
-          className="input next-num"
-          type="number"
-          min={Math.min(VIRTUAL_CAP, level + 1)}
-          max={VIRTUAL_CAP}
-          value={target}
-          onChange={(e) => setAddLevel(Math.max(1, Math.min(VIRTUAL_CAP, Number(e.target.value) || level + 1)))}
-        />
-        <button type="button" className="btn btn--ghost btn--small" disabled={level >= VIRTUAL_CAP}
-          onClick={() => onChange([...then, { skill: addSkill, level: target }])}>
-          Add goal
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** The followed plan against your saves: status, last findings, why it kept or changed course. */
 function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
   const [track, setTrack] = useState<WorldTrack>();
   useEffect(() => {
@@ -1469,7 +1432,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
   }, [refresh]);
   if (!track?.tracking) return null;
   const complete = track.status === "complete";
-  const list = track.levelList;
+  const list = track.sequence ?? track.levelList;
   const goals = track.combatGoals ?? track.guildTasks?.map(guildGoal);
   const step = track.combatStep ?? track.guildStep;
   const fight = track.combatFight ?? track.guildFight;
@@ -1483,11 +1446,13 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         ? `${track.skillName} · ${formatNumber(track.dropsDone ?? 0)} / ${formatNumber(track.targetDrops)} collected in combat`
         : `${track.skillName} to ${formatLevel(track.referenceLevel ?? track.targetLevel)}`;
   const waiting = track.status === "needs assignments";
+  const needsSource = track.status === "waiting for source";
   const status = track.status === "ready to equip" ? "Waiting for the Guild to record the equip action"
     : track.status === "ready to unlock" ? "Spend an available point in Astrology"
     : track.status === "waiting for pet" ? "Waiting for pet"
     : track.status === "waiting for sightings" ? "Waiting for sightings"
     : track.status === "following journal" ? "Following saved journal progress"
+    : needsSource ? "Waiting for a source · checking each save"
     : waiting ? "More Slayer assignments needed for a finish time"
     : track.status === "ahead"
       ? `Ahead by ${hrs(track.aheadHours)}`
@@ -1521,27 +1486,30 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
       <ReservedStock stock={track.reservedBank} />
       {list && (
         <details className="next-level-list" data-help="next.levelList">
-          <summary>{complete ? "Completed goals" : `Goal ${list.position} of ${list.goals.length}`} · saved levels</summary>
+          <summary>{complete ? "Completed goals" : `Goal ${list.position} of ${list.goals.length}`} · {track.sequence ? "saved progress" : "saved levels"}</summary>
           <ol className="next-list">
             {list.goals.map((g, i) => {
               const active = !complete && i + 1 === list.position;
               return <li key={i} aria-current={active ? "step" : undefined}>
-                {g.skillName} {g.level >= g.targetLevel
+                {g.production ? <>
+                  {productTitle(g.production, active)}
+                  {complete || i + 1 < list.position ? " · reached" : active ? " · now" : ""}
+                </> : <>{g.skillName} {g.level >= g.targetLevel
                   ? <>{formatLevel(g.targetLevel)} · reached{g.level > g.targetLevel && ` (now ${formatLevel(g.level)})`}</>
-                  : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}
+                  : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}</>}
               </li>;
             })}
           </ol>
         </details>
       )}
-      {work && <ProductionNote goal={work} />}
+      {work && !(complete && list) && <ProductionNote goal={work} />}
       {goals && <PairProgress goals={goals} />}
       {track.slayer && <AssignmentProgress {...track.slayer} />}
       {track.slayer && !complete && (!track.slayer.assignment.enemy || track.slayer.assignment.locked) &&
         <p className="next-out">{track.slayer.assignment.locked ? "The assigned enemy is locked." : "This master has no active assignment."} Following will check again on the next save.</p>}
       <div className="next-do">
         <div className="next-do-k">{complete ? "Result" : "Now"}</div>
-        <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : "—")}</div>
+        <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : needsSource ? track.why : "—")}</div>
         {!complete && step?.kind === "run" && (
           <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
         )}
@@ -1580,10 +1548,10 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
             </li>
           ))}
         </ul>
-      ) : track.saves > 0 ? (
+      ) : track.saves > 0 && !needsSource && !track.switched ? (
         <p className="planner-hint">The last save matched the plan.</p>
       ) : null}
-      {track.why ? <p className="planner-hint">{track.switched ? "Changed course: " : "Kept the plan: "}{track.why}</p> : null}
+      {track.why && !needsSource ? <p className="planner-hint">{track.switched ? "Changed course: " : "Kept the plan: "}{track.why}</p> : null}
     </section>
   );
 }
