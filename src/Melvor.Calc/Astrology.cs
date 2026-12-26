@@ -37,14 +37,15 @@ public static class Astrology
         data.Get(GameData.EntityConfigType, Entity) is { } cfg && cfg.Json.TryGetProperty("GlobalEvents", out var ge)
             ? ge.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).OfType<string>().ToList() : [];
 
-    public static IReadOnlyList<AstrologyResult> All(GameData data, ModifierSet mods, int level, PlayerState? state)
+    public static IReadOnlyList<AstrologyResult> All(GameData data, ModifierSet mods, int level, PlayerState? state, bool wholeTicks = false)
     {
         var global = GlobalEvents(data);
-        return data.OfType("AstrologyConstellation").Select(c => Calculate(data, c, mods, level, state, global))
+        return data.OfType("AstrologyConstellation").Select(c => Calculate(data, c, mods, level, state, global, wholeTicks))
             .OrderBy(r => r.LevelRequired).ToList();
     }
 
-    public static AstrologyResult Calculate(GameData data, GameObject con, ModifierSet mods, int level, PlayerState? state, IReadOnlyList<string> globalEvents)
+    public static AstrologyResult Calculate(GameData data, GameObject con, ModifierSet mods, int level, PlayerState? state,
+        IReadOnlyList<string> globalEvents, bool wholeTicks = false)
     {
         var j = con.Json;
         var a = new ActionCtx(mods, Entity, StatsType, "Action", ("Constellation", con.Id));
@@ -62,7 +63,10 @@ public static class Astrology
         a.Add("Knowledge per study", knowledge, $"({baseK} + flat) × (1 + percent)", ("FlatKnowledge", flatK), ("PercentKnowledge", pctK));
 
         double xp = a.Xp(ActionCtx.Num(j, "BaseExperience"));
-        double studies = interval > 0 ? 3_600_000 / interval : 0;
+        // The calculator shows the stat in ms. A forecast of whole studies uses
+        // the timer that actually fires, rounded once for every study.
+        double studies = interval <= 0 ? 0 : wholeTicks
+            ? 3600 * SkillSim.TicksPerSecond / SkillSim.Ticks(interval) : 3_600_000 / interval;
         double dbl = Math.Clamp(a.Q("ItemDoublingChance").Total, 0, 1);
 
         var items = new List<ItemRate>();

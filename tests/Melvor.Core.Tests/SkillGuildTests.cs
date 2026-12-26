@@ -150,7 +150,7 @@ public class SkillGuildTests
         var guild = new MasteryGuild(TestEnv.Data);
         var tasks = skills.SelectMany(entity => guild.AnalyzeSkill(entity, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks).ToList();
         Assert.Equal(1777, tasks.Count);
-        Assert.Equal(1613, tasks.Count(t => !t.HasTrigger && catalogue.Supports(t.TaskId)));
+        Assert.Equal(1721, tasks.Count(t => !t.HasTrigger && catalogue.Supports(t.TaskId)));
         Assert.Equal(4, tasks.Count(t => t.HasTrigger && catalogue.Supports(t.TaskId)));
         foreach (var t in tasks.Where(t => catalogue.Supports(t.TaskId)))
         {

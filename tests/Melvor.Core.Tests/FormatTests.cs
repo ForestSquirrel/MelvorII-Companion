@@ -60,7 +60,8 @@ public class FormatTests
         IReadOnlyDictionary<string, long>? wallet = null,
         IReadOnlyDictionary<string, (string? Selected, int State, string? Activated)>? prayers = null,
         IReadOnlyDictionary<string, int>? bankItems = null,
-        IReadOnlyDictionary<string, string[]>? triggered = null, Guid? character = null, DateTime? timestamp = null)
+        IReadOnlyDictionary<string, string[]>? triggered = null, Guid? character = null, DateTime? timestamp = null,
+        IReadOnlyDictionary<string, (string Component, byte[] Bytes)>? extra = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -129,8 +130,14 @@ public class FormatTests
             w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
             bool hasCombat = combatLoot is not null || prayers is not null;
-            w.Write((hasCombat ? 2 : 1) + (triggered?.Count ?? 0));
+            w.Write((hasCombat ? 2 : 1) + (triggered?.Count ?? 0) + (extra?.Count ?? 0));
             w.Write("MelvorBase:Bank"); w.Write(bankEntity.Length); w.Write(bankEntity);
+            if (extra is not null)
+                foreach (var (id, (component, bytes)) in extra)
+                {
+                    var entity = Region(e => { e.Write(1); e.Write(component); e.Write(bytes.Length); e.Write(bytes); });
+                    w.Write(id); w.Write(entity.Length); w.Write(entity);
+                }
             if (triggered is not null)
                 foreach (var (skill, tasks) in triggered)
                 {
@@ -298,6 +305,34 @@ public class FormatTests
         brotli.Write(raw);
         brotli.Flush(); // like the game: flushed, never disposed, so no end marker
         return outMs.ToArray();
+    }
+
+    internal static byte[] SyntheticAstrology(Guid character, DateTime timestamp, ConstellationNodes nodes)
+    {
+        const string id = "MelvorBase:Deedree";
+        byte[] constellation = Region(w =>
+        {
+            w.Write(nodes.Knowledge);
+            foreach (var group in new[] { nodes.Minor, nodes.Major })
+            {
+                w.Write(group.Count);
+                foreach (var node in group) w.Write(id + node);
+            }
+        });
+        byte[] action = Region(w =>
+        {
+            w.Write(false);
+            w.Write(false); w.Write(0); w.Write(0); w.Write(0);
+            w.Write(true); w.Write(true);
+            w.Write(1); w.Write(id); w.Write(constellation.Length); w.Write(constellation);
+            w.Write(false); w.Write(false); w.Write(false); w.Write(true);
+        });
+        return SyntheticSave(version: 34, character: character, timestamp: timestamp,
+            extra: new Dictionary<string, (string, byte[])>
+            {
+                ["MelvorBase:Astrology"] = ("Action", action),
+                ["MelvorBase:Woodcutting"] = ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(8))),
+            });
     }
 
     internal static byte[] SyntheticHunt(bool started, bool trapless, bool bait, bool autoSwap, int version = 34)

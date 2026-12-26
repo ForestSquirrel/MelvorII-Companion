@@ -267,6 +267,7 @@ internal sealed partial class WorldView
         {
             production = named.Work!.Measure != GuildMeasure.Level;
             req = req with { Skill = named.Info.Key, TargetLevel = production ? null : (int)named.Info.Max };
+            if (named.Nodes is not null) req = req with { CombatSuppliers = false, FreeInputs = false };
         }
         var pair = req.SecondTaskId is null && req.SecondFight is null ? null : tasks.ResolvePair(world, req);
         (WorldGoal.Combat Goal, WorldGuildTaskDto Info)? task = pair is null && string.Equals(req.Mode, "task", StringComparison.OrdinalIgnoreCase)
@@ -741,7 +742,7 @@ internal sealed partial class WorldView
     private bool Follow(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal, int? target,
         IActivityPolicy policy, SearchOptions opts, IReadOnlyList<SearchStep> steps, CancellationToken cancel, BranchTree? tree = null,
         double reviewHours = double.PositiveInfinity, IReadOnlyList<WorldPairGoalDto>? pairGoals = null, SlayerForecast? forecast = null,
-        WorldProductionDto? production = null, IReadOnlyDictionary<string, Flow>? setAside = null)
+        WorldProductionDto? production = null, IReadOnlyDictionary<string, Flow>? setAside = null, WorldRun? nodePlan = null)
     {
         var tracker = new PlanTracker(rates, shop, key, goal, policy,
             new TrackerOptions
@@ -752,7 +753,7 @@ internal sealed partial class WorldView
                 Fight = new CombatObservations(lk.Data).Rates,
                 SlayerPools = w => SimView.AssignmentPools(lk.Data, w),
             });
-        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast);
+        var first = tracker.Adopt(Observation.Of(save, world, rates, Keys), steps, tree, forecast, nodePlan);
         rates.Retain(world);
         var t = new Tracked(tracker, rates, key, target, save.Header.Uuid, world.Time, first.PlanHours)
         {
@@ -898,6 +899,7 @@ internal sealed partial class WorldView
         string status = "on plan";
         if (t.Tracker.Complete) status = "complete";
         else if (t.Tracker.ReadyToEquip) status = "ready to equip";
+        else if (t.Tracker.ReadyToUnlock) status = "ready to unlock";
         else if (saves > 0)
         {
             expected = Math.Max(0, t.StartHours - (r.At - t.Start).TotalHours);
@@ -1024,6 +1026,7 @@ internal sealed partial class WorldView
             InputRunsOut i => $"{ItemName(i.Item)} runs out",
             Converted c when production is ProductGoal p && c.Item == p.Item => $"you can get {ItemName(c.Item)}",
             Converted c => $"you need more {ItemName(c.Item)}",
+            ActionTaken when production is NodeGoal => "you have a point to spend",
             ActionTaken => "the next upgrade",
             DetourEnds => "an upgrade's detour ends",
             StockReached sr when first.StockTarget is { } target && (first.EnemyId is not null || first.RolledItem is not null) =>

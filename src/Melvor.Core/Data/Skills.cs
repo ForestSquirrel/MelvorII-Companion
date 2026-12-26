@@ -156,6 +156,8 @@ public sealed class Skills
         string N(string? id, string type) => id is null ? "?" : NameOf(type, id);
         string V() => Num("Value") is { } v ? v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "?";
 
+        string Nodes(string kind) => $"Unlock {Num("Count"):0} {kind} node{(Num("Count") == 1 ? "" : "s")} in {N(Str("Constellation"), "AstrologyConstellation")}";
+
         string shortTag = Name(tag);
         return shortTag switch
         {
@@ -190,8 +192,8 @@ public sealed class Skills
             "CurrencyStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Currency"), "Currency")} ≥ {V()}",
             "FarmingRecipe" => $"Harvested {N(Str("Recipe"), "FarmingRecipe")} ×{V()}",
             "CharacterUsingCombatStyle" => $"Using {Name(Str("Style") ?? "?")} combat style",
-            "AstrologyMinorNodeUnlockCount" => $"Unlock {Num("Count"):0} minor nodes in {N(Str("Constellation"), "AstrologyConstellation")}",
-            "AstrologyMajorNodeUnlockCount" => $"Unlock {Num("Count"):0} major nodes in {N(Str("Constellation"), "AstrologyConstellation")}",
+            "AstrologyMinorNodeUnlockCount" => Nodes("minor"),
+            "AstrologyMajorNodeUnlockCount" => Nodes("major"),
             "ValueStatistic" => Str("Statistic") switch
             {
                 "MelvorBase:AstrologyTotalMajorNodesUnlocked" => $"Unlock {V()} major nodes in total",

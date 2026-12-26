@@ -68,14 +68,20 @@ public sealed class AstrologyUpgrades(GameData data) : IUpgradeSource
         };
     }
 
-    // Study without spending a potion indefinitely. The best unlocked constellation pays for a missing Astrology level.
-    private (AstrologyResult? Study, (AstrologyResult Row, double Hours)? Training) Study(WorldSnapshot world, GameObject con)
+    internal static WorldSnapshot WithoutConsumables(GameData data, WorldSnapshot world)
     {
         if (world.Toolbelts.TryGetValue(Astrology.Entity, out var belt))
             foreach (var (slot, tool) in belt)
                 if (data.Get("Item", tool.Item) is { } item && WorldSims.ToolbeltCap(item) is { } cap
                     && cap.TryGetProperty("ConsumesOn", out var c) && c.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
                     world = world.WithToolbelt(Astrology.Entity, new Dictionary<string, string?> { [slot] = null });
+        return world;
+    }
+
+    // Study without spending a potion indefinitely. The best unlocked constellation pays for a missing Astrology level.
+    private (AstrologyResult? Study, (AstrologyResult Row, double Hours)? Training) Study(WorldSnapshot world, GameObject con)
+    {
+        world = WithoutConsumables(data, world);
         var state = world.State(data);
         int level = state.Level(Astrology.Entity);
         var mods = world.Modifiers(data, state);

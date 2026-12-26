@@ -22,7 +22,7 @@ public sealed record GuildEvents
 public enum GuildMeasure
 {
     Action, Fish, Products, Steps, ItemGained, Value, Preserved, Skipped, Damage, Instant, Early,
-    FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot,
+    FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot, MinorNodes, MajorNodes,
 }
 
 /// <summary>
@@ -66,9 +66,17 @@ public sealed record GuildWork(string Id, string Key, GuildMeasure Measure, doub
         GuildMeasure.Level => ExperienceTable.LevelFromXp(world.Xp.GetValueOrDefault(Subject!).Value, Planner.LevelCap),
         GuildMeasure.Technique => MoreProgressReader.TechniqueLevel(world.Techniques.GetValueOrDefault(Subject!).Value, TechniqueCap),
         GuildMeasure.Techniques => Units!.Count(t => world.Techniques.GetValueOrDefault(t.Key).Value >= t.Value),
+        GuildMeasure.MinorNodes or GuildMeasure.MajorNodes => Nodes(world),
         _ when Counter is not null => Counter.Read(world.GuildTasks),
         _ => world.Statistics.GetValueOrDefault(Statistic!),
     }, 0, Max);
+
+    private int Nodes(WorldSnapshot w)
+    {
+        int Count(ConstellationNodes n) => Measure == GuildMeasure.MajorNodes ? n.Major.Count : n.Minor.Count;
+        return Subject is null ? w.Astrology.Values.Sum(Count)
+            : w.Astrology.TryGetValue(Subject, out var saved) ? Count(saved) : 0;
+    }
 
     public double Left(WorldSnapshot world) => Max - Read(world);
 

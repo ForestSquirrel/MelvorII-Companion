@@ -14,7 +14,7 @@ public sealed record WorldProductionDto(string Name, double Target, double Done,
 /// <summary>Totals for a stretch. Includes skilling inputs and products at their expected rates.</summary>
 public sealed record WorldProductionStepDto(double Actions, bool Main, IReadOnlyList<PlanQuantityDto> Supplies,
     IReadOnlyList<PlanQuantityDto> Products, bool Conversion = false, ObjectRefDto? RolledItem = null, double? TaskProgress = null,
-    IReadOnlyList<PlanQuantityDto>? TechniqueCredit = null);
+    IReadOnlyList<PlanQuantityDto>? TechniqueCredit = null, StudyKnowledge? Knowledge = null);
 
 internal sealed partial class WorldView
 {
@@ -76,6 +76,8 @@ internal sealed partial class WorldView
         {
             info = TaskInfo(task);
             var objective = task.Goal(world);
+            if (objective is NodeGoal nodes)
+                return NodePlan(save, world, rates, req, task, nodes, cancel);
             var rows = objective.Rows(rates, world, task.Info.Key);
             if (rows.Count == 0) return NoTaskRun(world, task, false, "No activity for this skill can currently earn credit.");
             sources.Add(new Source(task.Info.Key, objective, rows));
@@ -184,6 +186,23 @@ internal sealed partial class WorldView
             null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), tracking, Production: info, LootForecast: LootOutlook(s));
     }
 
+    private WorldPlanResultDto NodePlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
+        SkillTask task, NodeGoal goal, CancellationToken cancel)
+    {
+        var run = goal.Plan(world, cancel);
+        if (!run.Reached)
+            return NoTaskRun(world, task, false, (run.Events.LastOrDefault()?.Event as Stuck)?.Why ?? "No study route available.");
+        var opts = Options(rates, req, TimeSpan.FromSeconds(3));
+        bool tracking = Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null,
+            new ProductionPolicy(), opts, [], cancel, production: TaskInfo(task), nodePlan: run);
+        return NoTaskRun(world, task, true, "") with
+        {
+            BaselineHours = null, BestHours = run.Hours, Tracking = tracking,
+            Next = NextOf(run, task.Info.Key, production: goal),
+            Stretches = Stretches(run, task.Info.Key, production: goal),
+        };
+    }
+
     private static WorldStretchDto EquipmentStep(GuildEquipment target, WorldSnapshot w, double at) =>
         new(at, at, "equip", target.Item, target.Instruction(w), 0, 0, 0, true);
 
@@ -220,14 +239,14 @@ internal sealed partial class WorldView
             : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
             : goal.Work is { } work && !rows.Any(r => r.Unlocked && work.Rate(r) > 0) ?
                 $"The available activities earn no {work.Measure switch { GuildMeasure.Preserved => "preservation", GuildMeasure.Instant => "instant cut", GuildMeasure.Skipped => "step skip", _ => "task" }} credit with this setup."
-            : Missing(rows, s.Best, rates);
+            : Missing(rows, s.Best, rates, actions: goal as WorldGoal.Actions);
         return new Route(source, shop, policy, opts, s, alts, blocked);
     }
 
     private static string Locked(PlanRow row) => row.Requirement is { } req
         ? $"{row.Name} requires {req}." : $"{row.Name} is locked. Check level {row.LevelRequired} and requirements.";
 
-    private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run, IWorldRates rates, bool whole = true)
+    private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run, IWorldRates rates, bool whole = true, WorldGoal.Actions? actions = null)
     {
         var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv => kv.Value > 0
                 && !EventLoop.HasInput(run.End, kv.Key, kv.Value, r.ActionsPerHour, whole)).Select(kv => kv.Key)
@@ -237,15 +256,41 @@ internal sealed partial class WorldView
         if (inputs.Count == 0) return run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why
             ?? "The plan could not supply enough materials.";
 
+        // Full-batch pricing can reject a route before the first purchase, even
+        // when the wallet covers many uses. Quote the cheapest remaining order
+        // at the displayed rates, in whole purchases after using bank stock.
+        double Order(string id, double perPurchase)
+        {
+            if (actions is null || perPurchase <= 0) return 0;
+            double left = actions.Count - run.Stretches.Sum(s => s.TaskProgress ??
+                (s.RowId is { } row && actions.RowIds?.Contains(row) == true ? s.Actions : 0));
+            double need = double.PositiveInfinity;
+            foreach (var row in rows.Where(r => r.Unlocked && r.ActionsPerHour > 0))
+            {
+                double rate = actions.Work?.Rate(row) ?? row.ActionsPerHour;
+                if (rate <= 0) continue;
+                double hours = Math.Ceiling(left / rate * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
+                need = Math.Min(need, hours * row.Costs.GetValueOrDefault(id));
+            }
+            return double.IsFinite(need) ? Math.Ceiling((need - run.End.Stock(id)) / perPurchase - 1e-10) : 0;
+        }
+
         string Explain(string id)
         {
             string name = ItemName(id);
             foreach (var shop in rates.Recipes(id, run.End).Where(r => r.Available && r.Kind == PlanRecipe.Shop && r.MaxUses is not <= 0))
+            {
+                double order = Order(id, shop.Gives.GetValueOrDefault(id));
                 foreach (var (currency, cost) in shop.Currencies)
                 {
+                    if (cost <= 0) continue;
                     double balance = Value(run.End.Currencies, currency);
-                    if (cost > balance) return $"{name} (one purchase needs {cost:N0} {lk.Ref("Currency", currency).Name}, {balance:N0} left)";
+                    string unit = lk.Ref("Currency", currency).Name;
+                    if (order > 1 && cost * order > balance)
+                        return $"{name} (about {order:N0} purchases at {cost:N0} {unit} each, {balance:N0} left, enough for {Math.Floor(balance / cost):N0})";
+                    if (cost > balance) return $"{name} (one purchase needs {cost:N0} {unit}, {balance:N0} left)";
                 }
+            }
             return name;
         }
 
@@ -325,11 +370,11 @@ internal sealed partial class WorldView
         : p with { Done = t.Tracker.ProductDone ?? p.Done };
 
     private WorldProductionStepDto ProductionStep(WorldStretch s, string key, WorldGoal goal) =>
-        new(s.Actions, goal.Work is not null ? s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
+        new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
             : goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
             : s.Skill == key && goal is WorldGoal.Actions { RowIds: { } rows } && rows.Contains(s.RowId!),
             planner.Quantities(s.Costs), planner.Quantities(s.Gives),
-            RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress,
+            RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress, Knowledge: s.Knowledge,
             TechniqueCredit: s.TechniqueCredit is { Count: > 0 } earned
                 ? [.. earned.Select(kv => new PlanQuantityDto(lk.Ref("AgilityTechnique", kv.Key), kv.Value))] : null);
 

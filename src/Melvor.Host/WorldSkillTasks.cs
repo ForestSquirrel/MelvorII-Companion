@@ -15,14 +15,17 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
     public bool Combat => WorldCombat.IsTraining(Key);
     public ObjectRefDto? CombatItem { get; init; }
     public ObjectRefDto? EquipItem { get; init; }
+    public bool NodeTask { get; init; }
 }
 
 internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadOnlySet<string>? Rows = null)
 {
     public WorldEquipment? Equipment { get; init; }
+    public NodeGoal? Nodes { get; init; }
 
     public WorldGoal Goal(WorldSnapshot w, string? master = null)
     {
+        if (Nodes is { } nodes) return nodes;
         if (Equipment is { Target: var equip }) return new ProductGoal(equip.Item, 1) { Equip = equip };
         var work = Work ?? throw new InvalidOperationException(Info.Unavailable);
         double left = work.Left(w);
@@ -71,6 +74,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                     Progress = task.Work?.Read(world) ?? saved.GoalProgress ?? saved.ConditionProgress ?? 0,
                     Max = task.Work?.Max ?? saved.GoalMax ?? saved.ConditionMax ?? 1,
                     Setup = Setup(task, world, rates, baited),
+                    Unavailable = task.Nodes?.Blocked(world) ?? info.Unavailable,
                 });
             }
         }
@@ -81,7 +85,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     // and distinguish the opening equipment from an unsupported rule.
     private static string? Setup(SkillTask task, WorldSnapshot w, IWorldRates rates, IWorldRates baited)
     {
-        if (task.Work is not { } work) return null;
+        if (task.Work is not { } work || task.Nodes is not null) return null;
         if (task.Info.Master is { } master)
         {
             var assignment = w.SlayerTasks.GetValueOrDefault(master.Id);
@@ -113,7 +117,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             throw new InvalidOperationException("The selected Guild task determines its own skill, activities, target and progress.");
         if (task.Equipment is { } gear) return task with { Info = gear.Describe(lk, task.Info, world) };
         if (task.Work is not { } work) throw new InvalidOperationException(task.Info.Unavailable);
-        return task with { Info = task.Info with { Progress = work.Read(world) } };
+        return task with { Info = task.Info with { Progress = work.Read(world), Unavailable = task.Nodes?.Blocked(world) } };
     }
 
     private static IReadOnlyDictionary<string, SkillTask> Build(Lookups lk, CalcView calc, MasteryView mastery)
@@ -186,6 +190,29 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         {
             var stat = Str(d, "Statistic");
             string StatKey(string id) => stat + WorldSnapshot.StatisticKeySeparator + id;
+            if (info.Key == "astrology")
+            {
+                GuildMeasure? node = type switch
+                {
+                    "MelvorBase:AstrologyMinorNodeUnlockCount" => GuildMeasure.MinorNodes,
+                    "MelvorBase:AstrologyMajorNodeUnlockCount" => GuildMeasure.MajorNodes,
+                    "MelvorBase:ValueStatistic" when stat == "MelvorBase:AstrologyTotalMinorNodesUnlocked" => GuildMeasure.MinorNodes,
+                    "MelvorBase:ValueStatistic" when stat == "MelvorBase:AstrologyTotalMajorNodesUnlocked" => GuildMeasure.MajorNodes,
+                    _ => null,
+                };
+                if (node is { } unit)
+                {
+                    bool total = type == "MelvorBase:ValueStatistic";
+                    string? star = Str(d, "Constellation");
+                    double max = Num(d, total ? "Value" : "Count");
+                    if (max <= 0 || !double.IsInteger(max) ||
+                        (total ? star is not null : star is null || data.Get("AstrologyConstellation", star) is null || Str(c, "Component") != "Action"))
+                        return Blocked("The required constellation or node count is unknown.");
+                    var target = new GuildWork(info.Id, info.Key, unit, max) { Subject = star };
+                    info = info with { NodeTask = true };
+                    return Plan(target) with { Nodes = new NodeGoal(data, target) };
+                }
+            }
             if (info.Key == "prayer" && type == "MelvorBase:ItemStatistic" &&
                 stat == WorldCombat.GainedStat && Str(d, "Item") is { } drop && data.Get("Item", drop) is not null)
             {
@@ -297,6 +324,8 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         GuildMeasure.Products => ("items", "Earn credit for each primary item produced, including extra quantities and doubling."),
         GuildMeasure.Steps => ("steps", "Completing the recipe credits its base step count, including steps skipped."),
         GuildMeasure.ItemGained => ("items", $"Only items gained through {skill} count. Existing stock, purchases and other skills give no credit."),
+        GuildMeasure.MinorNodes => ("minor nodes", "Spend minor points on any eligible nodes. Each unlock increases knowledge per study in that constellation. Unspent points give no Guild credit."),
+        GuildMeasure.MajorNodes => ("major nodes", "Unlock four minor nodes in one constellation to earn a major point there. Only spending the point on a major node counts."),
         GuildMeasure.CombatLoot => ("items", "Only combat loot counts. Each item in a stack gives credit, even if you later use or sell it."),
         GuildMeasure.Value => ("GP", $"Earn the base sale value of items gained through {skill}. Keep the items. Coins earned directly give no credit."),
         GuildMeasure.Preserved => ("ingredients", "Preserving ingredients gives credit for the recipe’s base quantities. Buying or gathering them gives none."),

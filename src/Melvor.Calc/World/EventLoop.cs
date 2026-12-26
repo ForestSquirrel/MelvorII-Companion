@@ -24,6 +24,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public PrayerUsage Prayer { get; init; }
     /// <summary>Expected credit earned towards the named skilling task during this stretch.</summary>
     public double? TaskProgress { get; init; }
+    public StudyKnowledge? Knowledge { get; init; }
     public IReadOnlyDictionary<string, double>? TechniqueCredit { get; init; }
     public SlayerGain? Slayer { get; init; }
     public double DeathsPerHour { get; init; }
@@ -92,6 +93,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                     FightXp = a.FightXp is { } xp && s.FightXp is { } more ? Plus(xp, more) : a.FightXp,
                     FightProgress = a.FightProgress + s.FightProgress,
                     TaskProgress = a.TaskProgress + s.TaskProgress,
+                    Knowledge = a.Knowledge is { } before && s.Knowledge is { } after ? new(before.From, after.To) : null,
                     TechniqueCredit = a.TechniqueCredit is { } credit && s.TechniqueCredit is { } other ? Plus(credit, other) : a.TechniqueCredit,
                     Slayer = a.Slayer is { } x && s.Slayer is { } y
                         ? new SlayerGain(x.PaidKills + y.PaidKills, x.Xp + y.Xp, x.Coins + y.Coins, Plus(x.Progress, y.Progress)) : a.Slayer ?? s.Slayer,

@@ -49,7 +49,8 @@ export function SkillTaskHint({ task, chosen, error, loading, count }: {
   task?: WorldSkillTask; chosen?: string; error?: string; loading: boolean; count?: number;
 }) {
   const remaining = task ? task.max - task.progress : 0;
-  const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : task?.combatItem ? "item" : task?.equipItem ? "equip action" : "";
+  const unit = task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : task?.combatItem ? "item" : task?.equipItem ? "equip action"
+    : task?.nodeTask ? task.unit.slice(0, -1) : "";
   return (
     <div aria-live="polite">
       <p className="planner-hint">

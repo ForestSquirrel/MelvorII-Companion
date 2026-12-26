@@ -123,7 +123,9 @@ export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProduct
   const techniques = step.techniqueCredit;
   const credit = step.taskProgress != null && step.taskProgress > 0
     ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : taskUnit ?? "credit"}` : "";
-  const label = `${step.main ? "Goal" : "Supplies"} · ${formatNumber(step.actions)} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
+  const label = step.knowledge
+    ? `${formatNumber(step.actions)} ${step.actions === 1 ? "study" : "studies"} · Knowledge ${formatNumber(Math.floor(step.knowledge.from))} → ${formatNumber(Math.floor(step.knowledge.to))}`
+    : `${step.main ? "Goal" : "Supplies"} · ${formatNumber(step.actions)} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
   if (!techniques?.length && !rolled && !step.products.length && !step.supplies.length) return <div className="planner-hint">{label}</div>;

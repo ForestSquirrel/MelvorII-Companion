@@ -293,6 +293,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public ActionProgress? Actions { get; private set; }
     private GuildEquipment? Equip => (goal as ProductGoal)?.Equip;
     public bool ReadyToEquip => _base is { } current && Equip is { } task && !task.Complete(current.World) && task.Ready(current.World);
+    public bool ReadyToUnlock => goal is NodeGoal && !Complete && _run?.InitialAction() is ActionTaken;
     public double? GuildDone => _base is not { } current ? null : Equip is { } task
         ? task.Complete(current.World) ? 1 : 0 : goal.Work?.Read(current.World);
     public double? ProductDone => goal is ProductGoal p && _base is { } current
@@ -370,7 +371,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     public SyncReport Start(Observation first)
     {
         Begin(first);
-        if (goal is SlayerGoal) Replay();
+        if (goal is SlayerGoal or NodeGoal) Replay();
         else
         {
             var s = Solve(first.World);
@@ -380,10 +381,12 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     }
 
     /// <summary>Starts from a plan already searched from <paramref name="first"/> (no second search).</summary>
-    public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps, BranchTree? tree = null, SlayerForecast? forecast = null)
+    public SyncReport Adopt(Observation first, IReadOnlyList<SearchStep> steps, BranchTree? tree = null, SlayerForecast? forecast = null,
+        WorldRun? nodePlan = null)
     {
         Begin(first);
-        if (goal is SlayerGoal && forecast is not null)
+        if (goal is NodeGoal && nodePlan is not null) _run = nodePlan;
+        else if (goal is SlayerGoal && forecast is not null)
         {
             Forecast = forecast;
             _run = forecast.Example;
@@ -587,6 +590,21 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             _run = new WorldRun(w, w, [], [], true, 0);
             Forecast = null;
             return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), Next(), false, false, null, 0);
+        }
+
+        // Studies can run past a point before the player spends it. Neither
+        // elapsed time nor the example unlocks in the forecast decide credit.
+        if (goal is NodeGoal)
+        {
+            string? previousNext = Next();
+            double gained = goal.Work!.Read(w) - goal.Work.Read(b);
+            if (gained > 0) list.Add(new(InterruptKind.Milestone, dt, $"{gained:N0} more Astrology node{(gained == 1 ? "" : "s")} unlocked"));
+            _base = obs;
+            Replay();
+            string? after = Next();
+            bool change = previousNext != after || gained != 0;
+            return new SyncReport(w.Time, dt, list.OrderBy(i => i.Hours).ThenBy(i => i.Kind).ToList(), after, change, previousNext != after,
+                change ? "Updated the remaining studies from saved knowledge and unlocked nodes." : null, PlanHours);
         }
 
         // The activity against the plan's.
@@ -870,6 +888,11 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private void Replay()
     {
         var w = _base!.World;
+        if (goal is NodeGoal nodes)
+        {
+            _run = nodes.Plan(w);
+            return;
+        }
         if (goal is SlayerGoal slayer)
         {
             if (_o.SlayerPools is { } pools)
@@ -1003,6 +1026,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (_run is null) return null;
         if (Complete) return "done";
         if (ReadyToEquip) return Equip!.Instruction(_base!.World);
+        if (goal is NodeGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;
         switch (_run.InitialAction())
         {
             case Converted c: return c.Description();

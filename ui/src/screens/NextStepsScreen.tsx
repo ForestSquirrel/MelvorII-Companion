@@ -31,6 +31,13 @@ const BUSY = [
 ] as const;
 
 const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : h <= 0 ? "0" : h < 1 / 60 ? `${Math.max(1, Math.round(h * 3600))} s` : formatHours(h));
+// Several points may be only a few studies apart, even hours into the plan.
+function elapsedStudyTime(hours: number) {
+  const seconds = Math.round(hours * 3600);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${Math.floor(seconds / 3600)}:${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
+}
+
 const chance = (p: number) => {
   if (p > 0 && p < 0.001) return "<0.1%";
   if (p > 0.999 && p < 1) return ">99.9%";
@@ -248,9 +255,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const goalLevel = target ?? Math.min(120, level + 1);
   const training = mode === "goal" && [skill, ...then.map((g) => g.skill)].some((k) => skills.value?.some((s) => s.key === k && s.combat));
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
+  const nodeTask = mode === "skilltask" && !!skillTask?.nodeTask;
   const findItem = mode === "item" || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
-    : findItem || mode === "actions" || (mode === "skilltask" && skillGroup === "skilltask") || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
+    : findItem || mode === "actions" || (mode === "skilltask" && skillGroup === "skilltask" && !nodeTask) || (mode === "goal" && [skill, ...then.map((g) => g.skill)].some(skillingKey));
   const prayerLevel = mode === "goal" ? [skill, ...then.map((g) => g.skill)].includes("prayer")
     : mode === "advance" ? goals?.some((g) => g.skill === "prayer")
     : mode === "skilltask" && skillTask?.key === "prayer" && skillTask.unit === "levels";
@@ -285,7 +293,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       case "task": req = { mode, taskId, ...other, ...options }; break;
       case "skilltask":
         if (!skillTask || invalidTask) return;
-        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...options };
+        req = { mode, taskId: skillTask.id, ...(chooseMaster ? { masterId } : {}), ...(!nodeTask && options) };
         break;
       case "kills": req = { mode, ...requestFight(primary), ...other, ...options }; break;
       case "drops": req = { mode, item, quantity, ...options }; break;
@@ -320,7 +328,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {(mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
+        {!nodeTask && (mode === "goal" || mode === "item" || mode === "skilltask" || (skilling && !free && (fight || mode === "actions")) || mode === "slayer" || mode === "drops") && (
           <label className="field field--inline" data-help="next.luck">
             <span className="field-label">Times quoted</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
@@ -501,10 +509,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
               Start from scratch
             </label>
           )}
-          <label className="toggle" data-help="next.free">
-            <input type="checkbox" checked={free} onChange={(e) => setFree(e.target.checked)} />
-            Inputs are free
-          </label>
+          {!nodeTask && (
+            <label className="toggle" data-help="next.free">
+              <input type="checkbox" checked={free} onChange={(e) => setFree(e.target.checked)} />
+              Inputs are free
+            </label>
+          )}
           {skilling && (!free || findItem) && (
             <label className="toggle" data-help="next.combatSuppliers">
               <input type="checkbox" checked={fight} onChange={(e) => setFight(e.target.checked)} />
@@ -784,6 +794,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
   const skillTask = result.production?.guild;
+  const elapsed = skillTask?.nodeTask ? elapsedStudyTime : hrs;
   const directLoot = result.mode === "drops" || !!skillTask?.combatItem;
   const loot = directLoot || result.stretches.some((s) => s.loot);
   const outlook = result.lootForecast;
@@ -842,7 +853,13 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           </h3>
         </div>
         {skillTask && <SkillTaskSummary task={skillTask} />}
-        {result.production && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
+        {skillTask?.nodeTask && !alreadyDone && result.reached && (
+          <p className="planner-hint" data-help="next.astrologyNodes">
+            Study without consumables. At each unlock, choose any eligible node of that type in the named constellation.
+            Following updates from the nodes you actually unlock.
+          </p>
+        )}
+        {result.production && !skillTask?.nodeTask && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
           {request.freeInputs && "Inputs are free. "}
@@ -912,6 +929,8 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <div className="next-do-sub">
                 {result.next.kind !== "run"
                   ? result.next.until
+                  : skillTask?.nodeTask && result.stretches[0]?.production
+                  ? `${formatNumber(result.stretches[0].production.actions)} ${result.stretches[0].production.actions === 1 ? "study" : "studies"} · ${elapsedStudyTime(result.next.untilHours)}, until ${result.next.until}`
                   : `${responses.length ? "up to" : combat || loot || training ? "about" : "for"} ${hrs(result.next.untilHours)}, until ${result.next.until}`}
               </div>
             ) : null}
@@ -931,6 +950,15 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <Kpi k="Reached" v={slayer.reachedChance == null ? "—" : chance(slayer.reachedChance)}
                 sub={slayer.samples === 0 ? "forecast incomplete" : slayer.samples > 1 ? `${slayer.samples} sampled routes` : "with current access"} />
             </>
+          ) : skillTask?.nodeTask ? (
+            <>
+              <Kpi k="Study time" v={result.bestHours === 0 ? "None needed" : hrs(result.bestHours)}
+                sub={alreadyDone ? "already reached" : !result.reached ? "out of reach" : "including level requirements"} />
+              <Kpi k="Studies" v={result.reached ? formatNumber(result.stretches.reduce((n, s) => n + (s.production?.actions ?? 0), 0)) : "—"}
+                sub="whole actions" />
+              <Kpi k="Points to spend" v={result.reached ? formatNumber(result.stretches.filter((s) => s.kind === "get").length) : "—"}
+                sub="including prerequisite nodes" />
+            </>
           ) : goal ? (
             <>
               <Kpi k="This plan" v={result.bestHours === 0 && result.production ? "No time needed" : hrs(result.bestHours)}
@@ -944,7 +972,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
               <Kpi k={battleGoals ? "Default plan" : "Today's pick"} v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
-          {!slayer && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
+          {!slayer && !skillTask?.nodeTask && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
         </div>
         {slayer && !alreadyDone && <SlayerOutlook plan={slayer} duration={hrs} />}
         {pair && result.reached && !alreadyDone && (
@@ -1028,6 +1056,9 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
           <div className="planner-card-head">
             <h3>{byLuck || (outlook && outlook.samples > 1) || (slayer && slayer.samples !== 1) ? "One possible timeline" : "The plan"}</h3>
           </div>
+          {skillTask?.nodeTask && <p className="planner-hint" data-help="next.astrologyNodes">
+            Elapsed time in hours, minutes and seconds. Spend each point before continuing.
+          </p>}
           {slayer && slayer.samples > 1 && <p className="planner-hint">This example spans {hrs(slayer.exampleHours)}. Check the actual enemy and loadout after each draw.</p>}
           {slayer?.moreSteps && <p className="planner-hint">Showing the first {result.stretches.length} steps. Totals include all simulated steps.</p>}
           {byLuck && !outlook ? <p className="planner-hint">The estimate above includes all modeled outcomes. This table shows one route through them.</p> : null}
@@ -1049,10 +1080,12 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
             <tbody>
               {result.stretches.map((s, i) => (
                 <tr key={i} className={s.online ? undefined : "next-away"}>
-                  <td className="num">{hrs(s.from)}</td>
-                  <td className="num">{s.kind === "get" || s.kind === "equip" ? "" : hrs(s.to)}</td>
+                  <td className="num">{elapsed(s.from)}</td>
+                  <td className="num">{s.kind === "get" || s.kind === "equip" ? "" : elapsed(s.to)}</td>
                   <td>
-                    {s.kind === "equip" ? <strong data-help="next.equipment">{s.name}</strong> : s.kind === "idle" ? "nothing (stalled)" : s.name}
+                    {s.kind === "equip" ? <strong data-help="next.equipment">{s.name}</strong>
+                      : skillTask?.nodeTask && s.kind === "get" ? <strong data-help="next.astrologyNodes">{s.name?.replace(/^unlock /, "Unlock ")}</strong>
+                      : s.kind === "idle" ? "nothing (stalled)" : s.name}
                     {s.online ? "" : " · away"}
                     {s.meal?.food && (!s.production || s.meal.keepOne) && <div className="planner-hint" data-help="next.skillFood">
                       {s.meal.keepOne ? "Keep one" : `About ${fightAmount(s.meal.quantity)} ×`} {s.meal.food.name}
@@ -1072,7 +1105,7 @@ function PlanView({ request, result, since, saved }: { request: WorldPlanRequest
         </section>
       ) : null}
 
-      {goal && !slayer && !alreadyDone ? (
+      {goal && !slayer && !skillTask?.nodeTask && !alreadyDone ? (
         <div className="next-columns">
           <div data-help="next.bestWays">
             <AltTable title="Best ways" alts={result.bestWays} empty="No other activity moves this goal." />
@@ -1265,6 +1298,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         : `${track.skillName} to ${track.referenceLevel ?? track.targetLevel}`;
   const waiting = track.status === "needs assignments";
   const status = track.status === "ready to equip" ? "Waiting for the Guild to record the equip action"
+    : track.status === "ready to unlock" ? "Spend an available point in Astrology"
     : waiting ? "More Slayer assignments needed for a finish time"
     : track.status === "ahead"
       ? `Ahead by ${hrs(track.aheadHours)}`

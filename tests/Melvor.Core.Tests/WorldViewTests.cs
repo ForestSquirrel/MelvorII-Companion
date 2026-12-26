@@ -912,4 +912,113 @@ public class WorldViewTests(ITestOutputHelper output)
         }
         finally { File.Delete(path); }
     }
+
+    [GameDataFact]
+    public void Following_the_Astrology_Guild_waits_for_the_saved_unlock_even_when_the_study_time_is_zero()
+    {
+        const string id = "MelvorBase:AstrologyTask19";
+        var character = Guid.NewGuid();
+        var start = DateTime.UnixEpoch.AddYears(55);
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, ConstellationNodes saved)
+        {
+            var time = start.AddHours(hour);
+            File.WriteAllBytes(path, FormatTests.SyntheticAstrology(character, time, saved));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, new([], [], 11.5));
+            var (w, _) = Setup(out var planner, source: watch);
+            var entry = Assert.Single(w.SkillTasks(), t => t.Id == id);
+            Assert.True(entry.NodeTask);
+            Assert.Equal("Unlock 1 major node in Deedree", entry.Label);
+            Assert.Null(entry.Unavailable);
+            Assert.Equal(0, entry.Progress);
+            Assert.Equal("major nodes", entry.Unit);
+            Assert.Single(planner.MasteryTask(id)!.Goals, g => g.Text is not null);
+            var req = new WorldPlanRequestDto("skilltask", TaskId: id);
+            var plan = Wait(w, w.Start(req));
+            Assert.True(plan.Tracking);
+            Assert.True(plan.Reached);
+            Assert.Null(plan.BaselineHours);
+            Assert.Equal("Study Deedree", plan.Next!.What);
+            Assert.Equal("you have a point to spend", plan.Next.Until);
+            Assert.Equal(plan.Next.UntilHours, plan.Stretches.First().To, 8);
+            Assert.Equal(5, plan.Stretches.Count(s => s.Kind == "get"));
+            Assert.Contains("major", plan.Stretches.Last().Name);
+            Assert.Equal(1, plan.Stretches.First().Production!.Actions);
+            Assert.Equal(11.5, plan.Stretches.First().Production!.Knowledge!.From);
+            Assert.Equal(plan.BestHours, w.Track().PlanHours);
+
+            Load(1, new(["D1", "C1"], [], 300));
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(10)));
+            var held = w.Track();
+            Assert.Equal("ready to unlock", held.Status);
+            Assert.StartsWith("unlock a minor", held.Next);
+            Assert.Equal(0, held.PlanHours);
+            Assert.Equal(0, held.Production!.Done);
+            var ready = Wait(w, w.Start(req with { FreeInputs = true, CombatSuppliers = true }));
+            Assert.True(ready.Tracking);
+            Assert.Equal(0, ready.BestHours);
+            Assert.Equal("unlock", ready.Next!.Kind);
+            Assert.Equal(3, ready.Stretches.Count);
+            Assert.All(ready.Stretches, s => Assert.Equal("get", s.Kind));
+            Assert.Equal($"unlock {ready.Next.What}", w.Track().Next);
+            var previous = w.Track();
+            var blocked = Wait(w, w.Start(req with { TaskId = "MelvorBase:AstrologyTask26" }));
+            Assert.False(blocked.Tracking);
+            Assert.Contains("Woodcutting 80", blocked.OutOfReach);
+            Assert.Equal(previous, w.Track());
+
+            string[] minor = ["D1", "C1", "B1", "A1"];
+            Load(2, new(minor, [], 300));
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(10)));
+            Assert.StartsWith("unlock a major", w.Track().Next);
+            Assert.Equal(0, w.Track().Production!.Done);
+            Load(3, new(minor, ["Major3"], 300));
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 2, TimeSpan.FromSeconds(10)));
+            Assert.Equal("complete", w.Track().Status);
+            Assert.Equal(1, w.Track().Production!.Guild!.Progress);
+            Assert.DoesNotContain(w.SkillTasks(), t => t.Id == id);
+            var complete = Wait(w, w.Start(req));
+            Assert.True(complete.Reached);
+            Assert.False(complete.Tracking);
+            Assert.Equal("done", complete.Next!.Kind);
+            Assert.Equal(2, w.Track().Saves);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void A_blocked_Arena_order_quotes_the_full_batch_even_if_the_wallet_can_buy_some_tickets()
+    {
+        const string ticket = "MelvorBase:ArenaEntryTicket", gp = "MelvorBase:GoldPieces";
+        const string id = "MelvorBase:AgilityTask56";
+        foreach (int balance in new[] { 749, 2_400 })
+        {
+            var save = FormatTests.SyntheticSave(version: 34,
+                wallet: new Dictionary<string, long> { [gp] = balance },
+                bankItems: new Dictionary<string, int> { [ticket] = 3 },
+                extra: new Dictionary<string, (string, byte[])>
+                {
+                    ["MelvorBase:Agility"] = ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(75))),
+                });
+            using var watch = SyntheticPlanner(out _, save);
+            var (w, _) = Setup(out _, source: watch);
+            var request = new WorldPlanRequestDto("skilltask", TaskId: id);
+            var free = Wait(w, w.Start(request with { FreeInputs = true }));
+            Assert.True(free.Reached, free.OutOfReach);
+            var blocked = Wait(w, w.Start(request));
+            Assert.False(blocked.Reached);
+            Assert.False(blocked.Tracking);
+            Assert.Contains("Arena Entry Ticket", blocked.OutOfReach);
+            Assert.Contains("750 Gold Pieces", blocked.OutOfReach);
+            Assert.Contains($"enough for {balance / 750}", blocked.OutOfReach);
+            Assert.Equal(free.BestHours, w.Track().PlanHours);
+        }
+    }
 }

@@ -153,7 +153,7 @@ public abstract class SkillSim
     }
 
     protected double Hours => Tick * TickMs / 3_600_000;
-    protected static long Ticks(double ms) => Math.Max(1, (long)Math.Round(ms / TickMs, MidpointRounding.ToEven));
+    protected internal static long Ticks(double ms) => Math.Max(1, (long)Math.Round(ms / TickMs, MidpointRounding.ToEven));
     protected bool Roll(double chance) => Rng.NextDouble() < chance;
     protected int NextInclusive(int lo, int hi) => hi <= lo ? lo : Rng.Next(lo, hi + 1);
     protected double NextDouble(double lo, double hi) => lo + Rng.NextDouble() * (hi - lo);
