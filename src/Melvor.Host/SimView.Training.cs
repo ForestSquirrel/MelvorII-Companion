@@ -203,11 +203,14 @@ internal sealed partial class SimView
     }
 
     /// <summary>Owned candidates, open fights and modifiers at a projected combat training decision.</summary>
-    internal TrainingInput TrainingAt(WorldSnapshot world, string entity, PlanLoadoutDto? settings = null)
+    internal TrainingInput TrainingAt(WorldSnapshot world, string entity, PlanLoadoutDto? settings = null) =>
+        TrainingAt(world, [entity], settings);
+
+    internal TrainingInput TrainingAt(WorldSnapshot world, IReadOnlyList<string> skills, PlanLoadoutDto? settings)
     {
         var tasks = world.SlayerTasks.Values.Where(t => t.Progress < t.Length).SlayerTaskEnemies()
             .ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value.Select(t => t.MasterId).ToArray(), StringComparer.Ordinal);
-        return PrepareTraining(PlanTrainRequest([entity], settings, world.State(Data)), tasks, world).Input;
+        return PrepareTraining(PlanTrainRequest(skills, settings, world.State(Data)), tasks, world).Input;
     }
 
     /// <summary>The planner's training search: items you own, locked slots pinned empty, the plan's loadout settings.</summary>

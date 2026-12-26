@@ -264,6 +264,7 @@ public abstract record WorldGoal
     /// <summary>Only the main activity uses the target's search constraints. Suppliers use ordinary rows.</summary>
     public IReadOnlyList<PlanRow> Rows(IWorldRates rates, WorldSnapshot world, string key) => this switch
     {
+        CombatLevelSet set => set.Fights(rates, world),
         Combat c => WorldSlayer.TaskRows(rates, world, c.Target),
         SlayerGoal s => s.Fights(rates, world),
         PairedFights g => g.Fights(rates, world),
@@ -283,6 +284,7 @@ public abstract record WorldGoal
         Xp x => $"xp:{x.Skill}",
         Technique t => $"technique:{t.Id}",
         TechniqueSet => "techniques",
+        CombatLevelSet => "combat levels",
         Stock => "supplies",
         Actions => "actions",
         Combat c => c.Target.Measure,

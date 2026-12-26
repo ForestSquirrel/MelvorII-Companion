@@ -39,13 +39,14 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
   const [technique, setTechnique] = useState<TechniqueChoice>();
   const [names, setNames] = useState<string[]>([]);
   const [scratch, setScratch] = useState(false);
-  const current = skills.find((s) => s.key === skill)?.level ?? 1;
-  const target = level ?? Math.min(VIRTUAL_CAP, current + 1);
+  const levels = [skill, ...training.trainWith ?? []].map(k => skills.find(s => s.key === k)?.level ?? 1);
+  const current = Math.min(...levels);
+  const target = level ?? Math.min(VIRTUAL_CAP, levels[0] + 1);
   const skillName = (key: string) => skills.find((s) => s.key === key)?.name ?? key;
   const describe = ({ step, names }: QueuedGoal) => {
     switch (step.mode) {
       case "note": return "Checklist · " + step.text;
-      case "goal": return skillName(step.skill) + " " + formatLevel(step.targetLevel)
+      case "goal": return [step.skill, ...step.trainWith ?? []].map(skillName).join(" + ") + " " + formatLevel(step.targetLevel)
         + (names.length ? " · " + names.join(" / ") : "") + (step.fromScratch ? " · from scratch" : "");
       case "item": return (step.fromScratch ? "Gain " : "Have ") + formatNumber(step.quantity) + " × " + (lookup(step.item, "Item")?.name ?? step.item);
       case "technique": return `${names[0]} · level ${step.targetLevel}${step.fromScratch && !free ? " · from scratch" : ""}`;
@@ -56,7 +57,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
     if (kind === "note") return note.trim() ? { mode: "note", text: note.trim() } : undefined;
     if (kind === "goal") {
       if (target && validCount(target) && target > current && target <= VIRTUAL_CAP && training.rows?.length !== 0)
-        return { mode: kind, skill, targetLevel: target, rows: training.rows, fromScratch: training.fromScratch };
+        return { mode: kind, skill, targetLevel: target, rows: training.rows, fromScratch: training.fromScratch, trainWith: training.trainWith };
     } else if (kind === "item") {
       if (product.item && product.quantity && validCount(product.quantity))
         return { mode: kind, item: product.item, quantity: product.quantity, fromScratch: scratch };
@@ -110,8 +111,7 @@ export function SequenceEditor({ goals, onChange, skills, free, saveReadAt }: {
           <input className="input next-num" type="number" aria-label="Next target level" data-help="next.target"
             min={Math.min(VIRTUAL_CAP, current + 1)} max={VIRTUAL_CAP} value={target}
             onChange={(e) => setLevel(e.target.value === "" ? "" : Number(e.target.value))} />
-          {skills.some(s => s.key === skill && !s.combat) &&
-            <TrainingInputs skill={skill} saveReadAt={saveReadAt} value={training} onChange={setTraining} next />}
+          <TrainingInputs skill={skill} skills={skills} saveReadAt={saveReadAt} value={training} onChange={setTraining} next />
         </> : kind === "item" ? <ItemInputs value={product} onChange={setProduct} scratch={scratch} next /> :
           kind === "technique" ? <TechniqueInputs value={technique} onChange={setTechnique} saveReadAt={saveReadAt} next /> :
           <ActionInputs value={activity} onChange={(v, n) => { setActivity(v); if (n) setNames(n); }} skills={skills} saveReadAt={saveReadAt} next />}

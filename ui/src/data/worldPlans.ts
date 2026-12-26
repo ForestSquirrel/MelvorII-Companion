@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { LuckLevel, OptimizeCandidate, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
-import { formatNumber } from "../lib/format";
+import { formatLevel, formatNumber } from "../lib/format";
 
 /** The five luck levels in plain words (host WorldView.LuckLabel), most hopeful first. */
 export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = [
@@ -13,6 +13,11 @@ export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = 
 ];
 
 export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
+
+export function groupTitle(choice?: WorldLevelChoice, target?: number) {
+  if (choice?.group?.length && target != null)
+    return choice.group.map(g => `${g.name} ${formatLevel(g.level)}`).join(" + ") + " → " + formatLevel(target);
+}
 
 export function levelSuffix(choice?: WorldLevelChoice) {
   const rows = Object.values(choice?.rows ?? {});
@@ -207,7 +212,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     if (task(saGoal) !== task(sbGoal)) out.push(`The assignment changed from ${task(saGoal)} to ${task(sbGoal)}.`);
     if (saGoal.coins !== sbGoal.coins)
       out.push(`The balance changed from ${formatNumber(saGoal.coins)} to ${formatNumber(sbGoal.coins)} Slayer coins.`);
-  } else if (!differentActions && !techniques && (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel))
+  } else if (!differentActions && !techniques && (ra.skill !== rb.skill || ra.targetLevel !== rb.targetLevel ||
+      (ra.trainWith ?? []).join("|") !== (rb.trainWith ?? []).join("|")))
     out.push(`Goals: ${a.result.skillName ?? "—"} ${ra.targetLevel ?? ""} vs ${b.result.skillName ?? "—"} ${rb.targetLevel ?? ""}.`);
   const fight = (p: NamedPlan) => p.result.combatPair
     ? p.result.combatPair.goals.filter((g) => g.combat).map((g) => g.name).join(" + ")
@@ -292,7 +298,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
         : g.mode === "item" ? [g.mode, g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.mode, g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
         : g.mode === "technique" ? [g.mode, g.technique, g.targetLevel, !!g.fromScratch]
-        : [g.mode, g.skill, g.targetLevel, [...new Set(g.rows)].sort(), !!g.fromScratch]));
+        : [g.mode, g.skill, g.targetLevel, g.trainWith ?? [], [...new Set(g.rows)].sort(), !!g.fromScratch]));
     const one = ids(ra), two = ids(rb);
     const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)
       .filter(i => one[i] !== two[i]).map(i => i + 1);

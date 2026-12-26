@@ -548,8 +548,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (WorldCombat.IsTraining(skillKey))
             foreach (var e in planned.Events)
             {
-                if (e.Event is not LevelUp { ReviewTraining: true } up) continue;
-                if (ExperienceTable.SkillLevel(Value(w.Xp, up.Skill)) < up.Level)
+                if (e.Event is not (LevelUp { ReviewTraining: true } or TrainingTargetReached)) continue;
+                if (e.Event is LevelUp up && ExperienceTable.SkillLevel(Value(w.Xp, up.Skill)) < up.Level ||
+                    e.Event is TrainingTargetReached target && goal is CombatLevelSet group && group.Left(w, target.Skill) > 0)
                 {
                     planTime = Math.Min(planTime, Math.Max(0, e.Hours - 1e-8));
                     break;
@@ -702,12 +703,15 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 if (actual is not null && actual.Row.Prayer.BaseCost < prayer)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt,
                         $"active prayers cost {actual.Row.Prayer.BaseCost} base points and the Guild task requires at least {prayer}"));
-                else if (supply is not null && (WorldCombat.IsTarget(skillKey) || _entity == TrainingObjective.Prayer) && actual?.Row.Prayer.BaseCost > 0)
+                else if (supply is not null && (WorldCombat.IsTarget(skillKey) || _entity == TrainingObjective.Prayer || goal is CombatLevelSet set && set.Skills.Contains(TrainingObjective.Prayer)) && actual?.Row.Prayer.BaseCost > 0)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, "turn off prayers while fighting for Prayer supplies"));
                 else if (actual?.Stance is { } currentStance && requirements.Select(t => t.Stance).FirstOrDefault(s => s is not null && s != currentStance) is { } stance)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStance)} while the Guild task requires {Local(stance)} stance"));
                 else if (styleNow is { } currentStyle && requirements.Select(t => t.Style).FirstOrDefault(s => s is not null && s != currentStyle) is { } style)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"using {Local(currentStyle)} while the Guild task requires {Local(style)} style"));
+                else if (plannedEntity == _entity && goal is CombatLevelSet group && plannedRow is not null &&
+                    group.Pending(b).FirstOrDefault(s => plannedRow.FightXp?.GetValueOrDefault(s) > 0 && actual?.Xp(s) is 0) is { } missed)
+                    list.Add(new Interrupt(InterruptKind.Deviation, dt, $"this loadout earns no {Local(missed)} XP against {plannedRow.Name}"));
                 else if (plannedEntity == _entity && goal is WorldGoal.Xp target && actual?.Xp(target.Skill) is 0)
                     list.Add(new Interrupt(InterruptKind.Deviation, dt, $"this loadout earns no {Local(target.Skill)} XP against {plannedRow!.Name}"));
                 else if (!same)
@@ -734,6 +738,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         {
             string? what = e.Event switch
             {
+                TrainingTargetReached t when goal is CombatLevelSet group && group.Left(w, t.Skill) == 0 => $"{Local(t.Skill)} XP target",
                 LevelUp l when l.Skill == _entity && level >= l.Level => $"level {l.Level}",
                 LevelUp { ReviewTraining: true } l when ExperienceTable.SkillLevel(Value(w.Xp, l.Skill)) >= l.Level =>
                     $"{Local(l.Skill)} level {l.Level}",
@@ -1115,6 +1120,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
         TechniqueSet set => set.RemainingXp(w) <= 0,
+        CombatLevelSet group => group.RemainingXp(w) <= 0,
         WorldGoal.Actions a when _enemy is not null => Count(w) >= a.Count,
         WorldGoal.Actions a => Actions?.Done >= a.Count,
         WorldGoal.Combat c => Count(w) >= c.Total,

@@ -170,6 +170,13 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     public IReadOnlyList<PlanRow> TrainingRows(WorldSnapshot world, string skillKey, string enemy, OptimizerCandidate current) =>
         Allowed(Training.Rows(world, WorldCombat.Entity(skillKey)!, For(null).Foods(), enemy, current));
 
+    public IReadOnlyList<PlanRow> SharedTraining(WorldSnapshot world, string primary, IReadOnlyList<string> pending,
+        string? enemy, OptimizerCandidate? current)
+    {
+        _first ??= world;
+        return Allowed(Training.SharedRows(world, primary, pending, For(null).Foods(), enemy, current));
+    }
+
     public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => Allowed(For(world).TaskRows(world, target));
 
     public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>

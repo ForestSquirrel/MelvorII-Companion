@@ -21,6 +21,8 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public DungeonStep? Dungeon { get; init; }
     /// <summary>XP gained in a fight for loot or a combat target, including every skill the fight trains.</summary>
     public IReadOnlyDictionary<string, double>? FightXp { get; init; }
+    /// <summary>XP at the start of a shared training fight. Merged fights retain the first start.</summary>
+    public IReadOnlyDictionary<string, double>? GroupStartXp { get; init; }
     public double? FightProgress { get; init; }
     public PrayerUsage Prayer { get; init; }
     /// <summary>Expected credit earned towards the named skilling task during this stretch.</summary>
@@ -372,19 +374,24 @@ public static class EventLoop
         {
             WorldGoal.Combat { Target.MinPrayerCost: > 0 } => true,
             WorldGoal.Xp { Skill: TrainingObjective.Prayer } => true,
+            CombatLevelSet group => group.Skills.Contains(TrainingObjective.Prayer) && group.Left(S, TrainingObjective.Prayer) > 0,
             PairedFights pair => pair.Tasks.All(t => t.Target.MinPrayerCost > 0),
             _ => false,
         };
 
         /// <summary>The plan's skill's rows now, a fight's food picked from the bank (or one the plan can make).</summary>
-        private IReadOnlyList<PlanRow> OwnRows(WorldStretch? continuing = null)
+        private IReadOnlyList<PlanRow> OwnRows(WorldStretch? continuing = null, bool alreadyOffline = false)
         {
-            var rows = (Row?.Training ?? continuing?.Training) is { } setup && (Row?.EnemyId ?? continuing?.EnemyId) is { } enemy
-                ? Rates.TrainingRows(S, SkillKey, enemy, setup)
+            var setup = Row?.Training ?? continuing?.Training;
+            var enemy = Row?.EnemyId ?? continuing?.EnemyId;
+            var rows = Goal is CombatLevelSet group ? group.Fights(Rates, S, enemy, setup)
+                : setup is not null && enemy is not null ? Rates.TrainingRows(S, SkillKey, enemy, setup)
                 : Goal.Rows(Rates, S, SkillKey);
+            bool choosing = Online && !alreadyOffline;
+            if (choosing && Goal is CombatLevelSet) rows = [.. rows.Where(r => r.TrainingRate > 0)];
             // A held setup may still be needed to replay an offline fight. When
             // a choice is possible, prefer a surviving setup as the Trainer does.
-            if (Online && rows.Count > 0 && rows[0].Training is not null && rows.Any(r => r.Training is { Run.DeathsPerHour: 0 }) &&
+            if (choosing && rows.Count > 0 && rows[0].Training is not null && rows.Any(r => r.Training is { Run.DeathsPerHour: 0 }) &&
                 rows.Any(r => r.Training is { Run.DeathsPerHour: > 0 }))
                 rows = [.. rows.Where(r => r.Training is not { Run.DeathsPerHour: > 0 })];
             return rows.Any(r => r.Eats is not null) ? rows.Select(Fed).ToList() : rows;
@@ -1222,6 +1229,8 @@ public static class EventLoop
                 hours = Math.Min(hours, (ExperienceTable.XpForLevel(next) - xp) / want.XpPerHour);
             if (Goal is PairedFights tasks)
                 foreach (var (_, left, rate) in tasks.Rates(S, want)) hours = Math.Min(hours, left / rate);
+            if (Goal is CombatLevelSet group)
+                foreach (var (_, limit) in group.Thresholds(S, want)) hours = Math.Min(hours, limit);
             if (Goal is TechniqueSet set && want.Progress is { } progress)
                 foreach (var (id, rate) in progress)
                     if (rate > 0 && set.Targets.GetValueOrDefault(id) - Value(S.Techniques, id) is var left and > 0)
@@ -1249,6 +1258,8 @@ public static class EventLoop
                 c = c with { AmountLeft = Math.Max(0, targetAmount - progress), WholeActions = O.WholeActions };
             }
             else if (O.WholeActions) c = c with { WholeActions = true };
+            if (Goal is CombatLevelSet group)
+                c = c with { TrainingXp = group.ToNextLevel(c.World), TrainingWindowHours = SupplyWindow };
             if (Goal is WorldGoal.Xp target && c.Rows.Count > 0 && c.Rows[0].Training is not null)
             {
                 double xp = Value(c.World.Xp, target.Skill);
@@ -1280,7 +1291,7 @@ public static class EventLoop
             Goal = goal;
             Policy = policy;
             _options = o;
-            _training = goal is WorldGoal.Xp && WorldCombat.IsTraining(skillKey);
+            _training = goal is CombatLevelSet || goal is WorldGoal.Xp && WorldCombat.IsTraining(skillKey);
             _isFree = o.IsFree ?? (_ => false);
             _lanes = o.Lanes.ToDictionary(l => l.Id, StringComparer.Ordinal);
             _passive = o.Passive?.Lanes(start) ?? [];
@@ -1293,7 +1304,7 @@ public static class EventLoop
                 Finished = true;
                 return;
             }
-            _rows = OwnRows(o.TrainingFight);
+            _rows = OwnRows(o.TrainingFight, o.Away is [{ InProgress: not null }, ..]);
             var incumbent = o.TrainingFight is { } training
                 ? _rows.FirstOrDefault(r => r.RowId == training.RowId && r.Variant == training.Variant) : null;
             var first = new Choice(S, 0, skillKey, _rows, incumbent, [], LeavingAt(o, _session, 0));
@@ -1545,6 +1556,13 @@ public static class EventLoop
                         if (tl < cap) due.Add((Until(MoreProgressReader.TechniqueXpFor(tl + 1) - tx, perHour, aph, O, _phase), new TechniqueLevelUp(tid, tl + 1)));
                     }
                     WorldSlayer.Next(S, r, Goal, O, _phase, due);
+                    if (Goal is CombatLevelSet group && r.Skill is null)
+                        foreach (var (skill, hours) in group.Thresholds(S, r))
+                        {
+                            int next = Level(Value(S.Xp, skill)) + 1;
+                            if (next <= ExperienceTable.SkillCap && ExperienceTable.XpForLevel(next) <= group.Total) continue;
+                            due.Add((Until(hours, 1, aph, O, _phase), new TrainingTargetReached(skill)));
+                        }
                     double goalRate = GoalRate(Goal, r, entity, SkillKey, _isFree);
                     if (Goal is PairedFights tasks)
                         foreach (var (task, left, rate) in tasks.Rates(S, r))
@@ -1953,6 +1971,7 @@ public static class EventLoop
         WorldGoal.Xp x => (Value(s.Xp, x.Skill), x.Total),
         WorldGoal.Technique t => (Value(s.Techniques, t.Id), t.Total),
         TechniqueSet set => (0, set.RemainingXp(s)),
+        CombatLevelSet group => (0, group.RemainingXp(s)),
         WorldGoal.Stock batch => (batch.Ready(s) ? 1 : 0, 1),
         WorldGoal.Actions a => (counter, a.Count),
         WorldGoal.Combat c => (counter, c.Target.Need),
@@ -2006,6 +2025,8 @@ public static class EventLoop
         }
         if (row.ActionsPerHour > 0) hours = actions / row.ActionsPerHour;
         double xp0 = Value(s.Xp, entity);
+        var groupStart = stretches is not null && goal is CombatLevelSet group && row.Training is not null
+            ? group.Skills.ToDictionary(id => id, id => Value(s.Xp, id), StringComparer.Ordinal) : null;
         bool discreteSlayer = row.Slayer.Count > 0;
         double xp1 = xp0 + (discreteSlayer && entity == CombatEngine.SlayerEntity ? 0 : row.XpPerHour * hours);
         var xpMap = s.Xp.SetItem(entity, new Flow(xp1, row.XpPerHour));
@@ -2100,7 +2121,7 @@ public static class EventLoop
         stretches.Add(new WorldStretch(rowKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
             row.ActionsPerHour > 0 ? actions : 0, gives!, costs!, online)
         {
-            EnemyId = row.EnemyId, FightXp = fightXp, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
+            EnemyId = row.EnemyId, FightXp = fightXp, GroupStartXp = groupStart, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
             Dungeon = DungeonStep.For(row, goal, combatAdvances),
             ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
@@ -2137,6 +2158,12 @@ public static class EventLoop
                 var f = s.Xp.GetValueOrDefault(lu.Skill);
                 var snapped = s with { Xp = s.Xp.SetItem(lu.Skill, f with { Value = Math.Max(f.Value, edge) }) };
                 return (snapped, session, counter, ImmutableHashSet.Create(WorldInput.Levels), false);
+            }
+            case TrainingTargetReached up when goal is CombatLevelSet group:
+            {
+                var xp = s.Xp.GetValueOrDefault(up.Skill);
+                var actual = xp with { Value = Math.Max(xp.Value, group.Total) };
+                return (s with { Xp = s.Xp.SetItem(up.Skill, actual) }, session, counter, ImmutableHashSet.Create(WorldInput.Xp), false);
             }
             case TechniqueLevelUp tu:
             {

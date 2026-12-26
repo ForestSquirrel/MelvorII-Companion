@@ -181,6 +181,9 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     [System.Text.Json.Serialization.JsonIgnore]
     public OptimizerCandidate? Training { get; init; }
 
+    /// <summary>XP rate to price when another member of a combat group still needs training.</summary>
+    internal double? TrainingRate { get; init; }
+
     /// <summary>The actual loadout's restrictions and measured rates for credit across Guild tasks.</summary>
     public CombatConfig? FightConfig { get; init; }
     internal string? FightFood { get; init; }

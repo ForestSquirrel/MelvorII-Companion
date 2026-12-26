@@ -5,7 +5,7 @@ import { IconPicker } from "../components/IconPicker";
 import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
-import { formatNumber } from "../lib/format";
+import { formatLevel, formatNumber } from "../lib/format";
 import { taskProgress, taskUnit as goalUnit, techniqueGoal, type TechniqueChoice } from "../data/worldPlans";
 
 export function TechniqueInputs({ value, onChange, saveReadAt, next }: {
@@ -55,18 +55,35 @@ export interface ActionChoice {
 }
 
 export interface TrainingChoice {
+  trainWith?: string[];
   rows?: string[];
   names?: string[];
   fromScratch?: boolean;
 }
 
-export function TrainingInputs({ skill, value, onChange, saveReadAt, next }: {
+export function TrainingInputs({ skill, value, onChange, saveReadAt, next, skills }: {
   skill: string;
+  skills: WorldGoalSkill[];
   value: TrainingChoice;
   onChange: (choice: TrainingChoice) => void;
   saveReadAt?: string;
   next?: boolean;
 }) {
+  if (skills.some(s => s.key === skill && s.combat)) {
+    const more = value.trainWith ?? [];
+    return <div className="next-train-with" data-help="next.trainWith" role="group"
+      aria-label={next ? "Additional combat skills for the next goal" : "Additional combat skills"}>
+      <span className="field-label">Also train to this level</span>
+      {skills.filter(s => s.combat && s.key !== skill).map(s =>
+        <label className="toggle" key={s.key}>
+          <input type="checkbox" checked={more.includes(s.key)} onChange={(e) => {
+            const selected = e.target.checked ? [...more, s.key] : more.filter(k => k !== s.key);
+            onChange({ trainWith: selected.length ? selected : undefined });
+          }} />
+          {s.name} ({formatLevel(s.level)})
+        </label>)}
+    </div>;
+  }
   return <>
     <label className="toggle" data-help="next.trainingRows">
       <input type="checkbox" checked={!!value.rows} onChange={(e) =>

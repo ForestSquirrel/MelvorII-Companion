@@ -24,6 +24,10 @@ public interface IWorldRates
     /// <summary>Re-measure the current training setup as well as today's alternatives.</summary>
     IReadOnlyList<PlanRow> TrainingRows(WorldSnapshot world, string skillKey, string enemy, OptimizerCandidate current) => Rows(world, skillKey);
 
+    /// <summary>Training rows with XP attributed to the same primary skill throughout a shared target.</summary>
+    IReadOnlyList<PlanRow> SharedTraining(WorldSnapshot world, string primary, IReadOnlyList<string> pending,
+        string? enemy, OptimizerCandidate? current) => Rows(world, WorldCombat.Key(primary)!);
+
     /// <summary>Fights searched for a particular combat task, including its style and hit threshold.</summary>
     IReadOnlyList<PlanRow> TaskRows(WorldSnapshot world, CombatTarget target) => [];
 

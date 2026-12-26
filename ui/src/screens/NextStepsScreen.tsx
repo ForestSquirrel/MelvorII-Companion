@@ -20,7 +20,7 @@ import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
-import { combatTitle, deletePlan, fightSetup, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
+import { combatTitle, deletePlan, fightSetup, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
 import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
@@ -288,14 +288,16 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const selectedTechnique = techniqueGoal(technique, scratch && !free);
   const then = canList ? queue.map(({ step }) => (step.mode === "actions" || step.mode === "technique") && free ? { ...step, fromScratch: false } : step) : [];
   const onlyNotes = mode === "note" && then.every(g => g.mode === "note");
-  const levels = [...(mode === "goal" ? [skill] : []), ...then.flatMap(g => g.mode === "goal" ? [g.skill] : [])];
+  const firstLevels = [skill, ...trainingChoice.trainWith ?? []];
+  const levels = [...(mode === "goal" ? firstLevels : []), ...then.flatMap(g => g.mode === "goal" ? [g.skill, ...g.trainWith ?? []] : [])];
   const laterItems = then.flatMap(g => g.mode === "item" ? [g.item] : []);
   const job = usePolledJob(ENDPOINTS);
   const [shown, setShown] = useState<{ request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean }>();
   // A saved plan being run again from the current save: the answer is shown with what changed since it was saved.
   const [rerun, setRerun] = useState<NamedPlan>();
-  const level = skills.value?.find((s) => s.key === skill)?.level ?? 1;
-  const goalLevel = target ?? Math.min(VIRTUAL_CAP, level + 1);
+  const currentLevels = firstLevels.map(k => skills.value?.find(s => s.key === k)?.level ?? 1);
+  const level = Math.min(...currentLevels);
+  const goalLevel = target ?? Math.min(VIRTUAL_CAP, currentLevels[0] + 1);
   const atLimit = mode === "goal" && level >= VIRTUAL_CAP && !then.length;
   const training = levels.some((k) => skills.value?.some((s) => s.key === k && s.combat));
   const skillingKey = (key: string) => skills.value?.some((s) => s.key === key && !s.combat);
@@ -369,7 +371,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         let first: Exclude<WorldSequenceGoal, { mode: "note" }>;
         if (mode === "goal") {
           if (invalidTraining) return;
-          first = { mode, skill, targetLevel: goalLevel, rows: trainingChoice.rows, fromScratch: trainingChoice.fromScratch };
+          first = { mode, skill, targetLevel: goalLevel, rows: trainingChoice.rows, fromScratch: trainingChoice.fromScratch, trainWith: trainingChoice.trainWith };
         } else if (mode === "item") {
           if (invalidProduct || !product.item || !product.quantity) return;
           first = { mode, item: product.item, quantity: product.quantity, fromScratch: scratch };
@@ -381,7 +383,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
           first = { mode, ...activity, count: activity.count, fromScratch: scratch && !free };
         }
         if (!then.length) req = { ...first, ...options };
-        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch))
+        else if (mode === "goal" && then.every(g => g.mode === "goal") && then.every(g => !g.rows && !g.fromScratch && !g.trainWith))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
         break;
@@ -553,7 +555,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
                   onChange={(e) => setTarget(Math.max(1, Math.min(VIRTUAL_CAP, Math.floor(Number(e.target.value) || level + 1))))}
                 />
               </label>
-              {skillingKey(skill) && <TrainingInputs skill={skill} saveReadAt={saveReadAt} value={trainingChoice} onChange={setTrainingChoice} />}
+              {skills.value && <TrainingInputs skill={skill} skills={skills.value} saveReadAt={saveReadAt} value={trainingChoice} onChange={setTrainingChoice} />}
             </>
           ) : mode === "item" ? (
             <ItemInputs value={product} onChange={setProduct} scratch={scratch} />
@@ -869,7 +871,7 @@ function planTitle(result: WorldPlanResult): string {
       : p.production ? productTitle(p.production) : `${p.skillName} ${formatLevel(p.targetLevel)}${levelSuffix(p.levelChoice)}`).join(", then ") ?? "Goal list";
     case "goal": return result.parts && result.parts.length > 1
       ? result.parts.map((p) => `${p.skillName} ${formatLevel(p.targetLevel)}${levelSuffix(p.levelChoice)}`).join(", then ")
-      : `${result.skillName} ${formatLevelRange(result.fromLevel, result.targetLevel)}${levelSuffix(result.levelChoice)}`;
+      : groupTitle(result.levelChoice, result.targetLevel) ?? `${result.skillName} ${formatLevelRange(result.fromLevel, result.targetLevel)}${levelSuffix(result.levelChoice)}`;
   }
 }
 
@@ -1279,7 +1281,7 @@ function PlanView({ request, result, since, saved, onItems }: {
                 {p.sharedFor && <strong>Shared step {i + 1} for goals {p.sharedFor.join(", ")} · </strong>}
                 {p.skillIcon ? <img className="planner-step-icon" src={iconUrl(p.skillIcon)} alt="" /> : null}
                 {p.note ? p.note : p.production ? productTitle(p.production, !!p.production.technique) :
-                  <>{p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)}{levelSuffix(p.levelChoice)}</>}
+                  groupTitle(p.levelChoice, p.targetLevel) ?? <>{p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)}{levelSuffix(p.levelChoice)}</>}
                 {p.production?.fromScratch && !p.production.item && " · from scratch"} ·{" "}
                 {p.reached
                   ? p.note ? "manual checklist line" : p.hours === 0
@@ -1576,7 +1578,14 @@ function PlanView({ request, result, since, saved, onItems }: {
                     {s.loot && <FightDetails key={s.rowId} fight={s.loot} changes={gearChanges[i]} />}
                     {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} goals={pairGoals} changes={gearChanges[i]} />}
                   </td>
-                  {slayer ? <SlayerRates step={s} /> : <>
+                  {slayer ? <SlayerRates step={s} /> : s.groupRates?.length ? <>
+                    <td className="next-step-level">{s.groupRates.map(g => <div key={g.skill}>
+                      {g.skill} {g.fromLevel === g.toLevel ? formatLevel(g.fromLevel) : formatLevelRange(g.fromLevel, g.toLevel)}
+                    </div>)}</td>
+                    <td className="num">{s.groupRates.map(g => <div key={g.skill}>
+                      {formatNumber(Math.round(g.xpPerHour))}
+                    </div>)}</td>
+                  </> : <>
                     <td className="next-step-level">{s.production?.techniqueCredit?.length ? "Agility " : s.rowId?.startsWith("enemy:") && "HP "}{s.kind === "get" || s.kind === "equip" || s.kind === "manual" || s.kind === "wait" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
                     <td className="num">{s.kind === "run" ? formatNumber(Math.round(s.xpPerHour)) : ""}</td>
                   </>}
@@ -1748,7 +1757,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
       ? `${track.skillName} · ${formatNumber(track.killsDone ?? 0)} / ${formatNumber(track.targetKills)} kills`
       : track.targetDrops != null
         ? `${track.skillName} · ${formatNumber(track.dropsDone ?? 0)} / ${formatNumber(track.targetDrops)} collected in combat`
-        : `${track.skillName} to ${formatLevel(track.referenceLevel ?? track.targetLevel)}${levelSuffix(track.levelChoice)}`;
+        : groupTitle(track.levelChoice, track.targetLevel) ?? `${track.skillName} to ${formatLevel(track.referenceLevel ?? track.targetLevel)}${levelSuffix(track.levelChoice)}`;
   const waiting = track.status === "needs assignments";
   const needsSource = track.status === "waiting for source";
   const status = track.noteId ? "Waiting for you to mark this line done"
@@ -1804,6 +1813,8 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
                 {g.note ? <>{g.note}{complete || i + 1 < list.position ? " · done" : active ? " · now" : ""}</> : g.production ? <>
                   {productTitle(g.production, active || !!g.production.technique)}
                   {g.skipped ? " · no longer needed" : complete || i + 1 < list.position ? " · reached" : active ? " · now" : ""}
+                </> : g.levelChoice?.group ? <>
+                  {groupTitle(g.levelChoice, g.targetLevel)}{g.level >= g.targetLevel ? " · reached" : active ? " · now" : ""}
                 </> : <>{g.skillName} {g.level >= g.targetLevel
                   ? <>{formatLevel(g.targetLevel)} · reached{g.level > g.targetLevel && ` (now ${formatLevel(g.level)})`}</>
                   : <>{formatLevelRange(g.level, g.targetLevel)}{active && " · now"}</>}{levelSuffix(g.levelChoice)}</>}

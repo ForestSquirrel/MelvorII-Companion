@@ -144,8 +144,11 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
     private readonly Dictionary<(string Entity, string State, string Copies), Preparation> _prepared = [];
     internal sealed record Preparation(TrainingInput Input, string Gear, string Access, int Level, string Key);
 
-    internal Preparation Prepare(WorldSnapshot w, string entity)
+    internal Preparation Prepare(WorldSnapshot w, string entity) => Prepare(w, [entity]);
+
+    private Preparation Prepare(WorldSnapshot w, IReadOnlyList<string> skills)
     {
+        string objective = string.Join("+", skills);
         // Only equipment and toolbelt items can appear in the optimizer's owned
         // slots. Include whole copies of each. A second ring may fill another slot.
         _equipment ??= data.OfType("Item").Where(item =>
@@ -157,32 +160,34 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         foreach (var (id, flow) in projected.Bank)
             if (flow.Value >= 1 && _equipment.TryGetValue(id, out int index))
                 copies.Append(index).Append('=').Append((long)flow.Value).Append(';');
-        var signature = (entity, DeclaredInputs.Key(w, PreparationInputs), copies.ToString());
+        var signature = (objective, DeclaredInputs.Key(w, PreparationInputs), copies.ToString());
         if (_prepared.TryGetValue(signature, out var prepared)) return prepared;
 
-        var input = sim.TrainingAt(projected, entity, settings);
+        var input = sim.TrainingAt(projected, skills, settings);
         if (Lists.Banned.Count > 0) input = input with { Template = CombatOptimizer.Without(input.Template, Lists.Banned) };
         // A list's Slayer leg can exhaust every known assignment. Simulate all its
         // distinct enemies once to avoid another full search for each permutation.
-        if (entity == TrainingObjective.Slayer) input = input with { Simulate = input.Targets.Count };
+        if (skills.Contains(TrainingObjective.Slayer)) input = input with { Simulate = input.Targets.Count };
         string gear = GearKey(input, projected);
         string access = gear + "|" + string.Join(";", input.Targets.Select(t => FightKey(input, t)));
-        int level = projected.State(data).Level(entity);
+        var state = projected.State(data);
+        int level = skills.Min(s => state.Level(s));
         string levels = DeclaredInputs.Key(w, [WorldInput.Levels]);
         if (_prepared.Count >= 24) _prepared.Remove(_prepared.Keys.First());
-        return _prepared[signature] = new Preparation(input, gear, access, level, $"{entity}|{access}|{levels}");
+        return _prepared[signature] = new Preparation(input, gear, access, level, $"{objective}|{access}|{levels}");
     }
 
     internal IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string entity, IReadOnlyList<PlanFood> foods,
-        string? enemy = null, OptimizerCandidate? current = null)
+        string? enemy = null, OptimizerCandidate? current = null, IReadOnlyList<string>? together = null)
     {
         Cancellation.ThrowIfCancellationRequested();
-        var (input, gear, access, level, key) = Prepare(w, entity);
+        var (input, gear, access, level, key) = together is null ? Prepare(w, entity) : Prepare(w, together);
+        string objective = together is null ? entity : string.Join("+", together);
         if (input.Targets.Count == 0) return [];
-        if (!_studies.TryGetValue(entity, out var study))
+        if (!_studies.TryGetValue(objective, out var study))
         {
             var first = FindAll(input, key);
-            _studies[entity] = study = new Study(level, gear, access, first,
+            _studies[objective] = study = new Study(level, gear, access, first,
                 input.Targets.ToDictionary(t => t.Enemy.Id, t => FightKey(input, t), StringComparer.Ordinal));
             _measured[key] = new Measurement(first);
             if (!FreeInputs && first.Count > 0) study.OpeningStock = Stocked(_measured[key], first[0]);
@@ -200,7 +205,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
                 {
                     // Every Slayer target already got its own search. Completing an unrelated
                     // assignment does not change this target's modifiers or equipment choices.
-                    if (entity == TrainingObjective.Slayer && gear == study.Gear && level / 5 == study.Level / 5 &&
+                    if (input.Objective.Skills.Contains(TrainingObjective.Slayer) && gear == study.Gear && level / 5 == study.Level / 5 &&
                         study.Targets.GetValueOrDefault(leader.Enemy.Id) == FightKey(input, leader)) continue;
                     replay.AddRange(Optimize(decision, leader));
                 }
@@ -242,7 +247,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
             // than it gains in combat. Re-simulate the leaders with prayers disabled,
             // including the change in incoming damage and ammo use. Prayer XP itself
             // requires an active prayer.
-            if (entity != TrainingObjective.Prayer)
+            if (!input.Objective.Skills.Contains(TrainingObjective.Prayer))
             {
                 WithoutPrayers(best);
                 if (stocked is not null) WithoutPrayers(stocked);
@@ -281,7 +286,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         {
             string fight = FightKey(input, t);
             string name = exclude is null ? fight : fight + "|" + string.Join(",", exclude.Order(StringComparer.Ordinal));
-            return Refresh(m, name, () => FindOne(input, $"{entity}|{fight}", t, exclude));
+            return Refresh(m, name, () => FindOne(input, $"{objective}|{fight}", t, exclude));
         }
 
         // Re-optimize the leaders at five-level boundaries, a new leader or
@@ -314,6 +319,56 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
                 spot = next;
             }
             return null;
+        }
+    }
+
+    private readonly Dictionary<string, IReadOnlyList<string>> _compatible = new(StringComparer.Ordinal);
+
+    // Include the first unfinished skill and as many other targets as a stance
+    // permits. When one finishes, reconsider which skills can now train together.
+    internal IReadOnlyList<string> Compatible(IReadOnlyList<string> pending)
+    {
+        if (pending.Count == 1) return pending;
+        string key = string.Join("+", pending);
+        if (_compatible.TryGetValue(key, out var cached)) return cached;
+        var stances = new TrainingObjective(pending).StanceSkills.ToHashSet(StringComparer.Ordinal);
+        return _compatible[key] = data.OfType("AttackStance").Select(s => TrainingObjective.StanceGains(data, s.Id))
+            .Select(gains => pending.Where(s => !stances.Contains(s) || gains.Contains(s)).ToList())
+            .Where(group => group.Count > 0 && group[0] == pending[0])
+            .MaxBy(group => group.Count) ?? [pending[0]];
+    }
+
+    internal IReadOnlyList<PlanRow> SharedRows(WorldSnapshot w, string primary, IReadOnlyList<string> pending,
+        IReadOnlyList<PlanFood> foods, string? enemy, OptimizerCandidate? current)
+    {
+        string focus = pending[0];
+        var together = Compatible(pending);
+        var rows = Rows(w, focus, foods, enemy, current, together);
+        if (rows.Count == 0 && together.Count > 1)
+            rows = Rows(w, focus, foods, enemy, current);
+        var result = rows.Select(r => Attribute(r, focus)).ToList();
+
+        // A projected stance change cannot happen offline. Replay the old setup
+        // even when it contributes no XP to the new focus. The online policy
+        // will only choose a fight that advances that focus.
+        if (current is not null && enemy is not null &&
+            !result.Any(r => r.EnemyId == enemy && r.Variant == WorldCombat.TrainingSetup(enemy, r.FightArea, current)))
+        {
+            var input = Prepare(w, TrainingObjective.Hitpoints).Input;
+            if (input.Targets.FirstOrDefault(t => t.Enemy.Id == enemy) is { } target &&
+                CombatTrainer.Replay(input, [new TrainingSpot(target, current, null, 0, 0)], Cancellation).FirstOrDefault() is { } held &&
+                WorldCombat.TrainingRow(data, held, TrainingObjective.Hitpoints, foods) is { } previous)
+                result.Add(Attribute(previous, TrainingObjective.Hitpoints));
+        }
+        return result;
+
+        PlanRow Attribute(PlanRow row, string source)
+        {
+            if (source == primary) return row;
+            var side = (row.XpTo ?? new Dictionary<string, double>()).ToDictionary();
+            side.Remove(primary, out double own);
+            side[source] = row.XpPerHour;
+            return row with { RowId = "fight:" + primary, XpPerHour = own, XpTo = side };
         }
     }
 }

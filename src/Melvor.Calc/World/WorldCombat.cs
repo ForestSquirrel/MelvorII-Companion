@@ -192,12 +192,14 @@ public static class WorldCombat
     }
 
     /// <summary>Stable across level changes. A different enemy or any manual setup change starts a new instruction.</summary>
-    public static string TrainingKey(TrainingSpot spot)
+    public static string TrainingKey(TrainingSpot spot) =>
+        TrainingSetup(spot.Target.Enemy.Id, spot.Target.Area?.Id, spot.Best);
+
+    public static string TrainingSetup(string enemy, string? area, OptimizerCandidate gear)
     {
         static string Slots(IReadOnlyDictionary<string, string> slots) =>
             string.Join(",", slots.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value));
-        var gear = spot.Best;
-        return string.Join("|", spot.Target.Enemy.Id, spot.Target.Area?.Id, gear.Stance, gear.Spell, gear.Imbuement,
+        return string.Join("|", enemy, area, gear.Stance, gear.Spell, gear.Imbuement,
             Slots(gear.Equipment), Slots(gear.Toolbelt), string.Join(",", gear.Prayers.Order(StringComparer.Ordinal)));
     }
 

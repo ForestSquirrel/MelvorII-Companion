@@ -717,4 +717,138 @@ public class WorldTrainingTests
             new WorldPlanRequestDto("item", Loadout: settings), new WorldPlanRequestDto("actions", Loadout: settings) })
             Assert.Throws<InvalidOperationException>(() => WorldView.SearchLoadout(invalid));
     }
+
+    [Fact]
+    public void A_shared_level_counts_each_skill_once_and_stops_at_the_last_target()
+    {
+        var before = Fight(side: LevelTwo / 2);
+        var after = Fight(Crossbow, speed: 0, side: LevelTwo * 2);
+        var rates = new Rates(w => w.Xp[Ranged].Value < LevelTwo ? [before] : [before, after]);
+        var goal = new CombatLevelSet([Ranged, Hp], LevelTwo);
+        var run = EventLoop.Run(Start, rates, "ranged", goal, new RunnablePolicy());
+        Assert.True(run.Reached);
+        Assert.Equal(1.25, run.Hours, 8);
+        Assert.Equal([Bow, Crossbow], run.Merged().Select(s => s.Variant));
+        Assert.Single(run.Events, e => e.Event is GoalReached);
+        foreach (var skill in goal.Skills)
+        {
+            Assert.Equal(LevelTwo, run.End.Xp[skill].Value, 8);
+            Assert.Equal(LevelTwo, run.Stretches.Sum(s => s.FightXp!.GetValueOrDefault(skill)), 8);
+        }
+        // Remaining on the first stance until return still earns both kinds of XP.
+        var offline = EventLoop.Run(Start, rates, "ranged", goal, new RunnablePolicy(),
+            new LoopOptions { Away = [new AwayPeriod(0, 1.5)] });
+        Assert.True(offline.Reached);
+        Assert.All(offline.Stretches.Where(s => !s.Online && s.Running), s => Assert.Equal(Bow, s.Variant));
+        Assert.Equal(1.625, offline.Hours, 8);
+        Assert.Equal(LevelTwo * 1.5, offline.End.Xp[Ranged].Value, 8);
+        Assert.Equal(LevelTwo, offline.End.Xp[Hp].Value, 8);
+    }
+
+    [Fact]
+    public void Above_the_skill_cap_each_shared_xp_target_still_triggers_a_decision()
+    {
+        double target = ExperienceTable.XpForLevel(103);
+        var start = Start with { Xp = Start.Xp.SetItem(Ranged, new Flow(target - LevelTwo))
+            .SetItem(Hp, new Flow(target - LevelTwo * 2)) };
+        var first = Fight(side: LevelTwo);
+        var rates = new Rates(w => w.Xp[Ranged].Value < target ? [first] : [first, Fight(Crossbow, 0, side: LevelTwo * 2)]);
+        var run = EventLoop.Run(start, rates, "ranged", new CombatLevelSet([Ranged, Hp], target), new RunnablePolicy());
+        Assert.True(run.Reached);
+        Assert.Equal(1.5, run.Hours, 8);
+        Assert.Equal([Ranged, Hp], run.Events.Select(e => e.Event).OfType<TrainingTargetReached>().Select(e => e.Skill));
+        Assert.DoesNotContain(run.Events, e => e.Event is LevelUp);
+        Assert.All(run.Stretches, s => Assert.Equal(ExperienceTable.SkillCap, s.ToLevel));
+        Assert.Equal(target, run.End.Xp[Ranged].Value);
+        Assert.Equal(target, run.End.Xp[Hp].Value);
+    }
+
+    [Theory]
+    [InlineData(0, 3)]
+    [InlineData(1, 2)]
+    public void Meeting_the_shared_Slayer_target_on_a_kill_does_not_finish_the_other_skill(double bonus, int kills)
+    {
+        const string master = "Test:Master", skill = TrainingObjective.Slayer;
+        var reward = new SlayerReward(master, LevelTwo / 2.5, 1, bonus);
+        var task = new SlayerTask(master, Enemy, 50, 0, false, false, []);
+        var w = Start with { Xp = Start.Xp.Add(skill, default), SlayerTasks = Start.SlayerTasks.Add(master, task) };
+        var first = Fight() with { Slayer = [reward], XpTo = new Dictionary<string, double> { [skill] = reward.Xp * 10 * (1 + bonus) } };
+        var rates = new Rates(s => s.Xp[skill].Value < LevelTwo ? [first] : [Fight(Crossbow, 2, "Test:Treant")]);
+        var run = EventLoop.Run(w, rates, "ranged", new CombatLevelSet([Ranged, skill], LevelTwo), new RunnablePolicy());
+        Assert.True(run.Reached);
+        Assert.Equal(kills, run.Merged()[0].Actions, 8);
+        Assert.Equal(kills / 10.0 + (1 - kills / 10.0) / 2, run.Hours, 8);
+        Assert.Equal(kills * reward.Xp * (1 + bonus), run.End.Xp[skill].Value, 8);
+        Assert.Equal(LevelTwo, run.End.Xp[Ranged].Value, 8);
+    }
+
+    [Fact]
+    public void Following_a_group_waits_for_each_saved_skill_even_after_the_forecast()
+    {
+        var rates = new Rates(w => w.Xp[Ranged].Value < LevelTwo ? [Fight(side: LevelTwo)] : [Fight(Crossbow, 0, side: LevelTwo)]);
+        var tracker = new PlanTracker(rates, new AnyUpgrades(), "ranged", new CombatLevelSet([Ranged, Hp], LevelTwo), new RunnablePolicy());
+        Observation Seen(int hour, double ranged, double hp) => new(Start with
+        {
+            Time = Start.Time.AddHours(hour), Xp = Start.Xp.SetItem(Ranged, new Flow(ranged)).SetItem(Hp, new Flow(hp)),
+        }, null, null);
+        tracker.Adopt(Seen(0, 0, 0), []);
+        var changed = tracker.Observe(Seen(3, 10 * LevelTwo, LevelTwo - 1));
+        Assert.False(tracker.Complete);
+        Assert.Equal(1 / LevelTwo, changed.PlanHours, 8);
+        Assert.Equal(Crossbow, tracker.Run!.Stretches[0].Variant);
+        tracker.Observe(Seen(4, 10 * LevelTwo, LevelTwo));
+        Assert.True(tracker.Complete);
+    }
+
+    [Fact]
+    public void Already_offline_keep_the_old_stance_even_if_only_the_next_stance_advances_the_group()
+    {
+        var before = Fight();
+        var after = Fight(Crossbow, speed: 0, side: LevelTwo);
+        var rates = new Rates(_ => [before, after]);
+        var old = EventLoop.Run(Start, rates, "ranged", new WorldGoal.Xp(Ranged, LevelTwo), new RunnablePolicy());
+        var run = EventLoop.Run(old.End, rates, "ranged", new CombatLevelSet([Ranged, Hp], LevelTwo), new RunnablePolicy(),
+            new LoopOptions
+            {
+                TrainingFight = old.Stretches[0],
+                Away = [new AwayPeriod(0, 0.5) { InProgress = (new HoldPolicy(before.RowId, before.Variant), 2) }],
+            });
+        Assert.True(run.Reached);
+        Assert.Equal(1.5, run.Hours, 8);
+        Assert.Equal(1.5 * LevelTwo, run.End.Xp[Ranged].Value, 8);
+        Assert.Equal(LevelTwo, run.End.Xp[Hp].Value, 8);
+        Assert.Equal(Bow, Assert.Single(run.Stretches, s => !s.Online && s.Running).Variant);
+        Assert.Equal(Crossbow, run.Stretches.Last().Variant);
+    }
+
+    [GameDataFact]
+    public void Shared_training_selects_compatible_stances_and_retains_the_original_setup_for_replay()
+    {
+        const string attack = "MelvorBase:Attack", strength = "MelvorBase:Strength", defence = "MelvorBase:Defence";
+        const string slayer = TrainingObjective.Slayer;
+        var lookup = new Lookups(TestEnv.Data, TestEnv.Index);
+        var enemies = new EnemyView(lookup, new ItemView(lookup, null));
+        var sim = new SimView(lookup, null, new CombatView(lookup, enemies, null), enemies);
+        var study = new WorldTraining(sim, TestEnv.Data, new PlanLoadoutDto("none", "none", true), new WorldTraining.Library())
+            { FreeInputs = true };
+        Assert.Equal([attack, strength, Hp], study.Compatible([attack, defence, strength, Hp]));
+        Assert.Equal([defence, Ranged, Hp, slayer], study.Compatible([defence, Ranged, strength, Hp, slayer]));
+        var task = new SlayerTask("MelvorBase:Kuren", "MelvorBase:Golbin", 50, 0, false, false, []);
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().AddRange(WorldCombat.Skills.ToDictionary(s => s.Entity,
+                _ => new Flow(ExperienceTable.XpForLevel(60)))),
+            Bank = Start.Bank.Add("MelvorBase:IronSword", new Flow(1)),
+            SlayerTasks = Start.SlayerTasks.Add(task.MasterId, task),
+        };
+        study.OnSave(world);
+        var first = study.SharedRows(world, attack, [attack, strength, slayer], [], null, null).First();
+        Assert.Equal("MelvorBase:Slash", first.Training!.Stance);
+        Assert.True(first.XpPerHour > 0 && first.XpTo![strength] > 0 && first.XpTo[slayer] > 0);
+        var rows = study.SharedRows(world, attack, [defence, slayer], [], first.EnemyId, first.Training);
+        var block = Assert.Single(rows, r => r.Training!.Stance == "MelvorBase:Block");
+        Assert.Equal(0, block.XpPerHour);
+        Assert.True(block.XpTo![defence] > 0 && block.XpTo[slayer] > 0);
+        Assert.Equal(first.XpPerHour, Assert.Single(rows, r => r.Variant == first.Variant).XpPerHour, 8);
+    }
 }

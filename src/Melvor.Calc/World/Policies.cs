@@ -133,7 +133,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         double bestRate = 0;
         foreach (var r in c.Rows)
         {
-            double output = enemy ? r.FightProgressPerHour ?? r.ActionsPerHour : item is null ? r.XpPerHour : r.Gives.GetValueOrDefault(item);
+            double output = enemy ? r.FightProgressPerHour ?? r.ActionsPerHour : item is null ? r.TrainingRate ?? r.XpPerHour : r.Gives.GetValueOrDefault(item);
             if (!r.Unlocked || !(output > 0)) continue;
             if (EventLoop.MissingPrayer(r, c.World, isFree) && gather?.Invoke(PrayerRules.Points) is null) continue;
             double extra = 0;
@@ -155,7 +155,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             if (rate > bestRate + 1e-12 || (best is null && rate > 0)) { best = r; bestRate = rate; }
         }
         // Nothing needs gathering: today's pick among the ready rows (its tie rules).
-        return !enemy && item is null && best is not null && CanRun(best, c.World, isFree, c.WholeActions)
+        return !enemy && item is null && best is { TrainingRate: null } && CanRun(best, c.World, isFree, c.WholeActions)
             ? Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree, c.WholeActions)).ToList()) : best;
     }
 
@@ -167,12 +167,13 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         PlanRow? best = null, current = null;
         double fastest = double.PositiveInfinity, keep = double.PositiveInfinity;
         double window = c.TrainingWindowHours;
-        double rate = window > 1e-9 ? c.Rows.Where(r => r.Unlocked).Max(r => (double?)r.XpPerHour) ?? 0 : 0;
+        double rate = window > 1e-9 ? c.Rows.Where(r => r.Unlocked).Max(r => r.TrainingRate ?? (double?)r.XpPerHour) ?? 0 : 0;
         foreach (var r in c.Rows)
         {
-            if (!r.Unlocked || !(r.XpPerHour > 0) || r.Training is not { } setup) continue;
+            double speed = r.TrainingRate ?? r.XpPerHour;
+            if (!r.Unlocked || !(speed > 0) || r.Training is not { } setup) continue;
             if (EventLoop.MissingPrayer(r, c.World, isFree) && c.Gather?.Invoke(PrayerRules.Points) is null) continue;
-            double hours = xp / r.XpPerHour, total = hours;
+            double hours = xp / speed, total = hours;
             if (rate > 0)
             {
                 // Charge supplies only for the time available. If the level is still
@@ -181,7 +182,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
                 if (funded < hours)
                 {
                     hours = funded;
-                    total = hours + (xp - hours * r.XpPerHour) / rate;
+                    total = hours + (xp - hours * speed) / rate;
                 }
             }
             foreach (var (item, use) in r.Costs)

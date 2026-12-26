@@ -73,6 +73,8 @@ internal static class WorldSlayer
         {
             SlayerGoal g when g.Measure != SlayerMeasure.Tasks => g.Target - g.Value(w),
             WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } x => x.Total - SlayerGoal.Experience(w),
+            CombatLevelSet group when group.Skills.Contains(CombatEngine.SlayerEntity) && group.Total > SlayerGoal.Experience(w)
+                => group.Total - SlayerGoal.Experience(w),
             _ => double.PositiveInfinity,
         };
         bool coins = goal is SlayerGoal { Measure: SlayerMeasure.Coins };
@@ -82,7 +84,7 @@ internal static class WorldSlayer
         if (goal is WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } || row.Training is not null)
         {
             int current = ExperienceTable.SkillLevel(SlayerGoal.Experience(w));
-            if (current < ExperienceTable.SkillCap && ExperienceTable.XpForLevel(current + 1) - SlayerGoal.Experience(w) is var edge && edge > 0 && edge < gap)
+            if (current < ExperienceTable.SkillCap && ExperienceTable.XpForLevel(current + 1) - SlayerGoal.Experience(w) is var edge && edge > 0 && (edge < gap || edge == gap && goal is CombatLevelSet))
             {
                 level = current + 1;
                 gap = edge;
@@ -134,7 +136,8 @@ internal static class WorldSlayer
                 { HandlerIndex = i, LaterXp = laterXp }));
             laterXp += finalXp?[i] ?? 0;
         }
-        if (gap <= 1e-9) due.Add((hours, level > 0 ? new LevelUp(CombatEngine.SlayerEntity, level, []) : new GoalReached(goal.Name)));
+        if (gap <= 1e-9) due.Add((hours, level > 0 ? new LevelUp(CombatEngine.SlayerEntity, level, [])
+            : goal is CombatLevelSet ? new TrainingTargetReached(CombatEngine.SlayerEntity) : new GoalReached(goal.Name)));
         return hours;
     }
 

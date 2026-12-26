@@ -24,7 +24,7 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
-    bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null)
+    bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
@@ -46,7 +46,19 @@ public sealed record WorldGoalSkillDto(string Key, string Name, string? Icon, in
 public sealed record WorldThenDto(string Skill, int Level);
 
 /// <summary>Explicit training restrictions on a level goal. Empty rows allow every activity.</summary>
-public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<string, string> Rows);
+public sealed record WorldLevelChoiceDto(bool FromScratch, IReadOnlyDictionary<string, string> Rows,
+    IReadOnlyList<WorldGoalSkillDto>? Group = null)
+{
+    internal WorldLevelChoiceDto At(WorldSnapshot w) => Group is null ? this : this with
+    {
+        Group = [.. Group.Select(g => g with
+        {
+            Level = ExperienceTable.LevelFromXp(w.Xp.GetValueOrDefault(WorldCombat.Entity(g.Key)!).Value, Planner.LevelCap),
+        })],
+    };
+
+    internal string? GroupName => Group is null ? null : string.Join(" + ", Group.Select(s => s.Name));
+}
 
 /// <summary>Saved progress on an ordered plan. Position is one-based. Production goals use their own units.</summary>
 public sealed record WorldListProgressDto(int Position, IReadOnlyList<WorldTrackedGoalDto> Goals);
@@ -79,7 +91,11 @@ public sealed record WorldStretchDto(double From, double To, string Kind, string
 {
     // Keep the measured encounter through goal-list assembly. The wire format only carries the result.
     internal WorldStretch? Encounter { get; init; }
+    public IReadOnlyList<WorldTrainingRateDto>? GroupRates { get; init; }
 }
+
+/// <summary>Individual XP earned per hour in one shared training fight.</summary>
+public sealed record WorldTrainingRateDto(string Skill, int FromLevel, int ToLevel, double XpPerHour);
 
 /// <summary>Expected auto-eat use in a skill. KeepOne is an unspent bonus requirement.</summary>
 public sealed record WorldMealDto(string Skill, ObjectRefDto? Food, double Quantity, string? Risk, bool KeepOne);
@@ -349,8 +365,8 @@ internal sealed partial class WorldView
         bool loot = req.AlwaysBestLoadout && (req.CombatSuppliers || mode == "drops" || task?.CombatItem is not null);
         IEnumerable<string> goals = mode switch
         {
-            "goal" => (req.Then ?? []).Select(g => g.Skill).Prepend(req.Skill ?? ""),
-            "sequence" => (req.Sequence ?? []).Where(g => g.Mode == "goal").Select(g => g.Skill!),
+            "goal" => (req.Then ?? []).Select(g => g.Skill).Prepend(req.Skill ?? "").Concat(req.TrainWith ?? []),
+            "sequence" => (req.Sequence ?? []).Where(g => g.Mode == "goal").SelectMany(g => (g.TrainWith ?? []).Prepend(g.Skill!)),
             "advance" => (req.Goals ?? []).Select(g => g.Skill),
             "skilltask" when task is { Combat: true, CombatItem: null, EquipItem: null } => [task.Key],
             "slayer" => ["slayer"],
@@ -428,9 +444,10 @@ internal sealed partial class WorldView
         else if (req.Technique is not null) throw new InvalidOperationException("Choose a technique goal to train a specific Agility technique.");
         if (mode == "goal")
         {
-            ValidateTraining(req.Skill, req.Rows, req.FromScratch);
-            if (req.Rows is not null) req = req with { Rows = req.Rows.ToArray() };
+            ValidateTraining(req.Skill, req.Rows, req.FromScratch, req.TrainWith);
+            req = req with { Rows = req.Rows?.ToArray(), TrainWith = req.TrainWith?.ToArray() };
         }
+        else if (req.TrainWith is not null) throw new InvalidOperationException("Choose a combat level goal to train several skills.");
         if (mode == "sequence" || mode == "goal" && req.Then is { Count: > 0 })
             return StartSequence(save, world, req, selected);
         if (req.MergeShared) throw new InvalidOperationException("Add a second goal to group shared supplies.");
@@ -555,7 +572,7 @@ internal sealed partial class WorldView
 
     public bool Cancel(string id) => _job.Cancel(id);
 
-    private SearchOptions GoalOptions(SearchOptions options, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal.Xp goal)
+    private SearchOptions GoalOptions(SearchOptions options, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal)
     {
         // Even with unlimited action inputs, a gear order can require
         // regular supplies or Agility Marks for the shop.
@@ -605,8 +622,11 @@ internal sealed partial class WorldView
             .OrderByDescending(r => r.Chance).ToList();
     }
 
-    private static void ValidateTraining(string? key, IReadOnlyList<string>? rows, bool scratch)
+    private static void ValidateTraining(string? key, IReadOnlyList<string>? rows, bool scratch, IReadOnlyList<string>? trainWith)
     {
+        if (trainWith is not null && (key is null || !WorldCombat.IsTraining(key) || trainWith.Count == 0 ||
+            trainWith.Any(k => !WorldCombat.IsTraining(k)) || trainWith.Prepend(key).Distinct().Count() != trainWith.Count + 1))
+            throw new InvalidOperationException("Choose distinct combat skills for a shared level target.");
         if (rows is null && !scratch) return;
         if (key is null || !Keys.Contains(key))
             throw new InvalidOperationException("Choose a non-combat skill to select activities or set aside starting stock.");
@@ -616,6 +636,13 @@ internal sealed partial class WorldView
 
     private static WorldLevelChoiceDto? LevelChoice(WorldPlanRequestDto req, WorldSnapshot w, WorldPlanRates rates)
     {
+        if (req.TrainWith is { } others)
+            return new(false, new Dictionary<string, string>(), others.Prepend(req.Skill!).Select(key =>
+            {
+                string entity = WorldCombat.Entity(key)!;
+                int level = ExperienceTable.LevelFromXp(Value(w.Xp, entity), Planner.LevelCap);
+                return new WorldGoalSkillDto(key, Skills.Name(entity), Skills.Icon(entity), level, true);
+            }).ToArray());
         if (req.Rows is null) return req.FromScratch ? new(true, new Dictionary<string, string>()) : null;
         var ids = req.Rows.ToHashSet(StringComparer.Ordinal);
         // A locked or excluded activity is a valid choice. Explain why the
@@ -632,13 +659,14 @@ internal sealed partial class WorldView
     {
         string key = req.Skill!;
         string entity = EntityOf(key)!;
-        int from = ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap);
+        var choice = task is null ? LevelChoice(req, world, rates) : null;
+        int from = choice?.Group?.Min(g => g.Level) ?? ExperienceTable.LevelFromXp(Value(world.Xp, entity), Planner.LevelCap);
         var luck = LuckOf(req.Luck);
         int? target = task?.Work?.Pet is null ? Math.Clamp(req.TargetLevel ?? from + 1, 1, Planner.LevelCap) : null;
-        var choice = task is null ? LevelChoice(req, world, rates) : null;
         var held = choice?.FromScratch == true ? world.Bank : null;
         world = Available(world, held);
-        var goal = task is not null ? (WorldGoal.Xp)task.Goal(world, luck: luck)
+        WorldGoal goal = task is not null ? task.Goal(world, luck: luck)
+            : choice?.Group is { } group ? new CombatLevelSet([.. group.Select(g => WorldCombat.Entity(g.Key)!)], ExperienceTable.XpForLevel(target!.Value))
             : new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target!.Value))
                 { RowIds = req.Rows?.ToHashSet(StringComparer.Ordinal) };
         var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key, goal);
@@ -654,12 +682,12 @@ internal sealed partial class WorldView
         // A list's Slayer leg can spend all known tasks in different orders. Keep its
         // alternative openings to the beam width. Standalone Slayer uses the master search.
         var alts = complete ? [] : HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts,
-            topRows: entity == TrainingObjective.Slayer ? opts.TopRows : 12);
+            topRows: entity == TrainingObjective.Slayer || req.TrainWith?.Contains("slayer") == true ? opts.TopRows : 12);
         int tried = s.Evaluated;
         if (!complete && training)
         {
             tried += alts.Count(a => double.IsFinite(a.Hours));
-            alts = WithGear(alts, rates.Rows(world, key));
+            alts = WithGear(alts, goal.Rows(rates, world, key));
         }
         if (opts.Odds is null) s = HorizonSearch.IncludeAlternatives(s, alts, training ? opts.MinGainHours : 0);
         else
@@ -673,10 +701,18 @@ internal sealed partial class WorldView
         var confidence = reached ? Confidence(s.Tree, luck, best) : null;
 
         string? outOfReach = null;
-        if (target <= from) outOfReach = $"Already level {from}.";
+        if (target <= from) outOfReach = goal is CombatLevelSet ? "All selected skills already reached the target." : $"Already level {from}.";
         else if (s.Tree is { LootIncomplete: true }) outOfReach = LootLimit;
         else if (!reached && s.Tree is { ReachedChance: > 0 } partial)
             outOfReach = $"This plan reaches the goal {partial.ReachedChance:P0} of the time, below the selected {luck.Quantile():P0}.";
+        else if (!reached && goal is CombatLevelSet levels)
+        {
+            var pending = levels.Pending(s.Best.End);
+            double slayerGap = levels.Total - Value(s.Best.End.Xp, TrainingObjective.Slayer);
+            outOfReach = pending.Contains(TrainingObjective.Slayer) && OutOfAssignments(s.Best.End)
+                ? $"The known assignments run out about {Math.Max(1, slayerGap):N0} Slayer XP short of level {target}. Choose Slayer and a master to plan future assignments."
+                : $"No available fight finishes {string.Join(", ", pending.Select(Skills.Name))}. Check equipment and supplies.";
+        }
         else if (!reached && target is { } levelTarget && AssignmentLimit(entity, levelTarget, s.Best) is { } limit) outOfReach = limit;
         else if (!reached && task is not null)
         {
@@ -685,7 +721,7 @@ internal sealed partial class WorldView
             string at = target is null ? $"{Math.Max(0, Value(end.Xp, entity) - Value(world.Xp, entity)):N0} extra {Skills.Name(entity)} XP" : $"level {level}";
             outOfReach = $"Stopped at {at} after {Fmt(s.Best.Hours)}. {Missing(rates.Rows(end, key), s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive)}";
         }
-        else if (!reached && goal.RowIds is not null)
+        else if (!reached && goal is WorldGoal.Xp { RowIds: not null })
         {
             var end = s.Best.End;
             var rows = goal.Rows(rates, end, key);
@@ -702,7 +738,7 @@ internal sealed partial class WorldView
         bool incomplete = s.Tree is { LootIncomplete: true };
         var info = task is null ? null : TaskInfo(task, luck, req.Loadout);
         var detail = LevelMaterials(timeline, goal);
-        var result = new WorldPlanResultDto(task is null ? "goal" : "skilltask", key, Skills.Name(entity), Skills.Icon(entity), from, target, null,
+        var result = new WorldPlanResultDto(task is null ? "goal" : "skilltask", key, choice?.GroupName ?? Skills.Name(entity), Skills.Icon(entity), from, target, null,
             double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
             incomplete ? null : NextOf(timeline, key, production: detail, pet: task?.Info.Pet?.Name),
             incomplete ? [] : Stretches(timeline, key, production: goal), incomplete ? [] : Why(s.Choices),
@@ -714,7 +750,7 @@ internal sealed partial class WorldView
         return new(result, complete ? null : new GoalPath(world, rates, shop, key, goal, target, policy, opts, s, held));
     }
 
-    private static WorldGoal? LevelMaterials(WorldRun timeline, WorldGoal.Xp goal) =>
+    private static WorldGoal? LevelMaterials(WorldRun timeline, WorldGoal goal) =>
         goal.Work is not null || timeline.Stretches.Any(s => s.ForUpgrade is not null)
             || timeline.Events.Any(e => e.Event is Converted { Costs: not null }) ? goal : null;
 
@@ -1206,13 +1242,15 @@ internal sealed partial class WorldView
         }
         // A useful Slayer window can end before the level is attainable. A future
         // assignment will supply the missing information on the next save.
-        if (!t.Tracker.Complete && t.Skill == "slayer" && t.Tracker.Run is { Reached: false } known && OutOfAssignments(known.End))
+        if (!t.Tracker.Complete && t.Tracker.Run is { Reached: false } known && OutOfAssignments(known.End) &&
+            (t.LevelChoice?.Group is null ? t.Skill == "slayer" : t.LevelChoice.At(known.End).Group!.Any(g => g.Key == "slayer" && g.Level < t.Target)))
             status = "needs assignments";
         var slayer = t.Tracker.AssignmentGoal is { } g && t.Tracker.Run is { } run
             ? SlayerStatus(run.Start, g, t.Target, SimView.AssignmentPools(lk.Data, run.Start)) : null;
         string name = t.Production?.Guild is { } taskInfo
             ? taskInfo.Label.StartsWith(taskInfo.Skill.Name + " ", StringComparison.Ordinal) ? taskInfo.Label : taskInfo.Skill.Name + " · " + taskInfo.Label
             : t.Production is { Item: not null } product ? product.Name
+            : t.LevelChoice?.GroupName is { } groupName ? groupName
             : slayer is not null ? SlayerName(slayer)
             : t.PairGoals is { } goals ? CombatPair.Name(goals)
             : t.Tracker.CombatGoal?.GuildTask is { } task ? tasks.Name(task.TaskId)
@@ -1240,7 +1278,7 @@ internal sealed partial class WorldView
             r.Replanned, r.Switched, r.Why, saves, (t.List?.Drift ?? 0) + t.Tracker.Drift.Count, driftLog, t.Tracker.TargetKills, t.Tracker.KillsDone,
             t.Tracker.TargetDrops, t.Tracker.DropsDone)
         {
-            ReferenceLevel = t.ReferenceLevel, LevelChoice = t.LevelChoice,
+            ReferenceLevel = t.ReferenceLevel, LevelChoice = t.LevelChoice?.At(world),
             LevelList = t.List is { Legacy: true } levels ? levels.Progress(world, t.Tracker.Complete, null) : null,
             Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t, world)) : null,
             ReservedBank = Reserved(world),
@@ -1362,6 +1400,7 @@ internal sealed partial class WorldView
             TargetComplete t => $"you finish {tasks.Name(t.GoalId)}",
             TechniqueLevelUp t => $"{lk.Ref("AgilityTechnique", t.Technique).Name} reaches level {t.Level}",
             LevelUp l => $"{Skills.Name(l.Skill)} reaches level {l.Level}",
+            TrainingTargetReached t => $"{Skills.Name(t.Skill)} reaches the XP target",
             InputRunsOut i => $"{ItemName(i.Item)} runs out",
             Converted c when production is ProductGoal p && c.Item == p.Item => $"you can get {ItemName(c.Item)}",
             Converted c => $"you need more {ItemName(c.Item)}",
@@ -1443,6 +1482,22 @@ internal sealed partial class WorldView
         };
     }
 
+    private static List<WorldTrainingRateDto>? GroupRates(WorldStretch step)
+    {
+        if (step.GroupStartXp is null || step.FightXp is null || step.Hours <= 0) return null;
+        var rates = new List<WorldTrainingRateDto>();
+        foreach (var (skill, from) in step.GroupStartXp)
+        {
+            double gained = step.FightXp.GetValueOrDefault(skill);
+            if (!(gained > 0)) continue;
+            // Undo floating point drift when summing stretches that landed exactly on a level.
+            int end = ExperienceTable.LevelFromXp(Math.Round(from + gained, 6), Planner.LevelCap);
+            rates.Add(new WorldTrainingRateDto(Skills.Name(skill), ExperienceTable.LevelFromXp(from, Planner.LevelCap),
+                end, gained / step.Hours));
+        }
+        return rates;
+    }
+
     private List<WorldStretchDto> Stretches(WorldRun run, string key, int limit = int.MaxValue, WorldGoal? production = null)
     {
         // Idle time spent on a purchase's detour says what it gets.
@@ -1475,7 +1530,7 @@ internal sealed partial class WorldView
                 Loot(s), Fight(s), production is null || s.EnemyId is not null ? null : ProductionStep(s, key, production),
                 s.Meal is { } meal ? new WorldMealDto(s.Skill, meal.Item is { } food ? lk.Ref("Item", food) : null,
                     meal.Item is { } id ? s.Costs.GetValueOrDefault(id) : 0, meal.Risk, meal.KeepOne) : null)
-                { Encounter = s.EnemyId is null ? null : s };
+                { Encounter = s.EnemyId is null ? null : s, GroupRates = GroupRates(s) };
             if (s.SupplyItem is not null) return new WorldStretchDto(s.From, s.To, "wait", s.SupplyItem, s.Name, 0, 0, 0, s.Online);
             var got = detours.Where(d => d.Hours < s.To - 1e-9 && d.Hours + d.Item2.Hours > s.From + 1e-9)
                 .Select(d => d.Item2.Instruction).ToList();
