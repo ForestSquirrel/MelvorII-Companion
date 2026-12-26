@@ -51,7 +51,8 @@ public sealed record WorldTrackedGoalDto(string Skill, string SkillName, int Lev
 /// the same start, and why it cannot be reached.
 /// </summary>
 public sealed record WorldPartDto(string Skill, string SkillName, string? SkillIcon, int FromLevel, int TargetLevel, double StartHours,
-    double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null);
+    double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
+    IReadOnlyList<PlanShoppingDto>? Shopping = null);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -62,7 +63,8 @@ public sealed record WorldNextDto(string Kind, string What, double UntilHours, s
 
 /// <summary>A stretch of the plan: run hours, what runs (or a detour / nothing), the levels, XP per hour, online or away.</summary>
 public sealed record WorldStretchDto(double From, double To, string Kind, string? RowId, string? Name, int FromLevel, int ToLevel, double XpPerHour, bool Online,
-    WorldLootDto? Loot = null, WorldFightDto? Fight = null, WorldProductionStepDto? Production = null, WorldMealDto? Meal = null, int? GoalNumber = null);
+    WorldLootDto? Loot = null, WorldFightDto? Fight = null, WorldProductionStepDto? Production = null, WorldMealDto? Meal = null,
+    int? GoalNumber = null, PlanQuantityDto? Outside = null);
 
 /// <summary>Expected auto-eat use in a skill. KeepOne is an unspent bonus requirement.</summary>
 public sealed record WorldMealDto(string Skill, ObjectRefDto? Food, double Quantity, string? Risk, bool KeepOne);
@@ -130,7 +132,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     int? Quantity = null, WorldCombatGoalDto? Combat = null, WorldGuildTaskDto? GuildTask = null, WorldGuildPairDto? GuildPair = null,
     WorldCombatPairDto? CombatPair = null, WorldSlayerPlanDto? Slayer = null, WorldLootForecastDto? LootForecast = null,
     WorldProductionDto? Production = null, IReadOnlyDictionary<string, long>? ReservedBank = null,
-    IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null);
+    IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -147,6 +149,7 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
 {
     public WorldListProgressDto? LevelList { get; init; }
     public WorldListProgressDto? Sequence { get; init; }
+    public IReadOnlyList<PlanShoppingDto>? Shopping { get; init; }
     public IReadOnlyDictionary<string, long>? ReservedBank { get; init; }
     /// <summary>The effective level in an Advance comparison can be partway through a whole level.</summary>
     public double? ReferenceLevel { get; init; }
@@ -431,7 +434,8 @@ internal sealed partial class WorldView
                 : req.Skill is { } skill && WorldCombat.IsTraining(skill) && req.Then?.Any(g => !WorldCombat.IsTraining(g.Skill)) != true;
             var product = skillTask?.Info.CombatItem?.Id ?? (item || manualDrop ? req.Item : null);
             bool excluded = product is not null && req.Blacklist?.Contains(product) == true;
-            if (!excluded && (drops || fight is null && !trainingOnly && req.CombatSuppliers && (!req.FreeInputs || item)))
+            bool outside = item && product is not null && req.Sources?.GetValueOrDefault(product) == Planner.BuySource;
+            if (!excluded && !outside && (drops || fight is null && !trainingOnly && req.CombatSuppliers && (!req.FreeInputs || item)))
                 planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
             var rates = new WorldPlanRates(planner, req.RateSettings(),
                 combatResupply: fight is not null && !req.FreeInputs,
@@ -580,7 +584,8 @@ internal sealed partial class WorldView
             incomplete ? null : NextOf(timeline, key, production: detail, pet: task?.Info.Pet?.Name),
             incomplete ? [] : Stretches(timeline, key, production: goal), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
-            world.Time.ToString("o"), 0, tried, false, LootForecast: LootOutlook(s), Production: info);
+            world.Time.ToString("o"), 0, tried, false, LootForecast: LootOutlook(s), Production: info,
+            Shopping: incomplete ? null : Shopping(timeline, rates));
         if (result.Confidence is { Forked: false } && result.Stretches.Any(x => x.Loot is not null || x.Fight is not null))
             result = result with { Confidence = null };
         return new(result, complete ? null : new GoalPath(world, rates, shop, key, goal, target, policy, opts, s));
@@ -708,7 +713,8 @@ internal sealed partial class WorldView
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, tracking)
             { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drop is null ? null : (int)Math.Ceiling(drop.Quantity),
-                Combat = combat, GuildTask = task, LootForecast = LootOutlook(s), Production = production };
+                Combat = combat, GuildTask = task, LootForecast = LootOutlook(s), Production = production,
+                Shopping = incomplete ? null : Shopping(timeline, rates) };
     }
 
     private WorldPlanResultDto PlanPair(SaveFile save, WorldSnapshot world, WorldPlanRequestDto req, CombatPair pair,
@@ -756,7 +762,8 @@ internal sealed partial class WorldView
             NextOf(best, pair.Key, pair.Goals), Stretches(best, pair.Key), Why(s.Choices), Alts(alternatives, s.BestScore, "row"), [],
             blocked, null, null, null, world.Time.ToString("o"), 0, s.Evaluated, tracking,
             GuildPair: guild is null ? null : new WorldGuildPairDto(guild, plan.CanShare, shared),
-            CombatPair: guild is null ? new WorldCombatPairDto(pair.Goals, plan.CanShare, shared) : null);
+            CombatPair: guild is null ? new WorldCombatPairDto(pair.Goals, plan.CanShare, shared) : null,
+            Shopping: Shopping(best, rates));
     }
 
     public IReadOnlyList<WorldGuildTaskDto> CombatTasks(string? withTaskId = null) => tasks.Unfinished(Now(), withTaskId);
@@ -859,7 +866,8 @@ internal sealed partial class WorldView
             best is null ? null : NextOf(best.Search.Timeline, best.SkillKey, window: hours), best is null ? [] : Stretches(best.Search.Timeline, best.SkillKey), best is null ? [] : Why(best.Search.Choices),
             [], [], blocked, null, refs, skills, world.Time.ToString("o"), 0,
             r.Skills.Sum(p => p.Search.Evaluated), tracking,
-            LootForecast: best is not null && LootOutlook(best.Search) is { } loot ? loot with { ReachedChance = null } : null);
+            LootForecast: best is not null && LootOutlook(best.Search) is { } loot ? loot with { ReachedChance = null } : null,
+            Shopping: Shopping(best?.Search.Timeline, rates));
     }
 
     /// <summary>Skills a goal can name: the skilling skills (farming and ranching aside), then the combat skills; levels from the save.</summary>
@@ -1037,6 +1045,7 @@ internal sealed partial class WorldView
             LevelList = t.List is { Legacy: true } levels ? levels.Progress(world, t.Tracker.Complete, null) : null,
             Sequence = t.List is { Legacy: false } queue ? queue.Progress(world, t.Tracker.Complete, Progress(t)) : null,
             ReservedBank = Reserved(world),
+            Shopping = t.Tracker.Complete ? null : Shopping(t.Tracker.Run, t.Rates),
             Production = Progress(t),
             Responses = !t.Tracker.Complete && t.Tracker.Tree is { } tree ? Responses(tree) : [],
             ReachedChance = t.Tracker.Forecast is { Incomplete: true } || t.Tracker.Tree is { LootIncomplete: true }
@@ -1222,7 +1231,8 @@ internal sealed partial class WorldView
         var gets = run.Events.Where(e => e.Event is Converted or ActionTaken { Hours: <= 0 }).Take(limit).Select(e => e.Event switch
         {
             Converted x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, x.Description(), 0, 0, 0, true,
-                Production: production is null || x.Costs is null ? null : ConversionStep(x, production)),
+                Production: production is null || x.Costs is null ? null : ConversionStep(x, production),
+                Outside: x.Id == Planner.BuySource ? new(lk.Ref("Item", x.Item), x.Uses) : null),
             ActionTaken x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true),
             _ => throw new InvalidOperationException(),
         }).ToList();

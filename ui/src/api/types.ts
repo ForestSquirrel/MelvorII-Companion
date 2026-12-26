@@ -1839,7 +1839,7 @@ export interface PlanStep {
   advances?: Record<string, number>;
 }
 
-/** An item no step could make: quantity, hours for one (and all) from scratch when known. */
+/** Stock to obtain separately, with the time to make one or all from scratch when known. */
 export interface PlanShopping {
   item: ObjectRef;
   quantity: number;
@@ -2158,11 +2158,11 @@ export interface WorldPairGoal {
   combat?: WorldCombatGoal;
 }
 
-/** A skill a goal can name: skilling skills, then combat ones (trained by fighting at the best training spot). */
+/** An item source in Next steps. Only an explicit choice adds it to the shopping list. */
 export interface WorldItemSource {
   key: string;
   name: string;
-  kind: "row" | "enemy" | "open" | "upgrade" | "shop";
+  kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside";
   itemName?: string;
   available: boolean;
   reason?: string;
@@ -2189,6 +2189,7 @@ export interface WorldThen {
 
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  shopping?: PlanShopping[];
   production?: WorldProduction;
   skill: string;
   skillName: string;
@@ -2270,6 +2271,8 @@ export interface WorldProductionStep {
 export interface WorldStretch {
   /** One-based owner of this stretch in an ordered plan. */
   goalNumber?: number;
+  /** Whole copies needed from outside the plan at this point. */
+  outside?: PlanQuantity;
   production?: WorldProductionStep;
   meal?: {
     skill: "agility" | "thieving";
@@ -2394,6 +2397,8 @@ export interface WorldSkillPlan {
 }
 
 export interface WorldPlanResult {
+  /** Whole copies needed from outside the chosen example, excluding alternatives. */
+  shopping?: PlanShopping[];
   /** Selected source labels from the starting save. */
   sources?: Record<string, WorldItemSource>;
   /** Bank copies set aside for this plan, taking the larger of each lock and manual amount. */
@@ -2456,6 +2461,8 @@ export interface WorldListProgress {
 }
 
 export interface WorldTrack {
+  /** Remaining shopping for the active goal on this save. */
+  shopping?: PlanShopping[];
   /** Of the original reserves, how much is still held on the latest save. */
   reservedBank?: Record<string, number>;
   /** Position is one-based. Times, expected hours and drift in hours refer to the current goal. */

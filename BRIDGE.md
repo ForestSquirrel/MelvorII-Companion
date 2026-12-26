@@ -419,7 +419,8 @@ inventory and food.
 ### Next steps item sources
 
 `GET /api/world/sources?item=MelvorBase%3ACoal` lists the activities,
-recipes and non-dungeon enemies that produce Coal. Each entry has a
+recipes and non-dungeon enemies that produce Coal, plus an option to
+get the shortfall outside the plan. Each entry has a
 `key`, `name`, `kind`, `available` and an optional `reason` if locked.
 The picker reuses calculator rows from this save. The job still checks
 stock, gear, area access and actual yield.
@@ -442,6 +443,30 @@ supply an item, the plan reports the obstacle. Clear the entry for
 automatic selection. The result echoes the chosen entries in `sources`
 with `itemName` for display. Named plans keep the keys and reruns
 recheck their availability.
+
+### Shopping for Next steps
+
+The explicit source key `buy` has kind `outside`. For example,
+`{"mode":"actions","skill":"smithing","rows":["MelvorBase:SteelBar"],"count":100,"sources":{"MelvorBase:Coal":"buy"}}`
+uses available Coal and adds any shortage to the shopping list.
+The player obtains those whole copies separately. This choice applies
+to item targets and ingredients. Automatic planning still reports a
+blocked route if no source can provide the item. A `shop:…` source
+is a specific in-game purchase that costs currency or ingredients.
+
+The optional `shopping` array uses the Planner’s `PlanShopping` format.
+Each row gives the item, quantity, and estimates of `unitHours` and
+`hours` from scratch when available. The route time and wallet exclude
+the cost of outside items. Each `get` stretch for an outside item has
+an `outside` quantity. Totals cover only the chosen example and include
+the whole route even for a shortened Slayer timeline. In an ordered plan,
+`parts[i].shopping` gives the share for that goal.
+
+On the tracking endpoint, `shopping` covers the active goal only. The
+tracker recalculates it from the latest save. An outside receipt takes
+zero simulated time, and Following still waits for the save to show
+the required stock or recorded finds. The companion never buys an item
+or edits the save.
 
 Following processes one save at a time for the active plan. If several
 arrive during a calculation, it next reads the newest one. The report's

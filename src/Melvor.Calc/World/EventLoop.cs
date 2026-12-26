@@ -826,6 +826,19 @@ public static class EventLoop
             return true;
         }
 
+        // If every missing ingredient comes from the shopping list we
+        // can assemble the whole order in one step. Otherwise a supplier
+        // could give a missing item as a side product, so wait for it.
+        private void ShopForBatch(PlanRecipe recipe, double uses)
+        {
+            if (uses <= 1 || !O.HasSuppliers || Rates.Sources is not { } sources || recipe.Costs.Count == 0) return;
+            bool Missing(string id, double cost) => cost > 0 && !RecipeFree(id) && S.Stock(id) < cost * uses;
+            foreach (var (id, cost) in recipe.Costs)
+                if (Missing(id, cost) && sources.GetValueOrDefault(id) != Planner.BuySource) return;
+            foreach (var (id, cost) in recipe.Costs.OrderBy(p => p.Key, StringComparer.Ordinal))
+                if (Missing(id, cost)) Convert(id, cost * uses - S.Stock(id));
+        }
+
         // A shop purchase, upgrade or openable takes no game time. Pay in
         // whole uses, gathering missing ingredients with the usual supplier
         // loop. The recipe itself must never run as a timed activity.
@@ -844,6 +857,7 @@ public static class EventLoop
                 foreach (var (id, price) in r.Currencies)
                     if (price > 0) uses = Math.Min(uses, Math.Floor(Value(S.Currencies, id) / price));
                 if (uses < 1) break;
+                ShopForBatch(r, uses);
                 if (Convert(r, goal.Item, uses)) continue;
                 if (!O.HasSuppliers) break;
                 var recipe = new PlanRow(r.Key, r.Name, true, 0, 0, 0, r.Gives, r.Costs);

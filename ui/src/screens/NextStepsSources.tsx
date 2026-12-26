@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { WorldPlanResult } from "../api/types";
+import type { PlanShopping, WorldPart, WorldPlanResult } from "../api/types";
+import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
+import { formatNumber } from "../lib/format";
 
 type Choices = Record<string, string>;
 
@@ -59,7 +61,7 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
     <details className="next-source-choices" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary data-help="next.sources">Item sources · {picked.length ? `${picked.length} chosen` : "automatic"}</summary>
       {open && <div className="next-source-body">
-        <p className="planner-hint">Choose how to get an item when the plan needs more. Bank stock and incidental drops still count.</p>
+        <p className="planner-hint">Bank stock and incidental drops still count. Choose “Get outside the plan” to list the shortfall separately.</p>
         {ids.map((id) => <SourceRow key={id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
           dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id))} saveReadAt={saveReadAt} />)}
         <div className="next-ask-row">
@@ -82,6 +84,42 @@ export function AppliedSources({ sources }: { sources: WorldPlanResult["sources"
       {Object.entries(sources).map(([id, choice]) => (
         <div key={id}>Source of {choice.itemName ?? lookup(id, "Item")?.name ?? id} · {choice.name}</div>
       ))}
+    </div>
+  );
+}
+
+/** Show the total for the displayed route, including the split by goal.
+ * The live card has only the current goal's remaining list. */
+export function ShoppingList({ lines, parts, following, duration }: {
+  lines?: PlanShopping[]; parts?: WorldPart[]; following?: boolean; duration: (hours?: number) => string;
+}) {
+  if (!lines?.length) return null;
+  return (
+    <div className="next-shopping" data-help="next.shopping">
+      <strong>{following ? "Shopping left for this goal" : "Shopping list"}</strong>
+      <p className="planner-hint">
+        Get these items separately. Plan times exclude the time to get them.
+        {!following && " Quantities follow the example shown."}
+      </p>
+      <table className="planner-table" aria-label={following ? "Remaining shopping" : "Shopping list"}>
+        <thead><tr>
+          <th>Item</th>
+          {parts && <th>Needed by</th>}
+          <th className="num">From scratch</th>
+        </tr></thead>
+        <tbody>
+          {lines.map(({ item, quantity, hours }) => (
+            <tr key={item.id}>
+              <td><ObjectRefChip objectRef={item} quantity={quantity} /></td>
+              {parts && <td>{parts.flatMap((part, i) => {
+                const line = part.shopping?.find(p => p.item.id === item.id);
+                return line ? [`Goal ${i + 1} ×${formatNumber(line.quantity)}`] : [];
+              }).join(", ")}</td>}
+              <td className="num">{hours == null ? "Unknown" : `≈ ${duration(hours)}`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

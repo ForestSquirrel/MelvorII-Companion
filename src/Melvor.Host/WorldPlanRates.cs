@@ -21,6 +21,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     internal WorldTraining Training { get; } = planner.Training(request.Loadout, request.ItemLists());
     public PlanLists Lists => Training.Lists;
     public IReadOnlyDictionary<string, string>? Sources { get; init; }
+    internal const string Outside = "outside";
+    internal bool GetOutside(string item) => Sources?.GetValueOrDefault(item) == Planner.BuySource;
     internal Action<string, int, int>? LootProgress { get; set; }
     internal bool SearchLoot => request.AlwaysBestLoadout;
 
@@ -109,6 +111,18 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     {
         if (Lists.Banned.Contains(itemId)) return [];
         var context = ContextFor(world);
+        // An explicit outside source supplies whole copies at the instant
+        // the route needs them. It is never offered to automatic searches.
+        // The ordinary conversion event updates the example's inventory.
+        // SavedRates and observation have no source overrides.
+        if (GetOutside(itemId))
+            return context.Recipes.GetOrAdd(("", itemId), static (key, host) =>
+            {
+                string label = $"Get {host.ItemRef(key.Item).Name} outside the plan";
+                return [new PlanRecipe(Planner.BuySource, Outside, label,
+                    new Dictionary<string, double> { [key.Item] = 1 }, new Dictionary<string, double>(),
+                    new Dictionary<string, double>(), true, null, null, new Dictionary<string, double>())];
+            }, planner);
         return context.Recipes.GetOrAdd((SupplyLevels(world), itemId), static (key, state) =>
         {
             var recipes = state.Rates.Recipes(key.Item, state.World);

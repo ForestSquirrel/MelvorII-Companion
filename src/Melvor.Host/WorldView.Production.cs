@@ -114,8 +114,9 @@ internal sealed partial class WorldView
             }
             if (product.Equip is { } equip && equip.Ready(world))
                 return new(ReadyToEquip(save, world, rates, req, task!, product, equip, cancel));
-            var keys = Keys;
-            if (req.CombatSuppliers && planner.CombatDropItems.Contains(product.Item))
+            bool outside = rates.GetOutside(product.Item);
+            List<string> keys = outside ? [] : Keys;
+            if (!outside && req.CombatSuppliers && planner.CombatDropItems.Contains(product.Item))
                 keys.Add(WorldCombat.DropPrefix + product.Item);
             foreach (var k in keys)
             {
@@ -210,7 +211,8 @@ internal sealed partial class WorldView
             reached ? NextOf(timeline, key, production: goal) : null, steps, incomplete ? [] : Why(s.Choices),
             ways, Alts(winner.Alternatives, best, "buy"), blocked,
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
-            null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), false, Production: info, LootForecast: LootOutlook(s));
+            null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), false, Production: info, LootForecast: LootOutlook(s),
+            Shopping: incomplete ? null : Shopping(timeline, rates));
         return new(result, path);
     }
 
@@ -253,7 +255,7 @@ internal sealed partial class WorldView
         {
             BaselineHours = null, BestHours = routes.Hours, Tracking = following, Confidence = confidence,
             Next = NextOf(run, task.Info.Key, production: goal), Stretches = Stretches(run, task.Info.Key, production: goal),
-            Rollouts = samples, LootForecast = forecast,
+            Rollouts = samples, LootForecast = forecast, Shopping = Shopping(run, rates),
         };
     }
 

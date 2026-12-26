@@ -159,7 +159,8 @@ internal sealed partial class WorldView
                 task?.Info.Skill.Name ?? SlayerName(status), status.Assignment.Master.Icon, status.Level,
                 req.TargetLevel, null, null, forecast.Reached ? forecast.Hours : null, 0, forecast.Reached,
                 NextOf(run, goal.Key, pet: task?.Info.Pet?.Name), [.. steps.Take(preview)], [], [], [], why, null, null, null,
-                w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, tracking, Slayer: plan, Production: info, ReservedBank: Reserved(w), Sources: selected);
+                w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, tracking, Slayer: plan, Production: info,
+                ReservedBank: Reserved(w), Sources: selected, Shopping: forecast.Incomplete ? null : Shopping(run, rates));
             return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null, result);
         });
         return job.Status();

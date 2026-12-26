@@ -210,6 +210,13 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
       out.push(`The source for ${name} changed from ${via(a)} to ${via(b)}.`);
     }
   }
+  const shopping = (p: NamedPlan) => new Map(p.result.shopping?.map(l => [l.item.id, l]));
+  const previous = shopping(a), current = shopping(b);
+  for (const id of new Set([...previous.keys(), ...current.keys()])) {
+    const before = previous.get(id), after = current.get(id);
+    if (before?.quantity !== after?.quantity)
+      out.push(`Shopping for ${after?.item.name ?? before?.item.name} changed from ${formatNumber(before?.quantity ?? 0)} to ${formatNumber(after?.quantity ?? 0)}.`);
+  }
   if (!!ra.protectLocked !== !!rb.protectLocked) out.push(`Only "${ra.protectLocked ? a.name : b.name}" protects locked bank stock.`);
   const reserves = (r?: Record<string, number>) => JSON.stringify(Object.entries(r ?? {}).sort(([x], [y]) => x.localeCompare(y)));
   if (reserves(ra.keep) !== reserves(rb.keep)) out.push("The amounts requested to keep in the bank differ.");

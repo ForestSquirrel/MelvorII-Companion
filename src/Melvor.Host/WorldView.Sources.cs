@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Saves;
 
@@ -53,7 +54,37 @@ internal sealed partial class WorldView
             choices.Add(new(WorldSources.Enemy(id), $"{EnemyRef(id).Name} · Combat", "enemy", open,
                 open ? null : "No accessible area for this enemy."));
         return [.. choices.DistinctBy(x => x.Key).OrderByDescending(x => x.Available)
-            .ThenBy(x => x.Kind == "enemy").ThenBy(x => x.Name, StringComparer.Ordinal).ThenBy(x => x.Key, StringComparer.Ordinal)];
+            .ThenBy(x => x.Kind == "enemy").ThenBy(x => x.Name, StringComparer.Ordinal).ThenBy(x => x.Key, StringComparer.Ordinal),
+            new(Planner.BuySource, "Get outside the plan · shopping list", WorldPlanRates.Outside, true)];
+    }
+
+    // Count only receipts on the chosen example, never the alternative
+    // openings or other sampled branches. Read the full run even when the
+    // timeline is shortened for display, e.g. for long Slayer forecasts.
+    private IReadOnlyList<PlanShoppingDto>? Shopping(WorldRun? run, WorldPlanRates rates)
+    {
+        if (run is null || rates.Sources?.Values.Contains(Planner.BuySource) != true) return null;
+        var amounts = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var e in run.Events)
+            if (e.Event is Converted { Id: Planner.BuySource } receipt)
+                amounts[receipt.Item] = amounts.GetValueOrDefault(receipt.Item) + receipt.Uses;
+        if (amounts.Count == 0) return null;
+        return [.. planner.Quantities(amounts).Select(line =>
+        {
+            double? unit = rates.UnitHours.GetValueOrDefault(line.Item.Id);
+            return new PlanShoppingDto(line.Item, line.Quantity, unit, line.Quantity * unit);
+        })];
+    }
+
+    private static IReadOnlyList<PlanShoppingDto>? Shopping(IReadOnlyList<WorldPartDto> parts)
+    {
+        if (!parts.Any(p => p.Shopping is not null)) return null;
+        return [.. parts.SelectMany(p => p.Shopping ?? []).GroupBy(p => p.Item.Id).Select(g =>
+        {
+            var line = g.First();
+            double total = g.Sum(p => p.Quantity);
+            return line with { Quantity = total, Hours = total * line.UnitHours };
+        }).OrderByDescending(p => p.Quantity)];
     }
 
     private IReadOnlyDictionary<string, WorldItemSourceDto>? CheckSources(WorldPlanRequestDto req, SaveFile save)

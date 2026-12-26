@@ -147,7 +147,7 @@ internal sealed partial class WorldView
         if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
             return new(NoItemRun(w, req, true, [], "You already have enough."));
         if (req.CombatSuppliers && (item || !req.FreeInputs && !WorldCombat.IsTraining(req.Skill!)) &&
-            (!item || req.Blacklist?.Contains(req.Item!) != true))
+            (!item || req.Blacklist?.Contains(req.Item!) != true && req.Sources?.GetValueOrDefault(req.Item!) != Planner.BuySource))
             planner.PrepareFights(cancel, (done, total) => report(new("", "fighting", done, total, 0, 0, false, null, null)));
         var rates = new WorldPlanRates(planner, req.RateSettings()) { Sources = req.Sources };
         rates.OnSave(w);
@@ -201,7 +201,7 @@ internal sealed partial class WorldView
             }
             string name = r.SkillName!;
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
-                at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production));
+                at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping));
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -246,7 +246,7 @@ internal sealed partial class WorldView
             Next = opening.Next, BestWays = opening.BestWays, Upgrades = opening.Upgrades,
             BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
             Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
-            LootForecast = loot, Parts = parts, Tracking = tracking,
+            LootForecast = loot, Parts = parts, Tracking = tracking, Shopping = Shopping(parts),
         };
     }
 

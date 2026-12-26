@@ -11,7 +11,7 @@ import type { CombatChoice, CombatMeasure, EnemySummary, JobStatus, PlanLoadout,
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
-import { AppliedSources, SourceChoices } from "./NextStepsSources";
+import { AppliedSources, ShoppingList, SourceChoices } from "./NextStepsSources";
 import { SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
@@ -1032,7 +1032,7 @@ function PlanView({ request, result, since, saved, onItem }: {
                 {p.production?.fromScratch && !p.production.item && " · from scratch"} ·{" "}
                 {p.reached
                   ? p.hours === 0
-                    ? result.stretches.some(s => s.goalNumber === i + 1) ? "ready now" : "already there"
+                    ? p.shopping?.length ? "get separately" : result.stretches.some(s => s.goalNumber === i + 1) ? "ready now" : "already there"
                     : `${hrs(p.hours ?? undefined)} from ${hrs(p.startHours)}`
                   : `out of reach (${p.outOfReach ?? "nothing gets there"})`}
                 {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
@@ -1047,6 +1047,7 @@ function PlanView({ request, result, since, saved, onItem }: {
             {goal && !result.reached && slayer?.samples !== 0 && outlook?.samples !== 0 && "Out of reach: "}{result.outOfReach}
           </p>
         ) : null}
+        <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />
         <SkillFood stretches={result.stretches} />
         {slayer?.risk ? <FightRisk name={slayer.risk.enemy} deaths={slayer.risk.deathsPerHour} />
           : risk && <FightRisk fight={risk.fight} name={risk.name} />}
@@ -1139,7 +1140,7 @@ function PlanView({ request, result, since, saved, onItem }: {
             </>
           ) : goal ? (
             <>
-              <Kpi k="This plan" v={result.bestHours === 0 && result.production ? "No time needed" : hrs(result.bestHours)}
+              <Kpi k="This plan" v={result.bestHours === 0 && result.shopping?.length ? "No training needed" : result.bestHours === 0 && result.production ? "No time needed" : hrs(result.bestHours)}
                 sub={result.bestHours === 0 && result.production ? result.tracking ? "complete the listed steps" : "already reached" : unavailable ? "forecast limit" : !result.reached ? "out of reach" : byLuck ? `at ${result.confidence?.luck} luck` : theft ? "at average Thieving speed" : outlook || training ? "at average combat speed" : "to the goal, as expected"} />
               <Kpi k={pair ? "Separate fights" : "Default plan"} v={hrs(result.baselineHours)}
                 sub={unavailable ? "forecast limit" : result.baselineHours == null ? "out of reach" : result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
@@ -1285,7 +1286,7 @@ function PlanView({ request, result, since, saved, onItem }: {
                     {s.meal?.food && (!s.production || s.meal.keepOne) && <div className="planner-hint" data-help="next.skillFood">
                       {s.meal.keepOne ? "Keep one" : `About ${fightAmount(s.meal.quantity)} ×`} {s.meal.food.name}
                     </div>}
-                    {s.production && <ProductionDetails step={s.production} unit={skillTask?.unit} />}
+                    {s.production && !s.outside && <ProductionDetails step={s.production} unit={skillTask?.unit} />}
                     {s.loot && <FightDetails key={s.rowId} fight={s.loot} changes={gearChanges[i]} />}
                     {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={result.combat?.measure} goals={pairGoals} changes={gearChanges[i]} />}
                   </td>
@@ -1484,6 +1485,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
         </button>
       </div>
       <ReservedStock stock={track.reservedBank} />
+      <ShoppingList lines={track.shopping} duration={hrs} following />
       {list && (
         <details className="next-level-list" data-help="next.levelList">
           <summary>{complete ? "Completed goals" : `Goal ${list.position} of ${list.goals.length}`} · {track.sequence ? "saved progress" : "saved levels"}</summary>
