@@ -2243,6 +2243,7 @@ export interface WorldSkillTask {
   combat: boolean;
   master?: ObjectRef;
   combatItem?: ObjectRef;
+  passiveItem?: ObjectRef;
   equipItem?: ObjectRef;
   pet?: ObjectRef;
   paidLoadout?: PlanLoadout;
@@ -2423,6 +2424,7 @@ export interface WorldSkillPlan {
 
 export interface WorldPassive {
   skill: "farming" | "ranching";
+  taskProgress?: number;
   chosenPlots?: boolean;
   batches: number;
   manual: number;

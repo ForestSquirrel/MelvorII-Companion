@@ -1237,8 +1237,9 @@ public static class EventLoop
             if (Goal is ProductGoal p && p.Quantity - p.Current(S, Counter) <= 1e-9) return;
             if (Goal is ProductGoal item && O.Passive?.Supplies(item.Item) == true)
             {
-                _waiting = new(item.Item, item.Quantity - item.Current(S, Counter));
-                if (O.HasSuppliers && O.Passive.Materials(S, item.Item, _waiting.Missing) is { Blocked: false } planting)
+                string? harvest = item.Work is { Measure: GuildMeasure.Harvest } task ? task.Subject : null;
+                _waiting = new(item.Item, item.Quantity - item.Current(S, Counter), harvest);
+                if (O.HasSuppliers && O.Passive.Materials(S, item.Item, _waiting.Missing, harvest) is { Blocked: false } planting)
                 {
                     if (planting.Future) _crops = new() { [item.Item] = S.Stock(item.Item) + _waiting.Missing };
                     var need = PlantingRow(planting);
@@ -1594,8 +1595,12 @@ public static class EventLoop
                     if (!_timingOnly && passive is not null && le is PlotHarvested { Auto: false, Item: { } harvested })
                         WaitUntilHarvest(passive, harvested);
                     automatic = passive?.AfterChange(lane, le, now with { World = S });
-                    if (Goal is ProductGoal { Gain: true, Work: null } product && change is not null)
-                        Counter += change.Gives.GetValueOrDefault(product.Item);
+                    if (Goal is ProductGoal { Gain: true } product && change is not null)
+                    {
+                        double? credit = product.Work?.PassiveCredit(le);
+                        if (credit > 0) change = change with { TaskProgress = credit };
+                        Counter += credit ?? change.Gives.GetValueOrDefault(product.Item);
+                    }
                     touched = outcome.Touched;
                     foreach (var (k, f) in S.Xp)
                         if (!before.TryGetValue(k, out var b0) || b0.Value != f.Value) laneSkills.Add(k);

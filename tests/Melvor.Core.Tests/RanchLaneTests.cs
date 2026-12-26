@@ -107,15 +107,17 @@ public class RanchLaneTests
     [Fact]
     public void Hunger_falls_without_food_and_stops_products_at_zero()
     {
-        var run = Run(World([Hen(hunger: 0.2)]), 3);
-        // Food and product timers both at 0.5 h: food first (step 0) → hunger 0.1, then products at happiness 0.03+0.3+0.36.
+        var run = Run(World([Hen(hunger: 0.2) with { Satisfaction = 0.4 }]), 3);
+        // OnTick takes the yield at 0.2 hunger, then tries to feed and applies wear.
+        Assert.Equal([typeof(RanchProduced), typeof(RanchFed), typeof(RanchWorn)],
+            run.Events.Where(e => e.Hours == .5 && e.Event is LaneEvent).Select(e => e.Event.GetType()));
         var a = run.End.Pastures["L1"].Animals[0];
         Assert.Equal(0, a.Hunger, 9);
         // Satisfaction loses the 0.5 of being fed (hunger < 0.5).
         Assert.Equal(0.4, a.Satisfaction, 9);
         Assert.Equal(0, Bank(run, "egg"), 9);
         double xp = run.End.Xp[Skill].Value;
-        Assert.Equal(10 * (0.03 + 0.3 + 0.4 * 0.4) + 10 * (0 + 0.3 + 0.16) * 2, xp, 6);
+        Assert.Equal(10 * (0.06 + 0.03 + 3 * (0.3 + 0.4 * 0.4)), xp, 6);
 
         // A keep chance spreads the loss as its expected value: kept half the time → 0.05 an hour.
         var kept = Run(World([Hen(hunger: 0.2)]), 1, new Rates(keep: 0.5));

@@ -111,7 +111,7 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more levels in `then`. Mode `sequence` combines level, item and action goals in order. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal or skill pet Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill to a level, optionally followed by more levels in `then`. Mode `sequence` combines level, item and action goals in order. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting and Hunting journal Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
@@ -282,13 +282,31 @@ remaining catches on Calm Shallows. A task in `GET /api/mastery/{skill}` with
 Planner import still uses `GET /api/plan/mastery-task`.
 
 - `GET /api/world/skill-tasks` lists unfinished tasks from the active skilling
-  Guilds, combat levels, Slayer assignments, Prayer loot, equipment,
+  Guilds, Farming, Ranching, combat levels, Slayer assignments, Prayer loot, equipment,
   Astrology nodes and sightings, the Hunting journal and active skill pets.
   Each `WorldSkillTask` gives the skill,
   category, points, label, progress, target (`max`), unit and counting rule.
   For counted activities, `setup` warns that no matching action currently
   earns credit. An upgrade may help. `unavailable` gives a reason the task
   cannot be planned.
+- `passiveItem` names a Farming or Ranching task's product. Send
+  `{"mode":"skilltask","taskId":"MelvorBase:FarmingTask92","gatherPlanting":true}`
+  to harvest Willow Trees. The saved Guild counter includes linked tiers.
+  Each successful harvest of the named recipe, including a regrowth,
+  adds one. Logs from cutting trees for seeds give no harvest credit.
+  For `unit: "items"`, progress comes from the skill's saved
+  `ItemGained` statistic. Every item gained through that skill counts,
+  including doubling and items that the player later uses.
+- For `passiveItem`, the server restricts that item's source to
+  `farm:choose` or `farm:saved` for Farming and `ranch:saved` for Ranching.
+  Other sources return a validation error. Omitting the choice uses
+  available matching or empty plots without another order, or the
+  saved herd. The result reports the applied choices in `sources`.
+  Ingredients still use their own sources, shopping list and reserves.
+  `passive[].taskProgress` gives the expected gain from whole batches.
+  A manual harvest also reports `production.taskProgress` in the
+  timeline. Following checks actual saved progress, capped at the
+  task's target. A blocked or completed rerun preserves an active plan.
 - `combat` distinguishes the combat subset. A Slayer assignment task fixes
   its `master` and uses the lifetime number of assignments completed for that
   master. For instance, `MelvorBase:SlayerTask10` targets 20 for Kuren. With

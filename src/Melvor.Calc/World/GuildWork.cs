@@ -23,7 +23,7 @@ public enum GuildMeasure
 {
     Action, Fish, Products, Steps, ItemGained, Value, Preserved, Skipped, Damage, Instant, Early,
     FirstTry, Bait, Level, Technique, Techniques, Assignments, CombatLoot, MinorNodes, MajorNodes, AstrologyEvent,
-    JournalLevels, RareSpecies, Collectables, NamedSpecies, Pet,
+    JournalLevels, RareSpecies, Collectables, NamedSpecies, Pet, Harvest,
 }
 
 /// <summary>
@@ -87,11 +87,22 @@ public sealed record GuildWork(string Id, string Key, GuildMeasure Measure, doub
 
     public double Left(WorldSnapshot world) => Max - Read(world);
 
+    // ActiveHarvestRecipeGoal counts the event once. ItemGainedStatistic
+    // belongs to the skill's passive inventory and counts the entire stack.
+    // A supplier may get the same logs while looking for seeds.
+    internal double PassiveCredit(LaneEvent e) => (Key, Measure, e) switch
+    {
+        ("farming", GuildMeasure.Harvest, PlotHarvested h) when h.Recipe == Subject => 1,
+        ("farming", GuildMeasure.ItemGained, PlotHarvested h) when h.Item == Subject => Math.Max(0, h.Quantity),
+        ("ranching", GuildMeasure.ItemGained, RanchProduced tick) => tick.Items.GetValueOrDefault(Subject!),
+        _ => 0,
+    };
+
     // Only rebase this target on an actual save. Inside a rollout the XP budget is fixed.
     public double PetTarget(WorldSnapshot world, LuckLevel luck) =>
         world.Xp.GetValueOrDefault(Pet!.Entity).Value + (Left(world) > 0 ? Pet.AdditionalXp(luck.Quantile()) : 0);
 
-    internal bool Accepts(PlanRow row) => row.Skill is null || row.Skill == Key;
+    internal bool Accepts(PlanRow row) => Key is not ("farming" or "ranching") && (row.Skill is null || row.Skill == Key);
 
     /// <summary>Credit per hour on an eligible recipe. A supplier from a different skill cannot contribute.</summary>
     public double Rate(PlanRow row)

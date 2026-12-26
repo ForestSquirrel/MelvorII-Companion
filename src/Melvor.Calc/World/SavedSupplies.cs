@@ -5,7 +5,7 @@ namespace Melvor.Calc.World;
 
 /// <summary>A real change to the supply bank. An automated change needs no click.</summary>
 public sealed record SupplyChange(string Label, bool Manual, IReadOnlyDictionary<string, double> Gives,
-    IReadOnlyDictionary<string, double> Costs, IReadOnlyDictionary<string, double> Currencies);
+    IReadOnlyDictionary<string, double> Costs, IReadOnlyDictionary<string, double> Currencies, double? TaskProgress = null);
 
 /// <summary>
 /// A per-item choice of the saved plots or the saved herd. The existing
@@ -28,7 +28,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     private readonly bool _hasPastures = sources.Values.Contains(Pastures);
     private readonly RanchLane _herd = new(ranch);
 
-    internal sealed record Order(string Item, double Missing);
+    internal sealed record Order(string Item, double Missing, string? HarvestRecipe = null);
     internal string WaitFor(string item) => IsPlotSource(sources[item])
         ? $"Wait for {itemName(item)} to grow" : $"Wait for {itemName(item)} from the pastures";
 
@@ -40,6 +40,8 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
 
     public string Shortfall(string item, WorldSnapshot? world = null)
     {
+        if (world is not null && sources[item] == Pastures && PastureProblem(world, item) is { } problem)
+            return $"The saved pastures cannot supply enough {itemName(item)}. {problem}";
         if (world is not null && Materials(world, item, 1) is { } order)
         {
             var missing = order.Required.Where(kv => world.Stock(kv.Key) + 1e-9 < kv.Value || lists.Banned.Contains(kv.Key))
@@ -48,6 +50,33 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             return $"To plant {itemName(item)} on {plotName(order.Plot)}, get {string.Join(", ", missing)}. Check the sources and protected stock.";
         }
         return Shortfall(sources[item], itemName(item));
+    }
+
+    // Diagnose the end of the run. Other animals may have consumed the
+    // same feed, and an enclosure can wear out after several good ticks.
+    private string? PastureProblem(WorldSnapshot world, string item)
+    {
+        var w = Funded(world);
+        bool producer = false, repair = false;
+        var missing = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (id, land) in w.Pastures)
+        {
+            if (land.Enclosure is null) continue;
+            foreach (var a in land.Animals)
+            {
+                if (Producer(w, id, a, item) is not { } r) continue;
+                producer = true;
+                repair |= land.Maintenance <= 0 || a.Safety <= 0;
+                foreach (var (food, cost) in r.Eats)
+                    if (cost > w.Stock(food) + 1e-9)
+                        missing.Add(itemName(food) + (lists.Banned.Contains(food) ? " (excluded)" : ""));
+            }
+        }
+        if (!producer) return "No animal that produces it remains in an active pasture.";
+        var issues = new List<string>();
+        if (missing.Count > 0) issues.Add($"Insufficient feed ({string.Join(", ", missing)}). Check the bank and reserves.");
+        if (repair) issues.Add("Repair the worn enclosure to restore production.");
+        return issues.Count == 0 ? null : string.Join(" ", issues);
     }
 
     internal IReadOnlyList<ILane> Lanes(WorldSnapshot start)
@@ -83,7 +112,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
 
     // Order one planting at a time. A harvest, side drop or preserved seed
     // can change what the next plot needs. FarmLane alone spends the items.
-    internal Planting? Materials(WorldSnapshot world, string item, double need)
+    internal Planting? Materials(WorldSnapshot world, string item, double need, string? harvestRecipe = null)
     {
         if (!GatherPlanting || !Grows(item) || need <= 1e-9) return null;
         Planting? order = null;
@@ -91,6 +120,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         foreach (var p in world.Plots.Values)
         {
             if (Crop(world, p, item) is not { } c || c.Product != item) continue;
+            if (harvestRecipe is not null && c.Recipe != harvestRecipe) continue;
             bool future = p.State != FarmingPlotSave.Empty;
             var choice = choices?.GetValueOrDefault(p.Plot);
             if (future)
@@ -103,7 +133,8 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
                     FarmingPlotSave.Regrowing => p.RegrowsLeft - 1,
                     _ => p.RegrowsLeft,
                 };
-                need -= ExpectedHarvest(p, c) + Math.Max(0, more) * c.ProductPerHarvest * (1 + c.Doubling);
+                need -= harvestRecipe is not null ? 1 + Math.Max(0, more)
+                    : ExpectedHarvest(p, c) + Math.Max(0, more) * c.ProductPerHarvest * (1 + c.Doubling);
                 if (need <= 1e-9) return null;
                 if (p.State == FarmingPlotSave.Grown || choice is null && p.Selected != c.Recipe) continue;
             }
@@ -167,6 +198,13 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         return batch == 0 ? null : Math.Max(1e-9, (first + Math.Max(0, need - batch) / perHour) / need);
     }
 
+    private RanchAnimal? Producer(WorldSnapshot w, string id, RanchingAnimalSave a, string item)
+    {
+        var adult = a.GrowsAt is not null ? RanchLane.AdultMix : a.Variant;
+        var rate = ranch.Animal(w, id, a.Animal, adult);
+        return rate?.Phases.Any(p => p.Tick.Products.GetValueOrDefault(item) > 0) == true ? rate : null;
+    }
+
     // A child can become productive. A hungry animal can be fed at the
     // next food tick. Maintenance never improves without an intervention.
     private bool CanRecover(WorldSnapshot w, string item)
@@ -176,9 +214,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             if (land.Enclosure is null || land.Maintenance <= 0) continue;
             foreach (var a in land.Animals)
             {
-                var adult = a.GrowsAt is not null ? RanchLane.AdultMix : a.Variant;
-                if (ranch.Animal(w, id, a.Animal, adult) is not { } r ||
-                    !r.Phases.Any(p => p.Tick.Products.GetValueOrDefault(item) > 0)) continue;
+                if (Producer(w, id, a, item) is not { } r) continue;
                 if (a.GrowsAt is not null || a.Hunger < 1 && r.FoodKeep < 1 && w.RanchClock?.Food is not null &&
                     r.Eats.All(e => !lists.Banned.Contains(e.Key) && (w.Stock(e.Key) >= e.Value || lists.Free.Contains(e.Key)))) return true;
             }
@@ -216,6 +252,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             if (Crop(view.World, p) is not { Product: { } item } c) continue;
             if (lane.Next(paid) is not { } next) continue;
             bool wanted = item == waiting;
+            if (wanted && order?.HarvestRecipe is { } recipe && c.Recipe != recipe) continue;
             bool preparing = crops?.ContainsKey(item) == true;
             if (view.Online && (wanted || preparing) && plot.Choice is { } choice &&
                 choice.BeforeHarvest(p, c, itemName, plotName(p.Plot), paid.World.Stock) is { } setup)
@@ -225,7 +262,8 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             if ((wanted || preparing) && p.State != FarmingPlotSave.Empty)
             {
                 growing ??= [];
-                growing[item] = growing.GetValueOrDefault(item) + ExpectedHarvest(p, c);
+                growing[item] = growing.GetValueOrDefault(item) +
+                    (wanted && order?.HarvestRecipe is not null ? 1 : ExpectedHarvest(p, c));
             }
             switch (next.Event)
             {
@@ -258,6 +296,11 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     // choice. Loading an already-grown or empty plot never retriggers it.
     internal LaneEvent? AfterChange(ILane lane, LaneEvent e, LaneView view)
     {
+        // Finish the game's tick before spending its products or
+        // declaring success. Feed and upkeep can be due on the same tick.
+        if (lane is RanchLane herd)
+            return herd.Next(view with { World = Funded(view.World) }) is { } next && next.At <= view.Hours + 1e-12
+                ? next.Event : null;
         if (lane is not FarmLane plot || e is not (PlotGrown or PlotHarvested { Emptied: true } or PlotComposted)) return null;
         var p = view.World.Plots[plot.Id];
         if (Crop(view.World, p) is null || p.State == FarmingPlotSave.Empty && plot.Choice is { } choice && p.Selected != choice.Recipe)

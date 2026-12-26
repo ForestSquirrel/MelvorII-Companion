@@ -571,4 +571,50 @@ public class SkillGuildTests
         Assert.Equal("done", tracker.Observe(new(used, null, null)).Next);
         Assert.Equal(1, tracker.GuildDone);
     }
+
+    [GameDataFact]
+    public void Passive_Guild_catalogue_binds_every_named_harvest_and_skill_inventory_counter()
+    {
+        var catalogue = Catalogue();
+        var guild = new MasteryGuild(TestEnv.Data);
+        var tasks = new[] { Farming.Entity, Ranching.Entity }
+            .SelectMany(id => guild.AnalyzeSkill(id, Start.GuildTasks, Start.State(TestEnv.Data))!.Tasks)
+            .Select(t => (t.TaskId, task: TestEnv.Data.Get("MasteryGuildTask", t.TaskId)!))
+            .Where(x => catalogue.Supports(x.TaskId))
+            .Select(x => (info: catalogue.Resolve(Start, new("skilltask", TaskId: x.TaskId)), raw: x.task.Json))
+            .Where(x => x.info.Info.PassiveItem is not null).ToList();
+        Assert.Equal(156, tasks.Count);
+        Assert.Equal(47, tasks.Count(x => x.info.Work!.Measure == GuildMeasure.Harvest));
+        Assert.Equal(68, tasks.Count(x => x.info.Work!.Measure == GuildMeasure.ItemGained && x.info.Info.Key == "farming"));
+        Assert.Equal(41, tasks.Count(x => x.info.Work!.Measure == GuildMeasure.ItemGained && x.info.Info.Key == "ranching"));
+        foreach (var (task, raw) in tasks)
+        {
+            var credited = task.Work!;
+            var goal = Assert.IsType<ProductGoal>(task.Goal(Start));
+            Assert.True(goal.Gain);
+            Assert.Equal(task.Info.PassiveItem!.Id, goal.Item);
+            Assert.Equal(task.Info.Max, goal.Quantity);
+            Assert.Same(credited, goal.Work);
+            if (credited.Measure == GuildMeasure.Harvest)
+            {
+                var data = raw.GetProperty("Goal").GetProperty("Data");
+                Assert.Equal(data.GetProperty("Recipe").GetString(), credited.Subject);
+                Assert.Equal(data.GetProperty("MaxProgress").GetDouble(), goal.Quantity);
+                var crop = TestEnv.Data.Get("FarmingRecipe", credited.Subject!)!;
+                Assert.Equal(crop.Json.GetProperty("Product").GetProperty("Item").GetString(), goal.Item);
+                Assert.Equal(task.Info.Id, credited.Counter!.TaskId);
+            }
+            else
+            {
+                var data = raw.GetProperty("ConditionGoal").GetProperty("Data");
+                Assert.Equal(data.GetProperty("Item").GetString(), goal.Item);
+                Assert.Equal(data.GetProperty("Value").GetDouble(), goal.Quantity);
+                Assert.Equal(task.Info.Skill.Id + "ItemGained|" + goal.Item, credited.Statistic);
+            }
+        }
+        var linked = Start with { GuildTasks = Start.GuildTasks.Add("MelvorBase:FarmingTask91", new(1, true, true)) };
+        var willow = catalogue.Resolve(linked, Request("FarmingTask92"));
+        Assert.Equal(1, willow.Info.Progress);
+        Assert.Equal(4, Assert.IsType<ProductGoal>(willow.Goal(linked)).Quantity);
+    }
 }

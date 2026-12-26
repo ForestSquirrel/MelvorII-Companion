@@ -367,6 +367,8 @@ internal sealed partial class WorldView
         if (string.IsNullOrWhiteSpace(req.Mode)) throw new InvalidOperationException("Choose a planning mode.");
         req = CheckLists(req);
         var world = Now(save, req.ProtectLocked, req.Keep);
+        var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
+        if (skillTask?.Info.PassiveItem is not null) req = PassiveSources(req, save, skillTask.Info);
         var selected = CheckSources(req, save, out var plots);
         req = req with { PlotOrders = plots, Farming = null };
         var mode = req.Mode.ToLowerInvariant();
@@ -375,7 +377,6 @@ internal sealed partial class WorldView
         if (req.MergeShared) throw new InvalidOperationException("Add a second goal to group shared supplies.");
         if (req.Sequence is not null) throw new InvalidOperationException("Choose sequence mode for a goal list.");
         if (string.Equals(req.Mode, "slayer", StringComparison.OrdinalIgnoreCase)) return StartSlayer(save, world, req, selected);
-        var skillTask = string.Equals(req.Mode, "skilltask", StringComparison.OrdinalIgnoreCase) ? skillTasks.Resolve(world, req) : null;
         if (req.MasterId is not null && skillTask is null) throw new InvalidOperationException("Choose a Slayer goal to select a master.");
         if (skillTask is { Info.Combat: true, Equipment: null } && skillTask is not { Info.Key: "prayer", Work.Measure: GuildMeasure.Level or GuildMeasure.Pet })
             req = req with { CombatSuppliers = false };
@@ -389,6 +390,11 @@ internal sealed partial class WorldView
         {
             production = item = true;
             req = req with { Item = equip.Item, Quantity = 1, CombatSuppliers = req.CombatSuppliers && !equip.Ready(world) };
+        }
+        else if (skillTask?.Info.PassiveItem is { } output)
+        {
+            production = item = true;
+            req = req with { Item = output.Id };
         }
         else if (skillTask is { Info.CombatItem: null } named)
         {
@@ -430,6 +436,9 @@ internal sealed partial class WorldView
                 return Finish(NoTaskRun(world, finishedSkill, true, "Guild task already complete"));
             if (skillTask is { Info.Unavailable: { } blocked })
                 return Finish(NoTaskRun(world, skillTask, false, blocked));
+            if (skillTask?.Info.PassiveItem is { } passive &&
+                selected?.GetValueOrDefault(passive.Id) is { Available: false, Reason: { } setup })
+                return Finish(NoTaskRun(world, skillTask, false, setup));
             if (pair is not null)
                 return Finish(PlanPair(save, world, req, pair, report, cancel));
             if (task is { } finished && finished.Goal.Target.Need <= 0)

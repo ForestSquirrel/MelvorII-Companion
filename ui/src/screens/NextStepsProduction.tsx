@@ -148,8 +148,9 @@ export function ProductionDetails({ step, unit: taskUnit }: { step: WorldProduct
     ? `≈${formatNumber(step.actions)}` : formatNumber(Math.round(step.actions));
   const xp = taskUnit === "levels" || taskUnit === "techniques" || taskUnit === "unlock";
   const techniques = step.techniqueCredit;
+  const creditUnit = taskUnit === "harvests" && step.taskProgress === 1 ? "harvest" : taskUnit ?? "credit";
   const credit = step.taskProgress != null && step.taskProgress > 0
-    ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : taskUnit ?? "credit"}` : "";
+    ? ` · +${formatNumber(Number(step.taskProgress.toFixed(2)))} ${xp ? "XP" : creditUnit}` : "";
   const odds = step.observationChance ? ` · ${studyChance(step.observationChance)} per study` : "";
   const label = step.knowledge
     ? `${formatNumber(step.actions)} ${step.actions === 1 ? "study" : "studies"} · Knowledge ${formatNumber(Math.floor(step.knowledge.from))} → ${formatNumber(Math.floor(step.knowledge.to))}${odds}`

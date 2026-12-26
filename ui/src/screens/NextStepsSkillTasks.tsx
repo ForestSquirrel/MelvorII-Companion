@@ -7,6 +7,7 @@ import { formatNumber } from "../lib/format";
 const rank = (t: WorldSkillTask) => t.unavailable ? 2 : t.setup ? t.equipItem ? -1 : 1 : 0;
 export function taskUnit(task: WorldSkillTask, amount = task.max) {
   if (amount !== 1) return task.unit;
+  if (task.passiveItem) return task.unit === "harvests" ? "harvest" : "item";
   if (task.observationTask) return "sighting";
   if (!task.journalTask || task.unit === "species") return task.unit;
   return task.unit === "catches" ? "catch" : task.unit.slice(0, -1);
@@ -26,7 +27,7 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, group }: {
     .sort((a, b) => rank(a) - rank(b) || a.skill.name.localeCompare(b.skill.name)
       || b.progress / b.max - a.progress / a.max || a.points - b.points)
     .map((t) => ({
-      id: t.id, name: t.label, icon: t.pet?.icon ?? t.equipItem?.icon ?? t.combatItem?.icon ?? t.skill.icon, dim: rank(t) > 0,
+      id: t.id, name: t.label, icon: t.pet?.icon ?? t.equipItem?.icon ?? t.combatItem?.icon ?? t.passiveItem?.icon ?? t.skill.icon, dim: rank(t) > 0,
       group: rank(t) < 0 ? "Ready to equip" : [t.skill.name, `${t.skill.name} · Check setup`, `${t.skill.name} · Unavailable`][rank(t)],
       sub: `${t.skill.name} · ${t.category} · +${t.points} ${t.points === 1 ? "pt" : "pts"} · ${progress(t)}`
         + (t.unavailable ? " · Unavailable" : rank(t) < 0 ? " · Ready to equip" : t.setup ? " · Check setup" : ""),
@@ -57,7 +58,7 @@ export function SkillTaskHint({ task, chosen, error, loading, count }: {
   const remaining = task ? task.max - task.progress : 0;
   const noun = task?.pet ? "unlock" : task?.unit === "levels" ? "level" : task?.unit === "assignments" ? "assignment" : task?.combatItem ? "item" : task?.equipItem ? "equip action"
     : task?.nodeTask ? task.unit.slice(0, -1) : "";
-  const unit = task?.journalTask || task?.observationTask ? taskUnit(task, remaining) : noun && noun + (remaining === 1 ? "" : "s");
+  const unit = task?.journalTask || task?.observationTask || task?.passiveItem ? taskUnit(task, remaining) : noun && noun + (remaining === 1 ? "" : "s");
   return (
     <div aria-live="polite">
       <p className="planner-hint">

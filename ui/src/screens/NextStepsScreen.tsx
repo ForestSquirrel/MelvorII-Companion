@@ -280,7 +280,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const invalidReserve = !nodeTask && !observationTask && Object.values(keep).some((n) => !validCount(n));
   const missingPlot = !nodeTask && !observationTask && Object.entries(sources)
     .some(([id, key]) => key === "farm:choose" && !farming[id]?.plots.length);
-  const plots = !nodeTask && !observationTask && Object.values(sources).some(key => key === "farm:saved" || key === "farm:choose");
+  const producer = skillTask?.passiveItem ? (skillTask.key === "farming" ? "farm" : "ranch") : undefined;
+  const plots = !nodeTask && !observationTask && (producer === "farm" || Object.values(sources).some(key => key === "farm:saved" || key === "farm:choose"));
   const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
     : findItem || mode === "actions" || (mode === "skilltask" && !nodeTask && !observationTask &&
@@ -626,7 +627,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {!nodeTask && !observationTask && (
           <SourceChoices choices={sources} onChange={setSources} farming={farming} onFarming={setFarming} saveReadAt={saveReadAt} fight={combatSuppliers}
             gatherPlanting={plots && gatherPlanting && !free}
-            target={mode === "item" ? product.item : skillTask?.equipItem?.id} laterItems={laterItems}
+            target={mode === "item" ? product.item : skillTask?.passiveItem?.id ?? skillTask?.equipItem?.id} laterItems={laterItems}
+            producer={producer}
             drop={mode === "drops" ? item : skillTask?.combatItem?.id} />
         )}
         {plots && (free ? <p className="planner-hint" data-help="next.gatherPlanting">Free action inputs leave planting supplies limited to your bank.</p> :
@@ -1040,8 +1042,9 @@ function PlanView({ request, result, since, saved, onItem }: {
         {result.mode !== "sequence" && result.production && !pet && !study && !journal && !alreadyDone && !slayer && <p className="planner-hint" data-help="next.materials">
           {result.mode === "item" && !result.production.fromScratch ? `${formatNumber(result.production.done)} already owned. `
             : result.production.fromScratch ? "Starting stock is set aside. " : ""}
-          {request.freeInputs && "Inputs are free. "}
-          {skillTask?.equipItem && result.reached ? "The estimate covers getting the item. Equip it in the game to finish the task."
+          {request.freeInputs && !skillTask?.passiveItem && "Inputs are free. "}
+          {skillTask?.passiveItem ? "The estimate includes complete batches. Following checks the Guild counter on every save."
+            : skillTask?.equipItem && result.reached ? "The estimate covers getting the item. Equip it in the game to finish the task."
             : directLoot && result.quantity ? `Collect ${formatNumber(result.quantity)} × ${result.skillName} in combat.`
             : result.stretches.length > 0 && (skillTask?.unit === "levels" ? "The estimate includes XP as your levels change." : outlook
             ? "The timeline counts whole actions and the actual target stacks in this example."
@@ -1091,7 +1094,7 @@ function PlanView({ request, result, since, saved, onItem }: {
           </p>
         ) : null}
         <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />
-        <PassiveReport lines={result.passive} shared={shared} duration={hrs} />
+        <PassiveReport lines={result.passive} shared={shared} duration={hrs} unit={skillTask?.unit} />
         <SkillFood stretches={result.stretches} />
         {slayer?.risk ? <FightRisk name={slayer.risk.enemy} deaths={slayer.risk.deathsPerHour} />
           : risk && <FightRisk fight={risk.fight} name={risk.name} />}
@@ -1535,7 +1538,7 @@ function TrackCard({ refresh }: { refresh?: WorldPlanResult }) {
       </div>
       <ReservedStock stock={track.reservedBank} />
       <ShoppingList lines={track.shopping} duration={hrs} following />
-      <PassiveReport lines={track.passive} shared={shared} duration={hrs} following />
+      <PassiveReport lines={track.passive} shared={shared} duration={hrs} unit={track.production?.guild?.unit} following />
       {list && (
         <details className="next-level-list" data-help="next.levelList">
           <summary>{complete ? "Completed goals" : `${orderLabel(list.position, shared)} of ${list.position <= shared ? shared : goalCount}`} · {track.sequence ? "saved progress" : "saved levels"}</summary>

@@ -14,6 +14,7 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
 {
     public bool Combat => WorldCombat.IsTraining(Key);
     public ObjectRefDto? CombatItem { get; init; }
+    public ObjectRefDto? PassiveItem { get; init; }
     public ObjectRefDto? EquipItem { get; init; }
     public ObjectRefDto? Pet { get; init; }
     // Long pet routes can otherwise spend most of the time on points and potions.
@@ -54,6 +55,7 @@ internal sealed record SkillTask(WorldSkillTaskDto Info, GuildWork? Work, IReadO
             GuildMeasure.Technique => new WorldGoal.Technique(work.Subject!, MoreProgressReader.TechniqueXpFor((int)work.Max)) { Work = work },
             GuildMeasure.Techniques => new TechniqueSet(work.Units!) { Work = work },
             GuildMeasure.ItemGained => new ProductGoal(work.Subject!, left, Gain: true) { Work = work },
+            GuildMeasure.Harvest => new ProductGoal(Info.PassiveItem!.Id, left, Gain: true) { Work = work },
             _ => new WorldGoal.Actions(left) { RowIds = Rows, Work = work },
         };
     }
@@ -103,6 +105,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     private static string? Setup(SkillTask task, WorldSnapshot w, IWorldRates rates, IWorldRates baited)
     {
         if (task.Work is not { } work || task.Study is not null || task.Hunt is not null) return null;
+        if (task.Info.PassiveItem is not null) return null;
         if (task.Info.Master is { } master)
         {
             var assignment = w.SlayerTasks.GetValueOrDefault(master.Id);
@@ -146,11 +149,12 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
                 values[item.Id] = Num(sale, "Quantity");
         foreach (var (key, entity) in CalcView.SkillKeys.Concat(WorldCombat.Skills))
         {
-            if (key is "ranching" or "farming" || lk.Data.Get(GameData.EntityConfigType, entity) is not { } skill) continue;
+            if (lk.Data.Get(GameData.EntityConfigType, entity) is not { } skill) continue;
             var tasks = MasteryView.Ids(skill, "MasteryGuildTasks").Select(id => lk.Data.Get("MasteryGuildTask", id)).OfType<GameObject>().ToList();
             var counters = MasteryGuild.GoalCounters(tasks);
             bool combat = WorldCombat.IsTraining(key);
-            var recipes = !combat && calc.SourceType(key) is { } source ? Recipes(lk.Data, lk.Skills, source, entity).ToList() : [];
+            var recipes = !combat && key is not ("farming" or "ranching") && calc.SourceType(key) is { } source
+                ? Recipes(lk.Data, lk.Skills, source, entity).ToList() : [];
             var skillRef = new ObjectRefDto(entity, "Skill", Skills.Name(entity), Skills.Icon(entity));
             foreach (var task in tasks)
             {
@@ -202,6 +206,25 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         if (d.TryGetProperty("Conditions", out var extra) && extra.ValueKind != JsonValueKind.Null ||
             d.TryGetProperty("Component", out var c) && Str(c, "Entity") != info.Skill.Id)
             return Blocked("This task has additional conditions the planner cannot verify.");
+
+        if (info.Key is "farming" or "ranching")
+        {
+            if (parts[0] == "Goal" && info.Key == "farming" && type == "MelvorBase:FarmingHarvestRecipe" &&
+                counter is not null && Str(c, "Component") == "Passive" && Str(d, "Category") is null &&
+                Str(d, "Subcategory") is null && Str(d, "Recipe") is { } recipe &&
+                data.Get("FarmingRecipe", recipe) is { } crop && !Farming.IsFlower(crop) &&
+                crop.Json.TryGetProperty("Product", out var product) && Str(product, "Item") is { } harvested)
+            {
+                info = info with { PassiveItem = lk.Ref("Item", harvested) };
+                return Plan(new GuildWork(info.Id, info.Key, GuildMeasure.Harvest, counter.Max)
+                    { Subject = recipe, Counter = counter });
+            }
+            if (parts[0] != "ConditionGoal" || type != "MelvorBase:ItemStatistic" ||
+                Str(d, "Statistic") != info.Skill.Id + "ItemGained" || Str(d, "Item") is not { } passive ||
+                !lk.Index.SourcesOf(passive).Any(s => s.SourceType == (info.Key == "farming" ? "FarmingRecipe" : "RanchingAnimal")))
+                return Blocked("This passive task has no planned route yet. Check its progress in Mastery.");
+            info = info with { PassiveItem = lk.Ref("Item", passive) };
+        }
 
         if (parts[0] == "ConditionGoal")
         {
@@ -391,6 +414,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     {
         GuildMeasure.Fish => ("catches", "Only casts that catch fish count. Junk, extra items and doubling add no catches."),
         GuildMeasure.Products => ("items", "Earn credit for each primary item produced, including extra quantities and doubling."),
+        GuildMeasure.Harvest => ("harvests", "Harvest the named crop once per credit. Each regrowth counts. Doubling, cutting trees and buying logs give no extra harvests."),
         GuildMeasure.Steps => ("steps", "Completing the recipe credits its base step count, including steps skipped."),
         GuildMeasure.ItemGained => ("items", $"Only items gained through {skill} count. Existing stock, purchases and other skills give no credit."),
         GuildMeasure.MinorNodes => ("minor nodes", "Spend minor points on any eligible nodes. Each unlock increases knowledge per study in that constellation. Unspent points give no Guild credit."),

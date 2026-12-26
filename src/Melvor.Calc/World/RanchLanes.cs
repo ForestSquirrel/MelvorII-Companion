@@ -41,21 +41,21 @@ public interface IRanchRates
 public sealed record RanchProduced(IReadOnlyDictionary<string, double> Items, double Xp) : LaneEvent(RanchLane.LaneId)
 {
     public override EventKind Kind => EventKind.RateChange;
-    protected override int Step => 2;
+    protected override int Step => 0;
 }
 
 /// <summary>The food timer: every animal eats (or gets hungrier).</summary>
 public sealed record RanchFed() : LaneEvent(RanchLane.LaneId)
 {
     public override EventKind Kind => EventKind.RateChange;
-    protected override int Step => 0;
+    protected override int Step => 1;
 }
 
 /// <summary>The maintenance timer: every enclosure with animals wears by 0.01 (unless skipped). Never repaired here.</summary>
 public sealed record RanchWorn() : LaneEvent(RanchLane.LaneId)
 {
     public override EventKind Kind => EventKind.RateChange;
-    protected override int Step => 1;
+    protected override int Step => 2;
 }
 
 /// <summary>The daily treat timer: every animal eats its treats the bank has.</summary>
@@ -124,10 +124,9 @@ public sealed class RanchLane(IRanchRates rates) : ILane
         }
         Consider(clock.Food, () => new RanchFed());
         Consider(clock.Maintenance, () => new RanchWorn());
-        // Food and wear win ties and change the yield. Only calculate
-        // production after those events have run.
-        if (clock.Product is { } at && (best is null || Math.Max(view.Hours, view.HoursAt(at)) < best.Value.At - 1e-12))
-            Consider(at, () => Produce(w));
+        // RanchingPassiveComponent.OnTick runs products before food,
+        // wear, treats and the land queue. The save writes a different order.
+        Consider(clock.Product, () => Produce(w));
         Consider(clock.Treat, () => new RanchTreats());
         foreach (var (land, l) in w.Pastures)
             for (int i = 0; i < l.Animals.Count; i++)

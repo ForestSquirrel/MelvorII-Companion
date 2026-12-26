@@ -4,7 +4,8 @@ namespace Melvor.Host;
 
 /// <summary>Totals for one saved source on the chosen path. Wait is only time no activity could cover.</summary>
 public sealed record WorldPassiveDto(string Skill, int Batches, int Manual, double? FirstHours, double WaitHours,
-    IReadOnlyList<PlanQuantityDto> Supplies, IReadOnlyList<PlanQuantityDto> Products, int? GoalNumber = null, bool ChosenPlots = false);
+    IReadOnlyList<PlanQuantityDto> Supplies, IReadOnlyList<PlanQuantityDto> Products, int? GoalNumber = null, bool ChosenPlots = false,
+    double? TaskProgress = null);
 
 internal sealed partial class WorldView
 {
@@ -22,10 +23,11 @@ internal sealed partial class WorldView
             var costs = new Dictionary<string, double>(StringComparer.Ordinal);
             var products = new Dictionary<string, double>(StringComparer.Ordinal);
             int batches = 0, manual = 0;
-            double? first = null;
+            double? first = null, credit = null;
             foreach (var e in group)
             {
                 var change = e.Supply!;
+                if (change.TaskProgress is { } amount) credit = (credit ?? 0) + amount;
                 if (change.Manual) manual++;
                 if (change.Gives.Keys.Any(Selected))
                 {
@@ -39,7 +41,8 @@ internal sealed partial class WorldView
                 .Sum(s => s.Hours);
             reports.Add(new(group.Key == SavedSupplies.Plots ? "farming" : "ranching", batches, manual, first, waited,
                 planner.Quantities(costs), planner.Quantities(products),
-                ChosenPlots: group.Key == SavedSupplies.Plots && sources.Values.Contains(SavedSupplies.ChosenPlots)));
+                ChosenPlots: group.Key == SavedSupplies.Plots && sources.Values.Contains(SavedSupplies.ChosenPlots),
+                TaskProgress: credit));
         }
         return reports.Count > 0 ? reports : null;
     }
@@ -48,6 +51,7 @@ internal sealed partial class WorldView
     {
         var change = e.Supply!;
         return new(e.Hours, e.Hours, "manual", ((LaneEvent)e.Event).Lane, change.Label, 0, 0, 0, true,
-            Production: new(1, false, planner.Quantities(change.Costs), planner.Quantities(change.Gives)));
+            Production: new(1, change.TaskProgress > 0, planner.Quantities(change.Costs), planner.Quantities(change.Gives),
+                TaskProgress: change.TaskProgress));
     }
 }

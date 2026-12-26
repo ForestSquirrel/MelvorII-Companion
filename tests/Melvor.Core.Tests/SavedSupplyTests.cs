@@ -165,7 +165,7 @@ public class SavedSupplyTests
         Assert.Equal(4, r.End.Stock("grain"));
         Assert.Equal(1, r.End.Stock("egg"));
         Assert.Equal(3, r.End.Stock("omelet"));
-        Assert.Equal(20 * .96, r.End.Xp["ranch"].Value, 8);
+        Assert.Equal(10 + 10 * .96, r.End.Xp["ranch"].Value, 8);
         Assert.Equal(2, r.Events.Sum(e => e.Supply?.Costs.GetValueOrDefault("grain") ?? 0));
         Assert.Equal(4, r.Events.Sum(e => e.Supply?.Gives.GetValueOrDefault("egg") ?? 0));
     }
@@ -268,19 +268,22 @@ public class SavedSupplyTests
     {
         var w = World();
         var pen = w.Pastures["pen"];
-        w = w with { Pastures = w.Pastures.SetItem("pen", pen with { Animals = [pen.Animals[0] with { Hunger = .1 }] }) };
+        w = w with { Pastures = w.Pastures.SetItem("pen", pen with { Animals = [pen.Animals[0] with { Hunger = .1, Satisfaction = .4 }] }) };
         var goal = new ProductGoal("egg", 2);
         var empty = Run(w.ReserveStock(false, new Dictionary<string, long> { ["grain"] = 6 }), goal);
         Assert.False(empty.Reached);
         Assert.True(empty.Hours <= .5);
         Assert.Equal(6, empty.End.OwnedStock("grain"));
-        Assert.Equal(0, empty.End.Stock("egg"));
+        // The last hungry tick produces one egg before the failed feed.
+        Assert.Equal(1, empty.End.Stock("egg"));
         Assert.Contains("feed", Assert.IsType<Stuck>(empty.Events.Last().Event).Why);
         var fed = Run(w, goal);
         Assert.True(fed.Reached);
-        Assert.Equal(.5, fed.Hours, 9);
-        Assert.Equal(5, fed.End.Stock("grain"));
-        Assert.Equal(2, fed.End.Stock("egg"));
+        Assert.Equal(1.5, fed.Hours, 9);
+        Assert.Equal(4, fed.End.Stock("grain"));
+        Assert.Equal(3, fed.End.Stock("egg"));
+        Assert.Equal([typeof(RanchProduced), typeof(RanchFed), typeof(RanchWorn)],
+            fed.Events.Where(e => e.Hours == 1.5 && e.Event is LaneEvent).Select(e => e.Event.GetType()));
     }
 
     [Fact]
@@ -609,5 +612,79 @@ public class SavedSupplyTests
         Assert.Equal(3, r.Events.Count(e => e.Event is PlotHarvested));
         Assert.DoesNotContain(r.Stretches, s => s.Running);
         Assert.Equal(0, r.End.Stock("seed"));
+    }
+
+    private static ProductGoal Harvests(string recipe, int count) => new("veg", count, Gain: true)
+    {
+        Work = new GuildWork("harvest", "farming", GuildMeasure.Harvest, count) { Subject = recipe },
+    };
+
+    [Fact]
+    public void Guild_harvests_use_the_matching_recipe_once_per_plot_even_on_large_stacks()
+    {
+        var world = World(Plot(), Empty("Q"));
+        world = world with { Bank = world.Bank.Add("veg", 100).Add("seed", 1) };
+        var r = Run(world, Harvests("crop", 2));
+        Assert.True(r.Reached);
+        Assert.Equal(2, r.Hours);
+        Assert.Equal(110, r.End.Stock("veg"));
+        Assert.Equal(0, r.End.Stock("seed"));
+        Assert.Equal(2, r.Events.Count(e => e.Supply?.TaskProgress == 1));
+        Assert.Equal(["P", "Q"], r.Events.Select(e => e.Event).OfType<PlotHarvested>().Select(e => e.Plot));
+        var wrong = Run(world, Harvests("orchard", 1));
+        Assert.False(wrong.Reached);
+        Assert.DoesNotContain(wrong.Events, e => e.Supply?.TaskProgress > 0);
+    }
+
+    [Theory]
+    [InlineData(3, 0, 3.5)]
+    [InlineData(4, 1, 5.5)]
+    public void Guild_harvests_count_regrowth_and_prepare_only_the_remaining_plantings(int count, int seeds, double hours)
+    {
+        var world = World(Plot() with { Recipe = "orchard", Selected = "orchard" });
+        var r = Run(world, Harvests("orchard", count), gather: true);
+        Assert.True(r.Reached);
+        Assert.Equal(hours, r.Hours, 8);
+        Assert.Equal(count, r.Events.Count(e => e.Event is PlotHarvested));
+        Assert.Equal(count, r.Events.Sum(e => e.Supply?.TaskProgress ?? 0));
+        Assert.Equal(seeds, r.Stretches.Where(s => s.RowId == "collect").Sum(s => s.Actions));
+    }
+
+    [Fact]
+    public void Guild_product_totals_count_stacks_from_the_right_skill_and_ignore_the_bank()
+    {
+        var w = World(Plot());
+        w = w with { Bank = w.Bank.Add("egg", 100).Add("veg", 20) };
+        static ProductGoal Goal(string key, string item, int count) => new(item, count, Gain: true)
+        {
+            Work = new GuildWork("guild", key, GuildMeasure.ItemGained, count) { Subject = item },
+        };
+        var farm = Run(w, Goal("farming", "veg", 5));
+        Assert.True(farm.Reached);
+        Assert.Equal(1.5, farm.Hours);
+        Assert.Equal(5, farm.Events.Sum(e => e.Supply?.TaskProgress ?? 0));
+        var ranch = Run(w, Goal("ranching", "egg", 3));
+        Assert.True(ranch.Reached);
+        Assert.Equal(1.5, ranch.Hours);
+        Assert.Equal(4, ranch.Events.Sum(e => e.Supply?.TaskProgress ?? 0));
+        Assert.Equal(104, ranch.End.Stock("egg"));
+        Assert.False(Run(w, Goal("ranching", "veg", 1)).Reached);
+        Assert.Equal(0, Goal("farming", "veg", 1).Work!.Rate(
+            new PlanRow("supplier", "Supplier", true, 1, 0, 1, Qty("veg", 500), Qty("seed"))));
+    }
+
+    [Fact]
+    public void Pasture_shortfalls_identify_missing_feed_wear_and_lost_animals_separately()
+    {
+        var rates = new Rates();
+        var passive = new SavedSupplies(Selected, rates, rates, PlanLists.None, x => x, x => x);
+        var w = World();
+        var hungry = w with { Bank = w.Bank.Clear() };
+        Assert.Contains("grain", passive.Shortfall("egg", hungry));
+        Assert.DoesNotContain("Repair", passive.Shortfall("egg", hungry));
+        var broken = w with { Pastures = w.Pastures.SetItem("pen", w.Pastures["pen"] with { Maintenance = 0 }) };
+        Assert.Contains("Repair", passive.Shortfall("egg", broken));
+        Assert.DoesNotContain("grain", passive.Shortfall("egg", broken));
+        Assert.Contains("No animal", passive.Shortfall("egg", w with { Pastures = w.Pastures.Clear() }));
     }
 }

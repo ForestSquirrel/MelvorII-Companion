@@ -106,7 +106,8 @@ internal sealed partial class WorldView
         else if (item)
         {
             info = task is null ? ItemInfo(world, req) : TaskInfo(task);
-            var product = new ProductGoal(req.Item!, info.Target, info.FromScratch) { Equip = task?.Equipment?.Target };
+            var product = task?.Info.PassiveItem is not null ? (ProductGoal)task.Goal(world)
+                : new ProductGoal(req.Item!, info.Target, info.FromScratch) { Equip = task?.Equipment?.Target };
             if (rates.Lists.Banned.Contains(product.Item))
             {
                 string why = $"{lk.Ref("Item", product.Item).Name} is excluded. Remove it from the item list to plan this goal.";
@@ -200,7 +201,7 @@ internal sealed partial class WorldView
         ways = [.. ways.OrderBy(a => a.Hours ?? double.MaxValue).DistinctBy(a => (a.Id, a.Name))];
         var timeline = s.Timeline;
         bool incomplete = s.Tree is { LootIncomplete: true };
-        var name = item ? lk.Ref("Item", req.Item!) : null;
+        var name = task?.Info.PassiveItem is not null ? task.Info.Skill : item ? lk.Ref("Item", req.Item!) : null;
         double baseline = routes.Min(r => r.Search.BaselineScore);
         string? blocked = !reached && item && routes.Count > 1 ? NoSource(req.Item!, req.CombatSuppliers) : winner.Blocked;
         cancel.ThrowIfCancellationRequested();

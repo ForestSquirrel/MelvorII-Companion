@@ -687,7 +687,7 @@ public partial class WorldViewTests(ITestOutputHelper output)
         using var subscription = watch;
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
         var mastery = new MasteryView(lk, watch, new EnemyView(lk, new ItemView(lk, watch)));
-        var skills = CalcView.SkillKeys.Where(s => s.Key is not ("farming" or "ranching")).Select(s => s.Entity).ToHashSet();
+        var skills = CalcView.SkillKeys.Select(s => s.Entity).ToHashSet();
         var save = watch.Current!;
         var pets = save.ReadUnlockedPets();
         var actual = new MasteryGuild(lk.Data).Analyze(save, new PlayerState(save, lk.Data))

@@ -101,6 +101,38 @@ internal sealed partial class WorldView
         }).OrderByDescending(p => p.Quantity)];
     }
 
+    // A Guild task fixes the producer. Keep the player's choices for all
+    // inputs. Automatic Farming may only use matching or empty plots that
+    // are not already promised to another crop.
+    private WorldPlanRequestDto PassiveSources(WorldPlanRequestDto req, SaveFile save, WorldSkillTaskDto task)
+    {
+        string id = task.PassiveItem!.Id;
+        bool farming = task.Key == "farming";
+        if (req.Sources?.GetValueOrDefault(id) is { } selected)
+        {
+            if (farming ? !SavedSupplies.IsPlotSource(selected) : selected != SavedSupplies.Pastures)
+                throw new InvalidOperationException($"Only {task.Skill.Name} earns credit for this task. Change the source of {task.PassiveItem.Name} or use Automatic.");
+            return req;
+        }
+        if (req.Farming?.ContainsKey(id) == true)
+            throw new InvalidOperationException("Use Choose plots for each item with custom Farming settings.");
+        Dictionary<string, string> sources = req.Sources is null ? new(StringComparer.Ordinal) : new(req.Sources, StringComparer.Ordinal);
+        sources[id] = farming ? SavedSupplies.Plots : SavedSupplies.Pastures;
+        if (farming && ItemSources(id, save).FirstOrDefault(s => s.Key == SavedSupplies.ChosenPlots)?.Farm is { } menu)
+        {
+            Dictionary<string, WorldFarmChoiceDto> choices = req.Farming is null ? new(StringComparer.Ordinal) : new(req.Farming, StringComparer.Ordinal);
+            var used = choices.Values.SelectMany(c => c?.Plots ?? []).ToHashSet(StringComparer.Ordinal);
+            var plots = menu.Plots.Where(p => p.Available && !used.Contains(p.Id)).Select(p => p.Id).ToList();
+            if (plots.Count > 0)
+            {
+                sources[id] = SavedSupplies.ChosenPlots;
+                choices[id] = new(plots);
+                return req with { Sources = sources, Farming = choices };
+            }
+        }
+        return req with { Sources = sources };
+    }
+
     private IReadOnlyDictionary<string, WorldItemSourceDto>? CheckSources(WorldPlanRequestDto req, SaveFile save,
         out IReadOnlyDictionary<string, PlotChoice>? plots)
     {

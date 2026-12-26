@@ -21,10 +21,11 @@ public partial class WorldViewTests
         private readonly SaveWatcher _watch;
         public WorldView View { get; }
 
-        public SupplySaves(int state = FarmingPlotSave.Growing, int seeds = 0, bool locked = false, bool extraPlots = false)
+        public SupplySaves(int state = FarmingPlotSave.Growing, int seeds = 0, bool locked = false, bool extraPlots = false,
+            int cornGained = 0, int hidesGained = 0)
         {
             _watch = new SaveWatcher(() => _path);
-            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots);
+            Load(0, state, seeds: seeds, locked: locked, extraPlots: extraPlots, cornGained: cornGained, hidesGained: hidesGained);
             (View, _) = Setup(out _, source: _watch);
         }
 
@@ -114,7 +115,7 @@ public partial class WorldViewTests
         });
 
         public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0,
-            bool extraPlots = false)
+            bool extraPlots = false, int cornGained = 0, int hidesGained = 0)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -123,6 +124,12 @@ public partial class WorldViewTests
                 var parts = new Dictionary<string, byte[]> { ["Experience"] = BitConverter.GetBytes(ExperienceTable.XpForLevel(95)) };
                 if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots);
                 if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching();
+                if (skill == "Farming" && cornGained > 0)
+                    parts["Statistics"] = FormatTests.KeyedStatistics("MelvorBase:FarmingItemGained",
+                        new Dictionary<string, double> { [Corn] = cornGained });
+                if (skill == "Ranching" && hidesGained > 0)
+                    parts["Statistics"] = FormatTests.KeyedStatistics("MelvorBase:RanchingItemGained",
+                        new Dictionary<string, double> { ["MelvorBase:Cowhide"] = hidesGained });
                 entities["MelvorBase:" + skill] = parts;
             }
             var bank = new Dictionary<string, int> { [Corn] = corn };
@@ -473,5 +480,98 @@ public partial class WorldViewTests
         Assert.Contains("Corn Seed (excluded)", blocked.OutOfReach);
         Assert.Null(blocked.Shopping);
         Assert.Equal(2, saves.Seen(0).Sequence!.Position);
+    }
+
+    [GameDataFact]
+    public void Farming_Guild_production_follows_the_skill_statistic_even_after_the_player_spends_the_crop()
+    {
+        using var saves = new SupplySaves(cornGained: 394);
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:FarmingTask22");
+        var chosen = Assert.Single(w.SkillTasks(), t => t.Id == req.TaskId);
+        Assert.Equal((Corn, 394d, 400d), (chosen.PassiveItem!.Id, chosen.Progress, chosen.Max));
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Reached && result.Tracking, result.OutOfReach);
+        Assert.Equal(chosen, result.Production!.Guild);
+        Assert.Equal(.25, result.BestHours);
+        Assert.Equal(SavedSupplies.ChosenPlots, result.Sources![Corn].Key);
+        Assert.Equal("Wait for Corn to grow", result.Next!.What);
+        Assert.True(Assert.Single(result.Passive!).TaskProgress >= 6);
+        Assert.Equal(394, saves.Seen(0).Production!.Done);
+
+        saves.Load(15, FarmingPlotSave.Grown, corn: 500, finds: 650, cornGained: 394);
+        var ready = saves.Seen(1);
+        Assert.Equal(394, ready.Production!.Done);
+        Assert.Equal(7, Assert.Single(ready.Passive!).TaskProgress);
+        Assert.Equal("Harvest Corn on Allotment 1", ready.Next);
+        Assert.NotEqual("complete", ready.Status);
+        Assert.Equal(0, ready.PlanHours);
+        saves.Load(16, FarmingPlotSave.Empty, corn: 1, finds: 657, cornGained: 401);
+        var done = saves.Seen(2);
+        Assert.Equal("complete", done.Status);
+        Assert.Equal(400, done.Production!.Done);
+        Assert.Null(done.Passive);
+        Assert.DoesNotContain(w.SkillTasks(), t => t.Id == req.TaskId);
+        var again = Wait(w, w.Start(req));
+        Assert.True(again.Reached);
+        Assert.False(again.Tracking);
+        Assert.Equal(done, w.Track());
+    }
+
+    [GameDataFact]
+    public void Passive_Guild_setup_pins_the_producer_but_keeps_choices_for_supplies_and_blocks_conflicts()
+    {
+        using var saves = new SupplySaves(FarmingPlotSave.Empty, extraPlots: true, cornGained: 399);
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:FarmingTask22",
+            Sources: Via(CornSeed, Planner.BuySource), GatherPlanting: true);
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Reached && result.Tracking, result.OutOfReach);
+        Assert.Equal(CornSeed, Assert.Single(result.Shopping!).Item.Id);
+        Assert.Equal(SavedSupplies.ChosenPlots, result.Sources![Corn].Key);
+        Assert.DoesNotContain("Allotment 3", result.Sources[Corn].Name);
+        var harvest = Assert.Single(result.Stretches, s => s.Production?.TaskProgress > 0);
+        Assert.True(harvest.Production!.Main);
+        Assert.Equal(Assert.Single(result.Passive!).TaskProgress, harvest.Production.TaskProgress);
+
+        var route = ChooseCorn([Allotment2], PlotChoice.None);
+        var explicitPlan = Wait(w, w.Start(req with
+        {
+            Sources = new Dictionary<string, string>(req.Sources!) { [Corn] = SavedSupplies.ChosenPlots },
+            Farming = route.Farming,
+        }));
+        Assert.True(explicitPlan.Tracking);
+        Assert.Contains("Allotment 2", explicitPlan.Sources![Corn].Name);
+        Assert.DoesNotContain("Allotment 1", explicitPlan.Sources[Corn].Name);
+        var before = saves.Seen(0);
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Sources = Via(Corn, Planner.BuySource) }));
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Farming = route.Farming }));
+        var noSeeds = Wait(w, w.Start(req with { Blacklist = [CornSeed] }));
+        Assert.False(noSeeds.Tracking);
+        Assert.Contains("excluded", noSeeds.OutOfReach);
+        Assert.Equal(before, w.Track());
+    }
+
+    [GameDataFact]
+    public void Ranching_Guild_production_waits_for_a_pasture_tick_and_requires_the_saved_gain()
+    {
+        using var saves = new SupplySaves(hidesGained: 399);
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:RanchingTask90");
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Reached && result.Tracking, result.OutOfReach);
+        Assert.Equal(.5, result.BestHours);
+        var item = result.Production!.Guild!.PassiveItem!.Id;
+        Assert.Equal("MelvorBase:Cowhide", item);
+        Assert.Equal(SavedSupplies.Pastures, result.Sources![item].Key);
+        var tick = Assert.Single(result.Passive!);
+        Assert.Equal(1, tick.Batches);
+        Assert.Equal(tick.Products.Single(p => p.Item.Id == item).Quantity, tick.TaskProgress);
+        Assert.Equal(399, saves.Seen(0).Production!.Done);
+        Assert.Throws<InvalidOperationException>(() => w.Start(req with { Sources = Via(item, Planner.BuySource) }));
+        saves.Load(30, FarmingPlotSave.Grown, hidesGained: 402);
+        var done = saves.Seen(1);
+        Assert.Equal("complete", done.Status);
+        Assert.Equal(400, done.Production!.Done);
     }
 }

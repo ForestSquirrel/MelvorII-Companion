@@ -69,19 +69,21 @@ function PlotPicker({ item, name, menu, farming, onFarming }: {
   );
 }
 
-function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming, addSource }: {
+function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming, addSource, producer }: {
   item: string; value?: string; onChange: (choice: string) => void;
   farming: FarmChoices; onFarming: (value: FarmChoices) => void;
   addSource?: (id: string) => void;
+  producer?: "farm" | "ranch";
   dropsOnly: boolean; fight: boolean; canClear: boolean; saveReadAt?: string;
 }) {
   const { lookup } = useGameData();
   const name = lookup(item, "Item")?.name ?? item;
   const { value: data, loading, error } = useFetch(() => api.worldSources(item), `world-sources-${item}-${saveReadAt}`);
-  const options = (data ?? []).filter((s) => !dropsOnly || s.kind === "enemy");
+  const options = (data ?? []).filter((s) => producer ? s.kind === producer : !dropsOnly || s.kind === "enemy");
   const selected = options.find((s) => s.key === value);
   const compost = selected?.farm?.composts.find(c => c.item.id === farming[item]?.compost);
-  const materials = [...(selected?.planting ?? []), ...(compost ? [{ item: compost.item, quantity: 1 }] : [])];
+  const automatic = !value && producer === "farm" ? options.find(s => s.farm) : undefined;
+  const materials = [...(selected?.planting ?? automatic?.planting ?? []), ...(compost ? [{ item: compost.item, quantity: 1 }] : [])];
   const allowEnemies = dropsOnly || fight;
   const unavailable = !!value && !loading && (!selected?.available || (selected.kind === "enemy" && !allowEnemies));
   return (
@@ -123,10 +125,11 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   );
 }
 
-export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming, gatherPlanting }: {
+export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming, gatherPlanting, producer }: {
   choices: Choices; onChange: (choices: Choices) => void;
   farming: FarmChoices; onFarming: (value: FarmChoices) => void;
   gatherPlanting: boolean;
+  producer?: "farm" | "ranch";
   target?: string; laterItems?: string[]; drop?: string; fight: boolean; saveReadAt?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -157,8 +160,11 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
     <details className="next-source-choices" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary data-help="next.sources">Item sources · {picked.length ? `${picked.length} chosen` : "automatic"}</summary>
       {open && <div className="next-source-body">
-        <p className="planner-hint">Bank stock and incidental drops still count. Choose “Get outside the plan” to list the shortfall separately.</p>
+        <p className="planner-hint">{producer === "farm" ? "Only Farming earns Guild credit. Automatic uses empty plots and matching crops. Choose plots to set a different order or compost."
+          : producer === "ranch" ? "Only Ranching earns Guild credit. Automatic uses your saved pastures, animals and supplies."
+          : "Bank stock and incidental drops still count. Choose “Get outside the plan” to list the shortfall separately."}</p>
         {ids.map((id) => <SourceRow key={id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
+          producer={id === target ? producer : undefined}
           farming={farming} onFarming={onFarming} addSource={gatherPlanting ? addSource : undefined}
           dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id))} saveReadAt={saveReadAt} />)}
         <div className="next-ask-row">
@@ -185,10 +191,14 @@ export function AppliedSources({ sources }: { sources: WorldPlanResult["sources"
   );
 }
 
-export function PassiveReport({ lines, shared, duration, following }: {
-  lines?: WorldPassive[]; shared: number; duration: (hours?: number) => string; following?: boolean;
+export function PassiveReport({ lines, shared, duration, following, unit }: {
+  lines?: WorldPassive[]; shared: number; duration: (hours?: number) => string; following?: boolean; unit?: string;
 }) {
   if (!lines?.length) return null;
+  const credit = (n: number) => {
+    const noun = unit === "harvests" ? "harvest" : "item";
+    return ` · ${formatNumber(n)} ${noun}${n === 1 ? "" : "s"} for the Guild`;
+  };
   return (
     <div className="next-passive" data-help="next.passive">
       {lines.map((p) => (
@@ -197,6 +207,7 @@ export function PassiveReport({ lines, shared, duration, following }: {
             {p.goalNumber != null && `${orderLabel(p.goalNumber, shared)} · `}
             <strong>{p.skill === "ranching" ? "Saved pastures" : p.chosenPlots ? "Farming plots" : "Saved plots"}</strong>
             {following && " · remaining"}
+            {p.taskProgress != null && credit(p.taskProgress)}
             {p.firstHours != null && ` · first yield ${p.firstHours === 0 ? "now" : "at " + duration(p.firstHours)}`}
             {p.waitHours > 0 ? ` · ${duration(p.waitHours)} waiting` : " · no extra wait"}
             {p.manual > 0 && ` · ${p.manual} manual ${p.manual === 1 ? "step" : "steps"}`}
