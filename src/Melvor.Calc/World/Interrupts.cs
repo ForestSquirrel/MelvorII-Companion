@@ -313,7 +313,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         ? tasks.Tasks.ToDictionary(t => t.Target.GoalId, t => PairCount(t, current.World), StringComparer.Ordinal) : null;
     public CombatTarget? CombatTarget => CombatGoal?.Target;
     public double? CombatDone => CombatGoal is { } c && _base is { } current ? Math.Min(c.Total, Count(current.World)) : null;
-    public double? TargetKills => _enemy is null ? null : CombatTarget is { Measure: "kills" } t ? t.Need : goal is WorldGoal.Actions a ? a.Count : null;
+    public double? TargetKills => CombatGoal is { GuildTask: null, Target.Measure: "kills" } fight ? fight.Total
+        : _enemy is not null && goal is WorldGoal.Actions a ? a.Count : null;
     public double? KillsDone => TargetKills is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
     public double? TargetDrops => goal is WorldGoal.Made m && m.Item == _drop ? m.Quantity : null;
     public double? DropsDone => TargetDrops is { } target && _base is { } current ? Math.Min(target, Count(current.World)) : null;
@@ -569,7 +570,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 {
                     pairDecision = true;
                     string name = task.GuildTask is { } counter ? $"Guild task {Local(counter.TaskId)}"
-                        : $"{Local(task.Target.Enemies.First())} · {task.Total:N0} {task.Target.Measure}";
+                        : $"{string.Join(" or ", task.Target.Enemies.Select(Local))} · {task.Total:N0} {task.Target.Measure}";
                     list.Add(new Interrupt(InterruptKind.Milestone, dt, $"completed {name}"));
                 }
                 else if (planned.Events.FirstOrDefault(e => e.Event is TargetComplete t && t.GoalId == task.Target.GoalId) is { } forecast)

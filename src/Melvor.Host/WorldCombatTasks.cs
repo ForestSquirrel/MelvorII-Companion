@@ -28,9 +28,11 @@ public sealed record WorldPairGoalDto(string Id, double Progress, WorldGuildTask
 {
     public double Max => Guild?.Max ?? Combat!.Count;
     public string Measure => Guild?.Measure ?? Combat!.Measure;
-    public string Name => Guild is { } g ? $"{g.Skill.Name} · {g.Label}" : $"{Enemy!.Name} · {Max:N0} {(Measure == "damage" ? "HP damage" : Measure)}" +
+    public string Name => Guild is { } g ? $"{g.Skill.Name} · {g.Label}" : $"{Enemy?.Name ?? Combat!.EnemyNames} · {Max:N0} {(Measure == "damage" ? "HP damage" : Measure)}" +
         (Combat!.MinHit is { } hit ? $" of {hit:N0}+ HP" : "") +
         ((Combat.Stance ?? Combat.Style) is { } restriction ? $" · {restriction}" : "");
+
+    internal string Key => Guild?.Id ?? $"{Enemy?.Id ?? string.Join(",", Combat!.Enemies!.Select(e => e.Id))}:{Measure}";
 
     internal WorldPairGoalDto At(double done) => this with
     {
@@ -44,7 +46,7 @@ internal sealed record CombatPair(PairedFights Goal, IReadOnlyList<WorldPairGoal
 {
     public string Mode => Goals[0].Guild is null ? "kills" : "task";
     public string Key => (Goals.All(g => g.Guild is not null) ? WorldCombat.TaskPrefix : WorldCombat.PairPrefix) +
-        string.Join("+", Goals.Select(g => g.Guild?.Id ?? $"{g.Enemy!.Id}:{g.Measure}"));
+        string.Join("+", Goals.Select(g => g.Key));
 
     public static string Name(IReadOnlyList<WorldPairGoalDto> goals) => string.Join(" + ", goals.Select(g => g.Name));
 
@@ -156,7 +158,7 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         var open = guild || req.SecondTaskId is not null ? Accessible(world) : null;
         var first = guild ? Guild(req) : Manual(req, "manual:1");
         var second = req.SecondFight is { } f
-            ? Manual(new WorldPlanRequestDto("kills", Enemy: f.Enemy, Measure: f.Measure, Count: f.Count,
+            ? Manual(new WorldPlanRequestDto("kills", Enemy: f.Enemy, Enemies: f.Enemies, Measure: f.Measure, Count: f.Count,
                 MinHit: f.MinHit, Style: f.Style, Stance: f.Stance), "manual:2")
             : Guild(new WorldPlanRequestDto("task", TaskId: req.SecondTaskId, Luck: req.Luck));
         return new CombatPair(new PairedFights(first.Goal, second.Goal), [first.Info, second.Info]);
@@ -171,8 +173,9 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         {
             var t = WorldView.EnemyTarget(lk.Data, request);
             var goal = new WorldGoal.Combat(t with { GoalId = id, Style = EffectiveStyle(t.Style, t.Stance) });
-            var enemy = lk.Ref("Enemy", request.Enemy!) with { Icon = lk.Data.Get("Enemy", request.Enemy!)?.Icon };
-            return (goal, new WorldPairGoalDto(id, 0, Enemy: enemy, Combat: WorldView.Describe(lk, goal)));
+            var combat = WorldView.Describe(lk, goal);
+            var enemy = combat.Enemies is null ? lk.Ref("Enemy", t.GoalId) with { Icon = lk.Data.Get("Enemy", t.GoalId)?.Icon } : null;
+            return (goal, new WorldPairGoalDto(id, 0, Enemy: enemy, Combat: combat));
         }
     }
 

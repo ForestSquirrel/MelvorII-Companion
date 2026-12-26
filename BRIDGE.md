@@ -111,7 +111,7 @@ How to handle it:
 | `POST /api/plan/progress` | Live progress of a computed plan against the current save (`PlanTrack`: share done per step path and per goal id, plus XP), from the plan's steps (`PlanTrackNode[]`) and the result's `baseline`; no planning |
 | `GET /api/plan/lists/defaults` | The Planner's default item lists (`PlanLists`: whitelist = every Farming product, blacklist = the geode pickaxes, damaged and repaired); the UI seeds its stored lists from it once |
 | `GET /api/plan/mastery-task?task=` | A Mastery Guild task as plan goals (`PlanTask`: one goal per unfinished requirement; kills and other conditions become checklist lines) |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill or a group of combat skills to a level, optionally followed by more levels in `then`. Mode `sequence` combines skill levels, techniques, items, actions, enemy fights, combat drops and checklist lines in order. Mode `technique` trains an Agility technique to its level target. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` targets one enemy for kills, HP damage, qualifying hits or evades, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Next steps (world model, beta) runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill or a group of combat skills to a level, optionally followed by more levels in `then`. Mode `sequence` combines skill levels, techniques, items, actions, enemy fights, combat drops and checklist lines in order. Mode `technique` trains an Agility technique to its level target. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` counts kills, HP damage, qualifying hits or evades across one or more eligible enemies, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting and Hunting journal Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
@@ -119,7 +119,7 @@ How to handle it:
 | `GET /api/world/drops` | Potential combat drops (`ObjectRef[]`) from enemy drop tables, sorted by name. This picker uses game data only. The plan checks access and actual yield. |
 | `GET /api/world/goals` | Advance mode's generated reference goals for the current save (`WorldRefGoalResult[]`) |
 | `POST /api/world/track/note/{id}` | Check off the current reminder with its `noteId`. Returns the updated `WorldTrack`, or HTTP 409 if that line is no longer waiting. |
-| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an Agility technique, an action or item goal, an unrestricted kill, damage or evade goal, one skilling or up to two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or an ordered list of levels, techniques, actions, items, trackable fights, combat drops and checklist lines. For kills, `skillName` names the enemy and `killsDone` counts its defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
+| `GET /api/world/track`, `DELETE /api/world/track` | `WorldTrack` follows a level goal (including combat), an Agility technique, an action or item goal, an unrestricted kill, damage or evade goal, one skilling or up to two combat Mastery Guild tasks, a combat drop goal, a Slayer goal or an ordered list of levels, techniques, actions, items, trackable fights, combat drops and checklist lines. For kills, `skillName` names the eligible enemies and `killsDone` counts their combined defeats toward `targetKills` since the starting save. For combat drops, `skillName` names the item and `dropsDone` counts new combat loot toward `targetDrops`. The report includes the next step, hours ahead or behind, interrupts and reasons for replanning. Status `complete` holds the final result until dismissed. DELETE stops tracking. Drift is logged in `world-drift.jsonl` next to `settings.json`. |
 | `GET /api/sim`, `GET /api/sim/{skill}`, `GET /api/sim/{skill}/targets`, `POST /api/sim/{skill}/run` | Simulators (thieving, hunting; combat via the combat screen — astrology has none) |
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
@@ -343,8 +343,8 @@ A manual enemy goal and a combat drop can also appear in order.
 }
 ```
 
-A `kills` entry accepts the same `measure`, `count`, `minHit`, `style` and
-`stance` as a single enemy goal. Any manual hit threshold, style or stance
+A `kills` entry accepts the same `enemy`, `enemies`, `measure`, `count`, `minHit`,
+`style` and `stance` as a standalone enemy goal. Any manual hit threshold, style or stance
 makes the whole list estimate-only and preserves the previous tracker.
 A `drops` entry always counts new combat finds, including ones spent
 before the next save. A pinned source for that item must be an enemy.
@@ -1054,7 +1054,7 @@ clock starts again on a handoff while `saves` and `driftEntries` accumulate
 across the list. A blocked later goal can wait for an updated save. Stopping
 Following discards the whole list.
 
-### Next steps and single-enemy combat goals
+### Next steps and manual combat goals
 
 Send `{"mode":"kills","enemy":"MelvorBase:MagicCow","measure":"hits","count":10,"minHit":30,"style":"MelvorBase:Melee","stance":"MelvorBase:Slash"}`
 to plan ten hits of at least 30 HP against a Magic Cow using Slash. `count` is a positive integer.
@@ -1062,7 +1062,21 @@ The default measure is `kills`. Saved requests with just `enemy` and `kills` sti
 `style` and `stance` use game IDs. `POST /api/combat/setup` with `{}` gives `allStances` with
 the stance in `item` and its combat style ID in `sub`. The two filters must agree.
 
-| `measure` | Progress | Save counter for the requested enemy |
+For one counter shared across enemies, send
+`{"mode":"kills","enemies":["MelvorBase:Golbin","MelvorBase:MagicCow"],"count":500}`.
+Defeating any combination of 500 of these enemies meets the goal. The host combines
+`enemy` and `enemies`, removes duplicates and requires at least one known enemy.
+An unknown ID rejects the whole request before it can replace the active job.
+
+A group has a stable `enemies:<id>,<id>,...` key with sorted IDs. `skillName` joins
+the names with “or”. `combat.enemies` lists the corresponding enemy references.
+`combat.searchLimit` caps the number of eligible enemies compared with owned gear
+at four, or five for evades. Area access and the requested hit threshold can narrow
+the search further. Each fight row still names one actual enemy and loadout.
+Following adds the changes in **all** selected counters, even for an enemy that
+was outside the gear comparison. It starts fresh at each ordered goal.
+
+| `measure` | Progress | Save counter per selected enemy |
 |---|---|---|
 | `kills` | Defeats | `CombatEnemyKilled` |
 | `damage` | Actual HP removed by the player, including lost HP healed and removed again | `CombatDamageDealtToEnemy` |
@@ -1070,7 +1084,7 @@ the stance in `item` and its combat style ID in `sub`. The two filters must agre
 | `evades` | Enemy attacks that missed the player | `CombatEvadedEnemy` |
 
 The result's `combat` gives `measure`, `count`, optional `minHit`, and the display names for
-the chosen style and stance. The enemy key remains `enemy:<id>`. Each `stretches[].fight`
+the chosen style and stance. A single enemy keeps the key `enemy:<id>`. Each `stretches[].fight`
 has expected `progress` in the requested units, `kills`, `loadout`, `supplies`, `xp` by skill
 and `drops`. XP per hour and levels on the stretch refer to Hitpoints. Combat uses average
 rates, so `confidence` is absent. Neither ward damage nor overkill contributes to HP damage.
@@ -1145,7 +1159,7 @@ It is separate from route selection, ETA and the chance of finishing a loot goal
 For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
 `combat: {measure, target, done}`. Progress uses the change since the first save, including
 offline combat and partial fights. Kills retain `targetKills` and `killsDone` for older clients.
-For single enemy and single Guild goals, `combatStep` gives the current instruction and stop
+For one manual or Guild goal, `combatStep` gives the current instruction and stop
 condition. `combatFight` gives the active fight's gear and expected yields. It is absent while
 gathering supplies or after completion.
 Style, stance and minimum damage cannot be established from the per-enemy counters.
@@ -1328,22 +1342,23 @@ overrides return HTTP 400. A pair with incompatible restrictions is valid and ne
 #### Two enemy goals or an enemy goal with a Guild task
 
 Both `kills` and `task` accept one additional goal. Use `secondTaskId` for a Guild task or
-`secondFight` for an enemy goal. The latter requires an enemy ID and positive integer count
+`secondFight` for an enemy goal. The latter requires `enemy` or `enemies` and a positive integer count
 and accepts the same measure, style, stance and hit threshold as the first. For example,
 
 ```json
 {
   "mode": "kills", "enemy": "MelvorBase:Golbin", "count": 10,
-  "secondFight": { "enemy": "MelvorBase:Golbin", "measure": "damage", "count": 400 }
+  "secondFight": { "enemies": ["MelvorBase:Golbin", "MelvorBase:MagicCow"], "measure": "damage", "count": 400 }
 }
 ```
 
 - Pairs containing a manual goal use a `pair:` skill key. The two entries in `combatPair.goals`
   stay in request order. Each has an `id`, `name`, `measure`, `max` and `progress`. A Guild entry
-  carries `guild` and its saved absolute progress. A manual entry carries `enemy` and `combat`.
+  carries `guild` and its saved absolute progress. A manual entry carries `combat`
+  with either a sibling `enemy` or a list in `combat.enemies`.
   Its ID is `manual:1` or `manual:2` and its progress starts at zero on each run.
-- A fight's `combatAdvances` maps goal IDs to their separate gains. Two goals for the same
-  enemy can use the same event, even when their measures match. Each stops at its own target.
+- A fight's `combatAdvances` maps goal IDs to their separate gains. A fight can count for both goals
+  when the enemy and setup qualify for both, even when their measures match. Each stops at its own target.
   `canShare`, `sharedHours` and the separate-fights comparison work as for two Guild tasks.
 - Tracking returns `combatGoals`, `combatStep` and `combatFight`. It keeps each manual goal's
   original per-enemy counter across saves and replans. If either goal has a `combat.trackingNote`,

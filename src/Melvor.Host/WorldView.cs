@@ -27,7 +27,7 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
     bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null,
     TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null, IReadOnlyList<string>? BestLoadout = null,
-    bool FightSupplies = true)
+    bool FightSupplies = true, IReadOnlyList<string>? Enemies = null)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout, FightSupplies: FightSupplies)
@@ -36,10 +36,15 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
 
 /// <summary>A second manual combat goal with its own count, measure and optional restrictions.</summary>
 public sealed record WorldEnemyRequestDto(string? Enemy = null, string? Measure = null, int? Count = null,
-    int? MinHit = null, string? Style = null, string? Stance = null);
+    int? MinHit = null, string? Style = null, string? Stance = null, IReadOnlyList<string>? Enemies = null);
 
 /// <summary>Combat goal for this run. Count is the amount remaining. Style and stance are display names.</summary>
-public sealed record WorldCombatGoalDto(string Measure, double Count, int? MinHit, string? Style, string? Stance, string? TrackingNote);
+public sealed record WorldCombatGoalDto(string Measure, double Count, int? MinHit, string? Style, string? Stance, string? TrackingNote,
+    IReadOnlyList<ObjectRefDto>? Enemies = null)
+{
+    internal string? EnemyNames => Enemies is null ? null : string.Join(" or ", Enemies.Select(e => e.Name));
+    public int? SearchLimit => Enemies is null ? null : Math.Min(Enemies.Count, WorldFightSearch.Limit(Measure));
+}
 
 public sealed record WorldCombatProgressDto(string Measure, double Target, double Done);
 
@@ -459,6 +464,7 @@ internal sealed partial class WorldView
             throw new InvalidOperationException("This task uses the saved plots or pastures. Remove the ingredient sources.");
         var selected = CheckSources(req, save, out var plots);
         var mode = req.Mode.ToLowerInvariant();
+        if (req.Enemies is not null && mode != "kills") throw new InvalidOperationException("Choose an enemy goal for a set of enemies.");
         req = req with { PlotOrders = plots, Farming = mode == "sequence" ? req.Farming : null };
         if (req.BestLoadout is not null && !req.CombatSuppliers && !IncludesDrop(req, mode) && skillTask?.Info.CombatItem is null)
             throw new InvalidOperationException("Choose a combat drop or enable fighting for supplies to search gear for specific enemies.");
@@ -871,8 +877,17 @@ internal sealed partial class WorldView
     /// <summary>Validate before starting a job so a bad request cannot displace a running search.</summary>
     internal static CombatTarget EnemyTarget(GameData data, WorldPlanRequestDto req)
     {
-        if (req.Enemy is not { } enemy || data.Get("Enemy", enemy) is null)
-            throw new InvalidOperationException($"Unknown enemy \"{req.Enemy}\".");
+        var enemies = new SortedSet<string>(StringComparer.Ordinal);
+        void Add(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id) || data.Get("Enemy", id) is not { } enemy)
+                throw new InvalidOperationException($"Unknown enemy \"{id}\".");
+            enemies.Add(enemy.Id);
+        }
+        if (req.Enemy is { } one) Add(one);
+        if (req.Enemies is not null)
+            foreach (var id in req.Enemies) Add(id);
+        if (enemies.Count == 0) throw new InvalidOperationException("Choose at least one enemy.");
         string measure = req.Measure ?? "kills";
         if (measure is not ("kills" or "damage" or "hits" or "evades"))
             throw new InvalidOperationException("Choose kills, damage, hits or evades.");
@@ -892,18 +907,23 @@ internal sealed partial class WorldView
             if (req.Style is not null && st.Json.GetProperty("CombatStyle").GetString() != req.Style)
                 throw new InvalidOperationException("Choose a stance that belongs to the selected combat style.");
         }
-        return new CombatTarget(enemy, count, measure, new HashSet<string>(StringComparer.Ordinal) { enemy }, req.Style, req.Stance, req.MinHit);
+        return new CombatTarget(string.Join(",", enemies), count, measure, enemies, req.Style, req.Stance, req.MinHit);
     }
+
+    private static string EnemyKey(CombatTarget target) =>
+        (target.Enemies.Count == 1 ? WorldCombat.EnemyPrefix : WorldCombat.EnemiesPrefix) + target.GoalId;
 
     internal static WorldCombatGoalDto Describe(Lookups lk, WorldGoal.Combat goal)
     {
         var t = goal.Target;
         string? note = goal.GuildTask is not null || WorldCombat.Counter(t) is not null ? null : t.MinHit is not null
             ? "Estimate only. The save has no per-enemy count of hits at or above a damage threshold."
-            : "Estimate only. The save does not break down this enemy’s totals by player style or stance.";
+            : "Estimate only. The save does not break down enemy totals by player style or stance.";
         return new WorldCombatGoalDto(t.Measure, t.Need, t.MinHit,
             t.Style is null ? null : lk.NameOf("CombatStyle", t.Style),
-            t.Stance is null ? null : lk.NameOf("AttackStance", t.Stance), note);
+            t.Stance is null ? null : lk.NameOf("AttackStance", t.Stance), note,
+            goal.GuildTask is null && t.Enemies.Count > 1 ? [.. t.Enemies.Order(StringComparer.Ordinal).Select(id =>
+                lk.Ref("Enemy", id) with { Icon = lk.Data.Get("Enemy", id)?.Icon })] : null);
     }
 
     private const string LootLimit = "The loot forecast reached its time or event limit. Choose a smaller target.";
@@ -968,7 +988,7 @@ internal sealed partial class WorldView
         WorldGoal goal = fight is not null ? fight : lootTask?.Goal(world) ?? new WorldGoal.Made(req.Item!, req.Quantity!.Value);
         var drop = goal as WorldGoal.Made;
         string key = task is not null ? WorldCombat.TaskPrefix + task.Id
-            : drop is not null ? WorldCombat.DropPrefix + drop.Item : WorldCombat.EnemyPrefix + req.Enemy;
+            : drop is not null ? WorldCombat.DropPrefix + drop.Item : EnemyKey(fight!.Target);
         var production = lootTask is null ? null : TaskInfo(lootTask);
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
         if (fight?.Target.Dungeon is not null) opts = opts with { Loop = opts.Loop with { WholeActions = true } };
@@ -992,12 +1012,13 @@ internal sealed partial class WorldView
         bool reached = double.IsFinite(s.BestScore);
         double best = reached ? s.BestScore : double.NaN;
         var timeline = s.Timeline;
-        var e = task is not null ? task.Skill with { Name = tasks.Name(task.Id) } : drop is not null ? lk.Ref("Item", drop.Item) : EnemyRef(req.Enemy!);
         var target = fight?.Target;
+        var e = task is not null ? task.Skill with { Name = tasks.Name(task.Id) } : drop is not null ? lk.Ref("Item", drop.Item)
+            : target!.Enemies.Count == 1 ? EnemyRef(target.Enemies.Single()) : null;
         string? outOfReach = reached ? null
             : s.Tree is { LootIncomplete: true } ? LootLimit
             : s.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of loot routes finish with these supplies. The requested chance is {opts.Luck.Quantile():P0}."
-            : drop is not null && rates.Lists.Banned.Contains(drop.Item) ? $"{e.Name} is excluded. Remove it from the item list to plan this drop."
+            : drop is not null && rates.Lists.Banned.Contains(drop.Item) ? $"{e!.Name} is excluded. Remove it from the item list to plan this drop."
             : target?.RequiresSlayer == true && s.Best.Events.Any(e => e.Event is SlayerCompleted)
                 ? "The current assignments end before this Guild task is complete. Check the next draw for another qualifying enemy."
             : rows.Count == 0 ? target?.Measure switch
@@ -1026,7 +1047,7 @@ internal sealed partial class WorldView
         var confidence = reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null;
         bool incomplete = s.Tree is { LootIncomplete: true };
         string mode = lootTask is not null ? "skilltask" : task is not null ? "task" : drop is not null ? "drops" : "kills";
-        var result = new WorldPlanResultDto(mode, key, e.Name, e.Icon, null, null, null,
+        var result = new WorldPlanResultDto(mode, key, e?.Name ?? combat!.EnemyNames, e?.Icon, null, null, null,
             double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
             incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
@@ -1360,6 +1381,7 @@ internal sealed partial class WorldView
             : slayer is not null ? SlayerName(slayer)
             : t.PairGoals is { } goals ? CombatPair.Name(goals)
             : t.Tracker.CombatGoal?.GuildTask is { } task ? tasks.Name(task.TaskId)
+            : t.Tracker.CombatGoal is { Target.Enemies.Count: > 1 } group ? Describe(lk, group).EnemyNames!
             : WorldCombat.EnemyOf(t.Skill) is { } enemy ? EnemyRef(enemy).Name
             : WorldCombat.DropOf(t.Skill) is { } item ? ItemName(item) : Skills.Name(EntityOf(t.Skill)!);
         bool combat = t.PairGoals is not null || t.Tracker.CombatGoal is not null || slayer is not null || WorldCombat.IsTraining(t.Skill);

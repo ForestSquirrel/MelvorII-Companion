@@ -2,24 +2,46 @@ import { useMemo } from "react";
 import type { CombatChoice, CombatMeasure, EnemySummary, ObjectRef } from "../api/types";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
-import type { FightChoice } from "../data/worldPlans";
+import { fightIds, type FightChoice } from "../data/worldPlans";
 
 export function EnemyPicker({ enemies, stances, value, onChange, position }: {
   enemies: EnemySummary[]; stances: CombatChoice[]; value: FightChoice; onChange: (choice: FightChoice) => void; position?: 1 | 2 | "next";
 }) {
-  const { enemy, measure, count, minHit, style, stance } = value;
+  const { measure, count, minHit, style, stance } = value;
   const styles = [...new Set(stances.flatMap((s) => s.sub ? [s.sub] : []))];
   const options = useMemo(() => enemies.map((e) => ({
     id: e.id, name: e.name, icon: e.icon, sub: `Combat level ${e.combatLevel}`, group: e.areas[0] ?? "Elsewhere",
   })), [enemies]);
   const change = (patch: Partial<FightChoice>) => onChange({ ...value, ...patch });
+  const selected = fightIds(value);
+  const available = options.filter(o => !selected.includes(o.id));
+  const choose = ([first, ...others]: string[]) => change({ enemy: first, enemies: others.length ? others : undefined });
   const label = (name: string) => position === "next" ? `Next ${name.toLowerCase()}` : position === 2 ? `Second ${name.toLowerCase()}` : name;
 
   return (
     <div className="next-enemy">
-      <div className="field field--inline" data-help="next.enemy">
+      <div className="next-chosen">
         <span className="field-label">{position === "next" ? "Next enemy" : position ? `Enemy ${position}` : "Enemy"}</span>
-        <IconPicker value={enemy} options={options} placeholder={position === "next" ? "Pick next enemy" : "Pick an enemy"} onChange={(id) => change({ enemy: id })} />
+        {selected.length < 2 ? (
+          <div data-help="next.enemy">
+            <IconPicker value={selected[0]} options={options} placeholder={position === "next" ? "Pick next enemy" : "Pick an enemy"} onChange={id => choose(id ? [id] : [])} />
+          </div>
+        ) : selected.map(id => {
+          const name = options.find(o => o.id === id)?.name ?? id;
+          return (
+            <button type="button" className="btn btn--ghost btn--small" key={id} data-help="next.removeEnemy"
+              aria-label={`Remove ${name} from ${position === "next" ? "next goal" : "goal " + (position ?? 1)}`}
+              onClick={() => choose(selected.filter(e => e !== id))}>
+              {name} ×
+            </button>
+          );
+        })}
+        {!!selected.length && (
+          <div data-help="next.eligibleEnemies">
+            <IconPicker options={available} disabled={!available.length} placeholder="Add another enemy"
+              onChange={id => { if (id) choose([...selected, id]); }} portal />
+          </div>
+        )}
       </div>
       <label className="field field--inline" data-help="next.measure">
         <span className="field-label">Goal</span>

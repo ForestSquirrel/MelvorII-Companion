@@ -16,7 +16,9 @@ export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 21
 
 export type FightChoice = WorldEnemyRequest & { minHit: number };
 export const defaultFight: FightChoice = { measure: "kills", count: 100, minHit: 20 };
-export const validFight = (f: FightChoice) => !!f.enemy && validCount(f.count) && (f.measure !== "hits" || validCount(f.minHit));
+export const fightIds = (f: Pick<WorldEnemyRequest, "enemy" | "enemies">) => [...new Set([...(f.enemy ? [f.enemy] : []), ...f.enemies ?? []])];
+const fightKey = (f?: Pick<WorldEnemyRequest, "enemy" | "enemies">) => f ? fightIds(f).sort().join(",") : "";
+export const validFight = (f: FightChoice) => fightIds(f).length > 0 && validCount(f.count) && (f.measure !== "hits" || validCount(f.minHit));
 export const requestFight = (f: FightChoice): WorldEnemyRequest => ({ ...f, minHit: f.measure === "hits" ? f.minHit : undefined });
 export const estimateOnly = (f: WorldEnemyRequest) => f.measure === "hits" || !!f.style || !!f.stance;
 
@@ -250,7 +252,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
   const fight = (p: NamedPlan) => p.result.combatPair
     ? p.result.combatPair.goals.filter((g) => g.combat).map((g) => g.name).join(" + ")
     : p.request.mode === "kills" ? combatTitle(p.result) : "none";
-  if (ra.enemy !== rb.enemy || fight(a) !== fight(b)) out.push(`Combat goals differ (${fight(a)} vs ${fight(b)}).`);
+  if (fightKey(ra) !== fightKey(rb) || fightKey(ra.secondFight) !== fightKey(rb.secondFight) || fight(a) !== fight(b)) out.push(`Combat goals differ (${fight(a)} vs ${fight(b)}).`);
   const ta = a.result.guildTask ?? a.result.production?.guild;
   const tb = b.result.guildTask ?? b.result.production?.guild;
   if (ra.taskId !== rb.taskId || ra.secondTaskId !== rb.secondTaskId) {
@@ -341,7 +343,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
     const ids = (r: WorldPlanRequest) => (r.sequence ?? []).map(g => JSON.stringify([
       g.mode, "hunting" in g ? hunt(g.hunting) : [],
       g.mode === "note" ? g.text.trim()
-        : g.mode === "kills" ? [g.enemy, g.measure, g.count, g.minHit, g.style, g.stance]
+        : g.mode === "kills" ? [fightKey(g), g.measure, g.count, g.minHit, g.style, g.stance]
         : g.mode === "drops" ? [g.item, g.quantity]
         : g.mode === "item" ? [g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]

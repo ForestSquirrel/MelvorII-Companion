@@ -148,4 +148,41 @@ public partial class CombatMeasureTests
             Assert.Throws<InvalidOperationException>(() => tracker.Adopt(Save(0, "EnemyKilled", 100), []));
         }
     }
+
+    [Theory]
+    [InlineData("kills", "EnemyKilled", 10)]
+    [InlineData("damage", "DamageDealtToEnemy", 2000)]
+    [InlineData("evades", "EvadedEnemy", 35)]
+    public void Enemy_groups_sum_only_new_matching_counters_even_when_away_or_fighting_something_else(string measure, string stat, int rate)
+    {
+        const string second = "T:Drake";
+        var target = new CombatTarget("both", 2 * rate, measure, new HashSet<string> { Enemy, second }, null, null);
+        var goal = new WorldGoal.Combat(target);
+        var rates = new Rates(Base, Base with { EnemyId = second, Name = "Drake", KillsPerHour = 5, EvadesPerHour = 10 });
+        var tracker = new PlanTracker(new PlanRatesWorld(rates), new AnyUpgrades(), WorldCombat.EnemiesPrefix + "both", goal, new RunnablePolicy());
+        Observation Both(double hour, double first, double other, string active)
+        {
+            var save = Save(hour, stat, 700 + first, active, Math.Max(0, hour - .25));
+            return save with { World = save.World with
+            {
+                Statistics = save.World.Statistics.Add(Combat + stat + "|" + second, 1500 + other),
+            } };
+        }
+        var initial = tracker.Adopt(Both(0, 0, 0, Enemy), []);
+        Assert.Equal(2, initial.PlanHours, 6);
+        Assert.Equal(measure == "kills" ? 20d : (double?)null, tracker.TargetKills);
+        Assert.Equal(0, tracker.CombatDone);
+        Assert.Contains(rates.Searches, s => s.Enemy == second);
+        var off = Both(3, 1, rate - 1, second);
+        Assert.Equal(1, tracker.Observe(off).PlanHours, 6);
+        Assert.Equal(rate, tracker.CombatDone);
+        Assert.Equal(measure == "kills" ? rate : (double?)null, tracker.KillsDone);
+        // The helper adds a very large counter on T:Other every hour.
+        Assert.Equal(1, tracker.Observe(Both(4, 1, rate - 1, "T:Other")).PlanHours, 6);
+        Assert.Equal(rate, tracker.CombatDone);
+        Assert.False(tracker.Complete);
+        tracker.Observe(Both(5, 1, 3 * rate, second));
+        Assert.True(tracker.Complete);
+        Assert.Equal(2 * rate, tracker.CombatDone);
+    }
 }

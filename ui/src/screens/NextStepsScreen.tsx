@@ -9,7 +9,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueI
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldFight,
-  WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { newGoalId } from "../data/planStore";
@@ -190,7 +190,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     setExtra(kind);
     setSecondTaskId(undefined);
     if (kind === "kills") setSecondary(mode === "kills"
-      ? { ...defaultFight, enemy: primary.enemy, measure: primary.measure === "kills" ? "damage" : "kills" }
+      ? { ...defaultFight, enemy: primary.enemy, enemies: primary.enemies, measure: primary.measure === "kills" ? "damage" : "kills" }
       : defaultFight);
   };
   const drops = useFetch(hostConnected ? api.worldDrops : null, hostConnected ? "world-drops" : "");
@@ -815,7 +815,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
             {enemies.error ?? setup.error ?? (estimate
               ? "Estimate only. A hit threshold, style or stance prevents automatic tracking from saves."
               : extra ? "Enemy goals count from this save. A shared fight uses supplies once."
-              : `Counts ${units[primary.measure]} against this enemy from the starting save.${then.length ? "" : " Pair goals to share fights, or use Then to start a new count."}`)}
+              : `Counts ${units[primary.measure]} ${primary.enemies?.length ? "across the selected enemies" : "against this enemy"} from the starting save.${then.length ? "" : " Pair goals to share fights, or use Then to start a new count."}`)}
             {manual.some((f) => f.measure === "damage" || f.measure === "hits") && " Only HP removed counts. Wards and overkill are excluded."}
             {manual.some((f) => f.measure === "evades") && " Each enemy attack that misses you counts once."}
           </p>
@@ -894,6 +894,18 @@ const guildGoal = (t: WorldGuildTask): WorldPairGoal => ({
   id: t.id, name: t.label, progress: t.progress, max: t.max, measure: t.measure, guild: t,
 });
 
+function EnemySearchHint({ combat }: { combat?: WorldCombatGoal | null }) {
+  const count = combat?.enemies?.length;
+  const limit = combat?.searchLimit;
+  if (!count || !limit || limit >= count) return null;
+  return (
+    <div className="planner-hint">
+      Each gear search compares up to {limit} of {count} selected enemies.
+      {!combat.trackingNote && " Following counts progress on all of them."}
+    </div>
+  );
+}
+
 function PairProgress({ goals }: { goals: WorldPairGoal[] }) {
   const guildOnly = goals.every((g) => g.guild);
   return (
@@ -905,7 +917,7 @@ function PairProgress({ goals }: { goals: WorldPairGoal[] }) {
           <li key={g.id}>
             <div className="next-guild-label">
               {ref?.icon && <img className="planner-step-icon" src={iconUrl(ref.icon)} alt="" />}
-              <strong>{guildOnly ? "Task" : "Goal"} {i + 1} · {ref?.name}</strong>
+              <strong>{guildOnly ? "Task" : "Goal"} {i + 1} · {ref?.name ?? c?.enemies?.map(e => e.name).join(" or ")}</strong>
               <span>{g.progress >= g.max ? "Complete" : `${formatNumber(g.progress)} / ${formatNumber(g.max)} ${units[g.measure]}`}</span>
             </div>
             {g.guild ? (
@@ -917,6 +929,7 @@ function PairProgress({ goals }: { goals: WorldPairGoal[] }) {
               <>
                 <div>{[c.minHit && `At least ${formatNumber(c.minHit)} HP per hit`, c.style, c.stance].filter(Boolean).join(" · ") || "Any style or stance"}</div>
                 <div className="planner-hint">{c.trackingNote ?? "Counts from the starting save"}</div>
+                <EnemySearchHint combat={c} />
               </>
             )}
           </li>
@@ -1316,6 +1329,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                 {!p.sharedFor && !request.freeInputs && request.sequence?.[i - shared]?.fightSupplies != null &&
                   <span className="planner-hint"> · fight supplies as {request.sequence[i - shared].fightSupplies ? "steps" : "shopping"}</span>}
                 {!p.sharedFor && <AppliedSources sources={p.sources} />}
+                <EnemySearchHint combat={p.combat} />
                 {p.combat?.trackingNote && <div className="planner-hint">{p.combat.trackingNote} Following stays on your previous plan.</div>}
                 {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
                   ? <span className="planner-hint"> · {hrs(p.baselineHours - p.hours)} less than the default plan</span>
@@ -1513,6 +1527,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
             {evades && " Slower kills can give the enemy more chances to miss you between spawns."}
           </div>
         )}
+        <EnemySearchHint combat={result.combat} />
         {result.reached && result.combat?.trackingNote && <p className="planner-hint">{result.combat.trackingNote}</p>}
         {!onlyNotes && result.confidence && !combat && ((!loot && !training) || result.confidence.forked) ? (
           <div className="next-confidence" data-help="next.confidence">

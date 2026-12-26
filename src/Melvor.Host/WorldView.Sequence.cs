@@ -15,7 +15,8 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
     string? Technique = null, string? Text = null, IReadOnlyList<string>? TrainWith = null, TrainingSelection? TrainAt = null,
     IReadOnlyDictionary<string, string>? Hunting = null, string? Enemy = null, string? Measure = null,
     int? MinHit = null, string? Style = null, string? Stance = null, bool? FightSupplies = null,
-    IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null)
+    IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null,
+    IReadOnlyList<string>? Enemies = null)
 {
     internal GoalSources? Resolved { get; init; }
 
@@ -25,7 +26,7 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
             Whitelist: list.Whitelist, Blacklist: list.Blacklist, AlwaysBestLoadout: list.AlwaysBestLoadout, BestLoadout: list.BestLoadout,
             ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: Resolved?.Keys ?? list.Sources,
             GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
-            TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting, Enemy: Enemy, Measure: Measure,
+            TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting, Enemy: Enemy, Enemies: Enemies, Measure: Measure,
             MinHit: MinHit, Style: Style, Stance: Stance, FightSupplies: FightSupplies ?? list.FightSupplies)
             { PlotOrders = Resolved is null ? list.PlotOrders : Resolved.Plots };
 }
@@ -178,6 +179,7 @@ internal sealed partial class WorldView
                 throw new InvalidOperationException("Enter an ordered list of goals.");
             goals = [.. entries.Select(g => g is null ? throw new InvalidOperationException("Choose a goal.")
                 : ResolveSources(g, request, save) with { Rows = g.Rows?.ToArray(), Text = g.Text?.Trim(), TrainWith = g.TrainWith?.ToArray(),
+                    Enemies = g.Enemies?.ToArray(),
                     TrainAt = TrainingChoice(g.Skill, g.TrainAt), Hunting = HuntingChoice(g.Mode, g.Hunting) })];
         }
         if (request.MergeShared && goals.Length < 2)
@@ -188,7 +190,7 @@ internal sealed partial class WorldView
                 throw new InvalidOperationException("Choose a combat level goal for these training settings.");
             if (goal.Mode != "note" && goal.Text is not null)
                 throw new InvalidOperationException("Use a checklist line for a reminder.");
-            if (goal.Mode != "kills" && (goal.Enemy is not null || goal.Measure is not null || goal.MinHit is not null ||
+            if (goal.Mode != "kills" && (goal.Enemy is not null || goal.Enemies is not null || goal.Measure is not null || goal.MinHit is not null ||
                 goal.Style is not null || goal.Stance is not null))
                 throw new InvalidOperationException("Choose an enemy goal to set combat restrictions.");
             switch (goal)
@@ -458,9 +460,10 @@ internal sealed partial class WorldView
         const string reason = "An earlier goal is out of reach.";
         if (req.Mode == "kills")
         {
-            var enemy = EnemyRef(req.Enemy!);
             var fight = new WorldGoal.Combat(EnemyTarget(lk.Data, req));
-            return new(WorldCombat.EnemyPrefix + enemy.Id, enemy.Name, enemy.Icon, 0, 0, at, null, null, false, reason, Combat: Describe(lk, fight));
+            var combat = Describe(lk, fight);
+            var enemy = combat.Enemies is null ? EnemyRef(fight.Target.Enemies.Single()) : null;
+            return new(EnemyKey(fight.Target), enemy?.Name ?? combat.EnemyNames!, enemy?.Icon, 0, 0, at, null, null, false, reason, Combat: combat);
         }
         if (req.Mode == "drops")
         {

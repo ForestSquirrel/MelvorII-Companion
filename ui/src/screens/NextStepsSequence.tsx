@@ -6,7 +6,7 @@ import { newGoalId } from "../data/planStore";
 import { Select } from "../components/Select";
 import type { TrainingLink } from "../data/Navigation";
 import { useGameData } from "../data/GameDataContext";
-import { canHunt, combatTitle, defaultFight, estimateOnly, huntingSummary, requestFight, techniqueGoal, validCount, validFight, type TechniqueChoice } from "../data/worldPlans";
+import { canHunt, combatTitle, defaultFight, estimateOnly, fightIds, huntingSummary, requestFight, techniqueGoal, validCount, validFight, type TechniqueChoice } from "../data/worldPlans";
 import { formatLevel, formatNumber, VIRTUAL_CAP } from "../lib/format";
 import { DropInputs, EnemyPicker } from "./NextStepsCombat";
 import { HuntingInputs } from "./NextStepsHunting";
@@ -81,7 +81,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
   const describe = ({ step, names }: QueuedGoal) => {
     switch (step.mode) {
       case "note": return "Checklist · " + step.text;
-      case "kills": return combatTitle({ skillName: names[0], combat: { ...step, style: step.style?.split(":").pop(),
+      case "kills": return combatTitle({ skillName: names.join(" or "), combat: { ...step, enemies: undefined, style: step.style?.split(":").pop(),
         stance: stances.find(s => s.item.id === step.stance)?.item.name ?? step.stance?.split(":").pop() } })
         + (estimateOnly(step) ? " · estimate only" : "");
       case "drops": return "Collect " + formatNumber(step.quantity) + " × " + names[0] + " in combat";
@@ -184,7 +184,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
           onClick={() => {
             if (!add) return;
             const trainingNames = training.trainAt && spot ? [spot.enemyName, spot.gear.stance.name] : training.names ?? [];
-            const labels = add.mode === "kills" ? [enemies.find(e => e.id === add.enemy)?.name ?? add.enemy!]
+            const labels = add.mode === "kills" ? fightIds(add).map(id => enemies.find(e => e.id === id)?.name ?? id)
               : add.mode === "drops" ? [drops.find(d => d.id === add.item)?.name ?? add.item]
               : add.mode === "goal" ? trainingNames : add.mode === "actions" ? names
               : add.mode === "technique" && technique ? [technique.name] : [];

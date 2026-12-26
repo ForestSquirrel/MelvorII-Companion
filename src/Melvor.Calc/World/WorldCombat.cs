@@ -49,6 +49,9 @@ public static class WorldCombat
     /// </summary>
     public const string EnemyPrefix = "enemy:";
 
+    /// <summary>A manual counter shared by several enemies. Actual fight rows still name one enemy.</summary>
+    public const string EnemiesPrefix = "enemies:";
+
     /// <summary>A combat Guild task has its own counter and can admit several enemies.</summary>
     public const string TaskPrefix = "task:";
 
@@ -89,7 +92,7 @@ public static class WorldCombat
     public static double Gained(WorldSnapshot w, string item) =>
         w.Statistics.GetValueOrDefault(GainedStat + WorldSnapshot.StatisticKeySeparator + item);
 
-    public static bool IsTarget(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) ||
+    public static bool IsTarget(string key) => key.StartsWith(EnemyPrefix, StringComparison.Ordinal) || key.StartsWith(EnemiesPrefix, StringComparison.Ordinal) ||
         key.StartsWith(TaskPrefix, StringComparison.Ordinal) || key.StartsWith(PairPrefix, StringComparison.Ordinal) ||
         key.StartsWith(SlayerPrefix, StringComparison.Ordinal);
 

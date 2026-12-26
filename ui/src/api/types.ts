@@ -2012,6 +2012,8 @@ export type WorldCombatMeasure = CombatMeasure | "prayerPoints" | "autoEat" | "l
 
 export interface WorldEnemyRequest {
   enemy?: string;
+  /** Count matching progress once per enemy across both fields. */
+  enemies?: string[];
   measure: CombatMeasure;
   count: number;
   minHit?: number;
@@ -2080,8 +2082,9 @@ export interface WorldPlanRequest {
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */
   then?: WorldThen[];
-  /** Single-enemy goals. Older named plans specify kills without a measure or count. */
+  /** One counter for these enemies. Older named plans specify enemy and kills without a measure or count. */
   enemy?: string;
+  enemies?: string[];
   kills?: number;
   /** For Slayer, count means additional assignments or an absolute wallet balance. */
   masterId?: string;
@@ -2177,6 +2180,9 @@ export interface WorldGuildTask {
 }
 
 export interface WorldCombatGoal {
+  /** Multiple eligible enemies for one manual goal and the cap on owned-gear comparisons. */
+  enemies?: ObjectRef[];
+  searchLimit?: number;
   measure: WorldCombatMeasure;
   count: number;
   minHit?: number;
