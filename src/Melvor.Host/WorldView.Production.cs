@@ -318,13 +318,13 @@ internal sealed partial class WorldView
         if (compareGear) alts = WithGear(alts, rows);
         string? blocked = double.IsFinite(s.BestScore) ? null : s.Tree is { LootIncomplete: true } ? LootLimit
             : s.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of routes finish with these supplies."
-            : saved ? PassiveShortfall(((ProductGoal)goal).Item, rates)
+            : saved ? opts.Loop.Passive!.Shortfall(((ProductGoal)goal).Item, s.Best.End)
             : recipe is not null ? MissingRecipe(recipe, s.Best.End, rates, opts.Loop.IsFree)
             : rows.Count == 0 ? "Every selected action uses or produces an excluded item. Check the item lists."
             : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
             : goal.Work is { } work && !rows.Any(r => r.Unlocked && work.Rate(r) > 0) ?
                 $"The available activities earn no {work.Measure switch { GuildMeasure.Preserved => "preservation", GuildMeasure.Instant => "instant cut", GuildMeasure.Skipped => "step skip", _ => "task" }} credit with this setup."
-            : Missing(rows, s.Best, rates, opts.Loop.IsFree, actions: goal as WorldGoal.Actions);
+            : Missing(rows, s.Best, rates, opts.Loop.IsFree, actions: goal as WorldGoal.Actions, passive: opts.Loop.Passive);
         return new Route(source, shop, policy, opts, s, alts, blocked);
     }
 
@@ -335,7 +335,7 @@ internal sealed partial class WorldView
         SavedSupplies.Shortfall(rates.Sources?.GetValueOrDefault(item), ItemName(item));
 
     private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run, IWorldRates rates,
-        Func<string, bool>? free, bool whole = true, WorldGoal.Actions? actions = null)
+        Func<string, bool>? free, bool whole = true, WorldGoal.Actions? actions = null, SavedSupplies? passive = null)
     {
         var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv => kv.Value > 0
                 && free?.Invoke(kv.Key) != true && !EventLoop.HasInput(run.End, kv.Key, kv.Value, r.ActionsPerHour, whole)).Select(kv => kv.Key)
@@ -345,7 +345,7 @@ internal sealed partial class WorldView
         if (inputs.Count == 0) return run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why
             ?? "The plan could not supply enough materials.";
         if (inputs.FirstOrDefault(id => SavedSupplies.IsSource(rates.Sources?.GetValueOrDefault(id))) is { } saved)
-            return PassiveShortfall(saved, rates);
+            return passive?.Shortfall(saved, run.End) ?? PassiveShortfall(saved, rates);
 
         // Full-batch pricing can reject a route before the first purchase, even
         // when the wallet covers many uses. Quote the cheapest remaining order

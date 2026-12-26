@@ -1067,7 +1067,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (_run is null) return null;
         if (Complete) return "done";
         if (!_run.Reached && _search.Loop.Passive is { } passive && goal is ProductGoal product && passive.Supplies(product.Item))
-            return passive.Shortfall(product.Item);
+            return passive.Shortfall(product.Item, _run.End);
         if (_run.FirstSupply() is { } supply) return supply.Label;
         if (ReadyToEquip) return Equip!.Instruction(_base!.World);
         if (goal is StudyGoal or HuntingGoal && !_run.Reached && _run.Events.LastOrDefault()?.Event is Stuck blocked) return blocked.Why;

@@ -257,6 +257,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const [keep, setKeep] = useState<Record<string, number>>({});
   const [sources, setSources] = useState<Record<string, string>>({});
   const [farming, setFarming] = useState<Record<string, WorldFarmChoice>>({});
+  const [gatherPlanting, setGatherPlanting] = useState(true);
   const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
   const [goals, setGoals] = useState<WorldRefGoal[]>();
   const [queue, setQueue] = useState<QueuedGoal[]>([]);
@@ -279,6 +280,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
   const invalidReserve = !nodeTask && !observationTask && Object.values(keep).some((n) => !validCount(n));
   const missingPlot = !nodeTask && !observationTask && Object.entries(sources)
     .some(([id, key]) => key === "farm:choose" && !farming[id]?.plots.length);
+  const plots = !nodeTask && !observationTask && Object.values(sources).some(key => key === "farm:saved" || key === "farm:choose");
   const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
     : findItem || mode === "actions" || (mode === "skilltask" && !nodeTask && !observationTask &&
@@ -318,6 +320,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
       mergeShared: then.length && !free && mergeShared ? true : undefined,
       sources: Object.keys(sources).length ? sources : undefined,
       farming: Object.keys(farming).length ? farming : undefined,
+      gatherPlanting: (plots && gatherPlanting && !free) || undefined,
     };
     const other = extra === "kills" ? { secondFight: requestFight(secondary) } : { secondTaskId: second?.id };
     let req: WorldPlanRequest;
@@ -622,8 +625,15 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask }: {
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
         {!nodeTask && !observationTask && (
           <SourceChoices choices={sources} onChange={setSources} farming={farming} onFarming={setFarming} saveReadAt={saveReadAt} fight={combatSuppliers}
+            gatherPlanting={plots && gatherPlanting && !free}
             target={mode === "item" ? product.item : skillTask?.equipItem?.id} laterItems={laterItems}
             drop={mode === "drops" ? item : skillTask?.combatItem?.id} />
+        )}
+        {plots && (free ? <p className="planner-hint" data-help="next.gatherPlanting">Free action inputs leave planting supplies limited to your bank.</p> :
+          <label className="toggle" data-help="next.gatherPlanting">
+            <input type="checkbox" checked={gatherPlanting} onChange={(e) => setGatherPlanting(e.target.checked)} />
+            Gather missing planting supplies
+          </label>
         )}
         {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each chosen crop.</p>}
         {searchGear && (
@@ -915,6 +925,9 @@ function PlanView({ request, result, since, saved, onItem }: {
   const goal = result.mode !== "advance";
   const shared = result.parts?.filter(p => p.sharedFor).length ?? 0;
   const skillTask = result.production?.guild;
+  const suppliedEarly = request.gatherPlanting && request.mode === "item" && request.item && result.reached &&
+    result.sources?.[request.item]?.kind === "farm" && result.stretches.some(s => s.production?.products.some(p => p.item.id === request.item)) &&
+    !result.passive?.some(line => line.products.some(p => p.item.id === request.item));
   const study = skillTask?.nodeTask || skillTask?.observationTask;
   const journal = skillTask?.journalTask;
   const pet = result.production?.pet;
@@ -983,6 +996,9 @@ function PlanView({ request, result, since, saved, onItem }: {
         {skillTask && <SkillTaskSummary task={skillTask} />}
         <AppliedLists request={request} />
         <AppliedSources sources={result.sources} />
+        {suppliedEarly && <p className="planner-hint" data-help="next.gatherPlanting">
+          You’ll reach the item target while gathering planting supplies, before a harvest is needed.
+        </p>}
         <ReservedStock stock={result.reservedBank} request={request} />
         {request.alwaysBestLoadout && <p className="planner-hint" data-help="next.bestLoadout">Loot fights compare owned gear with any compatible saved setup.</p>}
         {request.loadout && <p className="planner-hint" data-help="next.loadout">Combat loadout · {loadoutSummary(request.loadout)}</p>}

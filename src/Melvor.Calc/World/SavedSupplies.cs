@@ -20,8 +20,11 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
     public static bool IsPlotSource(string? key) => key is Plots or ChosenPlots;
     public static bool IsSource(string? key) => IsPlotSource(key) || key == Pastures;
     public bool Supplies(string item) => IsSource(sources.GetValueOrDefault(item)) && !lists.Banned.Contains(item);
+    /// <summary>Acquire missing planting materials through the ordinary supply search.</summary>
+    public bool GatherPlanting { get; init; }
     internal bool Grows(string item) => IsPlotSource(sources.GetValueOrDefault(item)) && !lists.Banned.Contains(item);
     internal bool HasPlots { get; } = sources.Values.Any(IsPlotSource);
+    private readonly bool _hasSavedPlots = sources.Values.Contains(Plots);
     private readonly bool _hasPastures = sources.Values.Contains(Pastures);
     private readonly RanchLane _herd = new(ranch);
 
@@ -35,14 +38,25 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         ? $"The saved plots cannot supply enough {name}. Check the current crop, seeds and available planting materials."
         : $"The saved pastures cannot supply enough {name}. Check the animals, feed and enclosure maintenance.";
 
-    internal string Shortfall(string item) => Shortfall(sources[item], itemName(item));
+    public string Shortfall(string item, WorldSnapshot? world = null)
+    {
+        if (world is not null && Materials(world, item, 1) is { } order)
+        {
+            var missing = order.Required.Where(kv => world.Stock(kv.Key) + 1e-9 < kv.Value || lists.Banned.Contains(kv.Key))
+                .Select(kv => lists.Banned.Contains(kv.Key) ? $"{itemName(kv.Key)} (excluded)" :
+                    $"{Math.Ceiling(kv.Value - world.Stock(kv.Key) - 1e-9):0} × {itemName(kv.Key)}");
+            return $"To plant {itemName(item)} on {plotName(order.Plot)}, get {string.Join(", ", missing)}. Check the sources and protected stock.";
+        }
+        return Shortfall(sources[item], itemName(item));
+    }
 
     internal IReadOnlyList<ILane> Lanes(WorldSnapshot start)
     {
         var lanes = new List<ILane>();
         if (HasPlots)
             foreach (var (id, p) in start.Plots)
-                if (p.State != FarmingPlotSave.Locked && (p.Recipe is not null || p.Selected is not null || choices?.ContainsKey(id) == true))
+                if (p.State != FarmingPlotSave.Locked && (choices?.ContainsKey(id) == true ||
+                    _hasSavedPlots && (p.Recipe is not null || p.Selected is not null)))
                     lanes.Add(Lane(id));
         if (_hasPastures) lanes.Add(_herd);
         return lanes;
@@ -50,9 +64,11 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
 
     private FarmLane Lane(string id) => new(id, farm) { SavedActions = true, Choice = choices?.GetValueOrDefault(id) };
 
-    private FarmCycle? Crop(WorldSnapshot w, FarmingPlotSave p)
+    private FarmCycle? Crop(WorldSnapshot w, FarmingPlotSave p, string? target = null)
     {
         var choice = choices?.GetValueOrDefault(p.Plot);
+        // Avoid calculating every other crop on each sampled seed drop.
+        if (choice is null ? !_hasSavedPlots : target is not null && choice.Item != target) return null;
         if (p.State == FarmingPlotSave.Locked || choice?.Accepts(p) == false) return null;
         bool empty = p.State == FarmingPlotSave.Empty;
         if (choice is not null && empty) p = choice.ForPlanting(p);
@@ -62,6 +78,60 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         bool matches = choice is null ? sources.GetValueOrDefault(item) == Plots : choice.Item == item;
         return matches && Grows(item) ? cycle : null;
     }
+
+    internal sealed record Planting(string Plot, FarmCycle Cycle, IReadOnlyDictionary<string, double> Required, bool Blocked, bool Future);
+
+    // Order one planting at a time. A harvest, side drop or preserved seed
+    // can change what the next plot needs. FarmLane alone spends the items.
+    internal Planting? Materials(WorldSnapshot world, string item, double need)
+    {
+        if (!GatherPlanting || !Grows(item) || need <= 1e-9) return null;
+        Planting? order = null;
+        var funded = Funded(world);
+        foreach (var p in world.Plots.Values)
+        {
+            if (Crop(world, p, item) is not { } c || c.Product != item) continue;
+            bool future = p.State != FarmingPlotSave.Empty;
+            var choice = choices?.GetValueOrDefault(p.Plot);
+            if (future)
+            {
+                // Include all regrowth from the current seed before ordering
+                // a replacement. A saved plot might switch crops next time.
+                int more = p.State switch
+                {
+                    FarmingPlotSave.Growing => c.Regrows,
+                    FarmingPlotSave.Regrowing => p.RegrowsLeft - 1,
+                    _ => p.RegrowsLeft,
+                };
+                need -= ExpectedHarvest(p, c) + Math.Max(0, more) * c.ProductPerHarvest * (1 + c.Doubling);
+                if (need <= 1e-9) return null;
+                if (p.State == FarmingPlotSave.Grown || choice is null && p.Selected != c.Recipe) continue;
+            }
+            if (ExperienceTable.SkillLevel(world.Xp.GetValueOrDefault(farm.Skill).Value) < c.LevelRequired) continue;
+            // An affordable plot gets planted first. The saved compost
+            // selection is optional. Only a named order requires a new one.
+            if (!future && Lane(p.Plot).Next(new(funded, 0, world.Time, true)) is not null) return null;
+            string? compost = choice?.Compost is null or PlotChoice.None ? null : choice.Compost;
+            string? paid = future ? null : p.Compost;
+            if (farm.Cycle(world, p.Plot, c.Recipe, paid ?? compost) is not { } cycle) continue;
+            var costs = new Dictionary<string, double>(cycle.Required, StringComparer.Ordinal);
+            if (paid is not null) costs.Remove(paid);
+            foreach (var id in lists.Free) costs.Remove(id);
+            // Outside items arrive instantly when needed. A side drop
+            // during the current crop may yet reduce the shopping list.
+            if (future)
+                foreach (var id in cycle.Required.Keys)
+                    if (sources.GetValueOrDefault(id) == Planner.BuySource) costs.Remove(id);
+            if (costs.All(kv => funded.Stock(kv.Key) + 1e-9 >= kv.Value)) continue;
+            bool blocked = costs.Keys.Any(lists.Banned.Contains);
+            if (order is null || (blocked, future, costs.Count).CompareTo((order.Blocked, order.Future, order.Required.Count)) < 0)
+                order = new(p.Plot, cycle, costs, blocked, future);
+        }
+        return order;
+    }
+
+    private static double ExpectedHarvest(FarmingPlotSave p, FarmCycle c) =>
+        (p.State == FarmingPlotSave.Grown ? p.ProductQuantity : c.ProductPerHarvest) * (1 + c.Doubling);
 
     // Only a ranking estimate. The actual run waits for the events, so
     // the first batch can arrive earlier or later than a long-run mean.
@@ -82,13 +152,13 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
         double first = double.PositiveInfinity, perHour = 0, batch = 0;
         foreach (var p in w.Plots.Values)
         {
-            if (Crop(w, p) is not { } c || c.Product != item) continue;
+            if (Crop(w, p, item) is not { } c || c.Product != item) continue;
             bool empty = p.State == FarmingPlotSave.Empty;
             if (empty && Lane(p.Plot).Next(new(Funded(w), 0, w.Time, true)) is null) continue;
             double wait = empty ? c.GrowHours : p.State == FarmingPlotSave.Grown ? 0
                 : p.Due is { } due ? Math.Max(0, (due - w.Time).TotalHours) : double.PositiveInfinity;
             if (!double.IsFinite(wait)) continue;
-            double made = (p.State == FarmingPlotSave.Grown ? p.ProductQuantity : c.ProductPerHarvest) * (1 + c.Doubling);
+            double made = ExpectedHarvest(p, c);
             if (made <= 0) continue;
             first = Math.Min(first, wait);
             batch += made;
@@ -155,8 +225,7 @@ public sealed class SavedSupplies(IReadOnlyDictionary<string, string> sources, I
             if ((wanted || preparing) && p.State != FarmingPlotSave.Empty)
             {
                 growing ??= [];
-                double quantity = p.State == FarmingPlotSave.Grown ? p.ProductQuantity : c.ProductPerHarvest;
-                growing[item] = growing.GetValueOrDefault(item) + quantity * (1 + c.Doubling);
+                growing[item] = growing.GetValueOrDefault(item) + ExpectedHarvest(p, c);
             }
             switch (next.Event)
             {

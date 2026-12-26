@@ -69,9 +69,10 @@ function PlotPicker({ item, name, menu, farming, onFarming }: {
   );
 }
 
-function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming }: {
+function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming, addSource }: {
   item: string; value?: string; onChange: (choice: string) => void;
   farming: FarmChoices; onFarming: (value: FarmChoices) => void;
+  addSource?: (id: string) => void;
   dropsOnly: boolean; fight: boolean; canClear: boolean; saveReadAt?: string;
 }) {
   const { lookup } = useGameData();
@@ -79,10 +80,12 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   const { value: data, loading, error } = useFetch(() => api.worldSources(item), `world-sources-${item}-${saveReadAt}`);
   const options = (data ?? []).filter((s) => !dropsOnly || s.kind === "enemy");
   const selected = options.find((s) => s.key === value);
+  const compost = selected?.farm?.composts.find(c => c.item.id === farming[item]?.compost);
+  const materials = [...(selected?.planting ?? []), ...(compost ? [{ item: compost.item, quantity: 1 }] : [])];
   const allowEnemies = dropsOnly || fight;
   const unavailable = !!value && !loading && (!selected?.available || (selected.kind === "enemy" && !allowEnemies));
   return (
-    <div className="next-source-row">
+    <div className="next-source-row" id={`next-source-${item}`} tabIndex={-1}>
       <span>{name}</span>
       <Select data-help="next.source" aria-label={`Source of ${name}`} value={value ?? ""}
         disabled={loading || (!options.length && !value)} onChange={(v) => onChange(String(v))}>
@@ -99,6 +102,17 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
         aria-label={`Clear source of ${name}`} onClick={() => onChange("")}>Clear</button>
       {error || unavailable ? <span className="sim-error">{error ?? "Review this source or switch to Automatic."}</span> : null}
       {selected?.farm && <PlotPicker item={item} name={name} menu={selected.farm} farming={farming} onFarming={onFarming} />}
+      {materials.length > 0 && (
+        <div className="next-ask-row next-planting" data-help="next.planting">
+          <span>Per new planting</span>
+          {materials.map(m => addSource ?
+            <button type="button" className="btn btn--ghost btn--small" data-help="next.planting" key={m.item.id}
+              aria-label={`Choose source for ${m.item.name} to plant ${name}`} onClick={() => addSource(m.item.id)}>
+              {formatNumber(m.quantity)} × {m.item.name} · Source
+            </button> :
+            <span key={m.item.id}>{formatNumber(m.quantity)} × {m.item.name}</span>)}
+        </div>
+      )}
       {selected?.available && !selected.farm && (selected.kind === "farm" || selected.kind === "ranch") && (
         <span className="planner-hint" data-help="next.passive">
           {selected.kind === "farm" ? "Uses planted crops and the selected seeds. Check the timeline for manual work."
@@ -109,15 +123,24 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
   );
 }
 
-export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming }: {
+export function SourceChoices({ choices, onChange, target, laterItems = [], drop, fight, saveReadAt, farming, onFarming, gatherPlanting }: {
   choices: Choices; onChange: (choices: Choices) => void;
   farming: FarmChoices; onFarming: (value: FarmChoices) => void;
+  gatherPlanting: boolean;
   target?: string; laterItems?: string[]; drop?: string; fight: boolean; saveReadAt?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [extra, setExtra] = useState<string>();
   const picked = Object.keys(choices);
   const ids = [...new Set([target, ...laterItems, drop, ...picked, extra].filter((x): x is string => !!x))];
+  const addSource = (id: string) => {
+    if (!ids.includes(id)) setExtra(id);
+    requestAnimationFrame(() => {
+      const row = document.getElementById(`next-source-${id}`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    });
+  };
   const choose = (id: string, key: string) => {
     const next = { ...choices };
     if (key) next[id] = key;
@@ -136,7 +159,7 @@ export function SourceChoices({ choices, onChange, target, laterItems = [], drop
       {open && <div className="next-source-body">
         <p className="planner-hint">Bank stock and incidental drops still count. Choose “Get outside the plan” to list the shortfall separately.</p>
         {ids.map((id) => <SourceRow key={id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
-          farming={farming} onFarming={onFarming}
+          farming={farming} onFarming={onFarming} addSource={gatherPlanting ? addSource : undefined}
           dropsOnly={id === drop} fight={fight} canClear={!!choices[id] || (id !== drop && id !== target && !laterItems.includes(id))} saveReadAt={saveReadAt} />)}
         <div className="next-ask-row">
           <label data-help="next.addSource">Choose another item{" "}

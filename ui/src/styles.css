@@ -9016,6 +9016,7 @@ button.sync-badge:focus-visible,
 .next-source-row span { overflow-wrap: anywhere; }
 .next-source-row .select { min-width: 0; width: 100%; }
 .next-source-row .sim-error, .next-source-row > .planner-hint { grid-column: 1 / -1; }
+.next-source-row .next-planting { grid-column: 1 / -1; color: var(--text-muted); font-size: 0.875rem; }
 .next-plots { grid-column: 1 / -1; min-inline-size: 0; margin: 0; padding: 0.65rem; border: 1px solid var(--border); border-radius: 6px; }
 .next-plots legend { padding-inline: 0.35rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .next-plots .next-ask-row label { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; min-width: 0; }

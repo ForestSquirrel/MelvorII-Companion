@@ -23,7 +23,7 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     IReadOnlyList<string>? Whitelist = null, IReadOnlyList<string>? Blacklist = null, bool AlwaysBestLoadout = false,
     bool ProtectLocked = false, IReadOnlyDictionary<string, long>? Keep = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyList<WorldSequenceGoalDto>? Sequence = null,
-    bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null)
+    bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout);
@@ -287,7 +287,8 @@ internal sealed partial class WorldView
                 CombatSuppliers = !req.FreeInputs && req.CombatSuppliers,
                 Passive = req.Sources?.Values.Any(SavedSupplies.IsSource) == true
                     ? new SavedSupplies(req.Sources, new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
-                        rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders) : null,
+                        rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders)
+                        { GatherPlanting = req.GatherPlanting && !req.FreeInputs } : null,
             },
             Luck = LuckOf(req.Luck),
         };
@@ -584,7 +585,7 @@ internal sealed partial class WorldView
             var end = s.Best.End;
             int level = ExperienceTable.LevelFromXp(Value(end.Xp, entity), Planner.LevelCap);
             string at = target is null ? $"{Math.Max(0, Value(end.Xp, entity) - Value(world.Xp, entity)):N0} extra {Skills.Name(entity)} XP" : $"level {level}";
-            outOfReach = $"Stopped at {at} after {Fmt(s.Best.Hours)}. {Missing(rates.Rows(end, key), s.Best, rates, opts.Loop.IsFree, whole: false)}";
+            outOfReach = $"Stopped at {at} after {Fmt(s.Best.Hours)}. {Missing(rates.Rows(end, key), s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive)}";
         }
         else if (!reached)
             outOfReach = s.Best.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault() is { } stuck
@@ -1154,12 +1155,14 @@ internal sealed partial class WorldView
         double to = first.To;
         for (int i = i0 + 1; first.Hunt is null && i < merged.Count && merged[i].RowId == first.RowId && merged[i].Variant == first.Variant
             && merged[i].FightLoadout == first.FightLoadout; i++) to = merged[i].To;
-        var stop = run.Events.FirstOrDefault(e => e.Hours > first.From + 1e-9 && e.Hours <= to + 1e-9 && e.Event is Converted or ActionTaken or TargetComplete or SlayerCompleted);
+        var stop = run.Events.FirstOrDefault(e => e.Hours > first.From + 1e-9 && e.Hours <= to + 1e-9 &&
+            (e.Event is Converted or ActionTaken or TargetComplete or SlayerCompleted || e.Hours < to - 1e-9 && e.Supply?.Manual == true));
         if (stop is not null) to = stop.Hours;
         var end = stop?.Event ?? StepEnd(run.Events, to);
         bool guild = key.StartsWith(WorldCombat.TaskPrefix, StringComparison.Ordinal);
         string until = end switch
         {
+            _ when stop?.Supply?.Manual == true => "the next manual Farming step",
             _ when first.Hunt is { Training: true } => $"Hunting reaches level {first.ToLevel}",
             _ when first.Hunt is not null && production is HuntingGoal hunt => hunt.Target.Measure switch
             {

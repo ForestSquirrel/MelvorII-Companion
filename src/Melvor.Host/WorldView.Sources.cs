@@ -8,7 +8,7 @@ namespace Melvor.Host;
 
 /// <summary>A potential way to acquire an item, using the same stable key as the Planner.</summary>
 public sealed record WorldItemSourceDto(string Key, string Name, string Kind, bool Available, string? Reason = null,
-    string? ItemName = null, WorldFarmMenuDto? Farm = null);
+    string? ItemName = null, WorldFarmMenuDto? Farm = null, IReadOnlyList<PlanQuantityDto>? Planting = null);
 
 internal sealed partial class WorldView
 {
@@ -116,7 +116,7 @@ internal sealed partial class WorldView
             if (source is null)
                 throw new InvalidOperationException($"The chosen source is unavailable for {ItemName(id)}. Select another source or clear the choice.");
             if (key == SavedSupplies.ChosenPlots) source = ChoosePlots(id, source, req.Farming?.GetValueOrDefault(id), orders);
-            selected[id] = source with { ItemName = ItemName(id) };
+            selected[id] = source with { ItemName = ItemName(id), Planting = null };
         }
         if (orders.Count > 0) plots = orders;
         return selected;

@@ -280,4 +280,45 @@ public class WorldLaneGateTests(ITestOutputHelper output)
     }
 
     private static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9 * Math.Max(1, Math.Max(Math.Abs(a), Math.Abs(b)));
+
+    [GameDataFact]
+    public void Farm_rates_share_timers_but_follow_watering_compost_levels_and_each_flowers_bonus()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        using var watch = new SaveWatcher(() => null);
+        var calc = new CalcView(lk, watch);
+        var rates = new WorldFarmRates(lk, calc);
+        const string recipe = "MelvorBase:Cauliflower";
+        var plot = new FarmingPlotSave("MelvorBase:Allotment1", FarmingPlotSave.Growing, recipe, 100, 25);
+        var flower = new FarmingPlotSave("MelvorBase:Flower1", FarmingPlotSave.Growing, "MelvorBase:Marigold", 100, 10);
+        var w = new WorldSnapshot
+        {
+            Plots = WorldSnapshot.Empty<FarmingPlotSave>().Add(plot.Plot, plot).Add(flower.Plot, flower),
+            Xp = WorldSnapshot.Empty<Flow>().Add(Farming.Entity, ExperienceTable.XpForLevel(95)),
+        };
+        FarmCycle Check(WorldSnapshot current, string? compost = null)
+        {
+            var cycle = rates.Cycle(current, plot.Plot, recipe, compost)!;
+            var fresh = new WorldFarmRates(lk, calc).Cycle(current, plot.Plot, recipe, compost);
+            Assert.Equal(System.Text.Json.JsonSerializer.Serialize(fresh), System.Text.Json.JsonSerializer.Serialize(cycle));
+            return cycle;
+        }
+        var original = Check(w);
+        var advanced = w with
+        {
+            Plots = w.Plots.SetItem(plot.Plot, plot with { TicksLeft = 1, Due = DateTime.UnixEpoch })
+                .SetItem(flower.Plot, flower with { TicksLeft = 1 }),
+        };
+        Assert.Same(original, Check(advanced));
+        Assert.NotSame(original, Check(w with { Plots = w.Plots.SetItem(plot.Plot, plot with { Watered = true }) }));
+        Assert.NotSame(original, Check(w, "MelvorBase:Fertiliser"));
+        Assert.NotSame(original, Check(w with { Xp = w.Xp.SetItem(Farming.Entity, ExperienceTable.XpForLevel(96)) }));
+        var full = flower with { State = FarmingPlotSave.ProvidingBonus };
+        var bloom = w with { Plots = w.Plots.SetItem(full.Plot, full) };
+        var first = Check(bloom);
+        Assert.True(first.XpPerHarvest > original.XpPerHarvest);
+        var second = full with { Plot = "MelvorBase:Flower2" };
+        Assert.True(Check(bloom with { Plots = bloom.Plots.Add(second.Plot, second) }).XpPerHarvest > first.XpPerHarvest);
+        Assert.NotSame(first, Check(bloom with { Plots = bloom.Plots.SetItem(full.Plot, full with { Recipe = "MelvorBase:Nasturtium" }) }));
+    }
 }

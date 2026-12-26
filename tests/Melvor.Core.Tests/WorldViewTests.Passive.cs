@@ -401,4 +401,77 @@ public partial class WorldViewTests
         saves.Load(17, FarmingPlotSave.Empty, corn: 17, finds: 57, extraPlots: true);
         Assert.Equal("complete", saves.Seen(3).Status);
     }
+
+    [GameDataFact]
+    public void Planting_supplies_follow_the_shopping_shortfall_until_the_plot_is_planted()
+    {
+        using var saves = new SupplySaves(FarmingPlotSave.Empty, seeds: 2);
+        var w = saves.View;
+        var source = Assert.Single(w.ItemSources(Corn), s => s.Key == SavedSupplies.Plots);
+        var seed = Assert.Single(source.Planting!);
+        Assert.Equal(CornSeed, seed.Item.Id);
+        Assert.Equal(3, seed.Quantity);
+        var req = new WorldPlanRequestDto("item", Item: Corn, Quantity: 11,
+            Keep: new Dictionary<string, long> { [CornSeed] = 2 },
+            Sources: new Dictionary<string, string> { [Corn] = SavedSupplies.Plots, [CornSeed] = Planner.BuySource });
+        Assert.False(Wait(w, w.Start(req)).Reached);
+        var plan = Wait(w, w.Start(req with { GatherPlanting = true }));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        Assert.Equal(2, plan.ReservedBank![CornSeed]);
+        Assert.Equal("get", plan.Next!.Kind);
+        Assert.Equal(3, Assert.Single(plan.Shopping!).Quantity);
+        Assert.Equal(3, Assert.Single(Assert.Single(plan.Passive!).Supplies).Quantity);
+        Assert.Equal(plan.Next.What, saves.Seen(0).Next);
+        Assert.Equal(3, Assert.Single(saves.Seen(0).Shopping!).Quantity);
+        saves.Load(1, FarmingPlotSave.Empty, seeds: 4);
+        var partial = saves.Seen(1);
+        Assert.Equal(1, Assert.Single(partial.Shopping!).Quantity);
+        Assert.Equal(2, partial.ReservedBank![CornSeed]);
+        saves.Load(2, FarmingPlotSave.Empty, seeds: 5);
+        var ready = saves.Seen(2);
+        Assert.Null(ready.Shopping);
+        Assert.Equal("Plant Corn on Allotment 1", ready.Next);
+        saves.Load(3, FarmingPlotSave.Growing, seeds: 2);
+        var planted = saves.Seen(3);
+        Assert.Null(planted.Shopping);
+        Assert.Equal(.25, planted.WaitHours);
+        Assert.Empty(Assert.Single(planted.Passive!).Supplies);
+        saves.Load(18, FarmingPlotSave.Grown, seeds: 2);
+        Assert.Equal("Harvest Corn on Allotment 1", saves.Seen(4).Next);
+        saves.Load(19, FarmingPlotSave.Empty, corn: 17, finds: 57, seeds: 2);
+        var complete = saves.Seen(5);
+        Assert.Equal("complete", complete.Status);
+        Assert.Null(complete.Shopping);
+        Assert.Equal(2, complete.ReservedBank![CornSeed]);
+    }
+
+    [GameDataFact]
+    public void Planting_supplies_keep_protected_and_excluded_stock_separate_across_a_list()
+    {
+        using var saves = new SupplySaves(FarmingPlotSave.Empty, seeds: 3, locked: true, extraPlots: true);
+        var w = saves.View;
+        var chosen = ChooseCorn([Allotment2], Fertiliser);
+        var req = new WorldPlanRequestDto("sequence", GatherPlanting: true, ProtectLocked: true,
+            Sequence: [Have(Corn, 10), Have(Corn, 11), Have(Corn, 12)], Farming: chosen.Farming,
+            Keep: new Dictionary<string, long> { [Fertiliser] = 1 },
+            Sources: new Dictionary<string, string> { [Corn] = SavedSupplies.ChosenPlots,
+                [CornSeed] = Planner.BuySource, [Fertiliser] = Planner.BuySource });
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+        Assert.Equal(3, result.ReservedBank![CornSeed]);
+        Assert.Equal(1, result.ReservedBank[Fertiliser]);
+        var receipt = result.Shopping!.ToDictionary(i => i.Item.Id, i => i.Quantity);
+        Assert.Equal(2, receipt.Count);
+        Assert.Equal(3, receipt[CornSeed]);
+        Assert.Equal(1, receipt[Fertiliser]);
+        Assert.Equal(2, Assert.Single(result.Passive!).GoalNumber);
+        Assert.Null(result.Parts![2].Shopping);
+        Assert.Equal(2, saves.Seen(0).Sequence!.Position);
+        Assert.Equal(2, saves.Seen(0).Shopping!.Count);
+        var blocked = Wait(w, w.Start(chosen with { GatherPlanting = true, Sources = req.Sources, Blacklist = [CornSeed] }));
+        Assert.False(blocked.Reached || blocked.Tracking);
+        Assert.Contains("Corn Seed (excluded)", blocked.OutOfReach);
+        Assert.Null(blocked.Shopping);
+        Assert.Equal(2, saves.Seen(0).Sequence!.Position);
+    }
 }

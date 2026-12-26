@@ -515,6 +515,7 @@ or both. For example, to grow 12 more Corn on Allotment 2, use
 ```json
 {
   "mode": "item", "item": "MelvorBase:Corn", "quantity": 12, "fromScratch": true,
+  "gatherPlanting": true,
   "sources": { "MelvorBase:Corn": "farm:choose" },
   "farming": {
     "MelvorBase:Corn": {
@@ -541,6 +542,28 @@ conflicting automation before a harvest. Auto Compost spends the automation
 cost before attempting to take the item. The result names the chosen plots
 and compost in `sources`. Farming summaries flag `chosenPlots`. Following
 reuses the order and checks current plot states on every new save.
+
+### Planting supplies
+
+The `farm:saved` and `farm:choose` menu options include `planting` when
+a plot is unlocked. This is a `PlanQuantity[]` of recipe ingredients
+for one planting before preservation. Compost is separate. The result
+omits menu details. Set `gatherPlanting` to `true` to let the plan
+source missing ingredients and required compost, including when a crop
+supplies another activity. New plans in Next steps enable it with a
+switch. Omitted or false keeps existing plans limited to available
+stock. Free action inputs disable the search for planting materials.
+Wine and pasture upkeep still come from stock.
+
+Existing reserves, item lists and per-item source choices apply. For
+example, adding `"MelvorBase:CornSeed": "buy"` to `sources` puts only
+the missing seeds on the shopping list. Following updates the amount
+on each save. A second plot can make compost during the first crop.
+The forecast checks available crops and regrowth before preparing
+another planting. Plot events spend the materials once and record them
+in `passive`. The time and products of active suppliers are already in
+`stretches`. Gathering seeds may itself complete a stock target, as
+when Woodcutting produces enough logs before the next tree seed drops.
 
 ### Shopping for Next steps
 

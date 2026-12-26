@@ -2048,6 +2048,8 @@ export interface WorldPlanRequest {
   sources?: Record<string, string>;
   /** One selection per item using farm:choose. Omit compost to keep the saved preference. */
   farming?: Record<string, WorldFarmChoice>;
+  /** Source missing ingredients for a planting. Omitted on older bank-only plans. */
+  gatherPlanting?: boolean;
   /** Advance mode's goals (absent: the generated set). */
   goals?: WorldRefGoal[];
   /** Goal mode: goals after the first, each planned from where the one before ends. */
@@ -2184,6 +2186,7 @@ export interface WorldItemSource {
   kind: "row" | "enemy" | "open" | "upgrade" | "shop" | "outside" | "farm" | "ranch";
   itemName?: string;
   farm?: WorldFarmMenu;
+  planting?: PlanQuantity[];
   available: boolean;
   reason?: string;
 }

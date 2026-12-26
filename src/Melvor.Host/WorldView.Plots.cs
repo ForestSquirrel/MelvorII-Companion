@@ -36,8 +36,12 @@ internal sealed partial class WorldView
                 p.Compost is { } current ? ItemName(current) : null,
                 p.SelectedCompost is { } selected ? ItemName(selected) : null));
         }
+        // The player must have the whole transaction before preservation.
+        // Applied and selected compost are separate from recipe ingredients.
+        var cycle = plots.Count == 0 ? null : new WorldFarmRates(lk, calc).Cycle(w, plots[0].Id, recipe.Id, null);
+        var planting = cycle is null ? null : planner.Quantities(cycle.Required);
         choices.Add(new(SavedSupplies.Plots, "Saved plots · Farming", "farm", saved,
-            saved ? null : "Select this crop on an empty unlocked plot or finish the current crop first."));
+            saved ? null : "Select this crop on an empty unlocked plot or finish the current crop first.", Planting: planting));
 
         bool supports = lk.Data.Get("FarmingCategory", category) is { } cat &&
             cat.Json.TryGetProperty("CanCompost", out var flag) && flag.ValueKind == JsonValueKind.True;
@@ -48,7 +52,7 @@ internal sealed partial class WorldView
             : !plots.Any(p => p.Available) ? "Finish a current crop to free a plot."
             : ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Farming.Entity).Value) < level ? $"Requires Farming {level}."
             : null;
-        choices.Add(new(SavedSupplies.ChosenPlots, "Choose plots · Farming", "farm", reason is null, reason, Farm: menu));
+        choices.Add(new(SavedSupplies.ChosenPlots, "Choose plots · Farming", "farm", reason is null, reason, Farm: menu, Planting: planting));
     }
 
     // Validate and copy at the request boundary. Only immutable plot orders

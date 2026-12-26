@@ -1,6 +1,9 @@
+using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Melvor.Calc;
 using Melvor.Calc.World;
+using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
@@ -11,19 +14,29 @@ namespace Melvor.Host;
 /// </summary>
 internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
 {
-    // A cycle reads the player's modifiers and the plots (flowers' bonuses, watering): cached by those, so the other
-    // lanes' events and the active action reuse it.
-    private static readonly WorldInput[] Inputs = [.. DeclaredInputs.Player, WorldInput.Plots];
+    // FarmRecipe reads watering on this plot and flower bonuses across all
+    // plots. Crop timers and product counts vary on every sampled route.
+    // Neither changes the rates. Preserve the order and multiplicity of
+    // flowers used by Farming.FlowersFromSave.
+    private readonly HashSet<string> _flowers = Farming.Flowers(lk.Data).Select(f => f.Id).ToHashSet(StringComparer.Ordinal);
+    private readonly ConditionalWeakTable<ImmutableSortedDictionary<string, FarmingPlotSave>, string> _bonuses = new();
     private readonly RateCache<FarmCycle?> _cycles = new();
 
     public string Skill => Farming.Entity;
 
-    public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost) =>
-        _cycles.GetOrAdd(world, $"farm:{plot}:{recipe}:{compost}", Inputs, () => Compute(world, plot, recipe, compost));
-
-    private FarmCycle? Compute(WorldSnapshot world, string plot, string recipe, string? compost)
+    public FarmCycle? Cycle(WorldSnapshot world, string plot, string recipe, string? compost)
     {
         bool water = world.Plots.TryGetValue(plot, out var p) && p.Watered;
+        var flowers = _bonuses.GetValue(world.Plots, plots => string.Join('|', plots.Values
+            .Where(s => s.State is FarmingPlotSave.ProvidingBonus or FarmingPlotSave.Growing &&
+                s.Recipe is not null && _flowers.Contains(s.Recipe))
+            .Select(s => $"{s.State}:{s.Recipe}")));
+        return _cycles.GetOrAdd(world, $"farm:{recipe}|{compost}|{water}|{flowers}", DeclaredInputs.Player,
+            () => Compute(world, recipe, compost, water));
+    }
+
+    private FarmCycle? Compute(WorldSnapshot world, string recipe, string? compost, bool water)
+    {
         if (calc.FarmRecipe(world, recipe, compost, water) is not var (r, state) || lk.Data.Get("FarmingRecipe", recipe) is not { } obj) return null;
         var j = obj.Json;
         bool automatable = !j.TryGetProperty("AutomationRequirements", out var req) || req.ValueKind != JsonValueKind.Array
