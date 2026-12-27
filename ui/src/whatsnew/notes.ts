@@ -23,22 +23,23 @@ export interface WhatsNew {
 
 export const WHATS_NEW: WhatsNew = {
   version: "1.0.0",
-  title: "A Planner that follows your save",
+  title: "The Planner plays out your options",
   intro:
-    "Got that rare drop on your first kill? Following updates your steps when the game saves. After a break, a recap shows what changed while you were away.",
+    "The new world model starts from your save and simulates different ways to reach your goal. It gathers supplies, earns XP and tries new actions as they unlock. The Planner compares finish times and shows you the best route it finds, step by step.",
   sections: [
     {
-      heading: "Try a goal",
+      heading: "Which route gets you there sooner?",
       items: [
-        "Plan your next few levels or a new piece of gear. The new world model carries supplies between goals and counts XP from steps like smelting bars.",
-        "Use Add goal → One-off question to preview a Guild task, pet hunt or Slayer assignment without interrupting your plan.",
+        "Keep chopping or get a better axe first? An upgrade that pays off over five levels could slow you down if you only need one.",
+        "A Smithing recipe with lower XP per hour can win if you already have the bars and the faster recipe sends you back to the mines.",
       ],
     },
     {
-      heading: "Compare your options",
+      heading: "Try it on your save",
       items: [
-        "Pick an ingredient’s source in Tree. Check Materials for the stacks you need and Explore → Future bank for what you’ll have left.",
-        "See whether an upgrade saves time after you count the work to get it. Adjust Luck to plan for extra kills and supplies.",
+        "Use Add goal → One-off question to preview a Guild task, pet hunt or Slayer assignment without interrupting your plan.",
+        "Pick a source in Tree or check supplies in Materials. Explore → Future bank shows what carries over to your next goal.",
+        "Adjust Luck to plan for extra kills and supplies. Got the drop early? Following updates your steps when the game saves.",
       ],
     },
   ],
