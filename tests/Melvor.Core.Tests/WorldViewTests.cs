@@ -930,6 +930,10 @@ public partial class WorldViewTests(ITestOutputHelper output)
             Assert.Equal("ready to equip", held.Status);
             Assert.Equal(0, held.Production!.Guild!.Progress);
             Assert.Equal(r.Stretches.Last().Name, held.Next);
+            var afterAssembly = w.TrackWithRoute().Remaining!;
+            Assert.Equal("equip", afterAssembly.Next!.Kind);
+            Assert.Equal(held.Next, Assert.Single(afterAssembly.Stretches).Name);
+            Assert.Empty(afterAssembly.Ledger.Materials);
             Load(2, null, met: true);
             Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 2, TimeSpan.FromSeconds(10)));
             var done = w.Track();

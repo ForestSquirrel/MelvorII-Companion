@@ -170,6 +170,10 @@ public sealed record ActionTaken(string Id, string Label, double Hours) : WorldE
 /// </summary>
 public sealed record Converted(string Id, string Label, string Item, double Uses) : WorldEvent
 {
+    // Keep the recipe for reporting bills on combat examples without
+    // allocating scaled dictionaries in every combat trial.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PlanRecipe? Recipe { get; init; }
     internal double GoldSpent { get; init; }
     internal bool FightSupply { get; init; }
     public override EventKind Kind => EventKind.RateChange;

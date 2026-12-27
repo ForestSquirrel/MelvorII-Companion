@@ -13,12 +13,13 @@ import {
   setGoalMeta,
   setMergeShared,
   setPlanLoadout,
-  setOvernight,
+  setRules,
   usePlan,
   type PlanTab,
 } from "../data/planStore";
 import { setPlannerLayout, usePlannerLayout, type PlannerView } from "../data/plannerLayout";
-import { GOAL_KINDS, newGoal, planHours, tabName, type TabStats } from "./plannerLogic";
+import { worldGoal } from "../data/plannerRequest";
+import { GOAL_KINDS, newGoal, openTargetEditor, planHours, tabName, type TabStats } from "./plannerLogic";
 import { Select } from "../components/Select";
 
 // ---- popover ------------------------------------------------------------------------------------------------------
@@ -31,6 +32,7 @@ export function Popover({
   className = "btn",
   align = "right",
   "data-help": help,
+  buttonId,
   title,
   panelClass,
   children,
@@ -40,6 +42,7 @@ export function Popover({
   align?: "left" | "right";
   "data-help"?: string;
   title?: string;
+  buttonId?: string;
   panelClass?: string;
   children: (close: () => void) => ReactNode;
 }) {
@@ -60,7 +63,7 @@ export function Popover({
   }, [open]);
   return (
     <span className="planner-pop" ref={ref}>
-      <button type="button" className={className} data-help={help} title={title} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button type="button" id={buttonId} className={className} data-help={help} title={title} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         {label}
       </button>
       {open ? (
@@ -94,9 +97,13 @@ export function PlanOptions({
             <input type="checkbox" checked={plan.alwaysBestLoadout} onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
             Always use best loadout
           </label>
-          <label className="planner-pop-check" data-help="planner.overnight" title="Fewer, longer jobs: may take a little longer in total">
-            <input type="checkbox" checked={plan.overnight} onChange={(e) => setOvernight(e.target.checked)} />
-            Overnight friendly (WIP)
+          <label className="planner-pop-check" data-help="planner.protect">
+            <input type="checkbox" checked={plan.rules.protectLocked} onChange={e => setRules({ protectLocked: e.target.checked })} />
+            Protect locked bank items
+          </label>
+          <label className="planner-pop-check" data-help="planner.combatSources">
+            <input type="checkbox" checked={plan.rules.combatSuppliers} onChange={e => setRules({ combatSuppliers: e.target.checked })} />
+            Fight for missing materials
           </label>
           <label className="planner-pop-check" data-help="planner.fightSupplies" title="Food, ammo, runes and potions a fight uses: made or bought as steps">
             <input type="checkbox" checked={plan.fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
@@ -203,11 +210,13 @@ export function AddGoalMenu({
             key={kind}
             type="button"
             className="planner-pop-item"
+            disabled={!skills.length && (kind === "action" || kind === "level")}
             onClick={() => {
               close();
               const g = newGoal(kind, skills);
               if (tab) addTargets(tab, [g]);
               else addGoalTab([g]);
+              if (!worldGoal(g)) openTargetEditor(g.id);
             }}
           >
             {text}

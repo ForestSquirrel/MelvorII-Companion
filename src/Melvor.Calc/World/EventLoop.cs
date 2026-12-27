@@ -1083,6 +1083,7 @@ public static class EventLoop
             if (!fightSupply && Goal is ProductGoal { Gain: true, Work: null } p) Counter += r.Gives.GetValueOrDefault(p.Item) * uses;
             var conversion = new Converted(r.Key, r.Name, item, uses)
             {
+                Recipe = r,
                 FightSupply = fightSupply, GoldSpent = r.Currencies.GetValueOrDefault(UnitCosts.Gold) * uses,
             };
             // Training can share converted supplies across goals. Keep the

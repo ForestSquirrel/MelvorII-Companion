@@ -293,6 +293,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     /// <summary>The plan's steps from the last save, its run from there, and every drift logged.</summary>
     public IReadOnlyList<SearchStep> Steps => _steps;
     public WorldRun? Run => _run;
+    public WorldGoal Goal => goal;
     public LuckLevel SelectedLuck => _search.Luck;
     public BranchTree? Tree => _tree;
     public IReadOnlyList<DriftEntry> Drift => _drift;

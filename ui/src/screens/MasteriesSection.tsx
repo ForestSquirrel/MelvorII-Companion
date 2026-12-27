@@ -511,7 +511,7 @@ function TaskRow({ task: t }: { task: MasteryTask }) {
         {!done && t.worldMode && (
           <button type="button" className="btn btn--ghost btn--small" data-help="live.masteryNext"
             onClick={() => t.worldMode && nav.openGuildTask({ mode: t.worldMode, id: t.id })}>
-            Next steps
+            Plan task
           </button>
         )}
         {done ? null : (

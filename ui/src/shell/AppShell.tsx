@@ -13,7 +13,7 @@ import { shouldShowWhatsNew } from "../whatsnew/notes";
 import { planTabs, usePlan } from "../data/planStore";
 import { jobPercent } from "../data/usePolledJob";
 
-export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "food" | "planner" | "next";
+export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "food" | "planner";
 
 interface NavItem {
   id: ScreenId;
@@ -34,8 +34,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "live", label: "Live & Stats", icon: "◉", hint: "What you're doing now" },
   { id: "money", label: "Money making", icon: "◈", hint: "Best GP per hour" },
   { id: "food", label: "Food", icon: "♨", hint: "Best HP per hour of cooking" },
-  { id: "planner", label: "Planner", icon: "☰", hint: "Goals: time & resources" },
-  { id: "next", label: "Next steps", icon: "➜", hint: "What to do now, and why (beta)" },
+  { id: "planner", label: "Planner", icon: "☰", hint: "Goals, supplies & upgrades" },
 ];
 
 export interface AppShellProps {

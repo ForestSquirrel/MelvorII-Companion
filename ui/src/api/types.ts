@@ -1722,12 +1722,14 @@ export interface PlanGoal {
   useBank?: boolean;
   skills?: string[];
   xpPerHour?: Record<string, number>;
-  /** The training spot a combat goal was added from (shown in the Planner; the host uses xpPerHour). */
+  /** The chosen enemy and owned setup from the training search. */
   spot?: TrainSpot;
   /** Enemies whose fights use the best loadout you own instead of the current gear (plan-wide). */
   bestLoadout?: string[];
-  /** Item goals: item → the source to get it by (a PlanSource key or "buy"), at any depth; others take the fastest. */
+  /** Item goals: item → the source to get it by (a world source key or "buy"), at any depth; others take the fastest. */
   sources?: Record<string, string>;
+  /** Explicit plots for this goal's farm:choose sources. */
+  farming?: Record<string, WorldFarmChoice>;
   /** Calculator key → its options for the goal's steps (hunting: "trap:<type>", "trapless", "bait"); others use the defaults. */
   options?: Record<string, Record<string, string>>;
   /** Kill goals (combat mastery tasks): the eligible enemies; the planner fights the one done soonest. */
@@ -1739,8 +1741,7 @@ export interface PlanGoal {
   measure?: CombatMeasure;
   /** Kill goals measured in "hits": the least damage one hit must deal to count. */
   minHit?: number;
-  /** This goal's own Overnight friendly / fight supplies (its tab's Goal settings); missing: the plan's. */
-  overnight?: boolean;
+  /** How to source fight supplies. Omit to use the plan preference. */
   fightSupplies?: boolean;
   /** Technique goals: the Agility technique (id) to bring to `target`. */
   technique?: string;
@@ -1748,45 +1749,6 @@ export interface PlanGoal {
   label?: string;
   group?: string;
   groupLabel?: string;
-}
-
-export interface PlanSegment {
-  skill: string;
-  row: ObjectRef;
-  fromLevel: number;
-  toLevel: number;
-  xpPerHour: number;
-  hours: number;
-  actions: number;
-  /** true: the stretch ran on the bank's own inputs; false: its inputs were got for it (sub-steps); absent: it spends none. */
-  bankInputs?: boolean;
-  /** The row without the toolbelt's consumables (potions, tools). */
-  noPotion?: boolean;
-  /** What this stretch makes and spends. */
-  makes?: PlanQuantity[];
-  uses?: PlanQuantity[];
-  /** Why the plan switched to this stretch from the one before ("Thug unlocks at level 44"); absent for the first. */
-  reason?: string;
-}
-
-/**
- * A way to get a plan step's item: a calculator row, an enemy, a shop purchase, an openable or an upgrade; its rate now
- * (0 for shop/open/upgrade: no time of their own), usable now.
- */
-export interface PlanSource {
-  key: string;
-  name: string;
-  skill?: ObjectRef;
-  icon?: IconPath;
-  perHour: number;
-  available: boolean;
-  /** Hours per item with its inputs got from scratch (what the planner compares). */
-  hoursPerUnit?: number;
-  /** Why it isn't usable, or a warning (a rare drop from an openable). */
-  note?: string;
-  kind: "row" | "enemy" | "shop" | "open" | "upgrade" | "farm" | "ranch";
-  /** Shop purchases, upgrades, openables: what one item takes (items and currencies). */
-  takes?: PlanQuantity[];
 }
 
 export interface PlanSkillChange {
@@ -1803,164 +1765,12 @@ export interface PlanQuantity {
   quantity: number;
 }
 
-/** A goal worked out; children: the inputs an item goal got first. hours: its own; totalHours: with children. */
-export interface PlanStep {
-  goalId: string;
-  title: string;
-  hours: number;
-  /** Of hours: waiting on plots or pastures (passive lanes) to produce what the step takes. */
-  wait?: number;
-  /** The passive lane the step took its item from. */
-  lane?: string;
-  totalHours: number;
-  reached: boolean;
-  item?: ObjectRef;
-  skill?: string;
-  rowId?: string;
-  /** The training spot a combat goal searched (enemy, loadout, XP per hour). */
-  combat?: TrainSpot;
-  /** An item step that fights an enemy for its drops (current gear), and the kills that takes. */
-  enemy?: ObjectRef;
-  kills: number;
-  /** The fight's best loadout you own (searched on request); absent: current gear. */
-  loadout?: OptimizeCandidate;
-  /** Every enemy you can reach that drops the step's item. */
-  droppedBy: ObjectRef[];
-  /** The item's source ("row:skill/rowId", "enemy:id" or "buy") and every option, available first, fastest first. */
-  source?: string;
-  sources: PlanSource[];
-  /** Calculator options that shape this step's rows (hunting setup), with the goal's choices selected. */
-  options?: CalcOption[];
-  segments: PlanSegment[];
-  skills: PlanSkillChange[];
-  consumed: PlanQuantity[];
-  produced: PlanQuantity[];
-  missing: PlanQuantity[];
-  fromBank: PlanQuantity[];
-  /** Whitelisted items the step used: free, never spent from the bank or missing. */
-  free?: PlanQuantity[];
-  /** Currencies spent (shop purchases: GP). */
-  currencies?: PlanQuantity[];
-  notes: string[];
-  children: PlanStep[];
-  /** An item step's quantity (its title's number): got from the bank, made, or missing. */
-  quantity?: number;
-  /** A fight shared by several combat goals: goal id → what it advances of that goal (in its measure). Its hours are on the first of them in plan order. */
-  advances?: Record<string, number>;
-}
-
 /** Stock to obtain separately, with the time to make one or all from scratch when known. */
 export interface PlanShopping {
   item: ObjectRef;
   quantity: number;
   unitHours?: number;
   hours?: number;
-}
-
-export interface PlanResult {
-  steps: PlanStep[];
-  totalHours: number;
-  skills: PlanSkillChange[];
-  shopping: PlanShopping[];
-  bankChange: PlanQuantity[];
-  notes: string[];
-  /** Skills (entity ids) whose level shaped the plan, whether it used the combat setup, and their state when computed. */
-  inputSkills: string[];
-  usesCombat: boolean;
-  inputSignature: string;
-  /** Bank count of every item a step is about, when the plan was computed (for live progress). */
-  startBank: Record<string, number>;
-  /** Whitelisted items the whole plan used (free). */
-  free?: PlanQuantity[];
-  /** Currencies the whole plan spends (shop purchases: GP, taken as free). */
-  currencies?: PlanQuantity[];
-  /** Farming plots and pastures the plan used: hours, waits, what they gave and took, XP. */
-  passive?: PlanPassive[];
-  /** What the save's pastures use over the plan's hours (Food, Treats, Maintenance, Replacements): not in the steps. */
-  ranchUpkeep?: PlanUpkeep[];
-  /** Agility techniques the plan levels (skill = the technique). */
-  techniques?: PlanSkillChange[];
-  /** Every item across the goals: goal key (tabId: group, else the goal's id) → its need, bank, make and buy. */
-  demand?: PlanDemand[];
-  /** Steps two or more goals have (same calculator rows, enemy and loadout, or training spot), merged. */
-  sharedSteps?: PlanSharedStep[];
-  /** What the save held when the plan was computed (XP per skill, bank of every item the plan touches): live progress is measured from it. */
-  baseline?: PlanBaseline;
-  /** Merged mode: the plan's total without the shared steps run first (set when merging changed the plan). Steps of goal ids "shared:<item>" are those run first. */
-  unmergedHours?: number;
-}
-
-export interface PlanBaseline {
-  xp: Record<string, number>;
-  bank: Record<string, number>;
-}
-
-/** One plan step for live progress (POST /api/plan/progress): path in the step tree ("0/2/1"), own hours, makes, spends, XP. */
-export interface PlanTrackNode {
-  path: string;
-  goalId: string;
-  item?: string;
-  hours: number;
-  produced: Record<string, number>;
-  consumed: Record<string, number>;
-  xp: { skill: string; startXp: number; xpGained: number }[];
-}
-
-/** Live progress against the current save: share done (0–1) per step path and per goal id; the save's XP per skill. */
-export interface PlanTrack {
-  nodes: Record<string, number>;
-  goals: Record<string, number>;
-  xp: Record<string, number>;
-}
-
-/** One goal's share of an item: needed (spent by its steps, plus an item target's quantity), from bank, made, missing. */
-export interface PlanDemandShare {
-  need: number;
-  bank: number;
-  make: number;
-  buy: number;
-}
-
-export interface PlanDemand {
-  item: ObjectRef;
-  perGoal: Record<string, PlanDemandShare>;
-}
-
-/** One goal's part of a shared step: hours, actions, kills, and how many of its main item it makes. */
-export interface PlanSharedShare {
-  hours: number;
-  actions: number;
-  kills: number;
-  quantity: number;
-}
-
-export interface PlanSharedStep {
-  key: string;
-  title: string;
-  item?: ObjectRef;
-  /** The calculator row (icon), when it is one. */
-  row?: ObjectRef;
-  skillName?: string;
-  enemy?: ObjectRef;
-  perGoal: Record<string, PlanSharedShare>;
-  /** All goals' hours together. */
-  hours: number;
-}
-
-export interface PlanPassive {
-  lane: string;
-  name: string;
-  kind: "farm" | "ranch";
-  hours: number;
-  waited: number;
-  gave: PlanQuantity[];
-  took: PlanQuantity[];
-  xp: { skill: ObjectRef; xp: number }[];
-}
-
-export interface PlanUpkeep {
-  kind: string;
-  items: PlanQuantity[];
 }
 
 /**
@@ -2001,7 +1811,7 @@ export interface PlanTask {
   goals: PlanGoal[];
 }
 
-// ---------- Next steps (world model) ----------
+// ---------- Planner (world model) ----------
 
 /** The five luck levels (host LuckLevel): how sure the times are. */
 export type LuckLevel = "Optimistic" | "Practical" | "Cautious" | "VerySafe" | "Paranoid";
@@ -2027,7 +1837,7 @@ export interface WorldEnemyRequest {
   stance?: string;
 }
 
-/** A Next steps question about levels, skilling, combat, or a time budget. */
+/** A Planner question about levels, skilling, combat, or a time budget. */
 /** The chosen combat setup. The host measures it from the save. */
 export interface TrainingSelection {
   enemy: string;
@@ -2218,13 +2028,14 @@ export interface WorldFarmChoice {
 }
 
 export interface WorldFarmMenu {
+  category?: string;
   recipe: string;
   level: number;
   plots: { id: string; name: string; available: boolean; state: string; applied?: string; selected?: string }[];
   composts: PlanQuantity[];
 }
 
-/** An item source in Next steps. Only an explicit choice adds it to the shopping list. */
+/** A Planner item source. Only an explicit choice adds it to the shopping list. */
 export interface WorldItemSource {
   key: string;
   name: string;
@@ -2300,8 +2111,12 @@ export interface SupplyBatchComparison {
   groupedHours: number;
 }
 
-/** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
+/** One goal of a goal list: when it starts in the plan, its hours, the default route from the same start. */
 export interface WorldPart {
+  ledger?: WorldLedger;
+  bestWays?: WorldAlt[];
+  upgrades?: WorldAlt[];
+  confidence?: WorldConfidence;
   batching?: SupplyBatchComparison;
   gold?: WorldGold;
   /** Changes to the plan’s default item sources for this goal. */
@@ -2409,7 +2224,38 @@ export interface WorldProductionStep {
   products: PlanQuantity[];
 }
 
+export interface WorldMaterial {
+  item: ObjectRef;
+  start: number;
+  change: number;
+  used: number;
+  made: number;
+  outside: number;
+  /** Spendable stock temporarily hidden by this goal’s from-scratch option. */
+  setAside?: number;
+}
+
+export interface WorldLedger {
+  hours: number;
+  materials: WorldMaterial[];
+  skills: PlanSkillChange[];
+  techniques: PlanSkillChange[];
+  unavailable?: ObjectRef[];
+}
+
 export interface WorldStretch {
+  work?: {
+    skill?: string;
+    actions: number;
+    source?: string;
+    supplyItem?: string;
+    forUpgrade?: string;
+    variant?: string;
+    enemy?: ObjectRef;
+    /** These two fields are omitted when production, fight or loot holds the bill. */
+    inputs?: PlanQuantity[];
+    outputs?: PlanQuantity[];
+  };
   /** Joint chance of completing the catches in this step with its opening stock. */
   huntingStock?: WorldHuntingStock;
   /** Levels and XP per hour for each selected skill trained by this fight. */
@@ -2420,6 +2266,8 @@ export interface WorldStretch {
   outside?: PlanQuantity;
   /** Items and currencies charged together when buying this shop upgrade. */
   payment?: PlanQuantity[];
+  /** Copies moved out of spendable stock when changing equipment. */
+  equipItems?: PlanQuantity[];
   production?: WorldProductionStep;
   meal?: {
     skill: "agility" | "thieving";
@@ -2567,7 +2415,7 @@ export interface WorldLoot extends WorldFightRisk {
   otherDrops: PlanQuantity[];
 }
 
-/** A choice of the plan that differs from today's planner: when, what, hours it saves against not taking it. */
+/** A choice of the plan that differs from the default route: when, what, hours it saves against not taking it. */
 export interface WorldChoice {
   atHours: number;
   what: string;
@@ -2576,6 +2424,10 @@ export interface WorldChoice {
 
 /** Another first move: its time to the goal and against the plan's, or why it is not an option. */
 export interface WorldAlt {
+  variant?: string;
+  requirements?: PlanQuantity[];
+  /** Improvement measured by removing the chosen upgrade from this route. */
+  savesHours?: number;
   kind: "row" | "buy";
   id: string;
   name: string;
@@ -2649,6 +2501,8 @@ export interface WorldPassive {
 }
 
 export interface WorldPlanResult {
+  trackingId?: string;
+  ledger?: WorldLedger;
   batching?: SupplyBatchComparison;
   /** Starting save's XP levels for skills targeted in a list, before any earlier goals. */
   startingLevels?: Record<string, number>;
@@ -2678,7 +2532,7 @@ export interface WorldPlanResult {
   fromLevel?: number;
   targetLevel?: number;
   horizonHours?: number;
-  /** Goal: today's planner's hours (absent: it does not get there); advance: hours its choice saves on the reference goals. */
+  /** Goal: the default route’s hours (absent: it does not get there); advance: hours its choice saves on the reference goals. */
   baselineHours?: number;
   /** Goal time at the selected luck level, or hours saved on reference goals in advance mode. */
   bestHours?: number;
@@ -2742,6 +2596,8 @@ export interface WorldListProgress {
 }
 
 export interface WorldTrack {
+  trackingId?: string;
+  remaining?: { ledger: WorldLedger; stretches: WorldStretch[]; moreSteps: boolean; next?: WorldNext };
   gold?: WorldGold;
   /** Only the active checklist line can be marked done. Its text is in next. */
   noteId?: string;
@@ -2781,7 +2637,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "stopped" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to sell" | "waiting for sale" | "ready to set up" | "check the herd" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
+  status: "none" | "stopped" | "checklist" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to sell" | "waiting for sale" | "ready to set up" | "check the herd" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

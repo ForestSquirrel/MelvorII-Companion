@@ -64,7 +64,7 @@ export function ItemLists({ lists, onChange, free, keep, onKeep }: {
           <button type="button" className="btn btn--ghost btn--small" data-help="next.clearLists"
             disabled={copying || (!whitelist.length && !blacklist.length && !kept.length)}
             onClick={() => { onChange({ whitelist: [], blacklist: [] }); onKeep({}); }}>Clear lists</button>
-          <span className="planner-hint">{error ? "Couldn’t load the Planner lists. Try again." : "These edits only affect Next steps."}</span>
+          <span className="planner-hint">{error ? "Couldn’t load the Planner lists. Try again." : "These edits only affect this question."}</span>
         </div>
       </>}
     </details>

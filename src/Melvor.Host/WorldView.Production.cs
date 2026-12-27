@@ -312,11 +312,11 @@ internal sealed partial class WorldView
             item ? name!.Icon : Skills.Icon(EntityOf(key)!), null, null, null, double.IsFinite(baseline) ? baseline : null,
             reached ? best : null, reached && double.IsFinite(baseline) ? Math.Max(0, baseline - best) : 0, reached,
             reached ? NextOf(timeline, key, production: goal) : null, steps, incomplete ? [] : Why(s.Choices),
-            ways, Alts(winner.Alternatives, best, "buy"), blocked,
+            ways, Alts(winner.Alternatives, best, "buy", s.Choices), blocked,
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
             null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated) + s.Evaluated - winner.Search.Evaluated, false, Production: info, LootForecast: LootOutlook(s),
             Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates),
-            Gold: incomplete ? null : rates.Gold(timeline)) { Batching = s.Batching };
+            Gold: incomplete ? null : rates.Gold(timeline)) { Batching = s.Batching, Ledger = incomplete ? null : Ledger(timeline, held) };
         if (!reached && !incomplete && goal is ProductGoal productGoal &&
             opts.Loop.Passive?.RepairShortfall(world, s.Best.End, productGoal.Item)?.StockTargets is { } targets)
             result = req.FromScratch
@@ -363,6 +363,7 @@ internal sealed partial class WorldView
             BaselineHours = null, BestHours = routes.Hours, Confidence = confidence,
             Next = NextOf(run, task.Info.Key, production: goal), Stretches = Stretches(run, task.Info.Key, production: goal),
             Rollouts = samples, LootForecast = forecast, Shopping = Shopping(run, rates), Passive = Passive(run, rates), Gold = rates.Gold(run),
+            Ledger = Ledger(run),
         };
         return new(result, StartHunt: () => Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null,
             new ProductionPolicy(), opts, [], cancel, forecast: routes, production: TaskInfo(task)));
@@ -384,7 +385,7 @@ internal sealed partial class WorldView
         {
             BaselineHours = null, BestHours = run.Hours, Tracking = tracking, Confidence = confidence,
             Next = NextOf(run, task.Info.Key, production: goal),
-            Stretches = Stretches(run, task.Info.Key, production: goal),
+            Stretches = Stretches(run, task.Info.Key, production: goal), Ledger = Ledger(run),
         };
     }
 
@@ -630,7 +631,7 @@ internal sealed partial class WorldView
         string label = recipe?.Name ?? SourceLabel(key, activity);
         double h = route.Search.BestScore;
         return new WorldAltDto("row", recipe?.Key ?? step?.RowId ?? rows[0].RowId, label, double.IsFinite(h) ? h : null,
-            double.IsFinite(h) && double.IsFinite(best) ? h - best : null, null, route.Blocked);
+            double.IsFinite(h) && double.IsFinite(best) ? h - best : null, null, route.Blocked) { Variant = step?.Variant };
     }
 
     private static WorldProductionDto? Progress(Tracked t, WorldSnapshot w) => t.Production is not { } p ? null

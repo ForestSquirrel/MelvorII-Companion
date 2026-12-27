@@ -42,7 +42,7 @@ internal sealed partial class WorldView
             BaselineHours = null, BestHours = run.Reached ? run.Hours : null, Tracking = tracking,
             Production = info with { PassiveXp = xp },
             Next = xp.To > xp.From ? NextOf(run, task.Info.Key, production: goal) : null,
-            Stretches = Stretches(run, task.Info.Key, PassiveSteps, goal),
+            Stretches = Stretches(run, task.Info.Key, PassiveSteps, goal), Ledger = Ledger(run),
             Passive = Passive(run, rates, training: true), Gold = rates.Gold(run),
             StockTargets = failure?.StockTargets is { } items ? planner.Quantities(items) : null,
         };
@@ -69,7 +69,7 @@ internal sealed partial class WorldView
         {
             BaselineHours = null, BestHours = run.Hours, Tracking = tracking,
             Next = NextOf(run, task.Info.Key, production: goal), Stretches = Stretches(run, task.Info.Key, production: goal),
-            Passive = Passive(run, rates, ranchTask: true), Gold = rates.Gold(run),
+            Passive = Passive(run, rates, ranchTask: true), Gold = rates.Gold(run), Ledger = Ledger(run),
         };
     }
 

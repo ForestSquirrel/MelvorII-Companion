@@ -277,6 +277,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         };
     }
 
+    /// <summary>Deprecated job for compatibility and parity tests. The interactive Planner uses WorldView.Start.</summary>
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
     {
         var ctx = Context(req);
@@ -543,6 +544,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// Live progress of a computed plan (<see cref="PlanTracking"/>) against the current save's XP and bank, measured
     /// from the plan's baseline; no planning.
     /// </summary>
+    /// <remarks>Deprecated. The interactive Planner follows the world run through WorldView.TrackWithRoute.</remarks>
     public PlanTrackDto Track(PlanTrackRequestDto req)
     {
         var xp = calc.State?.Xp ?? new Dictionary<string, double>();

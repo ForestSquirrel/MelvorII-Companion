@@ -79,6 +79,7 @@ public sealed class Planner
     private readonly Dictionary<string, double> _startTech;
 
     /// <summary>Runs every goal in order; <paramref name="progress"/> follows the goals and any long search inside one.</summary>
+    /// <remarks>Deprecated for interactive planning. Kept for legacy callers and numerical comparisons.</remarks>
     public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress = null)
     {
         var steps = new List<PlanStep>();

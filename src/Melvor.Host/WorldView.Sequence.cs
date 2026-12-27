@@ -265,7 +265,7 @@ internal sealed partial class WorldView
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var result = Sequence(save, world, req, goals, legacy, report, cancel);
                 return new("", "done", goals.Length, goals.Length, 1, 0, true, null,
-                    result with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+                    Identify(result, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
             }).Status();
     }
 
@@ -446,7 +446,11 @@ internal sealed partial class WorldView
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
                 at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping,
                 i < orders.Count ? orders[i].Goals : null, r.LevelChoice, Combat: r.Combat, Quantity: step.Mode == "drops" ? r.Quantity : null,
-                Sources: goals[i].Resolved?.Overrides, Gold: r.Gold, Batching: r.Batching));
+                Sources: goals[i].Resolved?.Overrides, Gold: r.Gold, Batching: r.Batching)
+            {
+                Ledger = r.Ledger, Confidence = r.Confidence,
+                BestWays = r.BestWays.Count == 0 ? null : r.BestWays, Upgrades = r.Upgrades.Count == 0 ? null : r.Upgrades,
+            });
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -508,7 +512,7 @@ internal sealed partial class WorldView
         {
             Mode = legacy ? "goal" : "sequence", Reached = reached, OutOfReach = blocked,
             Next = opening.Next, BestWays = opening.BestWays, Upgrades = opening.Upgrades,
-            Combat = null, Kills = null, Quantity = null, Batching = null,
+            Combat = null, Kills = null, Quantity = null, Batching = null, Ledger = null,
             BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
             Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
             LootForecast = loot, Parts = parts, Shopping = Shopping(parts), Gold = WorldGoldDto.Combine(parts),

@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
-import type { JobStatus, PlanGoal, PlanResult, PlanFarming, PlanLoadout, PlanTrack } from "../api/types";
+import type { JobStatus, LuckLevel, PlanGoal, PlanFarming, PlanLoadout, WorldPlanRequest, WorldPlanResult } from "../api/types";
+import { defaultRules, plannerRequest, resolvePlotChoices, type PlannerRules } from "./plannerRequest";
+import type { NamedPlan } from "./worldPlans";
 import { DEFAULT_PLAN_LOADOUT } from "./planLoadout";
 import { defaultLists, loadLists, saveLists, updateLists, type PlanItemLists } from "./planLists";
 import { plannerLayout } from "./plannerLayout";
@@ -11,21 +13,17 @@ import { plannerLayout } from "./plannerLayout";
  */
 export interface PlanState {
   goals: PlanGoal[];
-  /** The latest job status (progress while it runs). */
-  status?: JobStatus<PlanResult>;
-  /** The last finished result (kept while a recompute runs, so the page doesn't blink). */
-  result?: PlanResult;
+  status?: JobStatus<WorldPlanResult>;
+  result?: WorldPlanResult;
+  request?: WorldPlanRequest;
+  special?: boolean;
+  saved?: boolean;
+  since?: NamedPlan;
   error?: string;
-  /** The goals the shown result was computed for; different goals need a recompute. */
   computedFor?: string;
-  /** The save version the result was computed from. */
-  computedVersion?: string;
-  /** When the shown result was computed (ms): its live progress (high-water marks) belongs to it. */
-  computedAt?: number;
+  rules: PlannerRules;
   /** Every fight uses the best loadout you own (searched per enemy): slower. */
   alwaysBestLoadout: boolean;
-  /** Overnight friendly (WIP): fewer, longer jobs over the fastest total. */
-  overnight: boolean;
   /** Merged mode: items two or more goals make are planned first, sized for all of them. */
   mergeShared: boolean;
   /** Food, ammo, runes and potions fights use are made or bought as steps (off: the bank's, then the shopping list). */
@@ -55,8 +53,6 @@ export interface GoalMeta {
   color: string;
   /** Marked done: listed under "Done", left out of the plan. */
   done?: boolean;
-  /** This goal's own Overnight friendly / fight supplies (Goal settings); missing: the plan's. */
-  overnight?: boolean;
   fightSupplies?: boolean;
 }
 
@@ -100,16 +96,6 @@ export function setMergeShared(on: boolean) {
     /* kept for this session */
   }
   set({ mergeShared: on });
-}
-
-const OVERNIGHT_KEY = "planner.overnight";
-
-function loadOvernight(): boolean {
-  try {
-    return localStorage.getItem(OVERNIGHT_KEY) === "1";
-  } catch {
-    return false;
-  }
 }
 
 const FIGHT_SUPPLIES_KEY = "planner.fightSupplies";
@@ -164,72 +150,53 @@ function loadFarming(): PlanFarming {
 
 const storedLists = loadLists();
 
-const RESULT_KEY = "planner.result";
+// A legacy planner.result contains a different calculation and a different
+// progress baseline. Retain the original for rollback and rebuild from goals.
+const RESULT_KEY = "planner.worldResult";
+const RULES_KEY = "planner.worldRules";
 
 interface StoredResult {
-  result: PlanResult;
+  request: WorldPlanRequest;
+  result: WorldPlanResult;
   computedFor: string;
-  computedVersion?: string;
-  computedAt?: number;
 }
 
-/** The last computed plan, kept so it (and the baseline its progress is measured from) survives a restart. */
-function loadResult(): Partial<StoredResult> {
+function readResult(): StoredResult | undefined {
   try {
     const raw = localStorage.getItem(RESULT_KEY);
-    const p = raw ? (JSON.parse(raw) as StoredResult) : undefined;
-    return p && p.result && Array.isArray(p.result.steps) && typeof p.computedFor === "string" ? p : {};
-  } catch {
-    return {};
-  }
+    const p = raw ? JSON.parse(raw) as StoredResult : undefined;
+    if (p?.request?.mode === "sequence" && Array.isArray(p.result?.stretches) && p.computedFor) return p;
+  } catch { /* calculate from the saved list */ }
 }
 
-function saveResult() {
+let storedResult = readResult();
+
+function saveResult(value?: StoredResult) {
+  storedResult = value;
   try {
-    if (state.result && state.computedFor)
-      localStorage.setItem(
-        RESULT_KEY,
-        JSON.stringify({ result: state.result, computedFor: state.computedFor, computedVersion: state.computedVersion, computedAt: state.computedAt }),
-      );
+    if (value) localStorage.setItem(RESULT_KEY, JSON.stringify(value));
     else localStorage.removeItem(RESULT_KEY);
   } catch {
-    // Too big for storage: kept for this session only.
-    try {
-      localStorage.removeItem(RESULT_KEY);
-    } catch {
-      /* storage unavailable */
-    }
+    // Don't restore a different route on restart if the new one exceeded quota.
+    try { localStorage.removeItem(RESULT_KEY); } catch { /* session only */ }
   }
 }
 
-const HW_KEY = "planner.highWater";
+function restoredGoals(): Partial<PlanState> {
+  return { special: false, saved: false, since: undefined, result: storedResult?.result, request: storedResult?.request,
+    computedFor: storedResult?.computedFor, status: undefined, error: undefined };
+}
 
-/**
- * Live progress with high-water marks: a step's or goal's share never goes down while the same plan is shown (items
- * made and then sold or spent elsewhere stay counted). Kept per computed plan (`at`); a new plan starts afresh.
- */
-export function withHighWater(track: PlanTrack, at: number | undefined): PlanTrack {
-  let stored: { at?: number; nodes: Record<string, number>; goals: Record<string, number> } = { nodes: {}, goals: {} };
+function loadRules(legacy: boolean): PlannerRules {
   try {
-    const raw = localStorage.getItem(HW_KEY);
-    const p = raw ? (JSON.parse(raw) as typeof stored) : undefined;
-    if (p && p.at === at && p.nodes && p.goals) stored = p;
-  } catch {
-    /* start afresh */
-  }
-  const merge = (now: Record<string, number>, old: Record<string, number>) => {
-    const out: Record<string, number> = { ...old };
-    for (const [k, v] of Object.entries(now)) out[k] = Math.max(v, old[k] ?? 0);
-    return out;
-  };
-  const nodes = merge(track.nodes, stored.nodes);
-  const goals = merge(track.goals, stored.goals);
-  try {
-    localStorage.setItem(HW_KEY, JSON.stringify({ at, nodes, goals }));
-  } catch {
-    /* kept for this read only */
-  }
-  return { ...track, nodes, goals };
+    const raw = localStorage.getItem(RULES_KEY);
+    if (raw) return { ...defaultRules, ...JSON.parse(raw) };
+  } catch { /* use the migration default */ }
+  return { ...defaultRules, protectLocked: !legacy };
+}
+
+export function setRules(patch: Partial<PlannerRules>) {
+  set({ rules: { ...state.rules, ...patch } });
 }
 
 const META_KEY = "planner.goalMeta";
@@ -258,13 +225,13 @@ function loadTab(): string {
 /** Goal colours, assigned in this order to new tabs (the first one no other tab has). */
 export const GOAL_COLORS = ["#7cc4ff", "#ffd166", "#a6e36d", "#ff7eb6", "#c3a6ff", "#ffab70", "#5fd4c4", "#f7768e", "#e0e0e0", "#d4b483"];
 
-const storedResult = loadResult();
+const storedGoals = load();
 
 let state: PlanState = {
   ...storedResult,
-  goals: load(),
+  goals: storedGoals,
+  rules: loadRules(storedGoals.length > 0),
   alwaysBestLoadout: loadAlwaysBest(),
-  overnight: loadOvernight(),
   mergeShared: loadMerge(),
   fightSupplies: loadFightSupplies(),
   farming: loadFarming(),
@@ -297,6 +264,7 @@ export function ensureLists(): Promise<void> {
     })
     .catch(() => {
       seeding = undefined;
+      if (!state.listsReady) set({ error: "Could not load the default item lists. Try planning again." });
     });
   return seeding;
 }
@@ -314,16 +282,6 @@ export function setAlwaysBestLoadout(on: boolean) {
     /* kept for this session */
   }
   set({ alwaysBestLoadout: on });
-}
-
-/** Turns overnight friendly mode on or off (the plan recomputes: the key changes). */
-export function setOvernight(on: boolean) {
-  try {
-    localStorage.setItem(OVERNIGHT_KEY, on ? "1" : "0");
-  } catch {
-    /* kept for this session */
-  }
-  set({ overnight: on });
 }
 
 /** Sets the plan's farming (compost, plots per category); the plan recomputes. */
@@ -349,13 +307,16 @@ const listeners = new Set<() => void>();
 
 function set(patch: Partial<PlanState>) {
   const goalsChanged = patch.goals !== undefined && patch.goals !== state.goals;
-  const prev = state;
+  if (goalsChanged && state.special) {
+    stop();
+    state = { ...state, ...restoredGoals() };
+  }
   state = { ...state, ...patch };
   if (goalsChanged) state = { ...state, meta: withMeta(state.goals, state.meta) };
-  if (state.result !== prev.result || state.computedFor !== prev.computedFor || state.computedAt !== prev.computedAt) saveResult();
   const metaChanged = goalsChanged || patch.meta !== undefined;
   try {
     if (goalsChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(state.goals));
+    if (goalsChanged || patch.rules) localStorage.setItem(RULES_KEY, JSON.stringify(state.rules));
     if (metaChanged) localStorage.setItem(META_KEY, JSON.stringify(state.meta));
     if (patch.tab !== undefined) localStorage.setItem(TAB_KEY, state.tab);
   } catch {
@@ -433,7 +394,9 @@ export function removeGroup(group: string) {
 }
 
 export function clearPlan() {
-  set({ goals: [], tab: "overview", status: undefined, result: undefined, error: undefined, computedFor: undefined, computedVersion: undefined, computedAt: undefined });
+  stop();
+  saveResult();
+  set({ goals: [], tab: "overview", ...restoredGoals() });
 }
 
 /** Blocks of the plan: an ungrouped goal alone, or the consecutive goals of one Mastery task. */
@@ -500,8 +463,7 @@ export function activeGoals(goals: PlanGoal[], meta: Record<string, GoalMeta>): 
     .filter((g) => !meta[tabId(g)]?.done)
     .map((g) => {
       const m = meta[tabId(g)];
-      if (m?.overnight === undefined && m?.fightSupplies === undefined) return g;
-      return { ...g, overnight: m.overnight, fightSupplies: m.fightSupplies };
+      return m?.fightSupplies === undefined ? g : { ...g, fightSupplies: m.fightSupplies };
     });
 }
 
@@ -562,114 +524,104 @@ export function duplicateTab(tab: string) {
   selectTab(group);
 }
 
-// ---- the host job (lives here, not in the screen, so it keeps going while you look at another tab) ----
-
-let jobId: string | undefined;
-let timer: number | undefined;
+// The goal editor, special questions and named reruns share one host job.
+// Keep it outside React so navigating to a calculator doesn't cancel the run.
 let revision = 0;
+let timer: number | undefined;
+let submitting = Promise.resolve();
 
 function stop() {
-  if (timer !== undefined) window.clearTimeout(timer);
+  revision++;
+  window.clearTimeout(timer);
   timer = undefined;
+  const job = state.status;
+  if (job?.jobId && !job.finished) void api.worldPlanCancel(job.jobId).catch(() => undefined);
 }
 
-function poll(id: string, key: string, version: string, delay: number) {
-  timer = window.setTimeout(async () => {
-    if (jobId !== id) return;
-    try {
-      const s = await api.planStatus(id);
-      if (jobId !== id) return;
-      apply(s, key, version);
-      if (!s.finished) poll(id, key, version, 250);
-    } catch (e) {
-      if (jobId === id) set({ error: e instanceof Error ? e.message : "Lost the plan job" });
-    }
-  }, delay);
-}
-
-function apply(s: JobStatus<PlanResult>, key: string, version: string) {
-  const done = s.finished && !s.error && !!s.result;
-  set({
-    status: s,
-    error: s.error,
-    result: done ? s.result : state.result,
-    computedFor: done ? key : state.computedFor,
-    computedVersion: done ? version : state.computedVersion,
-    computedAt: done ? Date.now() : state.computedAt,
-  });
-}
-
-/** The key a result is computed for: the goals and the plan options (lists included). */
-export function planKey(
-  goals: PlanGoal[],
-  alwaysBestLoadout: boolean,
-  whitelist: string[] = [],
-  blacklist: string[] = [],
-  overnight = false,
-  fightSupplies = true,
-  farming: PlanFarming = {},
-  mergeShared = false,
-  loadout: PlanLoadout = DEFAULT_PLAN_LOADOUT,
-): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout });
-}
-
-let checking: string | undefined;
-
-/**
- * A new save was read: recompute only when it changed what the plan used but doesn't level itself (levels of the
- * skills it depends on, the combat setup). Levels the plan's own steps gain, and bank changes, never recompute: they
- * are progress, measured live against the plan's baseline. "Re-plan from here" recomputes on demand.
- */
-export async function checkSave(version: string) {
-  const r = state.result;
-  if (!r || state.computedVersion === version || checking === version || (state.status && !state.status.finished)) return;
-  checking = version;
-  try {
-    const { signature } = await api.planInputs(r.inputSkills, r.usesCombat);
-    if (signature !== r.inputSignature) await computePlan(version);
-  } catch {
-    /* keep the result; Refresh still works */
-  } finally {
-    if (checking === version) checking = undefined;
-  }
-}
-
-/** Works the plan out on the host (cancelling a run in progress). */
-export async function computePlan(version: string) {
-  const request = ++revision;
-  await ensureLists();
-  if (request !== revision) return;
-  const goals = activeGoals(state.goals, state.meta);
-  const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout } = state;
-  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout);
-  stop();
-  const old = jobId;
-  jobId = undefined;
-  // The host replaces the previous job on POST. Sending a concurrent DELETE
-  // for it can arrive after replacement and report a missing job.
-  if (goals.length === 0) {
-    if (old && !state.status?.finished) void api.planCancel(old).catch(() => undefined);
-    set({ status: undefined, error: undefined, result: undefined, computedFor: key, computedVersion: version, computedAt: undefined });
-    return;
-  }
-  set({ error: undefined });
-  try {
-    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout);
-    if (request !== revision) return;
-    jobId = s.jobId;
-    apply(s, key, version);
-    if (!s.finished) poll(s.jobId, key, version, 60);
-  } catch (e) {
-    if (request === revision) set({ error: e instanceof Error ? e.message : "Failed" });
-  }
+/** A dismissed death warning must never reveal the stopped route again. */
+export function discardStopped(id: string) {
+  if (storedResult?.result.trackingId === id) saveResult();
+  if (!state.saved && state.result?.trackingId === id) set({ result: undefined });
 }
 
 export function cancelPlan() {
-  revision++;
   stop();
-  if (jobId && !state.status?.finished) void api.planCancel(jobId).catch(() => undefined);
-  jobId = undefined;
-  set({ status: state.status?.finished ? state.status : undefined });
+  set({ status: undefined });
+}
+
+export function planKey(plan: PlanState, luck: LuckLevel, saveId?: string) {
+  const { goals, meta, alwaysBestLoadout, whitelist, blacklist, rules, fightSupplies, farming, mergeShared, loadout } = plan;
+  return JSON.stringify({ goals: activeGoals(goals, meta), alwaysBestLoadout, whitelist, blacklist, rules, fightSupplies, farming, mergeShared, loadout, luck, saveId });
+}
+
+function fail(err: unknown, rev: number) {
+  if (rev === revision) set({ error: err instanceof Error ? err.message : "Could not plan this goal.", status: undefined });
+}
+
+function start(request: WorldPlanRequest, rev: number, key?: string, since?: NamedPlan) {
+  const receive = (status: JobStatus<WorldPlanResult>) => {
+    if (rev !== revision) return;
+    if (status.finished) {
+      if (!status.result || status.error) return fail(new Error(status.error || "No plan returned."), rev);
+      set({ status, error: undefined, result: status.result, request, computedFor: key, since, saved: false });
+      if (key) saveResult({ result: status.result, request, computedFor: key });
+      return;
+    }
+    set({ status });
+    timer = window.setTimeout(() => {
+      if (rev === revision) void api.worldPlanStatus(status.jobId).then(receive).catch(e => fail(e, rev));
+    }, 250);
+  };
+  // POST order matters. An earlier request arriving last replaces the later
+  // one in the host, even if this client discards the outdated response.
+  submitting = submitting.then(async () => {
+    if (rev !== revision) return;
+    const job = await api.worldPlan(request);
+    if (rev === revision) receive(job);
+    else if (!job.finished) void api.worldPlanCancel(job.jobId).catch(() => undefined);
+  }).catch(e => fail(e, rev));
+}
+
+function starting(): JobStatus<WorldPlanResult> {
+  return { jobId: "", phase: "starting", done: 0, total: 0, fraction: 0, elapsedMs: 0, hours: 0, finished: false };
+}
+
+export async function computePlan(luck: LuckLevel, saveId?: string) {
+  stop();
+  const rev = revision;
+  await ensureLists();
+  if (rev !== revision || state.special || !state.listsReady) return;
+  const goals = activeGoals(state.goals, state.meta);
+  const key = planKey(state, luck, saveId);
+  const request = plannerRequest(goals, state, luck);
+  if (!request) {
+    set({ result: undefined, request: undefined, computedFor: key, status: undefined, error: undefined });
+    if (!goals.length) saveResult();
+    return;
+  }
+  set({ error: undefined, status: starting() });
+  try {
+    const resolved = await resolvePlotChoices(request, state.farming, api.worldSources);
+    if (rev === revision) start(resolved, rev, key);
+  } catch (e) {
+    fail(e, rev);
+  }
+}
+
+/** A one-off question never replaces the player's editable goal list. */
+export function runQuestion(request: WorldPlanRequest, since?: NamedPlan) {
+  stop();
+  set({ special: true, request, since, saved: false, result: undefined, computedFor: undefined, status: starting(), error: undefined });
+  start(request, revision, undefined, since);
+}
+
+export function openAnswer(p: NamedPlan) {
+  stop();
+  set({ special: true, request: p.request, result: p.result, since: undefined, saved: true, computedFor: undefined, status: undefined, error: undefined });
+}
+
+export function showGoals() {
+  if (!state.special) return;
+  stop();
+  set(restoredGoals());
 }

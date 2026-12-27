@@ -8993,9 +8993,7 @@ button.sync-badge:focus-visible,
   margin-left: auto;
 }
 
-/* ---------- Next steps (world model) ---------- */
-.next-steps .screen-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; }
-.next-steps .screen-header .field { margin-left: auto; }
+/* ---------- Planner questions and Following ---------- */
 .next-spot { display: grid; flex: 1 1 100%; gap: 0.4rem; }
 .next-spot .toggle { white-space: normal; }
 .next-train-with { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; }
@@ -9158,3 +9156,123 @@ button.sync-badge:focus-visible,
 .next-int--drift strong { color: var(--danger, #d9534f); }
 .next-int--milestone strong, .next-int--resolution strong { color: var(--success, #4caf50); }
 .next-compare { margin-top: 0.8rem; display: grid; gap: 0.6rem; }
+
+/* One Planner. Keep its header and goal tabs visible when reading a long route. */
+.planner-screen { container: planner / inline-size; }
+.planner-screen .planner-head { align-items: center; gap: 12px; }
+.planner-screen .planner-header-actions { flex-wrap: wrap; min-width: 0; }
+.planner-head .planner-header-actions { align-self: center; }
+.planner-head [aria-expanded="true"] { border-color: var(--accent); }
+.planner-scroll > * { flex: 0 0 auto; min-width: 0; }
+.planner-screen .planner-goaltab { gap: 10px; }
+.planner-screen .planner-goal-settings { margin: 0; }
+.planner-screen .planner-card { min-width: 0; }
+.wm-stack { display: flex; flex-direction: column; min-width: 0; gap: 12px; }
+.wm-tools, .wm-links, .wm-order-name, .wm-source-goal, .wm-sources, .wm-bill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 6px 12px;
+}
+.wm-tools { justify-content: space-between; }
+.wm-tools .planner-hint { overflow-wrap: anywhere; }
+.wm-tabs { overflow-x: auto; }
+.wm-tabs .planner-tab { flex-direction: row; align-items: center; padding-bottom: 10px; overflow-wrap: anywhere; }
+.wm-report, .wm-follow-details > .wm-stack, .wm-advice > :nth-child(2) { margin-top: 10px; }
+.wm-source-goal:empty, .wm-source-goal:not(:has(.wm-sources)) { display: none; }
+.wm-sources { flex: 1; align-items: baseline; }
+.wm-sources > details { margin: 0; }
+.wm-sources > details[open] { flex-basis: 100%; min-width: 0; }
+.wm-sources summary, .wm-advice > summary, .wm-follow-details > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--accent);
+}
+.wm-advice > summary { font-weight: 600; }
+.wm-advice > summary:hover, .wm-follow-details > summary:hover { text-decoration: underline; }
+.wm-source-edit { display: grid; gap: 8px; }
+.wm-source-edit .next-source-row { grid-template-columns: minmax(0, 1fr) auto; }
+.wm-source-edit .next-source-row > span:first-child { display: none; }
+.planner-screen .next-track {
+  border-inline-start: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-panel));
+  gap: 6px;
+}
+.next-track .next-do { margin: 0; }
+.next-track .next-do-k, .wm-now { color: var(--accent); font-weight: 650; }
+.next-track .next-do-k { font-size: 11px; opacity: 1; }
+.next-track .next-do-v { font-size: 19px; line-height: 1.4; }
+.next-track .next-do-sub { color: var(--text-muted); font-size: 13px; opacity: 1; }
+.next-track .next-do-sub:last-child { margin-top: 3px; }
+.next-track .planner-hint { margin-block: 0; }
+.wm-order {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(40px, 2fr) 108px 90px;
+  gap: 12px;
+  align-items: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.wm-order .planner-link { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.wm-order > strong { text-align: right; }
+.wm-order .planner-flat-track { max-width: none; width: 100%; }
+.wm-table-scroll { width: 100%; overflow-x: auto; }
+.wm-materials, .wm-comparisons .planner-table { width: 100%; font-variant-numeric: tabular-nums; }
+.wm-materials small { display: block; color: var(--text-muted); white-space: nowrap; }
+.wm-materials .num, .wm-comparisons .num { width: 1%; padding-inline: 12px; text-align: right; white-space: nowrap; }
+.wm-materials tr:hover, .wm-comparisons tr:hover { background: var(--bg-elevated); }
+.wm-materials .wm-links { min-width: 92px; }
+.wm-materials .planner-link { white-space: nowrap; }
+.wm-search { max-width: 14rem; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg-input); }
+.wm-gains, .wm-comparisons { display: grid; gap: 8px 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.wm-gains > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 12.5px; }
+.wm-gains .planner-pos { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.wm-odds { padding-inline-start: 12px; border-inline-start: 2px solid var(--border-strong); font-size: 13px; }
+.wm-bill, .wm-work, .wm-breakdown, .wm-quote { font-size: 13px; }
+.wm-bill > span:not(.planner-hint) { display: inline-flex; align-items: center; gap: 5px; }
+.wm-work { gap: 8px; overflow-wrap: anywhere; }
+.wm-step-detail { padding: 12px 18px; border-top: 1px solid var(--border); }
+.wm-step-detail p:last-child { margin-bottom: 0; }
+.wm-comparisons { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; }
+.wm-comparisons .planner-card { overflow-x: auto; }
+.wm-comparisons .planner-link { margin-inline-start: 4px; white-space: nowrap; }
+.wm-comparisons .planner-table td:first-child { overflow-wrap: anywhere; }
+.planner-step-row .planner-step-sub:empty { display: none; }
+.planner-step-side > span { font-variant-numeric: tabular-nums; font-size: 12px; }
+.wm-node { text-align: start; background: none; color: inherit; border: 0; padding: 0; cursor: pointer; }
+.wm-node .planner-tree-title { overflow-wrap: anywhere; }
+.planner-screen .planner-tree-detail { top: -4px; overflow-wrap: anywhere; max-height: 68vh; overflow-y: auto; }
+.planner-tree-detail h3 { margin: 0; }
+.wm-breakdown { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; }
+.wm-breakdown span { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; color: var(--text-muted); }
+.wm-breakdown b { color: var(--text); font-variant-numeric: tabular-nums; }
+@container planner (max-width: 1040px) {
+  .planner-head { flex-wrap: wrap; }
+  .planner-head .screen-subtitle { display: none; }
+  .planner-steps-wrap, .planner-tree-wrap { grid-template-columns: minmax(0, 1fr); }
+  .planner-screen .planner-tree-detail { position: static; max-height: none; }
+}
+@container planner (max-width: 740px) {
+  .planner-scroll { padding: 12px; }
+  .planner-tabs, .planner-head { padding-inline: 12px; }
+  .planner-head .field { flex-direction: row; gap: 8px; align-items: center; }
+  .planner-tabs-end .planner-hint { display: none; }
+  .planner-step-row { padding-inline: 9px; gap: 7px; }
+  .planner-step-side { flex-direction: column; gap: 4px; }
+  .planner-tree-children { padding-left: 9px; margin-left: 8px; }
+  .wm-order { grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+  .wm-order .planner-flat-track { display: none; }
+  .planner-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .planner-kpi { padding: 10px; }
+  .planner-kpi-v { font-size: 20px; }
+  .planner-screen .planner-card { padding: 10px 12px; }
+  .wm-breakdown { grid-template-columns: 1fr; }
+  .wm-materials .num, .wm-comparisons .num { padding-inline: 6px; }
+  .wm-tools > *, .wm-sources summary { min-width: 0; overflow-wrap: anywhere; }
+}
+.wm-picked { background-color: color-mix(in srgb, var(--accent) 8%, transparent); }
+.wm-requirements summary { color: var(--accent); cursor: pointer; margin-top: 3px; font-size: 12px; }
+.wm-requirements div { display: flex; align-items: center; gap: 6px; margin-block: 4px; }
+.wm-follow-details .next-do-sub { margin-block: 4px; }

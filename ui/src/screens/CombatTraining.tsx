@@ -186,7 +186,7 @@ function TrainingSpotRow({
       skills,
       target,
       xpPerHour: spot.xpBySkill,
-      spot,
+      spot: { ...spot, best: c },
       label: `${spot.enemy.name}${spot.area ? ` (${spot.area})` : ""}`,
     },
   ];
@@ -235,7 +235,7 @@ function TrainingSpotRow({
           Use this
         </button>
         {lowest < VIRTUAL_CAP && <button type="button" className="btn btn--small" data-help="train.nextSteps" onClick={planHere}>
-          Use in Next steps
+          Plan this fight
         </button>}
         {lowest < VIRTUAL_CAP && <AddToPlanButton title="A goal to train these skills here (change the target level in the Planner)" goals={planGoal} />}
       </div>

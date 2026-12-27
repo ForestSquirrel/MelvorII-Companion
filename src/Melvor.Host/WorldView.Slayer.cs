@@ -161,9 +161,10 @@ internal sealed partial class WorldView
                 NextOf(run, goal.Key, pet: task?.Info.Pet?.Name), [.. steps.Take(preview)], [], [], [], why, null, null, null,
                 w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, false, Slayer: plan, Production: info,
                 ReservedBank: Reserved(w), Sources: selected, Shopping: forecast.Incomplete ? null : Shopping(run, rates),
-                Passive: forecast.Incomplete ? null : Passive(run, rates), Gold: forecast.Incomplete ? null : rates.Gold(run));
+                Passive: forecast.Incomplete ? null : Passive(run, rates), Gold: forecast.Incomplete ? null : rates.Gold(run))
+                { Ledger = forecast.Incomplete ? null : Ledger(run) };
             return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null,
-                CheckRoute(result, w, options.Luck, cancel, StartTracking) with { SearchMs = clock.Elapsed.TotalMilliseconds });
+                Identify(CheckRoute(result, w, options.Luck, cancel, StartTracking), cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
     }

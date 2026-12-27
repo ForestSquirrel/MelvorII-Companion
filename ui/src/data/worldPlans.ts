@@ -134,7 +134,7 @@ function cached<T>(key: string, fallback: T): T {
   return cache.get(key) as T;
 }
 
-/** The global luck level (every Next steps time is quoted at it). */
+/** The luck setting shared by the goal tabs and one-off questions. */
 export function useLuck(): [LuckLevel, (l: LuckLevel) => void] {
   const luck = useSyncExternalStore(subscribe, () => cached<LuckLevel>(LUCK_KEY, "Practical"));
   return [luck, (l) => write(LUCK_KEY, l)];

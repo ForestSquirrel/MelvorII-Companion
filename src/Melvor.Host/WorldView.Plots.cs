@@ -11,7 +11,7 @@ public sealed record WorldFarmChoiceDto(IReadOnlyList<string> Plots, string? Com
 public sealed record WorldPlotDto(string Id, string Name, bool Available, string State, string? Applied, string? Selected);
 
 public sealed record WorldFarmMenuDto(string Recipe, int Level, IReadOnlyList<WorldPlotDto> Plots,
-    IReadOnlyList<PlanQuantityDto> Composts);
+    IReadOnlyList<PlanQuantityDto> Composts, string? Category = null);
 
 internal sealed partial class WorldView
 {
@@ -47,7 +47,7 @@ internal sealed partial class WorldView
             cat.Json.TryGetProperty("CanCompost", out var flag) && flag.ValueKind == JsonValueKind.True;
         int level = ActionCtx.LevelRequired(recipe, Farming.Entity);
         var menu = new WorldFarmMenuDto(recipe.Id, level, plots, supports
-            ? [.. Farming.Composts(lk.Data).Select(i => new PlanQuantityDto(lk.Ref("Item", i.Id), w.Stock(i.Id)))] : []);
+            ? [.. Farming.Composts(lk.Data).Select(i => new PlanQuantityDto(lk.Ref("Item", i.Id), w.Stock(i.Id)))] : [], category);
         string? reason = plots.Count == 0 ? $"Unlock a {lk.NameOf("FarmingCategory", category)} plot."
             : !plots.Any(p => p.Available) ? "Finish a current crop to free a plot."
             : ExperienceTable.SkillLevel(w.Xp.GetValueOrDefault(Farming.Entity).Value) < level ? $"Requires Farming {level}."

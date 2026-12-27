@@ -1,430 +1,125 @@
-import { useMemo, useState, type ReactNode } from "react";
-import type { PlanGoal, PlanSource, PlanStep } from "../api/types";
-import { ItemIcon } from "../components/ItemIcon";
-import { selectTab, updateGoal, usePlan, type PlanTab } from "../data/planStore";
-import { formatHours, formatNumber, formatLevelRange } from "../lib/format";
-import type { TabIndex } from "./plannerFlat";
-import type { OtherGoal } from "./PlannerSteps";
-import { GoalDot } from "./PlannerTabs";
-import { Select } from "../components/Select";
+import { useMemo, useState } from "react";
+import type { ObjectRef } from "../api/types";
+import { ObjectRefChip } from "../components/ObjectRefChip";
+import { GoalLinks, type RouteTools } from "./PlannerMaterials";
+import { count, planHours as duration } from "./plannerLogic";
+import { ItemSource, WorkDetails } from "./PlannerWork";
+import { activity, outputs, type PlannerRoute, type RoutePart } from "./plannerRoute";
+import { supplyTree, type Allocation } from "./plannerSupply";
 
-/**
- * A goal tab's Tree view: each target's step tree as an indented outline (item × quantity, how it's got, a bar split
- * into from bank / made / to buy, time). Selecting a node opens its detail: every way to get the item (pick one), the
- * goal's bank setting, which other goals need the item too, and the step's fight / setup / actions.
- */
-
-const qty = (v: number) => Math.ceil(v - 1e-9);
-
-function rate(v: number): string {
-  return v >= 10 ? formatNumber(Math.round(v)) : v.toFixed(2);
+interface Branch {
+  id: string;
+  title: string;
+  sub: string;
+  children: Branch[];
+  row?: number;
+  item?: ObjectRef;
+  bill?: Allocation;
 }
 
-function sourceKind(o: PlanSource): string {
-  return o.kind ?? (o.key.startsWith("enemy:") ? "enemy" : "row");
+function allocationText(a: Allocation) {
+  const sources = [
+    a.protected && count(a.protected) + " protected, counts toward target",
+    a.bank && count(a.bank) + " from stock",
+    a.free && count(a.free) + " free",
+    a.lots.length && count(a.lots.reduce((sum, lot) => sum + lot.quantity, 0)) + " from steps",
+    a.other && count(a.other) + " from other activity or outstanding",
+  ];
+  return sources.filter(Boolean).join(" · ");
 }
 
-/** Short verb for a source ("Smelt", "Fight", "Buy"…), for the node's picker. */
-function verb(o: PlanSource | undefined): string {
-  if (!o) return "Get";
-  switch (sourceKind(o)) {
-    case "enemy":
-      return "Fight";
-    case "shop":
-      return "Shop";
-    case "open":
-      return "Open";
-    case "upgrade":
-      return "Upgrade";
-    case "farm":
-      return "Farm";
-    case "ranch":
-      return "Ranch";
-    default:
-      return o.skill?.name ?? "Make";
+function branches(part: RoutePart, req: PlannerRoute["request"]) {
+  const tree = supplyTree(part, req);
+  const expanded = new Set<number>();
+  const all = new Map<string, Branch>();
+  const save = (b: Branch) => { all.set(b.id, b); return b; };
+  function allocation(bill: Allocation, id: string): Branch {
+    return save({ id, title: count(bill.quantity) + " × " + bill.item.name, sub: allocationText(bill),
+      item: bill.item, bill, children: bill.lots.map((lot, i) => step(lot.row, id + "-" + i, lot.quantity)) });
   }
-}
-
-function sourceText(o: PlanSource): string {
-  const k = sourceKind(o);
-  if (!o.available) return o.note ?? (o.perHour > 0 || o.skill || k !== "enemy" ? "locked" : "your gear kills none");
-  const per = o.hoursPerUnit !== undefined && o.hoursPerUnit !== null ? ` · ${formatHours(o.hoursPerUnit)} per item with inputs` : "";
-  const base = k === "row" || k === "enemy" ? `${rate(o.perHour)}/h` : "instant";
-  const takes = o.takes?.length && k !== "open" ? ` · ${o.takes.map((q) => `${formatNumber(Math.round(q.quantity * 100) / 100)} ${q.item.name}`).join(" + ")} each` : "";
-  return base + takes + per + (o.note ? ` · ${o.note}` : "");
-}
-
-/** The goal (target) a step belongs to, and its chosen source for the step's item. */
-function useSource(step: PlanStep): { goal?: PlanGoal; chosen?: string; set: (key: string) => void } {
-  const { goals } = usePlan();
-  const goal = goals.find((g) => g.id === step.goalId);
-  const itemId = step.item?.id;
-  return {
-    goal,
-    chosen: itemId ? goal?.sources?.[itemId] : undefined,
-    set: (key: string) => {
-      if (!goal || !itemId) return;
-      const next = { ...(goal.sources ?? {}) };
-      if (key) next[itemId] = key;
-      else delete next[itemId];
-      updateGoal(goal.id, { sources: Object.keys(next).length ? next : undefined });
-    },
-  };
-}
-
-function qtyOf(list: PlanStep["produced"], id: string): number {
-  return list.find((q) => q.item.id === id)?.quantity ?? 0;
-}
-
-/** Bank / made / to-buy split of an item step (fractions of its quantity). */
-function split(s: PlanStep): { bank: number; made: number; buy: number; of: number } | undefined {
-  if (!s.item) return undefined;
-  const id = s.item.id;
-  const bank = qtyOf(s.fromBank, id);
-  const buy = qtyOf(s.missing, id);
-  const free = qtyOf(s.free ?? [], id);
-  const of = Math.max(s.quantity ?? 0, bank + buy + free, 1e-9);
-  const made = Math.max(0, Math.min(qtyOf(s.produced, id), of - bank - buy)) + free;
-  return { bank, made, buy, of };
-}
-
-function nodeTitle(s: PlanStep): { name: string; qty?: number } {
-  if (s.item) return { name: s.item.name ?? s.title, qty: s.quantity || undefined };
-  return { name: s.title };
-}
-
-function nodeSub(s: PlanStep): string {
-  const parts: string[] = [];
-  const segs = s.segments;
-  if (segs.length) {
-    const bySkill = new Map<string, { from: number; to: number }>();
-    for (const g of segs) {
-      const l = bySkill.get(g.skill);
-      bySkill.set(g.skill, l ? { from: Math.min(l.from, g.fromLevel), to: Math.max(l.to, g.toLevel) } : { from: g.fromLevel, to: g.toLevel });
-    }
-    for (const sk of s.skills) {
-      const l = s.skills.length === 1 ? [...bySkill.values()][0] : undefined;
-      if (l || sk.toLevel > sk.fromLevel) parts.push(`${sk.skill.name} ${formatLevelRange(l?.from ?? sk.fromLevel, l?.to ?? sk.toLevel)}`);
-    }
-    const rows = [...new Set(segs.map((g) => g.row.name))];
-    if (!s.item || rows.some((r) => r !== s.item?.name)) parts.push(rows.join(" / "));
+  function step(row: number, ref: string, quantity?: number): Branch {
+    const s = part.rows[row];
+    const repeat = expanded.has(row);
+    expanded.add(row);
+    const products = outputs(s);
+    const source = products.find(p => p.item.id === s.work?.supplyItem) ?? products[0];
+    const sub = [quantity != null && count(quantity) + " supplied", repeat ? "Same batch" : duration(s.to - s.from),
+      s.outside && "Shopping list", s.work?.forUpgrade && "For an upgrade"].filter(Boolean).join(" · ");
+    return save({ id: repeat ? "ref-" + ref : "s" + row, title: "Step " + (row + 1) + " · " + activity(s), sub, row,
+      item: source?.item, children: repeat ? [] : tree.costs[row].map((bill, i) => allocation(bill, row + "-" + i)) });
   }
-  if (s.enemy) parts.push(`${formatNumber(Math.round(s.kills))} kills of ${s.enemy.name}`);
-  if (s.combat) parts.push(`train at ${s.combat.enemy.name}`);
-  if (s.item) {
-    const bank = qtyOf(s.fromBank, s.item.id);
-    if (bank > 0) parts.push(`${formatNumber(qty(bank))} from bank`);
-    const buy = qtyOf(s.missing, s.item.id);
-    if (buy > 0) parts.push(s.sources.length ? `${formatNumber(qty(buy))} to buy` : "no source — on the shopping list");
-  }
-  if (s.wait) parts.push(`waits ${formatHours(s.wait)}`);
-  return parts.join(" · ");
+  const children: Branch[] = [];
+  if (tree.target) children.push(allocation(tree.target, "target"));
+  tree.roots.forEach(i => children.push(step(i, String(i))));
+  const root = save({ id: "root", title: part.title,
+    sub: duration(part.hours) + " · " + part.rows.length + (part.rows.length === 1 ? " step" : " steps"),
+    children, item: tree.target?.item });
+  return { all, root };
 }
 
-function stepIcon(s: PlanStep) {
-  return s.item?.icon ?? s.segments[0]?.row.icon ?? s.enemy?.icon ?? s.combat?.enemy.icon;
-}
-
-/** Path ids of every node with children. */
-function parents(roots: PlanStep[]): string[] {
-  const out: string[] = [];
-  const walk = (s: PlanStep, id: string) => {
-    if (s.children.length) out.push(id);
-    s.children.forEach((c, i) => walk(c, `${id}/${i}`));
+export function GoalTree({ route, part, onOpenCalc, openPart, saveReadAt }: RouteTools & { route: PlannerRoute; part: RoutePart }) {
+  const { root, all } = useMemo(() => branches(part, route.request), [part, route.request]);
+  const [picked, setPicked] = useState("root");
+  const [folded, setFolded] = useState(new Set<string>());
+  const selected = all.get(picked) ?? root;
+  const row = selected.row == null ? undefined : part.rows[selected.row];
+  const item = selected.item;
+  const m = part.ledger?.materials.find(m => m.item.id === item?.id);
+  const shared = route.parts.filter(p => p.quote.sharedFor?.includes(part.number!) &&
+    item && p.ledger?.materials.some(x => x.item.id === item.id && x.change > 0));
+  const select = (b: Branch) => {
+    setPicked(b.id);
+    if (window.matchMedia("(max-width: 1100px)").matches)
+      document.getElementById("wm-inspect-" + part.index)?.scrollIntoView({ block: "nearest" });
   };
-  roots.forEach((r, i) => walk(r, String(i)));
-  return out;
-}
-
-function find(roots: PlanStep[], id: string | undefined): { step: PlanStep; parent?: PlanStep } | undefined {
-  if (!id) return undefined;
-  const path = id.split("/").map(Number);
-  let step: PlanStep | undefined = roots[path[0]];
-  let parent: PlanStep | undefined;
-  for (const i of path.slice(1)) {
-    parent = step;
-    step = step?.children[i];
-  }
-  return step ? { step, parent } : undefined;
-}
-
-export function GoalTree({
-  tab,
-  roots,
-  index,
-  others,
-  onOpenCalc,
-  renderDetail,
-}: {
-  tab: PlanTab;
-  roots: PlanStep[];
-  index: TabIndex;
-  others: OtherGoal[];
-  onOpenCalc: (skill: string, row: string) => void;
-  /** The step's fight, setup, actions and lines (no children, no source picker). */
-  renderDetail: (step: PlanStep) => ReactNode;
-}) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<string | undefined>(roots.length ? "0" : undefined);
-  const all = useMemo(() => parents(roots), [roots]);
-  const sel = find(roots, selected);
-  const toggle = (id: string) => {
-    const next = new Set(collapsed);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setCollapsed(next);
-  };
-
-  if (!roots.length) return <p className="planner-hint">Nothing to show for this goal (yet).</p>;
-
-  const node = (s: PlanStep, id: string, depth: number): ReactNode => {
-    const { name, qty: q } = nodeTitle(s);
-    const sp = split(s);
-    const open = !collapsed.has(id);
-    const shared = s.item ? others.filter((o) => o.index.items.has(s.item!.id) || o.index.need.has(s.item!.id)) : [];
-    const stuck = !s.reached || (s.item && qtyOf(s.missing, s.item.id) > 0);
-    return (
-      <li key={id} className="planner-tree-item">
-        <div
-          className={`planner-tree-node${selected === id ? " is-selected" : ""}${stuck ? " is-missing" : ""}${depth === 0 ? " is-root" : ""}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => setSelected(id)}
-          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setSelected(id))}
-        >
-          {s.children.length ? (
-            <button
-              type="button"
-              className="planner-tree-chev"
-              aria-expanded={open}
-              title={open ? "Collapse" : "Expand"}
-              onClick={(e) => {
-                e.stopPropagation();
-                toggle(id);
-              }}
-            >
-              {open ? "▾" : "▸"}
-            </button>
-          ) : (
-            <span className="planner-tree-chev" />
-          )}
-          <span className="planner-step-icon" aria-hidden="true">
-            <ItemIcon icon={stepIcon(s)} name={name} size={22} />
-          </span>
-          <span className="planner-tree-text">
-            <span className="planner-tree-title">
-              <b>{name}</b>
-              {q ? <span className="planner-step-qty"> ×{formatNumber(qty(q))}</span> : null}
-            </span>
-            <span className="planner-tree-sub">
-              {nodeSub(s)}
-              {shared.length ? (
-                <>
-                  {nodeSub(s) ? " · " : ""}shared with{" "}
-                  {shared.map((o) => (
-                    <span key={o.tab.id} className="planner-tree-shared">
-                      <GoalDot color={o.tab.meta.color} /> {o.name}
-                    </span>
-                  ))}
-                </>
-              ) : null}
-            </span>
-          </span>
-          {s.item && (s.sources.length || s.source) ? <NodeSource step={s} /> : null}
-          {sp ? (
-            <span className="planner-split" title={`${formatNumber(qty(sp.bank))} from bank · ${formatNumber(qty(sp.made))} made · ${formatNumber(qty(sp.buy))} to buy`}>
-              <span className="planner-split-bank" style={{ width: `${(sp.bank / sp.of) * 100}%` }} />
-              <span className="planner-split-made" style={{ width: `${(sp.made / sp.of) * 100}%` }} />
-              <span className="planner-split-buy" style={{ width: `${(sp.buy / sp.of) * 100}%` }} />
-            </span>
-          ) : (
-            <span className="planner-split planner-split--none" />
-          )}
-          <span className="planner-flat-time">{s.totalHours > 0 ? formatHours(s.totalHours) : "—"}</span>
-        </div>
-        {s.children.length && open ? <ul className="planner-tree-children">{s.children.map((c, i) => node(c, `${id}/${i}`, depth + 1))}</ul> : null}
-      </li>
-    );
-  };
-
-  return (
-    <div className="planner-tree-wrap">
-      <div className="planner-tree-col">
-        <div className="planner-tree-legend" data-help="planner.treeLegend">
-          <span>
-            <i className="planner-split-bank" /> from bank
-          </span>
-          <span>
-            <i className="planner-split-made" /> made by a step
-          </span>
-          <span>
-            <i className="planner-split-buy" /> to buy / missing
-          </span>
-          <span className="planner-hint">· Click a node to change how it is got</span>
-          <span className="planner-tree-tools">
-            <button type="button" className="btn btn--ghost btn--small" onClick={() => setCollapsed(new Set())}>
-              Expand all
-            </button>
-            <button type="button" className="btn btn--ghost btn--small" onClick={() => setCollapsed(new Set(all))}>
-              Collapse all
-            </button>
-          </span>
-        </div>
-        <ul className="planner-tree" data-help="planner.tree">
-          {roots.map((r, i) => node(r, String(i), 0))}
-        </ul>
-      </div>
-      {sel ? (
-        <TreeDetail
-          key={selected}
-          step={sel.step}
-          parent={sel.parent}
-          tab={tab}
-          index={index}
-          others={others}
-          onOpenCalc={onOpenCalc}
-          renderDetail={renderDetail}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-/** A node's source as a small picker ("Smithing ▾"). */
-function NodeSource({ step }: { step: PlanStep }) {
-  const { goal, chosen, set } = useSource(step);
-  const current = step.sources.find((o) => o.key === (chosen ?? step.source));
-  const label = chosen === "buy" || step.source === "buy" ? "Buy" : verb(current);
-  return (
-    <span className="planner-node-source" onClick={(e) => e.stopPropagation()}>
-      <Select value={chosen ?? ""} disabled={!goal} title="How this item is got" onChange={(v) => set(v)} aria-label="Source">
-        <option value="">{label} (fastest)</option>
-        {step.sources.map((o) => (
-          <option key={o.key} value={o.key} disabled={!o.available && o.key !== chosen}>
-            {verb(o)}: {o.name}
-          </option>
-        ))}
-        <option value="buy">Buy (outside the plan)</option>
-      </Select>
-    </span>
-  );
-}
-
-function TreeDetail({
-  step,
-  parent,
-  tab,
-  index,
-  others,
-  onOpenCalc,
-  renderDetail,
-}: {
-  step: PlanStep;
-  parent?: PlanStep;
-  tab: PlanTab;
-  index: TabIndex;
-  others: OtherGoal[];
-  onOpenCalc: (skill: string, row: string) => void;
-  renderDetail: (step: PlanStep) => ReactNode;
-}) {
-  const { goal, chosen, set } = useSource(step);
-  const { name, qty: q } = nodeTitle(step);
-  const itemId = step.item?.id;
-  const neededBy = itemId ? others.filter((o) => (o.index.need.get(itemId) ?? 0) > 1e-9) : [];
-  const mine = itemId ? (index.need.get(itemId) ?? 0) : 0;
-  const seg = step.segments[0];
-  const rowSource = (chosen ?? step.source)?.startsWith("row:") ? (chosen ?? step.source)! : undefined;
-  const calc = seg ? { skill: seg.skill, row: seg.row.id, name: seg.row.name } : rowSource ? { skill: rowSource.slice(4, rowSource.indexOf("/")), row: rowSource.slice(rowSource.indexOf("/") + 1), name: "" } : undefined;
-  return (
-    <aside className="planner-card planner-tree-detail" data-help="planner.nodeDetail">
-      <div className="planner-detail-head">
-        <span className="planner-step-icon" aria-hidden="true">
-          <ItemIcon icon={stepIcon(step)} name={name} size={28} />
-        </span>
-        <div>
-          <div className="planner-detail-title">
-            {name}
-            {q ? ` ×${formatNumber(qty(q))}` : ""}
-          </div>
-          <div className="planner-hint">{parent ? `for ${nodeTitle(parent).name}` : "a target of this goal"}</div>
-        </div>
-      </div>
-      {step.item && step.sources.length ? (
-        <>
-          <h4 className="planner-detail-k">Get it by</h4>
-          <div className="planner-sources" role="radiogroup" data-help="planner.source">
-            <label className={`planner-source-opt${!chosen ? " is-on" : ""}`}>
-              <input type="radio" name={`src-${step.goalId}-${itemId}`} checked={!chosen} disabled={!goal} onChange={() => set("")} />
-              <span>
-                <b>Fastest</b>
-                <span className="planner-hint"> — {step.source === "buy" ? "outside the plan" : (step.sources.find((o) => o.key === step.source)?.name ?? "none usable")}</span>
-              </span>
-            </label>
-            {step.sources.map((o) => (
-              <label key={o.key} className={`planner-source-opt${chosen === o.key ? " is-on" : ""}${o.available ? "" : " is-off"}`}>
-                <input type="radio" name={`src-${step.goalId}-${itemId}`} checked={chosen === o.key} disabled={!goal || (!o.available && chosen !== o.key)} onChange={() => set(o.key)} />
-                <span>
-                  <b>
-                    {o.name}
-                    {o.skill ? ` — ${o.skill.name}` : sourceKind(o) === "enemy" ? " — Fight" : ""}
-                  </b>
-                  <span className="planner-source-text">{sourceText(o)}</span>
-                </span>
-              </label>
-            ))}
-            <label className={`planner-source-opt${chosen === "buy" ? " is-on" : ""}`}>
-              <input type="radio" name={`src-${step.goalId}-${itemId}`} checked={chosen === "buy"} disabled={!goal} onChange={() => set("buy")} />
-              <span>
-                <b>Outside the plan</b>
-                <span className="planner-source-text">buy it or get it by hand: it goes on the shopping list</span>
-              </span>
-            </label>
-          </div>
-        </>
-      ) : null}
-      {goal && goal.kind !== "note" && goal.kind !== "combat" && goal.kind !== "kill" ? (
-        <label className="planner-pop-check" data-help="planner.useBank">
-          <input type="checkbox" checked={goal.useBank ?? true} onChange={(e) => updateGoal(goal.id, { useBank: e.target.checked })} />
-          Count the bank for this target
-        </label>
-      ) : null}
-      {itemId && (neededBy.length || mine) ? (
-        <>
-          <h4 className="planner-detail-k">Needed by</h4>
-          <table className="planner-side-table" data-help="planner.neededBy">
-            <tbody>
-              <tr>
-                <td>
-                  <GoalDot color={tab.meta.color} /> this goal
-                </td>
-                <td className="num">{formatNumber(qty(mine))}</td>
-              </tr>
-              {neededBy.map((o) => (
-                <tr key={o.tab.id}>
-                  <td>
-                    <button type="button" className="planner-link" onClick={() => selectTab(o.tab.id)}>
-                      <GoalDot color={o.tab.meta.color} /> {o.name}
-                    </button>
-                  </td>
-                  <td className="num">{formatNumber(qty(o.index.need.get(itemId) ?? 0))}</td>
-                </tr>
-              ))}
-              {neededBy.length ? (
-                <tr className="planner-side-total">
-                  <td>All goals</td>
-                  <td className="num">{formatNumber(qty(mine + neededBy.reduce((a, o) => a + (o.index.need.get(itemId) ?? 0), 0)))}</td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </>
-      ) : null}
-      <div className="planner-detail-body">{renderDetail(step)}</div>
-      {calc ? (
-        <button type="button" className="planner-link" onClick={() => onOpenCalc(calc.skill, calc.row)}>
-          Open in the {calc.skill} calculator →
+  function node(b: Branch) {
+    const open = !folded.has(b.id);
+    return <li key={b.id}>
+      <div className={"planner-tree-node" + (selected === b ? " is-selected" : "")}>
+        {b.children.length > 0 ? <button className="planner-tree-chev" type="button" aria-expanded={open}
+          title={open ? "Collapse" : "Expand"} aria-label={(open ? "Collapse " : "Expand ") + b.title}
+          onClick={() => {
+            const next = new Set(folded);
+            if (open) next.add(b.id); else next.delete(b.id);
+            setFolded(next);
+          }}>{open ? "▾" : "▸"}</button> : <span className="planner-tree-chev">·</span>}
+        <button type="button" className="planner-tree-text wm-node" onClick={() => select(b)} aria-pressed={selected === b}>
+          <span className="planner-tree-title">{b.title}</span>
+          <span className="planner-tree-sub" title={b.sub}>{b.sub}</span>
         </button>
-      ) : null}
+      </div>
+      {open && b.children.length > 0 && <ul className="planner-tree-children">{b.children.map(node)}</ul>}
+    </li>;
+  }
+  return <div className="planner-tree-wrap" data-help="planner.tree">
+    <div className="planner-tree-col">
+      <div className="wm-tools">
+        <span className="planner-hint">Select a step or material to inspect it.</span>
+        <div className="planner-tree-tools">
+          <button type="button" className="planner-link" onClick={() => setFolded(new Set())}>Expand all</button>
+          <button type="button" className="planner-link" onClick={() => setFolded(new Set([...all.keys()].filter(k => k !== "root")))}>Fold inputs</button>
+        </div>
+      </div>
+      <ul className="planner-tree">{node(root)}</ul>
+    </div>
+    <aside className="planner-tree-detail planner-card wm-stack" id={"wm-inspect-" + part.index}>
+      <h3 className="planner-detail-title">{selected.title}</h3>
+      {item && <ObjectRefChip objectRef={item} />}
+      <div className="planner-hint">{selected.sub}</div>
+      {item?.type === "Item" && <ItemSource key={JSON.stringify([route.result.trackingId ?? route.result.snapshotTime, item.id])}
+        part={part} route={route} item={item.id} saveReadAt={saveReadAt} />}
+      {m && <div className="wm-breakdown">
+        <span>Starting stock <b>{count(m.start)}</b></span><span>Made / found <b>{count(m.made)}</b></span>
+        <span>Shopping <b>{count(m.outside)}</b></span><span>Used <b>{count(m.used)}</b></span>
+        <span>End <b>{count(Math.max(0, m.start + m.change))}</b></span>
+      </div>}
+      {shared.map(p => <button key={p.index} className="planner-link" type="button" data-help="planner.link" onClick={() => openPart(p)}>
+        Includes shared preparation · {p.title}
+      </button>)}
+      {row && <WorkDetails step={row} part={part} onOpenCalc={onOpenCalc} />}
+      {part.quote.sharedFor && <GoalLinks route={route} numbers={part.quote.sharedFor} openPart={openPart} />}
+      {selected.bill?.lots.some(l => all.get("s" + l.row)!.children.length) &&
+        <span className="planner-hint">Identical stock is assigned oldest first. Repeated step numbers refer to the same batch.</span>}
     </aside>
-  );
+  </div>;
 }

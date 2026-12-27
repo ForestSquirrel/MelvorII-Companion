@@ -39,7 +39,7 @@ internal sealed partial class WorldView
         {
             CombatStopped = true, Batching = null, Reached = false, Tracking = false, Next = null, BestHours = null, SavedHours = 0,
             BaselineHours = null, Confidence = null, LootForecast = null, CombatTiming = null,
-            Shopping = null, Passive = null, Gold = null, CombatStock = null, Merge = null,
+            Shopping = null, Passive = null, Gold = null, CombatStock = null, Merge = null, Ledger = null,
             Stretches = [], Why = [], Parts = null, ReferenceGoals = null, Skills = null,
             BestWays = [], Upgrades = [], CombatRisk = risk,
             OutOfReach = NoSurvivorsMessage(risk, opening: result.CombatRisk is null),

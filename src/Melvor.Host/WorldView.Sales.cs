@@ -44,8 +44,21 @@ internal sealed partial class WorldView
             $"Use Sell in the bank at {sale.UnitGp:N0} GP each. Following checks the saved number sold.") : null;
         double? hours = blocked is null ? 0 : null;
         var result = new WorldPlanResultDto("sequence", "sell", item.Name, item.Icon, null, null, null, hours, hours,
-            0, blocked is null, next, ready ? [new(0, 0, "manual", item.Id, action, 0, 0, 0, true)] : [],
+            0, blocked is null, next, [],
             [], [], [], blocked, null, null, null, w.Time.ToString("o"), 0, 0, false, Production: info, Gold: bill);
+        if (bill is not null)
+        {
+            var gp = planner.ItemRef(UnitCosts.Gold);
+            result = result with
+            {
+                Stretches = [new(0, 0, "manual", item.Id, action, 0, 0, 0, true)
+                {
+                    Work = new(null, 0, null, null, null, null, [new(item, remaining)], [new(gp, bill.Earned)]),
+                }],
+                Ledger = new(0, [new(item, w.Stock(item.Id), -remaining, remaining, 0, 0),
+                    new(gp, bill.Start, bill.Earned, 0, bill.Earned, 0)], [], []),
+            };
+        }
         return new(result, SaleEnd: ready ? sale.End : null);
     }
 
@@ -72,6 +85,8 @@ internal sealed partial class WorldView
         {
             ReservedBank = Reserved(w), Production = r.Production, Gold = r.Gold,
             Sequence = list.Progress(w, complete, r.Production),
+            CurrentRoute = r.Ledger is { } ledger && (saves > 0 || list.Index > 0)
+                ? new(() => new(ledger, r.Stretches, false, r.Next)) : null,
         };
     }
 }

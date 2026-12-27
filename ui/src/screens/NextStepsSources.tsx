@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { api } from "../api/client";
 import type { EnemySummary, PlanQuantity, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldGoalSources, WorldGold, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
 import { IconPicker } from "../components/IconPicker";
@@ -82,7 +82,8 @@ function MaterialSources({ items, choose, help, purpose }: {
     <span key={item.id}>{formatNumber(quantity)} × {item.name}</span>);
 }
 
-function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming, addSource, addUpkeep, repairPastures, producer, defaults, inheritedPlots }: {
+export function SourceRow({ rowId, item, value, onChange, dropsOnly, fight, canClear, saveReadAt, farming, onFarming, addSource, addUpkeep, repairPastures, producer, defaults, inheritedPlots }: {
+  rowId?: string;
   defaults?: Choices;
   inheritedPlots?: FarmChoices;
   item: string; value?: string; onChange: (choice: string) => void;
@@ -110,7 +111,7 @@ function SourceRow({ item, value, onChange, dropsOnly, fight, canClear, saveRead
     ? !selected?.available || (selected.kind === "enemy" && !allowEnemies)
     : !value && !!fromPlan && dropsOnly && inherited?.kind !== "enemy");
   return (
-    <div className="next-source-row" id={`next-source-${item}`} tabIndex={-1}>
+    <div className="next-source-row" id={rowId} tabIndex={-1}>
       <span>{name}</span>
       <Select data-help="next.source" aria-label={`Source of ${name}`} value={value ?? ""}
         disabled={loading || (!options.length && !value)} onChange={(v) => onChange(String(v))}>
@@ -176,6 +177,7 @@ export function SourceChoices({ choices: defaults, onChange, target, laterItems 
   const { lookup } = useGameData();
   const [open, setOpen] = useState(false);
   const [extra, setExtra] = useState<string>();
+  const prefix = useId();
   const [scope, setScope] = useState("plan");
   const goal = goals.find(g => g.id === scope);
   const choices = goal ? goal.sources ?? {} : defaults;
@@ -189,7 +191,7 @@ export function SourceChoices({ choices: defaults, onChange, target, laterItems 
   const addSource = (id: string) => {
     if (!ids.includes(id)) setExtra(id);
     requestAnimationFrame(() => {
-      const row = document.getElementById(`next-source-${id}`);
+      const row = document.getElementById(prefix + id);
       row?.focus({ preventScroll: true });
       row?.scrollIntoView({ block: "nearest" });
     });
@@ -228,7 +230,7 @@ export function SourceChoices({ choices: defaults, onChange, target, laterItems 
           : producer === "farm" ? "Only Farming earns Guild credit. Automatic uses empty plots and matching crops. Choose plots to set a different order or compost."
           : producer === "ranch" ? "Only Ranching earns Guild credit. Automatic uses your saved pastures, animals and supplies."
           : "Bank stock and incidental drops still count. Choose “Get outside the plan” to list the shortfall separately."}</p>
-        {ids.map((id) => <SourceRow key={id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
+        {ids.map((id) => <SourceRow key={id} rowId={prefix + id} item={id} value={choices[id]} onChange={(v) => choose(id, v)}
           defaults={goal && defaults} inheritedPlots={inheritedPlots}
           producer={id === target ? producer : undefined}
           farming={farming} onFarming={plots => update(choices, plots)} addSource={gatherPlanting ? addSource : undefined}
