@@ -59,6 +59,18 @@ internal sealed record CombatPair(PairedFights Goal, IReadOnlyList<WorldPairGoal
 internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
 {
     private readonly Lazy<IReadOnlyDictionary<string, GuildCombatTask>> _tasks = new(mastery.CombatTasks);
+    private ILookup<string, GuildProgress.FightRule>? _byEnemy;
+
+    // Keep this index shared across jobs. A fight already running has
+    // passed the unlock checks, including unlocks earned earlier in a list.
+    internal IEnumerable<GuildProgress.FightRule> Progress(string enemy) =>
+        LazyInitializer.EnsureInitialized(ref _byEnemy, IndexByEnemy)[enemy];
+
+    private ILookup<string, GuildProgress.FightRule> IndexByEnemy() => _tasks.Value.Values
+        .Where(t => t.Unsupported is null)
+        .Select(t => new GuildProgress.FightRule(t.Skill, t.Counter, Target(t, null), t.Points))
+        .SelectMany(t => t.Target.Enemies.Select(id => (id, t)))
+        .ToLookup(p => p.id, p => p.t, StringComparer.Ordinal);
 
     public bool Supports(string id) => _tasks.Value.TryGetValue(id, out var t) && t.Unsupported is null;
 
@@ -113,12 +125,12 @@ internal sealed class WorldCombatTasks(Lookups lk, MasteryView mastery)
         world.SlayerTasks.Values.Any(t => t.EnemyId == enemy && t.Progress < t.Length);
 
     // Keep the full eligible set when following. A later save may assign another enemy.
-    private CombatTarget Target(GuildCombatTask task, Routes open, WorldSnapshot? current = null)
+    private CombatTarget Target(GuildCombatTask task, Routes? open, WorldSnapshot? current = null)
     {
         var f = task.Fight;
         string? style = EffectiveStyle(f.Style, f.Stance);
         return new CombatTarget(task.Counter.TaskId, task.Counter.Max, f.Measure,
-            f.Enemies.Where(id => open.Allows(f, id) && (current is null || !f.RequiresSlayer || Assigned(current, id)))
+            f.Enemies.Where(id => (open is null || open.Allows(f, id)) && (current is null || !f.RequiresSlayer || Assigned(current, id)))
                 .ToHashSet(StringComparer.Ordinal), style, f.Stance, f.MinHit)
             { RequiresSlayer = f.RequiresSlayer, MinPrayerCost = f.MinPrayerCost, Dungeon = f.Dungeon };
     }

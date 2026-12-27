@@ -62,7 +62,7 @@ public sealed partial class GuildProgress
     }
 
     // A kill goal can span several secondary levels without stopping.
-    // A level task can combine with loot to earn the next rank.
+    // A level task can combine with loot and combat events to earn a rank.
     internal int? NextCombatLevel(WorldSnapshot w, string skill, PlanRow? row = null)
     {
         if (!_combatLevels.TryGetValue(skill, out var group)) return null;
@@ -70,6 +70,12 @@ public sealed partial class GuildProgress
         if (xp >= group.Steps[^1].At || NextRank(w, group.Entity) is not { } rank) return null;
         int need = rank.Need;
         if (row is not null)
+        {
+            foreach (var fight in Groups(row))
+                if (fight.Entity == group.Entity)
+                    foreach (var m in fight.Counters)
+                        if (m.Active(w, row) && m.Rule.Counter.Read(w.GuildTasks) < m.Rule.Counter.Max)
+                            need -= m.Rule.Points;
             foreach (var (item, rate) in row.Gives)
                 if (rate > 0 && _combatItems.TryGetValue(item, out var loot) && loot.Entity == group.Entity)
                 {
@@ -77,6 +83,7 @@ public sealed partial class GuildProgress
                     foreach (var (at, points) in loot.Steps)
                         if (at > owned) need -= points;
                 }
+        }
         foreach (var (at, points) in group.Steps)
             if (at > xp && (need -= points) <= 0) return ExperienceTable.SkillLevel(at);
         return null;

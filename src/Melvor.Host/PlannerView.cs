@@ -1310,6 +1310,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood()))
         {
             GoldPerHour = e.Values.GetValueOrDefault("gp") ?? 0,
+            EnemyHpDamagePerHour = e.Measures?.EnemyHpDamagePerHour, EvadesPerHour = e.Measures?.EvadesPerHour ?? 0,
+            HitRates = e.Measures?.Hits, Guild = e.Measures?.Guild ?? default,
             Slayer = e.Measures?.Slayer ?? [], FightArea = (world is null ? lk.Locations.AreasOf(e.Id).FirstOrDefault() : Area(e.Id))?.Id,
             Chances = e.Measures?.Chances, Replay = e.Measures?.Replay, Prayer = e.Measures?.Prayer ?? default,
         };

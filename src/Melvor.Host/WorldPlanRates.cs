@@ -38,7 +38,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     // selected. Both balances already exclude the protected bank copies.
     internal sealed record FightStock(WorldSnapshot Owned, WorldSnapshot Supplies);
     internal FightStock? SetAside { get; set; }
-    internal GuildProgress? GuildProgress { get; set; }
+    internal GuildProgress? GuildProgress
+    {
+        get => Training.GuildProgress;
+        set => Training.GuildProgress = value;
+    }
 
     internal void OnSave(WorldSnapshot world, WorldSnapshot? full = null)
     {

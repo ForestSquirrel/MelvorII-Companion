@@ -370,7 +370,7 @@ internal sealed partial class WorldView
                 IsFree = free, Techniques = req.Skill == "agility" ? TechniqueEvents.All : TechniqueEvents.GoalOnly,
                 HuntingOrders = !req.FreeInputs && rates.Hunting?.GetValueOrDefault("stockForLuck") == "on" ? new(LuckOf(req.Luck)) : null,
                 ReplacementHours = rates.ReplacementHours,
-                GuildProgress = rates.GuildProgress ??= skillTasks.Progress(),
+                GuildProgress = rates.GuildProgress ??= skillTasks.Progress(tasks),
                 // Inputs from the bank: what runs short is gathered by any skill's row (a plan across skills).
                 Suppliers = req.FreeInputs ? [] :
                     req.Sources?.Values.Any(v => v.StartsWith("row:agility/", StringComparison.Ordinal)) == true ? UpgradeSkills : SupplySkills,

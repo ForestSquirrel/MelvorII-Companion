@@ -169,7 +169,7 @@ public static class CombatFight
         return l.StanceId is { } want && stances.Contains(want) ? want : stances[0];
     }
 
-    private static string StyleOf(GameData data, string stance) =>
+    internal static string StyleOf(GameData data, string stance) =>
         data.Get("AttackStance", stance) is { } so ? ActionCtx.Str(so.Json, "CombatStyle") ?? "" : "";
 
     /// <summary>

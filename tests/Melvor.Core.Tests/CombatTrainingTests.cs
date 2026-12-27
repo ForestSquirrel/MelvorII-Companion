@@ -339,4 +339,35 @@ public class CombatTrainingTests
         Assert.Throws<OperationCanceledException>(() => search.Best(null, new CancellationToken(true)));
         Assert.Same(first.Run, search.Best(null, default)!.Run);
     }
+
+    [GameDataFact]
+    public void Tracking_hit_thresholds_preserves_finalists_and_replayed_rates()
+    {
+        const string skill = "MelvorBase:Defence";
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Hobgolbin")!;
+        var target = new TrainingTarget(enemy, data.Get("CombatArea", "MelvorBase:GolbinForest"), []);
+        var template = Template(enemy, target.Area) with { FinalKills = 300 };
+        var input = new TrainingInput(template, new TrainingObjective([skill]), [target]);
+        var first = Assert.Single(CombatTrainer.Run(input).Spots);
+        Assert.Null(first.Best.Run.HitRates);
+        var measuring = input with { Template = input.Template with { RecordHits = true } };
+        var found = Assert.Single(CombatTrainer.Run(measuring).Spots);
+        var replay = Assert.Single(CombatTrainer.Replay(measuring, [first]));
+        var supplied = CombatTrainer.ForSupplies(measuring, target).Best(null, default)!;
+        foreach (var spot in new[] { found, replay, found with { Best = supplied } })
+        {
+            Assert.Equal(WorldCombat.TrainingKey(first), WorldCombat.TrainingKey(spot));
+            var run = spot.Best.Run;
+            Assert.Equal(first.Best.Run.KillsPerHour, run.KillsPerHour);
+            Assert.Equal(first.Best.Run.DeathsPerHour, run.DeathsPerHour);
+            Assert.Equal(first.Best.Run.XpBySkill, run.XpBySkill);
+            Assert.Equal(first.Best.Run.UsedPerHour, run.UsedPerHour);
+            var row = WorldCombat.TrainingRow(data, spot, skill, [])!;
+            var hits = Assert.IsType<CombatHitRates>(row.FightConfig!.HitRates);
+            Assert.True(hits.AtLeast(1) > 0);
+            Assert.Equal(found.Best.Run.HitRates!.AtLeast(1), hits.AtLeast(1));
+            Assert.Equal(found.Best.Run.HitRates.AtLeast(10), hits.AtLeast(10));
+        }
+    }
 }

@@ -20,10 +20,11 @@ public sealed partial class GuildProgress
     private readonly ConcurrentDictionary<(string Entity, string Row), Rule[]> _byRow = new();
     private readonly Dictionary<string, IReadOnlyList<GameObject>> _ranks;
 
-    public GuildProgress(GameData data, IEnumerable<Rule> rules)
+    public GuildProgress(GameData data, IEnumerable<Rule> rules, Func<string, IEnumerable<FightRule>>? fights = null)
     {
         _data = data;
         _inputs = new(data);
+        _fights = fights;
         var groups = rules.ToLookup(r => WorldCombat.IsTraining(r.Work.Key));
         _bySkill = groups[false].Where(r => r.Work.Counter is not null ||
                 r.Work.Measure is GuildMeasure.Action or GuildMeasure.ItemGained or GuildMeasure.Level or
@@ -32,7 +33,8 @@ public sealed partial class GuildProgress
         _combatLevels = Conditions(groups[true], GuildMeasure.Level);
         _combatItems = Conditions(groups[true], GuildMeasure.CombatLoot);
         _assignments = Conditions(groups[true], GuildMeasure.Assignments);
-        _ranks = _bySkill.Keys.Concat(groups[true].Select(r => r.Entity)).Distinct()
+        _ranks = _bySkill.Keys.Concat(groups[true].Select(r => r.Entity))
+            .Concat(fights is null ? [] : WorldCombat.Skills.Select(s => s.Entity)).Distinct()
             .ToDictionary(k => k, k => MasteryGuild.OrderedRanks(data, k), StringComparer.Ordinal);
     }
 

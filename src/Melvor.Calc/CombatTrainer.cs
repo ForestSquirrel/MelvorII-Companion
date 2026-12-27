@@ -292,7 +292,7 @@ public static class CombatTrainer
         var (slayerTask, targets) = SlayerFor(input, t);
         return new OptimizerSearchOptions(tpl.Pinned, tpl.Start, tpl.Stance, tpl.Style,
             slayerTask, targets, input.Objective, simulate, tpl.BigHitAt,
-            tpl.StartStance, tpl.StartSpell, tpl.FinalKills, tpl.FinalTop, MaxParallelism: maxParallelism);
+            tpl.StartStance, tpl.StartSpell, tpl.FinalKills, tpl.FinalTop, MaxParallelism: maxParallelism, RecordHits: tpl.RecordHits);
     }
 
     private static OptimizerInput For(TrainingInput input, TrainingTarget t, bool simulate)

@@ -137,22 +137,20 @@ public static class WorldCombat
         void Add(PlanCombatSource f, string? variant)
         {
             if (item is not null && !(f.Gives.GetValueOrDefault(item) is > 0 and < double.PositiveInfinity)) return;
-            if (Fight(f, variant) is not { } row) return;
+            if (Fight(f, variant, target) is not { } row) return;
             // Keep each measured setup distinct from the saved one and from
             // other setups on the same enemy, including the stocked variant.
             if (item is not null && f.Loadout is { } gear)
                 row = row with { Variant = gear, FightLoadout = gear };
             if (target is not null)
             {
-                var config = f.Config(f.Loadout ?? row.RowId, f.Style ?? target.Style, f.Stance ?? target.Stance, target.MinHit)
-                    with { HitRates = f.HitRates, OnSlayerTask = f.Slayer.Count > 0 };
-                double perHour = CombatSchedule.Rate(config, target);
+                double perHour = CombatSchedule.Rate(row.FightConfig!, target);
                 if (!(perHour is > 0 and < double.PositiveInfinity)) return;
                 // The default and stocked variants keep their stable names. Extra loadouts for
                 // the same enemy must replay the specific gear that earned this rate.
                 if (!seen.Add((f.EnemyId, variant)) && f.Loadout is not null)
                     row = row with { Variant = f.Loadout };
-                row = row with { FightProgressPerHour = perHour, FightLoadout = f.Loadout, FightConfig = config };
+                row = row with { FightProgressPerHour = perHour, FightLoadout = f.Loadout };
             }
             rows.Add(row);
         }
@@ -180,17 +178,25 @@ public static class WorldCombat
     private static IReadOnlyDictionary<string, double>? Gold(double perHour) =>
         perHour is > 0 and < double.PositiveInfinity ? new Dictionary<string, double> { [UnitCosts.Gold] = perHour } : null;
 
-    internal static PlanRow? Fight(PlanCombatSource f, string? variant)
+    internal static PlanRow? Fight(PlanCombatSource f, string? variant, CombatTarget? target = null)
     {
         if (!(f.KillsPerHour is > 0 and < double.PositiveInfinity)) return null;
+        // A saved setup used for loot also trains the Guild. Recover the
+        // actual stance used in that fight before testing task conditions.
+        var input = f.Replay?.Input;
+        string? stance = f.Stance ?? (input is null ? target?.Stance : CombatFight.Stance(input.Data, input.Loadout));
+        string? style = f.Style ?? (input is not null && stance is not null ? CombatFight.StyleOf(input.Data, stance) : target?.Style);
+        string id = EnemyPrefix + f.EnemyId;
         var others = f.XpPerHour.Where(kv => kv.Key != Hitpoints && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-        var row = new PlanRow(EnemyPrefix + f.EnemyId, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
+        var row = new PlanRow(id, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
             f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour,
             f.Gives.Where(kv => kv.Value > 0 && kv.Key is not (CombatEngine.SlayerCoins or UnitCosts.Gold))
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
             CombatCosts(f.Costs, f.Replay), variant, Earns: Gold(f.GoldPerHour))
         {
             XpTo = others,
+            FightConfig = f.Config(f.Loadout ?? id, style, stance, target?.MinHit)
+                with { HitRates = f.HitRates, OnSlayerTask = f.Slayer.Count > 0 },
             Slayer = f.Slayer, FightArea = f.FightArea, Chances = f.Chances, Replay = f.Replay,
             EnemyId = f.EnemyId,
             Eats = f.FoodHp,
@@ -241,8 +247,14 @@ public static class WorldCombat
             GoldPerHour = run.DropsPerHour.GetValueOrDefault(UnitCosts.Gold),
             KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, Chances = run.Chances, Replay = run.Replay,
         };
-        return Row(spot, entity, key) is { } row
-            ? WithPrayers(row with { Training = training.Best, FightLoadout = key }, run.Prayer) : null;
+        if (Row(spot, entity, key) is not { } row) return null;
+        string stance = training.Best.Stance;
+        var config = new CombatConfig(key, enemy.Id, CombatFight.StyleOf(data, stance), stance, null,
+            run.KillsPerHour, run.EnemyHpDamagePerHour, run.BigHitsPerHour, run.EvadesPerHour)
+        {
+            HitRates = run.HitRates, Prayer = run.Prayer, Guild = run.Guild, OnSlayerTask = run.Slayer.Count > 0,
+        };
+        return WithPrayers(row with { Training = training.Best, FightLoadout = key, FightConfig = config }, run.Prayer);
     }
 
     private static PlanRow? Row(PlanCombatSpot spot, string entity, string? variant)

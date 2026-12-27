@@ -88,7 +88,7 @@ internal static class WorldSlayer
         // On other goals watch for Guild levels, even while counting coins.
         int level = goal is WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } || row.Training is not null
             ? ExperienceTable.SkillLevel(SlayerGoal.Experience(w)) + 1
-            : options.GuildProgress?.NextCombatLevel(w, CombatEngine.SlayerEntity) ?? 0;
+            : options.GuildProgress?.NextCombatLevel(w, CombatEngine.SlayerEntity, row) ?? 0;
         if (level is > 0 and <= ExperienceTable.SkillCap &&
             ExperienceTable.XpForLevel(level) - SlayerGoal.Experience(w) is var edge && edge > 0 &&
             (coins || edge < gap || edge == gap && goal is CombatLevelSet))

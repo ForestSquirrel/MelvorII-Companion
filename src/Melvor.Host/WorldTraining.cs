@@ -57,6 +57,7 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
     internal Action<string, string, int, int>? Progress { get; set; }
     internal CancellationToken Cancellation { get; set; }
     internal bool FreeInputs { get; set; }
+    internal GuildProgress? GuildProgress { get; set; }
     internal TrainingSelection? Selection { get; init; }
     private readonly Dictionary<string, IReadOnlyList<PlanRow>> _selected = new(StringComparer.Ordinal);
     internal PlanLists Lists { get; init; } = PlanLists.None;
@@ -164,23 +165,29 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         foreach (var (id, flow) in projected.Bank)
             if (flow.Value >= 1 && _equipment.TryGetValue(id, out int index))
                 copies.Append(index).Append('=').Append((long)flow.Value).Append(';');
-        var signature = (objective, DeclaredInputs.Key(w, PreparationInputs), copies.ToString());
+        // Counters can change on every kill. Only a new rank or a crossed
+        // requirement should change the key for an otherwise identical fight.
+        var inputs = GuildProgress?.ForRates(w) ?? w;
+        var signature = (objective, DeclaredInputs.Key(inputs, PreparationInputs), copies.ToString());
         if (_prepared.TryGetValue(signature, out var prepared)) return prepared;
 
         // Search preferences apply only to automatic choices. The fixed fight
         // still needs owned, unlocked equipment and must obey the item lists.
         var input = sim.TrainingAt(projected, skills, Selection is null ? settings : null);
+        input = input with { Template = input.Template with { RecordHits = true } };
         if (Lists.Banned.Count > 0) input = input with { Template = CombatOptimizer.Without(input.Template, Lists.Banned) };
         // A list's Slayer leg can exhaust every known assignment. Simulate all its
         // distinct enemies once to avoid another full search for each permutation.
         if (skills.Contains(TrainingObjective.Slayer)) input = input with { Simulate = input.Targets.Count };
-        string gear = GearKey(input, projected);
+        string gear = GearKey(input, inputs);
         string access = gear + "|" + string.Join(";", input.Targets.Select(t => FightKey(input, t)));
         var state = projected.State(data);
         int level = skills.Min(s => state.Level(s));
-        string levels = DeclaredInputs.Key(w, [WorldInput.Levels]);
+        // A supply skill can level without changing the combat calculation.
+        // Match every measured input, including side levels and modifiers.
+        string measurement = WorldFightSearch.GearKey(input.Template);
         if (_prepared.Count >= 24) _prepared.Remove(_prepared.Keys.First());
-        return _prepared[signature] = new Preparation(input, gear, access, level, $"{objective}|{access}|{levels}");
+        return _prepared[signature] = new Preparation(input, gear, access, level, $"{objective}|{access}|{measurement}");
     }
 
     internal IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string entity, IReadOnlyList<PlanFood> foods,
@@ -320,12 +327,13 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
             return Refresh(m, name, () => FindOne(input, $"{objective}|{fight}", t, exclude));
         }
 
-        // Re-optimize the leaders at five-level boundaries, a new leader or
-        // an unlock. Between searches measure the same gear at the actual levels.
+        // A five-level boundary widens the search to two leaders. Refresh
+        // them at the actual training level, so a supplier earning unrelated
+        // Guild points cannot decide when we try a better weapon.
         IReadOnlyList<TrainingSpot> Refresh(Measurement m, string name, Func<IReadOnlyList<TrainingSpot>> search)
         {
             if (m.Extras.TryGetValue(name, out var exact)) return exact;
-            string group = $"{gear}|{level / 5}|{name}";
+            string group = $"{gear}|{level}|{name}";
             if (study.Refreshes.TryGetValue(group, out var old))
                 return m.Extras[name] = CombatTrainer.Replay(input, old, Cancellation);
             var fresh = search();

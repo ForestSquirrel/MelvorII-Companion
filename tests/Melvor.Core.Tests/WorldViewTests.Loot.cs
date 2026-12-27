@@ -27,6 +27,25 @@ public partial class WorldViewTests
             { Mode = "goal", Skill = "prayer", CombatSuppliers = true }));
     }
 
+    // A promotion can split the hunt. Check the requested weapon on
+    // both sides of any rank change and the total across all fights.
+    private static void CheckCowhideFights(WorldPlanResultDto plan, string weapon, bool usable)
+    {
+        Assert.All(plan.Stretches, step =>
+        {
+            if (step.Kind == "get")
+            {
+                Assert.StartsWith("guild:", step.RowId);
+                Assert.Equal(step.From, step.To);
+                return;
+            }
+            var loot = Assert.IsType<WorldLootDto>(step.Loot);
+            Assert.Equal("MelvorBase:MagicCowhide", loot.Target.Item.Id);
+            Assert.Equal(usable, loot.Loadout?.Equipment.Values.Contains(weapon) == true);
+        });
+        Assert.Equal(3, plan.Stretches.Sum(step => step.Loot?.Target.Quantity ?? 0));
+    }
+
     [GameDataFact]
     public void Drop_and_item_results_follow_the_chosen_weapon_and_recheck_exclusions()
     {
@@ -47,15 +66,13 @@ public partial class WorldViewTests
         {
             var result = Wait(w, w.Start(request));
             Assert.True(result.Reached && result.Tracking, result.OutOfReach);
-            var step = Assert.Single(result.Stretches);
+            CheckCowhideFights(result, weapon, useWeapon);
+            var step = result.Stretches[0];
             var loot = Assert.IsType<WorldLootDto>(step.Loot);
-            Assert.Equal(item, loot.Target.Item.Id);
-            Assert.True(loot.Target.Quantity >= 3);
             var track = w.Track();
             Assert.Equal(result.Next, track.CombatStep);
             Assert.Equal(JsonSerializer.Serialize(loot, Json), JsonSerializer.Serialize(track.CombatLoot, Json));
             Assert.Equal(result.BestHours!.Value, track.PlanHours!.Value, 8);
-            Assert.Equal(useWeapon, loot.Loadout?.Equipment.Values.Contains(weapon) == true);
             if (!useWeapon) return;
             var gear = Assert.IsType<OptimizeCandidateDto>(loot.Loadout);
             Assert.Empty(gear.Prayers);

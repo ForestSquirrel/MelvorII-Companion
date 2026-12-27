@@ -74,7 +74,9 @@ public partial class WorldViewTests
             bool usable = !request.ProtectLocked && request.Keep?.GetValueOrDefault(weapon) != 2;
             var plan = Wait(w, w.Start(request));
             Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
-            Assert.Equal(usable, Assert.Single(plan.Stretches).Loot!.Loadout?.Equipment.Values.Contains(weapon) == true);
+            Assert.Equal(request.ProtectLocked ? 2L : request.Keep?.GetValueOrDefault(weapon) ?? 0L,
+                plan.ReservedBank?.GetValueOrDefault(weapon) ?? 0L);
+            CheckCowhideFights(plan, weapon, usable);
             Assert.Equal(usable, w.Track().CombatLoot?.Loadout?.Equipment.Values.Contains(weapon) == true);
         }
     }

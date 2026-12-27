@@ -1489,19 +1489,8 @@ public static class EventLoop
         {
             (double Hours, string Name)? next = null;
             if (row.EnemyId is not null)
-            {
-                if (O.GuildProgress is not { } combat) return null;
-                foreach (var (item, rate) in row.Gives)
-                {
-                    if (!(rate > 0) || Rolls is not null && item == Loot?.Item ||
-                        combat.CombatItemRank(S, item) is not { } earned) continue;
-                    double at = _training && Loot is null
-                        ? Until(earned.Left, rate, row.ActionsPerHour, WholeTiming, PhaseFor(row))
-                        : AfterAction(row, earned.Left / rate);
-                    if (next is null || at < next.Value.Hours) next = (at, earned.Rank);
-                }
-                return next;
-            }
+                return O.GuildProgress?.NextFight(S, row, Goal, new(PhaseFor(row), Timing(row), WholeTiming,
+                    _training && Loot is null, Rolls is null ? null : Loot?.Item));
             if (_guild is not null && row.Skill is null && _guild.Hours(S, row) is var work and > 0)
                 next = (Until(work, 1, row.ActionsPerHour, Timing(row), PhaseFor(row)), _guild.Name);
             if (O.GuildProgress?.Next(S, entity, row, Loot is not null) is { } rank)
@@ -2143,8 +2132,12 @@ public static class EventLoop
                 paid, SharedStats, CombatOdds, _order?.Action.Id ?? _guild?.Id, _gather?.Item, kills);
             if (row?.EnemyId is not null && O.GuildProgress is { } combat)
             {
-                double lootHours = row.ActionsPerHour > 0 ? (kills ?? actions) / row.ActionsPerHour : hours;
+                double working = row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours;
+                double lootHours = kills is { } n ? n / row.ActionsPerHour : working;
+                double killHours = row.ActionsPerHour > 0
+                    ? (kills ?? Done(row, hours, _phase, WholeTiming)) / row.ActionsPerHour : 0;
                 S = combat.CombatItems(combat.CombatLevels(before, S), row, lootHours, paid);
+                S = combat.CombatEvents(before, S, row, Goal, working, killHours);
                 RecordCombatRanks(before, T + hours, combat);
             }
             else if (row is not null && actions > 0)
@@ -2403,7 +2396,9 @@ public static class EventLoop
                     touched = ImmutableHashSet.Create(WorldInput.SlayerTasks, WorldInput.Statistics, WorldInput.Xp, WorldInput.Currencies);
                 }
                 fired.Add(ev);
-                Record(ev, touched, change);
+                // A fight may only be checking whether a pending drop can
+                // now earn the rank. RecordCombatRanks logs actual promotions.
+                if (ev is not GuildWorkDone || Row?.EnemyId is null) Record(ev, touched, change);
                 Reached |= done;
             }
             // XP a lane gave (a harvest, a ranching tick): a level-up event for every level it crossed.

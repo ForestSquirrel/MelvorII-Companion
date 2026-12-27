@@ -1231,8 +1231,11 @@ and slot requirements against the projected account. A simulated average equipme
 does not unlock the item. The first search normally simulates up to six leading enemies.
 A Slayer leg includes all eligible current assignments. Each combat level gained, including
 a secondary skill level, triggers a new measurement of the shortlisted setups. New equipment
-and enemies can trigger another loadout search. The leading two fights get a fresh equipment
-check at five-level boundaries. This bounded search can miss a better combination.
+and enemies can trigger another loadout search. After the first five-level boundary,
+the search checks equipment for the two leading fights at each training level. It can reuse
+a measurement when the combat inputs match, even if a gathering skill has levelled or
+the player earned Guild points within the same rank. This bounded search can miss a
+better combination.
 
 Job phases `training-screening` and `training-simulating` report `done` out of `total`.
 During `training-rechecking`, `done` is the current level. The phases `training-equipment`
@@ -1857,6 +1860,15 @@ including any excess. Side loot uses its expected quantity. Spending
 the drops later leaves the lifetime count intact. The earning event
 can split one fight into two stretches. Following recognises the
 planned rank from the next save.
+
+A measured fight advances matching Guild tasks even when the goal
+is a different fight, a drop or a level. Each linked tier starts from
+its own saved or inherited progress and counts an event once. A kill
+counts on defeat. Damage, hits and other events use measured rates.
+The last kill of an assignment still qualifies. If the plan substitutes
+another meal, it skips the auto-eat healing estimate for that stretch.
+A promotion can combine points from several tasks. It appears only
+when the projected work and any required rolls have earned it.
 
 A lifetime item requirement can open another selected recipe between
 levels. For example, a Herblore level plan can switch potion tiers
