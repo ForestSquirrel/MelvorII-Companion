@@ -95,7 +95,8 @@ How to handle it:
 | `GET /api/enemies`, `GET /api/enemies/{id}`, `GET /api/areas` | Enemies and combat areas/dungeons |
 | `GET /api/tags`, `GET /api/equipment`, `GET /api/quests` | Tags, gear state, quests |
 | `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |
-| `GET /api/live`, `GET /api/money` | Live activity, money-making |
+| `GET /api/live` | Live activity |
+| `GET /api/money` | Money making. Each row gives direct `rawGp`, `sellGp` and `sells` per hour of the action. `supplyHours` and `supplyGp` fund that hour from scratch. `chainGp` is the net total per hour including supplies, (raw + sold − fees) / (1 + supply hours). When a supply has no repeatable source the net rate is absent and `missing` identifies the input. Full chain compares alternatives per skill and action. Gross tables use the original setup. |
 | `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery Guild tasks, progress and ranks. A task may carry `worldMode` to open Next steps by ID. |
 | `GET /api/mastery-task/enemies?task=` | Enemies a combat mastery task can be done on (`EligibleEnemy[]`), with their never-found loot |
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |

@@ -41,15 +41,19 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
   const [fullChain, setFullChain] = useState(true);
   const [skill, setSkill] = useState<string>(OVERALL);
 
-  const value = useCallback(
-    (r: MoneyRow) => (mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp),
-    [mode, fullChain],
-  );
+  const chain = mode === "selling" && fullChain;
+  const value = useCallback((r: MoneyRow) => income(r, mode, chain), [mode, chain]);
   const rows = useMemo(() => {
     const all = money.value?.rows ?? [];
-    const list = mode === "raw" ? all.filter((r) => r.rawGp > 0) : all;
-    return [...list].sort((a, b) => value(b) - value(a) || a.name.localeCompare(b.name));
-  }, [money.value, mode, value]);
+    const byAction = new Map<string, MoneyRow>();
+    for (const r of all) {
+      if ((!chain && r.alternative) || (mode === "raw" && r.rawGp <= 0)) continue;
+      const key = `${r.skill}:${r.id}`;
+      const old = byAction.get(key);
+      if (!old || value(r) > value(old)) byAction.set(key, r);
+    }
+    return [...byAction.values()].sort((a, b) => value(b) - value(a) || a.name.localeCompare(b.name));
+  }, [money.value, mode, value, chain]);
 
   // One chip per skill, best earner first (rows are already sorted, so list[0] is each skill's best).
   const skills = useMemo(() => {
@@ -96,7 +100,11 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
         <div>
           <h1 className="screen-title">Money making</h1>
           <p className="screen-subtitle">
-            Best ways to make GP per hour. Total revenue only — nothing is subtracted for what you spend.
+            {chain
+              ? "Net GP per hour includes time and GP spent getting supplies from scratch. Only the final action’s drops are sold."
+              : mode === "raw"
+                ? "Direct GP drops per hour of the action, before expenses."
+                : "Direct GP and sales per hour of the final action, before expenses."}
           </p>
         </div>
       </header>
@@ -131,7 +139,7 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
 
       <div className="money-scroll">
         <div className="calc-controls money-controls">
-          <div className="field field--inline">
+          <div className="field field--inline" data-help="money.mode">
             <span className="field-label">Show</span>
             <Segmented
               value={mode}
@@ -147,7 +155,7 @@ export function MoneyScreen({ hostConnected }: { hostConnected: boolean }) {
             <Segmented value={count} options={TOP_CHOICES.map((n) => ({ value: n, label: n === 0 ? "All" : String(n) }))} onChange={setCount} />
           </div>
           {mode === "selling" ? (
-            <label className="toggle" data-help="money.fullChain" title="Count the whole production chain from raw materials, not just the final action">
+            <label className="toggle" data-help="money.fullChain" title="Include supply time and GP costs">
               <input type="checkbox" checked={fullChain} onChange={(e) => setFullChain(e.target.checked)} />
               Full chain
             </label>
@@ -182,8 +190,12 @@ function Segmented<T extends string | number>(props: { value: T; options: { valu
   );
 }
 
+function income(r: MoneyRow, mode: Mode, chain: boolean): number {
+  return mode === "raw" ? r.rawGp : chain ? (r.chainGp ?? -Infinity) : r.sellGp + r.rawGp;
+}
+
 function gp(v: number): string {
-  return v > 0 ? formatNumber(Math.round(v)) : "—";
+  return Number.isFinite(v) ? formatNumber(Math.round(v)) : "—";
 }
 
 /** The action as a chip: combat rows jump to the enemy, skilling rows to the main item they sell. */
@@ -194,8 +206,7 @@ function actionRef(r: MoneyRow): { objectRef: ObjectRef; jump?: string } {
 
 function MoneyTable({ rows, mode, fullChain, showSkill }: { rows: MoneyRow[]; mode: Mode; fullChain: boolean; showSkill: boolean }) {
   const selling = mode === "selling";
-  const total = (r: MoneyRow) => (mode === "raw" ? r.rawGp : fullChain ? r.chainGp + r.rawGp : r.sellGp + r.rawGp);
-  const loot = (r: MoneyRow) => (fullChain ? r.chainGp : r.sellGp);
+  const chain = selling && fullChain;
   const cols = selling ? 6 : 4;
   return (
     <table className="calc-table money-table">
@@ -212,17 +223,21 @@ function MoneyTable({ rows, mode, fullChain, showSkill }: { rows: MoneyRow[]; mo
           <th className="num">#</th>
           <th>Action</th>
           <th>{selling ? "Sells / h" : "Where"}</th>
-          <th className="num sorted">GP / h</th>
+          <th className="num sorted">{chain ? "Net GP / h" : "GP / h"}</th>
           {selling ? <th className="num">Raw money / h</th> : null}
-          {selling ? <th className="num">{fullChain ? "Full chain / h" : "Loot sold / h"}</th> : null}
+          {selling ? <th className="num">Loot sold / h</th> : null}
         </tr>
       </thead>
       <tbody>
         {rows.map((r, i) => {
           const a = actionRef(r);
+          const missing = chain && r.chainGp == null;
+          const time = chain ? 1 + (r.supplyHours ?? 0) : 1;
+          const fees = chain ? (r.supplyGp ?? 0) / time : 0;
+          const total = income(r, mode, chain);
           const where = showSkill ? [r.skill, r.detail].filter(Boolean).join(" · ") : r.detail;
           return (
-            <tr key={`${r.skill}:${r.id}`} className={i === 0 ? "calc-row--best" : undefined}>
+            <tr key={`${r.skill}:${r.id}`} className={i === 0 && total > 0 ? "calc-row--best" : undefined}>
               <td className="num money-rank">{i + 1}</td>
               <td>
                 <span className="money-action">
@@ -230,12 +245,15 @@ function MoneyTable({ rows, mode, fullChain, showSkill }: { rows: MoneyRow[]; mo
                   <ObjectRefChip objectRef={a.objectRef} jump={a.jump} />
                 </span>
                 {selling && where ? <span className="calc-group money-where">{where}</span> : null}
+                {!missing && time > 1 ? <span className="calc-group money-where">{Math.round(600 * (1 - 1 / time)) / 10} min/h on supplies</span> : null}
               </td>
               <td className="money-sells">
-                {selling ? (
+                {missing ? (
+                  <span className="money-where-inline">{r.missing ? `No supply route for ${r.missing.name}` : "Supply cost unknown"}</span>
+                ) : selling ? (
                   <>
                     {r.sells.slice(0, SELLS_SHOWN).map((s) => (
-                      <ObjectRefChip key={s.item.id} objectRef={s.item} quantity={Math.round(s.perHour)} />
+                      <ObjectRefChip key={s.item.id} objectRef={s.item} quantity={Math.round(s.perHour / time)} />
                     ))}
                     {r.sells.length > SELLS_SHOWN ? <span className="calc-more">+{r.sells.length - SELLS_SHOWN}</span> : null}
                     {r.sells.length === 0 ? <span className="money-none">—</span> : null}
@@ -245,10 +263,11 @@ function MoneyTable({ rows, mode, fullChain, showSkill }: { rows: MoneyRow[]; mo
                 )}
               </td>
               <td className="num">
-                <strong>{gp(total(r))}</strong>
+                <strong>{gp(total)}</strong>
+                {fees > 0 ? <span className="calc-group money-where">{gp(fees)} spent/h</span> : null}
               </td>
-              {selling ? <td className="num">{gp(r.rawGp)}</td> : null}
-              {selling ? <td className="num">{gp(loot(r))}</td> : null}
+              {selling ? <td className="num">{missing ? "—" : gp(r.rawGp / time)}</td> : null}
+              {selling ? <td className="num">{missing ? "—" : gp(r.sellGp / time)}</td> : null}
             </tr>
           );
         })}

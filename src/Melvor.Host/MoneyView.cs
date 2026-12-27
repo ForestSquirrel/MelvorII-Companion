@@ -1,121 +1,133 @@
-using System.Text.Json;
+using Melvor.Calc;
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
-using Melvor.Core.Index;
+using Melvor.Core.Modifiers;
+using Melvor.Core.Progress;
 
 namespace Melvor.Host;
 
-/// <summary>
-/// The Money making workspace: every unlocked way to make GP per hour, split into raw currency
-/// (Thieving, combat drops) and selling (items × their shop price), plus a full-chain figure that
-/// counts the whole production path from the very beginning. Revenue only — nothing is subtracted
-/// for what you spend or use along the way, and the bank is not required.
-/// </summary>
+/// <summary>Compare the current setup's gross revenue with earning GP from scratch at the same levels.</summary>
 internal sealed class MoneyView(Lookups lk)
 {
-    public CalcView? Calc { get; set; }
-    public CombatView? Combat { get; set; }
-    public ItemView? Items { get; set; }
+    public CalcView? Calc { get; init; }
+    public CombatView? Combat { get; init; }
+    public PlannerView? Planner { get; init; }
 
-    private GameData Data => lk.Data;
-    internal const string GoldPieces = "MelvorBase:GoldPieces";
+    internal const string GoldPieces = UnitCosts.Gold;
+    internal static long SellGp(GameData data, string itemId, ModifierSet? mods = null) => WorldGold.SellGp(data, itemId, mods);
 
-    public MoneyDto Get()
+    private sealed record Label(string Skill, string SkillIcon, string? Icon, string? Group);
+    private sealed record Report(GoldComparison Comparison, Dictionary<(string Skill, string Id), Label> Labels,
+        Dictionary<string, long> Prices);
+
+    public MoneyDto Get(CancellationToken cancel = default)
     {
+        var report = Calculate(Calc?.Live, cancel);
         var rows = new List<MoneyRowDto>();
-        // Full-chain hours per unit (from scratch, no bank) for every item, computed once per save.
-        var unitHours = Items?.UnitHoursFromScratch() ?? new Dictionary<string, double?>();
-
-        // Skilling calculators: raw currency (Thieving), items × sell price, and the full chain.
-        if (Calc is not null)
-            foreach (var skill in Calc.List())
-            {
-                var table = Calc.Table(skill.Key, new Dictionary<string, string?>());
-                if (table is null) continue;
-                foreach (var r in table.Rows.Where(r => r.Unlocked))
-                {
-                    double raw = RawGp(r);
-                    double sell = r.Items.Sum(i => SellGp(i.Item.Id) * i.PerHour);
-                    double chain = ChainGp(skill.Key, r, sell, unitHours);
-                    if (raw <= 0 && sell <= 0 && chain <= 0) continue;
-                    var sells = Sells(r.Items);
-                    rows.Add(new MoneyRowDto(r.Id, r.Name, r.Icon, skill.Name, skill.Icon, r.Group, raw, sell, chain,
-                        sells.FirstOrDefault()?.Item, sells));
-                }
-            }
-
-        // Combat: the current loadout's GP and item drops per enemy (drops have no crafting chain).
-        if (Combat is not null)
-            try
-            {
-                var combat = Combat.Compute(new CombatRequest(null, null, null, null, null));
-                foreach (var e in combat.Enemies)
-                {
-                    double raw = e.Values.TryGetValue("gp", out var gp) ? gp ?? 0 : 0;
-                    double sell = e.Drops.Sum(d => SellGp(d.Item.Id) * d.PerHour);
-                    if (raw <= 0 && sell <= 0) continue;
-                    rows.Add(new MoneyRowDto(e.Id, e.Name, e.Icon, "Combat", Melvor.Core.Data.Skills.Icon("MelvorBase:Attack"), e.Area,
-                        raw, sell, sell, lk.Ref("Enemy", e.Id), Sells(e.Drops)));
-                }
-            }
-            catch { /* combat needs a save; skip when there isn't one */ }
-
+        foreach (var estimate in report.Comparison.Rows)
+        {
+            var r = estimate.Row;
+            var label = report.Labels[(r.Skill!, r.RowId)];
+            var sells = r.Gives.Where(x => x.Value > 0 && report.Prices.GetValueOrDefault(x.Key) > 0)
+                .Select(x => new MoneyItemDto(lk.Ref("Item", x.Key), x.Value, x.Value * report.Prices[x.Key]))
+                .OrderByDescending(x => x.GpPerHour).ToList();
+            var target = r.EnemyId is { } enemy ? lk.Ref("Enemy", enemy) : sells.FirstOrDefault()?.Item;
+            rows.Add(new MoneyRowDto(r.RowId, r.Name, label.Icon, label.Skill, label.SkillIcon, label.Group,
+                estimate.Raw, estimate.Sales, estimate.NetPerHour, target, sells, estimate.Supplies?.Hours,
+                estimate.Supplies?.Gold, r.Variant is not null, estimate.Missing is { } id
+                    ? lk.Ref(id == PrayerRules.Points ? "Currency" : "Item", id) : null));
+        }
         return new MoneyDto(rows);
     }
 
-    /// <summary>
-    /// Raw GP/h of a calculator row. A row's "gp" column is "currency per hour" of whatever currency the
-    /// action pays — Blessed logs in Firemaking pay Prayer Points, not GP — so when the row lists its
-    /// currency rewards only Gold Pieces count. Rows without a currency entry (Fishing's junk → GP) keep
-    /// their "gp" value, which is GP by construction.
-    /// </summary>
-    private static double RawGp(CalcRowDto r)
+    private Report Calculate(WorldSnapshot? world, CancellationToken cancel)
     {
-        var currencies = r.Items.Where(i => i.Item.Type == "Currency").ToList();
-        if (currencies.Count > 0)
-            return currencies.Where(i => i.Item.Id == GoldPieces).Sum(i => i.PerHour);
-        return r.Values.TryGetValue("gp", out var gp) ? gp ?? 0 : 0;
-    }
+        var data = lk.Data;
+        var state = world?.State(data);
+        var mods = world?.Modifiers(data, state);
+        var prices = new Dictionary<string, long>(StringComparer.Ordinal);
+        long Price(string id) => prices.TryGetValue(id, out var saved) ? saved : prices[id] = SellGp(data, id, mods);
 
-    /// <summary>
-    /// Full-chain sell GP/h. Actions that consume items (crafting) are slowed by their whole production
-    /// path: each product's price ÷ the hours to make one from scratch. Gathering and drops have no
-    /// item inputs, so their chain is just their direct sell rate.
-    /// </summary>
-    private double ChainGp(string skillKey, CalcRowDto r, double sell, IReadOnlyDictionary<string, double?> unitHours)
-    {
-        string sourceId = r.Id.IndexOf('/') is var slash and > 0 ? r.Id[(slash + 1)..] : r.Id;
-        bool hasInputs = Calc?.SourceType(skillKey) is { } sourceType
-            && lk.Index.InputsOf(sourceType, sourceId).Any(i => i.TargetType == "Item" && i.Cost == CostKind.PerAction);
-        if (!hasInputs) return sell;
-        double total = 0;
-        foreach (var p in r.Items)
+        var rows = new List<PlanRow>();
+        var labels = new Dictionary<(string, string), Label>();
+        var rates = world is not null && Planner is not null ? new WorldPlanRates(Planner, new PlanRequestDto([])) : null;
+        if (world is not null) rates?.OnSave(world);
+        if (Calc is not null)
+            foreach (var (key, _) in CalcView.SkillKeys)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var table = Calc.Table(key, new Dictionary<string, string?>(), state, world, fundFood: rates is not null);
+                if (table is null) continue;
+                foreach (var r in table.Rows)
+                    labels[(key, r.Id)] = new(table.Name, table.Icon, r.Icon, r.Group);
+                // Keep individual crops and animal rows. The planner aggregates plots and
+                // pastures into an XP goal and omits the recurring cost of replacing animals.
+                if (rates is null || key is "farming" or "ranching")
+                {
+                    rows.AddRange(table.Rows.Where(r => r.Unlocked).Select(r => CalculatorRow(key, r)));
+                    if (key == "farming" && world?.Toolbelts.GetValueOrDefault("MelvorBase:Farming") is { Count: > 0 } tools)
+                    {
+                        var bare = tools.Keys.ToDictionary(k => "tb:" + k, _ => (string?)"none");
+                        if (Calc.Table(key, bare, state, world) is { } plain)
+                            foreach (var r in plain.Rows.Where(r => r.Unlocked))
+                                rows.Add(CalculatorRow(key, r) with { Variant = PlanRow.NoPotion, Name = r.Name + " (without tools)" });
+                    }
+                }
+                else
+                    foreach (var r in rates.Rows(world!, key))
+                    {
+                        if (!r.Unlocked) continue;
+                        labels.TryAdd((key, r.RowId), new(table.Name, table.Icon, null, null));
+                        rows.Add(r with { Skill = key });
+                    }
+            }
+
+        if (Combat is not null && world is not null && state is not null)
         {
-            double price = SellGp(p.Item.Id);
-            if (price <= 0) continue;
-            if (unitHours.TryGetValue(p.Item.Id, out var h) && h is { } hours and > 0)
-                total += price / hours;
+            var areas = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            foreach (var e in data.OfType("Enemy"))
+                if (lk.Locations.LootAreasOf(e.Id).FirstOrDefault(a => QuestPlanner.ObjectDoable(a, state)) is { } area)
+                    areas[e.Id] = area;
+            var fights = Combat.TaskEnemies(areas.Keys.ToHashSet(StringComparer.Ordinal), cancel,
+                world: world, areaFor: id => areas[id]);
+            foreach (var e in fights)
+            {
+                labels[("combat", e.Id)] = new("Combat", Skills.Icon("MelvorBase:Attack"), e.Icon, e.Area);
+                rows.Add(Fight(e, world.Food.GetValueOrDefault(CombatFight.Entity)));
+            }
         }
-        return total;
+
+        IReadOnlyList<PlanRecipe> Recipes(string id) => rates is null
+            ? ItemRecipes.For(lk, id, state) : rates.Recipes(id, world!);
+        return new(WorldGold.Compare(rows, Price, Recipes, cancel), labels, prices);
     }
 
-    /// <summary>Items that sell for GP, merged by item, most GP per hour first.</summary>
-    private List<MoneyItemDto> Sells(IEnumerable<ItemRateDto> rates) =>
-        rates.Where(x => x.Item.Id != GoldPieces && double.IsFinite(x.PerHour))
-            .GroupBy(x => x.Item.Id)
-            .Select(g => new MoneyItemDto(g.First().Item, g.Sum(x => x.PerHour), SellGp(g.Key) * g.Sum(x => x.PerHour)))
-            .Where(x => x.GpPerHour > 0)
-            .OrderByDescending(x => x.GpPerHour)
-            .ToList();
+    private static Dictionary<string, double> Sum(IEnumerable<ItemRateDto> entries) =>
+        entries.Where(x => x.PerHour > 0 && double.IsFinite(x.PerHour)).GroupBy(x => x.Item.Id)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.PerHour), StringComparer.Ordinal);
 
-    /// <summary>The GP a shop pays for one item (only Gold Pieces; other currencies don't count).</summary>
-    private double SellGp(string itemId) => SellGp(Data, itemId);
-
-    /// <summary>The GP a shop pays for one item (only Gold Pieces; other currencies don't count).</summary>
-    internal static double SellGp(GameData data, string itemId)
+    private static PlanRow CalculatorRow(string skill, CalcRowDto row)
     {
-        if (data.Get("Item", itemId) is not { } item
-            || !item.Json.TryGetProperty("SellsFor", out var p) || p.ValueKind != JsonValueKind.Object) return 0;
-        if (!p.TryGetProperty("Currency", out var c) || c.GetString() != GoldPieces) return 0;
-        return p.TryGetProperty("Quantity", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetDouble() : 0;
+        var earns = Sum(row.Items.Where(x => x.Item.Type == "Currency"));
+        if (earns.Count == 0 && row.Values.GetValueOrDefault("gp") is > 0 and var gp) earns[GoldPieces] = gp;
+        return new PlanRow(row.Id, row.Name, row.Unlocked, row.LevelRequired, 0, row.CompletionsPerHour ?? 0,
+            Sum(row.Items.Where(x => x.Item.Type == "Item")), Sum(row.Costs), Earns: earns) { Skill = skill };
+    }
+
+    internal static PlanRow Fight(CombatEnemyRowDto e, string? food)
+    {
+        // Used contains ammunition, runes and toolbelt consumption. The simulator
+        // tracks actual food eaten and prayer points spent separately.
+        var costs = Sum(e.Used);
+        if (food is not null && e.Values.GetValueOrDefault("food") is > 0 and var eaten)
+            costs[food] = costs.GetValueOrDefault(food) + eaten;
+        double prayer = e.Measures?.Prayer.SpentPerHour ?? e.Values.GetValueOrDefault("prayer") ?? 0;
+        if (prayer > 0) costs[PrayerRules.Points] = prayer;
+        return new PlanRow(e.Id, e.Name, true, 0, 0, e.Values.GetValueOrDefault("kills") ?? 0,
+            Sum(e.Drops), costs, Earns: new Dictionary<string, double> { [GoldPieces] = e.Values.GetValueOrDefault("gp") ?? 0 })
+        {
+            Skill = "combat", EnemyId = e.Id,
+        };
     }
 }

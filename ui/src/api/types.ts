@@ -930,8 +930,14 @@ export interface MoneyRow {
   rawGp: number;
   /** Item drops × shop price per hour (the final action only). */
   sellGp: number;
-  /** Selling the main product counting the whole production chain from scratch. */
-  chainGp: number;
+  /** Net GP/h including the time and GP spent on all supplies. Absent for an unresolved input. */
+  chainGp?: number | null;
+  /** Hours and GP needed for one hour of the final action. */
+  supplyHours?: number | null;
+  supplyGp?: number | null;
+  /** Compare this setup in Full chain, keeping the original for gross rates. */
+  alternative: boolean;
+  missing?: ObjectRef;
   /** The enemy (combat) or the main item sold (skilling): where the action chip jumps to. */
   target?: ObjectRef;
   /** Items sold, most GP per hour first. */

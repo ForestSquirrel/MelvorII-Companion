@@ -252,7 +252,7 @@ internal sealed partial class SimView
         var xp = r.XpBySkill.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         if (r.PrayerXpPerHour > 0) xp[TrainingObjective.Prayer] = r.PrayerXpPerHour;
         double gold = r.DropsPerHour.GetValueOrDefault(MoneyView.GoldPieces);
-        double sell = r.DropsPerHour.Where(kv => kv.Key != MoneyView.GoldPieces).Sum(kv => MoneyView.SellGp(Data, kv.Key) * kv.Value);
+        double sell = r.DropsPerHour.Where(kv => kv.Key != MoneyView.GoldPieces).Sum(kv => MoneyView.SellGp(Data, kv.Key, mods) * kv.Value);
         var used = r.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null && kv.Value > 0)
             .Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, UseKind(kv.Key))).OrderBy(x => x.When).ThenByDescending(x => x.PerHour).ToList();
         return new SlayerLoadoutDto(g.Style, g.Prayers, g.Consumables, CandidateDto(best, ctx), result.Notes.FirstOrDefault(n => n.Contains("dies")),

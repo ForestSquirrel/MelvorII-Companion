@@ -376,8 +376,14 @@ public sealed record FoodSourceOptionDto(string Key, string Label, string Group,
 
 /// <param name="Target">What the row is: the enemy for combat, else the main item it sells (for the jump chip).</param>
 /// <param name="Sells">Each sold item with its amount and GP per hour (final action), most GP first.</param>
+/// <param name="ChainGp">Net GP per hour of the complete route, null for unresolved supplies.</param>
+/// <param name="SupplyHours">Time spent supplying one hour of the final action.</param>
+/// <param name="SupplyGp">GP spent supplying one hour of the final action.</param>
+/// <param name="Alternative">A different setup to compare when gathering supplies from scratch.</param>
+/// <param name="Missing">First supply without a repeatable source at these levels and settings.</param>
 public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Skill, string SkillIcon, string? Detail,
-    double RawGp, double SellGp, double ChainGp, ObjectRefDto? Target, IReadOnlyList<MoneyItemDto> Sells);
+    double RawGp, double SellGp, double? ChainGp, ObjectRefDto? Target, IReadOnlyList<MoneyItemDto> Sells,
+    double? SupplyHours, double? SupplyGp, bool Alternative, ObjectRefDto? Missing);
 
 public sealed record MoneyItemDto(ObjectRefDto Item, double PerHour, double GpPerHour);
 
