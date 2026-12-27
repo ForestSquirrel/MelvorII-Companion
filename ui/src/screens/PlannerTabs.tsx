@@ -103,9 +103,13 @@ export function PlanOptions({
             Unlimited training supplies
           </label>}
           <label className="planner-pop-check" data-help="planner.alwaysBest">
-            <input type="checkbox" checked={plan.alwaysBestLoadout} onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
+            <input type="checkbox" aria-describedby="planner-gear-time" checked={plan.alwaysBestLoadout}
+              onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
             Always use best loadout
           </label>
+          <p id="planner-gear-time" className="planner-pop-hint planner-gear-time">
+            Can add several minutes to planning.
+          </p>
           <label className="planner-pop-check" data-help="planner.protect">
             <input type="checkbox" checked={plan.rules.protectLocked} onChange={e => setRules({ protectLocked: e.target.checked })} />
             Protect locked bank items

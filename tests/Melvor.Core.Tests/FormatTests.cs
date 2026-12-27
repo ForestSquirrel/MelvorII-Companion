@@ -372,9 +372,8 @@ public class FormatTests
         return outMs.ToArray();
     }
 
-    internal static byte[] SyntheticAstrology(Guid character, DateTime timestamp, ConstellationNodes nodes)
+    internal static byte[] AstrologyAction(string id, ConstellationNodes nodes)
     {
-        const string id = "MelvorBase:Deedree";
         byte[] constellation = Region(w =>
         {
             w.Write(nodes.Knowledge);
@@ -384,7 +383,7 @@ public class FormatTests
                 foreach (var node in group) w.Write(id + node);
             }
         });
-        byte[] action = Region(w =>
+        return Region(w =>
         {
             w.Write(false);
             w.Write(false); w.Write(0); w.Write(0); w.Write(0);
@@ -392,13 +391,15 @@ public class FormatTests
             w.Write(1); w.Write(id); w.Write(constellation.Length); w.Write(constellation);
             w.Write(false); w.Write(false); w.Write(false); w.Write(true);
         });
-        return SyntheticSave(version: 34, character: character, timestamp: timestamp,
+    }
+
+    internal static byte[] SyntheticAstrology(Guid character, DateTime timestamp, ConstellationNodes nodes) =>
+        SyntheticSave(version: 34, character: character, timestamp: timestamp,
             extra: new Dictionary<string, (string, byte[])>
             {
-                ["MelvorBase:Astrology"] = ("Action", action),
+                ["MelvorBase:Astrology"] = ("Action", AstrologyAction("MelvorBase:Deedree", nodes)),
                 ["MelvorBase:Woodcutting"] = ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(8))),
             });
-    }
 
     internal static byte[] SyntheticHunt(bool started, bool trapless, bool bait, bool autoSwap, int version = 34)
     {

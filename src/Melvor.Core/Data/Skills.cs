@@ -34,6 +34,7 @@ public sealed class Skills
     private readonly Dictionary<(string Type, string Id), string> _bySource = [];
     private readonly HashSet<string> _listedTypes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _shopListed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _majorConstellations = new(StringComparer.Ordinal);
     private readonly GameData _data;
 
     public Skills(GameData data, ReverseIndex index)
@@ -55,6 +56,9 @@ public sealed class Skills
         // ShopEntityConfig.Purchases: what the shop sells; other ShopPurchase objects (old Cowhide, tools…) never show.
         foreach (var e in index.RawEdges.Where(e => e.SourceType == GameData.EntityConfigType && e.Path == "Purchases[].Id"))
             _shopListed.Add(e.TargetId);
+        // Every constellation has a "Major 2". A recipe lock needs the constellation too.
+        foreach (var e in index.RawEdges.Where(e => e.SourceType == "AstrologyConstellation" && e.Path == "MajorNodes[]"))
+            _majorConstellations[e.TargetId] = e.SourceId;
     }
 
     /// <summary>A shop purchase the data holds but no shop lists (ShopEntityConfig.Purchases), so the game never offers it.</summary>
@@ -188,6 +192,8 @@ public sealed class Skills
                 ? $"{V()} {(Num("Value") == 1 ? "task" : "tasks")} for {N(Str("Master"), "SlayerMaster")}"
                 : $"{Humanize(Str("Statistic"))}: {N(Str("Master"), "SlayerMaster")} ≥ {V()}",
             "AgilityTechniqueLevel" => $"{N(Str("Technique"), "AgilityTechnique")} technique {Num("Level"):0}",
+            "AstrologyMajorNodeUnlocked" when Str("MajorNode") is { } node && _majorConstellations.TryGetValue(node, out var constellation)
+                => $"Astrology node {N(constellation, "AstrologyConstellation")} {N(node, "AstrologyNode")} unlocked",
             "AstrologyMajorNodeUnlocked" => $"Astrology node {N(Str("MajorNode"), "AstrologyNode")} unlocked",
             "AstrologyEventStatistic" => $"Observed {N(Str("Event"), "AstrologyTimedEvent")} ×{V()}",
             "HuntingAnimalSpecies" => $"Trapped {N(Str("Species"), "HuntingAnimalSpecies")} ×{V()}",

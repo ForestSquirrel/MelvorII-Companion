@@ -576,6 +576,9 @@ export function PlannerQuestions({ open, title, standalone, initialRequest: init
           </button>
         </div>
         <ForecastNotice range={outlook} preview />
+        {offerLoot && bestLoot && <p className="next-forecast" role="status">
+          Comparing gear for loot sources can add several minutes to planning.
+        </p>}
         {showSupplies && !fightSupplies && <p className="planner-hint" data-help="next.fightSupplies">
           Fights spend bank stock first. Missing consumables go on the shopping list. Their acquisition time is excluded.
         </p>}

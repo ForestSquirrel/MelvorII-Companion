@@ -103,7 +103,8 @@ function jobLabel(status: JobStatus<WorldPlanResult>) {
   if (status.phase.startsWith("training-")) return `Comparing ${status.trainingSkill ?? "combat"} setups${count}`;
   if (status.phase === "grouping") return `Checking shared supplies${count}`;
   if (status.phase === "sequence") return `Planning goal ${Math.min(status.done + 1, status.total)} of ${status.total}`;
-  if (status.phase === "fighting" || status.phase === "loot-gear") return `Checking fights and gear${count}`;
+  if (status.phase === "fighting") return `Checking fights and gear${count}`;
+  if (status.phase === "loot-gear") return `Comparing loadouts${count} · This can take several minutes`;
   if (status.phase === "confidence") return "Checking the chance of finishing…";
   if (status.phase === "alternatives") return "Comparing activities and upgrades…";
   return "Planning from your save…";
@@ -257,12 +258,10 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
           }}
           onCancel={() => setConfirmBest(false)}
         >
-          <p>
-            Every fight in the plan will use the best loadout you own, searched automatically for each enemy that drops an item a goal
-            needs (up to 4 enemies per item). Each search takes several seconds, so this can slow the Planner down significantly — the
-            first time, and again whenever your combat levels or gear change.
-          </p>
-          <p className="sim-hint">Without it, fights use your current gear, and “Find best loadout” searches only the enemies you pick.</p>
+          <p><strong>This can add several minutes to planning, even for a single skill goal.</strong></p>
+          <p>The Planner compares gear you own for up to four enemies per item. It checks possible ingredient drops
+            even when the final plan has no fights.</p>
+          <p className="sim-hint">For faster planning, leave this off. You can compare gear for individual enemies in the step details.</p>
         </ConfirmDialog>
       ) : null}
       {listsOpen ? <ListsDialog onClose={() => setListsOpen(false)} /> : null}
@@ -1034,14 +1033,14 @@ function RowPicker({ skill, selected, onChange }: { skill: string; selected: str
           <input autoFocus placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="planner-rowpicker-list">
             {list.map((r) => (
-              <label key={r.id} className="planner-rowpicker-row">
+              <label key={r.id} className="planner-rowpicker-row" title={r.unlocked ? undefined : r.requirement}>
                 <input
                   type="checkbox"
                   checked={selected.includes(r.id)}
                   onChange={(e) => onChange(e.target.checked ? [...selected, r.id] : selected.filter((x) => x !== r.id))}
                 />
                 <ItemIcon icon={r.icon} name={r.name} size={16} />
-                {r.name} <span className="planner-hint">lv {r.levelRequired}</span>
+                {r.name} <span className="planner-hint">lv {r.levelRequired}{!r.unlocked && " · locked"}</span>
               </label>
             ))}
           </div>

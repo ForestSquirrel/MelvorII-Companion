@@ -261,6 +261,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     {
         if (lk.Data.Get(type, id) is not { } o) return null;
         string? req = lk.Skills.DescribeRequirements(o);
+        if (CraftCategory(o) is { } category && lk.Skills.DescribeRequirements(category) is { } gate && gate != req)
+            req = (req is null ? "" : req + " · ") + category.DisplayName + " · " + gate;
         if (ThievingLocation(type, o) is { } location && lk.Skills.DescribeRequirements(location) is { } entry)
             req = (req is null ? "" : req + " · ") + location.DisplayName + " entry: " + entry;
         return QuestOnly(o) ? (req is null ? "Quest only" : req + " · quest only") : req;
@@ -268,6 +270,12 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
     private GameObject? ThievingLocation(string type, GameObject recipe) =>
         type == "ThievingRecipe" && ActionCtx.Str(recipe.Json, "Category") is { } id ? lk.Data.Get("ThievingLocation", id) : null;
+
+    // CategorizedCraftingActionComponent checks the category independently of the recipe.
+    // Other skills use different objects for Category, even where an ID happens to match.
+    private GameObject? CraftCategory(GameObject recipe) =>
+        recipe.Type is "ArtisanRecipe" or "HerbloreRecipe" or "CookingRecipe" && ActionCtx.Str(recipe.Json, "Category") is { } id
+            ? lk.Data.Get("RecipeCategory", id) : null;
 
     /// <summary>Shown only while a quest step is active (DisplayRequirements: QuestStepActive / QuestTaskGoalActive).</summary>
     private static bool QuestOnly(GameObject o) =>
@@ -284,6 +292,10 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         if (lk.Data.Get(type, id) is { } q && QuestOnly(q)
             && (state is null || state.AllMet(q.Json.GetProperty("DisplayRequirements")) != true)) return false; // only while its quest step is active
         if (state is null || lk.Data.Get(type, id) is not { } o) return levelOk;
+        if (CraftCategory(o) is { } category &&
+            (category.Json.TryGetProperty("Requirements", out var gate) && state.AllMet(gate) == false ||
+             category.Json.TryGetProperty("DisplayRequirements", out var display) && state.AllMet(display) == false))
+            return false;
         // CanThieveRecipe also checks the location, e.g. Gol Camp requires Hunting as well as Thieving.
         if (ThievingLocation(type, o) is { } location && location.Json.TryGetProperty("Requirements", out var entry)
             && state.AllMet(entry) == false) return false;
@@ -766,7 +778,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
 
     /// <summary>
     /// Adds the consumable toolbelt items a row spends (ConsumesOn triggers) to its costs. Trigger events
-    /// per hour come from the row: XP gains (XP per hour ÷ XP per action), hits, casts, attempts, crafts…
+    /// per hour come from activity completions, hits, casts, attempts and successful crafts.
     /// </summary>
     /// <param name="picked">Slots changed in the UI: their quantity is the bank's, not what is equipped.</param>
     private CalcRowDto WithTools(string key, string entity, ModifierSet mods, Dictionary<string, (string Item, int Quantity)> belt, CalcRowDto r,
@@ -774,14 +786,15 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     {
         double V(string k) => r.Values.TryGetValue(k, out var v) && v is { } d && double.IsFinite(d) ? d : 0;
         double PerHour(double ms) => ms > 0 ? 3_600_000 / ms : 0;
-        double xpPer = r.Breakdown.FirstOrDefault(b => b.Name == "XP per action")?.Value ?? 0;
-        double xpEvents = xpPer > 0 ? V("xp") / xpPer : V("crafts");
+        // XP is awarded once per completion, regardless of XP multipliers or the
+        // wording of the breakdown. Failed cooks consume time but award no XP.
+        double xpEvents = r.CompletionsPerHour ?? V("crafts") * (r.Values.GetValueOrDefault("success") ?? 1);
         var e = new Dictionary<string, double>();
         switch (key)
         {
             case "woodcutting":
                 e["WoodcuttingDamageTree"] = PerHour(V("interval"));
-                e["WoodcuttingCutTree"] = V("hits") > 0 ? PerHour(V("interval")) / V("hits") : 0;
+                e["WoodcuttingCutTree"] = xpEvents;
                 e["GainExperience"] = xpEvents;
                 break;
             case "fishing":
