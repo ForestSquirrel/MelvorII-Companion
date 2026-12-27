@@ -281,6 +281,8 @@
   "planner.openPlan": {"screen": "planner", "level": "advanced", "tip": "Open these goals for editing and follow them from your save. Find unsaved changes to the previous plan under Unsaved drafts."},
   "planner.deleteDraft": {"screen": "planner", "level": "advanced", "tip": "Remove this unsaved plan from drafts. Saved copies stay available."},
   "planner.editStandalone": {"screen": "planner", "level": "advanced", "tip": "Change this goal and calculate it again. Cancel leaves it as it was."},
+  "planner.planningScene": {"screen": "planner", "level": "advanced", "title": "Dawnline · Planning", "tip": "The marker follows the current calculation. Moving light shows the planner is working. Some phases have no percentage yet."},
+  "planner.followScene": {"screen": "planner", "title": "Dawnline · Following", "tip": "The landscape lights up as your save advances. A ripple marks a new save. Open Progress for a larger view of the next action.", "more": "The percentage belongs to the current goal. The bright path shows upcoming steps, with the next one in bold. Faint branches show other options. A dashed line estimates progress during a matching activity. Your next save confirms or corrects it. The landmark lights up when the plan finishes."},
   "planner.live": {"screen": "planner", "level": "advanced", "tip": "Show or hide details of progress since you started following the open plan."},
   "planner.combatGear": {"screen": "planner", "level": "advanced", "tip": "Equip these items and use the listed stance, spells and prayers for this fight. Items marked “to get” are missing from your save."},
   "planner.chooseFight": {"screen": "planner", "level": "advanced", "tip": "Check the equipment and tactics for a different fight in this goal."},

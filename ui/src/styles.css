@@ -6963,10 +6963,6 @@ button.sync-badge:focus-visible,
   color: var(--text-muted);
 }
 
-.planner-progress {
-  max-width: 520px;
-}
-
 .planner-error {
   color: var(--bad);
   margin: 0;
@@ -9366,8 +9362,6 @@ button.sync-badge:focus-visible,
 .next-track.is-compact .next-do { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; }
 .next-track.is-compact .next-do-v { font-size: 15px; }
 .next-track.is-compact .next-do-sub { margin: 0; font-size: 12px; }
-.next-track.is-compact .journey-focus-progress { flex: 1 1 110px; gap: 6px; margin: 0; font-size: 12px; }
-.next-track.is-compact .journey-progress { min-width: 50px; width: 100%; }
 .planner-screen .plan-gear {
   border-inline-start: 3px solid var(--accent);
   gap: 7px;
@@ -9389,8 +9383,6 @@ button.sync-badge:focus-visible,
 .journey-layout > :last-child { position: sticky; top: 0; }
 .journey-layout .planner-header-actions { flex-wrap: wrap; }
 .journey-layout p { margin: 0; line-height: 1.5; }
-.journey-focus-progress { display: flex; align-items: center; gap: 12px; margin-block: 8px; color: var(--accent); }
-.journey-progress { display: block; accent-color: var(--accent); height: 5px; width: 100%; }
 .journey-gains { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .journey-gains > span {
   display: inline-flex;

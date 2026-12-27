@@ -8,7 +8,8 @@ import { enemyPickerOptions } from "../components/combat/enemyOptions";
 import { ItemList, ItemPicker } from "../components/PlannerItemPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
-import { JobProgress } from "../components/combat/JobProgress";
+import { Dawnline } from "./dawnline/Dawnline";
+import { planningFrame } from "./dawnline/frames";
 import { Select } from "../components/Select";
 import { useGameData } from "../data/GameDataContext";
 import type { GuildLink, TrainingLink } from "../data/Navigation";
@@ -118,7 +119,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
   const plan = usePlan();
   const [luck, setLuck] = useLuck();
   const named = useNamedPlans();
-  const { version, status: { saveId } } = useGameData();
+  const { version, status: { saveId, activeAction, state: syncState } } = useGameData();
   const skills = useFetch(hostConnected ? api.calcSkills : null, `skills|${version}`);
   const world = useFetch(hostConnected ? api.worldSkills : null, `planner-levels|${saveReadAt}`);
   const [panel, setPanel] = useState<Panel | undefined>(initialTask || initialTraining ? "ask" : undefined);
@@ -154,6 +155,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
   const key = planKey(plan, luck, saveId);
   const stale = !plan.special && plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
+  const job = running && plan.status ? planningFrame(plan.status) : undefined;
   const result = stale ? undefined : plan.result;
   const request = stale ? undefined : plan.request;
   const { track, failed, refresh } = useFollowing(hostConnected, saveReadAt, result?.trackingId);
@@ -354,19 +356,24 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
             </div>)}
           </section>}
         </div>}
-        {running && plan.status && <div className="planner-progress">
-          <JobProgress fraction={plan.status.fraction}>
-            {jobLabel(plan.status)} <button type="button" className="btn btn--ghost btn--small" data-help="next.cancel" onClick={cancelPlan}>Cancel</button>
-          </JobProgress>
-        </div>}
+        {job && plan.status && <section className="planner-card planner-progress" data-help="planner.planningScene">
+          <div className="planner-card-head">
+            <h3>{jobLabel(plan.status)}
+              {(job.progress > 0 || plan.status.total > 0) && <span className="dawnline-pct">{Math.floor(job.progress * 100)}%</span>}
+            </h3>
+            <button type="button" className="btn btn--ghost btn--small" data-help="next.cancel" onClick={cancelPlan}>Cancel</button>
+          </div>
+          <Dawnline frame={job} label={jobLabel(plan.status)} measured={job.progress > 0 || plan.status.total > 0} />
+        </section>}
         {skills.error && !plan.special && <p className="planner-error" role="alert">{skills.error}</p>}
         {plan.error && <p className="planner-error" role="alert">{plan.error}</p>}
         {!oneOff && failed && <p role="status" className="planner-error">Following could not refresh. Progress may be out of date.</p>}
         {editing && !oneOff && track?.status === "stopped" && <TrackCard track={track} onItems={prepare} onRefresh={refresh} />}
-        {editing && route?.track?.tracking && <>
+        {editing && !running && route?.track?.tracking && <>
           {route.track.recap && <WelcomeBack key={route.track.recap.at} recap={route.track.recap} />}
           <TrackCard track={route.track} onItems={prepare} onRefresh={refresh}
-            fraction={following?.fraction} key={route.track.trackingId}
+            part={following} key={route.track.trackingId}
+            activeAction={!failed && syncState === "synced" ? activeAction : undefined}
             onCurrent={following && (plan.special ? following !== focused : following.tabId !== current?.id)
               ? () => { setOriginal(false); openPart(following); } : undefined}
             instruction={!route.track.saves && !route.track.noteId ? result?.next : undefined} />

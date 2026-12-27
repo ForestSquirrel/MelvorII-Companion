@@ -7,6 +7,7 @@ const load = async path => (await runnerImport(fileURLToPath(new URL("../src/" +
 const { worldGoal, plannerRequest, defaultRules, resolvePlotChoices } = await load("data/plannerRequest.ts");
 const { plannerRoute, materialsOf, timeOf, shoppingOf, xpOf, stepIcon, stepProduct } = await load("screens/plannerRoute.ts");
 const { supplyTree } = await load("screens/plannerSupply.ts");
+const { planningFrame, followingFrame } = await load("screens/dawnline/frames.ts");
 const { capturePlan, planSignature, recoverPlan } = await load("data/planDocument.ts");
 
 const item = { id: "ore", type: "Item", name: "Ore" };
@@ -122,6 +123,35 @@ assert.equal(other.track, undefined);
 assert.equal(timeOf(other.parts), 6);
 const done = plannerRoute(req, result, goals, { ...now, status: "complete", remaining: undefined });
 assert.equal(timeOf(done.parts), 0);
+
+// Dawnline follows the live goal even while inspecting the original estimate.
+const search = planningFrame({ jobId: "plan", phase: "searching", fraction: .4 });
+assert.equal(search.progress, .4);
+assert.equal(search.edges.length, 0);
+assert.equal(planningFrame({ fraction: NaN }).progress, 0);
+const scene = followingFrame(now, original.active);
+assert.equal(scene.nodes.find(n => n.id === scene.plan[1]).label, "Last craft");
+assert.equal(scene.progress, original.active.fraction);
+assert.notEqual(scene.revision, followingFrame({ ...now, saves: 2 }, remaining.active).revision);
+const sawStep = { name: "Saw logs", rowId: "saw", kind: "run", from: 0, to: .25 };
+const choice = { ...original.active, rows: [sawStep, { name: "Make arrows" }], quote: {
+  reached: true, bestWays: [{ id: "saw", name: sawStep.name, hours: 2 }, { name: "Buy logs", hours: 3 },
+    { name: "Locked", reason: "Level too low" }],
+} };
+const initialTrack = { ...now, saves: 0, remaining: undefined };
+const matching = followingFrame(initialTrack, choice, sawStep.name);
+assert.equal(matching.interval, 900);
+assert.deepEqual(matching.edges, [["now", "step-0"], ["step-0", "step-1"], ["now", "option-0"]]);
+assert.equal(matching.nodes.at(-1).label, "Buy logs");
+assert.equal(followingFrame(initialTrack, choice, "A different action").interval, 0);
+assert.equal(followingFrame({ ...initialTrack, status: "ready to equip" }, choice, sawStep.name).interval, 0);
+const corrected = followingFrame({ ...now, responses: [{ what: "Try a different recipe" }] }, choice);
+assert.deepEqual(corrected.nodes.slice(2).map(node => node.label), ["Last craft", "Try a different recipe"]);
+assert.equal(followingFrame({ ...now, noteId: "note", next: "Equip axe" }, choice, sawStep.name).interval, 0);
+assert.equal(followingFrame({ ...now, remaining: undefined, status: "waiting for source" }, choice).edges.length, 0);
+const finish = followingFrame(done.track);
+assert.equal(finish.progress, 1);
+assert.equal(finish.goalX, finish.nodes.find(n => n.id === finish.trail.at(-1)).x);
 assert.deepEqual(materialsOf(done, done.parts), []);
 assert.equal(timeOf(plannerRoute({ mode: "advance" }, {
   mode: "advance", bestHours: 9, horizonHours: 1, stretches: [],

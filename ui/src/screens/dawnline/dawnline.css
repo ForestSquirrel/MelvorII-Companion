@@ -1,0 +1,109 @@
+/* Automatic palette: built from the app tokens, so the default blue and any future theme work with no extra CSS. */
+.dawnline {
+  --bar-pixel: 3;
+  --bar-scene: hills;
+  --bar-done-1: color-mix(in srgb, var(--accent) 55%, var(--bg));
+  --bar-done-2: color-mix(in srgb, var(--accent) 75%, var(--text));
+  --bar-done-3: color-mix(in srgb, var(--accent) 25%, var(--text));
+  --bar-done-ground: color-mix(in srgb, var(--accent) 38%, var(--bg));
+  --bar-ahead-1: var(--bg);
+  --bar-ahead-2: var(--bg-panel);
+  --bar-ahead-3: var(--border-strong);
+  --bar-ahead-ground: color-mix(in srgb, var(--bg) 70%, #000);
+  --bar-plan: var(--warn);
+  --bar-graph: var(--text-muted);
+  --bar-trail: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  --bar-sun: #ffffff;
+  --bar-pop: var(--good);
+  --bar-old: var(--bad);
+}
+
+[data-theme="ember"] .dawnline {
+  --bar-scene: forge;
+  --bar-done-1: #5a1a12; --bar-done-2: #c8501f; --bar-done-3: #ffb066; --bar-done-ground: #34110b;
+  --bar-ahead-1: var(--bg-input); --bar-ahead-2: var(--bg-elevated); --bar-ahead-3: var(--border); --bar-ahead-ground: #080504;
+  --bar-plan: var(--warn); --bar-trail: #2a0a06; --bar-sun: #fff0c4; --bar-pop: var(--accent);
+}
+[data-theme="grove"] .dawnline {
+  --bar-scene: forest;
+  --bar-done-1: #3f7a55; --bar-done-2: #9fc47a; --bar-done-3: #f0e6a0; --bar-done-ground: #1f4a2c;
+  --bar-ahead-1: var(--bg-input); --bar-ahead-2: var(--bg-panel); --bar-ahead-3: var(--border-strong); --bar-ahead-ground: #070b08;
+  --bar-plan: var(--accent); --bar-trail: #143320; --bar-sun: #fff6c8; --bar-pop: #c4553f;
+}
+[data-theme="astral"] .dawnline {
+  --bar-scene: islands;
+  --bar-done-1: #3b2a8c; --bar-done-2: #8a5cf0; --bar-done-3: var(--partial); --bar-done-ground: #2a1d66;
+  --bar-ahead-1: var(--bg-input); --bar-ahead-2: var(--bg-elevated); --bar-ahead-3: var(--border-strong); --bar-ahead-ground: #0a0720;
+  --bar-plan: var(--warn); --bar-trail: #170d40; --bar-sun: #ffffff; --bar-pop: var(--accent);
+}
+[data-theme="royal"] .dawnline {
+  --bar-scene: hall;
+  --bar-done-1: #7a2340; --bar-done-2: #b84a58; --bar-done-3: #f5d791; --bar-done-ground: #4a1730;
+  --bar-ahead-1: var(--bg-input); --bar-ahead-2: var(--bg-elevated); --bar-ahead-3: var(--border); --bar-ahead-ground: #0d0509;
+  --bar-plan: var(--accent); --bar-trail: #3a0d20; --bar-sun: #fff3c9; --bar-pop: var(--accent);
+}
+[data-theme="runic"] .dawnline {
+  --bar-scene: stones;
+  --bar-done-1: #0b5a66; --bar-done-2: #22a8a6; --bar-done-3: #b4fff4; --bar-done-ground: #0b3f47;
+  --bar-ahead-1: var(--tooltip-bg); --bar-ahead-2: var(--bg-elevated); --bar-ahead-3: var(--border-strong); --bar-ahead-ground: #030809;
+  --bar-plan: var(--accent); --bar-trail: #03272c; --bar-sun: #eafffd; --bar-pop: var(--partial);
+}
+[data-theme="terminal"] .dawnline {
+  --bar-scene: grid;
+  --bar-done-1: #0b3a16; --bar-done-2: #0f5a22; --bar-done-3: #1c8a38; --bar-done-ground: #062b0e;
+  --bar-ahead-1: var(--tooltip-bg); --bar-ahead-2: var(--bg); --bar-ahead-3: var(--bg-panel-2); --bar-ahead-ground: #020402;
+  --bar-plan: var(--accent); --bar-graph: var(--text-faint); --bar-trail: var(--text); --bar-sun: var(--accent-hover); --bar-pop: var(--accent);
+}
+/* Light themes flip the idea: a pale blank ahead, full color behind. */
+[data-theme="frost"] .dawnline {
+  --bar-scene: peaks;
+  --bar-done-1: #1f7f9c; --bar-done-2: #6fbcd2; --bar-done-3: #d9f2fa; --bar-done-ground: #0b5f76;
+  --bar-ahead-1: #d9e6ee; --bar-ahead-2: var(--bg); --bar-ahead-3: #ffffff; --bar-ahead-ground: var(--border-strong);
+  --bar-plan: var(--accent); --bar-graph: var(--text-faint); --bar-trail: #07384a; --bar-sun: #ffffff; --bar-pop: #8fb6cb;
+}
+[data-theme="sakura"] .dawnline {
+  --bar-scene: blossom;
+  --bar-done-1: #f07fa8; --bar-done-2: #f9b3c8; --bar-done-3: #ffe9dc; --bar-done-ground: #b8577c;
+  --bar-ahead-1: #f1e2e6; --bar-ahead-2: var(--bg); --bar-ahead-3: #ffffff; --bar-ahead-ground: #d6bac2;
+  --bar-plan: var(--accent); --bar-graph: var(--text-faint); --bar-trail: #6e1038; --bar-sun: #ffffff; --bar-pop: #e879a6;
+}
+[data-theme="heavens"] .dawnline {
+  --bar-scene: karst;
+  --bar-done-1: #0f6b5c; --bar-done-2: #35b592; --bar-done-3: #f3dfa0; --bar-done-ground: #0a3f38;
+  --bar-ahead-1: var(--bg-input); --bar-ahead-2: var(--bg-elevated); --bar-ahead-3: var(--border-strong); --bar-ahead-ground: #030706;
+  --bar-plan: var(--gold); --bar-trail: #03241d; --bar-sun: var(--flame-core); --bar-pop: var(--accent); --bar-old: var(--crimson);
+}
+
+.dawnline {
+  display: block;
+  width: 100%;
+  height: 84px;
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  margin-block: 4px;
+}
+@media (max-height: 720px) {
+  .dawnline { height: 22px; }
+}
+.dawnline.is-expanded { height: 204px; }
+.dawnline-pct {
+  margin-inline-start: 8px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.planner-screen .planner-progress { padding: 8px 12px; gap: 2px; }
+.dawnline-wrap { position: relative; }
+.dawnline-sync {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-panel);
+  border-radius: var(--radius);
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+}
+@media (max-height: 720px) {
+  .dawnline-sync { bottom: 2px; padding-block: 1px; }
+}

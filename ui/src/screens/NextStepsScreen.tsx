@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Dawnline } from "./dawnline/Dawnline";
+import { followingFrame } from "./dawnline/frames";
+import type { RoutePart } from "./plannerRoute";
 import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
@@ -1789,13 +1792,25 @@ export function AltTable({ title, alts, empty, pet, link }: { title: string; alt
 }
 
 /** The active plan always shows its next instruction. Expand for save details. */
-export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, fraction }: {
-  fraction?: number;
+export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, part, activeAction }: {
+  part?: RoutePart;
+  activeAction?: string;
   track: WorldTrack; onItems: (targets: PlanQuantity[]) => void; onRefresh: () => void;
   onCurrent?: () => void;
   instruction?: WorldPlanResult["next"];
 }) {
   const [expanded, setExpanded] = useState(false);
+  const scene = useMemo(() => followingFrame(track, part, activeAction), [track, part, activeAction]);
+  const observation = track.saves + "/" + track.lastSave;
+  const lastSave = useRef(observation);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (observation === lastSave.current) return;
+    lastSave.current = observation;
+    setNotice(track.switched ? "Save synced · Route changed" : track.replanned ? "Save synced · Replanned" : "Save synced");
+    const timeout = window.setTimeout(() => setNotice(""), 2600);
+    return () => window.clearTimeout(timeout);
+  }, [observation, track.switched, track.replanned]);
   const compact = !expanded;
   const [marking, setMarking] = useState(false);
   const [failure, setFailure] = useState<{ id: string; message: string }>();
@@ -1859,6 +1874,7 @@ export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, f
       <div className="planner-card-head">
         <h3>
           {complete ? "Completed" : "Following"} · {complete && list ? goalCount === 1 ? "Goal" : `All ${goalCount} goals` : goal}
+          {!complete && part?.fraction != null && <span className="dawnline-pct">{Math.floor(scene.progress * 100)}%</span>}
         </h3>
         <div className="planner-header-actions">
           <button type="button" className="btn btn--small" data-help="planner.live" aria-expanded={expanded}
@@ -1887,10 +1903,6 @@ export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, f
         {!complete && !track.noteId && !waiting && !needsSource && guide?.kind === "run" && (
           <div className="next-do-sub">About {hrs(guide.untilHours)}, until {guide.until}</div>
         )}
-        {compact && !complete && fraction != null && <div className="journey-focus-progress">
-          <progress className="journey-progress" aria-label="Current goal" max="1" value={fraction} />
-          <span>{Math.floor(fraction * 100)}%</span>
-        </div>}
         {!complete && track.combatRisk && <HealthReplay risk={track.combatRisk} following />}
         <div className="next-do-sub">
           {!complete && <>{status} · {track.status !== "ready to equip" && track.status !== "ready to set up" && track.planHours != null &&
@@ -1899,6 +1911,11 @@ export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, f
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked
           {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
         </div>
+      </div>
+      <div className="dawnline-wrap" data-help="planner.followScene">
+        <Dawnline frame={scene} expanded={expanded} label={complete ? "Plan complete" : "Current goal · " + goal}
+          measured={complete || part?.fraction != null} />
+        {notice && <span role="status" className="dawnline-sync">{notice}</span>}
       </div>
       {!compact && !complete && track.saves > 0 && track.responses?.length ? (
         <div data-help="next.trackedDrops">

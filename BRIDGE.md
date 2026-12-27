@@ -154,6 +154,15 @@ The browser keeps displaced unsaved lists and standalone requests in `planner.dr
 rebuild targets from the request. Standalone plans reopen in their own editor.
 Saving under the same name updates the stored copy.
 
+**Dawnline** renders the active job's fraction while calculating. Following
+uses the active goal's saved fraction and the tracker's remaining stretches.
+The bright path highlights up to five upcoming steps. Fainter branches show
+available first moves or conditional responses. A dashed marker can move along
+the first timed run when the current save reports the matching activity.
+This estimate never updates a counter. A changed save triggers the ripple,
+and only a completed tracker lights the destination. The canvas uses the
+existing theme and suspends animation offscreen or with reduced motion.
+
 The browser keeps the existing `planner.plan` goals and tab preferences.
 It stores the world model response separately in `planner.worldResult`
 and the new stock and supply settings in `planner.worldRules`. Older
