@@ -1340,10 +1340,12 @@ Missing health or setup data, a truncated route or exhausting the 200,000 event 
 encounter budget omits the estimate. The replay does not change the rate tables or ETA.
 
 `combatStock` checks the **first combat stretch** of the example or the next active
-fight in Following. It replays the stated `kills` when present, otherwise the duration.
+fight in Following. With `drop: {item, quantity}` it runs until that many copies
+of the item have dropped. Otherwise it replays the stated `kills` when present,
+or the duration when absent.
 The check restarts immediately after death with intact gear.
 The stock check uses 16–256 complete trials. Allow up to 2,400,000
-events for a known kill count and 600,000 for a duration. Missing HP,
+events for a known kill count or loot target and 600,000 for a duration. Missing HP,
 no paid inputs or exceeding the event budget omits the check.
 Kill goals use the same check to gather or order supplies. The estimate of combat
 time and the chance of finishing a loot goal stay separate.
@@ -1351,8 +1353,9 @@ time and the chance of finishing a loot goal stay separate.
 - `covered` of `samples` trials could pay every cost and retain setup bonuses with the
   stock available at the start. `coveredWithRefills` allows manually equipping ammunition
   dropped earlier in that fight. The game places loot in the bank. Earlier drops can
-  fund later casts and auto-eating directly. A fight for that same item takes no credit
-  for it here, since the example already used a particular roll history for its length.
+  fund later casts and auto-eating directly. If `drop` is set, the same drops
+  determine both the length and the available stock. A fixed-length replay
+  skips credit for the target item since its example used separate rolls.
 - For each entry in `items`, `available` is spendable stock at the start, including
   equipment and toolbelt stacks after protecting bank copies. When earlier steps
   change this quantity, `planStart` gives the usable amount before the plan.
@@ -1370,15 +1373,24 @@ time and the chance of finishing a loot goal stay separate.
   protected copies. Prayer Points stay a separate wallet requirement.
 
 `combatTiming` gives finish times for the first fight of a fixed,
-non-dungeon kill goal. Following provides it when the current step is
+non-dungeon kill goal or for a direct loot goal with a single combat
+stretch. Following provides it when the current step is
 the fight. The estimate starts at combat, excluding the time to make
 or order supplies. It uses saved HP and assumes immediate restarts with
 gear intact. A partial kill, a different measure or incomplete trials
 omit this estimate. It is separate from route selection and `bestHours`.
 
+- For loot, `drop` supplies the item ID (`item`), display `name`, remaining
+  `quantity` and `byKills`. `kills` is the timeline's example. `byKills`
+  counts trials that obtained the requested amount by that kill.
+  Each replay runs to the actual finishing drop, even if it takes
+  longer. The last stack can overshoot. Following counts new combat
+  drops since the first save, including copies already spent or sold.
+  The health check still uses the example kill count. An incomplete
+  sample omits loot timing and allows a stock check of the example.
 - `estimateHours` is the timeline duration through its last full tick.
   `medianHours` and `atLuckHours` come from the finish times of all
-  `samples` trials for the stated `enemy` and `kills`. For probability
+  `samples` trials for the stated `enemy` and target. For probability
   `p` (0.5 or the chosen `chance`), use one-based rank
   `min(samples, ceil((samples + 1) * p))`.
 - `byEstimate` and `byLuck` count trials finishing by those two deadlines,

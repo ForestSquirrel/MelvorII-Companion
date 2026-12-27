@@ -1006,45 +1006,52 @@ function FightTime({ time }: { time: WorldCombatTiming }) {
   const target = chance(time.chance);
   const paid = time.suppliedByLuck != null;
   const finish = time.uninterrupted;
-  const coverage = chance(finish.completed / time.samples);
+  const kills = `${time.kills.toLocaleString()} ${time.kills === 1 ? "kill" : "kills"}`;
+  const drop = time.drop;
   const rows = [
-    { label: "Plan estimate", hours: time.estimateHours, done: time.byEstimate, supplied: time.suppliedByEstimate, uninterrupted: finish.byEstimate },
-    { label: `${target} target`, hours: time.atLuckHours, done: time.byLuck, supplied: time.suppliedByLuck, uninterrupted: finish.byLuck },
+    { label: "Plan estimate", hours: time.estimateHours, done: time.byEstimate, supplied: time.suppliedByEstimate, uninterrupted: finish?.byEstimate },
+    { label: `${target} target`, hours: time.atLuckHours, done: time.byLuck, supplied: time.suppliedByLuck, uninterrupted: finish?.byLuck },
   ];
   return (
     <details className="next-reference" data-help="next.combatTiming">
       <summary>
-        Fight time · {time.enemy} · {time.kills.toLocaleString()} {time.kills === 1 ? "kill" : "kills"}
-        <span>Median {duration(time.medianHours)} · {finish.atLuckHours != null
-          ? `${target} target without stops in ${duration(finish.atLuckHours)}`
-          : <strong className="next-out">{coverage} without stops · No time estimate for {target}</strong>}</span>
+        {drop ? "Loot time" : "Fight time"} · {time.enemy} · {drop ? `${drop.quantity.toLocaleString()} × ${drop.name}` : kills}
+        <span>Median {duration(time.medianHours)} · {!finish
+          ? `${target} target ${duration(time.atLuckHours)}`
+          : finish.atLuckHours != null
+            ? `${target} target without stops in ${duration(finish.atLuckHours)}`
+            : <strong className="next-out">{chance(finish.completed / time.samples)} without stops · No time estimate for {target}</strong>}</span>
       </summary>
-      <table className="planner-table" aria-label="Kill time replays">
+      {drop && <p className="planner-hint">
+        The plan shows {kills}. <strong>{drop.byKills} of {time.samples}</strong> replays got enough loot by then.
+        {" "}Each replay ends on the kill that delivered the last item.
+      </p>}
+      <table className="planner-table" aria-label={drop ? "Loot time replays" : "Kill time replays"}>
         <thead><tr>
           <th scope="col">Fight only</th><th scope="col" className="num">Time</th>
           <th scope="col" className="num">Finished</th>
           {paid && <th scope="col" className="num">With supplies</th>}
-          <th scope="col" className="num">No stops</th>
+          {finish && <th scope="col" className="num">No stops</th>}
         </tr></thead>
         <tbody>
           {rows.map(r => <tr key={r.label}>
             <th scope="row">{r.label}</th><td className="num">{duration(r.hours)}</td>
             <td className="num">{r.done} of {time.samples}</td>
             {paid && <td className="num">{r.supplied} of {time.samples}</td>}
-            <td className="num">{r.uninterrupted} of {time.samples}</td>
+            {finish && <td className="num">{r.uninterrupted} of {time.samples}</td>}
           </tr>)}
         </tbody>
       </table>
-      <p className="planner-hint">
+      {finish && <p className="planner-hint">
         <strong>{finish.completed} of {time.samples}</strong> finished without dying{paid && " or running short of supplies"}.
         {finish.atLuckHours != null && finish.byFinish != null
           ? ` Of those, ${finish.byFinish} did so within ${duration(finish.atLuckHours)}.`
           : ` Too few finished without a stop to estimate a time for the ${target} target.`}
-      </p>
+      </p>}
       <p className="planner-hint">
         <strong>Finished</strong> includes immediate restarts with gear intact.
         {paid && <> <strong>With supplies</strong> also checks starting stock and rules out manual reloads.</>}
-        {" "}<strong>No stops</strong> excludes every death, even with Protect Item.
+        {finish && <> <strong>No stops</strong> excludes every death, even with Protect Item.</>}
       </p>
     </details>
   );
@@ -1080,7 +1087,8 @@ function HuntingSupplies({ stock, from, shortages = 0, onItems }: {
 
 function CombatSupplies({ stock, onItems }: { stock: WorldCombatStock; onItems: (targets: PlanQuantity[]) => void }) {
   const short = stock.covered < stock.chance * stock.samples;
-  const count = stock.kills == null ? "planned duration" : `${stock.kills.toLocaleString()} ${stock.kills === 1 ? "kill" : "kills"}`;
+  const count = stock.drop ? `until ${stock.drop.quantity.toLocaleString()} × ${stock.drop.item.name} dropped`
+    : stock.kills == null ? "planned duration" : `${stock.kills.toLocaleString()} ${stock.kills === 1 ? "kill" : "kills"}`;
   return (
     <details className="next-loot next-combat-stock" data-help="next.combatStock" open={short}>
       <summary>

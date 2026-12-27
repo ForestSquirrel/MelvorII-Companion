@@ -376,4 +376,93 @@ public partial class WorldViewTests
         Assert.Throws<InvalidOperationException>(() => w.Start(new("goal", "fishing", 50, BestLoadout: ["MelvorBase:MagicCow"])));
         Assert.Equal(active, w.Track());
     }
+
+    [GameDataFact]
+    public void Following_replays_only_the_drops_left_even_if_the_loot_was_sold()
+    {
+        const string item = "MelvorBase:Cowhide", arrow = "MelvorBase:IronArrows";
+        var character = Guid.NewGuid();
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int minute, int looted, int bank)
+        {
+            var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
+            var combat = new Dictionary<string, byte[]>
+            {
+                ["Equipment"] = SavedBow(100),
+                ["Player"] = FormatTests.Region(w => { w.Write(4); w.Write(990); }),
+                ["Statistics"] = FormatTests.CombatStatistics(new Dictionary<string, double> { [item] = looted },
+                    new Dictionary<string, IReadOnlyDictionary<string, double>>()),
+            };
+            File.WriteAllBytes(path, ListSave(99, new() { [item] = bank, [arrow] = 1000 },
+                character: character, timestamp: time, combat: combat));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 25, 100);
+            var (w, _) = Setup(out _, source: watch);
+            var result = Wait(w, w.Start(new("drops", Item: item, Quantity: 30)));
+            Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+            var time = Assert.IsType<CombatTiming>(result.CombatTiming);
+            Assert.Equal(30, time.Drop!.Quantity);
+            Assert.Equal(item, time.Drop.Item);
+            Assert.Equal(Assert.Single(result.Stretches).Loot!.Kills, (double)time.Kills, 7);
+            Assert.Equal(time, w.Track().CombatTiming);
+            Assert.Equal(30, result.CombatStock!.Drop!.Quantity);
+            Assert.Null(result.CombatStock.Kills);
+            Assert.Equal(time.Samples, result.CombatStock.Samples);
+            Load(1, 45, 1);
+            var changed = GroupReport(w, 1);
+            Assert.Equal(20, changed.DropsDone);
+            Assert.Equal(10, changed.CombatTiming!.Drop!.Quantity);
+            Assert.True(changed.CombatTiming.AtLuckHours < time.AtLuckHours);
+            Assert.Equal(10, changed.CombatStock!.Drop!.Quantity);
+            Load(2, 58, 1);
+            var done = GroupReport(w, 2);
+            Assert.Equal("complete", done.Status);
+            Assert.Null(done.CombatTiming);
+            Assert.Null(done.CombatStock);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Loot_timing_uses_the_goal_even_if_the_example_stack_overshoots_it()
+    {
+        const string arrow = "MelvorBase:IronArrows";
+        var combat = new Dictionary<string, byte[]>
+        {
+            ["Equipment"] = SavedBow(51),
+            ["Player"] = FormatTests.Region(w => { w.Write(4); w.Write(695); }),
+        };
+        using var watch = SyntheticPlanner(out _, ListSave(99, new() { [arrow] = 4 }, combat: combat));
+        var (w, _) = Setup(out _, source: watch);
+        var req = new WorldPlanRequestDto("drops", Item: arrow, Quantity: 1, ProtectLocked: true);
+        var plan = Wait(w, w.Start(req));
+        Assert.True(plan.Tracking && plan.Reached, plan.OutOfReach);
+        Assert.True(Assert.Single(plan.Stretches).Loot!.Target.Quantity > 1);
+        Assert.Equal(1, plan.CombatTiming!.Drop!.Quantity);
+        Assert.Equal(1, plan.CombatStock!.Drop!.Quantity);
+        Assert.Equal(plan.CombatTiming, w.Track().CombatTiming);
+        Assert.True(plan.CombatStock.Covered < plan.CombatStock.Samples * plan.CombatStock.Chance);
+        var amount = Assert.Single(plan.CombatStock.Items);
+        Assert.Equal(55, amount.Available);
+        Assert.Equal(amount.Ready, Assert.Single(plan.CombatStock.Targets).Quantity);
+
+        var split = Wait(w, w.Start(req with { Quantity = 10 }));
+        Assert.True(split.Reached && split.Tracking, split.OutOfReach);
+        Assert.True(split.Stretches.Count(s => s.Loot is not null) > 1);
+        Assert.Null(split.CombatTiming);
+        Assert.Null(w.Track().CombatTiming);
+        Assert.Null(split.CombatStock!.Drop);
+
+        var free = Wait(w, w.Start(req with { Quantity = 10, FreeInputs = true }));
+        Assert.Equal(10, free.CombatTiming!.Drop!.Quantity);
+        Assert.Null(free.CombatTiming.SuppliedByLuck);
+        Assert.Null(free.CombatStock);
+        Assert.Equal(free.CombatTiming, w.Track().CombatTiming);
+    }
 }

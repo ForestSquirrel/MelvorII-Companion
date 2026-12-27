@@ -3,11 +3,16 @@ namespace Melvor.Calc.World;
 /// <summary>Finish on the planned supplies without a death. Counts use all trials, including failures.</summary>
 public sealed record CombatFinish(int Completed, int ByEstimate, int ByLuck, double? AtLuckHours, int? ByFinish);
 
+/// <summary>For a loot goal, Kills is the plan's example. ByKills counts trials reaching the target by that kill.</summary>
+public sealed record CombatDropTiming(string Item, string Name, int Quantity, int ByKills);
+
 /// <summary>Time from starting combat through the last kill. Supplies and time use the very same fights.</summary>
 public sealed record CombatTiming(string Enemy, long Kills, int Samples, double Chance, double EstimateHours,
     double MedianHours, double AtLuckHours, int ByEstimate, int ByLuck, int? SuppliedByEstimate, int? SuppliedByLuck,
     CombatFinish Uninterrupted)
 {
+    public CombatDropTiming? Drop { get; init; }
+
     public static CombatTiming? Measure(int? savedHp, WorldStretch step, LuckLevel luck, CancellationToken cancel = default)
     {
         cancel.ThrowIfCancellationRequested();
@@ -18,6 +23,31 @@ public sealed record CombatTiming(string Enemy, long Kills, int Samples, double 
         var trials = CombatStock.Trials(savedHp, replay, step.FightFood, window, step.Hours, cancel);
         return trials is null ? null : Summarize(replay.Input.Enemy.DisplayName ?? step.Name ?? id,
             kills, window.Ticks, trials, luck.Quantile(), step.OpeningSupplies, replay.Ammo);
+    }
+
+    /// <summary>Replay a single fight to the actual loot goal. A final stack can overshoot the requested amount.</summary>
+    public static (CombatTiming Timing, CombatStock? Stock)? MeasureLoot(int? savedHp, WorldStretch step,
+        int quantity, LuckLevel luck, CancellationToken cancel = default)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (quantity <= 0 || step.Loot is not { Max: > 0 } drop || WorldCombat.DropOf(step.Skill) != drop.Item ||
+            step.EnemyId is not { } id || step.Replay is not { } replay || step.Dungeon is not null ||
+            CombatWindow.For(step) is not { Kills: { } kills } example) return null;
+
+        var goal = new CombatDropTarget(drop.Item, quantity, drop.Max);
+        var window = new CombatWindow(example.Ticks, null, goal);
+        var trials = CombatStock.Trials(savedHp, replay, step.FightFood, window, step.Hours, cancel);
+        if (trials is null) return null;
+        double chance = luck.Quantile();
+        var timing = Summarize(replay.Input.Enemy.DisplayName ?? step.Name ?? id, kills, example.Ticks,
+            trials, chance, step.OpeningSupplies, replay.Ammo);
+        string name = replay.Input.Data.Get("Item", drop.Item)?.DisplayName ?? drop.Item;
+        var target = new CombatDropTiming(drop.Item, name, quantity, trials.Count(t => t.Kills <= kills));
+        // The very same drops determine both finishing and funding. A previous rune drop can be spent
+        // even when counting runes. Ammo still needs a manual reload from the bank.
+        var stock = step.OpeningSupplies is { Count: > 0 } have
+            ? CombatStock.Estimate(trials, null, chance, have, replay.Ammo, null) : null;
+        return (timing with { Drop = target }, stock);
     }
 
     internal static CombatTiming Summarize(string enemy, long kills, long estimate, CombatSupplyTrace[] trials,

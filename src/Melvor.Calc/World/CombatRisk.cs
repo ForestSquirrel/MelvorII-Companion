@@ -2,9 +2,11 @@ using System.Runtime.CompilerServices;
 
 namespace Melvor.Calc.World;
 
-/// <summary>One replay stops on its exact kill count or immediately after the final allowed tick.</summary>
-internal readonly record struct CombatWindow(long Ticks, long? Kills)
+/// <summary>Stop at the requested drop or kill count, otherwise at the last allowed tick.</summary>
+internal readonly record struct CombatWindow(long Ticks, long? Kills, CombatDropTarget? Drop = null)
 {
+    internal bool Timed => Kills is null && Drop is null;
+
     internal static CombatWindow? For(WorldStretch s) => For(s.Hours, s.CountKills ? s.Actions : null);
 
     internal static CombatWindow? For(double hours, double? actions)

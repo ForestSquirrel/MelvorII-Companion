@@ -122,7 +122,8 @@ public sealed record WorldDeathPenaltyDto(int Slots, bool Protected, IReadOnlyLi
 
 public sealed record WorldCombatStockLineDto(ObjectRefDto Item, bool Equip, long Available, long Ready, int Reserve, long? WithRefills, long? PlanStart = null);
 public sealed record WorldCombatStockDto(string Enemy, double Chance, int Samples, long? Kills, int Covered,
-    int CoveredWithRefills, int Prepared, IReadOnlyList<WorldCombatStockLineDto> Items, IReadOnlyList<PlanQuantityDto> Targets);
+    int CoveredWithRefills, int Prepared, IReadOnlyList<WorldCombatStockLineDto> Items, IReadOnlyList<PlanQuantityDto> Targets,
+    PlanQuantityDto? Drop = null);
 
 public sealed record WorldHuntingStockLineDto(ObjectRefDto Item, long Available, long Ready, double ExpectedUse);
 public sealed record WorldHuntingStockDto(string Animal, int Catches, double Chance, double Covered, double Prepared,
@@ -1003,9 +1004,11 @@ internal sealed partial class WorldView
             [.. new[] { 1.0, 1.1, 1.25, 1.5 }.Select(f => new WorldChanceDto(best * f, tree.ChanceBy(best * f)))], tree.Forks > 0)
             { Responses = Responses(tree) };
 
-    private WorldCombatStockDto? StockForFight(WorldSnapshot world, WorldStretch step, LuckLevel luck, CancellationToken cancel)
+    private WorldCombatStockDto? StockForFight(WorldSnapshot world, WorldStretch step, LuckLevel luck, CancellationToken cancel,
+        (CombatTiming Timing, CombatStock? Stock)? loot)
     {
-        if (step.EnemyId is not { } id || CombatStock.Measure(world.CurrentHitpoints, step, luck, cancel) is not { } check) return null;
+        var check = loot is { } replay ? replay.Stock : CombatStock.Measure(world.CurrentHitpoints, step, luck, cancel);
+        if (step.EnemyId is not { } id || check is null) return null;
         var items = check.Items.Select(x =>
         {
             long before = Math.Max(0, (long)Math.Floor(world.Stock(x.Item) + 1e-8));
@@ -1016,7 +1019,8 @@ internal sealed partial class WorldView
         // including protected copies. Stock available at the fight includes earlier supply steps.
         var targets = check.Covered >= check.Chance * check.Samples ? [] : items.Where(x => x.Ready > x.Available && x.Item.Id != PrayerRules.Points)
             .Select(x => new PlanQuantityDto(x.Item, world.OwnedStock(x.Item.Id) + x.Ready - x.Available)).ToList();
-        return new(EnemyRef(id).Name, check.Chance, check.Samples, check.Kills, check.Covered, check.CoveredWithRefills, check.Prepared, items, targets);
+        return new(EnemyRef(id).Name, check.Chance, check.Samples, check.Kills, check.Covered, check.CoveredWithRefills,
+            check.Prepared, items, targets, loot?.Timing.Drop is { } drop ? new(planner.ItemRef(drop.Item), drop.Quantity) : null);
     }
 
     private WorldHuntingStockDto? StockForHunt(WorldSnapshot world, WorldStretch step, LuckLevel luck, CancellationToken cancel)
@@ -1042,6 +1046,11 @@ internal sealed partial class WorldView
         var first = fights.FirstOrDefault();
         bool incomplete = plan.Slayer?.MoreSteps == true || plan.LootForecast is { Samples: 0 };
         var risk = incomplete || first is null ? null : CombatRisk.Measure(world.CurrentHitpoints, fights, cancel);
+        // A refill, gear change or different enemy can change the drop odds and the available payments.
+        // Only run to the full target when this fight is the entire combat plan.
+        var drops = !incomplete && plan is { Mode: "drops", Reached: true, Quantity: { } quantity } &&
+            first is not null && first.Skill == plan.Skill && !fights.Skip(1).Any()
+            ? CombatTiming.MeasureLoot(world.CurrentHitpoints, first, quantity, luck, cancel) : null;
         int index = 0;
         WorldStretchDto Finish(WorldStretchDto s)
         {
@@ -1059,8 +1068,8 @@ internal sealed partial class WorldView
         return plan with
         {
             CombatRisk = risk, Stretches = [.. plan.Stretches.Select(Finish)],
-            CombatStock = first is null || plan.LootForecast is { Samples: 0 } || plan.Slayer is { Samples: 0 } ? null : StockForFight(world, first, luck, cancel),
-            CombatTiming = incomplete || first is null ? null : CombatTiming.Measure(world.CurrentHitpoints, first, luck, cancel),
+            CombatStock = first is null || plan.LootForecast is { Samples: 0 } || plan.Slayer is { Samples: 0 } ? null : StockForFight(world, first, luck, cancel, drops),
+            CombatTiming = incomplete || first is null ? null : drops?.Timing ?? CombatTiming.Measure(world.CurrentHitpoints, first, luck, cancel),
             LootForecast = risk is not null && plan.LootForecast is { } loot ? loot with { DeathChance = risk.DeathChance } : plan.LootForecast,
         };
     }
@@ -1514,12 +1523,17 @@ internal sealed partial class WorldView
         bool combat = t.PairGoals is not null || t.Tracker.CombatGoal is not null || slayer is not null || WorldCombat.IsTraining(t.Skill);
         var combatRun = t.Tracker.Complete ? null : t.Tracker.Run;
         // A risky loot step needs the same warning even if there was no gear search.
-        var first = combatRun is not null && (combat || t.Rates.SearchLoot || combatRun.Stretches.Any(s => s.EnemyId is not null || s.HuntMethod is not null))
-            ? combatRun.Merged().FirstOrDefault(s => s.Running) : null;
+        var merged = combatRun is not null && (combat || t.Rates.SearchLoot || combatRun.Stretches.Any(s => s.EnemyId is not null || s.HuntMethod is not null))
+            ? combatRun.Merged() : null;
+        var first = merged?.FirstOrDefault(s => s.Running);
         var risk = first?.EnemyId is not null ? CombatRisk.Measure(world.CurrentHitpoints, [first], cancel) : null;
         if (risk?.PenaltyAt(0) is { } penalty && first is { DeathPenalty: null }) first = first with { DeathPenalty = penalty };
-        var stock = first?.EnemyId is not null ? StockForFight(world, first, t.Tracker.SelectedLuck, cancel) : null;
-        bool showLoot = first is not null && (t.Rates.SearchLoot || first.DeathsPerHour > 0 || risk is not null || stock is not null)
+        var drops = first?.EnemyId is not null && first.Skill == t.Skill && t.Production is null &&
+            t.Tracker.TargetDrops is { } target && t.Tracker.DropsDone is { } got && target > got &&
+            combatRun!.Reached && merged!.Count(s => s.EnemyId is not null) == 1
+            ? CombatTiming.MeasureLoot(world.CurrentHitpoints, first, (int)Math.Ceiling(target - got), t.Tracker.SelectedLuck, cancel) : null;
+        var stock = first?.EnemyId is not null ? StockForFight(world, first, t.Tracker.SelectedLuck, cancel, drops) : null;
+        bool showLoot = first is not null && (t.Rates.SearchLoot || first.DeathsPerHour > 0 || risk is not null || stock is not null || drops is not null)
             && WorldCombat.DropOf(first.Skill) is not null;
         var step = combatRun is not null && (showLoot || combat)
             ? NextOf(combatRun, t.Skill, t.PairGoals, production: t.Product, pet: t.Production?.Guild?.Pet?.Name) : null;
@@ -1562,7 +1576,7 @@ internal sealed partial class WorldView
             HuntingStock = first?.HuntMethod is not null && combatRun!.InitialAction() is null && combatRun.FirstSupply() is null
                 ? StockForHunt(world, first, t.Tracker.SelectedLuck, cancel) : null,
             CombatTiming = step?.Kind == "run" && first?.EnemyId is not null
-                ? CombatTiming.Measure(world.CurrentHitpoints, first, t.Tracker.SelectedLuck, cancel) : null,
+                ? drops?.Timing ?? CombatTiming.Measure(world.CurrentHitpoints, first, t.Tracker.SelectedLuck, cancel) : null,
         };
     }
 

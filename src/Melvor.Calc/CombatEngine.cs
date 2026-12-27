@@ -665,12 +665,14 @@ public sealed class CombatEngine
         ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: true);
 
     /// <summary>Track payments through the entire fight, with the same immediate restarts as the rate run.</summary>
-    internal CombatSupplyTrace RunForSupplies(long maxTicks, long maxEvents, CancellationToken cancel, long? kills)
+    internal CombatSupplyTrace RunForSupplies(long maxTicks, long maxEvents, CancellationToken cancel, long? kills,
+        CombatDropTarget? drop = null)
     {
         var trace = _trace = new();
-        try { ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: false); }
+        try { ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: false, drop); }
         finally { _trace = null; }
         trace.Ticks = Tick;
+        trace.Kills = Tally.Kills;
         trace.Died = Tally.Deaths != 0;
         if (_prayerActivationCost > 0) trace.Keep(PrayerRules.Points, Tally.PrayerPoints, _prayerActivationCost);
         foreach (var c in _consumables)
@@ -688,13 +690,18 @@ public sealed class CombatEngine
         return trace;
     }
 
-    private void ReplayUntil(long maxTicks, long maxEvents, CancellationToken cancel, long? kills, bool stopOnDeath)
+    private void ReplayUntil(long maxTicks, long maxEvents, CancellationToken cancel, long? kills, bool stopOnDeath,
+        CombatDropTarget? drop = null)
     {
+        long checkedKills = 0;
         Run(e =>
         {
             if ((e.Tally.Events & 1023) == 0) cancel.ThrowIfCancellationRequested();
-            return stopOnDeath && e.Tally.Deaths != 0 || e.Tally.Kills >= kills || e.Tally.Events >= maxEvents || e.OutOfSupplies;
-        }, kills is null ? maxTicks : long.MaxValue, true);
+            if (stopOnDeath && e.Tally.Deaths != 0 || e.Tally.Kills >= kills || e.Tally.Events >= maxEvents || e.OutOfSupplies) return true;
+            if (drop is not { } target || e.Tally.Kills == checkedKills) return false;
+            checkedKills = e.Tally.Kills;
+            return target.Reached(e.Tally);
+        }, kills is null && drop is null ? maxTicks : long.MaxValue, true);
     }
 
     private void Run(Func<CombatEngine, bool> stop, long maxTicks, bool exact)

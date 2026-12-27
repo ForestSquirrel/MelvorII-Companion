@@ -48,10 +48,12 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
         return stock;
     }
 
-    // One trace set per setup. A changed bank balance, reserve or luck level only needs a recount.
+    // A changed bank balance, reserve or luck level only needs a recount.
     private sealed record Measurement(int Hp, CombatWindow Window, CombatSupplyTrace[]? Trials);
     private sealed class Last { public volatile Measurement? Value; }
     private static readonly ConditionalWeakTable<CombatSetupInput, Last> Cache = new();
+    // Keep an over-budget loot wait separate from the fallback stock check for the example kills.
+    private static readonly ConditionalWeakTable<CombatSetupInput, Last> LootCache = new();
 
     public static CombatStock? Measure(int? savedHp, WorldStretch step, LuckLevel luck, CancellationToken cancel = default)
     {
@@ -81,7 +83,7 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
         CombatWindow window, double hours, CancellationToken cancel)
     {
         if (savedHp is not > 0 || replay.WithFood(food) is not { Supplies: null } setup || setup.Food?.Count is not null) return null;
-        var last = Cache.GetOrCreateValue(setup);
+        var last = (window.Drop is null ? Cache : LootCache).GetOrCreateValue(setup);
         var m = last.Value;
         if (m is null || m.Hp != savedHp || m.Window != window)
         {
@@ -98,7 +100,8 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
         // Small samples on long kill orders can underestimate food and
         // Prayer Points together. Use the event allowance without rounding
         // down to a power of two. Leave headroom for longer random fights.
-        long budget = window.Kills is null ? 600_000 : 2_400_000;
+        long budget = window.Timed ? 600_000 : 2_400_000;
+        long? minimumKills = window.Drop?.MinimumKills ?? window.Kills;
         int n = events > 0 ? (int)Math.Clamp(budget * 0.8 / events, 16, 256) : 256;
         long left = budget;
         var seeds = new Random(2389);
@@ -108,11 +111,13 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
             cancel.ThrowIfCancellationRequested();
             // Each remaining kill needs at least one combat event.
             // Avoid burning the whole budget on an impossible sample.
-            if (left <= 0 || window.Kills > left / (n - i)) return null;
+            if (left <= 0 || minimumKills > left / (n - i)) return null;
             var engine = new CombatEngine(setup, seeds.Next(), hp);
-            trials[i] = engine.RunForSupplies(window.Ticks, left, cancel, window.Kills);
+            trials[i] = engine.RunForSupplies(window.Ticks, left, cancel, window.Kills, window.Drop);
             left -= engine.Tally.Events;
-            if (engine.OutOfSupplies || (window.Kills is { } count ? engine.Tally.Kills < count : engine.Tick < window.Ticks)) return null;
+            if (engine.OutOfSupplies || window.Kills > engine.Tally.Kills ||
+                window.Drop is { } drop && !drop.Reached(engine.Tally) ||
+                window.Timed && engine.Tick < window.Ticks) return null;
         }
         return trials;
     }

@@ -2460,10 +2460,12 @@ export interface WorldCombatRisk {
   lossChance?: number;
 }
 
-/** The first fight of a fixed kill goal, from starting combat through the last kill. */
+/** A fixed kill count or the actual wait for loot in a single fight. */
 export interface WorldCombatTiming {
   enemy: string;
+  /** For loot, the example kill count shown on the timeline. */
   kills: number;
+  drop?: { item: string; name: string; quantity: number; byKills: number };
   samples: number;
   chance: number;
   estimateHours: number;
@@ -2474,8 +2476,8 @@ export interface WorldCombatTiming {
   /** Of all trials, those finishing by each deadline on the supplies at fight start. */
   suppliedByEstimate?: number;
   suppliedByLuck?: number;
-  /** Out of all trials, those finishing without a death or a shortage. */
-  uninterrupted: {
+  /** Out of all trials, those finishing without a death or a shortage. Absent on older saved results. */
+  uninterrupted?: {
     completed: number;
     byEstimate: number;
     byLuck: number;
@@ -2502,6 +2504,8 @@ export interface WorldCombatStock {
   chance: number;
   samples: number;
   kills?: number;
+  /** When set, replay until this many items drop, including copies later spent. */
+  drop?: PlanQuantity;
   covered: number;
   coveredWithRefills: number;
   prepared: number;

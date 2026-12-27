@@ -158,6 +158,29 @@ public partial class CombatDropTests
         Assert.Equal((long)engine.Tally.Used[rune], spent.For(rune).Gross);
         Assert.True(spent.For(rune).Net < spent.For(rune).Gross);
         Assert.True(spent.For(rune).Net >= engine.Tally.Used[rune] - engine.Tally.Drops[rune]);
+
+        // Count every rune looted, even those used to cast again before the final drop.
+        var goal = LootFight(Measured(setup), rune, 100, 197);
+        var check = CombatTiming.MeasureLoot(990, goal, 100, Luck.Default)!.Value;
+        var costs = new List<(double Full, double Need)>();
+        var seeds = new Random(2389);
+        for (int i = 0; i < check.Timing.Samples; i++)
+        {
+            double bank = 0, need = 0;
+            var actual = new CombatEngine(setup, seeds.Next(), 990);
+            actual.Run(f =>
+            {
+                need = Math.Max(need, f.Tally.Used.GetValueOrDefault(rune) - bank);
+                bank = f.Tally.Drops.GetValueOrDefault(rune);
+                return bank >= 100;
+            }, (long)CombatEngine.TicksPerHour * 5);
+            Assert.True(bank >= 100);
+            costs.Add((actual.Tally.Used[rune], need));
+        }
+        int rank = (int)Math.Ceiling((costs.Count + 1) * check.Timing.Chance) - 1;
+        var required = Assert.Single(check.Stock!.Items);
+        Assert.Equal((long)costs.Select(c => c.Need).Order().ElementAt(rank), required.Ready);
+        Assert.True(required.Ready < costs.Select(c => c.Full).Order().ElementAt(rank));
     }
 
     [GameDataFact]

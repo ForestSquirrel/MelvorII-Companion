@@ -1,5 +1,12 @@
 namespace Melvor.Calc;
 
+/// <summary>New combat drops count even if spent on a later attack.</summary>
+internal readonly record struct CombatDropTarget(string Item, int Quantity, int MaxStack)
+{
+    internal long MinimumKills => 1L + (Quantity - 1) / MaxStack;
+    internal bool Reached(CombatTally tally) => tally.Drops.GetValueOrDefault(Item) >= Quantity;
+}
+
 /// <summary>
 /// Minimum stock needed to make every payment on a single simulated path. A preserved
 /// attack still needs its full cost on hand. Only loot already in the bank can be used.
@@ -10,6 +17,7 @@ internal sealed class CombatSupplyTrace
     private readonly Dictionary<string, Need> _peak = new(StringComparer.Ordinal);
 
     internal long Ticks { get; set; }
+    internal long Kills { get; set; }
     internal bool Died { get; set; }
     internal Need For(string id) => _peak.GetValueOrDefault(id);
 
