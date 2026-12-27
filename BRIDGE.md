@@ -132,7 +132,14 @@ Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.me
 
 ### One Planner for goals and one-off questions
 
-**Planner** owns both the editable goal tabs and **Time, Guild & more**.
+**Plan** edits ordered goal tabs. **Journey** follows saves and expands
+goals into activities, gains, shared supplies and conditional decisions.
+**Explore** contains one-off questions, comparisons, the original report
+and Future bank. The bank slider stops at goal and shared preparation
+boundaries. It uses the original ledger for each part, including stock
+returned after a from-scratch goal. The slider never splices a live replay
+into a projection from an older save.
+
 A tab can group several targets. The UI sends all active targets in order
 in a single `sequence` and keeps tab IDs in the client. A one-off question
 uses the same job, result views and tracker without overwriting the list.
@@ -147,6 +154,21 @@ compost preference. Older Ranching choices use the saved pastures.
 The goal editor exposes those resolved choices. Changing a source at
 any depth sends the complete list again. A save update just reads
 Following, preserving counters for actions, sales, kills and drops.
+
+**Comparisons and save recaps**
+
+- `POST /api/world/preview` accepts a normal world plan request and
+  returns the same job status as `/api/world/plan`. Poll or cancel via
+  `GET` or `DELETE /api/world/preview/{id}`. Preview has its own job slot,
+  with no save observer or live tracker. Once the first job finishes, pass
+  `?baseline={id}` on the second POST to reuse that exact save. An expired
+  baseline or character change returns 400. Both searches start the full
+  request afresh. Only the explicit one-off run can replace Following.
+- `GET /api/world/track` can include `recap` with `at`, `offlineHours`
+  and a ledger of observed net changes between two unrestricted saves.
+  It records offline training or a gap of at least five minutes with
+  changes. It stays available through ordinary saves and goal handoffs
+  for this tracker. Dismissing a recap is local to the UI.
 
 **One result across views**
 

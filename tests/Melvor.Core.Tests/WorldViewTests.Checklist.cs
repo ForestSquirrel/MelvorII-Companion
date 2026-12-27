@@ -8,6 +8,34 @@ public partial class WorldViewTests
     private static WorldSequenceGoalDto Note(string? text) => new("note", Text: text);
 
     [GameDataFact]
+    public void Comparing_two_routes_keeps_the_same_starting_save_and_the_live_checklist()
+    {
+        using var saves = new SequenceSaves();
+        var live = saves.View;
+        var req = new WorldPlanRequestDto("sequence", Sequence: [Note("Switch tools"), Have(Coal, 50)]);
+        var plan = Wait(live, live.Start(req));
+        var first = saves.Seen(0, 1);
+        var preview = new WorldView(live);
+        var job = preview.StartPreview(req);
+        var baseline = Wait(preview, job);
+        Assert.False(baseline.Tracking);
+        Assert.Null(baseline.TrackingId);
+        saves.Load(1, 95, 55, 1015, 40);
+        var updated = saves.Seen(1, 1);
+        Assert.Equal(plan.TrackingId, updated.TrackingId);
+        Assert.Equal(first.NoteId, updated.NoteId);
+        Assert.Equal(1, updated.Recap!.Changes.Hours);
+        Assert.Contains(updated.Recap.Changes.Materials, x => x.Item.Id == Coal && x.Change == 15);
+        Assert.Contains(updated.Recap.Changes.Skills, x => x.FromLevel == 94 && x.ToLevel == 95);
+        var alternative = Wait(preview, preview.StartPreview(req with { FreeInputs = true }, job.JobId));
+        Assert.False(alternative.Tracking);
+        Assert.Equal(baseline.SnapshotTime, alternative.SnapshotTime);
+        Assert.Throws<InvalidOperationException>(() => preview.StartPreview(req, job.JobId));
+        Assert.Equal(updated, live.Track());
+        Assert.False(preview.Track().Tracking);
+    }
+
+    [GameDataFact]
     public void Checklist_lines_are_untimed_and_each_click_can_advance_only_its_own_line()
     {
         using var saves = new SequenceSaves();

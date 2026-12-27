@@ -1,3 +1,4 @@
+import type { QuickQuestion } from "./NextStepsScreen";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
 import type { CalcSkill } from "../api/types";
@@ -187,15 +188,40 @@ function LayoutOptions() {
 // ---- add a goal ---------------------------------------------------------------------------------------------------
 
 /** "+ Add goal ▾": a new tab with one goal of the kind picked; with `tab`, a new target in that tab instead. */
+const quickGoals: [QuickQuestion, string][] = [
+  ["advance", "Make the most of my time"], ["skilltask", "Skilling Guild task"], ["task", "Combat Guild task"],
+  ["pets", "Unlock a pet"], ["drops", "Find a combat drop"], ["slayer", "Slayer assignments"], ["sell", "Sell bank items"],
+];
+
+export function GoalChoices({ skills, tab, ask, close }: {
+  skills: CalcSkill[]; tab?: string; ask?: (mode: QuickQuestion) => void; close?: () => void;
+}) {
+  const options = GOAL_KINDS.map(([kind, text]) => <button key={kind} type="button" className="planner-pop-item" aria-label={text}
+    data-help="planner.add" disabled={!skills.length && (kind === "action" || kind === "level")} onClick={() => {
+      close?.();
+      const goal = newGoal(kind, skills);
+      if (tab) addTargets(tab, [goal]);
+      else addGoalTab([goal]);
+      if (!worldGoal(goal)) openTargetEditor(goal.id);
+    }}>{text}</button>);
+  if (!ask) return options;
+  return <div className="journey-goals">
+    <div><h3>Add to your plan</h3>{options}</div>
+    <div><h3>One-off questions</h3>{quickGoals.map(([mode, label]) =>
+      <button key={mode} type="button" className="planner-pop-item" aria-label={label} data-help="planner.question"
+        onClick={() => { close?.(); ask(mode); }}>{label}</button>)}</div>
+  </div>;
+}
+
 export function AddGoalMenu({
-  skills,
+  skills, ask,
   label = "+ Add goal ▾",
   className = "btn btn--primary",
   tab,
   align = "right",
   "data-help": help,
 }: {
-  skills: CalcSkill[];
+  skills: CalcSkill[]; ask?: (mode: QuickQuestion) => void;
   label?: ReactNode;
   className?: string;
   tab?: string;
@@ -203,26 +229,8 @@ export function AddGoalMenu({
   "data-help": string;
 }) {
   return (
-    <Popover label={label} className={className} align={align} data-help={help}>
-      {(close) =>
-        GOAL_KINDS.map(([kind, text]) => (
-          <button
-            key={kind}
-            type="button"
-            className="planner-pop-item"
-            disabled={!skills.length && (kind === "action" || kind === "level")}
-            onClick={() => {
-              close();
-              const g = newGoal(kind, skills);
-              if (tab) addTargets(tab, [g]);
-              else addGoalTab([g]);
-              if (!worldGoal(g)) openTargetEditor(g.id);
-            }}
-          >
-            {text}
-          </button>
-        ))
-      }
+    <Popover label={label} className={className} align={align} data-help={help} panelClass={ask ? "journey-picker" : undefined}>
+      {close => <GoalChoices skills={skills} ask={ask} tab={tab} close={close} />}
     </Popover>
   );
 }

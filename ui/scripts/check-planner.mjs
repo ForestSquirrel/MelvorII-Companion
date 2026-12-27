@@ -127,4 +127,20 @@ for (const status of ["waiting for sale", "waiting for source"]) {
   assert.equal(waiting.active.ledger, undefined);
   assert.equal(timeOf(waiting.parts), undefined);
 }
-console.log("Planner request, migration, shared supplies, alternatives, replay and tree checks passed");
+
+// A projection must keep the original run intact as live rows are replaced.
+const { forecastAt, previewDelta, withoutSupplyCombat } = await load("screens/plannerForecast.ts");
+assert.deepEqual([0, 1, 2, 3, 4].map(n => forecastAt(remaining.parts, n).items[0].end), [0, 7, 4, 0, 0]);
+assert.equal(forecastAt(remaining.parts, 2).hours, 3);
+assert.equal(forecastAt(remaining.parts, 2).skills[0].xpGained, 3);
+const capped = { ...mat(4, 20, 1, 0, 5), change: 2 };
+const checkpoint = forecastAt([{ index: 0, quote: part(1, capped) }], 1).items[0];
+assert.deepEqual([checkpoint.start, checkpoint.end], [9, 11]);
+assert.equal(forecastAt([{ index: 0, quote: {} }], 1).incomplete, true);
+const quote = { reached: true, snapshotTime: "start", mode: "sequence", bestHours: 3 };
+assert.equal(previewDelta(quote, { ...quote, bestHours: 2 }), 1);
+assert.equal(previewDelta({ ...quote, mode: "advance" }, { ...quote, mode: "advance", bestHours: 4 }), 1);
+assert.equal(previewDelta(quote, { ...quote, snapshotTime: "different" }), undefined);
+assert.equal(previewDelta(quote, { ...quote, reached: false }), undefined);
+assert.equal(withoutSupplyCombat({ ...req, bestLoadout: ["cow"] }).bestLoadout, undefined);
+console.log("Planner requests, migration, shared supplies, alternatives, replay, tree, forecasts and comparisons passed");

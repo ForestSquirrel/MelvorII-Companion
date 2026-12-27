@@ -241,6 +241,7 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     double? TargetDrops = null, double? DropsDone = null)
 {
     public Guid? TrackingId { get; init; }
+    public WorldRecapDto? Recap { get; init; }
     public WorldRemainingDto? Remaining { get; init; }
     internal Lazy<WorldRemainingDto>? CurrentRoute { get; init; }
     public WorldLevelChoiceDto? LevelChoice { get; init; }
@@ -295,6 +296,7 @@ internal sealed partial class WorldView
         public IReadOnlyDictionary<string, long>? Reserve { get; init; }
         public IReadOnlyDictionary<string, Flow>? SetAside { get; init; }
         public DateTime Seen { get; set; } = start;
+        public WorldSnapshot? PreviousSave { get; set; }
         public bool Observing { get; set; }
         public WorldTrackDto Status { get; set; } = null!;
     }
@@ -494,9 +496,10 @@ internal sealed partial class WorldView
         return req with { Whitelist = free, Blacklist = excluded };
     }
 
-    public JobStatusDto<WorldPlanResultDto> Start(WorldPlanRequestDto req)
+    public JobStatusDto<WorldPlanResultDto> Start(WorldPlanRequestDto req) => Start(req, Current);
+
+    private JobStatusDto<WorldPlanResultDto> Start(WorldPlanRequestDto req, SaveFile save)
     {
-        var save = Current;
         if (string.IsNullOrWhiteSpace(req.Mode)) throw new InvalidOperationException("Choose a planning mode.");
         req = CheckLists(req) with { Prices = new WorldPrices(planner.Money, calc.Snapshot(save)) };
         var world = Now(save, req.ProtectLocked, req.Keep);
@@ -1309,11 +1312,13 @@ internal sealed partial class WorldView
 
     private bool InstallTracking(TrackedPlan t, SaveFile save, CancellationToken cancel, TrackedPlan? expected = null)
     {
+        if (watcher is null) return false;
+        t.PreviousSave = calc.Snapshot(save);
         lock (_gate)
         {
             cancel.ThrowIfCancellationRequested();
             if (watcher?.Current?.Header.Uuid != t.Character || expected is not null && _tracked != expected) return false;
-            t.Status = t.Status with { TrackingId = expected?.Status.TrackingId ?? Guid.NewGuid() };
+            t.Status = t.Status with { TrackingId = expected?.Status.TrackingId ?? Guid.NewGuid(), Recap = expected?.Status.Recap };
             _tracked = t;
         }
         // A loadout search can take longer than the interval between saves.
@@ -1437,6 +1442,8 @@ internal sealed partial class WorldView
             // worker updates its private tracker or plans the following goal.
             TrackedPlan? next = null;
             WorldTrackDto? status = null;
+            WorldSnapshot? latest = null;
+            var recap = t.Status.Recap;
             if (save is not null)
             {
                 try
@@ -1445,6 +1452,8 @@ internal sealed partial class WorldView
                     var world = Available(full, t.SetAside);
                     if (world.Time > t.Seen)
                     {
+                        latest = calc.Snapshot(save);
+                        recap = SaveRecap(t.PreviousSave, latest) ?? recap;
                         int saves = t.Status.Saves + 1;
                         if (t is Tracked current && DiedInCombat(current, world))
                             status = Stopped(t.Status.Skill, t.Status.SkillName, full, saves, t.Status.DriftEntries,
@@ -1496,12 +1505,14 @@ internal sealed partial class WorldView
                 if (t != _tracked) return;
                 if (status is not null)
                 {
-                    t.Status = status with { TrackingId = t.Status.TrackingId };
+                    t.Status = status with { TrackingId = t.Status.TrackingId, Recap = recap };
+                    t.PreviousSave = latest;
                     t.Seen = save!.Header.UtcTimestamp;
                 }
                 if (next is not null)
                 {
-                    next.Status = next.Status with { TrackingId = t.Status.TrackingId };
+                    next.Status = next.Status with { TrackingId = t.Status.TrackingId, Recap = recap };
+                    next.PreviousSave = latest;
                     _tracked = t = next;
                 }
                 t.Observing = t.Status.Tracking && t.Status.Status != "complete" && !ReferenceEquals(watcher?.Current, save);

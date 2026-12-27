@@ -133,6 +133,10 @@ export const api = {
     request<SlayerStatus>("/api/combat/slayer", { method: "POST", body: JSON.stringify(body) }),
   combatSlayerStatus: (id: string) => request<SlayerStatus>(`/api/combat/slayer/${encodeURIComponent(id)}`),
   combatSlayerCancel: (id: string) => request<void>(`/api/combat/slayer/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  worldPreview: (req: WorldPlanRequest, baseline?: string) => request<JobStatus<WorldPlanResult>>(
+    "/api/world/preview" + (baseline ? "?baseline=" + encodeURIComponent(baseline) : ""), { method: "POST", body: JSON.stringify(req) }),
+  worldPreviewStatus: (id: string) => request<JobStatus<WorldPlanResult>>(`/api/world/preview/${encodeURIComponent(id)}`),
+  worldPreviewCancel: (id: string) => request<void>(`/api/world/preview/${encodeURIComponent(id)}`, { method: "DELETE" }),
   worldPlan: (req: WorldPlanRequest) => request<JobStatus<WorldPlanResult>>("/api/world/plan", { method: "POST", body: JSON.stringify(req) }),
   worldPlanStatus: (id: string) => request<JobStatus<WorldPlanResult>>(`/api/world/plan/${encodeURIComponent(id)}`),
   worldPlanCancel: (id: string) => request<void>(`/api/world/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),

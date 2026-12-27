@@ -114,15 +114,17 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired, second }:
 }
 
 /** More ways to build a question for the Planner's single job. */
-export function PlannerQuestions({ open, saveReadAt, initialTask, initialTraining, initialItems, onRun, onClose, onReset }: {
-  open: boolean; onReset: () => void;
+export type QuickQuestion = "advance" | "skilltask" | "pets" | "drops" | "slayer" | "sell" | "task";
+
+export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, initialTraining, initialItems, onRun, onClose, onReset }: {
+  initialMode?: QuickQuestion; open: boolean; onReset: () => void;
   saveReadAt?: string; initialTask?: GuildLink; initialTraining?: TrainingLink; initialItems?: PlanQuantity[];
   onRun: (request: WorldPlanRequest) => void; onClose: () => void;
 }) {
   const hostConnected = open;
   const [luck, setLuck] = useLuck();
   const skills = useFetch(hostConnected ? api.worldSkills : null, hostConnected ? `world-skills-${saveReadAt}` : "");
-  const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell">(initialTask?.mode ?? (initialItems?.length ? "item" : initialTraining ? "goal" : "advance"));
+  const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell">(initialTask?.mode ?? (initialMode === "pets" ? "skilltask" : initialMode) ?? (initialItems?.length ? "item" : initialTraining ? "goal" : "advance"));
   const [note, setNote] = useState("");
   const tab = mode === "skilltask" ? "task" : mode;
   const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
@@ -136,7 +138,7 @@ export function PlannerQuestions({ open, saveReadAt, initialTask, initialTrainin
   const wantsSkillTask = hostConnected && mode === "skilltask";
   const skillTasks = useFetch(wantsSkillTask ? api.worldSkillTasks : null, wantsSkillTask ? `world-skill-tasks-${saveReadAt}` : "");
   const skillTask = wantsSkillTask ? skillTasks.value?.find((t) => t.id === skillTaskId) : undefined;
-  const [guildFilter, setGuildFilter] = useState<ReturnType<typeof taskGroup>>("skilltask");
+  const [guildFilter, setGuildFilter] = useState<ReturnType<typeof taskGroup>>(initialMode === "pets" ? "pets" : "skilltask");
   const skillGroup = skillTask ? taskGroup(skillTask) : guildFilter;
   const guildGroup = mode === "task" ? "task" : skillGroup;
   const guildChoices = useMemo(() => skillTasks.value?.filter((t) => taskGroup(t) === skillGroup), [skillTasks.value, skillGroup]);
@@ -779,11 +781,11 @@ export function PlannerQuestions({ open, saveReadAt, initialTask, initialTrainin
 
 export function DropAdvice({ responses }: { responses: WorldResponse[] }) {
   return (
-    <ul className="next-list">
+    <ul className="journey-branches" data-help="next.trackedDrops">
       {responses.map((r, i) => (
         <li key={i}>
-          <strong>{r.activity}</strong> · {r.onReturn ? "On return, if" : "If"} {r.item} {r.dropped ? "drops" : "hasn't dropped"} by {hrs(r.byHours)},{" "}
-          {r.what}. <span className="planner-hint">({chance(r.chance)})</span>
+          <div className="planner-hint">{r.activity} · {r.onReturn ? "On return" : "By " + hrs(r.byHours)} · {chance(r.chance)}</div>
+          <strong>If {r.item} {r.dropped ? "drops" : "hasn’t dropped"}{r.onReturn && " by " + hrs(r.byHours)}</strong> → {r.what}
         </li>
       ))}
     </ul>
@@ -1855,7 +1857,8 @@ export function AltTable({ title, alts, empty, pet, link }: { title: string; alt
 }
 
 /** Ordered goals after the first level. */
-export function TrackCard({ track, onItems, onRefresh, instruction, other, onCurrent }: {
+export function TrackCard({ track, onItems, onRefresh, instruction, other, onCurrent, compact, fraction }: {
+  compact?: boolean; fraction?: number;
   track: WorldTrack; onItems: (targets: PlanQuantity[]) => void; onRefresh: () => void;
   onCurrent?: () => void;
   instruction?: WorldPlanResult["next"]; other?: boolean;
@@ -1934,7 +1937,7 @@ export function TrackCard({ track, onItems, onRefresh, instruction, other, onCur
       </div>
       <div className="next-do">
         <div className="next-do-k">{complete ? "Result" : "Do this next"}</div>
-        <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : needsSource ? track.why : "—")}</div>
+        <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : needsSource ? track.why : guide?.what ?? "—")}</div>
         {track.noteId && <>
           <button type="button" className="btn btn--primary btn--small" data-help="next.noteDone"
             disabled={marking} onClick={() => void markDone(track.noteId!)}>
@@ -1948,6 +1951,10 @@ export function TrackCard({ track, onItems, onRefresh, instruction, other, onCur
         {!complete && !track.noteId && !waiting && !needsSource && guide?.kind === "run" && (
           <div className="next-do-sub">About {hrs(guide.untilHours)}, until {guide.until}</div>
         )}
+        {compact && !complete && fraction != null && <div className="journey-focus-progress">
+          <progress className="journey-progress" aria-label="Current goal" max="1" value={fraction} />
+          <span>{Math.floor(fraction * 100)}%</span>
+        </div>}
         {!complete && track.combatRisk && <HealthReplay risk={track.combatRisk} following />}
         <div className="next-do-sub">
           {!complete && <>{status} · {track.status !== "ready to equip" && track.status !== "ready to set up" && track.planHours != null &&
@@ -1957,13 +1964,13 @@ export function TrackCard({ track, onItems, onRefresh, instruction, other, onCur
           {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
         </div>
       </div>
-      {!complete && track.saves > 0 && track.responses?.length ? (
+      {!compact && !complete && track.saves > 0 && track.responses?.length ? (
         <div data-help="next.trackedDrops">
           <div className="planner-hint">Watched drops from the latest save</div>
           <DropAdvice responses={track.responses} />
         </div>
       ) : null}
-      {track.interrupts.length > 0 ? (
+      {!compact && (track.interrupts.length > 0 ? (
         <ul className="next-list">
           {track.interrupts.map((i, k) => (
             <li key={k} className={`next-int next-int--${i.kind.toLowerCase()}`}>
@@ -1974,9 +1981,9 @@ export function TrackCard({ track, onItems, onRefresh, instruction, other, onCur
         </ul>
       ) : track.saves > 0 && !track.noteId && !needsSource && !work?.sale && !track.switched ? (
         <p className="planner-hint">The last save matched the plan.</p>
-      ) : null}
-      {track.why && !needsSource && <p className="planner-hint"><strong>{track.switched ? "Changed course" : "Kept the plan"}</strong> · {track.why}</p>}
-      {(list || work || goals || track.reservedBank || track.gold || track.shopping?.length || track.passive?.length ||
+      ) : null)}
+      {track.why && !needsSource && (!compact || track.switched) && <p className="planner-hint"><strong>{track.switched ? "Changed course" : "Kept the plan"}</strong> · {track.why}</p>}
+      {!compact && (list || work || goals || track.reservedBank || track.gold || track.shopping?.length || track.passive?.length ||
         track.slayer || track.combatTiming || track.combatStock || track.huntingStock || track.combatLoot || fight) ?
         <details className="wm-follow-details">
           <summary data-help="planner.followDetails">

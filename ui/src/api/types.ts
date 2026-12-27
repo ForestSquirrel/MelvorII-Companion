@@ -2597,6 +2597,7 @@ export interface WorldListProgress {
 
 export interface WorldTrack {
   trackingId?: string;
+  recap?: { at: string; offlineHours: number; changes: WorldLedger };
   remaining?: { ledger: WorldLedger; stretches: WorldStretch[]; moreSteps: boolean; next?: WorldNext };
   gold?: WorldGold;
   /** Only the active checklist line can be marked done. Its text is in next. */
