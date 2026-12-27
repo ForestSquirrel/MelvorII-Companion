@@ -943,7 +943,10 @@ public static class EventLoop
             // Opening, upgrading or buying an item never fires a skill's ItemGained statistic.
             // A refill of ammunition must never satisfy a goal to find those arrows.
             if (!fightSupply && Goal is ProductGoal { Gain: true, Work: null } p) Counter += r.Gives.GetValueOrDefault(p.Item) * uses;
-            var conversion = new Converted(r.Key, r.Name, item, uses) { FightSupply = fightSupply };
+            var conversion = new Converted(r.Key, r.Name, item, uses)
+            {
+                FightSupply = fightSupply, GoldSpent = r.Currencies.GetValueOrDefault(UnitCosts.Gold) * uses,
+            };
             // Training can share converted supplies across goals. Keep the
             // material quantities on the chosen run, including level goals.
             if (Production || Goal.Work is not null || r.Kind == PlanRecipe.Bury || Goal is WorldGoal.Xp && !_timingOnly)
@@ -1849,12 +1852,15 @@ public static class EventLoop
                     }
                     _gather = null;
                 }
+                double paid = 0;
                 if (e is DetourEnds)
                 {
                     // A study or Guild task can itself give XP. Never credit it at the start of a detour
                     // (a shorter horizon or an already reached goal would make the work free).
                     var before = S;
                     S = _pending!.Apply(S);
+                    // The purchase is applied here. An unfinished detour hasn't spent its price yet.
+                    paid = Value(before.Currencies, UnitCosts.Gold) - Value(S.Currencies, UnitCosts.Gold);
                     _foodPrices = [];
                     _pending = null;
                     _busyUntil = double.NaN;
@@ -1880,7 +1886,7 @@ public static class EventLoop
                 {
                     ReviewTraining = Row?.Training is not null,
                     Unlocks = KeyOf(lu.Skill) is { } lk ? UnlocksFor(lk, lu.Level) : [],
-                } : e;
+                } : e is DetourEnds buy && paid > 0 ? buy with { GoldSpent = paid } : e;
                 if (e is SlayerCompleted finished)
                 {
                     (S, ev) = WorldSlayer.Complete(S, Start, finished, O.Slayer, fightArea, (Goal as SlayerGoal)?.Master, SharedStats);

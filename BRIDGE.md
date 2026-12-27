@@ -947,6 +947,23 @@ in `passive`. The time and products of active suppliers are already in
 `stretches`. Gathering seeds may itself complete a stock target, as
 when Woodcutting produces enough logs before the next tree seed drops.
 
+### Gold in Next steps
+
+The optional `gold` object on a plan, list part or Following report
+gives the example wallet’s `start`, `earned`, `spent` and `end` in GP.
+It includes expected direct earnings, whole conversions and completed
+upgrades, herd purchases and repairs. A blocked order can show payments made before the block.
+An unfinished upgrade has no charge. The list total combines the selected
+parts and Following reports the active goal only.
+
+`method` and `gpPerHour` identify the best net Money making activity
+on the starting save. The same rate values replacement supplies across
+alternatives and list parts. `replacementHours` is the time to earn
+the GP spent at that rate. It does not change plan time or make an
+unaffordable purchase possible. The rate and replacement estimate
+are absent when there is no profitable method. A comparison can use
+prices even when the chosen route spends no GP.
+
 ### Shopping for Next steps
 
 The explicit source key `buy` has kind `outside`. For example,
@@ -976,7 +993,8 @@ about fight supplies, the plan keeps the original order and explains why.
 
 The optional `shopping` array uses the Planner’s `PlanShopping` format.
 Each row gives the item, quantity, and estimates of `unitHours` and
-`hours` from scratch when available. The route time and wallet exclude
+`hours` from scratch when available, including the time value of GP at
+the fixed Money making rate. The route time and wallet exclude
 the cost of outside items. Each `get` stretch for an outside item has
 an `outside` quantity. Totals cover only the chosen example and include
 the whole route even for a shortened Slayer timeline. In an ordered plan,

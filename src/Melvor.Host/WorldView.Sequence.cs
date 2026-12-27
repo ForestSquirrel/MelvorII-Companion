@@ -28,7 +28,7 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
             GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
             TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting, Enemy: Enemy, Enemies: Enemies, Measure: Measure, FastestXp: FastestXp,
             MinHit: MinHit, Style: Style, Stance: Stance, FightSupplies: FightSupplies ?? list.FightSupplies)
-            { PlotOrders = Resolved is null ? list.PlotOrders : Resolved.Plots };
+            { PlotOrders = Resolved is null ? list.PlotOrders : Resolved.Plots, Prices = list.Prices };
 }
 
 internal sealed partial class WorldView
@@ -244,7 +244,7 @@ internal sealed partial class WorldView
         if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
             return new(NoItemRun(w, req, true, [], "You already have enough."));
         bool isFight = req.Mode == "kills";
-        var rates = new WorldPlanRates(planner, req.RateSettings(), combatResupply: isFight && !req.FreeInputs, trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting };
+        var rates = new WorldPlanRates(planner, req.RateSettings(), combatResupply: isFight && !req.FreeInputs, trainingAt: req.TrainAt) { Sources = req.Sources, Hunting = req.Hunting, Prices = req.Prices };
         rates.OnSave(w);
         rates.Training.Cancellation = cancel;
         rates.Training.FreeInputs = req.FreeInputs;
@@ -394,7 +394,7 @@ internal sealed partial class WorldView
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
                 at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping,
                 i < orders.Count ? orders[i].Goals : null, r.LevelChoice, Combat: r.Combat, Quantity: step.Mode == "drops" ? r.Quantity : null,
-                Sources: goals[i].Resolved?.Overrides));
+                Sources: goals[i].Resolved?.Overrides, Gold: r.Gold));
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -451,7 +451,7 @@ internal sealed partial class WorldView
             Combat = null, Kills = null, Quantity = null,
             BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
             Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
-            LootForecast = loot, Parts = parts, Shopping = Shopping(parts),
+            LootForecast = loot, Parts = parts, Shopping = Shopping(parts), Gold = WorldGoldDto.Combine(parts),
             Passive = passive.Count > 0 ? passive : null,
         };
         return new(result, active, new(req, parts, index, legacy), conflict);

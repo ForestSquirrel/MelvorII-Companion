@@ -107,7 +107,6 @@ public static class ToolHost
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
         var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
-        var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Planner = planner };
         var world = new WorldView(lookups, watcher, calc, planner, mastery, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(settings.Path))!, "world-drift.jsonl"));
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null, assetName: o.UpdateAsset,
@@ -170,7 +169,7 @@ public static class ToolHost
         api.MapGet("/calc", () => calc.List());
         api.MapGet("/quests", () => quests.List());
         api.MapGet("/live", () => live.Get());
-        api.MapGet("/money", (CancellationToken cancel) => money.Get(cancel));
+        api.MapGet("/money", (CancellationToken cancel) => planner.Money.Get(cancel));
         api.MapGet("/food", () => food.Get());
         // The food list with the player's source list (Food → Sources); without one, the default list.
         api.MapPost("/food", (FoodRequestDto req) => food.Get(req.Sources, req.Groups));

@@ -296,7 +296,8 @@ internal sealed partial class WorldView
             ways, Alts(winner.Alternatives, best, "buy"), blocked,
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
             null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), false, Production: info, LootForecast: LootOutlook(s),
-            Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates));
+            Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates),
+            Gold: incomplete ? null : rates.Gold(timeline));
         if (!reached && !incomplete && goal is ProductGoal productGoal &&
             opts.Loop.Passive?.RepairShortfall(world, s.Best.End, productGoal.Item)?.StockTargets is { } targets)
             result = req.FromScratch
@@ -344,7 +345,7 @@ internal sealed partial class WorldView
         {
             BaselineHours = null, BestHours = routes.Hours, Tracking = following, Confidence = confidence,
             Next = NextOf(run, task.Info.Key, production: goal), Stretches = Stretches(run, task.Info.Key, production: goal),
-            Rollouts = samples, LootForecast = forecast, Shopping = Shopping(run, rates), Passive = Passive(run, rates),
+            Rollouts = samples, LootForecast = forecast, Shopping = Shopping(run, rates), Passive = Passive(run, rates), Gold = rates.Gold(run),
         };
     }
 

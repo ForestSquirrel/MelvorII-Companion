@@ -21,6 +21,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     internal WorldTraining Training { get; } = planner.Training(request.Loadout, request.ItemLists(), trainingAt);
     public PlanLists Lists => Training.Lists;
     public IReadOnlyDictionary<string, string>? Sources { get; init; }
+    internal WorldPrices? Prices { get; init; }
+    private LazyHours? _replacement;
+    internal IReadOnlyDictionary<string, double?> ReplacementHours => Prices is null ? UnitHours
+        : _replacement ??= new LazyHours(id => Prices.Hours(id, Training.Cancellation));
+    internal WorldGoldDto? Gold(WorldRun? run) => run is null ? null : Prices?.Report(run, Training.Cancellation);
     internal IReadOnlyDictionary<string, string>? Hunting { get; init; }
     internal bool MayShop => !request.FightSupplies || Sources?.Values.Contains(Planner.BuySource) == true;
     internal bool GetOutside(string item) => Sources?.GetValueOrDefault(item) == Planner.BuySource;

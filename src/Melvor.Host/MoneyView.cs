@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
@@ -21,9 +22,27 @@ internal sealed class MoneyView(Lookups lk)
     private sealed record Report(GoldComparison Comparison, Dictionary<(string Skill, string Id), Label> Labels,
         Dictionary<string, long> Prices);
 
+    // The Money screen and a plan can ask for the same report. Share completed
+    // work for that exact, immutable save, without retaining previous saves.
+    private sealed class Cache { public Report? Value; }
+    private readonly ConditionalWeakTable<WorldSnapshot, Cache> _cache = new();
+
+    private Report At(WorldSnapshot world, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var entry = _cache.GetOrCreateValue(world);
+        lock (entry)
+        {
+            cancel.ThrowIfCancellationRequested();
+            return entry.Value ??= Calculate(world, cancel);
+        }
+    }
+
+    internal GoldComparison Compare(WorldSnapshot world, CancellationToken cancel) => At(world, cancel).Comparison;
+
     public MoneyDto Get(CancellationToken cancel = default)
     {
-        var report = Calculate(Calc?.Live, cancel);
+        var report = Calc?.Live is { } world ? At(world, cancel) : Calculate(null, cancel);
         var rows = new List<MoneyRowDto>();
         foreach (var estimate in report.Comparison.Rows)
         {
@@ -98,9 +117,10 @@ internal sealed class MoneyView(Lookups lk)
             }
         }
 
-        IReadOnlyList<PlanRecipe> Recipes(string id) => rates is null
-            ? ItemRecipes.For(lk, id, state) : rates.Recipes(id, world!);
-        return new(WorldGold.Compare(rows, Price, Recipes, cancel), labels, prices);
+        IReadOnlyList<PlanRecipe> Recipes(string id) =>
+            id == PrayerRules.Points && world is not null && state is not null
+                ? ItemRecipes.Burials(data, world, state) : ItemRecipes.For(lk, id, state);
+        return new(WorldGold.Compare(rows, Price, Recipes, cancel, data.OfType("Item").Select(i => i.Id)), labels, prices);
     }
 
     private static Dictionary<string, double> Sum(IEnumerable<ItemRateDto> entries) =>

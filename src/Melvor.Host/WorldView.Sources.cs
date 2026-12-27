@@ -103,7 +103,7 @@ internal sealed partial class WorldView
         if (amounts.Count == 0) return null;
         return [.. planner.Quantities(amounts).Select(line =>
         {
-            double? unit = rates.UnitHours.GetValueOrDefault(line.Item.Id);
+            double? unit = rates.ReplacementHours.GetValueOrDefault(line.Item.Id);
             return new PlanShoppingDto(line.Item, line.Quantity, unit, line.Quantity * unit);
         })];
     }

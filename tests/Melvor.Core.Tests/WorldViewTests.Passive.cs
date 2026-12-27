@@ -754,6 +754,10 @@ public partial class WorldViewTests
         var herd = Assert.Single(plan.Passive!);
         Assert.Equal(1, herd.TaskProgress);
         Assert.Equal(144000, Assert.Single(herd.Supplies).Quantity);
+        Assert.Equal(144000, plan.Gold!.Spent);
+        Assert.Equal(0, plan.Gold.End);
+        Assert.Equal(0, plan.Gold.Earned);
+        Assert.Equal(plan.Gold, w.Track().Gold);
         Assert.Equal("ready to set up", saves.Seen(0).Status);
         saves.Load(1, FarmingPlotSave.Grown, animals: new(Cows: 5, Gold: 95999));
         var shortfall = saves.Seen(1);
@@ -766,6 +770,8 @@ public partial class WorldViewTests
         Assert.Equal(shortfall, w.Track());
         saves.Load(2, FarmingPlotSave.Grown, animals: new(Cows: 8, Gold: 24000));
         Assert.Equal("Buy 1 × Cow on Land 3", saves.Seen(2).Next);
+        Assert.Equal(24000, w.Track().Gold!.Spent);
+        Assert.Equal(plan.Gold.GpPerHour, w.Track().Gold!.GpPerHour);
         saves.Load(3, FarmingPlotSave.Grown, animals: new(Cows: 9));
         Assert.Contains("flag is still unset", saves.Seen(3).Next);
         Assert.Equal(9, w.Track().Production!.Guild!.LargestHerd);

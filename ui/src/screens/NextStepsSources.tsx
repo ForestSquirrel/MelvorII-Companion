@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { EnemySummary, PlanQuantity, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldGoalSources, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
+import type { EnemySummary, PlanQuantity, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldGoalSources, WorldGold, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
 import { IconPicker } from "../components/IconPicker";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { ItemPicker } from "../components/PlannerItemPicker";
@@ -343,6 +343,40 @@ export function PassiveReport({ lines, shared, duration, following, unit }: {
 
 /** Show the total for the displayed route, including the split by goal.
  * The live card has only the current goal's remaining list. */
+export function GoldReport({ gold, parts, following, duration }: {
+  gold?: WorldGold; parts?: WorldPart[]; following?: boolean; duration: (hours?: number) => string;
+}) {
+  if (!gold) return null;
+  const shared = parts?.filter(p => p.sharedFor).length ?? 0;
+  const amount = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  const transfers = (g: WorldGold) => [
+    g.earned > 0 && `${amount(g.earned)} earned`,
+    g.spent > 0 && `${amount(g.spent)} spent`,
+  ].filter(Boolean).join(" · ");
+  return (
+    <details className="next-level-list" data-help="next.gold">
+      <summary>
+        {following ? "GP for the active goal" : "GP on this route"} · {transfers(gold) || "Compare supply costs"}
+      </summary>
+      {(gold.spent > 0 || gold.earned > 0) && (
+        <p className="planner-hint">Estimated balance from {amount(gold.start)} to {amount(gold.end)} GP.</p>
+      )}
+      {parts && (
+        <ul>
+          {parts.map(({ gold: g }, i) => g && (g.spent > 0 || g.earned > 0)
+            ? <li key={i}>{orderLabel(i + 1, shared)} · {transfers(g)}</li> : null)}
+        </ul>
+      )}
+      {gold.method && gold.gpPerHour != null ? (
+        <p className="planner-hint">
+          At the start of this plan, the best rate after supplies was {formatNumber(Math.round(gold.gpPerHour))} GP/h with {gold.method}.
+          {gold.replacementHours != null && ` Replacing the GP spent would take about ${duration(gold.replacementHours)}. This estimate is separate from the plan time.`}
+        </p>
+      ) : <p className="planner-hint">No repeatable GP rate was available at the start of the plan.</p>}
+    </details>
+  );
+}
+
 export function ShoppingList({ lines, parts, following, duration }: {
   lines?: PlanShopping[]; parts?: WorldPart[]; following?: boolean; duration: (hours?: number) => string;
 }) {

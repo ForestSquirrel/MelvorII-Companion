@@ -113,8 +113,9 @@ internal sealed partial class WorldView
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var rates = new WorldPlanRates(planner, req.RateSettings() with { Loadout = loadout }, combatResupply: !req.FreeInputs)
             {
-                Sources = req.Sources,
+                Sources = req.Sources, Prices = req.Prices,
             };
+            rates.Training.Cancellation = cancel;
             var options = Options(rates, req, TimeSpan.FromSeconds(4));
             // The highest pet preset can take more than 20,000 assignments before any supply breaks.
             options = options with { Loop = options.Loop with
@@ -160,7 +161,7 @@ internal sealed partial class WorldView
                 NextOf(run, goal.Key, pet: task?.Info.Pet?.Name), [.. steps.Take(preview)], [], [], [], why, null, null, null,
                 w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, tracking, Slayer: plan, Production: info,
                 ReservedBank: Reserved(w), Sources: selected, Shopping: forecast.Incomplete ? null : Shopping(run, rates),
-                Passive: forecast.Incomplete ? null : Passive(run, rates));
+                Passive: forecast.Incomplete ? null : Passive(run, rates), Gold: forecast.Incomplete ? null : rates.Gold(run));
             return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null,
                 WithCombatRisk(result, w, options.Luck, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });

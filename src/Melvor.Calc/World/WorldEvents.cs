@@ -142,6 +142,7 @@ public sealed record ActionTaken(string Id, string Label, double Hours) : WorldE
 /// </summary>
 public sealed record Converted(string Id, string Label, string Item, double Uses) : WorldEvent
 {
+    internal double GoldSpent { get; init; }
     internal bool FightSupply { get; init; }
     public override EventKind Kind => EventKind.RateChange;
     public override int Order => 4;
@@ -160,6 +161,7 @@ public sealed record Converted(string Id, string Label, string Item, double Uses
 /// <summary>The detour an action needed is over (<paramref name="Id"/>: the action's): the player chooses again.</summary>
 public sealed record DetourEnds(string Id) : WorldEvent
 {
+    internal double GoldSpent { get; init; }
     public override EventKind Kind => EventKind.Decision;
     public override int Order => 4;
     public override string Key => "detour|" + Id;

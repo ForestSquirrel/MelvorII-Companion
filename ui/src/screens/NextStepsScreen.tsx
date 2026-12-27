@@ -14,7 +14,7 @@ import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { newGoalId } from "../data/planStore";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
-import { AppliedSources, LootEnemies, PassiveReport, ShoppingList, SourceChoices, type GoalSourceChoice } from "./NextStepsSources";
+import { AppliedSources, GoldReport, LootEnemies, PassiveReport, ShoppingList, SourceChoices, type GoalSourceChoice } from "./NextStepsSources";
 import { ChecklistInput, FightSupplyChoice, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
@@ -1349,6 +1349,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
             {skillTask?.herdSize ? "Plan building materials" : "Plan missing supplies"}
           </button>
         ) : null}
+        <GoldReport gold={result.gold} parts={result.parts} duration={hrs} />
         <ShoppingList lines={result.shopping} parts={result.parts} duration={hrs} />
         <PassiveReport lines={result.passive} shared={shared} duration={hrs} unit={skillTask?.unit} />
         <SkillFood stretches={result.stretches} />
@@ -1844,6 +1845,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
         </button>
       </div>
       <ReservedStock stock={track.reservedBank} />
+      <GoldReport gold={track.gold} duration={hrs} following />
       <ShoppingList lines={track.shopping} duration={hrs} following />
       <PassiveReport lines={track.passive} shared={shared} duration={hrs} unit={track.production?.guild?.unit} following />
       {list && (

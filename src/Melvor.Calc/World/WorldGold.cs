@@ -26,6 +26,23 @@ public sealed record GoldComparison(IReadOnlyList<GoldEstimate> Rows, GoldEstima
         ? CurrencyHours.Gold(gp, $"{Best.Row.Name} ({gp:N0} GP/h including supplies)") : null;
 }
 
+/// <summary>Actual GP on the example route, including the income that can mask a purchase in a net balance.</summary>
+public readonly record struct GoldFlow(double Start, double Earned, double Spent, double End)
+{
+    public static GoldFlow Of(WorldRun run)
+    {
+        double before = run.Start.Currencies.GetValueOrDefault(UnitCosts.Gold).Value;
+        double after = run.End.Currencies.GetValueOrDefault(UnitCosts.Gold).Value;
+        double paid = run.Events.Sum(e => e.Event switch
+        {
+            Converted c => c.GoldSpent,
+            DetourEnds upgrade => upgrade.GoldSpent,
+            _ => e.Supply?.Currencies.GetValueOrDefault(UnitCosts.Gold) ?? 0,
+        });
+        return new(before, Math.Max(0, after - before + paid), paid, after);
+    }
+}
+
 /// <summary>GP selling prices and repeatable earning rates at one snapshot. No bank or wallet is changed.</summary>
 public static class WorldGold
 {
@@ -54,7 +71,7 @@ public static class WorldGold
     /// loss-making purchase and miss a slower profitable route. Keep work and fees separate throughout.
     /// </summary>
     public static GoldComparison Compare(IEnumerable<PlanRow> rows, Func<string, long> sell,
-        Func<string, IReadOnlyList<PlanRecipe>> recipes, CancellationToken cancel = default)
+        Func<string, IReadOnlyList<PlanRecipe>> recipes, CancellationToken cancel = default, IEnumerable<string>? priceItems = null)
     {
         var methods = new List<GoldEstimate>();
         var sources = new List<Source>();
@@ -80,6 +97,10 @@ public static class WorldGold
             Add(new(outputs, row.Costs, new(1, 0)));
         }
 
+        // A plan may also spend an ingredient none of the income methods need.
+        if (priceItems is not null)
+            foreach (var id in priceItems)
+                if (id != UnitCosts.Gold && needs.Add(id)) queue.Enqueue(id);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         while (queue.TryDequeue(out var id))
         {
@@ -116,7 +137,7 @@ public static class WorldGold
             if (Math.Abs(rate - trial) <= 1e-10 * rate || pass == 31)
             {
                 units[UnitCosts.Gold] = 1 / rate;
-                foreach (var (item, path) in prices) units[item] = path.Cost.Value(rate) / rate;
+                foreach (var (item, path) in prices) units[item] = path.Cost.Hours + path.Cost.Gold / rate;
                 break;
             }
             trial = rate;

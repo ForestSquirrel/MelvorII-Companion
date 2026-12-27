@@ -2280,8 +2280,20 @@ export interface WorldLevelChoice {
   rows: Record<string, string>;
 }
 
+/** GP on the example route. The replacement estimate is separate from route time. */
+export interface WorldGold {
+  start: number;
+  earned: number;
+  spent: number;
+  end: number;
+  method?: string;
+  gpPerHour?: number;
+  replacementHours?: number;
+}
+
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  gold?: WorldGold;
   /** Changes to the plan’s default item sources for this goal. */
   sources?: Record<string, WorldItemSource>;
   /** Enemy measure and restrictions, or the number of new combat drops requested. */
@@ -2569,6 +2581,7 @@ export interface WorldPassive {
 }
 
 export interface WorldPlanResult {
+  gold?: WorldGold;
   levelChoice?: WorldLevelChoice;
   /** Bank targets include stock the plan must leave behind. */
   stockTargets?: PlanQuantity[];
@@ -2655,6 +2668,7 @@ export interface WorldListProgress {
 }
 
 export interface WorldTrack {
+  gold?: WorldGold;
   /** Only the active checklist line can be marked done. Its text is in next. */
   noteId?: string;
   levelChoice?: WorldLevelChoice;

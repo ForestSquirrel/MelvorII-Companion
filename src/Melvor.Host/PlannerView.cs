@@ -172,6 +172,9 @@ public sealed record PlanTaskDto(string TaskId, string Name, ObjectRefDto Skill,
 internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, ItemView items, SimView sim, MasteryView mastery, CombatView combat)
 {
     private readonly JobSlot<JobStatusDto<PlanResultDto>> _job = new();
+    private MoneyView? _money;
+    internal MoneyView Money => LazyInitializer.EnsureInitialized(ref _money,
+        () => new MoneyView(lk) { Calc = calc, Combat = combat, Planner = this });
 
     /// <summary>Goal key of merged mode's shared-item goals (<see cref="PlanMerge"/>): they belong to no goal tab.</summary>
     public const string SharedTab = "shared";
