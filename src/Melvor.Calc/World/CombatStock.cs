@@ -9,7 +9,7 @@ public sealed record CombatStockLine(string Item, bool Equip, long Available, lo
 /// <summary>Prepare for a known number of kills at the goal's chosen chance of having enough supplies.</summary>
 public sealed record KillSupplies(LuckLevel Luck, CancellationToken Cancellation = default)
 {
-    /// <summary>Defer checks for fully stocked alternatives during a shopping comparison.</summary>
+    /// <summary>Defer checks for alternatives with enough stock for the expected spend.</summary>
     public bool Preview { get; init; }
 }
 
@@ -101,7 +101,9 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
         for (int i = 0; i < n; i++)
         {
             cancel.ThrowIfCancellationRequested();
-            if (left <= 0) return null;
+            // Each remaining kill needs at least one combat event.
+            // Avoid burning the whole budget on an impossible sample.
+            if (left <= 0 || window.Kills > left / (n - i)) return null;
             var engine = new CombatEngine(setup, seeds.Next(), hp);
             trials[i] = engine.RunForSupplies(window.Ticks, left, cancel, window.Kills);
             left -= engine.Tally.Events;

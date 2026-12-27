@@ -650,6 +650,7 @@ public static class HorizonSearch
         private SearchStep.Run? _run;
         private string _offer = "";
         public IActivityPolicy Fallback => fallback;
+        public bool UseOnlyAvailablePrayer => fallback.UseOnlyAvailablePrayer;
         public IReadOnlyList<SearchStep> PendingSteps => [.. steps.Skip(_point + 1)];
         public Choice? Captured { get; private set; }
         /// <summary>Run hours of each decision point met, in order.</summary>

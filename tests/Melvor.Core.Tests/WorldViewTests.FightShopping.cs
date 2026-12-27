@@ -162,7 +162,12 @@ public partial class WorldViewTests
     }
 
     [GameDataFact]
-    public void Kill_shopping_loads_enough_for_the_whole_fight_and_updates_on_each_save()
+    public void Kill_shopping_loads_enough_for_the_whole_fight_and_updates_on_each_save() => CheckKillSupplies(true);
+
+    [GameDataFact]
+    public void Kill_crafting_shows_the_work_and_replans_with_locked_ammo_on_each_save() => CheckKillSupplies(false);
+
+    private static void CheckKillSupplies(bool shopping)
     {
         const string enemy = "MelvorBase:RedSlime";
         var character = Guid.NewGuid();
@@ -192,13 +197,54 @@ public partial class WorldViewTests
             Load(0, 4, 10);
             var (w, _) = Setup(out _, source: watch);
             var req = new WorldPlanRequestDto("kills", Enemy: enemy, Kills: 50, Loadout: new("none"),
-                ProtectLocked: true, FightSupplies: false);
+                ProtectLocked: true, FightSupplies: !shopping);
             var plan = Wait(w, w.Start(req));
             Assert.True(plan.Tracking && plan.Reached, plan.OutOfReach);
             var check = Assert.IsType<WorldCombatStockDto>(plan.CombatStock);
             var ammo = Assert.Single(check.Items);
             Assert.Equal(50, check.Kills);
             Assert.True(ammo.Ready > ammo.WithRefills && ammo.WithRefills > 51);
+            if (!shopping)
+            {
+                Assert.Null(plan.Shopping);
+                Assert.Equal(51, ammo.PlanStart);
+                Assert.InRange(ammo.Available, ammo.Ready, ammo.Ready + 3);
+                Assert.True(check.Covered >= check.Samples * check.Chance);
+                Assert.Empty(check.Targets);
+                var prep = plan.Stretches.TakeWhile(s => s.Fight is null).ToList();
+                Assert.NotEmpty(prep);
+                Assert.All(prep, s =>
+                {
+                    Assert.True(s.Production is { Main: false, Actions: > 0 });
+                    Assert.Equal(Math.Round(s.Production.Actions), s.Production.Actions, 8);
+                });
+                var crafted = Assert.Single(prep, s => s.RowId == ListArrow).Production!;
+                Assert.Equal(ammo.Available - 51, Assert.Single(crafted.Products, q => q.Item.Id == ListArrow).Quantity);
+                Assert.Equal(prep.Sum(s => s.To - s.From), plan.Stretches.Last().From, 8);
+                Assert.Equal(plan.BestHours, w.Track().PlanHours);
+                Assert.Equal(plan.Next!.What, w.Track().Next);
+                Assert.Null(w.Track().CombatStock);
+
+                Load(1, 200, 10);
+                var full = GroupReport(w, 1);
+                Assert.Equal(4, full.ReservedBank![ListArrow]);
+                Assert.Equal(247, Assert.Single(full.CombatStock!.Items).Available);
+                Assert.Equal(50, full.CombatStock.Kills);
+                Assert.Equal(plan.BestHours!.Value - prep.Sum(s => s.To - s.From), full.PlanHours!.Value, 7);
+
+                Load(2, 4, 20);
+                var low = GroupReport(w, 2);
+                Assert.Equal(10, low.KillsDone);
+                Assert.Null(low.Shopping);
+                Assert.Null(low.CombatStock);
+                Assert.True(low.PlanHours > full.PlanHours);
+                Assert.NotEqual(full.Next, low.Next);
+                Load(3, 200, 20);
+                var back = GroupReport(w, 3);
+                Assert.Equal(40, back.CombatStock!.Kills);
+                Assert.True(back.PlanHours < full.PlanHours);
+                return;
+            }
             var order = Assert.Single(plan.Shopping!);
             Assert.Equal(ListArrow, order.Item.Id);
             Assert.Equal(ammo.Ready - 51, order.Quantity);
@@ -267,5 +313,31 @@ public partial class WorldViewTests
         Assert.True(exempt.Reached, exempt.OutOfReach);
         Assert.Null(exempt.Shopping);
         Assert.Null(exempt.CombatStock);
+    }
+
+    [GameDataFact]
+    public void Kill_choices_charge_for_the_extra_stock_even_when_another_enemy_wins()
+    {
+        const string slime = "MelvorBase:RedSlime", cow = "MelvorBase:MagicCow";
+        var save = ListSave(99, combat: new Dictionary<string, byte[]>
+        {
+            ["Equipment"] = SavedBow(95),
+            ["Player"] = FormatTests.Region(p => { p.Write(4); p.Write(990); }),
+        });
+        using var watch = SyntheticPlanner(out _, save);
+        var (w, _) = Setup(out _, source: watch);
+        var req = new WorldPlanRequestDto("kills", Enemy: slime, Kills: 50, Loadout: new("none"));
+        var single = Wait(w, w.Start(req));
+        Assert.True(single.Reached, single.OutOfReach);
+        var ammo = Assert.Single(single.CombatStock!.Items);
+        Assert.True(ammo.Ready > 95 && ammo.Available >= ammo.Ready);
+        Assert.True(single.Stretches.Last().From > 0);
+        var either = Wait(w, w.Start(req with { Enemy = null, Enemies = [slime, cow], Kills = null, Count = 50 }));
+        Assert.True(either.Reached, either.OutOfReach);
+        Assert.Equal(WorldCombat.EnemyPrefix + cow, Assert.Single(either.Stretches).RowId);
+        Assert.True(either.BestHours < single.BestHours);
+        var other = either.BestWays.First(a => a.Id == WorldCombat.EnemyPrefix + slime);
+        Assert.Equal(single.BestHours!.Value, other.Hours!.Value, 8);
+        Assert.Equal(single.BestHours.Value - either.BestHours!.Value, other.VsPlanHours!.Value, 8);
     }
 }

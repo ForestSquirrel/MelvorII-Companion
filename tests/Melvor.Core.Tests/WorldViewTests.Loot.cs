@@ -203,8 +203,11 @@ public partial class WorldViewTests
         {
             Load(0, 4);
             var (w, _) = Setup(out _, source: watch);
+            // The chosen recipe needs a blocked ingredient. Verify the
+            // warning and the manual top-up when we cannot make a batch.
             var request = new WorldPlanRequestDto("kills", Enemy: "MelvorBase:RedSlime", Kills: 50, Loadout: new("none"),
-                ProtectLocked: true, Luck: "VerySafe");
+                ProtectLocked: true, Luck: "VerySafe", Sources: Via(arrow, WorldSources.Row("fletching", arrow)),
+                Blacklist: ["MelvorBase:IronArrowtips"]);
             var plan = Wait(w, w.Start(request));
             Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
             var check = Assert.IsType<WorldCombatStockDto>(plan.CombatStock);

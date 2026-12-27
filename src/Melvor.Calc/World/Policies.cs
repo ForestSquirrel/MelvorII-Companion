@@ -51,6 +51,9 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
 /// </summary>
 public interface IActivityPolicy
 {
+    /// <summary>Switch off prayers at the wallet limit instead of acquiring more points.</summary>
+    bool UseOnlyAvailablePrayer => false;
+
     /// <summary>The row to run, or null for none.</summary>
     PlanRow? Choose(Choice choice);
 

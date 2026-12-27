@@ -503,7 +503,8 @@ public static class EventLoop
         private IReadOnlyList<PlanFood>? _foods;
         // A named recipe may depend on several other crafts. Give these goals
         // the Planner's eight tiers without widening every training rollout.
-        private bool Production => _order is not null || _guild is not null ||
+        private bool GatherKills => O.KillSupplies is not null && O.FightShopping is null && O.HasSuppliers;
+        private bool Production => _order is not null || _guild is not null || GatherKills ||
             Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet;
         private bool DeepSupplies => Production || Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true };
         private int SupplyDepth => DeepSupplies ? 8 : 4;
@@ -514,7 +515,7 @@ public static class EventLoop
         private LoopOptions? _wholeTiming;
         private LoopOptions WholeTiming => _wholeTiming ??= _options with { WholeActions = true };
         private LoopOptions Timing(PlanRow? row) =>
-            !O.WholeActions && row?.Skill is not null && _training ? WholeTiming : O;
+            !O.WholeActions && row?.Skill is not null && (_training || GatherKills) ? WholeTiming : O;
 
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
         // A fight with prayers off cannot advance any of these counters. Only its
@@ -1695,7 +1696,8 @@ public static class EventLoop
             var want = Policy.Choose(c);
             if (want is null && !_timingOnly && c.WholeActions && c.Gather is not null && Goal is WorldGoal.Xp { Work: null })
                 _unavailableIngredients = UnavailableIngredients(c);
-            Row = Goal is ProductGoal { Recipe: not null } product ? Produce(product) : Supply(want);
+            Row = Goal is ProductGoal { Recipe: not null } product ? Produce(product)
+                : GatherKills && want is { EnemyId: not null } ? SupplyKills(want) : Supply(want);
             _supplying = _gather is null ? null : want;
             if (O.FightShopping is { } shopping && Row is { EnemyId: not null } row && KillStock(row) is { } check &&
                 check.Covered < check.Samples * check.Chance)
@@ -2066,6 +2068,33 @@ public static class EventLoop
             T += hours;
         }
 
+        // A fixed kill count can include supplies that the first attack
+        // alone would never request. Run the same whole-batch work as a
+        // stock goal. Keep the fight as the consumer for the next choice.
+        private PlanRow? SupplyKills(PlanRow fight)
+        {
+            if (KillStock(fight) is { } check && check.Covered < check.Samples * check.Chance)
+                foreach (var line in check.Items)
+                {
+                    string item = line.Item;
+                    if (item == PrayerRules.Points && Policy.UseOnlyAvailablePrayer) continue;
+                    double missing = line.Ready - Math.Max(0, S.Stock(item));
+                    if (missing <= 1e-9) continue;
+
+                    // An optional margin must not block a playable fight or
+                    // spend one of its other supplies to make the first.
+                    var prices = new Prices { Checks = check.Items.Count > 1 ? [] : null, FirstAvailable = true };
+                    if (UnitHours(item, prices, item == PrayerRules.Points && CanFundPrayers, quantity: missing) is null ||
+                        prices.Checks?.Any(c => c.Item != item && check.Items.Any(s => s.Item == c.Item)) == true) continue;
+
+                    var order = new PlanRow(fight.RowId, fight.Name, true, 0, 0, 0, Empty,
+                        new Dictionary<string, double> { [item] = line.Ready });
+                    var next = Supply(order, 1);
+                    if (!ReferenceEquals(next, order)) return next;
+                }
+            return Supply(fight);
+        }
+
         // A kill goal has a known end. Prepare only up to the next
         // assignment or horizon. Do not spend or draw from protected
         // stock, or turn a fractional replay into another full fight.
@@ -2075,6 +2104,8 @@ public static class EventLoop
                 Goal is not WorldGoal.Combat { Target: { Measure: "kills", Dungeon: null } } goal ||
                 row.FightProgressPerHour != row.ActionsPerHour || !(row.ActionsPerHour > 0)) return null;
             double hours = Math.Min(O.HorizonHours - T, WorldSlayer.Next(S, row, Goal, O, PhaseFor(row)));
+            if (Policy.UseOnlyAvailablePrayer && row.Prayer.SpentPerHour > 0)
+                hours = Math.Min(hours, S.Stock(PrayerRules.Points) / row.Prayer.SpentPerHour);
             double kills = Math.Min(goal.Target.Need - Counter, hours * row.ActionsPerHour);
             return CombatStock.ForKills(S, row, kills, _isFree, order);
         }

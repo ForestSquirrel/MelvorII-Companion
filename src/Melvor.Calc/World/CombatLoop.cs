@@ -76,6 +76,7 @@ public static class CombatLoop
             });
         }
 
+        public bool UseOnlyAvailablePrayer => wallet;
         public IActivityPolicy Branch() => new LimitPrayers(fallback.Branch(), wallet);
     }
 

@@ -1061,20 +1061,29 @@ is a specific in-game purchase that costs currency or ingredients.
 By default `fightSupplies` is true. The plan makes or gathers missing
 combat supplies. Set it to false to put missing consumables on the shopping
 list for any fight, including a fight that supplies a skilling activity.
-The plan spends available stock first, respecting `protectLocked` and
-`keep`. It orders whole copies and carries leftovers forward. For a
-non-dungeon kill count, including a choice of eligible enemies or a
-single Guild task, the order checks the selected chance of having
-all supplies together. Prepare for uninterrupted combat through the
-remaining kills or the end of the current assignment. The smaller
-ammunition amount with manual reloads stays optional. The fight uses
-expected quantities and keeps the remaining stock for later goals.
+The plan uses available stock first, respecting `protectLocked` and
+`keep`. For a non-dungeon kill count, including a choice of eligible
+enemies or a single Guild task, it checks the selected chance of having
+all supplies together through the remaining kills or the end of the
+current assignment. The smaller amount of ammo with manual reloads
+stays optional. The fight spends expected quantities and keeps the
+remaining stock for later goals.
+
+With `fightSupplies` enabled, the times for each tested fight include
+gathering and crafting the extra stock. These steps show whole actions,
+inputs and products in `stretches[].production`. Chosen item sources
+still apply. If the calculator cannot find an independent supply route
+for a safety margin it can still show a playable fight, its lower
+coverage and the shortfall. Prayer Points can come from burning or
+burial. The wallet-only alternative switches prayers off when the
+points run out. With supplies disabled, shopping orders whole items
+outside the plan and adds no time. It cannot buy Prayer Points.
+
 Paired objectives, other measures, drops and estimates with an incomplete
-stock check continue to order for expected use on the example route.
-This covers food, ammo, runes and other consumables. It excludes Prayer
-Points and items on the free or banned lists. `freeInputs` bypasses
-restocking. A skilling row that spends the same item still follows the
-usual source rules. Observed save replay never creates a purchase.
+stock check continue to budget for expected use on the example route.
+Both modes respect free and banned items. `freeInputs` bypasses
+restocking. A skilling row that spends the same item follows the usual
+source rules. Observed save replay never creates a purchase.
 
 A `sequence` goal can override the plan setting. For example,
 `{"mode":"sequence","fightSupplies":false,"sequence":[{"mode":"drops","item":"MelvorBase:Bone","quantity":50},{"mode":"kills","enemy":"MelvorBase:Golbin","count":20,"fightSupplies":true}]}`
@@ -1276,7 +1285,7 @@ The check restarts immediately after death with intact gear.
 The stock check uses 16–256 complete trials. Allow up to 2,400,000
 events for a known kill count and 600,000 for a duration. Missing HP,
 no paid inputs or exceeding the event budget omits the check.
-Kill goals use the same check for shopping. The estimate of combat
+Kill goals use the same check to gather or order supplies. The estimate of combat
 time and the chance of finishing a loot goal stay separate.
 
 - `covered` of `samples` trials could pay every cost and retain setup bonuses with the

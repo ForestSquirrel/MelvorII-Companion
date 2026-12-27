@@ -1058,7 +1058,7 @@ internal sealed partial class WorldView
         var production = lootTask is null ? null : TaskInfo(lootTask);
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
         if (fight?.Target.Dungeon is not null) opts = opts with { Loop = opts.Loop with { WholeActions = true } };
-        else if (fight?.Target.Measure == "kills" && opts.Loop.FightShopping is not null)
+        else if (fight?.Target.Measure == "kills" && !req.FreeInputs)
             opts = opts with { Loop = opts.Loop with { KillSupplies = new(opts.Luck, cancel) } };
         if (drop is not null) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
         // Measure the eligible droppers before starting the timed search.
@@ -1133,9 +1133,10 @@ internal sealed partial class WorldView
         var confidence = reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null;
         bool incomplete = s.Tree is { LootIncomplete: true };
         string mode = lootTask is not null ? "skilltask" : task is not null ? "task" : drop is not null ? "drops" : "kills";
+        var supplies = opts.Loop.KillSupplies is not null && opts.Loop.FightShopping is null ? fight : null;
         var result = new WorldPlanResultDto(mode, key, e?.Name ?? combat!.EnemyNames, e?.Icon, null, null, null,
             double.IsFinite(s.BaselineScore) ? s.BaselineScore : null, reached ? best : null, reached && double.IsFinite(s.BaselineScore) ? s.SavedHours : 0, reached,
-            incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key), incomplete ? [] : Why(s.Choices),
+            incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key, production: supplies), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, false)
             { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drop is null ? null : (int)Math.Ceiling(drop.Quantity),
