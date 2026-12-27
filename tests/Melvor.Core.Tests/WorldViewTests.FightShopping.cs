@@ -242,6 +242,9 @@ public partial class WorldViewTests
                 Assert.Equal(time.MedianHours, full.CombatTiming!.MedianHours);
                 Assert.Equal(time.AtLuckHours, full.CombatTiming.AtLuckHours);
                 Assert.Equal(full.CombatTiming.ByLuck, full.CombatTiming.SuppliedByLuck);
+                Assert.True(time.Uninterrupted.Completed < full.CombatTiming.Uninterrupted.Completed);
+                Assert.Equal(full.CombatTiming.Samples, full.CombatTiming.Uninterrupted.Completed);
+                Assert.Equal(full.CombatTiming.AtLuckHours, full.CombatTiming.Uninterrupted.AtLuckHours);
                 Assert.Equal(plan.BestHours!.Value - prep.Sum(s => s.To - s.From), full.PlanHours!.Value, 7);
 
                 Load(2, 4, 20);

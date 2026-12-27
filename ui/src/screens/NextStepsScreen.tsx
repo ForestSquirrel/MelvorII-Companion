@@ -1005,33 +1005,46 @@ function FightTime({ time }: { time: WorldCombatTiming }) {
   const duration = (hours: number) => hours < 1 / 60 ? `${Number((hours * 3600).toFixed(1))} s` : elapsedClock(hours);
   const target = chance(time.chance);
   const paid = time.suppliedByLuck != null;
+  const finish = time.uninterrupted;
+  const coverage = chance(finish.completed / time.samples);
   const rows = [
-    { label: "Plan estimate", hours: time.estimateHours, done: time.byEstimate, supplied: time.suppliedByEstimate },
-    { label: `${target} target`, hours: time.atLuckHours, done: time.byLuck, supplied: time.suppliedByLuck },
+    { label: "Plan estimate", hours: time.estimateHours, done: time.byEstimate, supplied: time.suppliedByEstimate, uninterrupted: finish.byEstimate },
+    { label: `${target} target`, hours: time.atLuckHours, done: time.byLuck, supplied: time.suppliedByLuck, uninterrupted: finish.byLuck },
   ];
   return (
     <details className="next-reference" data-help="next.combatTiming">
       <summary>
         Fight time · {time.enemy} · {time.kills.toLocaleString()} {time.kills === 1 ? "kill" : "kills"}
-        <span>Median {duration(time.medianHours)} · {target} target {duration(time.atLuckHours)}</span>
+        <span>Median {duration(time.medianHours)} · {finish.atLuckHours != null
+          ? `${target} target without stops in ${duration(finish.atLuckHours)}`
+          : <strong className="next-out">{coverage} without stops · No time estimate for {target}</strong>}</span>
       </summary>
       <table className="planner-table" aria-label="Kill time replays">
         <thead><tr>
           <th scope="col">Fight only</th><th scope="col" className="num">Time</th>
           <th scope="col" className="num">Finished</th>
-          {paid && <th scope="col" className="num">Finished on starting supplies</th>}
+          {paid && <th scope="col" className="num">With supplies</th>}
+          <th scope="col" className="num">No stops</th>
         </tr></thead>
         <tbody>
           {rows.map(r => <tr key={r.label}>
             <th scope="row">{r.label}</th><td className="num">{duration(r.hours)}</td>
             <td className="num">{r.done} of {time.samples}</td>
             {paid && <td className="num">{r.supplied} of {time.samples}</td>}
+            <td className="num">{r.uninterrupted} of {time.samples}</td>
           </tr>)}
         </tbody>
       </table>
       <p className="planner-hint">
-        Times start when combat begins and assume immediate restarts with gear intact.
-        {paid && " The last column also requires enough supplies for the whole fight without manual reloads."}
+        <strong>{finish.completed} of {time.samples}</strong> finished without dying{paid && " or running short of supplies"}.
+        {finish.atLuckHours != null && finish.byFinish != null
+          ? ` Of those, ${finish.byFinish} did so within ${duration(finish.atLuckHours)}.`
+          : ` Too few finished without a stop to estimate a time for the ${target} target.`}
+      </p>
+      <p className="planner-hint">
+        <strong>Finished</strong> includes immediate restarts with gear intact.
+        {paid && <> <strong>With supplies</strong> also checks starting stock and rules out manual reloads.</>}
+        {" "}<strong>No stops</strong> excludes every death, even with Protect Item.
       </p>
     </details>
   );

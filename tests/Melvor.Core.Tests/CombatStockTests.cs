@@ -210,6 +210,7 @@ public partial class CombatDropTests
         var full = new CombatEngine(input, 183, 15);
         var supply = full.RunForSupplies(0, 10000, default, 12);
         Assert.True(full.Tally.Deaths > 0);
+        Assert.True(supply.Died);
         Assert.Equal(12, full.Tally.Kills);
         Assert.Equal(full.Tally.Used[arrow], supply.For(arrow).Gross);
         Assert.Equal(full.Tally.PlayerAttacks, supply.For(arrow).Gross);
@@ -238,6 +239,7 @@ public partial class CombatDropTests
         Assert.Equal(35, times.SuppliedByEstimate);
         Assert.Equal(85, times.ByLuck);
         Assert.Equal(70, times.SuppliedByLuck);
+        Assert.Equal(new CombatFinish(85, 35, 70, 100 / CombatEngine.TicksPerHour, 85), times.Uninterrupted);
         foreach (var t in trials) t.Ticks = Math.Min(85, t.Ticks);
         var tied = CombatTiming.Summarize("Enemy", 10, 85, trials, .84, have, "ammo");
         Assert.Equal(times.AtLuckHours, tied.AtLuckHours);
@@ -245,6 +247,35 @@ public partial class CombatDropTests
         Assert.Equal(85, tied.SuppliedByLuck);
         Assert.Equal(tied.ByEstimate, tied.ByLuck);
         Assert.Equal(tied.SuppliedByEstimate, tied.SuppliedByLuck);
+        Assert.Equal(new CombatFinish(85, 85, 85, tied.AtLuckHours, 85), tied.Uninterrupted);
+    }
+
+    [Fact]
+    public void Kill_times_keep_deaths_and_shortages_in_the_denominator_without_counting_them_twice()
+    {
+        var trials = new CombatSupplyTrace[100];
+        for (int i = 0; i < trials.Length; i++)
+        {
+            // Ten runs need a reload. Five of them also died. The last
+            // ten runs tie, so count them all when that time is needed.
+            var t = trials[i] = new() { Ticks = Math.Min(91, i + 1), Died = i is >= 5 and < 20 };
+            t.Check(new CombatTally(), "ammo", i < 10 ? 2 : 1);
+        }
+        var have = new Dictionary<string, long> { ["ammo"] = 1 };
+        var time = CombatTiming.Summarize("Enemy", 10, 50, trials, .84, have, "ammo");
+        Assert.Equal(40, time.SuppliedByEstimate);
+        Assert.Equal(75, time.SuppliedByLuck);
+        Assert.Equal(new CombatFinish(80, 30, 65, null, null), time.Uninterrupted);
+
+        var free = CombatTiming.Summarize("Enemy", 10, 50, trials, .84, null, "ammo");
+        Assert.Null(free.SuppliedByLuck);
+        Assert.Equal(new CombatFinish(85, 35, 70, 91 / CombatEngine.TicksPerHour, 85), free.Uninterrupted);
+        var lower = CombatTiming.Summarize("Enemy", 10, 50, trials, .74, have, "ammo");
+        Assert.Equal(new CombatFinish(80, 30, 55, 91 / CombatEngine.TicksPerHour, 80), lower.Uninterrupted);
+
+        foreach (var t in trials) t.Died = true;
+        var stopped = CombatTiming.Summarize("Enemy", 10, 50, trials, .50, null, null);
+        Assert.Equal(new CombatFinish(0, 0, 0, null, null), stopped.Uninterrupted);
     }
 
     [GameDataFact]
@@ -267,6 +298,7 @@ public partial class CombatDropTests
             var engine = new CombatEngine(fight.CombatSetup!, seeds.Next(), 990);
             engine.Run(e => e.Tally.Kills == 50, (long)(CombatEngine.TicksPerHour * 2));
             Assert.Equal(50, engine.Tally.Kills);
+            Assert.Equal(0, engine.Tally.Deaths);
             return (engine.Tally.Hours, Paid: engine.Tally.Used[IronAmmo] <= 95);
         }).ToList();
         Assert.Equal(stock.Covered, raw.Count(r => r.Paid));
@@ -276,9 +308,13 @@ public partial class CombatDropTests
         Assert.Equal(raw.Count(r => r.Paid && r.Hours <= time.AtLuckHours), time.SuppliedByLuck);
         Assert.True(time.ByLuck >= time.Chance * time.Samples);
         Assert.True(time.SuppliedByLuck < time.ByLuck);
+        Assert.Equal(stock.Covered, time.Uninterrupted.Completed);
+        Assert.Equal(time.SuppliedByEstimate, time.Uninterrupted.ByEstimate);
+        Assert.Equal(time.SuppliedByLuck, time.Uninterrupted.ByLuck);
         var free = Assert.IsType<CombatTiming>(CombatTiming.Measure(990, fight with { OpeningSupplies = null }, LuckLevel.VerySafe));
         Assert.Null(free.SuppliedByLuck);
         Assert.Null(free.SuppliedByEstimate);
+        Assert.Equal(new CombatFinish(free.Samples, free.ByEstimate, free.ByLuck, free.AtLuckHours, free.ByLuck), free.Uninterrupted);
         Assert.Equal(time.MedianHours, free.MedianHours);
         Assert.True(time.AtLuckHours < free.AtLuckHours);
         Assert.Null(CombatTiming.Measure(0, fight, Luck.Default));

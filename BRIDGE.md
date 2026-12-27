@@ -1386,7 +1386,15 @@ omit this estimate. It is separate from route selection and `bestHours`.
   `suppliedByLuck` count trials that also had enough starting stock for
   all costs and bonuses. These use the same `combatStock` replays,
   including its rule for manually reloading ammo. Both counts are out
-  of all `samples`. With free inputs only the time counts apply.
+  of all `samples`. Free inputs need no supply check.
+- `uninterrupted.completed` counts replays that finished with the planned
+  stock and no death. Death ends combat even with Protect Item. In this
+  object, `byEstimate` and `byLuck` count these replays at the two original
+  deadlines. To find `uninterrupted.atLuckHours`, sort their finish times
+  and use the same rank out of **all** trials. `byFinish` counts uninterrupted
+  finishes by that time, including ties. Both fields are absent if too few
+  finish uninterrupted. These are first-fight counts. `combatRisk` samples
+  the route separately.
 
 For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
 `combat: {measure, target, done}`. Progress uses the change since the first save, including

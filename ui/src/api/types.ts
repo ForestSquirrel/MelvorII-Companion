@@ -2460,7 +2460,7 @@ export interface WorldCombatRisk {
   lossChance?: number;
 }
 
-/** The first uninterrupted stretch of a fixed kill goal, from starting combat through the last kill. */
+/** The first fight of a fixed kill goal, from starting combat through the last kill. */
 export interface WorldCombatTiming {
   enemy: string;
   kills: number;
@@ -2474,6 +2474,15 @@ export interface WorldCombatTiming {
   /** Of all trials, those finishing by each deadline on the supplies at fight start. */
   suppliedByEstimate?: number;
   suppliedByLuck?: number;
+  /** Out of all trials, those finishing without a death or a shortage. */
+  uninterrupted: {
+    completed: number;
+    byEstimate: number;
+    byLuck: number;
+    /** Omitted together if too few trials finish uninterrupted at any time. */
+    atLuckHours?: number;
+    byFinish?: number;
+  };
 }
 
 /** Probabilities are fractions. Free supplies and protected stock are excluded. */
