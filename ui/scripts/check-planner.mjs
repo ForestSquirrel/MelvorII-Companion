@@ -5,7 +5,7 @@ import { runnerImport } from "vite";
 
 const load = async path => (await runnerImport(fileURLToPath(new URL("../src/" + path, import.meta.url)))).module;
 const { worldGoal, plannerRequest, defaultRules, resolvePlotChoices } = await load("data/plannerRequest.ts");
-const { plannerRoute, materialsOf, timeOf, shoppingOf, xpOf } = await load("screens/plannerRoute.ts");
+const { plannerRoute, materialsOf, timeOf, shoppingOf, xpOf, stepIcon, stepProduct } = await load("screens/plannerRoute.ts");
 const { supplyTree } = await load("screens/plannerSupply.ts");
 
 const item = { id: "ore", type: "Item", name: "Ore" };
@@ -51,6 +51,17 @@ const ledger = (hours, material) => ({ hours, materials: [material], techniques:
   skills: [{ skill: { id: "mining" }, xpGained: hours, fromLevel: 1, toLevel: 1 }] });
 const part = (hours, material) => ({ hours, skillName: "Smithing", reached: true, ledger: ledger(hours, material) });
 const supply = { goalNumber: 1, kind: "run", rowId: "mine", work: { outputs: [qty(7)] } };
+// A step can make several products. Render its action, then its intended product on old results.
+const sprite = { ...supply, work: { supplyItem: item.id, outputs: [
+  { item: { id: "gem", icon: "gem.png" }, quantity: 1 }, { item: { ...item, icon: "ore.png" }, quantity: 7 },
+] } };
+const noIcon = () => undefined;
+assert.equal(stepProduct(sprite).id, item.id);
+assert.equal(stepIcon(sprite, noIcon), "ore.png");
+assert.equal(stepIcon({ ...sprite, actionIcon: "rock.png" }, noIcon), "rock.png");
+assert.equal(stepIcon({ ...sprite, work: { ...sprite.work, enemy: { icon: "enemy.png" } } }, noIcon), "enemy.png");
+assert.equal(stepIcon({ kind: "equip", rowId: "hat" }, id => id + ".png"), "hat.png");
+assert.equal(stepIcon({ kind: "idle" }, noIcon), undefined);
 const result = {
   trackingId: "latest",
   parts: [{ ...part(2, mat(0, 7, 0)), sharedFor: [1, 2] }, part(1, mat(7, 0, 3)),

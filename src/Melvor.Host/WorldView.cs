@@ -110,6 +110,7 @@ public sealed record WorldStretchDto(double From, double To, string Kind, string
 {
     // Keep the fight or hunt through goal-list assembly. The wire format only carries the result.
     internal WorldStretch? Encounter { get; init; }
+    public string? ActionIcon { get; init; }
     public WorldWorkDto? Work { get; init; }
     public WorldHuntingStockDto? HuntingStock { get; init; }
     public IReadOnlyList<PlanQuantityDto>? Payment { get; init; }
@@ -1861,6 +1862,19 @@ internal sealed partial class WorldView
         return rates;
     }
 
+    // Row IDs overlap across skills and items. Resolve the same object as the calculator.
+    // Combat already carries the enemy sprite on Work.Enemy.
+    private string? ActivityIcon(WorldStretch s)
+    {
+        if (s.EnemyId is not null || s.RowId is null || calc.SourceType(s.Skill) is not { } type) return null;
+        var source = s.Skill == "agility"
+            ? lk.Data.Get("AgilityCourse", s.RowId.Split('/', 2)[0])
+            : lk.Data.Get(type, s.RowId);
+        if (source?.Icon is { } icon && icon != ToolHost.MissingArtwork) return icon;
+        if (s.SupplyItem is { } item && lk.Data.Get("Item", item)?.Icon is { } product) return product;
+        return EntityOf(s.Skill) is { } entity ? Skills.Icon(entity) : null;
+    }
+
     private List<WorldStretchDto> Stretches(WorldRun run, string key, int limit = int.MaxValue, WorldGoal? production = null)
     {
         // Idle time spent on a purchase's detour says what it gets.
@@ -1872,10 +1886,11 @@ internal sealed partial class WorldView
             Converted x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, x.Description(), 0, 0, 0, true,
                 Production: production is null || x.Costs is null ? null : ConversionStep(x, production),
                 Outside: x.Id == Planner.BuySource ? new(lk.Ref("Item", x.Item), x.Uses) : null)
-                { Work = Work(x, production is not null && x.Costs is not null) },
+                { Work = Work(x, production is not null && x.Costs is not null), ActionIcon = lk.Data.Get("Item", x.Item)?.Icon },
             ActionTaken x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id,
                 x.Id.StartsWith("guild:", StringComparison.Ordinal) ? $"Rank earned · {x.Label}" : $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true)
             {
+                ActionIcon = lk.Data.Get("ShopPurchase", x.Id)?.Icon,
                 Payment = x is { CurrencyCosts: { } money, ItemCosts: { } items } && (money.Count > 0 || items.Count > 0)
                     ? [.. planner.Quantities(items), .. planner.Quantities(money)] : null,
                 EquipItems = x.ItemCosts is { Count: > 0 } gear && Upgrades.Verb(x.Id) == "equip"
@@ -1908,7 +1923,7 @@ internal sealed partial class WorldView
                         meal.Item is { } id ? s.Costs.GetValueOrDefault(id) : 0, meal.Risk, meal.KeepOne) : null)
                 {
                     Encounter = s.EnemyId is null && s.HuntMethod is null ? null : s, GroupRates = GroupRates(s),
-                    Work = Work(s, product is not null || fight is not null || loot is not null),
+                    ActionIcon = ActivityIcon(s), Work = Work(s, product is not null || fight is not null || loot is not null),
                 };
             }
             if (s.SupplyItem is not null) return new WorldStretchDto(s.From, s.To, "wait", s.SupplyItem, s.Name, 0, 0, 0, s.Online);
@@ -1917,6 +1932,7 @@ internal sealed partial class WorldView
             return got.Count > 0
                 ? new WorldStretchDto(s.From, s.To, "detour", got.Count == 1 ? got[0].Id : null,
                     string.Join(", ", got.Select(d => d.Instruction)), s.FromLevel, s.ToLevel, 0, s.Online)
+                    { ActionIcon = got.Count == 1 ? lk.Data.Get("ShopPurchase", got[0].Id)?.Icon : null }
                 : new WorldStretchDto(s.From, s.To, "idle", s.RowId, s.Name, s.FromLevel, s.ToLevel, s.XpPerHour, s.Online);
         })];
     }

@@ -9241,7 +9241,21 @@ button.sync-badge:focus-visible,
 .wm-comparisons .planner-table td:first-child { overflow-wrap: anywhere; }
 .planner-step-row .planner-step-sub:empty { display: none; }
 .planner-step-side > span { font-variant-numeric: tabular-nums; font-size: 12px; }
-.wm-node { text-align: start; background: none; color: inherit; border: 0; padding: 0; cursor: pointer; }
+.wm-node {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  text-align: start;
+  background: none;
+  color: inherit;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.planner-step-icon .item-icon { object-fit: contain; }
+.planner-step-titleline b { overflow-wrap: anywhere; }
 .wm-node .planner-tree-title { overflow-wrap: anywhere; }
 .planner-screen .planner-tree-detail { top: -4px; overflow-wrap: anywhere; max-height: 68vh; overflow-y: auto; }
 .planner-tree-detail h3 { margin: 0; }

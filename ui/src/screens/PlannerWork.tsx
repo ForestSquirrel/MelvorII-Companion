@@ -1,6 +1,8 @@
 import { useState } from "react";
-import type { PlanGoal, PlanQuantity, WorldFarmChoice, WorldGoalSources, WorldStretch } from "../api/types";
+import type { ObjectRef, PlanGoal, PlanQuantity, WorldFarmChoice, WorldGoalSources, WorldStretch } from "../api/types";
+import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
+import { useGameData } from "../data/GameDataContext";
 import { runQuestion, setBestLoadout, updateGoal, usePlan } from "../data/planStore";
 import { formatLevelRange } from "../lib/format";
 import { HuntingInputs } from "./NextStepsHunting";
@@ -8,7 +10,16 @@ import { SourceChoices, SourceRow } from "./NextStepsSources";
 import { FightDetails } from "./NextStepsScreen";
 import type { RouteTools } from "./PlannerMaterials";
 import { count, planHours as duration, units } from "./plannerLogic";
-import { activity, inputs, outputs, type PlannerRoute, type RoutePart } from "./plannerRoute";
+import { activity, inputs, outputs, stepIcon, type PlannerRoute, type RoutePart } from "./plannerRoute";
+
+export function PlannerSprite({ part, step, item }: { part: RoutePart; step?: WorldStretch; item?: ObjectRef }) {
+  const { lookup } = useGameData();
+  const icon = (step && stepIcon(step, id => lookup(id, "Item")?.icon)) ??
+    item?.icon ?? (item?.type === "Item" ? lookup(item.id, "Item")?.icon : undefined) ?? part.quote.skillIcon;
+  return icon ? <span className="planner-step-icon" aria-hidden="true">
+    <ItemIcon icon={icon} name={step ? activity(step) : item?.name ?? part.title} size={26} />
+  </span> : null;
+}
 
 /** Keep overrides reachable while a search runs or a source is blocked. */
 export function GoalSources({ goal, resolved, saveReadAt }: { goal: PlanGoal; resolved?: WorldGoalSources; saveReadAt?: string }) {

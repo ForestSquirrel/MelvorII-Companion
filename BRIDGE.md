@@ -178,6 +178,9 @@ Following, preserving counters for actions, sales, kills and drops.
   input to opening stock and earlier output in order. Links to the same
   batch reuse one step. Protected stock can satisfy a stock target and
   stays unavailable for recipes.
+- A stretch's optional `actionIcon` points to the local activity, purchase
+  or conversion sprite. Steps and Tree use the enemy for fights and the
+  intended product or skill for older estimates without artwork.
 - A stretch's optional `work` identifies the skill, action count, source,
   supplied item, upgrade, enemy and activity variant. Use its inputs and
   outputs when the existing production, fight or loot data lacks a bill.

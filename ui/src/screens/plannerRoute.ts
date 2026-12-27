@@ -46,6 +46,19 @@ export function outputs(s: WorldStretch): PlanQuantity[] {
   return s.production?.products ?? s.work?.outputs ?? s.fight?.drops ?? (s.loot ? [s.loot.target, ...s.loot.otherDrops] : []);
 }
 
+export function stepProduct(step: WorldStretch) {
+  const products = outputs(step);
+  return (products.find(p => p.item.id === step.work?.supplyItem) ?? products[0])?.item;
+}
+
+/** Prefer the activity over incidental loot. Older saved plans may only have a bill. */
+export function stepIcon(step: WorldStretch, lookup: (id: string) => string | undefined) {
+  const target = step.work?.supplyItem ?? ((step.kind === "equip" || step.kind === "wait") ? step.rowId : undefined);
+  return step.work?.enemy?.icon ?? step.equipItems?.[0]?.item.icon ?? step.actionIcon ??
+    step.outside?.item.icon ?? (target ? lookup(target) : undefined) ?? stepProduct(step)?.icon ??
+    (step.kind === "manual" ? step.production?.supplies[0]?.item.icon : undefined);
+}
+
 export function activity(s: WorldStretch): string {
   return s.name ?? s.work?.enemy?.name ?? s.rowId ?? (s.kind === "idle" ? "Wait" : "Continue");
 }

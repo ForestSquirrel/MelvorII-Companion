@@ -3,8 +3,8 @@ import type { ObjectRef } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { GoalLinks, type RouteTools } from "./PlannerMaterials";
 import { count, planHours as duration } from "./plannerLogic";
-import { ItemSource, WorkDetails } from "./PlannerWork";
-import { activity, outputs, type PlannerRoute, type RoutePart } from "./plannerRoute";
+import { ItemSource, PlannerSprite, WorkDetails } from "./PlannerWork";
+import { activity, stepProduct, type PlannerRoute, type RoutePart } from "./plannerRoute";
 import { supplyTree, type Allocation } from "./plannerSupply";
 
 interface Branch {
@@ -41,12 +41,10 @@ function branches(part: RoutePart, req: PlannerRoute["request"]) {
     const s = part.rows[row];
     const repeat = expanded.has(row);
     expanded.add(row);
-    const products = outputs(s);
-    const source = products.find(p => p.item.id === s.work?.supplyItem) ?? products[0];
     const sub = [quantity != null && count(quantity) + " supplied", repeat ? "Same batch" : duration(s.to - s.from),
       s.outside && "Shopping list", s.work?.forUpgrade && "For an upgrade"].filter(Boolean).join(" · ");
     return save({ id: repeat ? "ref-" + ref : "s" + row, title: "Step " + (row + 1) + " · " + activity(s), sub, row,
-      item: source?.item, children: repeat ? [] : tree.costs[row].map((bill, i) => allocation(bill, row + "-" + i)) });
+      item: stepProduct(s), children: repeat ? [] : tree.costs[row].map((bill, i) => allocation(bill, row + "-" + i)) });
   }
   const children: Branch[] = [];
   if (tree.target) children.push(allocation(tree.target, "target"));
@@ -83,9 +81,12 @@ export function GoalTree({ route, part, onOpenCalc, openPart, saveReadAt }: Rout
             if (open) next.add(b.id); else next.delete(b.id);
             setFolded(next);
           }}>{open ? "▾" : "▸"}</button> : <span className="planner-tree-chev">·</span>}
-        <button type="button" className="planner-tree-text wm-node" onClick={() => select(b)} aria-pressed={selected === b}>
-          <span className="planner-tree-title">{b.title}</span>
-          <span className="planner-tree-sub" title={b.sub}>{b.sub}</span>
+        <button type="button" className="wm-node" onClick={() => select(b)} aria-pressed={selected === b}>
+          <PlannerSprite part={part} step={b.row == null ? undefined : part.rows[b.row]} item={b.item} />
+          <span className="planner-tree-text">
+            <span className="planner-tree-title">{b.title}</span>
+            <span className="planner-tree-sub" title={b.sub}>{b.sub}</span>
+          </span>
         </button>
       </div>
       {open && b.children.length > 0 && <ul className="planner-tree-children">{b.children.map(node)}</ul>}

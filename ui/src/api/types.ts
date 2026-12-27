@@ -2244,6 +2244,8 @@ export interface WorldLedger {
 }
 
 export interface WorldStretch {
+  /** Recipe or purchase artwork. Fights carry their enemy icon in work. */
+  actionIcon?: IconPath;
   work?: {
     skill?: string;
     actions: number;

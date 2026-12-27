@@ -55,6 +55,9 @@ public partial class WorldViewTests
         {
             var part = parts[row.GoalNumber!.Value - 1];
             Assert.Equal(WorldSources.Row(row.Work!.Skill!, row.RowId!), row.Work.Source);
+            var source = row.Work.Skill == "mining" ? "MiningRecipe" : "ArtisanRecipe";
+            Assert.NotNull(row.ActionIcon);
+            Assert.Equal(TestEnv.Data.Get(source, row.RowId!)!.Icon, row.ActionIcon);
             Assert.Equal(row.Production!.Actions, row.Work.Actions);
             Assert.Equal(row.To - row.From, part.Ledger!.Hours, 8);
             Assert.Equal(row.XpPerHour * (row.To - row.From), Assert.Single(part.Ledger.Skills).XpGained, 6);
@@ -81,6 +84,7 @@ public partial class WorldViewTests
         Assert.Equal(2, lines[key].Made);
         Assert.Equal(2, lines[key].Change);
         Assert.Equal("upgrade:" + key, plan.Stretches[^1].Work!.Source);
+        Assert.Equal(TestEnv.Data.Get("Item", key)!.Icon, plan.Stretches[^1].ActionIcon);
         Assert.All(plan.Shopping!, q => Assert.Equal(q.Quantity, lines[q.Item.Id].Outside));
         var again = Wait(w, w.Start(req with { Sources = Via(key, Planner.BuySource) }));
         Assert.NotEqual(plan.TrackingId, again.TrackingId);
@@ -137,6 +141,7 @@ public partial class WorldViewTests
         Assert.Equal(2, after.Sequence!.Position);
         var remaining = w.TrackWithRoute().Remaining!;
         Assert.Equal("run", remaining.Next!.Kind);
+        Assert.Contains(remaining.Stretches, s => s.RowId == Steel && s.ActionIcon == TestEnv.Data.Get("ArtisanRecipe", Steel)!.Icon);
         Assert.Equal(parts[1].Hours!.Value, remaining.Ledger.Hours, 8);
         foreach (var id in new[] { Coal, IronOre })
         {

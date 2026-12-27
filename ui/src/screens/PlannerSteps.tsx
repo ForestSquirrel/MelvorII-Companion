@@ -6,7 +6,7 @@ import { AltTable, BatchNote, DropAdvice } from "./NextStepsScreen";
 import { Experience, GoalLinks, Materials, type RouteTools } from "./PlannerMaterials";
 import { count, planHours as duration, units } from "./plannerLogic";
 import { GoalTree } from "./PlannerTree";
-import { Bill, WorkDetails } from "./PlannerWork";
+import { Bill, PlannerSprite, WorkDetails } from "./PlannerWork";
 import { activity, inputs, materialsOf, outputs, type PlannerRoute, type RoutePart } from "./plannerRoute";
 
 export type { RouteTools };
@@ -183,6 +183,7 @@ export function GoalSteps({ route, part, onOpenCalc }: ViewProps) {
                 <div className={"planner-step-row" + (now ? " is-now" : "") + (checked ? " is-done" : "")}>
                   <input type="checkbox" className="planner-flat-check" data-help="planner.ticks" aria-label={"Check " + name}
                     checked={checked} onChange={() => ticks.toggle(ids[i])} />
+                  <PlannerSprite part={part} step={step} />
                   <div className="planner-step-main">
                     <div className="planner-step-titleline">
                       <span className="planner-flat-no">{i + 1}</span>
