@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useRef, useState } from "react";
 
 /** Fetch on mount / when `key` changes. Keeps the previous value while refetching. */

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.IO.Compression;
 using System.Text;
 
@@ -7,7 +8,19 @@ namespace Melvor.Core.Saves;
 public sealed record SaveHeader(
     Guid Uuid, string CharacterName, string Gamemode, DateTime Timestamp,
     string ActiveEntityName, string ActiveEntityIcon, string ActiveActionName, string ActiveActionIcon,
-    int TotalLevel, long GP, long SlayerCoins, bool IsDemo);
+    int TotalLevel, long GP, long SlayerCoins, bool IsDemo)
+{
+    /// <summary>
+    /// <see cref="Timestamp"/> in UTC (the game writes a local time; one without a kind is taken as UTC): the base of
+    /// every timer's due time the readers give, so they compare with the world model's clock.
+    /// </summary>
+    public DateTime UtcTimestamp => Timestamp.Kind switch
+    {
+        DateTimeKind.Utc => Timestamp,
+        DateTimeKind.Local => Timestamp.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(Timestamp, DateTimeKind.Utc),
+    };
+}
 
 /// <summary>
 /// A decoded save. Layout (Game.WriteTo / GameEntity.WriteTo):
@@ -23,6 +36,10 @@ public sealed class SaveFile
     /// <summary>SaveVersion.Localization: header gains entity/action name+icon strings.</summary>
     public const int VersionLocalization = 9;
     public const int VersionAlpha0_4_4 = 1;
+    public const int VersionAlpha0_4_5 = 2;
+    public const int VersionAlpha0_5_0 = 4;
+    public const int VersionAlpha0_8_0 = 13;
+    public const int VersionAlpha0_9_0 = 16;
     /// <summary>SaveVersion.Alpha0_11_7: bank tabs gain an optional icon item.</summary>
     public const int VersionAlpha0_11_7 = 32;
     /// <summary>

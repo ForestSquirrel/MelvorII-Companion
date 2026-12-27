@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc.Planning;
 
 /// <summary>How a skill-level goal picks the action at each level.</summary>
@@ -78,9 +79,11 @@ public sealed record PlanLists(IReadOnlySet<string> Free, IReadOnlySet<string> B
     public static readonly PlanLists None = new(new HashSet<string>(), new HashSet<string>());
 
     /// <summary>Whether a row spends a banned item or makes one as its main product (byproducts don't count).</summary>
-    public bool Bans(PlanRow row) =>
-        Banned.Count > 0 && (row.Costs.Keys.Any(Banned.Contains)
-            || row.Gives.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() is { } main && Banned.Contains(main));
+    public bool Bans(PlanRow row) => Banned.Count > 0 && (Banned.Overlaps(row.Costs.Keys) || BansProduct(row));
+
+    internal bool BansProduct(PlanRow row) => Banned.Count > 0 &&
+        row.Gives.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() is { } main &&
+        Banned.Contains(main);
 }
 
 /// <summary>
@@ -101,7 +104,7 @@ public sealed record PlanSourceOption(string Key, string Name, string? Skill, do
 public sealed record PlanRecipe(string Key, string Kind, string Name, IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs,
     IReadOnlyDictionary<string, double> Currencies, bool Available, string? Why, double? MaxUses, IReadOnlyDictionary<string, double> Chances)
 {
-    public const string Shop = "shop", Open = "open", Upgrade = "upgrade";
+    public const string Shop = "shop", Open = "open", Upgrade = "upgrade", Bury = "bury";
 }
 
 /// <summary>
@@ -142,14 +145,112 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 /// <see cref="Lanes"/>: passive lanes (<see cref="PlanPassive.Lane"/>) the row keeps busy while it runs — a Farming or Ranching
 /// level goal's plots and pastures, so item steps can't also count on them meanwhile.
 /// <see cref="Progress"/>: XP per hour to things other than the skill — Agility techniques (technique entity id → raw XP / h).
-/// <see cref="Earns"/>: currencies the action earns per hour (Firemaking's prayer points, Thieving's GP): shown as made,
-/// never planned with (not in <see cref="Gives"/>, so they don't steer picks or the blacklist).
+/// <see cref="Earns"/>: currencies earned per hour (Prayer Points or direct GP). The world loop credits
+/// the wallet separately from inventory outputs in <see cref="Gives"/>.
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null,
     IReadOnlyList<string>? Lanes = null, IReadOnlyDictionary<string, double>? Progress = null,
     IReadOnlyDictionary<string, double>? Earns = null)
 {
     public const string NoPotion = "nopotion";
+
+    /// <summary>Full item bill checked before a recipe's preservation roll. Costs holds the expected spend per hour.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string, double>? RecipeInputs { get; init; }
+
+    internal double Required(string item) =>
+        (RecipeInputs ?? Replay?.FirstAttack)?.GetValueOrDefault(item) ?? 0;
+
+    /// <summary>Stock needed up front for this duration, including any expected surplus.</summary>
+    public double InputBill(string item, double hours) => InputBill(item, Costs.GetValueOrDefault(item), hours);
+
+    // To start the last craft we need its full bill in addition to the
+    // average spend on all earlier crafts. Leave the surplus in the bank.
+    internal double InputBill(string item, double perHour, double hours)
+    {
+        double required = Required(item);
+        if (required <= 0 || hours <= 0) return perHour * hours;
+        // A combat action here is a kill, not a cast. Check the first
+        // attack separately from the expected spending over the fight.
+        if (RecipeInputs is null) return Math.Max(required, perHour * hours);
+        if (ActionsPerHour <= 0) return perHour * hours;
+        double spend = perHour / ActionsPerHour;
+        if (spend <= 0) return required;
+        double actions = Math.Max(1, Math.Ceiling(hours * ActionsPerHour - 1e-9));
+        return Math.Max(required, spend) + (actions - 1) * spend;
+    }
+
+    /// <summary>Entry requirements for a locked activity, including location and equipment.</summary>
+    public string? Requirement { get; init; }
+
+    /// <summary>Thieving or Agility food. Expected consumption is included in Costs.</summary>
+    public SkillMeal? Meal { get; init; }
+
+    /// <summary>The skill (key) of a row run for another skill's plan (a gathering row); null: the plan's own skill.</summary>
+    public string? Skill { get; init; }
+
+    /// <summary>XP per hour to other skills (entity → XP), besides <see cref="XpPerHour"/> to the row's own (a fight's).</summary>
+    public IReadOnlyDictionary<string, double>? XpTo { get; init; }
+
+    /// <summary>HP a fight eats per hour; the world model picks the food (the bank's, or one it can make).</summary>
+    public PlanFoodNeed? Eats { get; init; }
+
+    /// <summary>Stable target of a fight, including a combat skill's chosen training spot.</summary>
+    public string? EnemyId { get; init; }
+
+    /// <summary>Progress per hour on the requested combat target. Actions per hour still counts kills.</summary>
+    public double? FightProgressPerHour { get; init; }
+
+    /// <summary>Key of the searched loadout used for this fight.</summary>
+    public string? FightLoadout { get; init; }
+
+    /// <summary>The measured training setup for this snapshot, kept out of the static Planner's caches.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public OptimizerCandidate? Training { get; init; }
+
+    /// <summary>XP rate to price when another member of a combat group still needs training.</summary>
+    internal double? TrainingRate { get; init; }
+
+    /// <summary>The actual loadout's restrictions and measured rates for credit across Guild tasks.</summary>
+    public CombatConfig? FightConfig { get; init; }
+    internal string? FightFood { get; init; }
+
+    /// <summary>Active prayer costs and measured combat rates, including observed setups.</summary>
+    public PrayerUsage Prayer { get; init; }
+    public int PrayerActivation => Prayer.ActivationCost;
+
+    /// <summary>Per-master kill awards with this gear. The world credits whole kills until each task ends.</summary>
+    public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+    public string? FightArea { get; init; }
+    public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
+
+    /// <summary>Per-attempt stats for the selected belt, including same-area targets. Used to price whole loot stacks.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ThievingStats? Thieving { get; init; }
+
+    /// <summary>Resolved trap and bait choices for the Hunting simulator.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HuntingMethod? Hunt { get; init; }
+
+    /// <summary>Journal XP from tracking and trapping one animal, including expected retries.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double JournalXpPerCatch { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TrapChances? Trapping { get; init; }
+
+    /// <summary>Toolbelt slots changed for a simulator row, including empty slots on a no-consumables route.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string, string?>? SimToolbelt { get; init; }
+
+    /// <summary>Qualifying rates for skill-specific Mastery Guild goals.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public World.GuildEvents? Guild { get; init; }
+
+    /// <summary>Knowledge earned by studying this constellation.</summary>
+    public double KnowledgePerHour { get; init; }
 }
 
 /// <summary>
@@ -180,11 +281,22 @@ public sealed record PlanPassiveReport(string Lane, string Name, string Kind, do
 public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHour, string Key,
     IReadOnlyDictionary<string, double>? Gives = null, IReadOnlyDictionary<string, double>? Costs = null, PlanFoodNeed? FoodHp = null)
 {
+    /// <summary>The enemy fought there (a display name), when known.</summary>
+    public string? Enemy { get; init; }
+    public string? EnemyId { get; init; }
+    public double KillsPerHour { get; init; }
+    public double GoldPerHour { get; init; }
+
     /// <summary>
     /// The same spot with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when the
     /// spot's own already are, or none was found. The planner takes the one faster in total time (supplies made counted).
     /// </summary>
     public PlanCombatSpot? Stocked { get; init; }
+    public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+    public string? FightArea { get; init; }
+    public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
 }
 
 /// <summary>
@@ -193,15 +305,38 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
 /// </summary>
 /// <see cref="Loadout"/>: a key the caller can show the loadout by when the rates come from a searched best loadout
 /// (else the current gear).
-/// <see cref="Hitpoints"/>: the enemy's max HP (the damage one kill deals), 0 when unknown.
+/// <see cref="Hitpoints"/>: the enemy's max HP, a fallback for sources without measured damage.
 /// <see cref="BigHitsPerHour"/>: hits per hour of at least the task's minimum damage (single-hit tasks only).
 /// <see cref="FoodHp"/>: food per hour, as HP eaten (see <see cref="PlanFoodNeed"/>); not in <see cref="Costs"/>: the planner picks the food.
 public sealed record PlanCombatSource(string EnemyId, string Name, double KillsPerHour, IReadOnlyDictionary<string, double> XpPerHour,
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0,
     double BigHitsPerHour = 0, PlanFoodNeed? FoodHp = null)
 {
+    /// <summary>Expected GP credited directly for kills or dungeon clears, before any item sales.</summary>
+    public double GoldPerHour { get; init; }
+
     /// <summary>Enemy hits that missed the player per hour (an "evade attacks" task's measure).</summary>
     public double EvadesPerHour { get; init; }
+
+    /// <summary>Actual HP lost to the player. Healing and partial fights can make this differ from kills × max HP.</summary>
+    public double? EnemyHpDamagePerHour { get; init; }
+    public PrayerUsage Prayer { get; init; }
+
+    public string? Style { get; init; }
+    public string? Stance { get; init; }
+    public CombatHitRates? HitRates { get; init; }
+    public DungeonRates? Dungeon { get; init; }
+    public GuildFightRates Guild { get; init; }
+    public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+    public string? FightArea { get; init; }
+    public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
+
+    /// <summary>The rates of this particular loadout under the constraints it was searched with.</summary>
+    public CombatConfig Config(string key, string? style, string? stance, int? minHit, double factor = 1) =>
+        new(key, EnemyId, style, stance, minHit, KillsPerHour, EnemyHpDamagePerHour ?? KillsPerHour * Hitpoints, BigHitsPerHour, EvadesPerHour, factor)
+            { Prayer = Prayer, Dungeon = Dungeon, Guild = Guild };
 
     /// <summary>
     /// The same enemy with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when this
@@ -218,6 +353,9 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
 /// simulated with (<see cref="Food"/>, worth <see cref="FoodItemHp"/> per item: the fallback when no other can be had).
 /// </summary>
 public sealed record PlanFoodNeed(double PerHour, string? Food, double FoodItemHp);
+
+/// <summary>Food for a skill. A damage-free bonus still requires one serving in the bank.</summary>
+public sealed record SkillMeal(string? Item, string? Risk, bool KeepOne = false);
 
 /// <summary>A combat food: HP one eaten item is worth (heal per food ÷ (1 − preservation chance)).</summary>
 public sealed record PlanFood(string ItemId, double Hp);
@@ -253,6 +391,9 @@ public interface IPlanRates
     /// </summary>
     /// <summary>Enemies (in areas you can enter) that drop the item, with their rates (0 when your gear kills none); empty when none does.</summary>
     IReadOnlyList<PlanCombatSource> CombatSources(string itemId, Action<string, int, int>? progress, CancellationToken cancel);
+
+    /// <summary>Potential Prayer supplies from a fight in current gear with prayers off.</summary>
+    IReadOnlyList<PlanCombatSource> PrayerSupplies(string itemId, CancellationToken cancel, Action<string, int, int>? progress = null) => [];
     /// <summary>
     /// The likeliest of these enemies (in areas you can enter) for a kill or damage task, each with the best loadout you own
     /// for the style and stance given (null: any). Only a few are searched (each search takes seconds).
@@ -260,6 +401,12 @@ public interface IPlanRates
     /// </summary>
     IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemies, string? style, string? stance, bool damage,
         Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null) => [];
+
+    /// <summary>
+    /// World-model combat search. A rates provider can use the full measure, including evades.
+    /// </summary>
+    IReadOnlyList<PlanCombatSource> TargetFights(CombatTarget target, Action<string, int, int>? progress, CancellationToken cancel) =>
+        TaskFights([.. target.Enemies], target.Style, target.Stance, target.Measure == "damage", progress, cancel, target.MinHit);
 
     /// <summary>
     /// Passive producers of the item at the plan's levels (<paramref name="xp"/>): Farming recipes on the plots the plan may

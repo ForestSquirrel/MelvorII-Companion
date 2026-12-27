@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { UnfoundDrop } from "../api/types";
 import { formatProbability } from "../lib/format";
 import { ItemIcon } from "./ItemIcon";

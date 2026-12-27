@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Calc;
 using Melvor.Core.Data;
@@ -14,34 +15,13 @@ internal static class Auroras
 {
     private const double TicksPerSecond = 60;
 
-    /// <summary>The skill's aurora (first RareBonusesEvent in its GlobalTimedEvents), or null.</summary>
-    public static GameObject? For(GameData data, string entity) =>
-        data.Get(GameData.EntityConfigType, entity) is { } cfg && cfg.Json.TryGetProperty("GlobalTimedEvents", out var ge) && ge.ValueKind == JsonValueKind.Array
-            ? ge.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).OfType<string>().Select(id => data.Get("RareBonusesEvent", id)).FirstOrDefault(e => e is not null)
-            : null;
+    public static GameObject? For(GameData data, string entity) => AuroraRules.For(data, entity);
 
-    /// <summary>All of the event's requirements met (Mastery Guild ranks from <paramref name="guild"/>, the rest from the save).</summary>
     public static bool RequirementsMet(GameData data, GameObject ev, IReadOnlyList<GuildStanding> guild, PlayerState? state) =>
-        !ev.Json.TryGetProperty("Requirements", out var reqs) || reqs.ValueKind != JsonValueKind.Array
-        || reqs.EnumerateArray().All(r => RequirementMet(data, r, guild, state));
+        AuroraRules.RequirementsMet(data, ev, guild, state);
 
-    /// <summary>A requirement, including Mastery Guild ranks (lowest rank the guild standing is sure of).</summary>
-    public static bool RequirementMet(GameData data, JsonElement r, IReadOnlyList<GuildStanding> guild, PlayerState? state)
-    {
-        if (ActionCtx.Str(r, "Type") == "MelvorBase:MasteryGuildRank" && r.TryGetProperty("Data", out var d))
-        {
-            string? rank = ActionCtx.Str(d, "Rank");
-            string? skill = d.TryGetProperty("Component", out var c) ? ActionCtx.Str(c, "Entity") : null;
-            if (rank is null || skill is null || data.Get(GameData.EntityConfigType, skill) is not { } cfg
-                || !cfg.Json.TryGetProperty("MasteryGuildRanks", out var ranks)) return false;
-            var order = ranks.EnumerateArray().Select(x => ActionCtx.Str(x, "Id")).ToList();
-            var standing = guild.FirstOrDefault(g => g.Skill == skill);
-            return standing?.RankMin is { } have && order.IndexOf(have) >= order.IndexOf(rank) && order.IndexOf(rank) >= 0;
-        }
-        if (state is null) return true;
-        using var doc = JsonDocument.Parse($"[{r.GetRawText()}]");
-        return state.AllMet(doc.RootElement) == true;
-    }
+    public static bool RequirementMet(GameData data, JsonElement r, IReadOnlyList<GuildStanding> guild, PlayerState? state) =>
+        AuroraRules.RequirementMet(data, r, guild, state);
 
     /// <summary>"Skilled Astrologer rank in the Woodcutting Mastery Guild" for a MasteryGuildRank requirement, else null.</summary>
     private static string? RequirementText(GameData data, GameObject ev)

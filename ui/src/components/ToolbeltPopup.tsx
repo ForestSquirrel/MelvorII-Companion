@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect } from "react";
 import type { SimSlot } from "../api/types";
 import { ItemIcon } from "./ItemIcon";

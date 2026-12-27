@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Extract Melvor Idle 2 game data and icons from the installed game.
 
 The Godot pack is embedded in Melvor2.exe as a PE section named `pck`

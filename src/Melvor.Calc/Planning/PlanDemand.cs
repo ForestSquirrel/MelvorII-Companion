@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc.Planning;
 
 /// <summary>One goal's share of an item: needed (spent by its steps, plus what an item target asks for), taken from the

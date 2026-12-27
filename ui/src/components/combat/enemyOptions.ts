@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { SimAction } from "../../api/types";
 import type { IconOption } from "../IconPicker";
 import { slayerTaskText } from "./SlayerTaskMark";

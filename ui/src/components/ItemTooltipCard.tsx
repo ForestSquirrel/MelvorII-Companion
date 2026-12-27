@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ItemSummary } from "../api/types";
 import { formatFound, formatOwned, formatPrice } from "../lib/format";
 import { ItemIcon } from "./ItemIcon";

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * MelvorII Companion themes: 8 themes, a topbar scene per theme, and a bridge for colors styles.css hard-codes.
  * Load AFTER styles.css. Pick a theme with <html data-theme="ember">. No data-theme = your current blue dark.

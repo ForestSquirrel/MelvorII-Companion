@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Saves;
@@ -16,7 +17,7 @@ public sealed class PlayerState
     public IReadOnlyDictionary<string, int> ShopPurchases { get; }
     public IReadOnlySet<string> Pets { get; }
     public IReadOnlyDictionary<string, ConstellationNodes> Astrology { get; }
-    public IReadOnlySet<string> ToolbeltItems { get; }
+    public IReadOnlySet<string> ToolbeltItems { get; private init; }
     public IReadOnlySet<string> WornItems { get; }
     /// <summary>Agility technique → level (uncapped curve; requirement levels never exceed a cap).</summary>
     public IReadOnlyDictionary<string, int> TechniqueLevels { get; }
@@ -65,12 +66,13 @@ public sealed class PlayerState
 
     /// <summary>
     /// The same player with quests assumed claimed and/or a quest step assumed active, and/or other skill XP
-    /// (the planner's later levels: level requirements then follow it).
+    /// (the planner's later levels), optionally checking requirements on a different toolbelt.
     /// </summary>
     public PlayerState With(IEnumerable<string>? claimed = null, (string Quest, int Step)? activeStep = null, Func<string, bool>? canEquip = null,
-        IReadOnlyDictionary<string, double>? xp = null) => new(this)
+        IReadOnlyDictionary<string, double>? xp = null, IReadOnlySet<string>? toolbeltItems = null) => new(this)
     {
         Xp = xp ?? Xp,
+        ToolbeltItems = toolbeltItems ?? ToolbeltItems,
         AssumedClaimed = claimed is null ? AssumedClaimed : claimed.ToHashSet(StringComparer.Ordinal),
         AssumedActiveStep = activeStep ?? AssumedActiveStep,
         CanEquip = canEquip ?? CanEquip,
@@ -96,6 +98,21 @@ public sealed class PlayerState
         return tasks?.GetValueOrDefault(task.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? QuestStepState.Active;
     }
 
+    /// <summary>
+    /// A player from parts already read (a world snapshot, a what-if): no save behind it. <paramref name="guild"/> is the
+    /// Mastery Guild standing as read before (skill → standing); null leaves MasteryGuildRank requirements unknown.
+    /// </summary>
+    public PlayerState(PlayerStateParts parts, GameData? data = null, IReadOnlyDictionary<string, GuildStanding>? guild = null)
+    {
+        Xp = parts.Xp; Stats = parts.Stats; ShopPurchases = parts.ShopPurchases; Pets = parts.Pets; Astrology = parts.Astrology;
+        ToolbeltItems = parts.ToolbeltItems; WornItems = parts.WornItems; TechniqueLevels = parts.TechniqueLevels;
+        JournalLevels = parts.JournalLevels; JournalCounts = parts.JournalCounts; Quests = parts.Quests;
+        AgilityShortcuts = parts.AgilityShortcuts;
+        _data = data;
+        if (data is not null && guild is not null)
+            _guild = new Lazy<IReadOnlyDictionary<string, GuildStanding>>(() => guild);
+    }
+
     /// <param name="data">Game data, to rebuild Mastery Guild ranks for MasteryGuildRank requirements (unknown without it).</param>
     public PlayerState(SaveFile save, GameData? data = null)
     {
@@ -118,7 +135,10 @@ public sealed class PlayerState
         Quests = save.ReadQuests();
     }
 
-    public int Level(string skill) => ExperienceTable.LevelFromXp(Xp.GetValueOrDefault(skill));
+    public int Level(string skill) => ExperienceTable.SkillLevel(Xp.GetValueOrDefault(skill));
+
+    /// <summary>For progress toward XP goals only. Use Level for every game requirement and effect.</summary>
+    public int VirtualLevel(string skill) => ExperienceTable.LevelFromXp(Xp.GetValueOrDefault(skill));
 
     /// <summary>All requirements met? null when one can't be checked. IsOr entries form an any-of group.</summary>
     public bool? AllMet(JsonElement requirements)
@@ -265,3 +285,18 @@ public sealed class PlayerState
         return null;
     }
 }
+
+/// <summary>What a <see cref="PlayerState"/> holds, for building one without a save (see its constructors).</summary>
+public sealed record PlayerStateParts(
+    IReadOnlyDictionary<string, double> Xp,
+    AllStatistics Stats,
+    IReadOnlyDictionary<string, int> ShopPurchases,
+    IReadOnlySet<string> Pets,
+    IReadOnlyDictionary<string, ConstellationNodes> Astrology,
+    IReadOnlySet<string> ToolbeltItems,
+    IReadOnlySet<string> WornItems,
+    IReadOnlyDictionary<string, int> TechniqueLevels,
+    IReadOnlyList<int> JournalLevels,
+    (int RareSpecies, int Collectables) JournalCounts,
+    IReadOnlyDictionary<string, QuestProgress> Quests,
+    int AgilityShortcuts);

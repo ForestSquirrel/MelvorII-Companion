@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -78,18 +79,39 @@ public static class CombatModel
         double QT(string name, HashSet<string> ctx) => mods.QueryTotal(CharacterStats, name, ctx);
         ModifierTotal Q(string name, HashSet<string> ctx) => mods.Query(CharacterStats, name, ctx);
 
+        // The optimizer asks the same three modifier questions for every
+        // level and stat. Distribute each bonus in one pass per question.
+        // Keep the original scalar queries for the detailed stats view.
+        var all = Base();
+        int count = includeBreakdown ? 0 : meta.CombatLevelIds.Length + 2 * meta.CombatStats.Length;
+        Span<double> totals = count <= 128 ? stackalloc double[count] : new double[count];
+        int flat = meta.CombatLevelIds.Length, percent = flat + meta.CombatStats.Length;
+        if (!includeBreakdown)
+        {
+            mods.QueryTotals(CharacterStats, "FlatCombatLevel", all, meta.LevelContexts, totals[..flat]);
+            mods.QueryTotals(CharacterStats, "FlatCombatStatValue", all, meta.StatContexts, totals[flat..percent]);
+            mods.QueryTotals(CharacterStats, "PercentCombatStatValue", all, meta.StatContexts, totals[percent..]);
+        }
+
         // Levels: base + FlatCombatLevel.
         var levels = new Dictionary<string, int>(meta.CombatLevelIds.Length, StringComparer.Ordinal);
-        foreach (var lvlId in meta.CombatLevelIds)
-            levels[lvlId] = s.Levels.GetValueOrDefault(lvlId, 1) + (int)QT("FlatCombatLevel", Base(level: lvlId));
+        for (int i = 0; i < meta.CombatLevelIds.Length; i++)
+        {
+            string lvlId = meta.CombatLevelIds[i];
+            double bonus = includeBreakdown ? QT("FlatCombatLevel", Base(level: lvlId)) : totals[i];
+            levels[lvlId] = (int)(s.Levels.GetValueOrDefault(lvlId, 1) + bonus);
+        }
 
         // Combat stats: round((base + flat) × (1 + %)) unless a percent stat; ≥ 0 unless negatives allowed.
         var stats = new Dictionary<string, double>(meta.CombatStats.Length, StringComparer.Ordinal);
-        foreach (var cs in meta.CombatStats)
+        for (int i = 0; i < meta.CombatStats.Length; i++)
         {
+            var cs = meta.CombatStats[i];
             double b = s.BaseStats.GetValueOrDefault(cs.Id);
-            var ctx = Base(stat: cs.Id);
-            double v = (b + QT("FlatCombatStatValue", ctx)) * (1 + QT("PercentCombatStatValue", ctx));
+            var ctx = includeBreakdown ? Base(stat: cs.Id) : null;
+            double add = ctx is null ? totals[flat + i] : QT("FlatCombatStatValue", ctx);
+            double pct = ctx is null ? totals[percent + i] : QT("PercentCombatStatValue", ctx);
+            double v = (b + add) * (1 + pct);
             if (!cs.IsPercent) v = Math.Round(v);
             if (!cs.AllowNegative) v = Math.Max(0, v);
             stats[cs.Id] = v;
@@ -101,7 +123,6 @@ public static class CombatModel
             return sum;
         }
 
-        var all = Base();
         int darkness = (int)(s.AreaDarkness * (1 + QT("PercentDarkness", all)) + QT("FlatDarkness", all) - QT("FlatLight", all));
         double darkFactor = 1 - 0.05 * Math.Clamp(darkness, 0, MaxDarkness);
 
@@ -309,10 +330,7 @@ public static class CombatModel
     {
         double on = 0, off = 0, breaks = 0;
         int hi = Math.Max(min, max);
-        int n = Math.Max(1, hi - min + 1);
-        double invN = (1 - negation) / n;
-        double wNormal = (1 - critChance) * invN;
-        double wCrit = critChance * invN;
+        var (wNormal, wCrit) = HitWeights(hi - min + 1, critChance, negation);
         for (int x = min; x <= hi; x++)
         {
             if (wNormal > 0)
@@ -353,15 +371,20 @@ public static class CombatModel
         return hits;
     }
 
+    // Hoist both weights out of the roll loop, keeping the original multiply-then-divide order.
+    // Dividing first can shift the distribution and the expected number of attacks against high HP.
+    private static (double Normal, double Critical) HitWeights(int rolls, double critChance, double negation)
+    {
+        double landed = 1 - negation;
+        return ((1 - critChance) * landed / rolls, critChance * landed / rolls);
+    }
+
     /// <summary>Allocation-free mean of <see cref="HitDamage"/> for callers that do not need the full distribution.</summary>
     public static double MeanHitDamage(int min, int max, double critChance, double critMult,
         double negation, double factor, int armour)
     {
         int hi = Math.Max(min, max);
-        int n = Math.Max(1, hi - min + 1);
-        double invN = (1 - negation) / n;
-        double wNormal = (1 - critChance) * invN;
-        double wCrit = critChance * invN;
+        var (wNormal, wCrit) = HitWeights(hi - min + 1, critChance, negation);
         double mean = 0;
         for (int x = min; x <= hi; x++)
         {
@@ -381,10 +404,7 @@ public static class CombatModel
     {
         var dist = new Dictionary<int, double>();
         int hi = Math.Max(min, max);
-        int n = Math.Max(1, hi - min + 1);
-        double invN = (1 - negation) / n;
-        double wNormal = (1 - critChance) * invN;
-        double wCrit = critChance * invN;
+        var (wNormal, wCrit) = HitWeights(hi - min + 1, critChance, negation);
         for (int x = min; x <= hi; x++)
         {
             if (wNormal > 0)

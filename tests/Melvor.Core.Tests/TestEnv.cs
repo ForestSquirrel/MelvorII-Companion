@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Core.Data;
 using Melvor.Core.Extraction;
 using Melvor.Core.Index;
+using Melvor.Host;
 using Xunit.Abstractions;
 using Xunit.Sdk;
 
@@ -28,6 +30,47 @@ public static class TestEnv
         Environment.GetEnvironmentVariable("MELVOR_SAVE")
         ?? GameLocator.FindSaves(GameLocator.DefaultUserDataSteamDir()).FirstOrDefault()?.FullName
         ?? FindWslSave();
+
+    /// <summary>
+    /// Take one snapshot per test, without a background poll racing an autosave. The game may
+    /// be replacing the file. Only retry loading, never a test or its assertions.
+    /// </summary>
+    internal static SaveWatcher Watch()
+    {
+        var watcher = new SaveWatcher(() => NewestSave);
+        var timeout = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            watcher.Poll();
+            if (watcher.Current is not null) return watcher;
+            Thread.Sleep(25);
+        } while (timeout.Elapsed < TimeSpan.FromSeconds(5));
+        watcher.Dispose();
+        throw new InvalidOperationException("The live save could not be loaded within 5 seconds. " + watcher.Error);
+    }
+
+    /// <summary>
+    /// The newest save's history, oldest first (read-only): the files in <c>MELVOR_SAVE_HISTORY</c> (by name), else the
+    /// game's backups of the same save (<c>save_backups/&lt;uuid&gt;_&lt;n&gt;.bak</c>, by n) then the save itself.
+    /// </summary>
+    public static IReadOnlyList<string> SaveHistory
+    {
+        get
+        {
+            if (Environment.GetEnvironmentVariable("MELVOR_SAVE_HISTORY") is { Length: > 0 } dir)
+                return Directory.GetFiles(dir).Where(f => f.EndsWith(".sav", StringComparison.Ordinal) || f.EndsWith(".bak", StringComparison.Ordinal))
+                    .Order(StringComparer.Ordinal).ToList();
+            if (NewestSave is not { } save) return [];
+            string uuid = Path.GetFileNameWithoutExtension(save)["save_".Length..];
+            string backups = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(save)!)!, "save_backups");
+            var list = Directory.Exists(backups)
+                ? Directory.GetFiles(backups, uuid + "_*.bak")
+                    .OrderBy(f => int.TryParse(Path.GetFileNameWithoutExtension(f)[(uuid.Length + 1)..], out var n) ? n : -1).ToList()
+                : [];
+            list.Add(save);
+            return list;
+        }
+    }
 
     private static string? FindWslSave()
     {

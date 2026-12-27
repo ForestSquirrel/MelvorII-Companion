@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useRef, type ReactNode } from "react";
 import type { HelpEntry } from "./helpText";
 

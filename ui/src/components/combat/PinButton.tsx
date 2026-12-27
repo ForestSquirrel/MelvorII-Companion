@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /** Which loadout parts the best-loadout finder keeps as they are. Keys: gear slot id, "tb:" + toolbelt slot,
  * "pr:" + prayer index, "imb", "spell" (the optimizer's pinned keys). */
 export interface PinProps {

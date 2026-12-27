@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mockSaveList, mockSyncStatus } from "../mock/status";
 import { api } from "./client";

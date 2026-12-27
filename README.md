@@ -4,8 +4,23 @@ A local, offline companion app for **Melvor Idle 2**. It reads the game data str
 own install and your save file automatically, and computes skilling and combat rates with the
 game's own formulas (ported from the game code).
 
-> Fan-made tool, not affiliated with or endorsed by Games By Malcs. No game data or art ships with
-> it: everything is extracted from **your** installed copy on first run.
+## Source licensing notice
+
+MelvorII Companion uses two licenses. **Each source file has one license**, shown in its SPDX header.
+
+| Source | License | Copyright |
+|---|---|---|
+| The world model engine in [`src/Melvor.Calc/World/`](src/Melvor.Calc/World/) and its subdirectories | [GNU AGPLv3 only](src/Melvor.Calc/World/LICENSE) (`AGPL-3.0-only`) | © 2026 ForestSquirrel |
+| All other project source, including the rest of `Melvor.Calc`, `Melvor.Core`, the host, desktop apps, CLI, UI, tests and tools | [MIT](LICENSE) | © 2026 ForestSquirrel |
+
+We distribute the **combined application** under AGPLv3. You can reuse the MIT files separately
+under MIT. Read both licenses offline in **What's new → Licenses and source code**. For the
+matching source and build scripts, open the [release](../../releases) you downloaded and select
+**Source code (zip)**.
+
+Third-party components retain their own licenses. Melvor Idle 2, its data and its art belong to
+Games By Malcs. This independent fan project extracts game data and art from your installation
+on first run. The downloads contain neither. Games By Malcs does not endorse or sponsor this project.
 
 ## Features
 
@@ -20,6 +35,8 @@ game's own formulas (ported from the game code).
 - **Live & Stats**: what your character is doing right now, rates for that activity, auroras,
   pets, openables, masteries and astrology.
 - **Money making**: the best GP per hour you can make right now.
+- **Planner** turns goals into ordered steps, tracks progress from your saves and shows the
+  supplies you need, the upgrades worth taking and what will be left in your bank.
 - Themes, including two light ones.
 
 | | |
@@ -114,6 +131,7 @@ To get local game data for the second tier, run
 |---|---|
 | `src/Melvor.Core` | Game data extraction, data model, reverse index, save reader, modifiers |
 | `src/Melvor.Calc` | Skilling calculators, simulators, combat engine |
+| `src/Melvor.Calc/World` | World model, route search and progress tracking |
 | `src/Melvor.Host` | Local HTTP API for the UI (ASP.NET Core minimal API) |
 | `src/Melvor.App` | Windows app: WinForms + WebView2 window, single-file exe |
 | `src/Melvor.Linux` | Linux app: WebKitGTK window (Photino), browser fallback, menu entry; packed as an AppImage |
@@ -129,11 +147,6 @@ agent notes.
 GitHub Actions (`.github/workflows/release.yml`) does the following:
 - On every push and PR to `main`: runs lint and the tests, then builds the exe and the AppImage.
 - On a pushed tag such as `v1.2.3`: also attaches both to a GitHub Release.
-
-## License
-
-[MIT](LICENSE). Melvor Idle 2, its data and its art belong to Games By Malcs; none of it is
-included here.
 
 ## Declaration of GenAI usage
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* eslint-disable react-refresh/only-export-components -- page entry: renders itself, exports nothing */
 /**
  * Dev-only preview of the top bar cat (npm run dev, then open /cat-preview.html). Every move animated, the sheet

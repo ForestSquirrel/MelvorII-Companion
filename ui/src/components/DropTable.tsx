@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { Drop } from "../api/types";
 import { formatChance, formatNumber } from "../lib/format";
 import { ObjectRefChip } from "./ObjectRefChip";

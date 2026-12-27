@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text;
 using System.Text.Json;
 using Melvor.Calc;
@@ -347,6 +348,72 @@ public class SkillCalcTests
         }
         // Keeping on every obstacle means the reward is always collected (the path must pass it to complete).
         Assert.Equal(1, Agility.RewardCollectChance(obs, [.. obs.Select(_ => true)], obs.Count - 1), 9);
+    }
+
+    [GameDataFact]
+    public void Agility_uses_the_mean_of_the_damage_roll_and_keeps_the_maximum_for_danger()
+    {
+        var data = TestEnv.Data;
+        var course = data.Get("AgilityCourse", "MelvorBase:Climb1")!;
+        var path = data.Get("AgilityCoursePath", "MelvorBase:Climb1SimplePath")!;
+        var run = Agility.Calculate(data, course, path, new ModifierSet(), 1, new Dictionary<string, double>());
+        Assert.All(run.Obstacles, o => Assert.Equal(25, o.Damage));
+        Assert.True(run.FailsPerRun > 0);
+        Assert.Equal(13 * run.FailsPerRun * run.RunsPerHour, run.DamagePerHour, 8);
+        // The food calculation assumes the same damage range for every hit on a path.
+        foreach (var p in data.OfType("AgilityCoursePath"))
+            Assert.Single(p.Json.GetProperty("Obstacles").EnumerateArray().Select(id =>
+                data.Get("AgilityObstacle", id.GetString()!)!.Json.GetProperty("Damage").GetInt32()).Distinct());
+    }
+
+    [Theory]
+    [InlineData(860, 301, 195, 367, 1, 0.12)]
+    [InlineData(860, 301, 195, 1295, 1, 0.12)]
+    [InlineData(860, 301, 195, 600, 1, 0)]
+    [InlineData(100, 25, 72, 15, 0.8, 0.25)]
+    [InlineData(100, 25, 72, 300, 1, 0.25)]
+    public void Skill_food_matches_individual_hits_with_preservation_overhealing_and_death(
+        int maxHp, int threshold, int hit, int heal, double limit, double preserve)
+    {
+        var survival = new SurvivalInfo(maxHp, (double)threshold / maxHp, threshold + 1, "meal");
+        var rng = new Random(992);
+        int hp = maxHp;
+        long damage = 0, spent = 0;
+        for (int i = 0; i < 1_000_000; i++)
+        {
+            int amount = rng.Next(1, hit + 1);
+            damage += amount;
+            hp -= amount;
+            if (hp <= 0) { hp = maxHp; continue; }
+            if (hp > threshold) continue;
+            int count = Math.Max(1, (int)Math.Floor((limit * maxHp - hp) / heal));
+            hp = Math.Min(maxHp, hp + count * heal);
+            if (rng.NextDouble() >= preserve) spent += count;
+        }
+        double expected = survival.FoodPerDamage(hit, heal, limit, preserve) * damage;
+        Assert.InRange(spent, expected * 0.99, expected * 1.01);
+    }
+
+    [GameDataFact]
+    public void Sharing_technique_modifiers_keeps_each_obstacles_context_and_the_next_tables_levels_separate()
+    {
+        var data = TestEnv.Data;
+        var skills = new Melvor.Core.Data.Skills(data, TestEnv.Index);
+        const string first = "MelvorBase:Climb1SimpleObstacle2", other = "MelvorBase:Jump1SimpleObstacle1";
+        var mods = new ModifierSet();
+        mods.AddRange([new ModifierEntry(new("Test", "Obstacle only"), Agility.Entity, "FlatInterval",
+            new HashSet<string> { "Obstacle=" + first }, 1000, false, null, null)]);
+        var xp = new Dictionary<string, double> { ["MelvorBase:Evading"] = MoreProgressReader.TechniqueXpFor(3) };
+        var trained = Agility.All(data, skills, mods, 99, xp).SelectMany(r => r.Obstacles).ToDictionary(o => o.Id);
+        var plain = Agility.All(data, skills, new ModifierSet(), 99, xp).SelectMany(r => r.Obstacles).ToDictionary(o => o.Id);
+        Assert.Equal(3, trained[first].Difficulty);
+        Assert.Equal(trained[first].Difficulty, trained[other].Difficulty);
+        Assert.Equal(plain[first].IntervalMs + 920, trained[first].IntervalMs);
+        Assert.Equal(plain[other].IntervalMs, trained[other].IntervalMs);
+        xp.Clear();
+        var untrained = Agility.All(data, skills, mods, 99, xp).SelectMany(r => r.Obstacles).ToDictionary(o => o.Id);
+        Assert.True(untrained[other].IntervalMs > trained[other].IntervalMs);
+        Assert.Single(mods.Entries);
     }
 
     [GameDataFact]

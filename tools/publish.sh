@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Builds the React UI and publishes the standalone Windows exe to ./publish/MelvorIICompanion.exe and the Linux app to
 # ./publish/MelvorIICompanion-x86_64.AppImage (LINUX.md). MELVOR_SKIP_LINUX=1 skips the Linux build.
 # Works from WSL/Linux (cross-publish) or Git Bash on Windows.
 # Run it (`tools/publish.sh`); sourcing also works and leaves your shell options untouched.
 # MELVOR_VERSION=v1.2.3 (or 1.2.3) stamps the exe with that version, as the release workflow does from the tag;
 # without it the exe is a dev build (0.0.0-dev), which never checks for updates.
+# MELVOR_PUBLISH_PREFIX=WM_ names the outputs publish/WM_MelvorIICompanion.exe and publish/WM_MelvorIICompanion-x86_64.AppImage
+# (a side build, e.g. the world-model branch) and leaves the normally named ones as they are.
 
 # BASH_SOURCE (not $0) so the repo root is found when the script is sourced too.
 _melvor_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,7 +65,7 @@ APPRUN
     fetch "$runtime_url" "$runtime_sha" "$tools/runtime-20251108-x86_64"
     # Extract-and-run: no FUSE needed to run appimagetool itself (WSL, CI containers).
     ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool-1.9.1-x86_64.AppImage" --no-appstream \
-      --runtime-file "$tools/runtime-20251108-x86_64" "$appdir" "$root/publish/$name-x86_64.AppImage"
+      --runtime-file "$tools/runtime-20251108-x86_64" "$appdir" "$root/publish/$prefix$name-x86_64.AppImage"
     rm -rf "$build"
   }
   (cd "$root/ui" && npm ci --ignore-scripts && npm run build)
@@ -70,7 +73,16 @@ APPRUN
   if [[ -n "${MELVOR_VERSION:-}" ]]; then
     version_args=("-p:Version=${MELVOR_VERSION#v}")
   fi
-  dotnet publish "$root/src/Melvor.App" -c Release -o "$root/publish" ${version_args[@]+"${version_args[@]}"}
+  prefix="${MELVOR_PUBLISH_PREFIX:-}"
+  if [[ -n "$prefix" ]]; then
+    # Publish beside, then move the single-file exe out under the prefixed name.
+    rm -rf "$root/publish/.prefixed"
+    dotnet publish "$root/src/Melvor.App" -c Release -o "$root/publish/.prefixed" ${version_args[@]+"${version_args[@]}"}
+    mv -f "$root/publish/.prefixed/MelvorIICompanion.exe" "$root/publish/${prefix}MelvorIICompanion.exe"
+    rm -rf "$root/publish/.prefixed"
+  else
+    dotnet publish "$root/src/Melvor.App" -c Release -o "$root/publish" ${version_args[@]+"${version_args[@]}"}
+  fi
   if [[ "${MELVOR_SKIP_LINUX:-}" != "1" ]]; then
     publish_linux
   fi

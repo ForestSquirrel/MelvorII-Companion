@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Host;
 
 // Wire models. Must match ui/src/api/types.ts (serialized camelCase).
@@ -376,8 +377,14 @@ public sealed record FoodSourceOptionDto(string Key, string Label, string Group,
 
 /// <param name="Target">What the row is: the enemy for combat, else the main item it sells (for the jump chip).</param>
 /// <param name="Sells">Each sold item with its amount and GP per hour (final action), most GP first.</param>
+/// <param name="ChainGp">Net GP per hour of the complete route, null for unresolved supplies.</param>
+/// <param name="SupplyHours">Time spent supplying one hour of the final action.</param>
+/// <param name="SupplyGp">GP spent supplying one hour of the final action.</param>
+/// <param name="Alternative">A different setup to compare when gathering supplies from scratch.</param>
+/// <param name="Missing">First supply without a repeatable source at these levels and settings.</param>
 public sealed record MoneyRowDto(string Id, string Name, string? Icon, string Skill, string SkillIcon, string? Detail,
-    double RawGp, double SellGp, double ChainGp, ObjectRefDto? Target, IReadOnlyList<MoneyItemDto> Sells);
+    double RawGp, double SellGp, double? ChainGp, ObjectRefDto? Target, IReadOnlyList<MoneyItemDto> Sells,
+    double? SupplyHours, double? SupplyGp, bool Alternative, ObjectRefDto? Missing);
 
 public sealed record MoneyItemDto(ObjectRefDto Item, double PerHour, double GpPerHour);
 
@@ -429,7 +436,9 @@ public sealed record MasteryTaskDto(
     /// <summary>Eligible enemies that drop an item the save has never found.</summary>
     int EnemiesWithUnfound = 0,
     /// <summary>All that's left is equipping an item the bank holds, but you can't equip it yet: what it needs ("Defence level 60").</summary>
-    string? EquipNeeds = null);
+    string? EquipNeeds = null,
+    /// <summary>Next steps mode for an unfinished task with a supported goal.</summary>
+    string? WorldMode = null);
 
 /// <summary>A mastery guild rank: how many points it needs, whether it is reached, and its rewards.</summary>
 public sealed record MasteryRankDto(

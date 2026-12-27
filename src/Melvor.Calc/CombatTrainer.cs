@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Diagnostics;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -7,13 +8,21 @@ namespace Melvor.Calc;
 /// <summary>An enemy to consider for training, the area it is fought in and (Slayer) the masters that can give it as a task.</summary>
 public sealed record TrainingTarget(GameObject Enemy, GameObject? Area, IReadOnlyList<string> Masters);
 
+/// <summary>One specific combat-training choice. All rates are remeasured from the projected save.</summary>
+public sealed record TrainingSelection(string Enemy, string Stance, IReadOnlyDictionary<string, string> Equipment,
+    IReadOnlyDictionary<string, string> Toolbelt, IReadOnlyList<string> Prayers, string? Spell = null, string? Imbuement = null);
+
 /// <summary>
 /// <see cref="Template"/>: the loadout search to run on each enemy (slots, pins, levels, modifiers…; its enemy, area,
 /// objective and slayer fields are replaced per enemy). <see cref="Simulate"/>: how many of the best screened enemies get
 /// the full (simulated) search; <see cref="Top"/>: how many spots to return.
 /// </summary>
 public sealed record TrainingInput(OptimizerInput Template, TrainingObjective Objective, IReadOnlyList<TrainingTarget> Targets,
-    int Simulate = 12, int Top = 5);
+    int Simulate = 12, int Top = 5)
+{
+    /// <summary>For a world plan only real assignments pay, including every master on the same enemy.</summary>
+    public bool UseAssignments { get; init; }
+}
 
 /// <summary>
 /// One place to train: the enemy, its best loadout for the objective (simulated) and the runner-up, the objective's
@@ -174,15 +183,105 @@ public static class CombatTrainer
     private static List<TrainingSpot> Ranked(List<TrainingSpot> spots, int top) =>
         spots.OrderBy(s => s.Best.Run.DeathsPerHour > 0).ThenByDescending(s => s.XpPerHour).Take(top).ToList();
 
+    /// <summary>Repeat the same search with different supplies missing from the bank.</summary>
+    public static CombatOptimizer.SupplySearch ForSupplies(TrainingInput input, TrainingTarget target) =>
+        new(For(input, target, simulate: true));
+
     /// <summary>The training loadout search on one target (simulated), e.g. again with some items left out; null when none fights it.</summary>
     public static OptimizerCandidate? Best(TrainingInput input, TrainingTarget t, CancellationToken cancel) =>
         CombatOptimizer.Find(For(input, t, simulate: true), cancel).Best.FirstOrDefault();
+
+    /// <summary>
+    /// Re-run owned finalists at the projected levels and modifiers. Never reuse their old XP,
+    /// supply rates or task credit. The current pools also decide which setups are still legal.
+    /// </summary>
+    public static IReadOnlyList<TrainingSpot> Replay(TrainingInput input, IEnumerable<TrainingSpot> finalists,
+        CancellationToken cancel = default)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var tpl = input.Template;
+        var pool = PreparedOptimizerPool.Build(tpl);
+        var targets = input.Targets.ToDictionary(t => t.Enemy.Id, StringComparer.Ordinal);
+        var eligible = finalists.Where(f => targets.ContainsKey(f.Target.Enemy.Id) && input.Objective.Allows(tpl.Data, f.Best.Stance)
+            && Eligible(tpl, f.Best)).ToList();
+        var result = new TrainingSpot?[eligible.Count];
+        Parallel.For(0, eligible.Count, new ParallelOptions { CancellationToken = cancel }, i =>
+        {
+            var old = eligible[i];
+            var target = targets[old.Target.Enemy.Id];
+            var c = old.Best;
+            var (slayer, tasks) = SlayerFor(input, target);
+            var gear = new CombatLoadout(c.Equipment, c.Stance, c.Spell, c.Prayers, tpl.Food, slayer, tasks);
+            var replay = pool.Replay(target.Enemy, target.Area, gear, c.Toolbelt, c.Imbuement, tpl.BigHitAt, tpl.FinalKills, tpl.RecordHits);
+            if (replay is null || !(input.Objective.Of(replay.Run) > 0)) return;
+            result[i] = new TrainingSpot(target, c with { Run = replay.Run, AmmoPerHour = replay.AmmoPerHour },
+                null, input.Objective.Of(replay.Run), 0);
+        });
+        return Ranked(result.OfType<TrainingSpot>().ToList(), eligible.Count);
+    }
+
+    /// <summary>Measure a selected training setup if it is still possible on this account.</summary>
+    public static TrainingSpot? Selected(TrainingInput input, TrainingSelection selection, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var tpl = input.Template;
+        var target = input.Targets.FirstOrDefault(t => t.Enemy.Id == selection.Enemy);
+        if (target is null || !input.Objective.Allows(tpl.Data, selection.Stance) ||
+            input.Objective.Skills.Contains(TrainingObjective.Prayer) && selection.Prayers.Count == 0 ||
+            selection.Equipment.Keys.Any(k => !CombatOptimizer.IsGearKey(k)) ||
+            selection.Toolbelt.Values.Distinct().Count() != selection.Toolbelt.Count ||
+            selection.Prayers.Distinct().Count() != selection.Prayers.Count ||
+            !Eligible(tpl, selection.Equipment, selection.Toolbelt, selection.Prayers, selection.Imbuement, selection.Stance, selection.Spell))
+            return null;
+
+        var pool = PreparedOptimizerPool.Build(tpl);
+        string? weapon = selection.Equipment.GetValueOrDefault(CombatOptimizer.WeaponSlotId);
+        var stance = pool.WeaponStances.FirstOrDefault(s => s.Weapon == weapon && s.Stance == selection.Stance);
+        if (stance is null || (stance.UsesSpells
+            ? selection.Spell is null || !stance.Spells.Contains(selection.Spell)
+            : selection.Spell is not null || selection.Imbuement is not null)) return null;
+        foreach (var (slot, item) in selection.Equipment)
+            if (pool.GetInfo(item) is not { } info || info.Occupies.Any(id => id != slot && selection.Equipment.ContainsKey(id)))
+                return null;
+        if (weapon is not null && pool.GetInfo(weapon)?.RequiredAmmo is { } ammo &&
+            !selection.Equipment.Values.Any(id => pool.GetInfo(id)?.AmmoType == ammo)) return null;
+        var (slayer, tasks) = SlayerFor(input, target);
+        var gear = new CombatLoadout(selection.Equipment, selection.Stance, selection.Spell, selection.Prayers, tpl.Food, slayer, tasks);
+        // MagicSpellsComponent drops an imbuement when the weapon no
+        // longer supplies its element. Do not silently drop it on a rerun.
+        if (CombatFight.ActiveImbuement(tpl.Data, gear, selection.Imbuement)?.Id != selection.Imbuement) return null;
+        var best = pool.Replay(target.Enemy, target.Area, gear, selection.Toolbelt, selection.Imbuement, tpl.BigHitAt, tpl.FinalKills, tpl.RecordHits);
+        cancel.ThrowIfCancellationRequested();
+        if (best is null) return null;
+        double xp = input.Objective.Of(best.Run);
+        return xp > 0 ? new TrainingSpot(target, best, null, xp, 0) : null;
+    }
+
+    internal static bool Eligible(OptimizerInput tpl, OptimizerCandidate c) =>
+        Eligible(tpl, c.Equipment, c.Toolbelt, c.Prayers, c.Imbuement, c.Stance, c.Spell);
+
+    private static bool Eligible(OptimizerInput tpl, IReadOnlyDictionary<string, string> equipment, IReadOnlyDictionary<string, string> tools,
+        IReadOnlyList<string> prayers, string? imbuement, string stance, string? spell)
+    {
+        if (tpl.Stance is not null && tpl.Stance != stance) return false;
+        if (tpl.Style is not null && CombatMeta.Of(tpl.Data).Stances.GetValueOrDefault(stance)?.StyleId != tpl.Style) return false;
+        var gear = new Dictionary<string, string>(equipment, StringComparer.Ordinal);
+        foreach (var (slot, item) in tools) gear[CombatOptimizer.ToolbeltPrefix + slot] = item;
+        for (int i = 0; i < prayers.Count; ++i) gear[CombatOptimizer.PrayerPrefix + i] = prayers[i];
+        if (imbuement is not null) gear[CombatOptimizer.ImbuementKey] = imbuement;
+        if (tpl.Pinned.Any(p => gear.GetValueOrDefault(p.Key) != p.Value)) return false;
+        foreach (var (slot, item) in gear)
+            if (!tpl.Pinned.ContainsKey(slot) && !tpl.Slots.Any(s => s.SlotId == slot && s.Pool.Contains(item))) return false;
+        if (spell is not null && !tpl.Spells.Contains(spell)) return false;
+        return tpl.Copies is null || equipment.Values.Concat(tools.Values).GroupBy(id => id, StringComparer.Ordinal)
+            .All(g => g.Count() <= tpl.Copies.GetValueOrDefault(g.Key));
+    }
 
     private static (bool SlayerTask, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets) SlayerFor(TrainingInput input, TrainingTarget t)
     {
         var tpl = input.Template;
         bool isSlayer = input.Objective.Skills.Contains(TrainingObjective.Slayer);
-        var targets = isSlayer && t.Masters.Count > 0
+        var targets = isSlayer && !input.UseAssignments && t.Masters.Count > 0
             ? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [t.Enemy.Id] = [t.Masters[0]] }
             : tpl.SlayerTargets;
         return (tpl.SlayerTask && !isSlayer, targets);
@@ -194,7 +293,7 @@ public static class CombatTrainer
         var (slayerTask, targets) = SlayerFor(input, t);
         return new OptimizerSearchOptions(tpl.Pinned, tpl.Start, tpl.Stance, tpl.Style,
             slayerTask, targets, input.Objective, simulate, tpl.BigHitAt,
-            tpl.StartStance, tpl.StartSpell, tpl.FinalKills, tpl.FinalTop, MaxParallelism: maxParallelism);
+            tpl.StartStance, tpl.StartSpell, tpl.FinalKills, tpl.FinalTop, MaxParallelism: maxParallelism, RecordHits: tpl.RecordHits);
     }
 
     private static OptimizerInput For(TrainingInput input, TrainingTarget t, bool simulate)

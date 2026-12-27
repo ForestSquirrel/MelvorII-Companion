@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { formatNumber } from "../lib/format";
 import type { EquipmentInfo, FoodInfo, Stat, ToolbeltInfo } from "../api/types";
 import { EffectText } from "./EffectText";

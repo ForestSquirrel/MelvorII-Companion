@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: MIT
+import type { QuickQuestion } from "./NextStepsScreen";
+import { huntingSummary } from "../data/worldPlans";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { LoadoutOptions } from "../components/combat/LoadoutOptions";
 import type { CalcSkill } from "../api/types";
 import { useGameData } from "../data/GameDataContext";
 import {
@@ -12,12 +16,13 @@ import {
   setGoalMeta,
   setMergeShared,
   setPlanLoadout,
-  setOvernight,
+  setRules,
   usePlan,
   type PlanTab,
 } from "../data/planStore";
 import { setPlannerLayout, usePlannerLayout, type PlannerView } from "../data/plannerLayout";
-import { GOAL_KINDS, newGoal, planHours, tabName, type TabStats } from "./plannerLogic";
+import { worldGoal } from "../data/plannerRequest";
+import { GOAL_KINDS, newGoal, openTargetEditor, planHours, tabName, type TabStats } from "./plannerLogic";
 import { Select } from "../components/Select";
 
 // ---- popover ------------------------------------------------------------------------------------------------------
@@ -30,6 +35,7 @@ export function Popover({
   className = "btn",
   align = "right",
   "data-help": help,
+  buttonId,
   title,
   panelClass,
   children,
@@ -39,6 +45,7 @@ export function Popover({
   align?: "left" | "right";
   "data-help"?: string;
   title?: string;
+  buttonId?: string;
   panelClass?: string;
   children: (close: () => void) => ReactNode;
 }) {
@@ -59,7 +66,7 @@ export function Popover({
   }, [open]);
   return (
     <span className="planner-pop" ref={ref}>
-      <button type="button" className={className} data-help={help} title={title} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button type="button" id={buttonId} className={className} data-help={help} title={title} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         {label}
       </button>
       {open ? (
@@ -77,25 +84,40 @@ export function PlanOptions({
   onBest,
   onLists,
   onFarming,
+  onHunting,
 }: {
   /** Turning "always best loadout" on asks first. */
   onBest: () => void;
   onLists: () => void;
   onFarming: () => void;
+  onHunting: () => void;
 }) {
   const plan = usePlan();
+  const { lookup } = useGameData();
   return (
     <Popover label="Plan options ▾" data-help="planner.options" panelClass="planner-options">
       {(close) => (
         <>
           <p className="planner-pop-hint">Defaults for every goal in the plan.</p>
+          {plan.rules.freeInputs != null && <label className="planner-pop-check" data-help="next.free">
+            <input type="checkbox" checked={plan.rules.freeInputs} onChange={e => setRules({ freeInputs: e.target.checked })} />
+            Unlimited training supplies
+          </label>}
           <label className="planner-pop-check" data-help="planner.alwaysBest">
-            <input type="checkbox" checked={plan.alwaysBestLoadout} onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
+            <input type="checkbox" aria-describedby="planner-gear-time" checked={plan.alwaysBestLoadout}
+              onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
             Always use best loadout
           </label>
-          <label className="planner-pop-check" data-help="planner.overnight" title="Fewer, longer jobs: may take a little longer in total">
-            <input type="checkbox" checked={plan.overnight} onChange={(e) => setOvernight(e.target.checked)} />
-            Overnight friendly (WIP)
+          <p id="planner-gear-time" className="planner-pop-hint planner-gear-time">
+            Can add several minutes to planning.
+          </p>
+          <label className="planner-pop-check" data-help="planner.protect">
+            <input type="checkbox" checked={plan.rules.protectLocked} onChange={e => setRules({ protectLocked: e.target.checked })} />
+            Protect locked bank items
+          </label>
+          <label className="planner-pop-check" data-help="planner.combatSources">
+            <input type="checkbox" checked={plan.rules.combatSuppliers} onChange={e => setRules({ combatSuppliers: e.target.checked })} />
+            Fight for missing materials
           </label>
           <label className="planner-pop-check" data-help="planner.fightSupplies" title="Food, ammo, runes and potions a fight uses: made or bought as steps">
             <input type="checkbox" checked={plan.fightSupplies} onChange={(e) => setFightSupplies(e.target.checked)} />
@@ -107,18 +129,7 @@ export function PlanOptions({
           </label>
           <div className="planner-pop-sep" />
           <p className="planner-pop-hint" data-help="planner.loadout">Loadout searches (items you own)</p>
-          <label className="planner-pop-check" data-help="planner.loadoutNonConsumable" title="Only toolbelt items with no use-up trigger (e.g. Bruiser Belt): no potions, butterflies or charges">
-            <input type="checkbox" checked={plan.loadout.nonConsumableToolbelt} onChange={(e) => setPlanLoadout({ nonConsumableToolbelt: e.target.checked })} />
-            Non-consumable toolbelt items only
-          </label>
-          <label className="planner-pop-check" data-help="planner.loadoutPrayers" title="Off: loadouts without prayers (no prayer points to restore)">
-            <input type="checkbox" checked={plan.loadout.prayers === "search"} onChange={(e) => setPlanLoadout({ prayers: e.target.checked ? "search" : "none" })} />
-            Use prayers
-          </label>
-          <label className="planner-pop-check" data-help="planner.loadoutImbuement" title="Off: loadouts without an imbuement">
-            <input type="checkbox" checked={plan.loadout.imbuement === "search"} onChange={(e) => setPlanLoadout({ imbuement: e.target.checked ? "search" : "none" })} />
-            Use an imbuement
-          </label>
+          <LoadoutOptions value={plan.loadout} onChange={setPlanLoadout} />
           <div className="planner-pop-sep" />
           <LayoutOptions />
           <div className="planner-pop-sep" />
@@ -127,6 +138,10 @@ export function PlanOptions({
             <span className="planner-hint">
               {plan.whitelist.length} free · {plan.blacklist.length} ignored
             </span>
+          </button>
+          <button type="button" className="planner-pop-item" data-help="next.hunting" onClick={() => (close(), onHunting())}>
+            Hunting setup
+            <span className="planner-hint">{plan.hunting ? huntingSummary(plan.hunting, id => lookup(id, "Item")?.name ?? id) : "Automatic"}</span>
           </button>
           <button type="button" className="planner-pop-item" data-help="planner.farming" onClick={() => (close(), onFarming())}>
             Farming &amp; ranching
@@ -189,16 +204,57 @@ function LayoutOptions() {
 
 // ---- add a goal ---------------------------------------------------------------------------------------------------
 
-/** "+ Add goal ▾": a new tab with one goal of the kind picked; with `tab`, a new target in that tab instead. */
+const standalone: [QuickQuestion, string][] = [
+  ["advance", "Make the most of my time"], ["skilltask", "Skilling Guild task"], ["task", "Combat Guild task"],
+  ["pets", "Unlock a pet"], ["slayer", "Slayer assignments"],
+];
+const questionMode = {
+  level: "goal", action: "actions", combat: "combat", kill: "kills", technique: "technique",
+  item: "item", note: "note", sell: "sell", drops: "drops",
+} as const;
+type Ask = (mode: QuickQuestion, title: string, standalone: boolean) => void;
+
+export function GoalChoices({ skills, tab, ask, close }: {
+  skills: CalcSkill[]; tab?: string; ask?: Ask; close?: () => void;
+}) {
+  const [preview, setPreview] = useState(false);
+  const options = GOAL_KINDS.map(([kind, text]) => <button key={kind} type="button" className="planner-pop-item" aria-label={text}
+    data-help={preview ? "planner.question" : "planner.add"} disabled={!skills.length && (kind === "action" || kind === "level")} onClick={() => {
+      close?.();
+      if (preview && ask) return ask(questionMode[kind], text, false);
+      const goal = newGoal(kind, skills);
+      if (tab) addTargets(tab, [goal]);
+      else addGoalTab([goal]);
+      if (!worldGoal(goal)) openTargetEditor(goal.id);
+    }}>{text}</button>);
+  if (!ask) return options;
+  return <div className="wm-stack">
+    <div className="journey-nav goal-mode" role="group" aria-label="Goal mode">
+      <button type="button" data-help="planner.add" aria-pressed={!preview} onClick={() => setPreview(false)}>Add to plan</button>
+      <button type="button" data-help="planner.question" aria-pressed={preview} onClick={() => setPreview(true)}>One-off question</button>
+    </div>
+    <p className="planner-hint">{preview ? "Preview from your save. Your goals and live progress stay in place."
+      : "Add a goal to your list or start a separate plan."}</p>
+    <div className="journey-goals">
+      <div><h3>Goals</h3>{options}</div>
+      <div><h3 data-help="planner.standalone">Standalone goals</h3>{standalone.map(([mode, label]) =>
+        <button key={mode} type="button" className="planner-pop-item" aria-label={label} data-help={preview ? "planner.question" : "planner.standalone"}
+          onClick={() => { close?.(); ask(mode, label, !preview); }}>{label}</button>)}
+        {!preview && <p className="planner-pop-hint">These run separately. Starting one switches Following and keeps your goal list.</p>}
+      </div>
+    </div>
+  </div>;
+}
+
 export function AddGoalMenu({
-  skills,
+  skills, ask,
   label = "+ Add goal ▾",
   className = "btn btn--primary",
   tab,
   align = "right",
   "data-help": help,
 }: {
-  skills: CalcSkill[];
+  skills: CalcSkill[]; ask?: Ask;
   label?: ReactNode;
   className?: string;
   tab?: string;
@@ -206,24 +262,8 @@ export function AddGoalMenu({
   "data-help": string;
 }) {
   return (
-    <Popover label={label} className={className} align={align} data-help={help}>
-      {(close) =>
-        GOAL_KINDS.map(([kind, text]) => (
-          <button
-            key={kind}
-            type="button"
-            className="planner-pop-item"
-            onClick={() => {
-              close();
-              const g = newGoal(kind, skills);
-              if (tab) addTargets(tab, [g]);
-              else addGoalTab([g]);
-            }}
-          >
-            {text}
-          </button>
-        ))
-      }
+    <Popover label={label} className={className} align={align} data-help={help} panelClass={ask ? "journey-picker" : undefined}>
+      {close => <GoalChoices skills={skills} ask={ask} tab={tab} close={close} />}
     </Popover>
   );
 }

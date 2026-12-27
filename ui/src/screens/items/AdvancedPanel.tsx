@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ReactNode } from "react";
 import { IconPicker, type IconOption } from "../../components/IconPicker";
 import { ItemIcon } from "../../components/ItemIcon";

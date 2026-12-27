@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { iconUrl } from "../api/icons";

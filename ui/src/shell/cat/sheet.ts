@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Loads cat.png once and reads what the renderer needs from its pixels, per cell:
  * - lids: open eyes (every eye-colour pixel) — a blink covers them with the colour just left of the eye; closed eyes

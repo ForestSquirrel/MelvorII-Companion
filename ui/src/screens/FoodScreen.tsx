@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { Fragment, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { FoodRow, FoodSource } from "../api/types";

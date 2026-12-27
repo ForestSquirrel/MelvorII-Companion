@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HelpOverlay } from "../help/HelpOverlay";
 import { HoverHint } from "../help/HoverHint";
@@ -34,7 +35,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "live", label: "Live & Stats", icon: "◉", hint: "What you're doing now" },
   { id: "money", label: "Money making", icon: "◈", hint: "Best GP per hour" },
   { id: "food", label: "Food", icon: "♨", hint: "Best HP per hour of cooking" },
-  { id: "planner", label: "Planner", icon: "☰", hint: "Goals: time & resources" },
+  { id: "planner", label: "Planner", icon: "☰", hint: "Goals, supplies & upgrades" },
 ];
 
 export interface AppShellProps {

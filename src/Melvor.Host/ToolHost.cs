@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Core.Cache;
 using Melvor.Core.Data;
@@ -103,11 +104,11 @@ public static class ToolHost
         var live = new LiveView(lookups, watcher) { Calc = calc, Combat = combat };
         var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
         calc.ToolbeltSlotsOf = sim.ToolbeltSlotDtos;
-        var money = new MoneyView(lookups) { Calc = calc, Combat = combat, Items = view };
         var food = new FoodView(lookups, watcher) { Calc = calc, Combat = combat, Items = view };
         var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
         var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
+        var world = new WorldView(lookups, watcher, calc, planner, mastery, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(settings.Path))!, "world-drift.jsonl"));
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null, assetName: o.UpdateAsset,
             installMode: UpdateChecker.ModeInApp);
@@ -169,7 +170,7 @@ public static class ToolHost
         api.MapGet("/calc", () => calc.List());
         api.MapGet("/quests", () => quests.List());
         api.MapGet("/live", () => live.Get());
-        api.MapGet("/money", () => money.Get());
+        api.MapGet("/money", (CancellationToken cancel) => planner.Money.Get(cancel));
         api.MapGet("/food", () => food.Get());
         // The food list with the player's source list (Food → Sources); without one, the default list.
         api.MapPost("/food", (FoodRequestDto req) => food.Get(req.Sources, req.Groups));
@@ -183,7 +184,7 @@ public static class ToolHost
         api.MapGet("/mastery-task/enemies", (string task) =>
             mastery.TaskEnemies(GameData.Qualify("MelvorBase", task)) is { } list ? Results.Ok(list) : Results.NotFound());
         api.MapGet("/mastery/{skill}", (string skill) =>
-            mastery.Detail(GameData.Qualify("MelvorBase", skill)) is { } d ? Results.Ok(d) : Results.NotFound());
+            mastery.Detail(GameData.Qualify("MelvorBase", skill)) is { } d ? Results.Ok(world.WithTaskLinks(d)) : Results.NotFound());
         api.MapGet("/calc/{skill}", (string skill, HttpRequest req) =>
             calc.Table(skill, req.Query.ToDictionary(q => q.Key, q => (string?)q.Value.ToString())) is { } t ? Results.Ok(t) : Results.NotFound());
 
@@ -225,21 +226,82 @@ public static class ToolHost
         });
         api.MapGet("/combat/slayer/{id}", (string id) => sim.SlayerMastersStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapDelete("/combat/slayer/{id}", (string id) => sim.CancelSlayerMasters(id) ? Results.NoContent() : Results.NotFound());
-        // Planner: an ordered plan of goals worked out as a background job (one at a time), polled; DELETE cancels.
-        api.MapPost("/plan", (PlanRequestDto req) =>
+        // Compatibility with older clients and comparison tests. The Planner screen only
+        // submits world jobs. Lists, passive setup and task import below remain shared.
+        var legacy = api.MapGroup("/plan").WithMetadata(new ObsoleteAttribute("Use /api/world/plan and /api/world/track."));
+        legacy.AddEndpointFilter((context, next) =>
+        {
+            context.HttpContext.Response.Headers["Deprecation"] = "@1798329600"; // 2026-12-27 UTC
+            return next(context);
+        });
+        legacy.MapPost("", (PlanRequestDto req) =>
         {
             try { return Results.Ok(planner.Start(req)); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
-        api.MapGet("/plan/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
-        api.MapDelete("/plan/{id}", (string id) => planner.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        legacy.MapGet("/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        legacy.MapDelete("/{id}", (string id) => planner.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        // Planner accepts one active world-model job, with a separate tracker for the chosen result.
+        api.MapPost("/world/plan", (WorldPlanRequestDto req) =>
+        {
+            try { return Results.Ok(world.Start(req)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/plan/{id}", (string id) => world.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/world/plan/{id}", (string id) => world.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        var preview = new WorldView(world);
+        api.MapPost("/world/preview", (WorldPlanRequestDto req, string? baseline) =>
+        {
+            try { return Results.Ok(preview.StartPreview(req, baseline)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/preview/{id}", (string id) => preview.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        api.MapDelete("/world/preview/{id}", (string id) => preview.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        api.MapGet("/world/drops", () => world.DropItems());
+        api.MapGet("/world/sources", (string item) =>
+        {
+            try { return Results.Ok(world.ItemSources(item)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/slayer", () =>
+        {
+            try { return Results.Ok(world.SlayerAssignments()); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/combat-tasks", (string? withTaskId) =>
+        {
+            try { return Results.Ok(world.CombatTasks(withTaskId)); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/skill-tasks", () =>
+        {
+            try { return Results.Ok(world.SkillTasks()); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/goals", () =>
+        {
+            try { return Results.Ok(world.Goals()); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/skills", () =>
+        {
+            try { return Results.Ok(world.GoalSkills()); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+        api.MapGet("/world/track", (bool? route) => route == true ? world.TrackWithRoute() : world.Track());
+        api.MapPost("/world/track/note/{id:guid}", (Guid id, CancellationToken cancel) =>
+        {
+            try { return Results.Ok(world.CompleteNote(id, cancel)); }
+            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
+        });
+        api.MapDelete("/world/track", () => { world.StopTracking(); return Results.NoContent(); });
         // The current save's state of what a plan depends on (compare with its InputSignature to know whether to recompute).
-        api.MapGet("/plan/inputs", (string? skills, bool? combat) =>
+        legacy.MapGet("/inputs", (string? skills, bool? combat) =>
             planner.Inputs((skills ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries), combat ?? false));
-        // The current save's XP per skill, for the Planner's live progress bars.
-        api.MapGet("/plan/progress", () => planner.Progress());
+        // Compatibility progress for clients that still send a legacy baseline.
+        legacy.MapGet("/progress", () => planner.Progress());
         // Live progress of a computed plan (its steps and baseline) against the current save: per step and per goal.
-        api.MapPost("/plan/progress", (PlanTrackRequestDto req) => planner.Track(req));
+        legacy.MapPost("/progress", (PlanTrackRequestDto req) => planner.Track(req));
         // The Planner's default whitelist (empty) and blacklist (geode pickaxes), for a first run.
         api.MapGet("/plan/lists/defaults", () => planner.DefaultLists());
         // The farming and ranching setup the plan can use (plots per category, composts, the save's pastures).

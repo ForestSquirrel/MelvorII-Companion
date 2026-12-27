@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { postToHost } from "./hostBridge";
 
 /** UI scale presets: the whole UI is scaled (the app window's zoom, CSS zoom in a plain browser). */

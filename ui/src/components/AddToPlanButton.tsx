@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { FloatingPortal, autoUpdate, flip, offset, shift, useDismiss, useFloating, useInteractions } from "@floating-ui/react";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { PlanGoal } from "../api/types";

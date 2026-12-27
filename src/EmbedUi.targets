@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 <Project>
   <!-- The React build (ui/dist) embedded in a desktop app, served through AppStartup.EmbeddedUi.
        Run `npm run build` in ui/ first; without ui/dist the app shows a "UI not built" page. -->

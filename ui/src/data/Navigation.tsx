@@ -1,4 +1,20 @@
+// SPDX-License-Identifier: MIT
 import { createContext, useContext } from "react";
+import type { OptimizeCandidate, TrainingSelection } from "../api/types";
+
+export interface TrainingLink {
+  skill: string;
+  trainWith?: string[];
+  targetLevel: number;
+  trainAt: TrainingSelection;
+  enemyName: string;
+  gear: OptimizeCandidate;
+}
+
+export interface GuildLink {
+  mode: "task" | "skilltask";
+  id: string;
+}
 
 export interface Navigation {
   openItem: (id: string) => void;
@@ -8,10 +24,14 @@ export interface Navigation {
   openArea: (id: string) => void;
   /** The Planner screen. */
   openPlanner: () => void;
+  openGuildTask: (link: GuildLink) => void;
+  openTraining: (link: TrainingLink) => void;
 }
 
 /** Lets any chip navigate (Ctrl/Cmd+click) without threading callbacks through every screen. */
-export const NavigationContext = createContext<Navigation>({ openItem: () => {}, openEnemy: () => {}, openArea: () => {}, openPlanner: () => {} });
+export const NavigationContext = createContext<Navigation>({
+  openItem: () => {}, openEnemy: () => {}, openArea: () => {}, openPlanner: () => {}, openGuildTask: () => {}, openTraining: () => {},
+});
 
 export function useNavigation() {
   return useContext(NavigationContext);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type {
   AstroConstellation,
   AcquisitionNode,
@@ -26,6 +27,7 @@ import type {
   CombatSetup,
   HelpOverride,
   JobStatus,
+  ObjectRef,
   OptimizeRequest,
   OptimizeResult,
   SlayerMaster,
@@ -43,16 +45,18 @@ import type {
   Mastery,
   UpdateInfo,
   UpdateProgress,
-  PlanGoal,
   PlanLists,
-  PlanBaseline,
-  PlanResult,
   PlanTask,
-  PlanTrack,
-  PlanTrackNode,
-  PlanFarming,
-  PlanLoadout,
   PlanPassiveSetup,
+  WorldPlanRequest,
+  WorldPlanResult,
+  WorldRefGoalResult,
+  WorldGoalSkill,
+  WorldItemSource,
+  WorldGuildTask,
+  WorldSkillTask,
+  WorldAssignments,
+  WorldTrack,
 } from "./types";
 
 /** Error from the local host API (non-2xx). */
@@ -130,30 +134,26 @@ export const api = {
     request<SlayerStatus>("/api/combat/slayer", { method: "POST", body: JSON.stringify(body) }),
   combatSlayerStatus: (id: string) => request<SlayerStatus>(`/api/combat/slayer/${encodeURIComponent(id)}`),
   combatSlayerCancel: (id: string) => request<void>(`/api/combat/slayer/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  planStart: (
-    goals: PlanGoal[],
-    alwaysBestLoadout = false,
-    whitelist: string[] = [],
-    blacklist: string[] = [],
-    overnight = false,
-    fightSupplies = true,
-    farming: PlanFarming = {},
-    mergeShared = false,
-    loadout?: PlanLoadout,
-  ) =>
-    request<JobStatus<PlanResult>>("/api/plan", {
-      method: "POST",
-      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout }),
-    }),
+  worldPreview: (req: WorldPlanRequest, baseline?: string) => request<JobStatus<WorldPlanResult>>(
+    "/api/world/preview" + (baseline ? "?baseline=" + encodeURIComponent(baseline) : ""), { method: "POST", body: JSON.stringify(req) }),
+  worldPreviewStatus: (id: string) => request<JobStatus<WorldPlanResult>>(`/api/world/preview/${encodeURIComponent(id)}`),
+  worldPreviewCancel: (id: string) => request<void>(`/api/world/preview/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  worldPlan: (req: WorldPlanRequest) => request<JobStatus<WorldPlanResult>>("/api/world/plan", { method: "POST", body: JSON.stringify(req) }),
+  worldPlanStatus: (id: string) => request<JobStatus<WorldPlanResult>>(`/api/world/plan/${encodeURIComponent(id)}`),
+  worldPlanCancel: (id: string) => request<void>(`/api/world/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  worldGoals: () => request<WorldRefGoalResult[]>("/api/world/goals"),
+  worldSkills: () => request<WorldGoalSkill[]>("/api/world/skills"),
+  worldDrops: () => request<ObjectRef[]>("/api/world/drops"),
+  worldSources: (item: string) => request<WorldItemSource[]>(`/api/world/sources?item=${encodeURIComponent(item)}`),
+  worldSlayer: () => request<WorldAssignments>("/api/world/slayer"),
+  worldSkillTasks: () => request<WorldSkillTask[]>("/api/world/skill-tasks"),
+  worldCombatTasks: (withTaskId?: string) =>
+    request<WorldGuildTask[]>("/api/world/combat-tasks" + (withTaskId ? `?withTaskId=${encodeURIComponent(withTaskId)}` : "")),
+  worldTrack: (route = false) => request<WorldTrack>("/api/world/track" + (route ? "?route=true" : "")),
+  worldNoteDone: (id: string) => request<WorldTrack>(`/api/world/track/note/${encodeURIComponent(id)}`, { method: "POST" }),
+  worldTrackStop: () => request<void>("/api/world/track", { method: "DELETE" }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),
   planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),
-  planStatus: (id: string) => request<JobStatus<PlanResult>>(`/api/plan/${encodeURIComponent(id)}`),
-  planCancel: (id: string) => request<void>(`/api/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  planInputs: (skills: string[], combat: boolean) =>
-    request<{ signature: string }>(`/api/plan/inputs?skills=${encodeURIComponent(skills.join(","))}&combat=${combat}`),
-  planProgress: () => request<{ xp: Record<string, number> }>("/api/plan/progress"),
-  planTrack: (nodes: PlanTrackNode[], baseline: PlanBaseline) =>
-    request<PlanTrack>("/api/plan/progress", { method: "POST", body: JSON.stringify({ nodes, baseline }) }),
   planMasteryTask: (task: string) => request<PlanTask>(`/api/plan/mastery-task?task=${encodeURIComponent(task)}`),
   combatSetup: (body: CombatRequest) => request<CombatSetup>("/api/combat/setup", { method: "POST", body: JSON.stringify(body) }),
   helpOverride: (lang: string) =>

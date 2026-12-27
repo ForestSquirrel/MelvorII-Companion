@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+using Melvor.Calc.World;
 using System.Text.Json;
 using Melvor.Calc;
 using Melvor.Calc.Planning;
@@ -390,46 +392,28 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         return ToDto(root, id, personal);
     }
 
-    /// <summary>The last few passes (the Food tab asks for two per request: from scratch and from the bank).</summary>
-    private readonly List<(SaveFile? Save, string Prefs, UnitWaySet Set)> _unitWays = [];
+    // The from-scratch cost pass lives in Melvor.Calc.World (UnitCostSolver); these names are kept for the Food tab.
 
-    /// <summary>
-    /// The fastest way to make one unit (see <see cref="UnitHoursFromScratch"/>): the action (SourceType, SourceId) or
-    /// recipe (Recipe: its kind and name) that gives it, its own hours for one unit (0 for recipes), and what one unit takes
-    /// of each per-action input item.
-    /// </summary>
-    public sealed record UnitWay(string SourceType, string SourceId, PlanRecipe? Recipe, double OwnHours, IReadOnlyDictionary<string, double> Inputs)
-    {
-        /// <summary>This way as a source preference (<see cref="WayKey"/>).</summary>
-        public string Key => WayKey(SourceType, SourceId);
-    }
+    /// <summary>A source preference naming one action or recipe (<see cref="UnitCosts.WayKey"/>).</summary>
+    public static string WayKey(string sourceType, string sourceId) => UnitCosts.WayKey(sourceType, sourceId);
 
-    /// <summary>A source preference naming one action or recipe: <c>way:&lt;SourceType&gt;|&lt;SourceId&gt;</c>.</summary>
-    public static string WayKey(string sourceType, string sourceId) => $"way:{sourceType}|{sourceId}";
+    /// <inheritdoc cref="UnitCosts.FreeSource"/>
+    public const string FreeSource = UnitCosts.FreeSource;
 
-    /// <summary>A source preference: the item is taken as given, no time and no inputs (like the Planner's whitelist).</summary>
-    public const string FreeSource = "free";
+    /// <inheritdoc cref="UnitCosts.NoneSource"/>
+    public const string NoneSource = UnitCosts.NoneSource;
 
-    /// <summary>
-    /// A source preference: the item is never made or got, it comes from the bank (<see cref="BankWay"/>): no time of its
-    /// own, so the ways that need it still run; the Food tab's From bank caps it at the bank's stock.
-    /// </summary>
-    public const string NoneSource = "none";
+    /// <inheritdoc cref="UnitCosts.SourceOr"/>
+    public const string SourceOr = UnitCosts.SourceOr;
 
-    /// <summary>Separates alternatives in one preference, tried in order: "group:Shop &gt; MelvorBase:Cooking".</summary>
-    public const string SourceOr = " > ";
+    /// <inheritdoc cref="UnitCosts.FreeWay"/>
+    public static readonly UnitWay FreeWay = UnitCosts.FreeWay;
 
-    /// <summary>The way of a <see cref="FreeSource"/> item.</summary>
-    public static readonly UnitWay FreeWay = new("Free", "", null, 0, new Dictionary<string, double>());
+    /// <inheritdoc cref="UnitCosts.PasturesWay"/>
+    public const string PasturesWay = UnitCosts.PasturesWay;
 
-    /// <summary>Source type and id of the way "the save's pastures" (<see cref="UnitWays"/>'s pastures).</summary>
-    public const string PasturesWay = "Pastures";
-
-    /// <summary>The way of a <see cref="NoneSource"/> item: from the bank.</summary>
-    public static readonly UnitWay BankWay = new("Bank", "", null, 0, new Dictionary<string, double>());
-
-    /// <summary>One available way to get an item: the way, its hours for one unit (own + inputs'), and its display group's id.</summary>
-    public sealed record WayOption(UnitWay Way, double Hours, string GroupId);
+    /// <inheritdoc cref="UnitCosts.BankWay"/>
+    public static readonly UnitWay BankWay = UnitCosts.BankWay;
 
     /// <summary>
     /// A from-scratch pass (<see cref="UnitWays"/>): hours and way per item, the items whose preferred source had no
@@ -437,8 +421,8 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// </summary>
     public sealed class UnitWaySet
     {
-        private readonly Solver _solver;
-        internal UnitWaySet(Solver solver, IReadOnlyDictionary<string, double?> hours)
+        private readonly UnitCostSolver _solver;
+        internal UnitWaySet(UnitCostSolver solver, IReadOnlyDictionary<string, double?> hours)
         {
             _solver = solver;
             Hours = hours;
@@ -448,6 +432,8 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         public IReadOnlyDictionary<string, UnitWay> Ways => _solver.Ways;
         public IReadOnlySet<string> Fallbacks => _solver.Fallbacks;
         public IReadOnlyList<WayOption> Options(string itemId) => _solver.Options(itemId);
+        /// <summary>What currencies cost in this pass.</summary>
+        public CurrencyHours Money => _solver.Money;
     }
 
     /// <summary>
@@ -462,6 +448,9 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
 
     private static readonly IReadOnlyDictionary<string, string> EmptyPrefs = new Dictionary<string, string>();
 
+    /// <summary>The last few passes (the Food tab asks for two per request: from scratch and from the bank).</summary>
+    private readonly List<(SaveFile? Save, string Prefs, UnitWaySet Set)> _unitWays = [];
+
     /// <summary>
     /// The from-scratch pass with source preferences: item id → a display group's id (a skill, e.g. MelvorBase:Cooking,
     /// or group:Shop / group:Openables / group:Upgrades), one way (<see cref="WayKey"/>), <see cref="FreeSource"/> or <see cref="NoneSource"/>;
@@ -473,18 +462,21 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// Ranching from the save's pastures (<see cref="RanchPastures.GivesPerHour"/>, item → per hour, all pastures together)
     /// in place of one animal's rate: one way per item (<see cref="PasturesWay"/>), none for what no pasture gives.
     /// </param>
-    public UnitWaySet UnitWays(IReadOnlyDictionary<string, string> prefs, IReadOnlyDictionary<string, double>? pastures = null)
+    /// <param name="money">What currencies cost in hours; null: free (GP takes no time), as before the world model.</param>
+    public UnitWaySet UnitWays(IReadOnlyDictionary<string, string> prefs, IReadOnlyDictionary<string, double>? pastures = null, CurrencyHours? money = null)
     {
         var current = save?.Current;
+        money ??= CurrencyHours.Free;
         string sig = string.Join("\n", prefs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value))
             + (pastures is null ? "" : "\npastures:" + string.Join(",", pastures.OrderBy(kv => kv.Key, StringComparer.Ordinal)
-                .Select(kv => kv.Key + "=" + kv.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
+                .Select(kv => kv.Key + "=" + kv.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))))
+            + "\nmoney:" + money.Signature;
         lock (_unitWays)
         {
             _unitWays.RemoveAll(u => !ReferenceEquals(u.Save, current));
             if (_unitWays.FirstOrDefault(u => u.Prefs == sig) is { Set: { } cached }) return cached;
         }
-        var solver = new Solver(this, prefs, pastures);
+        var solver = new UnitCostSolver(new Sources(this, pastures), prefs, money);
         var hours = new Dictionary<string, double?>(StringComparer.Ordinal);
         foreach (var item in Data.OfType(ItemType)) hours[item.Id] = solver.Hours(item.Id);
         var set = new UnitWaySet(solver, hours);
@@ -503,51 +495,19 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         _ => "Item",
     };
 
-    /// <summary>The fastest-way pass behind <see cref="UnitWays"/>, memoised per item.</summary>
-    internal sealed class Solver(ItemView view, IReadOnlyDictionary<string, string> prefs, IReadOnlyDictionary<string, double>? pastures)
+    /// <summary>
+    /// The ways to get an item at the save's levels, for <see cref="UnitCostSolver"/>: calculator actions with their
+    /// rates (per-action inputs per unit), the save's pastures, and shop purchases, openables and upgrades (no time of
+    /// their own; their currencies per unit).
+    /// </summary>
+    private sealed class Sources(ItemView view, IReadOnlyDictionary<string, double>? pastures) : IUnitSources
     {
         private readonly CalcView? _calc = view.Calc;
         private readonly Melvor.Core.Progress.PlayerState? _state = view.Unlocks?.Current?.State;
-        private readonly Dictionary<string, double?> _memo = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, UnitWay> _ways = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _onPath = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _fallbacks = new(StringComparer.Ordinal);
 
-        public IReadOnlyDictionary<string, UnitWay> Ways => _ways;
-        public IReadOnlySet<string> Fallbacks => _fallbacks;
-
-        public double? Hours(string itemId)
-        {
-            if (_memo.TryGetValue(itemId, out var known)) return known;
-            if (!_onPath.Add(itemId)) return null; // cycle: can't resolve from scratch
-            WayOption? pick;
-            try { pick = Pick(itemId, Options(itemId)); }
-            finally { _onPath.Remove(itemId); }
-            if (pick is not null) _ways[itemId] = pick.Way;
-            return _memo[itemId] = pick?.Hours;
-        }
-
-        /// <summary>The preferred source's fastest way, else (no preference, or none of its ways available) the fastest.</summary>
-        private WayOption? Pick(string itemId, IReadOnlyList<WayOption> options)
-        {
-            if (prefs.TryGetValue(itemId, out var pref))
-            {
-                foreach (var source in pref.Split(SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                {
-                    if (source == FreeSource) return new WayOption(FreeWay, 0, FreeSource);
-                    if (source == NoneSource) return new WayOption(BankWay, 0, NoneSource);
-                    if (options.Where(o => o.GroupId == source || o.Way.Key == source).MinBy(o => o.Hours) is { } match) return match;
-                }
-                if (options.Count > 0) _fallbacks.Add(itemId);
-            }
-            return options.MinBy(o => o.Hours);
-        }
-
-        /// <summary>Every available way to get one unit of the item whose inputs all resolve, in data order.</summary>
-        public IReadOnlyList<WayOption> Options(string itemId)
+        public IEnumerable<WayCandidate> Candidates(string itemId)
         {
             var lk = view.Lk;
-            var options = new List<WayOption>();
             string Group(string type, string id) => lk.Skills.GroupOf(type, id)?.Id ?? type;
             foreach (var e in view.Index.SourcesOf(itemId))
             {
@@ -559,39 +519,25 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
                 if (perHour <= 0) continue;
                 double per = AcquisitionTree.PerAction(e);
                 if (per <= 0) continue;
-                double total = 1 / perHour; // own work for one unit
-                bool unknown = false;
                 var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
                 foreach (var input in view.Index.InputsOf(e.SourceType, e.SourceId))
                 {
                     if (input.TargetType != "Item" || input.Cost != CostKind.PerAction) continue;
-                    double qty = (input.Quantity ?? input.MinQuantity ?? 1) / per;
-                    if (Hours(input.TargetId!) is not { } inputHours) { unknown = true; break; }
-                    total += qty * inputHours;
-                    inputs[input.TargetId!] = inputs.GetValueOrDefault(input.TargetId!) + qty;
+                    inputs[input.TargetId!] = inputs.GetValueOrDefault(input.TargetId!) + (input.Quantity ?? input.MinQuantity ?? 1) / per;
                 }
-                if (!unknown) options.Add(new(new UnitWay(e.SourceType, e.SourceId, null, 1 / perHour, inputs), total, Group(e.SourceType, e.SourceId)));
+                yield return new WayCandidate(new UnitWay(e.SourceType, e.SourceId, null, 1 / perHour, inputs), Group(e.SourceType, e.SourceId));
             }
             if (pastures?.GetValueOrDefault(itemId) is > 0 and var ph)
-                options.Add(new(new UnitWay(PasturesWay, PasturesWay, null, 1 / ph, new Dictionary<string, double>()), 1 / ph, "MelvorBase:Ranching"));
-            // Shop purchases (GP only), openables and upgrades: no time of their own, only their inputs'.
+                yield return new WayCandidate(new UnitWay(PasturesWay, PasturesWay, null, 1 / ph, new Dictionary<string, double>()), "MelvorBase:Ranching");
             foreach (var r in ItemRecipes.For(lk, itemId, _state))
             {
                 if (!r.Available || r.Gives.GetValueOrDefault(itemId) is not (var per and > 0)) continue;
-                double total = 0;
-                bool unknown = false;
                 var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
-                foreach (var (input, q) in r.Costs)
-                {
-                    if (Hours(input) is not { } inputHours) { unknown = true; break; }
-                    total += q / per * inputHours;
-                    inputs[input] = inputs.GetValueOrDefault(input) + q / per;
-                }
-                if (unknown) continue;
+                foreach (var (input, q) in r.Costs) inputs[input] = inputs.GetValueOrDefault(input) + q / per;
+                var currencies = r.Currencies.Where(c => c.Value > 0).ToDictionary(c => c.Key, c => c.Value / per, StringComparer.Ordinal);
                 string type = RecipeSourceType(r.Kind), id = r.Key[(r.Key.IndexOf(':') + 1)..];
-                options.Add(new(new UnitWay(type, id, r, 0, inputs), total, Group(type, id)));
+                yield return new WayCandidate(new UnitWay(type, id, r, 0, inputs, currencies), Group(type, id));
             }
-            return options;
         }
     }
 

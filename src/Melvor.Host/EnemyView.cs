@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
@@ -71,10 +72,12 @@ internal sealed class EnemyView(Lookups lk, ItemView items)
             .ToList();
     }
 
+    /// <summary>Maximum HP outside a fight, before any modifiers.</summary>
+    internal static int BaseHitpoints(GameObject enemy) => Levels(enemy).GetValueOrDefault("MelvorBase:Hitpoints", 1) * 10;
+
     /// <summary>A row of an eligible-enemies table (mastery task popup): level, HP, areas and unfound loot.</summary>
     public EligibleEnemyDto Eligible(GameObject e, IReadOnlySet<string>? found) =>
-        // Max HP = Hitpoints level × 10 (CombatModel: no enemy modifiers outside a fight).
-        new(e.Id, e.DisplayName ?? Skills.Name(e.Id), e.Icon, CombatLevel(e), Levels(e).GetValueOrDefault("MelvorBase:Hitpoints", 1) * 10,
+        new(e.Id, e.DisplayName ?? Skills.Name(e.Id), e.Icon, CombatLevel(e), BaseHitpoints(e),
             AreaNames(e.Id), Styles(e), lk.Locations.IsDungeonOnly(e.Id), found is null ? null : UnfoundLoot(e.Id, found));
 
     /// <summary>

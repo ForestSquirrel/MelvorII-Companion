@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Quest, QuestPart } from "../api/types";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -14,14 +16,31 @@ public sealed record HuntingSetup(IReadOnlyDictionary<string, string> TrapByType
     public static readonly HuntingSetup Default = new(new Dictionary<string, string>(), false, false);
 }
 
+/// <summary>What one animal actually uses after checking its trapless requirements and preferred bait.</summary>
+public sealed record HuntingMethod(string? Trap, bool Trapless, string? Bait, string Name);
+
 public sealed record HuntingResult(
     string AnimalId, string Name, string? Icon, string? Location, int LevelRequired, bool Unlocked,
     string Method, string? TrapTypeId, string? TrapItemId, double SecondsPerCatch, double TrapSuccess, double TrackSuccess, double StepsPerHunt, double SizeMultiplier,
     int JournalLevel, double RareSpeciesChance, double XpPerCatch, double CatchesPerHour, double XpPerHour,
-    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown, HuntingStats? Stats = null);
+    IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown, HuntingStats? Stats = null)
+{
+    /// <summary>Expected journal XP for a catch, including extra tracking after failed attempts.</summary>
+    public double JournalXpPerCatch { get; init; }
+}
 
 /// <summary>One product roll: item, modified quantity, chance.</summary>
 public sealed record ProductRoll(string Item, int Quantity, double Chance);
+
+/// <summary>Attempt probabilities for one method at the current journal and skill levels.</summary>
+public sealed record TrapChances(double Success, double IncreaseOnFailure, double Preservation)
+{
+    // The joint supply calculation assumes preservation is independent
+    // of the miss counter. Don't apply it to a new kind of trap that isn't.
+    public static TrapChances? From(HuntingStats s) => s.FailPreservation != 0 ? null :
+        new(s.TrapBase + s.TrapFlat + s.TrapBase * s.TrapIncreased,
+            s.FailFlat + s.TrapBase * s.FailIncreased, Math.Clamp(s.Preservation, 0, 1));
+}
 
 /// <summary>Per-step stats of one hunting animal with the chosen trap/bait (for the simulator).</summary>
 public sealed record HuntingStats(
@@ -37,8 +56,8 @@ public sealed record HuntingStats(
 /// Hunting, ported from HuntingActionComponent / ActiveHuntingAnimal / HuntingActionStats (0.11.6).
 /// A hunt: surveys (Survey interval each) until the tracking roll succeeds (always on the 3rd);
 /// tracking steps (uniform min..max, random interval each, a skip moves two while more than one is
-/// left); trap attempts (random interval) succeeding with the trapping chance; a failed attempt spends
-/// the trap (unless preserved) and bait, then retries at once (reattempt chance) or tracks the minimum
+/// left). Each trap attempt spends the trap (unless preserved) and bait before rolling for a catch.
+/// On a failure the player retries at once (reattempt chance) or tracks the minimum
 /// steps again. A catch gives products and XP × the size multiplier (average 0.9 + journal level / 100),
 /// doubled products on a rare species plus its extra products. Trap and bait are calculator options.
 /// Journal level bonuses apply to the animal; trap fail bonuses stack once per failed attempt and reset
@@ -51,8 +70,10 @@ public static class Hunting
     private const string StatsType = "MelvorBase:HuntingAction";
 
     public static IReadOnlyList<HuntingResult> All(GameData data, Skills skills, ModifierSet mods, int level, PlayerState? state,
-        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, HuntingSetup setup) =>
-        data.OfType("HuntingAnimal").Select(a => Calculate(data, a, mods, level, state, journal, bank, setup))
+        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, HuntingSetup setup,
+        IReadOnlySet<string>? animals = null) =>
+        data.OfType("HuntingAnimal").Where(a => animals is null || animals.Contains(a.Id))
+            .Select(a => Calculate(data, a, mods, level, state, journal, bank, setup))
             .OrderBy(r => r.LevelRequired).ToList();
 
     public static HuntingResult Calculate(GameData data, GameObject animal, ModifierSet baseMods, int level, PlayerState? state,
@@ -94,8 +115,10 @@ public static class Hunting
             mods.Add(new ModifierSource("Bait", data.Get("Item", baitItem)?.DisplayName ?? baitItem), bt);
 
         // Journal level bonuses (HuntingJournalBonus, every tier up to this animal's journal level), for this animal only.
-        int journalCap = j.TryGetProperty("LogToJournal", out var ltj) && ltj.ValueKind == JsonValueKind.False ? 1 : Melvor.Core.Saves.MoreProgressReader.JournalLevelCap;
-        int journalLevel = Melvor.Core.Saves.MoreProgressReader.JournalLevel(journal.TryGetValue(animal.Id, out var jEntry) ? jEntry.Xp : 0, journalCap);
+        // HuntingAnimalJournalEntry.OnSaveLoaded sets the cap to 25 on every
+        // configured entry. The three quest-only animals give zero journal XP.
+        var (discovered, jxp) = journal.TryGetValue(animal.Id, out var je) ? je : (true, 0.0);
+        int journalLevel = Melvor.Core.Saves.MoreProgressReader.JournalLevel(jxp);
         foreach (var jb in data.OfType("HuntingJournalBonus"))
             if (ActionCtx.Num(jb.Json, "UnlockLevel") is var ul && ul <= journalLevel
                 && jb.Json.TryGetProperty("JournalModifierTemplate", out var jt) && jt.ValueKind == JsonValueKind.Array)
@@ -144,7 +167,6 @@ public static class Hunting
         if (sMax < sMin) sMax = sMin;
         sMin = Math.Max(1, sMin);
         sMax = Math.Max(sMin, sMax);
-        var (discovered, jxp) = journal.TryGetValue(animal.Id, out var je) ? je : (false, 0.0);
         double sk = Math.Clamp(skip.Total, 0, 1);
         double steps = discovered
             ? Enumerable.Range(sMin, sMax - sMin + 1).Average(n => Artisan.StepsDp(n, sk))
@@ -179,7 +201,8 @@ public static class Hunting
             dbl += reach * pk * Math.Clamp(doubling.Total + (k - 1) * dDbl, 0, 1);
             reach *= 1 - pk;
         }
-        double retrack = (attempts - 1) * (1 - Math.Clamp(reattempt.Total, 0, 1)) * Artisan.StepsDp(sMin, sk) * trackI;
+        double extraSteps = (attempts - 1) * (1 - Math.Clamp(reattempt.Total, 0, 1)) * Artisan.StepsDp(sMin, sk);
+        double retrack = extraSteps * trackI;
         a.Add("Trap attempts per catch", attempts,
             $"trapping chance {p:P1}{(dFlat != 0 || dInc != 0 ? $", +{dFlat + bp * dInc:P1} per failed attempt until a catch" : "")}; a failed attempt re-tracks {sMin} steps unless reattempted",
             ("FlatTrappingSuccessChance", flatTrap), ("IncreasedTrappingSuccessChance", incTrap), ("TrappingReattemptChance", reattempt));
@@ -272,7 +295,10 @@ public static class Hunting
         int lvl = ActionCtx.LevelRequired(animal, Entity);
         return new HuntingResult(animal.Id, animal.DisplayName ?? animal.Id, animal.Icon,
             location is null ? null : data.Get("HuntingLocation", location)?.DisplayName, lvl, level >= lvl,
-            method, trapType, trapItem, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown, stats);
+            method, trapType, trapItem, cycleMs / 1000, p, t, steps, size, jl, rare, xp, catches, catches * xp, items, costs, a.Breakdown, stats)
+        {
+            JournalXpPerCatch = stats.JournalTrapXp + (discovered ? (steps + extraSteps) * stats.JournalTrackXp : 0),
+        };
     }
 
     private static JsonElement? Trap(GameObject item) =>
@@ -297,9 +323,25 @@ public static class Hunting
         return sum / weight;
     }
 
+    // Trap families depend on the data packages only. Reusing the index
+    // avoids a scan through every item at each projected journal level.
+    private sealed class TrapIndex(IReadOnlyList<GameObject> items)
+    {
+        public readonly int Count = items.Count;
+        public readonly ILookup<string?, GameObject> Families = items.Where(i => Trap(i) is not null)
+            .ToLookup(i => ActionCtx.Str(Trap(i)!.Value, "TrapType"));
+    }
+
+    private static readonly ConditionalWeakTable<GameData, TrapIndex> s_traps = new();
+
     /// <summary>Trap items of one trap type, in data order (basic first).</summary>
-    public static IReadOnlyList<GameObject> TrapsOfType(GameData data, string? trapType) =>
-        data.OfType("Item").Where(i => Trap(i) is { } t && ActionCtx.Str(t, "TrapType") == trapType).ToList();
+    public static IReadOnlyList<GameObject> TrapsOfType(GameData data, string? trapType)
+    {
+        var index = s_traps.GetValue(data, static d => new(d.OfType("Item")));
+        var items = data.OfType("Item");
+        if (index.Count != items.Count) s_traps.AddOrUpdate(data, index = new(items));
+        return index.Families[trapType].ToArray();
+    }
 
     /// <summary>The best trap owned (by trapping-success bonus), else the weakest one of the type.</summary>
     public static GameObject? BestOwned(IReadOnlyList<GameObject> traps, IReadOnlyDictionary<string, long>? bank) =>

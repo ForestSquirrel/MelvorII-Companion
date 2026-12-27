@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Core.Index;
 
@@ -34,6 +35,7 @@ public sealed class Skills
     private readonly Dictionary<(string Type, string Id), string> _bySource = [];
     private readonly HashSet<string> _listedTypes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _shopListed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _majorConstellations = new(StringComparer.Ordinal);
     private readonly GameData _data;
 
     public Skills(GameData data, ReverseIndex index)
@@ -55,6 +57,9 @@ public sealed class Skills
         // ShopEntityConfig.Purchases: what the shop sells; other ShopPurchase objects (old Cowhide, tools…) never show.
         foreach (var e in index.RawEdges.Where(e => e.SourceType == GameData.EntityConfigType && e.Path == "Purchases[].Id"))
             _shopListed.Add(e.TargetId);
+        // Every constellation has a "Major 2". A recipe lock needs the constellation too.
+        foreach (var e in index.RawEdges.Where(e => e.SourceType == "AstrologyConstellation" && e.Path == "MajorNodes[]"))
+            _majorConstellations[e.TargetId] = e.SourceId;
     }
 
     /// <summary>A shop purchase the data holds but no shop lists (ShopEntityConfig.Purchases), so the game never offers it.</summary>
@@ -126,11 +131,15 @@ public sealed class Skills
     /// Skill level requirements (Type "Level") of a holder's Requirements / UnlockRequirements /
     /// AccessRequirements, as (skill entity, level). Other requirement types are skipped.
     /// </summary>
-    public static IReadOnlyList<(string Skill, int Level)> LevelRequirements(JsonElement holder)
+    public static IReadOnlyList<(string Skill, int Level)> LevelRequirements(JsonElement holder) =>
+        LevelRequirements(holder, RequirementKeys);
+
+    /// <summary>Also used for secondary constellation and trapless hunting requirements.</summary>
+    public static IReadOnlyList<(string Skill, int Level)> LevelRequirements(JsonElement holder, IReadOnlyList<string> fields)
     {
         var list = new List<(string, int)>();
         if (holder.ValueKind != JsonValueKind.Object) return list;
-        foreach (var key in RequirementKeys)
+        foreach (var key in fields)
         {
             if (!holder.TryGetProperty(key, out var reqs) || reqs.ValueKind != JsonValueKind.Array) continue;
             foreach (var req in reqs.EnumerateArray())
@@ -156,6 +165,8 @@ public sealed class Skills
         string N(string? id, string type) => id is null ? "?" : NameOf(type, id);
         string V() => Num("Value") is { } v ? v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "?";
 
+        string Nodes(string kind) => $"Unlock {Num("Count"):0} {kind} node{(Num("Count") == 1 ? "" : "s")} in {N(Str("Constellation"), "AstrologyConstellation")}";
+
         string shortTag = Name(tag);
         return shortTag switch
         {
@@ -179,9 +190,11 @@ public sealed class Skills
                 ? $"{N(Str("Dungeon"), "Dungeon")} completed ×{V()}"
                 : $"{Humanize(Str("Statistic"))}: {N(Str("Dungeon"), "Dungeon")} ≥ {V()}",
             "SlayerMasterStatistic" => Str("Statistic") == "MelvorBase:SlayerMasterTasksCompleted"
-                ? $"{V()} tasks for {N(Str("Master"), "SlayerMaster")}"
+                ? $"{V()} {(Num("Value") == 1 ? "task" : "tasks")} for {N(Str("Master"), "SlayerMaster")}"
                 : $"{Humanize(Str("Statistic"))}: {N(Str("Master"), "SlayerMaster")} ≥ {V()}",
             "AgilityTechniqueLevel" => $"{N(Str("Technique"), "AgilityTechnique")} technique {Num("Level"):0}",
+            "AstrologyMajorNodeUnlocked" when Str("MajorNode") is { } node && _majorConstellations.TryGetValue(node, out var constellation)
+                => $"Astrology node {N(constellation, "AstrologyConstellation")} {N(node, "AstrologyNode")} unlocked",
             "AstrologyMajorNodeUnlocked" => $"Astrology node {N(Str("MajorNode"), "AstrologyNode")} unlocked",
             "AstrologyEventStatistic" => $"Observed {N(Str("Event"), "AstrologyTimedEvent")} ×{V()}",
             "HuntingAnimalSpecies" => $"Trapped {N(Str("Species"), "HuntingAnimalSpecies")} ×{V()}",
@@ -190,8 +203,8 @@ public sealed class Skills
             "CurrencyStatistic" => $"{Humanize(Str("Statistic"))}: {N(Str("Currency"), "Currency")} ≥ {V()}",
             "FarmingRecipe" => $"Harvested {N(Str("Recipe"), "FarmingRecipe")} ×{V()}",
             "CharacterUsingCombatStyle" => $"Using {Name(Str("Style") ?? "?")} combat style",
-            "AstrologyMinorNodeUnlockCount" => $"Unlock {Num("Count"):0} minor nodes in {N(Str("Constellation"), "AstrologyConstellation")}",
-            "AstrologyMajorNodeUnlockCount" => $"Unlock {Num("Count"):0} major nodes in {N(Str("Constellation"), "AstrologyConstellation")}",
+            "AstrologyMinorNodeUnlockCount" => Nodes("minor"),
+            "AstrologyMajorNodeUnlockCount" => Nodes("major"),
             "ValueStatistic" => Str("Statistic") switch
             {
                 "MelvorBase:AstrologyTotalMajorNodesUnlocked" => $"Unlock {V()} major nodes in total",

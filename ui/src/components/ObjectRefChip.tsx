@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { MouseEvent } from "react";
 import type { ItemSummary, ObjectRef } from "../api/types";
 import { formatChance, formatNumber } from "../lib/format";

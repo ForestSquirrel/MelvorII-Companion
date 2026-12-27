@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Calc;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Saves;
@@ -112,5 +113,39 @@ public class SimTests
             double expected = calc.Items.Where(i => i.ItemId == item && i.When != "on completion").Sum(i => i.PerHour);
             Assert.InRange(r.Gained.GetValueOrDefault(item) / r.Hours, expected * 0.95, expected * 1.05);
         }
+    }
+
+    [GameDataFact]
+    public void A_skill_sim_uses_level_99_stats_while_chasing_a_higher_xp_target()
+    {
+        var recipe = TestEnv.Data.Get("ThievingRecipe", "MelvorBase:Herbalist")!;
+        var calc = Thieving.Calculate(TestEnv.Data, recipe, NoMods, 99);
+        var survival = SurvivalInfo.For(NoMods, Thieving.Entity, 99, "MelvorBase:Shark");
+        var food = new SimFood("MelvorBase:Shark", long.MaxValue / 4, 10_000, 1, 0);
+        foreach (int target in new[] { 100, 120 })
+        {
+            var seen = new List<int>();
+            double xp = ExperienceTable.XpForLevel(target) - 100;
+            var result = new ThievingSim(recipe, (level, _) =>
+            {
+                seen.Add(level);
+                return calc.Stats!;
+            }, xp, survival, food, [], id => id, new SimStop(StopKind.Level, target), seed: 7).Run();
+            Assert.NotEmpty(seen);
+            Assert.All(seen, level => Assert.Equal(99, level));
+            Assert.False(result.HitCap);
+            Assert.True(result.XpGained >= 100);
+            Assert.Equal(target - 1, result.StartLevel);
+            Assert.Equal(target, result.EndLevel);
+            Assert.Equal($"Reached virtual level {target}", result.StopReason);
+        }
+    }
+
+    [Fact]
+    public void A_level_stop_must_be_reachable_and_still_ahead()
+    {
+        SimStop.CheckLevel(119, 120);
+        foreach (double goal in new[] { 0, 99, 110, 110.5, 121, double.NaN, double.PositiveInfinity })
+            Assert.Throws<InvalidOperationException>(() => SimStop.CheckLevel(110, goal));
     }
 }

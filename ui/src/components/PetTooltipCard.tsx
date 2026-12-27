@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { LivePet } from "../api/types";
 import { formatProbability } from "../lib/format";
 import { EffectText } from "./EffectText";
@@ -21,8 +22,8 @@ export function PetTooltipCard({ pet }: { pet: LivePet }) {
         </span>
         {pet.chancePerHour != null ? (
           <>
-            <span className="item-tooltip-label">Chance now</span>
-            <span className="item-tooltip-value">{(pet.chancePerHour * 100).toPrecision(2)}% / h</span>
+            <span className="item-tooltip-label">Next hour at this rate</span>
+            <span className="item-tooltip-value">{formatProbability(pet.chancePerHour)}</span>
           </>
         ) : null}
         {pet.chanceHave != null && pet.chanceMissing != null ? (

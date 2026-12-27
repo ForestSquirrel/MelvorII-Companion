@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { SaveList, SyncStatus } from "../api/types";
 
 /** Mock host/save status shown in the top bar. */

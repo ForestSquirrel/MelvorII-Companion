@@ -1,6 +1,6 @@
+// SPDX-License-Identifier: MIT
 using System.Net;
 using System.Net.Http.Json;
-using System.Net.Sockets;
 using System.Text.Json;
 using Melvor.Core.Extraction;
 using Melvor.Host;
@@ -143,7 +143,6 @@ public sealed class GamePathsTests : IDisposable
     public async Task Without_readable_game_data_the_host_starts_in_setup_mode(bool brokenGame)
     {
         string? game = brokenGame ? GameDir("broken") : null;
-        int port = FreePort();
         var paths = new GamePaths(new SettingsFile(Settings), () => game, Dir("saves"));
         await using var app = ToolHost.Build(new ToolHostOptions
         {
@@ -151,10 +150,10 @@ public sealed class GamePathsTests : IDisposable
             CacheRoot = Path.Combine(_dir, "cache"),
             Paths = paths,
             ListSaves = paths.ListSaves,
-            Port = port,
+            Port = 0, // Let Kestrel bind an unused loopback port and hold it for the entire test.
         });
         await app.StartAsync();
-        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
         var status = await http.GetFromJsonAsync<JsonElement>("/api/status");
         Assert.Equal("setup", status.GetProperty("state").GetString());
@@ -176,12 +175,5 @@ public sealed class GamePathsTests : IDisposable
         Assert.True(after.GetProperty("restartNeeded").GetBoolean());
         Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsync("/api/restart", null)).StatusCode);
         await app.StopAsync();
-    }
-
-    private static int FreePort()
-    {
-        using var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        return ((IPEndPoint)l.LocalEndpoint).Port;
     }
 }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useMemo, useState } from "react";
 import type { IndexEdge } from "../api/types";
 import { useItemDetail } from "../data/GameDataContext";

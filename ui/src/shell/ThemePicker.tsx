@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useRef, useState } from "react";
 import { THEMES, applyTheme, loadTheme } from "../data/theme";
 

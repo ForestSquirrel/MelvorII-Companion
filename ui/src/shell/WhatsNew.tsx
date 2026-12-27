@@ -1,4 +1,7 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
+import mitLicense from "../../../LICENSE?raw";
+import agplLicense from "../../../src/Melvor.Calc/World/LICENSE?raw";
 import { WHATS_NEW, saveWhatsNewHidden, shouldShowWhatsNew } from "../whatsnew/notes";
 
 const REPO = "https://github.com/ForestSquirrel/MelvorII-Companion";
@@ -56,6 +59,25 @@ export function WhatsNewDialog({ onClose }: { onClose: () => void }) {
               </ul>
             </section>
           ))}
+          <details className="whatsnew-licenses">
+            <summary data-help="shell.licenses">Licenses and source code</summary>
+            <p>
+              © 2026 ForestSquirrel. You may modify and share this app under GNU AGPLv3.
+              It comes without warranty.
+            </p>
+            <p data-help="shell.releaseSource">
+              Choose your version on <Ext href={`${REPO}/releases`}>GitHub Releases</Ext> to download
+              the matching source code and build scripts.
+            </p>
+            <details>
+              <summary data-help="shell.agpl">GNU AGPLv3 only · World model and combined app</summary>
+              <pre>{agplLicense}</pre>
+            </details>
+            <details>
+              <summary data-help="shell.mit">MIT · All other project source</summary>
+              <pre>{mitLicense}</pre>
+            </details>
+          </details>
         </div>
         <div className="whatsnew-contribute">
           <p>

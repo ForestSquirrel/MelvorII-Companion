@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useEffect, useState } from "react";
 import type { SaveList, SaveSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";

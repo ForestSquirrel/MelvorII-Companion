@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text;
 
 namespace Melvor.Core.Saves;
@@ -64,8 +65,50 @@ public static class ProgressReader
 /// <summary>Unlocked astrology nodes of one constellation.</summary>
 public sealed record ConstellationNodes(IReadOnlyList<string> Minor, IReadOnlyList<string> Major, double Knowledge = 0);
 
+/// <summary>ActiveHuntingAnimal and the component's automatic trap replacement switch.</summary>
+public sealed record HuntingActivity(string Animal, string? Trap, bool UseBait, bool Trapless, bool AutoSwap);
+
 public static class MoreProgressReader
 {
+    /// <summary>
+    /// HuntingActionComponent.ReadFrom stores a separate setup per animal. The selected animal
+    /// can differ from the one already being hunted. An idle component has no replay activity.
+    /// </summary>
+    public static HuntingActivity? ReadHuntingActivity(this SaveFile save)
+    {
+        const string entity = "MelvorBase:Hunting";
+        if (!save.HasComponent(entity, "Action")) return null;
+        using var r = save.OpenComponent(entity, "Action");
+        if (!r.ReadBoolean()) return null; // ActionComponent.IsStarted
+        r.ReadBoolean(); r.ReadInt32(); r.ReadInt32(); r.ReadInt32(); // TickTimer
+        int count = r.ReadInt32();
+        var animals = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        for (int i = 0; i < count; i++)
+        {
+            string id = r.ReadString();
+            animals[id] = r.ReadBytes(r.ReadInt32());
+        }
+        r.ReadBoolean(); // allow surveying products
+        if (r.ReadBoolean()) r.ReadString(); // selected
+        if (!r.ReadBoolean()) return null;
+        string current = r.ReadString();
+        if (!animals.TryGetValue(current, out var bytes)) return null;
+        if (r.ReadBoolean()) r.ReadString(); // location
+        const int baitConsumedVersion = 15, traplessVersion = 16; // Alpha0_8_3, Alpha0_9_0
+        bool swap = save.Version < traplessVersion || r.ReadBoolean();
+        using var animal = new BinaryReader(new MemoryStream(bytes), Encoding.UTF8);
+        animal.ReadInt32(); animal.ReadInt32(); animal.ReadInt32(); // tracks, current step, required steps
+        string? trap = animal.ReadBoolean() ? animal.ReadString() : null;
+        animal.ReadBoolean(); // species set
+        if (animal.ReadBoolean()) animal.ReadString();
+        animal.ReadInt32(); // HuntState
+        bool bait = animal.ReadBoolean();
+        animal.ReadInt32(); // survey failures
+        if (save.Version >= baitConsumedVersion) animal.ReadBoolean();
+        if (save.Version >= traplessVersion) animal.ReadInt32(); // trap failures
+        return new HuntingActivity(current, trap, bait, save.Version >= traplessVersion && animal.ReadBoolean(), swap);
+    }
+
     /// <summary>Unlocked pets: every skill's Pets component, count × { pet, region { bool unlocked, … } }.</summary>
     public static HashSet<string> ReadUnlockedPets(this SaveFile save)
     {
@@ -197,11 +240,15 @@ public static class MoreProgressReader
         return (spell, imbuement, book);
     }
 
-    /// <summary>PrayerComponent: count × { slot, region { bool, [selected prayer], bool, [int state, prayer] } } → the prayer chosen per slot.</summary>
-    public static Dictionary<string, string> ReadSelectedPrayers(this SaveFile save)
+    public static Dictionary<string, string> ReadSelectedPrayers(this SaveFile save) => save.ReadPrayerSlots().Selected;
+
+    /// <summary>ActivePrayerSlot records the selection separately from the paid prayer in effect.
+    /// An inactive slot can still have a selection. A buffered slot can finish a previous prayer.</summary>
+    public static (Dictionary<string, string> Selected, Dictionary<string, string> Active) ReadPrayerSlots(this SaveFile save)
     {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!save.HasComponent("MelvorBase:Combat", "Prayer")) return result;
+        var selected = new Dictionary<string, string>(StringComparer.Ordinal);
+        var active = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!save.HasComponent("MelvorBase:Combat", "Prayer")) return (selected, active);
         using var r = save.OpenComponent("MelvorBase:Combat", "Prayer");
         int n = r.ReadInt32();
         for (int i = 0; i < n; i++)
@@ -209,9 +256,15 @@ public static class MoreProgressReader
             string slot = r.ReadString();
             byte[] region = r.ReadBytes(r.ReadInt32());
             using var c = new BinaryReader(new MemoryStream(region), Encoding.UTF8);
-            if (region.Length > 0 && c.ReadBoolean()) result[slot] = c.ReadString();
+            if (region.Length > 0 && c.ReadBoolean()) selected[slot] = c.ReadString();
+            if (c.BaseStream.Position < region.Length && c.ReadBoolean())
+            {
+                int state = c.ReadInt32();
+                string prayer = c.ReadString();
+                if (state is 1 or 2) active[slot] = prayer; // Unbuffered or Buffered.
+            }
         }
-        return result;
+        return (selected, active);
     }
 
     /// <summary>The two counters written after the journal entries: unique rare species and collectables found.</summary>
@@ -355,12 +408,44 @@ public static class MoreProgressReader
 /// <summary>The game's standard XP curve (StandardExperienceTable.Default: 0.25, 300, 2^(1/7)).</summary>
 public static class ExperienceTable
 {
-    private static readonly List<double> Cache = [0];
-    private static double s_sum;
+    /// <summary>ExperienceComponent caps skill effects at 99. XP and virtual level goals can continue beyond it.</summary>
+    public const int SkillCap = 99;
+
+    /// <summary>The companion supports XP targets through this virtual level.</summary>
+    public const int VirtualCap = 120;
+
+    /// <summary>The in-game level used by requirements, modifiers and combat stats.</summary>
+    public static int SkillLevel(double xp) => LevelFromXp(xp, SkillCap);
+
+    /// <summary>Read precomputed levels without a lock. Above this range the locked list grows.</summary>
+    private const int Precomputed = 200;
+    private static readonly double[] Table = Build(Precomputed);
+    private static readonly List<double> Cache = [.. Table];
+    private static double s_sum = SumTo(Precomputed);
+
+    private static double[] Build(int levels)
+    {
+        var t = new double[levels];
+        double sum = 0;
+        for (int i = 1; i < levels; i++)
+        {
+            sum += Math.Floor(i + 300 * Math.Pow(2, i / 7.0));
+            t[i] = Math.Floor(0.25 * sum);
+        }
+        return t;
+    }
+
+    private static double SumTo(int levels)
+    {
+        double sum = 0;
+        for (int i = 1; i < levels; i++) sum += Math.Floor(i + 300 * Math.Pow(2, i / 7.0));
+        return sum;
+    }
 
     public static double XpForLevel(int level)
     {
         if (level < 1) return 0;
+        if (level <= Precomputed) return Table[level - 1];
         lock (Cache)
         {
             for (int i = Cache.Count; i < level; i++)
@@ -372,10 +457,22 @@ public static class ExperienceTable
         }
     }
 
-    public static int LevelFromXp(double xp, int cap = 120)
+    /// <summary>The level of an XP total (at most <paramref name="cap"/>): the highest level whose threshold it reaches.</summary>
+    public static int LevelFromXp(double xp, int cap = VirtualCap)
     {
-        int level = 1;
-        while (level < cap && xp >= XpForLevel(level + 1)) level++;
-        return level;
+        if (cap > Precomputed)
+        {
+            int level = 1;
+            while (level < cap && xp >= XpForLevel(level + 1)) level++;
+            return level;
+        }
+        // Binary search: the largest level L ≤ cap with Table[L - 1] ≤ xp (level 1 at least).
+        int lo = 1, hi = Math.Max(1, cap);
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) / 2;
+            if (xp >= Table[mid - 1]) lo = mid; else hi = mid - 1;
+        }
+        return lo;
     }
 }

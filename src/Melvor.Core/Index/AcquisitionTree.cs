@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Core.Index;
 
 public enum TreeNodeKind { Item, Action, Cycle, SeeAbove, More, Group }

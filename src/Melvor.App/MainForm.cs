@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Microsoft.Web.WebView2.WinForms;
 
 namespace Melvor.App;

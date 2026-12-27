@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Core.Saves;
 
 namespace Melvor.Calc.Planning;
@@ -9,8 +10,8 @@ namespace Melvor.Calc.Planning;
 /// </summary>
 public sealed class Planner
 {
-    /// <summary>Highest level the planner aims for (the XP table's cap).</summary>
-    public const int LevelCap = 120;
+    /// <summary>Highest XP target. Rates and unlocks still use in-game skill levels.</summary>
+    public const int LevelCap = ExperienceTable.VirtualCap;
     private const int MaxSegments = 20_000;
     private const int MaxItemDepth = 8;
     /// <summary>Combat rates without a snapshot are re-searched every this many levels.</summary>
@@ -79,6 +80,7 @@ public sealed class Planner
     private readonly Dictionary<string, double> _startTech;
 
     /// <summary>Runs every goal in order; <paramref name="progress"/> follows the goals and any long search inside one.</summary>
+    /// <remarks>Deprecated for interactive planning. Kept for legacy callers and numerical comparisons.</remarks>
     public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress = null)
     {
         var steps = new List<PlanStep>();
@@ -292,6 +294,7 @@ public sealed class Planner
             _ => target - done,
         };
         double Eps() => 1e-9 * Math.Max(1, Math.Abs(target));
+        static bool AtLevel(double xp, double boundary) => double.IsFinite(boundary) && boundary - xp <= 1e-9 * boundary;
         for (int guard = 0; Left() > Eps(); guard++)
         {
             _cancel.ThrowIfCancellationRequested();
@@ -304,7 +307,7 @@ public sealed class Planner
             double xp = _xp.GetValueOrDefault(entity);
             int level = Level(xp);
             // A rounding sliver under the next level is that level (else the stretch to it is ~0 hours, forever).
-            if (level < LevelCap && ExperienceTable.XpForLevel(level + 1) is var boundary && boundary - xp <= 1e-9 * boundary)
+            if (level < LevelCap && ExperienceTable.XpForLevel(level + 1) is var boundary && AtLevel(xp, boundary))
             {
                 _xp[entity] = xp = boundary;
                 level = Level(xp);
@@ -416,7 +419,8 @@ public sealed class Planner
             else if (inputs.Count > 0) bankInputs = inputs.All(kv => _bank.GetValueOrDefault(kv.Key) >= kv.Value * hours - 1e-9);
             done += rate * hours;
             double newXp = xp + row.XpPerHour * hours;
-            if (levelUp) newXp = Math.Max(newXp, nextXp);
+            // Stock can run out just shy of an unlock. End this segment at the same level used to pick the next row.
+            if (levelUp || AtLevel(newXp, nextXp)) newXp = Math.Max(newXp, nextXp);
             // Land exactly on the stop so rounding never leaves the goal a sliver short (level 89.99… for 90).
             if (stop is Stop.Xp && Math.Abs(target - newXp) <= 1e-7 * Math.Max(1, target)) newXp = Math.Max(newXp, target);
             _xp[entity] = newXp;
@@ -678,11 +682,7 @@ public sealed class Planner
         Func<PlanRow, double> score = g.Method == LevelMethod.SelfSufficient ? r => SelfSufficientScore(r, entity, goalXp) : r => r.XpPerHour;
         RunSkill(step, g.Skill, new Stop.Xp(goalXp), (rows, prev) =>
         {
-            // With and without the toolbelt's consumables: the setup that needs them must win clearly.
-            var bare = rows.Where(r => r.Variant == PlanRow.NoPotion).Select(r => r.RowId).ToHashSet(StringComparer.Ordinal);
-            var scored = rows.Where(r => r.Unlocked && r.XpPerHour > 0 && (g.Method != LevelMethod.Chosen || chosen.Contains(r.RowId)))
-                .Select(r => (Row: r, Score: score(r) / (r.Variant is null && bare.Contains(r.RowId) ? ConsumableMargin : 1)))
-                .Where(x => x.Score > 0).ToList();
+            var scored = ScoreRows(rows, score, g.Method == LevelMethod.Chosen ? chosen : null);
             var best = scored.Count == 0 ? default : scored.MaxBy(x => x.Score);
             // Overnight friendly: keep the action unless switching saves more than a switch is worth over the rest of the goal.
             if (_overnight && prev is not null && best.Row is not null && entity is not null
@@ -697,6 +697,26 @@ public sealed class Planner
         if (variants.Count > 0) step.Notes.Add($"{Names(variants)}: faster in total time without the toolbelt's consumables (potions, tools…) than with them (made or from the bank).");
         return step;
     }
+
+    /// <summary>
+    /// A level goal's candidates at this level: unlocked rows with XP (only <paramref name="chosen"/> ones when given), each
+    /// scored by <paramref name="score"/>; a setup that needs the toolbelt's consumables must win clearly (its score is
+    /// divided by <see cref="ConsumableMargin"/> when a bare variant of the row exists).
+    /// </summary>
+    private static List<(PlanRow Row, double Score)> ScoreRows(IReadOnlyList<PlanRow> rows, Func<PlanRow, double> score, IReadOnlySet<string>? chosen)
+    {
+        var bare = rows.Where(r => r.Variant == PlanRow.NoPotion).Select(r => r.RowId).ToHashSet(StringComparer.Ordinal);
+        return rows.Where(r => r.Unlocked && r.XpPerHour > 0 && (chosen is null || chosen.Contains(r.RowId)))
+            .Select(r => (Row: r, Score: score(r) / (r.Variant is null && bare.Contains(r.RowId) ? ConsumableMargin : 1)))
+            .Where(x => x.Score > 0).ToList();
+    }
+
+    /// <summary>
+    /// The pick of a <see cref="LevelMethod.Fastest"/> (or, with <paramref name="chosen"/>, <see cref="LevelMethod.Chosen"/>)
+    /// level goal at the levels the rows were made for, without Overnight friendly: the most XP per hour. Null: none usable.
+    /// </summary>
+    public static PlanRow? PickFastest(IReadOnlyList<PlanRow> rows, IReadOnlySet<string>? chosen = null) =>
+        ScoreRows(rows, r => r.XpPerHour, chosen) is { Count: > 0 } s ? s.MaxBy(x => x.Score).Row : null;
 
     /// <summary>
     /// XP per hour of total time over this level: the row's XP plus the XP to this skill from getting the
@@ -1407,15 +1427,14 @@ public sealed class Planner
         if (g.Count <= 0) return step;
         if (SharedFight(g, step)) return step;
         var fights = g.Enemies.Count == 0 ? [] : _rates.TaskFights(g.Enemies, g.Style, g.Stance, g.Damage, _inner, _cancel, g.MinHit);
+        var target = Target(g);
         PlanCombatSource? best = null;
         double bestHours = double.PositiveInfinity, bestJudged = double.PositiveInfinity;
         foreach (var f in fights.SelectMany(Variants))
         {
-            // Per kill: 1 kill, its HP of damage, or (single hit / evades) the big hits or misses a kill brings on average.
-            double perKill = g.Evades ? (f.KillsPerHour > 0 ? f.EvadesPerHour / f.KillsPerHour : 0)
-                : g.MinHit is not null ? (f.KillsPerHour > 0 ? f.BigHitsPerHour / f.KillsPerHour : 0) : g.Damage ? f.Hitpoints : 1;
-            if (!(f.KillsPerHour > 0) || !(perKill > 0)) continue;
-            double kills = g.Count / perKill, hours = kills / f.KillsPerHour;
+            double rate = CombatSchedule.Rate(f.Config(f.Loadout ?? f.EnemyId, g.Style, g.Stance, g.MinHit), target);
+            if (!(f.KillsPerHour is > 0 and < double.PositiveInfinity) || !(rate is > 0 and < double.PositiveInfinity)) continue;
+            double hours = g.Count / rate, kills = hours * f.KillsPerHour;
             double judged = UnitCost(1 / f.KillsPerHour, FightSupplies(Fed(f, hours), hours).Select(x => (x.Id, x.Need / kills)), kills) * kills;
             // A supply with no known way to get it judges +∞: the fight still counts (that supply goes to the shopping list),
             // the fastest of such fights winning.
@@ -1538,8 +1557,7 @@ public sealed class Planner
                 if (BestVariant(f) is not var (v, factor)) continue;
                 string key = $"{v.EnemyId}|{s.Style}|{s.Stance}|{s.MinHit}|{v.Loadout}";
                 if (configs.ContainsKey(key)) continue;
-                configs[key] = new CombatConfig(key, v.EnemyId, s.Style, s.Stance, s.MinHit, v.KillsPerHour, v.KillsPerHour * v.Hitpoints,
-                    v.BigHitsPerHour, v.EvadesPerHour, factor);
+                configs[key] = v.Config(key, s.Style, s.Stance, s.MinHit, factor);
                 _combatFights[key] = v;
             }
         var targets = kills.Select(Target).ToList();

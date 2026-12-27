@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { GamePaths } from "../api/types";

@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Calc;
+using Melvor.Calc.World;
+using Melvor.Core.Progress;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Saves;
@@ -52,12 +55,28 @@ internal sealed partial class SimView
     /// The masters you unlocked (highest first) and the enemies each can give: every enemy of its areas but the ones
     /// you blocked (ActiveSlayerMaster.AvailableEnemies), each in the area it is listed in, flagged when you can't fight it now.
     /// </summary>
-    private List<(SlayerMaster Master, List<(GameObject Enemy, GameObject Area, string? Locked)> Enemies, List<string> Blocked)> SlayerMix()
+    private List<(SlayerMaster Master, List<(GameObject Enemy, GameObject Area, string? Locked)> Enemies, List<string> Blocked)> SlayerMix() =>
+        SlayerMix(Data, Masters, State, save?.Current?.ReadSlayerTasks() ?? [], draws: false);
+
+    internal static IReadOnlyDictionary<string, SlayerPool> AssignmentPools(GameData data, WorldSnapshot w)
     {
-        var state = State;
-        var tasks = save?.Current?.ReadSlayerTasks() ?? [];
+        // ActiveSlayerMaster subscribes to Enemy.Killed in the order of the entity configuration.
+        var priorities = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (data.Get(GameData.EntityConfigType, CombatEngine.SlayerEntity) is { } config &&
+            config.Json.TryGetProperty("SlayerMasters", out var order) && order.ValueKind == JsonValueKind.Array)
+            foreach (var m in order.EnumerateArray())
+                if (ActionCtx.Str(m, "Id") is { } id) priorities[id] = (int)ActionCtx.Num(m, "Priority");
+        return SlayerMix(data, new SlayerMasters(data), w.State(data), w.SlayerTasks.Values, draws: true).ToDictionary(
+            m => m.Master.Id, m => new SlayerPool(m.Master.Id, m.Master.BaseTaskLength,
+                m.Enemies.Select(t => new SlayerEnemy(t.Enemy.Id, t.Area.Id, t.Locked is not null)).ToList(),
+                priorities.GetValueOrDefault(m.Master.Id)), StringComparer.Ordinal);
+    }
+
+    private static List<(SlayerMaster Master, List<(GameObject Enemy, GameObject Area, string? Locked)> Enemies, List<string> Blocked)>
+        SlayerMix(GameData data, SlayerMasters masters, PlayerState? state, IEnumerable<SlayerTask> tasks, bool draws)
+    {
         var list = new List<(SlayerMaster, List<(GameObject, GameObject, string?)>, List<string>)>();
-        foreach (var m in Masters.All)
+        foreach (var m in masters.All)
         {
             if (state is not null && m.UnlockRequirements.ValueKind == JsonValueKind.Array && state.AllMet(m.UnlockRequirements) == false) continue;
             var blocked = tasks.Where(t => GameData.Qualify("MelvorBase", t.MasterId) == m.Id).SelectMany(t => t.BlockedEnemies)
@@ -66,17 +85,17 @@ internal sealed partial class SimView
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var areaId in m.Areas)
             {
-                if (Data.Get("CombatArea", areaId) is not { } area || !area.Json.TryGetProperty("Enemies", out var es) || es.ValueKind != JsonValueKind.Array) continue;
+                if (data.Get("CombatArea", areaId) is not { } area || !area.Json.TryGetProperty("Enemies", out var es) || es.ValueKind != JsonValueKind.Array) continue;
                 foreach (var id in es.EnumerateArray().Select(x => x.GetString()).OfType<string>())
                 {
-                    if (blocked.Contains(id) || !seen.Add(id) || Data.Get("Enemy", id) is not { } e || DemoLocked(e)) continue;
+                    if (blocked.Contains(id) || (!draws && !seen.Add(id)) || data.Get("Enemy", id) is not { } e || DemoLocked(e)) continue;
                     string? locked = !Unlocked(state, area) ? $"{area.DisplayName ?? area.Id} is locked"
                         : state is not null && e.Json.TryGetProperty("Requirements", out var rq) && rq.ValueKind == JsonValueKind.Array && state.AllMet(rq) == false
                             ? "its requirements aren't met" : null;
                     enemiesOf.Add((e, area, locked));
                 }
             }
-            if (enemiesOf.Count > 0) list.Add((m, enemiesOf, blocked.ToList()));
+            if (draws || enemiesOf.Count > 0) list.Add((m, enemiesOf, blocked.ToList()));
         }
         return list.OrderByDescending(x => x.Item1.RequiredSlayerLevel).ToList();
     }
@@ -234,7 +253,7 @@ internal sealed partial class SimView
         var xp = r.XpBySkill.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         if (r.PrayerXpPerHour > 0) xp[TrainingObjective.Prayer] = r.PrayerXpPerHour;
         double gold = r.DropsPerHour.GetValueOrDefault(MoneyView.GoldPieces);
-        double sell = r.DropsPerHour.Where(kv => kv.Key != MoneyView.GoldPieces).Sum(kv => MoneyView.SellGp(Data, kv.Key) * kv.Value);
+        double sell = r.DropsPerHour.Where(kv => kv.Key != MoneyView.GoldPieces).Sum(kv => MoneyView.SellGp(Data, kv.Key, mods) * kv.Value);
         var used = r.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null && kv.Value > 0)
             .Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, UseKind(kv.Key))).OrderBy(x => x.When).ThenByDescending(x => x.PerHour).ToList();
         return new SlayerLoadoutDto(g.Style, g.Prayers, g.Consumables, CandidateDto(best, ctx), result.Notes.FirstOrDefault(n => n.Contains("dies")),

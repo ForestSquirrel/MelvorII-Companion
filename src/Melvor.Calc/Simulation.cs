@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Diagnostics;
 using System.Text.Json;
 using Melvor.Core.Data;
@@ -8,7 +9,16 @@ namespace Melvor.Calc;
 public enum StopKind { Hours, Level, Supplies, Event }
 
 /// <summary>When to stop: after Value hours, at skill level Value, when supplies (food, traps, bait) run out, or when Target happened Value times.</summary>
-public sealed record SimStop(StopKind Kind, double Value, string? Target = null);
+public sealed record SimStop(StopKind Kind, double Value, string? Target = null)
+{
+    public static void CheckLevel(int current, double target)
+    {
+        if (!double.IsInteger(target) || target is < 2 or > ExperienceTable.VirtualCap)
+            throw new InvalidOperationException($"Choose a whole level from 2 to {ExperienceTable.VirtualCap}.");
+        if (target <= current)
+            throw new InvalidOperationException("This skill already has enough XP for that level. Choose a higher level or another stop condition.");
+    }
+}
 
 /// <summary>Something notable during a run, at a simulated time.</summary>
 public sealed record SimLogEntry(double Hours, string Kind, string Id, string Text);
@@ -52,7 +62,10 @@ public abstract class SkillSim
     protected long ActionCount;
     protected double Xp;
     private readonly double _startXp;
-    protected int Level;
+    // A simulator can stop at a virtual XP target. Rates and rewards use
+    // the skill level the game actually grants.
+    private int _xpLevel;
+    protected int Level => Math.Min(_xpLevel, ExperienceTable.SkillCap);
     private readonly int _startLevel;
     private readonly SimStop _stop;
     protected readonly Dictionary<string, double> GainedItems = new(StringComparer.Ordinal);
@@ -91,8 +104,9 @@ public abstract class SkillSim
     /// <summary>A ConsumesOn trigger fired (success: the action's outcome, for success/fail-only triggers).</summary>
     protected void Trigger(string type, bool? success = null)
     {
-        foreach (var t in _tools)
+        for (int i = 0; i < _tools.Count; i++)
         {
+            var t = _tools[i];
             if (t.Trigger != type || (t.Success is { } want && want != success)) continue;
             if (_toolLeft.GetValueOrDefault(t.SlotId) <= 0) continue;
             if (!Roll(t.Chance) || Roll(t.Preservation)) continue;
@@ -148,12 +162,12 @@ public abstract class SkillSim
     {
         Rng = seed is { } s ? new Random(s) : new Random();
         Xp = _startXp = startXp;
-        Level = _startLevel = ExperienceTable.LevelFromXp(startXp);
+        _xpLevel = _startLevel = ExperienceTable.LevelFromXp(startXp);
         _stop = stop;
     }
 
     protected double Hours => Tick * TickMs / 3_600_000;
-    protected static long Ticks(double ms) => Math.Max(1, (long)Math.Round(ms / TickMs, MidpointRounding.ToEven));
+    protected internal static long Ticks(double ms) => Math.Max(1, (long)Math.Round(ms / TickMs, MidpointRounding.ToEven));
     protected bool Roll(double chance) => Rng.NextDouble() < chance;
     protected int NextInclusive(int lo, int hi) => hi <= lo ? lo : Rng.Next(lo, hi + 1);
     protected double NextDouble(double lo, double hi) => lo + Rng.NextDouble() * (hi - lo);
@@ -178,10 +192,12 @@ public abstract class SkillSim
     {
         Xp += xp;
         int l = ExperienceTable.LevelFromXp(Xp);
-        if (l == Level) return false;
-        for (int i = Level + 1; i <= l; i++) Log.Add(new SimLogEntry(Hours, "level", $"level-{i}", $"Level {i}"));
-        Level = l;
-        return true;
+        if (l == _xpLevel) return false;
+        int previous = Level;
+        for (int i = _xpLevel + 1; i <= l; i++)
+            Log.Add(new SimLogEntry(Hours, "level", $"level-{i}", i > ExperienceTable.SkillCap ? $"Virtual level {i}" : $"Level {i}"));
+        _xpLevel = l;
+        return Level != previous;
     }
 
     /// <summary>One timer firing; returns the ticks until the next one.</summary>
@@ -195,6 +211,7 @@ public abstract class SkillSim
 
     public SimResult Run()
     {
+        if (_stop.Kind == StopKind.Level) SimStop.CheckLevel(_startLevel, _stop.Value);
         var clock = Stopwatch.StartNew();
         _nextAuroraTick = Ticks(60_000);
         long next = Start();
@@ -216,14 +233,15 @@ public abstract class SkillSim
                 break;
             }
         }
-        return new SimResult(Hours, ActionCount, Xp - _startXp, _startLevel, Level, reason, cap,
+        return new SimResult(Hours, ActionCount, Xp - _startXp, _startLevel, _xpLevel, reason, cap,
             GainedItems, SpentItems, Counters, Occurrences, Log, RanOutAt);
     }
 
     private string? Done() => _stop.Kind switch
     {
         StopKind.Hours when Hours >= _stop.Value => $"Simulated {_stop.Value:N0} hours",
-        StopKind.Level when Level >= _stop.Value => $"Reached level {Level}",
+        StopKind.Level when _xpLevel >= _stop.Value => _xpLevel > ExperienceTable.SkillCap
+            ? $"Reached virtual level {_xpLevel}" : $"Reached level {_xpLevel}",
         StopKind.Supplies when !SuppliesLeft => "Ran out of supplies",
         StopKind.Event when _stop.Target is { } t && Occurrences.GetValueOrDefault(t) >= _stop.Value => $"Reached {_stop.Value:N0} × target",
         _ => null,
@@ -266,6 +284,7 @@ public sealed class ThievingSim : SkillSim
     private readonly List<(string Item, int Min, int Max, int Weight)> _common, _rare, _completion;
     private readonly Func<string, string> _name;
     private readonly SimFood? _food;
+    private readonly Action? _foodDepleted;
     private long _foodLeft;
     private readonly int _maxHp, _autoEatAt;
     private int _hp;
@@ -274,7 +293,7 @@ public sealed class ThievingSim : SkillSim
     private readonly IReadOnlyList<SimToolbeltSlot> _toolbelt;
 
     public ThievingSim(GameObject recipe, Func<int, bool, ThievingStats> statsAt, double startXp, SurvivalInfo survival, SimFood? food,
-        IReadOnlyList<SimToolbeltSlot> toolbelt, Func<string, string> name, SimStop stop, int? seed)
+        IReadOnlyList<SimToolbeltSlot> toolbelt, Func<string, string> name, SimStop stop, int? seed, Action? foodDepleted = null)
         : base(startXp, stop, seed)
     {
         _statsAt = statsAt;
@@ -284,6 +303,7 @@ public sealed class ThievingSim : SkillSim
         _completion = DropTable(recipe.Json, "CompletionDropTable");
         _name = name;
         _food = food;
+        _foodDepleted = foodDepleted;
         _foodLeft = food?.Count ?? 0;
         _maxHp = survival.MaxHp;
         _autoEatAt = (int)Math.Round(survival.Threshold * survival.MaxHp, MidpointRounding.ToEven);
@@ -370,7 +390,7 @@ public sealed class ThievingSim : SkillSim
         if (table.Count == 0) return;
         var st = stats ?? _s;
         var d = RollWeighted(table, x => x.Weight);
-        int q = (int)Math.Floor(NextInclusive(d.Min, d.Max) * (1 + st.Fortune / 100));
+        int q = Thieving.FortuneQuantity(NextInclusive(d.Min, d.Max), st.Fortune);
         if (Roll(st.Doubling)) q *= 2;
         Gain(d.Item, q);
         Occur(d.Item, kind, $"{(kind == "rare" ? "Rare drop" : "Completion drop")}: {q} × {_name(d.Item)}", log);
@@ -396,7 +416,12 @@ public sealed class ThievingSim : SkillSim
         {
             _foodLeft -= n;
             Spend(_food.ItemId, n);
-            if (_foodLeft <= 0) RanOut(_food.ItemId);
+            if (_foodLeft <= 0)
+            {
+                RanOut(_food.ItemId);
+                _foodDepleted?.Invoke();
+                OnStatsChanged();
+            }
             Count("Food eaten", n);
         }
         else Count("Meals preserved");
@@ -442,7 +467,21 @@ public sealed class HuntingSim : SkillSim
     private readonly Func<string, (string Name, IReadOnlyList<(string Item, int Qty, double Chance, bool Collectable)> Extras)> _species;
     private readonly bool _discovered;
     private double _journalXp;
-    private int _journalLevel, _journalCap;
+    private int _journalLevel;
+    private double _nextJournalXp;
+    internal double JournalXp => _journalXp;
+    internal long RequiredTraps { get; private set; }
+    // Occurrences tracks stop targets such as species and collectables.
+    // Drop odds also need a count for ordinary catches and survey products.
+    private readonly Dictionary<string, int> _stacks = new(StringComparer.Ordinal);
+    internal IReadOnlyDictionary<string, int> Stacks => _stacks;
+    // A Guild route can stop mid-track at a journal milestone, or at
+    // the first still-missing species or collectable in this hunt.
+    internal int? JournalTarget { get; init; }
+    internal IReadOnlySet<string>? FindAny { get; init; }
+    internal string? Found { get; private set; }
+    internal CancellationToken Cancellation { get; init; }
+    private readonly long _startingTraps;
     private long _traps, _bait;
     private State _state;
     private int _surveyFails, _requiredSteps, _step, _failCount;
@@ -455,13 +494,12 @@ public sealed class HuntingSim : SkillSim
     {
         _statsAt = statsAt;
         _journalXp = journalXp;
-        _traps = traps;
+        _startingTraps = _traps = traps;
         _bait = bait;
         _s = statsAt(Level, MoreProgressReader.JournalLevel(journalXp), bait > 0, false);
-        // The calculator caps the journal level (1 for animals not logged to the journal).
         _journalLevel = _s.JournalLevel;
+        _nextJournalXp = NextJournalXp();
         _usesBait = _s.BaitItem is not null;
-        _journalCap = MoreProgressReader.JournalLevel(journalXp) > _s.JournalLevel ? _s.JournalLevel : MoreProgressReader.JournalLevelCap;
         _discovered = _s.Discovered;
         _name = name;
         _species = species;
@@ -471,6 +509,13 @@ public sealed class HuntingSim : SkillSim
     private bool _usesBait;
     private void Restat() => _s = _statsAt(Level, _journalLevel, _usesBait && _bait > 0, AuroraActive);
     protected override void OnStatsChanged() => Restat();
+
+    private void Product(string item, int quantity)
+    {
+        if (quantity <= 0) return;
+        Gain(item, quantity);
+        _stacks[item] = _stacks.GetValueOrDefault(item) + 1;
+    }
 
     protected override long Start()
     {
@@ -489,16 +534,17 @@ public sealed class HuntingSim : SkillSim
         _step = 0;
     }
 
-    private void Refresh(bool levelChanged)
+    private double NextJournalXp() => _journalLevel < MoreProgressReader.JournalLevelCap
+        ? MoreProgressReader.JournalXpFor(_journalLevel + 1) : double.PositiveInfinity;
+
+    private void RefreshJournal()
     {
-        int jl = Math.Min(MoreProgressReader.JournalLevel(_journalXp), _journalCap);
-        bool jlChanged = jl != _journalLevel;
-        if (jlChanged)
-        {
-            _journalLevel = jl;
-            Log.Add(new SimLogEntry(Hours, "journal", $"journal-{jl}", $"Journal level {jl}"));
-        }
-        if (levelChanged || jlChanged) Restat();
+        if (_journalXp < _nextJournalXp) return;
+        _journalLevel = MoreProgressReader.JournalLevel(_journalXp);
+        _nextJournalXp = NextJournalXp();
+        Log.Add(new SimLogEntry(Hours, "journal", $"journal-{_journalLevel}", $"Journal level {_journalLevel}"));
+        if (_journalLevel >= JournalTarget) StopNow = "Reached the journal level";
+        Restat();
     }
 
     protected override long Step()
@@ -506,24 +552,35 @@ public sealed class HuntingSim : SkillSim
         switch (_state)
         {
             case State.Surveying:
+                Cancellation.ThrowIfCancellationRequested();
                 Count("Surveys");
                 if (_surveyFails >= 2 || Roll(_s.TrackChance)) { _state = State.Tracking; _step = 0; }
                 else _surveyFails++;
                 if (_allowSurvey)
-                    foreach (var p in _s.SurveyProducts)
+                    for (int i = 0; i < _s.SurveyProducts.Count; i++)
+                    {
+                        var p = _s.SurveyProducts[i];
                         if (Roll(p.Chance))
                         {
                             double q = p.Quantity * (Roll(_s.Doubling) ? 2 : 1);
-                            Gain(p.Item, (int)q);
+                            Product(p.Item, (int)q);
                             _allowSurvey = false;
                         }
+                    }
                 break;
             case State.Tracking:
                 Count("Tracking steps");
-                if (_discovered) _journalXp += _s.JournalTrackXp;
+                if (_discovered)
+                {
+                    _journalXp += _s.JournalTrackXp;
+                    // ProgressTracking grants XP before testing skip and rolling the species.
+                    RefreshJournal();
+                    // Continuing to track after a miss still requires a trap,
+                    // even if this step finishes the journal before the attempt.
+                    if (StopNow is not null && !_s.Trapless) RequiredTraps = _startingTraps - _traps + 1;
+                }
                 _step += _requiredSteps - _step > 1 && Roll(_s.SkipStep) ? 2 : 1;
                 if (_step >= _requiredSteps) EnterTrapping();
-                Refresh(false);
                 break;
             case State.Trapping:
                 Attempt();
@@ -551,6 +608,8 @@ public sealed class HuntingSim : SkillSim
         if (!_s.Trapless && _traps <= 0) { StopNow = "Ran out of traps"; return; }
         Count("Trap attempts");
         int k = _failCount;
+        // Even a preserved trap must have been available for this attempt.
+        if (!_s.Trapless) RequiredTraps = _startingTraps - _traps + 1;
         if (!_s.Trapless && !Roll(Math.Clamp(_s.Preservation + k * _s.FailPreservation, 0, 1)))
         {
             _traps--;
@@ -584,36 +643,45 @@ public sealed class HuntingSim : SkillSim
     private void Catch(int fails)
     {
         Count("Catches");
-        if (_discovered) _journalXp += _s.JournalTrapXp;
+        // Trap grants journal XP even on an undiscovered entry. OnAnimalTrapped
+        // then generates size, products and skill XP using the new level.
+        _journalXp += _s.JournalTrapXp;
+        RefreshJournal();
         double l = _journalLevel / 100.0;
         double size = (NextDouble(0.5 + l, 1.3 + l) + NextDouble(0.5 + l, 1.3 + l)) / 2; // StatPercentage of size and weight
         double dbl = Math.Clamp(_s.Doubling + fails * _s.FailDoubling, 0, 1);
-        foreach (var p in _s.Products)
+        for (int i = 0; i < _s.Products.Count; i++)
+        {
+            var p = _s.Products[i];
             if (Roll(p.Chance))
             {
                 double q = Math.Max(1, p.Quantity * size);
                 if (Roll(dbl)) q *= 2;
                 if (_currentSpecies is not null) q *= 2;
-                Gain(p.Item, Math.Max(1, (int)Math.Floor(q)));
+                Product(p.Item, Math.Max(1, (int)Math.Floor(q)));
             }
+        }
         if (_currentSpecies is { } sp)
         {
             var (spName, extras) = _species(sp);
             Count("Rare species");
+            if (FindAny?.Contains(sp) == true) Found = sp;
             Occur(sp, "species", $"Rare species: {spName}", log: true);
             foreach (var (item, qty, chance, collectable) in extras)
                 if (Roll(chance))
                 {
                     int q = qty * (Roll(dbl) ? 2 : 1);
-                    Gain(item, q);
+                    Product(item, q);
+                    if (collectable && FindAny?.Contains(item) == true) Found = item;
                     Occur(item, collectable ? "collectable" : "extra", $"{(collectable ? "Collectable" : "Extra")}: {q} × {_name(item)} ({spName})", log: true);
                 }
         }
         bool lv = AddXp(_s.XpPerCatch * size);
         Trigger("GainExperience");
+        if (Found is not null) StopNow = "Found the target";
         _allowSurvey = true;
+        if (lv) Restat();
         ResetTracking();
         _state = State.Surveying;
-        Refresh(lv);
     }
 }

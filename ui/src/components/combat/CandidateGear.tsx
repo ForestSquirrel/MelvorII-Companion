@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { OptimizeCandidate } from "../../api/types";
 import { ItemIcon } from "../ItemIcon";
 

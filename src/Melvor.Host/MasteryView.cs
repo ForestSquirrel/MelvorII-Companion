@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
+using Melvor.Calc;
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
 using Melvor.Core.Progress;
@@ -96,7 +100,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
     }
 
     /// <summary>The task's points: its category's BasePoints (from the data, so it works without a save).</summary>
-    private int BasePoints(GameObject task) =>
+    internal int BasePoints(GameObject task) =>
         task.Json.TryGetProperty("Category", out var c) && c.GetString() is { } cat
         && Data.Get("MasteryGuildCategory", cat) is { } category
         && category.Json.TryGetProperty("BasePoints", out var bp) ? bp.GetInt32() : 0;
@@ -154,13 +158,18 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         return namesEnemy || enemyConditions ? d : null;
     }
 
-    /// <summary>Enemies a combat task can be done on: the one it names, else every fightable enemy matching its enemy conditions.</summary>
-    private IEnumerable<GameObject> EligibleEnemies(GameObject task)
+    private IEnumerable<GameObject> EligibleEnemies(GameObject task) =>
+        EnemyGoal(task) is { } d ? EligibleEnemies(d) : [];
+
+    /// <summary>Apply the same enemy restrictions in the Guild popup and both planners.</summary>
+    private IEnumerable<GameObject> EligibleEnemies(JsonElement d)
     {
-        if (EnemyGoal(task) is not { } d) return [];
-        if (Str(d, "Enemy") is { } id) return Data.Get("Enemy", id) is { } one ? [one] : [];
+        IEnumerable<GameObject> pool = Str(d, "Enemy") is { } id ? Data.Get("Enemy", id) is { } one ? [one] : []
+            : Data.OfType("Enemy").Where(e => lk.Locations.AreasOf(e.Id).Count > 0);
         var conds = d.TryGetProperty("Conditions", out var c) ? c : default;
-        return Data.OfType("Enemy").Where(e => lk.Locations.AreasOf(e.Id).Count > 0 && enemies.MatchesEnemyConditions(e, conds));
+        // CharacterHealth.Damage caps the amount seen by ActiveSingleHitDamageGoal at the HP left.
+        double minHit = Num(d, "MinDamage");
+        return pool.Where(e => (minHit <= 0 || EnemyView.BaseHitpoints(e) >= minHit) && enemies.MatchesEnemyConditions(e, conds));
     }
 
     /// <summary>
@@ -168,7 +177,11 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
     /// fightable enemy matching its enemy-side conditions), your combat style and stance when it names them, and its other
     /// player-side conditions in words (a slayer task, prayers…), which the planner can't arrange. Null: not such a task.
     /// </summary>
-    public CombatTaskGoal? CombatGoal(string taskId)
+    public CombatTaskGoal? CombatGoal(string taskId) => CombatGoal(taskId, null);
+
+    // Several tiers of a task share the same enemy requirements. Cache these matches only while
+    // building the catalogue. Access, remaining amounts and owned loadouts depend on the save.
+    private CombatTaskGoal? CombatGoal(string taskId, Dictionary<string, IReadOnlyList<string>>? matches, bool world = false)
     {
         if (Data.Get("MasteryGuildTask", taskId) is not { } task || !task.Json.TryGetProperty("Goal", out var goal) || goal.ValueKind != JsonValueKind.Object
             || !goal.TryGetProperty("Data", out var d) || d.ValueKind != JsonValueKind.Object
@@ -176,28 +189,111 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         bool damage = Str(goal, "Type") == "MelvorBase:CombatDamageEnemy";
         bool evades = Str(goal, "Type") == "MelvorBase:CombatEvadeAttacks";
         int? minHit = Str(goal, "Type") == "MelvorBase:CombatSingleHitDamage" && Num(d, "MinDamage") is > 0 and var md ? (int)md : null;
-        if (!damage && !evades && minHit is null && Str(goal, "Type") != "MelvorBase:CombatKillEnemy") return null;
+        bool spend = world && Str(goal, "Type") == "MelvorBase:SpendPrayerCurrency" && Str(comp, "Component") == "Prayer"
+            && Str(d, "Currency") == PrayerRules.Points && Bool(d, "UseBaseCost");
+        bool kill = Str(goal, "Type") == "MelvorBase:CombatKillEnemy";
+        bool timed = world && Str(goal, "Type") == "MelvorBase:CombatKillEnemyTime";
+        string? events = world ? (Str(comp, "Component"), Str(goal, "Type")) switch
+        {
+            ("Action", "MelvorBase:CombatHealFromAutoEat") => "autoEat",
+            ("Action", "MelvorBase:CombatStealHitpoints") => "lifesteal",
+            ("Action", "MelvorBase:CombatDamageNegatedByWard") => "ward",
+            ("Action", "MelvorBase:CombatDamageDealtByEffect") when Str(d, "CombatEffect") == "MelvorBase:Bleed" => "bleed",
+            ("CombatEffects", "MelvorBase:CombatApplyEffect") when Str(d, "Effect") == "MelvorBase:Stun" => "stuns",
+            _ => null,
+        } : null;
+        if (!damage && !evades && !spend && minHit is null && !kill && !timed && events is null) return null;
+        DungeonTarget? dungeon = null;
+        if (world && (kill || timed) && Str(d, "Enemy") is { } boss && WorldDungeons.ForBoss(lk, boss) is { } area)
+        {
+            int? deadline = timed ? (int)Num(d, "TimeMS") : null;
+            if (deadline is <= 0) return null;
+            dungeon = new(area.Id, boss, deadline);
+        }
+        if (timed && dungeon is null) return null;
         var conds = d.TryGetProperty("Conditions", out var c) && c.ValueKind == JsonValueKind.Array ? c : default;
-        IEnumerable<GameObject> eligible = Str(d, "Enemy") is { } id ? (Data.Get("Enemy", id) is { } one ? [one] : [])
-            : Data.OfType("Enemy").Where(e => lk.Locations.AreasOf(e.Id).Count > 0 && enemies.MatchesEnemyConditions(e, conds));
+        IReadOnlyList<string> Eligible() => EligibleEnemies(d).Select(e => e.Id).ToList();
+        IReadOnlyList<string> eligible;
+        if (matches is null) eligible = Eligible();
+        else
+        {
+            string key = $"{Str(d, "Enemy")}|{minHit}|" + (conds.ValueKind == JsonValueKind.Array
+                ? string.Join("|", conds.EnumerateArray().Where(EnemyView.IsEnemyCondition).Select(x => x.GetRawText())) : "");
+            if (!matches.TryGetValue(key, out var cached)) matches[key] = cached = Eligible();
+            eligible = cached;
+        }
         // KillEnemyGoal's own PlayerCombatStyle / PlayerStance ("kill N enemies using Ranged"); conditions may narrow them too.
         string? style = Str(d, "PlayerCombatStyle"), stance = Str(d, "PlayerStance");
+        bool slayer = false;
+        int prayer = spend ? 1 : 0;
         var other = new List<string>();
         if (conds.ValueKind == JsonValueKind.Array)
             foreach (var cond in conds.EnumerateArray())
             {
-                if (EnemyView.IsEnemyCondition(cond)) continue;
                 var cd = cond.TryGetProperty("Data", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
+                if (Bool(cd, "IsOr")) other.Add("alternative conditions");
+                if (EnemyView.IsEnemyCondition(cond))
+                {
+                    if (Str(cond, "Type") is not ("MelvorBase:EnemyCombatLevelCondition" or "MelvorBase:CharacterHasArmour"
+                        or "MelvorBase:CharacterHasWard" or "MelvorBase:CharacterUsingCombatStyle" or "MelvorBase:CharacterUsingStance"))
+                        other.Add("an unsupported enemy condition");
+                    continue;
+                }
                 switch (Str(cond, "Type"))
                 {
-                    case "MelvorBase:CharacterUsingCombatStyle" when cd.ValueKind == JsonValueKind.Object: style = Str(cd, "Style"); break;
-                    case "MelvorBase:CharacterUsingStance" when cd.ValueKind == JsonValueKind.Object: stance = Str(cd, "Stance"); break;
-                    case "MelvorBase:FightingSlayerTask": other.Add("while on a slayer task"); break;
-                    case "MelvorBase:TotalPrayerCostActive": other.Add("with prayers active"); break;
+                    case "MelvorBase:CharacterUsingCombatStyle" when Str(cd, "Style") is { } st && (style is null || style == st): style = st; break;
+                    case "MelvorBase:CharacterUsingStance" when Str(cd, "Stance") is { } sn && (stance is null || stance == sn): stance = sn; break;
+                    case "MelvorBase:FightingSlayerTask":
+                        slayer = true;
+                        if (!world) other.Add("while on a slayer task");
+                        if (Str(cd, "PlayerStyle") is { } required)
+                        {
+                            if (style is not null && style != required) other.Add("conflicting combat styles");
+                            style = required;
+                        }
+                        break;
+                    case "MelvorBase:TotalPrayerCostActive":
+                        if (world && Str(cd, "PrayerCurrency") == PrayerRules.Points && cd.TryGetProperty("Component", out var owner)
+                            && Str(owner, "Entity") == "MelvorBase:Combat" && Str(owner, "Component") == "Prayer"
+                            && cd.TryGetProperty("MinBaseTotalCost", out var min) && min.ValueKind == JsonValueKind.Number
+                            && min.TryGetInt32(out int cost) && cost > 0) prayer = Math.Max(prayer, cost);
+                        else other.Add("with prayers active");
+                        break;
                     case { } t: other.Add(Skills.Name(t)); break;
+                    default: other.Add("an unknown condition"); break;
                 }
             }
-        return new CombatTaskGoal(eligible.Select(e => e.Id).ToList(), style, stance, damage, other) { MinHit = minHit, Evades = evades };
+        return new CombatTaskGoal(eligible, style, stance, damage, other)
+            { MinHit = minHit, Evades = evades, RequiresSlayer = slayer, MinPrayerCost = prayer, SpendPrayer = spend,
+                Dungeon = dungeon, GuildMeasure = events };
+    }
+
+    /// <summary>Configured combat goals in Guild order. The picker and the planner use the same conditions.</summary>
+    internal IReadOnlyDictionary<string, GuildCombatTask> CombatTasks()
+    {
+        var result = new Dictionary<string, GuildCombatTask>(StringComparer.Ordinal);
+        var matches = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var e in Entities().OrderBy(e => e.Id, StringComparer.Ordinal))
+        {
+            var tasks = Ids(e, "MasteryGuildTasks").Select(id => Data.Get("MasteryGuildTask", id)).OfType<GameObject>().ToList();
+            var counters = MasteryGuild.GoalCounters(tasks);
+            foreach (var task in tasks)
+            {
+                if (CombatGoal(task.Id, matches, world: true) is not { } fight) continue;
+                var j = task.Json;
+                var req = GoalPart(j.GetProperty("Goal"), null);
+                string label = string.Join(" · ", new[] { req.Label }.Concat(req.Conditions.Select(c => c.Label)));
+                string category = Str(j, "Category") is { } cat ? NameOf("MasteryGuildCategory", cat) : "";
+                string? unsupported = fight.Unplanned.Count > 0 ? $"This task has a requirement the search cannot model ({string.Join(", ", fight.Unplanned)})."
+                    : j.TryGetProperty("TriggerGoal", out var trigger) && trigger.ValueKind == JsonValueKind.Object ? "This task also requires a separate trigger."
+                    : j.TryGetProperty("ConditionGoal", out var condition) && condition.ValueKind == JsonValueKind.Object ? "This task also requires a separate condition."
+                    : fight.Enemies.Count == 0 ? "No enemy matches the task's conditions."
+                    : fight.Dungeon is null && fight.Enemies.All(lk.Locations.IsDungeonOnly) ? "This dungeon target has no supported boss route."
+                    : null;
+                result[task.Id] = new GuildCombatTask(e.Id, label, category, BasePoints(task), counters[task.Id], fight, unsupported);
+            }
+        }
+        return result;
     }
 
     /// <summary>The eligible-enemies table for a combat mastery task (null: no such task or not an enemy goal).</summary>
@@ -272,6 +368,11 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
 
     private long Owned(string item) => save?.Bank.GetValueOrDefault(item) ?? 0;
 
+    // The configured requirements identify the work even when several tasks
+    // share the same custom description. Keep the wording of the Guild panel.
+    internal string TaskLabel(GameObject task) =>
+        string.Join(" · ", Requirements(task, null).SelectMany(r => new[] { r.Label }.Concat(r.Conditions.Select(c => c.Label))));
+
     private IReadOnlyList<MasteryRequirementDto> Requirements(GameObject task, MasteryTaskInfo? info)
     {
         var parts = new List<MasteryRequirementDto>();
@@ -315,6 +416,12 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         var d = cond.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
         var (target, _) = PrimaryRef(d);
         var (before, after) = Split(lk.Skills.DescribeRequirement(type, d), target);
+        if (type == "MelvorBase:RanchingAnimalStatistic" && Str(d, "Statistic") == RanchGoal.AliveStat &&
+            Str(d, "Animal") is { } animal)
+        {
+            target = lk.Ref("RanchingAnimal", animal);
+            (before, after) = ("Keep", $"for {Num(d, "Value"):N0} animal hours");
+        }
         // "<Skill>ItemGained" item statistics: "Gain [Egg] ×500 (Ranching)".
         if (Skills.Name(type) == "ItemStatistic" && target is not null
             && Str(d, "Statistic") is { } stat && Skills.Name(stat) is var sn && sn.EndsWith("ItemGained", StringComparison.Ordinal))
@@ -329,6 +436,8 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         string type = Str(trig, "Type") ?? "";
         var d = trig.TryGetProperty("Data", out var dd) && dd.ValueKind == JsonValueKind.Object ? dd : default;
         var (target, _) = PrimaryRef(d);
+        if (type == "MelvorBase:RanchingSameAnimalCount" && Str(d, "Animal") is { } animal)
+            target = lk.Ref("RanchingAnimal", animal);
         var (before, after) = Skills.Name(type) switch
         {
             "EquipmentItemEquipped" when target is not null => ("Equip", null),
@@ -388,7 +497,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             });
         }
         if (Num(d, "MinDamage") is > 0 and var dmg) extras.Add(PartOf($"≥ {dmg:0.##} damage", null, null));
-        if (Num(d, "TimeMS") is > 0 and var ms) extras.Add(PartOf($"in under {Duration(ms)}", null, null));
+        if (Num(d, "TimeMS") is > 0 and var ms) extras.Add(PartOf($"in at most {ms / 1000:0.###} s", null, null));
         if (Bool(d, "WithoutFail")) extras.Add(PartOf("without failing", null, null));
         if (Bool(d, "UsingBait")) extras.Add(PartOf("with bait", null, null));
         return extras;
@@ -435,12 +544,6 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
             (null, { } hi) => $"≤ {hi:0.##}",
             _ => "any",
         };
-    }
-
-    private static string Duration(double ms)
-    {
-        var t = TimeSpan.FromMilliseconds(ms);
-        return t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes}:{t.Seconds:00}.{t.Milliseconds / 100}" : $"{t.TotalSeconds:0.#}s";
     }
 
     private static string Join(params string?[] parts) =>
@@ -587,7 +690,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
         "CombatStealHitpoints" => "Lifesteal",
         "CombatDamageDealtByEffect" => "Deal damage with",
         "CombatApplyEffect" => "Apply",
-        "CombatDamageNegatedByWard" => "Negate damage with ward",
+        "CombatDamageNegatedByWard" => "Have enemy Ward block damage",
         "SpendPrayerCurrency" => "Spend",
         "MiningEarlyBreak" => "Break rocks early",
         _ => Skills.Humanize(type),
@@ -602,7 +705,7 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
 
     private string NameOf(string type, string id) => lk.NameOf(type, id);
 
-    private static IReadOnlyList<string> Ids(GameObject entity, string key)
+    internal static IReadOnlyList<string> Ids(GameObject entity, string key)
     {
         if (!entity.Json.TryGetProperty(key, out var arr) || arr.ValueKind != JsonValueKind.Array) return [];
         return arr.EnumerateArray().Select(x => x.TryGetProperty("Id", out var id) ? id.GetString() : x.GetString())
@@ -622,6 +725,15 @@ internal sealed class MasteryView(Lookups lk, SaveWatcher? save, EnemyView enemi
 /// </summary>
 public sealed record CombatTaskGoal(IReadOnlyList<string> Enemies, string? Style, string? Stance, bool Damage, IReadOnlyList<string> Unplanned)
 {
+    public DungeonTarget? Dungeon { get; init; }
     public int? MinHit { get; init; }
     public bool Evades { get; init; }
+    public bool RequiresSlayer { get; init; }
+    public int MinPrayerCost { get; init; }
+    public bool SpendPrayer { get; init; }
+    internal string? GuildMeasure { get; init; }
+    internal string Measure => GuildMeasure ?? (SpendPrayer ? "prayerPoints" : Evades ? "evades" : MinHit is not null ? "hits" : Damage ? "damage" : "kills");
 }
+
+internal sealed record GuildCombatTask(string Skill, string Label, string Category, int Points,
+    GuildTaskCounter Counter, CombatTaskGoal Fight, string? Unsupported);

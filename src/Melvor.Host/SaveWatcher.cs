@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
@@ -10,7 +11,7 @@ namespace Melvor.Host;
 public sealed class SaveWatcher : IDisposable
 {
     private readonly Func<string?> _findSave;
-    private readonly Timer _timer;
+    private readonly Timer? _timer;
     private DateTime _lastWrite;
     private string? _lastPath;
     private int _busy;
@@ -33,9 +34,11 @@ public sealed class SaveWatcher : IDisposable
     public bool Reading => _busy != 0;
     public event Action? Changed;
 
-    public SaveWatcher(Func<string?> findSave, TimeSpan interval)
+    /// <summary>Manual polling keeps a snapshot stable until the caller explicitly requests a new read.</summary>
+    internal SaveWatcher(Func<string?> findSave) => _findSave = findSave;
+
+    public SaveWatcher(Func<string?> findSave, TimeSpan interval) : this(findSave)
     {
-        _findSave = findSave;
         _timer = new Timer(_ => Poll(), null, TimeSpan.Zero, interval);
     }
 
@@ -90,5 +93,5 @@ public sealed class SaveWatcher : IDisposable
         }
     }
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose() => _timer?.Dispose();
 }

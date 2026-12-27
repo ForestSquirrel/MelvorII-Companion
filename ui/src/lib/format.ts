@@ -1,4 +1,18 @@
+// SPDX-License-Identifier: MIT
 import type { Price } from "../api/types";
+
+// Match ExperienceTable. Higher levels are XP targets only.
+export const SKILL_CAP = 99;
+export const VIRTUAL_CAP = 120;
+
+export function formatLevel(level?: number | null): string {
+  return level == null ? "—" : level > SKILL_CAP ? `virtual ${level}` : String(level);
+}
+
+export function formatLevelRange(from?: number | null, to?: number | null): string {
+  if (from == null || to == null) return formatLevel(to);
+  return from === to ? formatLevel(to) : `${from} → ${to}${to > SKILL_CAP ? " (virtual)" : ""}`;
+}
 
 export function formatNumber(value: number): string {
   return value.toLocaleString();

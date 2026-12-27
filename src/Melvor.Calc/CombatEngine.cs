@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -30,6 +32,7 @@ public sealed class CombatTally
     public long Ticks, FightTicks, Kills, Deaths, Events, Dungeons;
     public long PlayerTurns, PlayerAttacks, PlayerHits, EnemyTurns, EnemyAttacks, EnemyHits, PlayerStunnedTurns, EnemyStunnedTurns;
     public double FoodEaten, FoodHealed, PrayerPoints, PrayerXp;
+    public long PrayerBasePoints;
     /// <summary>Slayer task progress made (kills on a task, 2 on a doubling roll).</summary>
     public long SlayerTaskKills;
     /// <summary>
@@ -37,6 +40,15 @@ public sealed class CombatTally
     /// by its HP left), as SingleHitDamageGoal counts them; 0 when no threshold is set.
     /// </summary>
     public long BigHits;
+    // Only requested for the final loadouts of combat tasks. One roll may clear several thresholds.
+    internal Dictionary<int, long>? HitsByDamage;
+    internal List<(string Enemy, long Ticks)>? BossKills;
+    /// <summary>Player-sourced loss of enemy HP, including effects and reflect. Ward damage is a separate event.</summary>
+    public long EnemyHpDamage;
+    // Mastery Guild events require the player as source and the enemy as target.
+    internal long EnemyWardReduction, EnemyBleedDamage, EnemyStuns, StolenHp;
+    internal GuildFightRates GuildRates(double hours) => new(FoodHealed / hours, StolenHp / hours,
+        EnemyBleedDamage / hours, EnemyStuns / hours, EnemyWardReduction / hours);
     public readonly Dictionary<string, double> DamageDealt = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> DamageTaken = new(StringComparer.Ordinal);
     public readonly Dictionary<string, double> Healed = new(StringComparer.Ordinal);
@@ -63,7 +75,18 @@ public sealed class CombatTally
 
     internal string? OutOfSuppliesHint(CombatEngine e) => e.OutOfSupplies ? e.OutOfSuppliesReason : null;
 
-    internal static void Add(Dictionary<string, double> d, string k, double v) { if (v != 0) d[k] = d.GetValueOrDefault(k) + v; }
+    internal static void Add(Dictionary<string, double> totals, string key, double amount)
+    {
+        if (amount == 0) return;
+        ref double value = ref CollectionsMarshal.GetValueRefOrAddDefault(totals, key, out _);
+        value += amount;
+    }
+
+    internal static void Count(Dictionary<string, long> totals, string key, long amount = 1)
+    {
+        ref long value = ref CollectionsMarshal.GetValueRefOrAddDefault(totals, key, out _);
+        value += amount;
+    }
 }
 
 /// <summary>
@@ -106,6 +129,43 @@ public sealed class CombatEngine
         public int Priority => Kind switch { TurnKind.Idle => 0, TurnKind.Stunned => 1, _ => 2 };
     }
 
+    // The game snapshots the active effects separately for each fighter.
+    // Turn and attack handlers can also unsubscribe or add another handler.
+    // Keep the membership of the current event fixed, but let a nested or
+    // later event see changes immediately. The Effect instances stay live.
+    private sealed class EffectList
+    {
+        private readonly List<Effect> _items = [];
+        private Effect[]? _snapshot = [];
+        public Effect[] Snapshot => _snapshot ??= _items.ToArray();
+
+        public void Add(Effect effect)
+        {
+            _items.Add(effect);
+            _snapshot = null;
+        }
+
+        public bool Remove(Effect effect)
+        {
+            if (!_items.Remove(effect)) return false;
+            _snapshot = null;
+            return true;
+        }
+
+        public void Clear()
+        {
+            _items.Clear();
+            _snapshot = [];
+        }
+
+        public Effect? Find(EffectDef def)
+        {
+            foreach (var e in _items)
+                if (e.Def == def) return e;
+            return null;
+        }
+    }
+
     private sealed class Fighter(bool isPlayer)
     {
         public readonly bool IsPlayer = isPlayer;
@@ -117,10 +177,10 @@ public sealed class CombatEngine
         public Turn? Next;
         public int TurnTicks;
         public int LastAttackDamage;
-        public readonly List<Effect> Effects = [];
-        public readonly List<Effect> TurnEndedSubs = [], FightEndedSubs = [], AttackedSubs = [], DefendedSubs = [];
+        public readonly EffectList Effects = new();
+        public readonly EffectList TurnEndedSubs = new(), FightEndedSubs = new(), AttackedSubs = new(), DefendedSubs = new();
         public List<(AttackDef Attack, double Chance)> Attacks = [];
-        public readonly List<EffectApplier> Triggers = [];
+        public EffectApplier[] Triggers = [];
         public string DamageType = "MelvorBase:Normal";
     }
 
@@ -132,7 +192,7 @@ public sealed class CombatEngine
         public bool AppliedDuringTurn, Active = true;
         public double ModMult; // > 0: its modifiers are on
         public string DamageType = "MelvorBase:Normal";
-        public string Key => $"{Target.Side}:{Def.Id}";
+        public readonly string Key = $"{target.Side}:{def.Id}";
     }
 
     /// <summary>Stats for one combination of active effect modifiers (cached: effects come and go often).</summary>
@@ -142,7 +202,7 @@ public sealed class CombatEngine
         public required CombatantStats P, E;
         public double HitPE, HitEP, ResPE, ResEP, ResPP, ResEE, FromPE, FromEP, FromAtkPE, FromAtkEP, ReflectP, ReflectE, DoubleWardP, DoubleWardE;
         public bool ImmuneE, ImmuneP; // E immune to P's attacks / P immune to E's
-        public readonly Dictionary<string, double> EffectStats = new(StringComparer.Ordinal);
+        public readonly Dictionary<(bool Player, string Stat, string Effect), double> EffectStats = new();
     }
 
     /// <summary>What changes with the enemy: its stances, attacks, and the fight modifiers with its passives.</summary>
@@ -153,7 +213,7 @@ public sealed class CombatEngine
         public required List<(AttackDef, double)> Attacks;
         public required string DamageType, Element;
         public required ModifierSet Base;
-        public required List<EffectApplier> PlayerTriggers, EnemyTriggers;
+        public required EffectApplier[] PlayerTriggers, EnemyTriggers;
     }
 
     private readonly Dictionary<string, EnemyCtx> _ctxs = new(StringComparer.Ordinal);
@@ -175,8 +235,9 @@ public sealed class CombatEngine
     private CombatLoadout _loadout;
     private readonly Random _rng;
     private readonly Fighter _p = new(true), _e = new(false);
+    private readonly Fighter[] _fighters;
     private readonly List<Fighter> _effectOrder = [];
-    private readonly Dictionary<string, StatState> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Enemy, string Stance, bool Fighting, string Effects), StatState> _cache = new();
     private StatState _s = null!;
     private bool _dirty = true;
     private readonly string _playerStyle, _playerElement;
@@ -189,9 +250,12 @@ public sealed class CombatEngine
     private string _enemyStance = "MelvorBase:Stab";
     private long _foodLeft;
     private readonly (int Heal, double Limit, double Preservation, double Threshold)? _food;
-    private readonly List<(string Prayer, int Cost, bool OnPlayerTurn)> _prayers = [];
-    private readonly int _prayerBaseCost;
-    private readonly double _prayerPreservation, _prayerXpFlat, _prayerXpPct;
+    private readonly List<PrayerCharge> _prayers = [];
+    private readonly int _prayerBaseCost, _prayerActivationCost;
+    private readonly double _prayerXpFlat, _prayerXpPct;
+
+    internal PrayerUsage PrayerRates(double hours) =>
+        new(_prayerBaseCost, _prayerActivationCost, Tally.PrayerBasePoints / hours, Tally.PrayerPoints / hours);
     /// <summary>
     /// A combat consumable: a toolbelt item (ActiveToolbeltSlot) or a worn stackable item (ActiveEquipmentSlot) spent
     /// by one of its ConsumesOn triggers: each activation, if its Conditions hold, rolls Chance then the slot's
@@ -208,13 +272,21 @@ public sealed class CombatEngine
     private readonly bool _usesSpells;
     private readonly List<(string Skill, double PerDamage, double Pct)> _xp = [];
     private readonly double _itemDoubling, _buriableDoubling, _currencyDoubling;
-    /// <summary>Slayer task kills: TaskDoublingChance and, per master (null: none in particular), XP flat/percent and coin percent/flat.</summary>
-    private readonly double _taskDoubling;
-    private readonly Dictionary<string, (double XpFlat, double XpPct, double CoinPct, double CoinFlat)> _slayerStats = new(StringComparer.Ordinal);
+    private CombatDeathPenalty? _penalty;
+    internal CombatChances Chances => new(Tally.Deaths / Math.Max(1e-9, Tally.Hours),
+        Math.Clamp(_itemDoubling, 0, 1), Math.Clamp(_buriableDoubling, 0, 1), _dropsLoot)
+    {
+        Penalty = Tally.Deaths > 0 ? _penalty ??= CombatFight.DeathPenalty(_data, _loadout, _ctx.Base) : null,
+    };
+    private readonly Dictionary<(string? Master, int Hp), SlayerReward> _slayerRewards = [];
+    // Only named assignments can be advanced by the world model. The simulator also has an unlimited toggle.
+    internal IReadOnlyList<SlayerReward> SlayerRewards => _slayerRewards.Count == 0 ? [] :
+        [.. _slayerRewards.Values.Where(r => r.Master.Length > 0)];
     /// <summary>Kills left on each master's task (the save's tasks end; absent: no end).</summary>
     private readonly Dictionary<string, int> _slayerLeft;
     private readonly bool _dropsLoot;
     private readonly int _respawnMs;
+    private long _spawnTick;
     public CombatTally Tally { get; } = new();
     public List<SimLogEntry> Log { get; } = [];
 
@@ -228,6 +300,33 @@ public sealed class CombatEngine
     /// <summary>Why the player can no longer attack (no ammo, out of runes).</summary>
     public string? OutOfSuppliesReason { get; private set; }
     public long Tick { get; private set; }
+    internal int CurrentHitpoints => _p.Hp;
+    internal int MaxHitpoints => _s.P.MaxHitpoints;
+    internal CombatReplay Replay(double hours) => new(_in, Tally.Events / hours)
+    {
+        Ammo = _ammo?.Item, Runes = _runes, ImbuementRunes = _imbuementRunes,
+        FirstMeal = FirstMeal(hours),
+        PrayerActivation = _prayerActivationCost,
+        Charges = _consumables.Count == 0 ? [] : [.. _consumables.Select(c => c.ItemId).Distinct(StringComparer.Ordinal)],
+    };
+
+    private CombatReplay.DelayedMeal? FirstMeal(double hours)
+    {
+        if (_food is not { } food || _in.Food is not { Count: null } meal || !(hours > 0) ||
+            Tally.FoodHealed > 0 || Tally.FoodEaten > 0 || Tally.Deaths > 0 || CurrentHitpoints >= MaxHitpoints) return null;
+        int threshold = (int)Math.Round(food.Threshold * MaxHitpoints);
+        int count = Math.Max(1, (int)Math.Floor((food.Limit * MaxHitpoints - threshold) / food.Heal));
+        return new(meal.ItemId, (MaxHitpoints - CurrentHitpoints) / hours, MaxHitpoints, threshold,
+            count * food.Heal, food.Heal / (1 - Math.Min(food.Preservation, 0.95)));
+    }
+    private CombatSupplyTrace? _trace;
+
+    // Changing fights can reduce the maximum. A larger maximum does not heal the player.
+    internal CombatEngine(CombatSetupInput input, int seed, int hitpoints) : this(input, seed)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(hitpoints, 1);
+        _p.Hp = Math.Min(hitpoints, MaxHitpoints);
+    }
 
     public CombatEngine(CombatSetupInput input, int? seed)
     {
@@ -237,6 +336,7 @@ public sealed class CombatEngine
         _defs = CombatDefs.Of(_data);
         _rng = seed is { } s ? new Random(s) : new Random();
         _p.Other = _e; _e.Other = _p;
+        _fighters = [_p, _e];
         _levels = new Dictionary<string, int>(input.Levels, StringComparer.Ordinal);
         foreach (var lvl in _data.OfType("CombatLevel"))
             if (lvl.Json.TryGetProperty("Component", out var lc) && ActionCtx.Str(lc, "Entity") is { } skillEntity) _levelOfSkill[skillEntity] = lvl.Id;
@@ -281,18 +381,13 @@ public sealed class CombatEngine
         }
 
         // Prayers: cost per attack turn of the player or the enemy (ConsumesOn AttackTurn).
-        var prayerCtx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Prayer"), "Currency=MelvorBase:PrayerPoints" };
         foreach (var pid in input.Loadout.Prayers)
-            if (_data.Get("Prayer", pid) is { } pr && pr.Json.TryGetProperty("Cost", out var cost))
+            if (_data.Get("Prayer", pid) is { } pr && PrayerRules.Charge(pr, mods) is { Base: > 0 } charge)
             {
-                int q = (int)ActionCtx.Num(cost, "Quantity");
-                bool onPlayer = pr.Json.TryGetProperty("ConsumesOn", out var co) && co.TryGetProperty("Data", out var cd)
-                    && cd.TryGetProperty("Character", out var ch) && ActionCtx.Str(ch, "Component") == "Player";
-                int flat = (int)mods.Query("MelvorBase:Prayer", "FlatPrayerCost", new HashSet<string>(prayerCtx) { $"Prayer={pid}" }).Total;
-                _prayers.Add((pid, Math.Max(q + flat, 0), onPlayer));
-                _prayerBaseCost += q;
+                _prayers.Add(charge);
+                _prayerBaseCost += charge.Base;
+                _prayerActivationCost += charge.Cost;
             }
-        _prayerPreservation = Math.Clamp(mods.Query("MelvorBase:Prayer", "CostPreservationChance", prayerCtx).Total, 0, 1);
         // Prayer XP (PrayerExperienceStats → ExperienceStats): the Prayer skill's XP, from the combat prayer component.
         var prayerXpCtx = new HashSet<string> { ModifierSet.ComponentKey("MelvorBase:Prayer", "Experience") };
         var prayerXpFrom = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Prayer") };
@@ -346,7 +441,14 @@ public sealed class CombatEngine
                 && ij.TryGetProperty("Capabilities", out var ic) && ic.ValueKind == JsonValueKind.Object
                 && ic.TryGetProperty("MelvorBase:Equipment", out var eq) && ActionCtx.Str(eq, "AmmoType") == ammoType);
             var actx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Player"), $"AmmoType={ammoType}" };
-            if (ammo is not null) _ammo = (ammo, Math.Clamp(mods.Query("MelvorBase:AmmoConsumption", "AmmoPreservationChance", actx).Total, 0, 1));
+            if (ammo is not null)
+            {
+                _ammo = (ammo, Math.Clamp(mods.Query("MelvorBase:AmmoConsumption", "AmmoPreservationChance", actx).Total, 0, 1));
+                // The game unequips the last arrow when the stack reaches zero.
+                // A saved loadout alone cannot supply the first shot.
+                if (_supply is not null && _supply.GetValueOrDefault(ammo) <= 0)
+                    NoSupplies($"Out of {_data.Get("Item", ammo)?.DisplayName ?? ammo}");
+            }
             else { OutOfSupplies = true; OutOfSuppliesReason = "No ammo for this weapon"; }
         }
 
@@ -363,8 +465,6 @@ public sealed class CombatEngine
 
         // Slayer tasks (SlayerTasksStats): the full player set, as the combat set leaves out SlayerTasks stats.
         _slayerLeft = new Dictionary<string, int>(input.SlayerKillsLeft ?? new Dictionary<string, int>(), StringComparer.Ordinal);
-        _taskDoubling = input.PlayerMods.Query("MelvorBase:SlayerTasks", "TaskDoublingChance",
-            new HashSet<string> { ModifierSet.ComponentKey(SlayerEntity, "Tasks") }).Total;
 
         var lootCtx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Loot") };
         _itemDoubling = mods.Query("MelvorBase:CombatLoot", "ItemDoublingChance", lootCtx).Total;
@@ -434,7 +534,7 @@ public sealed class CombatEngine
                 ? ea.EnumerateArray().Select(x => (ActionCtx.Str(x, "Attack") ?? "", ActionCtx.Num(x, "Chance"))).ToList() : []),
             DamageType = ActionCtx.Str(enemy.Json, "DamageType") ?? "MelvorBase:Normal",
             Element = ActionCtx.Str(enemy.Json, "Element") ?? "MelvorBase:Neutral",
-            PlayerTriggers = appliers.Where(a => a.OnPlayer).ToList(), EnemyTriggers = appliers.Where(a => !a.OnPlayer).ToList(),
+            PlayerTriggers = appliers.Where(a => a.OnPlayer).ToArray(), EnemyTriggers = appliers.Where(a => !a.OnPlayer).ToArray(),
         };
         _ctxs[enemy.Id] = c;
         return c;
@@ -446,8 +546,8 @@ public sealed class CombatEngine
         _ctx = Ctx(enemy);
         _e.Attacks = _ctx.Attacks;
         _e.DamageType = _ctx.DamageType;
-        _p.Triggers.Clear(); _p.Triggers.AddRange(_ctx.PlayerTriggers);
-        _e.Triggers.Clear(); _e.Triggers.AddRange(_ctx.EnemyTriggers);
+        _p.Triggers = _ctx.PlayerTriggers;
+        _e.Triggers = _ctx.EnemyTriggers;
         Dirty();
     }
 
@@ -485,15 +585,15 @@ public sealed class CombatEngine
     {
         if (!_dirty) return;
         _dirty = false;
-        var parts = new List<string>();
-        foreach (var f in new[] { _p, _e })
-            foreach (var e in f.Effects)
-                if (e.ModMult > 0 && e.Def.Modifiers is not null) parts.Add($"{e.Key}×{e.ModMult}");
-        parts.Sort(StringComparer.Ordinal);
-        string key = $"{_ctx.Enemy.Id}|{_enemyStance}|{(_state == State.Fighting ? 1 : 0)}|{string.Join(",", parts)}";
+        List<string>? parts = null;
+        foreach (var f in _fighters)
+            foreach (var e in f.Effects.Snapshot)
+                if (e.ModMult > 0 && e.Def.Modifiers is not null) (parts ??= []).Add($"{e.Key}×{e.ModMult}");
+        parts?.Sort(StringComparer.Ordinal);
+        var key = (_ctx.Enemy.Id, _enemyStance, _state == State.Fighting, parts is null ? "" : string.Join(",", parts));
         if (!_cache.TryGetValue(key, out var st))
         {
-            st = Build(parts.Count == 0 ? [] : [.. _p.Effects.Concat(_e.Effects).Where(e => e.ModMult > 0 && e.Def.Modifiers is not null)]);
+            st = Build(parts is null ? [] : [.. _p.Effects.Snapshot.Concat(_e.Effects.Snapshot).Where(e => e.ModMult > 0 && e.Def.Modifiers is not null)]);
             if (_cache.Count > 20_000) _cache.Clear();
             _cache[key] = st;
         }
@@ -541,7 +641,7 @@ public sealed class CombatEngine
     private double EffectStat(Fighter f, string name, string effectId)
     {
         Refresh();
-        string k = $"{f.Side}|{name}|{effectId}";
+        var k = (f.IsPlayer, name, effectId);
         if (!_s.EffectStats.TryGetValue(k, out var v)) _s.EffectStats[k] = v = CombatModel.EffectStat(S(f), _s.Mods, name, effectId);
         return v;
     }
@@ -570,12 +670,63 @@ public sealed class CombatEngine
     // ---------------------------------------------------------------- the loop
 
     /// <summary>Starts combat (StartSpawning) and runs until <paramref name="stop"/> says so (checked after every event).</summary>
-    public void Run(Func<CombatEngine, bool> stop, long maxTicks)
+    public void Run(Func<CombatEngine, bool> stop, long maxTicks) => Run(stop, maxTicks, false);
+
+    /// <summary>A timed replay cannot count an attack after the player would have switched activities.</summary>
+    internal void RunUntilDeath(long maxTicks, long maxEvents, CancellationToken cancel, long? kills = null) =>
+        ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: true);
+
+    /// <summary>Track payments through the entire fight, with the same immediate restarts as the rate run.</summary>
+    internal CombatSupplyTrace RunForSupplies(long maxTicks, long maxEvents, CancellationToken cancel, long? kills,
+        CombatDropTarget? drop = null)
+    {
+        var trace = _trace = new();
+        try { ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: false, drop); }
+        finally { _trace = null; }
+        trace.Ticks = Tick;
+        trace.Kills = Tally.Kills;
+        trace.Died = Tally.Deaths != 0;
+        if (_prayerActivationCost > 0) trace.Keep(PrayerRules.Points, Tally.PrayerPoints, _prayerActivationCost);
+        foreach (var c in _consumables)
+        {
+            // Some triggers only spend an item (e.g. Warped Cacti Water). They
+            // need enough for the final payment, without a spare for bonuses.
+            bool keep = c.Worn || _data.Get("Item", c.ItemId)?.Json is { } itemJson
+                && itemJson.GetProperty("Capabilities").GetProperty("MelvorBase:Toolbelt").TryGetProperty("Bonuses", out var bonus)
+                && bonus.ValueKind == JsonValueKind.Object
+                && bonus.EnumerateObject().Any(x => x.Value.ValueKind == JsonValueKind.Array && x.Value.GetArrayLength() > 0);
+            trace.Keep(c.ItemId, Tally.Used.GetValueOrDefault(c.ItemId), keep ? 1 : 0, equip: true);
+        }
+        if (_in.Food is { } meal && _data.Get("Item", meal.ItemId) is { } item && SkillFood.AffectsSkill(item, CombatFight.Entity))
+            trace.Keep(meal.ItemId, Tally.FoodEaten, 1);
+        return trace;
+    }
+
+    private void ReplayUntil(long maxTicks, long maxEvents, CancellationToken cancel, long? kills, bool stopOnDeath,
+        CombatDropTarget? drop = null)
+    {
+        long checkedKills = 0;
+        Run(e =>
+        {
+            if ((e.Tally.Events & 1023) == 0) cancel.ThrowIfCancellationRequested();
+            if (stopOnDeath && e.Tally.Deaths != 0 || e.Tally.Kills >= kills || e.Tally.Events >= maxEvents || e.OutOfSupplies) return true;
+            if (drop is not { } target || e.Tally.Kills == checkedKills) return false;
+            checkedKills = e.Tally.Kills;
+            return target.Reached(e.Tally);
+        }, kills is null && drop is null ? maxTicks : long.MaxValue, true);
+    }
+
+    private void Run(Func<CombatEngine, bool> stop, long maxTicks, bool exact)
     {
         if (_state == State.Idle) StartSpawning();
         while (Tick < maxTicks && !stop(this))
         {
             long dt = NextEvent();
+            if (exact && dt > maxTicks - Tick)
+            {
+                Advance(maxTicks - Tick);
+                break;
+            }
             if (dt > 1) Advance(dt - 1);
             DoTick();
             Tally.Events++;
@@ -586,11 +737,11 @@ public sealed class CombatEngine
     {
         long m = long.MaxValue;
         void T(int t) { if (t > 0 && t < m) m = t; }
-        foreach (var f in new[] { _p, _e })
+        foreach (var f in _fighters)
         {
             T(f.TurnTicks);
             if (f.Current.IsExecuting) T(f.Current.HitTicks);
-            foreach (var e in f.Effects) T(e.ProcTicks);
+            foreach (var e in f.Effects.Snapshot) T(e.ProcTicks);
         }
         T(_spawnTicks);
         return m == long.MaxValue ? 1 : m;
@@ -598,14 +749,14 @@ public sealed class CombatEngine
 
     private void Advance(long n)
     {
-        foreach (var f in new[] { _p, _e })
+        foreach (var f in _fighters)
         {
             if (f.TurnTicks > 0) f.TurnTicks -= (int)n;
             if (f.Current.IsExecuting && f.Current.HitTicks > 0) f.Current.HitTicks -= (int)n;
-            foreach (var e in f.Effects)
+            foreach (var e in f.Effects.Snapshot)
             {
                 if (e.ProcTicks > 0) e.ProcTicks -= (int)n;
-                Tally.Uptime[e.Key] = Tally.Uptime.GetValueOrDefault(e.Key) + n;
+                CombatTally.Count(Tally.Uptime, e.Key, n);
             }
         }
         if (_spawnTicks > 0) _spawnTicks -= (int)n;
@@ -616,11 +767,12 @@ public sealed class CombatEngine
 
     private void DoTick()
     {
-        foreach (var f in new[] { _p, _e })
-            foreach (var e in f.Effects) Tally.Uptime[e.Key] = Tally.Uptime.GetValueOrDefault(e.Key) + 1;
+        foreach (var f in _fighters)
+            foreach (var e in f.Effects.Snapshot) CombatTally.Count(Tally.Uptime, e.Key);
         // CombatEffectsComponent.Tick: every active effect's timer, per character in first-use order.
-        foreach (var f in _effectOrder.ToArray())
-            foreach (var e in f.Effects.ToArray())
+        // The list only grows. A fighter first seen during this tick waits until the next one.
+        for (int i = 0, count = _effectOrder.Count; i < count; i++)
+            foreach (var e in _effectOrder[i].Effects.Snapshot)
                 if (e.Active && e.ProcTicks > 0 && --e.ProcTicks == 0) DotFired(e);
         FighterTick(_p);
         FighterTick(_e);
@@ -655,6 +807,8 @@ public sealed class CombatEngine
             var pick = table.Count == 1 ? table[0].Enemy : RollWeighted(table);
             if (pick != _ctx.Enemy) SwitchEnemy(pick);
         }
+        // EnemyComponent.Spawn sets SpawnTick before the spawn timer starts.
+        _spawnTick = Tick;
         // EnemyComponent.Spawn: passives, a weighted stance roll, full HP and ward, armour back.
         _enemyStance = RollStance();
         _state = State.Spawning;
@@ -690,7 +844,7 @@ public sealed class CombatEngine
     {
         Tally.Dungeons++;
         if (Tally.Dungeons <= 3) Log.Add(new SimLogEntry(Tally.Hours, "dungeon", _dungeon!.Id, $"{_dungeon.DisplayName} completed ({Tally.Dungeons})"));
-        if (_dungeon!.Json.TryGetProperty("Rewards", out var r) && r.ValueKind == JsonValueKind.Object) RollDrops(r);
+        RollDrops(_dungeon!, "Rewards");
     }
 
     private void StartFighting()
@@ -721,7 +875,7 @@ public sealed class CombatEngine
         f.HasTarget = false;
         SetNewTurn(f, new Turn(TurnKind.Idle));
         f.LastAttackDamage = 0;
-        foreach (var e in f.FightEndedSubs.ToArray()) Remove(e);
+        foreach (var e in f.FightEndedSubs.Snapshot) Remove(e);
     }
 
     private void DeathTick(Fighter f)
@@ -748,14 +902,27 @@ public sealed class CombatEngine
         }
     }
 
+    // A single enemy always has the same base armour and ward. The
+    // training planner needs the part of its XP that arrives on death.
+    internal Dictionary<string, double>? XpOnKill { get; private set; }
+
     private void Killed()
     {
         Tally.Kills++;
+        if (_dungeon is not null && _progress == _waves.Count && _state == State.Fighting)
+            Tally.BossKills?.Add((_ctx.Enemy.Id, Tick - _spawnTick));
         Consume("EnemyKilled");
         var e = S(_e);
-        foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));
+        double bonus = 4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard;
+        foreach (var (skill, per, pct) in _xp)
+        {
+            double xp = per * bonus * (1 + pct);
+            if (Tally.Kills == 1 && _dungeon is null && xp > 0)
+                CombatTally.Add(XpOnKill ??= new(StringComparer.Ordinal), skill, xp);
+            AddXp(skill, xp);
+        }
         SlayerTaskKill(e.BaseMaxHitpoints);
-        if (_dropsLoot) RollLoot();
+        if (_dropsLoot) RollDrops(_ctx.Enemy, "Drops");
     }
 
     public const string SlayerEntity = "MelvorBase:Slayer";
@@ -773,11 +940,11 @@ public sealed class CombatEngine
         {
             int left = master is not null && _slayerLeft.TryGetValue(master, out int l) ? l : int.MaxValue;
             if (left <= 0) continue;
-            var st = SlayerStats(master);
-            bool doubled = Roll(_taskDoubling);
-            int times = doubled ? 2 : 1;
-            AddXp(SlayerEntity, times * (baseMaxHp / 8.0 + 4.0 + st.XpFlat) * (1 + st.XpPct));
-            long coins = Math.Max(1L, (long)(0.1 * Math.Pow(baseMaxHp, 1.15) * (1 + st.CoinPct) + st.CoinFlat)) * times;
+            if (!_slayerRewards.TryGetValue((master, baseMaxHp), out var reward))
+                _slayerRewards[(master, baseMaxHp)] = reward = SlayerReward.For(_in.PlayerMods, master, baseMaxHp);
+            int times = Roll(reward.DoubleChance) ? 2 : 1;
+            AddXp(SlayerEntity, times * reward.Xp);
+            long coins = reward.Coins * times;
             CombatTally.Add(Tally.Drops, SlayerCoins, coins);
             CombatTally.Add(Tally.ExpectedDrops, SlayerCoins, coins);
             Tally.SlayerTaskKills += times;
@@ -808,23 +975,6 @@ public sealed class CombatEngine
         RebuildContexts();
     }
 
-    private (double XpFlat, double XpPct, double CoinPct, double CoinFlat) SlayerStats(string? master)
-    {
-        string key = master ?? "";
-        if (_slayerStats.TryGetValue(key, out var st)) return st;
-        var mods = _in.PlayerMods;
-        var local = new HashSet<string> { ModifierSet.ComponentKey(SlayerEntity, "Tasks") };
-        if (master is not null) local.Add($"Master={master}");
-        var xpCtx = new HashSet<string> { ModifierSet.ComponentKey(SlayerEntity, "Experience") };
-        var coinCtx = new HashSet<string>(local) { $"Currency={SlayerCoins}" };
-        st = (mods.Query("MelvorBase:Experience", "FlatXPGained", xpCtx, local, "GlobalFlatXpGained").Total,
-            mods.Query("MelvorBase:Experience", "PercentXPGained", xpCtx, local, "GlobalPercentXpGained").Total,
-            mods.Query("MelvorBase:SlayerTasks", "PercentRewardCurrency", coinCtx).Total,
-            mods.Query("MelvorBase:SlayerTasks", "FlatRewardCurrency", coinCtx).Total);
-        _slayerStats[key] = st;
-        return st;
-    }
-
     /// <summary>
     /// Tracks levels from these starting XP values: a combat level going up changes the player's stats
     /// (as in game, from the next stat read). Without it levels stay as given.
@@ -835,7 +985,7 @@ public sealed class CombatEngine
         return this;
     }
 
-    public int LevelOf(string skill) => ExperienceTable.LevelFromXp(_xpNow?.GetValueOrDefault(skill) ?? 0);
+    public int LevelOf(string skill) => ExperienceTable.SkillLevel(XpOf(skill));
 
     /// <summary>The skill's XP now (with <see cref="WithProgress"/>; 0 without).</summary>
     public double XpOf(string skill) => _xpNow?.GetValueOrDefault(skill) ?? 0;
@@ -849,95 +999,64 @@ public sealed class CombatEngine
         _xpNow[skill] = before + amount;
         int l1 = ExperienceTable.LevelFromXp(before + amount);
         if (l1 == l0) return;
-        Log.Add(new SimLogEntry(Tally.Hours, "level", skill, $"{skill.Replace("MelvorBase:", "")} level {l1}"));
-        if (_levelOfSkill.TryGetValue(skill, out var lvlId))
+        string label = l1 > ExperienceTable.SkillCap ? "virtual level" : "level";
+        Log.Add(new SimLogEntry(Tally.Hours, "level", skill, $"{skill.Replace("MelvorBase:", "")} {label} {l1}"));
+        if (l0 < ExperienceTable.SkillCap && _levelOfSkill.TryGetValue(skill, out var lvlId))
         {
-            _levels[lvlId] = l1;
+            _levels[lvlId] = Math.Min(l1, ExperienceTable.SkillCap);
             _cache.Clear();
             Dirty();
         }
     }
 
-    private void RollLoot()
-    {
-        if (_ctx.Enemy.Json.TryGetProperty("Drops", out var d) && d.ValueKind == JsonValueKind.Object) RollDrops(d);
-    }
+    // Each run pays one enemy's loot or the dungeon's rewards. Reuse
+    // the parsed table across kills and changes of wave or equipment.
+    private CombatLootTable? _loot;
 
     /// <summary>CombatLootComponent.ProvideDrops (enemy drops or a dungeon's rewards).</summary>
-    private void RollDrops(JsonElement d)
+    private void RollDrops(GameObject source, string property)
     {
-        AddExpectedDrops(d);
-        bool doubling = Roll(_itemDoubling);
-        void Item(string id, int qty)
+        if (!ReferenceEquals(_loot?.Source, source))
         {
-            if (doubling) qty *= 2;
-            if (_data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
-                && c.TryGetProperty("MelvorBase:Bury", out _) && Roll(_buriableDoubling)) qty *= 2;
-            CombatTally.Add(Tally.Drops, id, qty);
-            Tally.DropEvents[id] = Tally.DropEvents.GetValueOrDefault(id) + 1;
+            if (!source.Json.TryGetProperty(property, out var drops) || drops.ValueKind != JsonValueKind.Object) return;
+            _loot = new CombatLootTable(_data, source, drops, _itemDoubling, _buriableDoubling, _currencyDoubling);
         }
-        if (d.TryGetProperty("FixedItems", out var fi))
-            foreach (var x in fi.EnumerateArray())
-                if (ActionCtx.Str(x, "Item") is { } id) Item(id, Inclusive((int)ActionCtx.Num(x, "MinQuantity"), (int)ActionCtx.Num(x, "MaxQuantity")));
-        if (d.TryGetProperty("ItemTables", out var it))
-            foreach (var t in it.EnumerateArray())
-            {
-                if (!Roll(ActionCtx.Num(t, "Chance")) || !t.TryGetProperty("Table", out var tab)) continue;
-                var rows = tab.EnumerateArray().ToList();
-                int total = (int)rows.Sum(x => ActionCtx.Num(x, "Weight"));
-                int roll = _rng.Next(Math.Max(1, total));
-                double sum = 0;
-                foreach (var x in rows)
-                {
-                    sum += ActionCtx.Num(x, "Weight");
-                    if (roll >= sum) continue;
-                    if (ActionCtx.Str(x, "Item") is { } id)
-                    {
-                        Item(id, Inclusive((int)ActionCtx.Num(x, "MinQuantity"), (int)ActionCtx.Num(x, "MaxQuantity")));
-                        if (Tally.Drops.GetValueOrDefault(id) <= 2 && ActionCtx.Num(t, "Chance") * ActionCtx.Num(x, "Weight") / Math.Max(1, total) < 0.01)
-                            Log.Add(new SimLogEntry(Tally.Hours, "drop", id, $"Rare drop (kill {Tally.Kills:N0})"));
-                    }
-                    break;
-                }
-            }
-        if (d.TryGetProperty("FixedCurrencies", out var fc))
-            foreach (var x in fc.EnumerateArray())
-                if (ActionCtx.Str(x, "Currency") is { } id)
-                {
-                    long q = Inclusive((int)ActionCtx.Num(x, "MinQuantity"), (int)ActionCtx.Num(x, "MaxQuantity"));
-                    if (Roll(_currencyDoubling)) q *= 2;
-                    CombatTally.Add(Tally.Drops, id, q);
-                    Tally.DropEvents[id] = Tally.DropEvents.GetValueOrDefault(id) + 1;
-                }
-    }
+        foreach (var (id, amount) in _loot.Expected) CombatTally.Add(Tally.ExpectedDrops, id, amount);
 
-    /// <summary>The expected value of one <see cref="RollDrops"/> into <see cref="CombatTally.ExpectedDrops"/> (rolls no dice).</summary>
-    private void AddExpectedDrops(JsonElement d)
-    {
-        double itemX = 1 + Math.Clamp(_itemDoubling, 0, 1), currencyX = 1 + Math.Clamp(_currencyDoubling, 0, 1);
-        double Mean(JsonElement x) => (Math.Floor(ActionCtx.Num(x, "MinQuantity")) + Math.Max(Math.Floor(ActionCtx.Num(x, "MinQuantity")), Math.Floor(ActionCtx.Num(x, "MaxQuantity")))) / 2;
-        void Item(string id, double qty)
+        // A single item double applies to the whole kill. The extra roll
+        // for burying applies separately to each stack, in table order.
+        bool doubling = Roll(_itemDoubling);
+        void Item(CombatLootTable.Stack stack)
         {
-            if (_data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
-                && c.TryGetProperty("MelvorBase:Bury", out _)) qty *= 1 + Math.Clamp(_buriableDoubling, 0, 1);
-            CombatTally.Add(Tally.ExpectedDrops, id, qty * itemX);
+            if (stack.Id is not { } id) return;
+            int qty = Inclusive(stack.Min, stack.Max);
+            if (doubling) qty *= 2;
+            if (stack.Buriable && Roll(_buriableDoubling)) qty *= 2;
+            CombatTally.Add(Tally.Drops, id, qty);
+            CombatTally.Count(Tally.DropEvents, id);
         }
-        if (d.TryGetProperty("FixedItems", out var fi))
-            foreach (var x in fi.EnumerateArray())
-                if (ActionCtx.Str(x, "Item") is { } id) Item(id, Mean(x));
-        if (d.TryGetProperty("ItemTables", out var it))
-            foreach (var t in it.EnumerateArray())
+        foreach (var stack in _loot.Items) Item(stack);
+        foreach (var table in _loot.Tables)
+        {
+            if (!Roll(table.Chance) || table.Choices is null) continue;
+            int roll = _rng.Next(table.Total);
+            foreach (var choice in table.Choices)
             {
-                double chance = Math.Clamp(ActionCtx.Num(t, "Chance"), 0, 1);
-                if (chance <= 0 || !t.TryGetProperty("Table", out var tab)) continue;
-                double total = tab.EnumerateArray().Sum(x => ActionCtx.Num(x, "Weight"));
-                if (total <= 0) continue;
-                foreach (var x in tab.EnumerateArray())
-                    if (ActionCtx.Str(x, "Item") is { } id) Item(id, chance * ActionCtx.Num(x, "Weight") / total * Mean(x));
+                if (roll >= choice.Cumulative) continue;
+                Item(choice.Item);
+                if (choice.Rare && choice.Item.Id is { } id && Tally.Drops.GetValueOrDefault(id) <= 2)
+                    Log.Add(new SimLogEntry(Tally.Hours, "drop", id, $"Rare drop (kill {Tally.Kills:N0})"));
+                break;
             }
-        if (d.TryGetProperty("FixedCurrencies", out var fc))
-            foreach (var x in fc.EnumerateArray())
-                if (ActionCtx.Str(x, "Currency") is { } id) CombatTally.Add(Tally.ExpectedDrops, id, Mean(x) * currencyX);
+        }
+        foreach (var stack in _loot.Currencies)
+        {
+            if (stack.Id is not { } id) continue;
+            long q = Inclusive(stack.Min, stack.Max);
+            if (Roll(_currencyDoubling)) q *= 2;
+            CombatTally.Add(Tally.Drops, id, q);
+            CombatTally.Count(Tally.DropEvents, id);
+        }
     }
 
     // ---------------------------------------------------------------- turns
@@ -1030,9 +1149,11 @@ public sealed class CombatEngine
     {
         if (!f.IsPlayer) return true;
         if (OutOfSupplies) return false;
+        if (_trace is not null && _ammo is { } ammo) _trace.Check(Tally, ammo.Item, 1);
         if (totalAttacks == 0 && _usesSpells && _runes.Count > 0)
         {
             // MagicSpellsComponent.TryConsumeAttackRuneCosts: no cast without every rune.
+            _trace?.Runes(Tally, _runes);
             if (_supply is not null && _runes.Any(r => _supply.GetValueOrDefault(r.ItemId) < r.Quantity))
             {
                 NoSupplies($"Out of {string.Join(", ", _runes.Where(r => _supply.GetValueOrDefault(r.ItemId) < r.Quantity).Select(r => _data.Get("Item", r.ItemId)?.DisplayName ?? r.ItemId))}");
@@ -1048,9 +1169,10 @@ public sealed class CombatEngine
         if (f.IsPlayer)
         {
             Tally.PlayerTurns++;
-            Tally.PlayerAttackUse[a.Id] = Tally.PlayerAttackUse.GetValueOrDefault(a.Id) + 1;
+            CombatTally.Count(Tally.PlayerAttackUse, a.Id);
             if (_imbuementRunes.Count > 0 && !_imbuementGone)
             {
+                _trace?.Runes(Tally, _imbuementRunes);
                 if (_supply is not null && _imbuementRunes.Any(r => _supply.GetValueOrDefault(r.ItemId) < r.Quantity))
                 {
                     // Can't afford it: the imbuement's bonuses end (MagicSpellsComponent.UnbufferImbuement).
@@ -1064,10 +1186,14 @@ public sealed class CombatEngine
         else
         {
             Tally.EnemyTurns++;
-            Tally.EnemyAttackUse[a.Id] = Tally.EnemyAttackUse.GetValueOrDefault(a.Id) + 1;
+            CombatTally.Count(Tally.EnemyAttackUse, a.Id);
         }
-        foreach (var (_, cost, onPlayer) in _prayers)
-            if (onPlayer == f.IsPlayer && cost > 0 && !Roll(_prayerPreservation)) Tally.PrayerPoints += cost;
+        foreach (var prayer in _prayers)
+        {
+            if (prayer.OnPlayerTurn != f.IsPlayer) continue;
+            Tally.PrayerBasePoints += prayer.Base;
+            if (!Roll(prayer.Preservation)) Tally.PrayerPoints += prayer.Cost;
+        }
     }
 
     private bool PerformAttack(Fighter f, AttackDef a, int hitIndex, int totalAttacks, int totalHits)
@@ -1151,9 +1277,17 @@ public sealed class CombatEngine
         double taken = ds.PercentDamageTaken + (f.IsPlayer ? _s.FromPE + _s.FromAtkPE : _s.FromEP + _s.FromAtkEP);
         num *= 1.0 + taken;
         num *= 1.0 - (f.IsPlayer ? _s.ResPE : _s.ResEP);
-        if (ds.MaxWard > 0) num *= 1.0 - (double)d.Ward / ds.MaxWard;
+        if (ds.MaxWard > 0) num = ApplyWard(num, d.Ward, ds.MaxWard, f.IsPlayer ? Tally : null);
         if (!d.ArmourBroken) num -= ds.Armour;
         return (int)Math.Max(num, 1.0);
+    }
+
+    // ModifiedDamage.WardReduction truncates the difference before armour and the HP cap.
+    internal static double ApplyWard(double damage, int ward, int max, CombatTally? player)
+    {
+        double remaining = damage * (1.0 - (double)ward / max);
+        if (player is not null) player.EnemyWardReduction += (int)(damage - remaining);
+        return remaining;
     }
 
     /// <summary>CharacterComponent.ModifyEffectDamage (no ward reduction; resistance only against the source's target).</summary>
@@ -1185,7 +1319,12 @@ public sealed class CombatEngine
         else
         {
             CombatTally.Add(Tally.DamageDealt, cause, num);
-            if (source.IsPlayer && _in.BigHitAt is { } big && num >= big) Tally.BigHits++;
+            if (source.IsPlayer)
+            {
+                Tally.EnemyHpDamage += num;
+                if (_in.BigHitAt is { } big && num >= big) Tally.BigHits++;
+                if (Tally.HitsByDamage is { } hits && num > 0) hits[num] = hits.GetValueOrDefault(num) + 1;
+            }
         }
         if (target.Hp != old)
         {
@@ -1209,7 +1348,8 @@ public sealed class CombatEngine
     {
         double ls = S(f).Lifesteal;
         if (ls <= 0 || f.Hp <= 0) return;
-        Heal(f, Math.Max((int)(dealt * ls), 1), "Lifesteal");
+        int restored = Heal(f, Math.Max((int)(dealt * ls), 1), "Lifesteal");
+        if (f.IsPlayer) Tally.StolenHp += restored;
     }
 
     private void Reflect(Fighter defender, Fighter attacker, int health)
@@ -1236,6 +1376,7 @@ public sealed class CombatEngine
         if (_foodLeft <= 0) return;
         int n = (int)Math.Max(1, Math.Floor((fd.Limit * max - _p.Hp) / fd.Heal));
         n = (int)Math.Min(n, _foodLeft);
+        if (_trace is not null && _in.Food is { } meal) _trace.Check(Tally, meal.ItemId, n, food: true);
         Tally.FoodHealed += Heal(_p, n * fd.Heal, "Food");
         Consume("FoodEaten");
         if (!Roll(fd.Preservation))
@@ -1259,7 +1400,7 @@ public sealed class CombatEngine
 
     private void TurnEnded(Fighter f, Turn _)
     {
-        foreach (var e in f.TurnEndedSubs.ToArray()) EffectTurnEnded(e);
+        foreach (var e in f.TurnEndedSubs.Snapshot) EffectTurnEnded(e);
         if (f.IsPlayer) Consume("CharacterTurnEnded");
     }
 
@@ -1285,7 +1426,9 @@ public sealed class CombatEngine
             }
             if (trigger == "EnemyKilled" && ActionCtx.Str(d, "Enemy") is { } want && want != _enemyObj?.Id) continue;
             if (!ConsumeConditionsMet(d)) continue;
-            if (!Roll(c.Chance) || Roll(c.Preservation)) continue;
+            if (!Roll(c.Chance)) continue;
+            _trace?.Check(Tally, c.ItemId, 1);
+            if (Roll(c.Preservation)) continue;
             Use(c.ItemId, 1);
             if (_supply is not null && _supply.GetValueOrDefault(c.ItemId) <= 0)
             {
@@ -1343,9 +1486,9 @@ public sealed class CombatEngine
 
     private void Attacked(Fighter f, bool hit, int attacks, int hits, int health)
     {
-        foreach (var a in f.Triggers.ToArray())
+        foreach (var a in f.Triggers)
             if (a.Trigger.Kind == TriggerKind.OnAttack && a.Trigger.Matches(hit, attacks, hits)) Activate(f, a);
-        foreach (var e in f.AttackedSubs.ToArray()) EffectAttacked(e, hit);
+        foreach (var e in f.AttackedSubs.Snapshot) EffectAttacked(e, hit);
         if (f.IsPlayer && hit && health > 0)
         {
             foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (1 + pct) * health);
@@ -1360,14 +1503,14 @@ public sealed class CombatEngine
 
     private void Defended(Fighter d, bool hit, int attacks, int hits)
     {
-        foreach (var a in d.Triggers.ToArray())
+        foreach (var a in d.Triggers)
             if (a.Trigger.Kind == TriggerKind.WhenAttacked && a.Trigger.Matches(hit, attacks, hits)) Activate(d, a);
-        foreach (var e in d.DefendedSubs.ToArray()) EffectDefended(e);
+        foreach (var e in d.DefendedSubs.Snapshot) EffectDefended(e);
     }
 
     private void FireTriggers(Fighter f, TriggerKind kind)
     {
-        foreach (var a in f.Triggers.ToArray()) if (a.Trigger.Kind == kind) Activate(f, a);
+        foreach (var a in f.Triggers) if (a.Trigger.Kind == kind) Activate(f, a);
     }
 
     /// <summary>ActiveCombatEffectModifier.TriggerActivatedHandler.</summary>
@@ -1391,7 +1534,7 @@ public sealed class CombatEngine
         var def = c.Def;
         if ((!def.IsPositive && target.Ward > 0) || (source.HasTarget && source.Other == target && (source.IsPlayer ? Imm(_s.ImmuneE) : Imm(_s.ImmuneP))))
             return;
-        var existing = target.Effects.Find(x => x.Def == def);
+        var existing = target.Effects.Find(def);
         if (existing is not null)
         {
             if (!Roll(EffectStat(target, "AvoidanceChance", def.Id))) Reapply(existing, c);
@@ -1400,7 +1543,9 @@ public sealed class CombatEngine
         if (Roll(EffectStat(target, "AvoidanceChance", def.Id))) return;
         var e = new Effect(def, target, source);
         if (!_effectOrder.Contains(target)) _effectOrder.Add(target);
-        Tally.Applied[e.Key] = Tally.Applied.GetValueOrDefault(e.Key) + 1;
+        CombatTally.Count(Tally.Applied, e.Key);
+        // ConfiguredStunEffect.ReapplyEffect returns false. Sleep shares the effect kind but has a different ID.
+        if (source.IsPlayer && !target.IsPlayer && def.Id == "MelvorBase:Stun") Tally.EnemyStuns++;
         OnApplied(e, c);
         target.Effects.Add(e);
     }
@@ -1432,49 +1577,47 @@ public sealed class CombatEngine
                 e.TurnsLeft = c.TurnsOrDefault;
                 e.AppliedDuringTurn = t.Current.IsExecuting;
                 SetMods(e, 1);
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 Stun(t, d, e.TurnsLeft);
                 break;
             case EffectKind.TurnCounting:
                 e.TurnsLeft = c.TurnsOrDefault;
                 e.AppliedDuringTurn = t.Current.IsExecuting;
                 SetMods(e, 1);
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.Stacking:
                 e.Stacks = Math.Min(c.StacksOrDefault, d.MaxStacks);
-                Sub(t.FightEndedSubs, e);
+                t.FightEndedSubs.Add(e);
                 SetMods(e, e.Stacks);
                 break;
             case EffectKind.EndOfTurnDamage:
                 e.DamageType = e.Source.DamageType;
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.EndOfTurnHealing:
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.RandomMagnitude:
                 e.TurnsLeft = c.TurnsOrDefault;
                 e.Stacks = Inclusive(c.MinStacks ?? d.DefaultMinStacks, c.MaxStacks ?? d.DefaultMaxStacks);
                 e.AppliedDuringTurn = t.Current.IsExecuting;
                 SetMods(e, e.Stacks);
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.AttackCharging:
                 e.Stacks = Math.Min(c.StacksOrDefault, d.StacksRequired);
-                Sub(t.FightEndedSubs, e); Sub(t.AttackedSubs, e);
+                t.FightEndedSubs.Add(e); t.AttackedSubs.Add(e);
                 if (e.Stacks >= d.StacksRequired) { SetMods(e, 1); e.AppliedDuringTurn = t.IsAttacking; }
                 break;
             case EffectKind.AttackCounting:
                 e.AttacksLeft = c.Attacks ?? d.DefaultAttacks;
                 e.AppliedDuringTurn = t.Other.IsAttacking && t.HasTarget;
                 SetMods(e, 1);
-                Sub(t.DefendedSubs, e); Sub(t.FightEndedSubs, e);
+                t.DefendedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
         }
     }
-
-    private static void Sub(List<Effect> list, Effect e) => list.Add(e);
 
     private void Reapply(Effect e, ConfiguredEffect c)
     {
@@ -1517,7 +1660,7 @@ public sealed class CombatEngine
 
     private void ClearEffects(Fighter f)
     {
-        foreach (var e in f.Effects.ToArray()) OnRemoval(e);
+        foreach (var e in f.Effects.Snapshot) OnRemoval(e);
         f.Effects.Clear();
     }
 
@@ -1536,8 +1679,14 @@ public sealed class CombatEngine
         if (t.Ward > 0) return;
         int mod = ModifyEffectDamage(e.Source, t, damage, e.Def.Id);
         int dealt = Damage(t, mod, e.Source, e.Def.Name);
+        bool fromPlayer = e.Source.IsPlayer && !t.IsPlayer;
+        if (fromPlayer && e.Def.Id == "MelvorBase:Bleed") Tally.EnemyBleedDamage += dealt;
         double ls = EffectStat(e.Source, "EffectLifesteal", e.Def.Id);
-        if (ls > 0 && e.Source.Hp > 0) Heal(e.Source, Math.Max((int)(dealt * ls), 1), "Effect lifesteal");
+        if (ls > 0 && e.Source.Hp > 0)
+        {
+            int restored = Heal(e.Source, Math.Max((int)(dealt * ls), 1), "Effect lifesteal");
+            if (fromPlayer) Tally.StolenHp += restored;
+        }
     }
 
     private void EffectTurnEnded(Effect e)

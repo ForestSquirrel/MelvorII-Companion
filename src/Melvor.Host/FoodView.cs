@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+using Melvor.Calc.World;
 namespace Melvor.Host;
 
 /// <summary>
@@ -66,9 +68,9 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     /// <paramref name="ways"/> without the Farming and Ranching ones (pastures included): an item they made is the bank's
     /// stock only, the rest of the bank still crafted and cooked as usual.
     /// </summary>
-    private Dictionary<string, ItemView.UnitWay> CraftOnly(IReadOnlyDictionary<string, ItemView.UnitWay> ways)
+    private Dictionary<string, UnitWay> CraftOnly(IReadOnlyDictionary<string, UnitWay> ways)
     {
-        var result = new Dictionary<string, ItemView.UnitWay>(StringComparer.Ordinal);
+        var result = new Dictionary<string, UnitWay>(StringComparer.Ordinal);
         foreach (var (id, w) in ways)
             if (ReferenceEquals(w, ItemView.FreeWay) || ReferenceEquals(w, ItemView.BankWay) || WayGroup(w) is not { } g || !GrownSkills.Contains(g.Id))
                 result[id] = w;
@@ -132,8 +134,8 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
             foreach (var key in new[] { choice, presets.GetValueOrDefault(id) })
                 if (key is not null && options.All(o => o.Key != key)) options.Add(Combined(key, ways));
             var used = !set.Ways.TryGetValue(id, out var u) ? null
-                : ReferenceEquals(u, ItemView.FreeWay) ? new ItemView.WayOption(u, 0, ItemView.FreeSource)
-                : ReferenceEquals(u, ItemView.BankWay) ? new ItemView.WayOption(u, 0, ItemView.NoneSource)
+                : ReferenceEquals(u, ItemView.FreeWay) ? new WayOption(u, 0, ItemView.FreeSource)
+                : ReferenceEquals(u, ItemView.BankWay) ? new WayOption(u, 0, ItemView.NoneSource)
                 : ways.FirstOrDefault(o => o.Way.Key == u.Key);
             result.Add(new FoodSourceDto(lk.Ref("Item", id), usedBy.GetValueOrDefault(id), options, presets.GetValueOrDefault(id),
                 choice, used?.Way.Key, used?.GroupId, used is null ? null : WayName(used.Way), used?.Hours, set.Fallbacks.Contains(id),
@@ -146,7 +148,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     /// A source key not in the item's options: sources tried in order ("Shop, else Cooking"; its hours: the first that has a
     /// way), or one the item has no available way for (locked, or not a way to get it at all).
     /// </summary>
-    private FoodSourceOptionDto Combined(string key, IReadOnlyList<ItemView.WayOption> ways)
+    private FoodSourceOptionDto Combined(string key, IReadOnlyList<WayOption> ways)
     {
         var parts = key.Split(ItemView.SourceOr, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length < 2) return Missing(key);
@@ -180,11 +182,11 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
         : groupId.Contains(':') ? (Core.Data.Skills.Name(groupId), Core.Data.Skills.Icon(groupId)) : (groupId, null);
 
     /// <summary>A way's skill or place (the pastures' way is Ranching's).</summary>
-    private (string Id, string Name, string Icon)? WayGroup(ItemView.UnitWay way) => way.SourceType == ItemView.PasturesWay
+    private (string Id, string Name, string Icon)? WayGroup(UnitWay way) => way.SourceType == ItemView.PasturesWay
         ? ("MelvorBase:Ranching", "Ranching", Core.Data.Skills.Icon("MelvorBase:Ranching"))
         : lk.Skills.GroupOf(way.SourceType, way.SourceId);
 
-    private string WayName(ItemView.UnitWay way) => ReferenceEquals(way, ItemView.FreeWay) ? "free"
+    private string WayName(UnitWay way) => ReferenceEquals(way, ItemView.FreeWay) ? "free"
         : ReferenceEquals(way, ItemView.BankWay) ? "from the bank"
         : way.SourceType == ItemView.PasturesWay ? "your pastures" :
         way.Recipe?.Name ?? Calc?.Rate(way.SourceType, way.SourceId)?.Name ?? lk.NameOf(way.SourceType, way.SourceId);
@@ -198,7 +200,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     /// gathering, buying) can't run, so the item is short. Free items are unlimited and leave the bank alone; Not available
     /// ones (<see cref="ItemView.BankWay"/>) are the bank's stock only. The food itself is always made.
     /// </summary>
-    private static BankRun Run(string foodId, double count, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
+    private static BankRun Run(string foodId, double count, IReadOnlyDictionary<string, UnitWay> ways, IReadOnlyDictionary<string, long> bank)
     {
         var left = new Dictionary<string, double>(StringComparer.Ordinal);
         var uses = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -239,7 +241,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     }
 
     /// <summary>How much of a food the bank already holds and how many more it can make (see <see cref="Run"/>).</summary>
-    private FoodBankDto FromBank(CombatView.CombatFoodValue f, IReadOnlyDictionary<string, ItemView.UnitWay> ways, IReadOnlyDictionary<string, long> bank)
+    private FoodBankDto FromBank(CombatView.CombatFoodValue f, IReadOnlyDictionary<string, UnitWay> ways, IReadOnlyDictionary<string, long> bank)
     {
         long inBank = bank.GetValueOrDefault(f.ItemId);
         // The most whole foods that run: double up, then halve the gap.
@@ -261,7 +263,7 @@ internal sealed class FoodView(Lookups lk, SaveWatcher? save = null)
     }
 
     /// <summary>The steps of the fastest way to make one item, raw materials first (an item met twice is one step).</summary>
-    private List<FoodStepDto> Chain(string itemId, IReadOnlyDictionary<string, ItemView.UnitWay> ways)
+    private List<FoodStepDto> Chain(string itemId, IReadOnlyDictionary<string, UnitWay> ways)
     {
         var order = new List<string>();
         var qty = new Dictionary<string, double>(StringComparer.Ordinal);

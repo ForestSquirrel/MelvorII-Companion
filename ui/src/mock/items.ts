@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { IconPath, ItemFacets, ItemSummary, ObjectRef, Price } from "../api/types";
 
 /**

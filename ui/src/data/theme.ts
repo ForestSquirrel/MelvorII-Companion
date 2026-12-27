@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /** A colour theme from themes.css (applied as <html data-theme="…">); "blue" is the base look with no attribute. */
 export interface ThemeInfo {
   id: string;

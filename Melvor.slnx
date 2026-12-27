@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Melvor.App/Melvor.App.csproj" />

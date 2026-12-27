@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { PlanQuantity } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { qty } from "./plannerLogic";

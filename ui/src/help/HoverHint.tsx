@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { bundledHelp, loadHelp, type HelpEntry, type HelpSide } from "./helpText";

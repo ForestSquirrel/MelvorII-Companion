@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Decode a Melvor Idle 2 .sav (raw Brotli, no end marker) or export string.
 
 Usage:

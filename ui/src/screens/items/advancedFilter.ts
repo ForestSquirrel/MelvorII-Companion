@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { IconPath, ItemSummary, StatInfo } from "../../api/types";
 
 /** A [min, max] row keyed by a skill or stat id; an empty side is open-ended (X+, X−, X..Y). */

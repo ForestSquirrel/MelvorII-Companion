@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -39,7 +41,54 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     double DamageTakenPerHour, double FoodPerHour, double DeathsPerHour, double PrayerPointsPerHour,
     IReadOnlyDictionary<string, double> UsedPerHour, IReadOnlyDictionary<string, double> DropsPerHour,
     IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack, double PrayerXpPerHour = 0,
-    double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0);
+    double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0, double EnemyHpDamagePerHour = 0)
+{
+    /// <summary>Armour and ward XP included in the hourly rates, per completed enemy.</summary>
+    internal IReadOnlyDictionary<string, double>? XpOnKill { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatHitRates? HitRates { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DungeonRates? Dungeon { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public GuildFightRates Guild { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PrayerUsage Prayer { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
+}
+
+/// <summary>Final-wave kills from the measured runs. The denominator includes earlier waves and restarts.</summary>
+public sealed class DungeonRates(string id, IReadOnlyList<(string Enemy, long Ticks)> kills, double hours)
+{
+    public string Id => id;
+
+    // ActiveKillEnemyTimeGoal compares the full double, including spawn delay, with an inclusive limit.
+    public int Count(string boss, int? timeMs = null)
+    {
+        int n = 0;
+        foreach (var (enemy, ticks) in kills)
+            if (enemy == boss && (timeMs is null || CombatEngine.TickMs * ticks <= timeMs.Value)) n++;
+        return n;
+    }
+
+    public double PerHour(string boss, int? timeMs = null) => hours > 0 ? Count(boss, timeMs) / hours : 0;
+}
+
+/// <summary>Player damage events grouped by enemy HP actually lost, after ward and overkill.</summary>
+public sealed class CombatHitRates(IReadOnlyDictionary<int, long> counts, double hours)
+{
+    public double AtLeast(int threshold)
+    {
+        long n = 0;
+        foreach (var (amount, count) in counts)
+            if (amount >= threshold) n += count;
+        return n / hours;
+    }
+}
 
 /// <summary>One enemy attack choice: chance, and per hit (count, damage range or fixed share).</summary>
 public sealed record EnemyAttackInfo(string Id, string Name, double Chance, int Hits, bool Avoidable, double MeanPerHit, int MaxPerHit,
@@ -53,7 +102,33 @@ public sealed record FightResult(
     double FoodPerHour, double PrayerPointsPerHour, bool Immune, IReadOnlyList<EnemyAttackInfo> EnemyAttacks,
     IReadOnlyList<ItemRate> Drops, CombatantStats Player, CombatantStats Enemy, IReadOnlyList<StatBreakdown> Breakdown,
     double DeathsPerHour = 0, bool Simulated = false, IReadOnlyList<string>? EffectNotes = null, double SimulatedHours = 0,
-    IReadOnlyDictionary<string, double>? UsedPerHour = null, double PrayerXpPerHour = 0);
+    IReadOnlyDictionary<string, double>? UsedPerHour = null, double PrayerXpPerHour = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public FightMeasures? Measures { get; init; }
+}
+
+/// <summary>Measured in the seeded run with current gear. Used to shortlist enemies, never as an optimized loadout.</summary>
+public sealed record FightMeasures(double EnemyHpDamagePerHour, double EvadesPerHour, CombatHitRates? Hits)
+{
+    public GuildFightRates Guild { get; init; }
+    public PrayerUsage Prayer { get; init; }
+    public IReadOnlyList<SlayerReward> Slayer { get; init; } = [];
+    public CombatChances? Chances { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CombatReplay? Replay { get; init; }
+}
+
+/// <summary>One simulated loadout. Item doubling is rolled once per kill, burial doubling once per eligible stack.</summary>
+public readonly record struct CombatChances(double DeathsPerHour, double ItemDouble, double BuryDouble, bool DropsLoot = true)
+{
+    internal Lazy<CombatLife?>? Life { get; init; }
+    internal CombatDeathPenalty? Penalty { get; init; }
+}
+
+/// <summary>One possible outcome per configured slot. A stack's size at the time of death depends on use and refills.</summary>
+public readonly record struct EquipmentAtRisk(string Slot, string Item, bool Stack);
+public sealed record CombatDeathPenalty(int Slots, bool Protected, IReadOnlyList<EquipmentAtRisk> Items);
 
 /// <summary>
 /// Combat calculator: player and enemy stats from <see cref="CombatModel"/>, then the fight run tick by tick
@@ -79,8 +154,14 @@ public static class CombatFight
         return weapon is not null && Cap(weapon, "MelvorBase:Weapon") is { } w && ActionCtx.Str(w, "Type") is { } t ? data.Get("WeaponType", t) : null;
     }
 
+    // The slot search tries many loadouts with the same weapon type.
+    // Share its immutable, ordered stance list for the life of that game data.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameObject, IReadOnlyList<string>> StanceCache = new();
     public static IReadOnlyList<string> Stances(GameData data, CombatLoadout l) =>
-        WeaponType(data, l) is { } wt && wt.Json.TryGetProperty("Stances", out var s) ? s.EnumerateArray().Select(x => x.GetString()!).ToList() : ["MelvorBase:Stab"];
+        WeaponType(data, l) is { } wt ? StanceCache.GetValue(wt, static type =>
+            type.Json.TryGetProperty("Stances", out var s)
+                ? Array.AsReadOnly(s.EnumerateArray().Select(x => x.GetString()!).ToArray())
+                : ["MelvorBase:Stab"]) : ["MelvorBase:Stab"];
 
     /// <summary>The stance the player fights in: the loadout's if the weapon allows it, else the weapon's first.</summary>
     public static string Stance(GameData data, CombatLoadout l)
@@ -89,7 +170,7 @@ public static class CombatFight
         return l.StanceId is { } want && stances.Contains(want) ? want : stances[0];
     }
 
-    private static string StyleOf(GameData data, string stance) =>
+    internal static string StyleOf(GameData data, string stance) =>
         data.Get("AttackStance", stance) is { } so ? ActionCtx.Str(so.Json, "CombatStyle") ?? "" : "";
 
     /// <summary>
@@ -140,20 +221,47 @@ public static class CombatFight
             && eq.TryGetProperty("OccupiesSlots", out var occ) && occ.ValueKind == JsonValueKind.Array
             && occ.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.GetString() == slot));
 
+    /// <summary>
+    /// CombatActionComponent.PlayerDiedHandler rolls one slot, including empty and occupied slots.
+    /// Describe the outcomes conditional on death without drawing from the fight's random stream.
+    /// </summary>
+    internal static CombatDeathPenalty? DeathPenalty(GameData data, CombatLoadout l, ModifierSet mods)
+    {
+        var slots = CombatMeta.Of(data).EquipmentSlots;
+        if (slots.Length == 0) return null;
+        var action = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Action") };
+        if (mods.Query("MelvorBase:CombatAction", "NoDeathPenalty", action).Total > 0)
+            return new(slots.Length, true, []);
+        var items = new List<EquipmentAtRisk>();
+        foreach (string slot in slots)
+        {
+            if (!l.Equipment.TryGetValue(slot, out var id) || id == DefaultWeapon ||
+                data.Get("Item", id) is not { } item || Cap(item, "MelvorBase:Equipment") is not { ValueKind: JsonValueKind.Object } eq ||
+                OccupiedByOther(data, l, slot)) continue;
+            items.Add(new(slot, id, eq.TryGetProperty("CanEquipQuantity", out var stack) && stack.ValueKind == JsonValueKind.True));
+        }
+        return new(slots.Length, false, items);
+    }
+
     /// <summary>Player setup: summed gear stats (default weapon when unarmed), the spell's stats for magic.</summary>
     public static CombatantSetup PlayerSetup(GameData data, IReadOnlyDictionary<string, int> levels, CombatLoadout l, ModifierSet mods, int darkness)
     {
-        var stats = new Dictionary<string, double>(StringComparer.Ordinal);
+        var meta = CombatMeta.Of(data);
+        var stats = new Dictionary<string, double>(meta.CombatStats.Length, StringComparer.Ordinal);
         var power = new Dictionary<string, int>(StringComparer.Ordinal);
         var protection = new Dictionary<string, int>(StringComparer.Ordinal);
         string element = "MelvorBase:Neutral", damageType = "MelvorBase:Normal";
+        void Add(GearStats g)
+        {
+            foreach (var (k, v) in g.Stats) CollectionsMarshal.GetValueRefOrAddDefault(stats, k, out _) += v;
+            foreach (var (k, v) in g.Power) CollectionsMarshal.GetValueRefOrAddDefault(power, k, out _) += v;
+            foreach (var (k, v) in g.Protection) CollectionsMarshal.GetValueRefOrAddDefault(protection, k, out _) += v;
+        }
         void AddGear(string id)
         {
             if (data.Get("Item", id) is not { } item) return;
             var g = GearStatsOf(item);
-            foreach (var (k, v) in g.Stats) stats[k] = stats.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in g.Power) power[k] = power.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in g.Protection) protection[k] = protection.GetValueOrDefault(k) + v;
+            Add(g);
             if (g.Weapon)
             {
                 damageType = g.DamageType ?? damageType;
@@ -163,15 +271,12 @@ public static class CombatFight
         foreach (var id in l.Equipment.Values) AddGear(id);
         if (!l.Equipment.ContainsKey("MelvorBase:Weapon")) AddGear(DefaultWeapon);
         string stance = Stance(data, l);
-        var meta = CombatMeta.Of(data);
         string style = meta.Stances.TryGetValue(stance, out var stDef) ? stDef.StyleId : StyleOf(data, stance);
         if (meta.Styles.TryGetValue(style, out var styleDef) && styleDef.UsesSpells
             && l.SpellId is not null && data.Get("MagicSpell", l.SpellId) is { } spell)
         {
             var sg = SpellStatsOf(spell);
-            foreach (var (k, v) in sg.Stats) stats[k] = stats.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in sg.Power) power[k] = power.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in sg.Protection) protection[k] = protection.GetValueOrDefault(k) + v;
+            Add(sg);
             element = sg.Element ?? element;
         }
         return new CombatantSetup("Player", stance, levels, stats, power, protection, element, damageType, darkness, mods);
@@ -475,8 +580,11 @@ public static class CombatFight
         // Prayers cost points per attack turn of the player or of the enemy (Prayer.ConsumesOn AttackTurn).
         double prayerPoints = 0, playerTurnsPerHour = player.AttackInterval > 0 ? fightShare * 3_600_000 / player.AttackInterval : 0;
         foreach (var p in l.Prayers)
-            if (data.Get("Prayer", p) is { } prayer && prayer.Json.TryGetProperty("Cost", out var cost))
-                prayerPoints += ActionCtx.Num(cost, "Quantity") * (PrayerOnPlayerTurn(prayer) ? playerTurnsPerHour : enemyAttacksPerHour);
+            if (data.Get("Prayer", p) is { } prayer)
+            {
+                var charge = PrayerRules.Charge(prayer, mods);
+                prayerPoints += charge.Cost * (1 - charge.Preservation) * (charge.OnPlayerTurn ? playerTurnsPerHour : enemyAttacksPerHour);
+            }
 
         // XP: per point of damage dealt (an enemy's HP per kill) × the stance's XP per damage, with XP modifiers.
         var xpBy = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -502,10 +610,13 @@ public static class CombatFight
     /// A seeded engine run with unlimited food and supplies, until <paramref name="minDone"/> kills (or
     /// dungeon completions when the area is a dungeon) or <paramref name="maxHours"/>; rates per hour.
     /// </summary>
-    public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345)
+    public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345, bool recordHits = false)
     {
         bool dungeon = input.Area?.Type == "Dungeon";
-        var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null }, seed);
+        input = input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null };
+        var engine = new CombatEngine(input, seed);
+        if (recordHits) engine.Tally.HitsByDamage = [];
+        if (recordHits && dungeon) engine.Tally.BossKills = [];
         engine.Run(e => (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
         var t = engine.Tally;
         double h = Math.Max(t.Hours, 1e-9);
@@ -513,7 +624,15 @@ public static class CombatFight
             t.DamageTaken.Values.Sum() / h, t.FoodEaten / h, t.Deaths / h, t.PrayerPoints / h,
             t.Used.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.ExpectedDrops.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
-            t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h);
+            t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
+        {
+            XpOnKill = engine.XpOnKill,
+            HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards,
+            Guild = t.GuildRates(h),
+            Dungeon = t.BossKills is { } kills ? new DungeonRates(input.Area!.Id, kills, h) : null,
+            Prayer = engine.PrayerRates(h),
+            Chances = recordHits ? CombatLife.Observe(engine, input, seed) : engine.Chances, Replay = engine.Replay(h),
+        };
     }
 
     /// <summary>
@@ -546,7 +665,11 @@ public static class CombatFight
         return new RunSummary(runs.Count / total, 0, xp.Values.Sum(), xp, Avg(r => r.DamageTakenPerHour), Avg(r => r.FoodPerHour),
             Avg(r => r.DeathsPerHour), Avg(r => r.PrayerPointsPerHour), AvgMap(r => r.UsedPerHour), AvgMap(r => r.DropsPerHour),
             AvgMap(r => r.DropEventsPerHour), hours, runs.Select(r => r.CantAttack).FirstOrDefault(c => c is not null),
-            Avg(r => r.PrayerXpPerHour), Avg(r => r.BigHitsPerHour), runs[0].Food, Avg(r => r.EvadesPerHour));
+            Avg(r => r.PrayerXpPerHour), Avg(r => r.BigHitsPerHour), runs[0].Food, Avg(r => r.EvadesPerHour), Avg(r => r.EnemyHpDamagePerHour))
+        {
+            Prayer = new(runs.Min(r => r.Prayer.BaseCost), runs.Max(r => r.Prayer.ActivationCost),
+                Avg(r => r.Prayer.CreditPerHour), Avg(r => r.Prayer.SpentPerHour)),
+        };
     }
 
     /// <summary>Prayer.ConsumesOn: AttackTurn of the player (true) or of the enemy.</summary>
@@ -560,9 +683,11 @@ public static class CombatFight
     /// numbers, max hit and stat breakdowns from <paramref name="analytic"/>. Unlimited food.
     /// </summary>
     public static FightResult Simulate(FightResult analytic, CombatSetupInput input, long minKills, double maxHours, int seed = 12345,
-        CancellationToken cancel = default)
+        CancellationToken cancel = default, bool recordHits = false)
     {
-        var engine = new CombatEngine(input with { Food = input.Food is { } f ? f with { Count = null } : null }, seed);
+        input = input with { Food = input.Food is { } f ? f with { Count = null } : null };
+        var engine = new CombatEngine(input, seed);
+        if (recordHits) engine.Tally.HitsByDamage = [];
         long maxTicks = (long)(maxHours * CombatEngine.TicksPerHour);
         // A cancelled caller stops mid-fight: a long fight would otherwise keep a worker (and its memory) busy after the job was replaced.
         engine.Run(e => e.Tally.Kills >= minKills || cancel.IsCancellationRequested, maxTicks);
@@ -570,7 +695,12 @@ public static class CombatFight
         var t = engine.Tally;
         double h = Math.Max(t.Hours, 1e-9);
         double kills = t.Kills / h;
-        var lootCtx = new HashSet<string> { ModifierSet.ComponentKey(Entity, "Loot") };
+        var drops = engine.Chances.DropsLoot ? Drops(input.Enemy, kills, engine.BaseModifiers) : [];
+        // The analytic item table does not know which items can be buried. The engine includes
+        // that second doubling roll in its expected yield, even for an item never seen in the run.
+        if (engine.Chances.BuryDouble > 0)
+            drops = drops.Select(d => d with { PerHour = t.ExpectedDrops.GetValueOrDefault(d.ItemId) / h })
+                .OrderByDescending(d => d.PerHour).ToList();
         var notes = new List<string>();
         foreach (var (k, ticks) in t.Uptime.OrderByDescending(kv => kv.Value))
         {
@@ -593,11 +723,17 @@ public static class CombatFight
             XpBySkill = t.Xp.ToDictionary(kv => kv.Key, kv => kv.Value / h),
             EnemyHitChance = t.EnemyAttacks > 0 ? (double)t.EnemyHits / t.EnemyAttacks : 0,
             EnemyAttacksPerHour = t.EnemyAttacks / h,
+            Measures = new FightMeasures(t.EnemyHpDamage / h, (t.EnemyAttacks - t.EnemyHits) / h,
+                t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null)
+                {
+                    Prayer = engine.PrayerRates(h), Guild = t.GuildRates(h), Slayer = engine.SlayerRewards,
+                    Chances = CombatLife.Observe(engine, input, seed), Replay = engine.Replay(h),
+                },
             DamageTakenPerHour = t.DamageTaken.Values.Sum() / h,
             LifestealPerHour = t.Healed.GetValueOrDefault("Lifesteal") / h,
             FoodPerHour = t.FoodEaten / h,
             PrayerPointsPerHour = t.PrayerPoints / h,
-            Drops = Drops(input.Enemy, kills, engine.BaseModifiers),
+            Drops = drops,
             DeathsPerHour = t.Deaths / h,
             Simulated = true,
             EffectNotes = notes,

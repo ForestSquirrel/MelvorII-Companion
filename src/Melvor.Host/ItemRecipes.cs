@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
+using Melvor.Calc;
 using Melvor.Calc.Planning;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Index;
 using Melvor.Core.Progress;
@@ -37,6 +40,17 @@ internal static class ItemRecipes
             if (Build(lk, kind, e.SourceType, e.SourceId, state) is { } r && r.Gives.GetValueOrDefault(itemId) > 0) list.Add(r);
         }
         return list;
+    }
+
+    // Prefer common, low-value bones first. Actual stack sizes are checked at each conversion.
+    internal static IReadOnlyList<PlanRecipe> Burials(GameData data, WorldSnapshot world, PlayerState state)
+    {
+        var mods = world.Modifiers(data, state);
+        return data.OfType("Item").Select(item => (Item: item, Points: PrayerRules.BuryReward(item, mods)))
+            .Where(x => x.Points > 0).OrderBy(x => x.Points)
+            .Select(x => new PlanRecipe($"bury:{x.Item.Id}", PlanRecipe.Bury, $"Bury {x.Item.DisplayName ?? x.Item.Id}",
+                new Dictionary<string, double> { [PrayerRules.Points] = x.Points }, new Dictionary<string, double> { [x.Item.Id] = 1 },
+                new Dictionary<string, double>(), true, null, null, new Dictionary<string, double>())).ToList();
     }
 
     private static PlanRecipe? Build(Lookups lk, string kind, string type, string id, PlayerState? state)

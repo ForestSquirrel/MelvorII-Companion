@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Host;
 using Xunit.Abstractions;
 
@@ -10,8 +11,7 @@ public class FoodTests(ITestOutputHelper output)
     private static (FoodView View, SaveWatcher Watch) Setup()
     {
         var lk = new Lookups(TestEnv.Data, TestEnv.Index);
-        var watch = new SaveWatcher(() => TestEnv.NewestSave, TimeSpan.FromHours(1));
-        watch.Poll();
+        var watch = TestEnv.Watch();
         var calc = new CalcView(lk, watch);
         var items = new ItemView(lk, watch) { Calc = calc };
         items.Unlocks = new Unlocks(lk, watch);

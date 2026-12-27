@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useState } from "react";
 import type { ItemSummary } from "./api/types";
 import { AcquisitionTreeScreen } from "./screens/AcquisitionTreeScreen";
@@ -14,7 +15,7 @@ import { FoodScreen } from "./screens/FoodScreen";
 import { PlannerScreen } from "./screens/PlannerScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
-import { NavigationContext } from "./data/Navigation";
+import { NavigationContext, type GuildLink, type TrainingLink } from "./data/Navigation";
 import { SaveSelectScreen } from "./screens/SaveSelectScreen";
 import { GamePathsScreen } from "./screens/GamePathsScreen";
 import { AppShell } from "./shell/AppShell";
@@ -39,6 +40,8 @@ export default function App() {
 function Main({ host }: { host: ReturnType<typeof useHost> }) {
   const { items, lookup } = useGameData();
   const [screen, setScreen] = useState<ScreenId>("items");
+  const [trainingLink, setTrainingLink] = useState<TrainingLink>();
+  const [guildLink, setGuildLink] = useState<GuildLink>();
   const [selected, setSelected] = useState<{ id: string; type: "Item" | "Pet" } | undefined>();
   const [pickingSave, setPickingSave] = useState(false);
   const [pickingFolders, setPickingFolders] = useState(false);
@@ -94,7 +97,23 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
         openItem,
         openEnemy: (id) => openEnemies("enemy", id),
         openArea: (id) => openEnemies("area", id),
+        openTraining: (link) => {
+          setGuildLink(undefined);
+          setTrainingLink(link);
+          setScreen("planner");
+          setPickingSave(false);
+          setPickingFolders(false);
+        },
+        openGuildTask: (link) => {
+          setTrainingLink(undefined);
+          setGuildLink(link);
+          setScreen("planner");
+          setPickingSave(false);
+          setPickingFolders(false);
+        },
         openPlanner: () => {
+          setTrainingLink(undefined);
+          setGuildLink(undefined);
           setScreen("planner");
           setPickingSave(false);
           setPickingFolders(false);
@@ -104,6 +123,8 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
     <AppShell
       screen={screen}
       onNavigate={(id) => {
+        setGuildLink(undefined);
+        setTrainingLink(undefined);
         setScreen(id);
         setPickingFolders(false);
       }}
@@ -165,7 +186,10 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && !pickingFolders && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "food" ? <FoodScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && !pickingFolders && screen === "planner" ? <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : null}
+      {!pickingSave && !pickingFolders && screen === "planner" ? (
+        <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} saveReadAt={host.status.saveReadAt}
+          initialTask={guildLink} initialTraining={trainingLink} />
+      ) : null}
     </AppShell>
     </NavigationContext.Provider>
   );

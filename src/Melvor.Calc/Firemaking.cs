@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -82,8 +83,8 @@ public static class Firemaking
         if (j.TryGetProperty("Ingredients", out var ing) && ing.TryGetProperty("Items", out var items))
             foreach (var it in items.EnumerateArray())
             {
-                double q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
-                ingredients.Add(new IngredientRate(it.GetProperty("Item").GetString()!, "Item", q * (1 - preserve), q * (1 - preserve) * burns));
+                int q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
+                ingredients.Add(IngredientRate.ForCraft(it.GetProperty("Item").GetString()!, "Item", q, preserve, burns));
             }
 
         int lvl = ActionCtx.LevelRequired(recipe, Entity);

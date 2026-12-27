@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ReactNode } from "react";
 
 /** A running background job's bar (Simulation, Best loadouts, Training): share done and what it is doing. */

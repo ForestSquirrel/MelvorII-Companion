@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Globalization;
 using Melvor.Core.Progress;
 using Melvor.Core.Saves;

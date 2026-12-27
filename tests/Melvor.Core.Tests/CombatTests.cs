@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Calc;
+using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Xunit.Abstractions;
 using Melvor.Core.Modifiers;
+using Melvor.Core.Saves;
 
 namespace Melvor.Core.Tests;
 
@@ -61,6 +64,33 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Crossing_virtual_levels_in_combat_leaves_the_seeded_fight_unchanged()
+    {
+        var (loadout, levels) = Melee99("MelvorBase:DragonSword");
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Wolf")!;
+        var mods = new ModifierSet();
+        var input = new CombatSetupInput(data, levels, loadout, mods, enemy, null, new CombatFood("MelvorBase:Shark", null, mods));
+        CombatEngine Run(double xp)
+        {
+            var fight = new CombatEngine(input, 12345).WithProgress(levels.Keys.ToDictionary(k => k, _ => xp));
+            fight.Run(e => e.Tally.Kills >= 300, (long)(10 * CombatEngine.TicksPerHour));
+            Assert.Equal(300, fight.Tally.Kills);
+            return fight;
+        }
+        var normal = Run(ExperienceTable.XpForLevel(99));
+        var beyond = Run(ExperienceTable.XpForLevel(100) - 0.1);
+        Assert.Contains(beyond.Log, e => e.Text.Contains("virtual level 100"));
+        Assert.Equal(99, beyond.LevelOf("MelvorBase:Hitpoints"));
+        Assert.True(beyond.XpOf("MelvorBase:Hitpoints") >= ExperienceTable.XpForLevel(100));
+        Assert.Equal(normal.Tally.Ticks, beyond.Tally.Ticks);
+        Assert.Equal(normal.Tally.PlayerHits, beyond.Tally.PlayerHits);
+        Assert.Equal(normal.Tally.DamageTaken, beyond.Tally.DamageTaken);
+        Assert.Equal(normal.Tally.Xp, beyond.Tally.Xp);
+        Assert.Equal(normal.Tally.Drops, beyond.Tally.Drops);
+    }
+
+    [GameDataFact]
     public void Engine_matches_the_exact_kill_rate_without_effects()
     {
         var (l, levels) = Melee99();
@@ -85,6 +115,44 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Task_counters_use_hp_lost_after_the_cap_exclude_wards_and_count_healed_hp_again()
+    {
+        var (l, levels) = Melee99("MelvorBase:DragonSword");
+        var data = TestEnv.Data;
+        var mods = new ModifierSet();
+        var food = new CombatFood("MelvorBase:Shark", null, mods);
+        foreach (string id in new[] { "Golbin", "WillOWisp", "Wolf" })
+        {
+            var enemy = data.Get("Enemy", "MelvorBase:" + id)!;
+            int hp = CombatFight.Fight(data, enemy, levels, l, mods, null, 1).EnemyHp;
+            var input = new CombatSetupInput(data, levels, l, mods, enemy, null, food, BigHitAt: hp + 1);
+            var engine = new CombatEngine(input, 12345);
+            engine.Run(e => e.Tally.Kills >= 100, (long)(10 * CombatEngine.TicksPerHour));
+            var tally = engine.Tally;
+            Assert.Equal(100, tally.Kills);
+            Assert.Equal(0, tally.Deaths);
+            Assert.Equal(0, tally.BigHits);
+            if (id == "Wolf") Assert.True(tally.EnemyHpDamage > hp * tally.Kills);
+            else Assert.Equal(hp * tally.Kills, tally.EnemyHpDamage);
+            var summary = CombatFight.Summarize(input, 100, 10);
+            Assert.Null(summary.HitRates);
+            var measured = CombatFight.Summarize(input, 100, 10, recordHits: true);
+            Assert.Equal(summary.EnemyHpDamagePerHour, measured.EnemyHpDamagePerHour);
+            Assert.Equal(summary.KillsPerHour, measured.KillsPerHour);
+            foreach (int threshold in new[] { 1, hp / 2, hp, hp + 1 })
+                Assert.Equal(CombatFight.Summarize(input with { BigHitAt = threshold }, 100, 10).BigHitsPerHour,
+                    measured.HitRates!.AtLeast(threshold));
+            Assert.Equal(tally.EnemyHpDamage / tally.Hours, summary.EnemyHpDamagePerHour, 6);
+            Assert.Equal((tally.EnemyAttacks - tally.EnemyHits) / tally.Hours, summary.EvadesPerHour, 6);
+            Assert.Equal(tally.GuildRates(tally.Hours), measured.Guild);
+            Assert.Equal(measured.Guild, summary.Guild);
+            Assert.Equal(id == "WillOWisp", measured.Guild.Ward > 0);
+            if (id == "Golbin")
+                Assert.True(CombatFight.Summarize(input with { BigHitAt = hp }, 100, 10).BigHitsPerHour > 0);
+        }
+    }
+
+    [GameDataFact]
     public void Engine_runs_every_enemy_quickly()
     {
         var (l, levels) = Melee99("MelvorBase:DragonSword");
@@ -102,6 +170,87 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         });
         output.WriteLine($"{n} enemies in {clock.ElapsedMilliseconds} ms");
         foreach (var (id, ms) in slow.OrderByDescending(x => x.Item2).Take(15)) output.WriteLine($"  {ms:0} ms {id}");
+    }
+
+    private static ModifierSet AtFightStart(params (string Kind, string Id)[] effects)
+    {
+        var mods = new ModifierSet();
+        foreach (var (kind, id) in effects)
+        {
+            var bonus = new
+            {
+                Character = new { Entity = CombatFight.Entity, Component = "Player" },
+                Modifier = new
+                {
+                    Effect = new { Type = "MelvorBase:" + kind, Data = new { Effect = "MelvorBase:" + id, Configuration = new { } } },
+                    Trigger = new { Type = "MelvorBase:AtStartOfFight", Data = new { } },
+                    AppliesTo = "Target",
+                },
+                Chance = 1,
+            };
+            mods.Add(new ModifierSource("Test", id),
+                System.Text.Json.JsonSerializer.SerializeToElement(new { CombatEffect = new[] { bonus } }));
+        }
+        return mods;
+    }
+
+    [GameDataFact]
+    public void Effects_expiring_on_the_same_tick_both_pay_their_final_proc()
+    {
+        var (l, levels) = Melee99();
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:RedDragon")!;
+        var mods = AtFightStart(("DamageOverTime", "Suffocate"), ("DamageOverTime", "Asphyxiate"));
+        var setup = new CombatSetupInput(data, levels, l, mods, enemy, null, null);
+        var sim = new CombatEngine(setup, 87);
+        var t = sim.Tally;
+        sim.Run(e => e.Tally.Applied.Count >= 2, 300);
+        long start = sim.Tick;
+        // Both effects proc every 1.5 s, four times. Removing the first must
+        // leave the second on the same tick, even across a timed replay stop.
+        const int interval = 90;
+        sim.RunUntilDeath(start + interval, 1000, default);
+        var first = t.DamageDealt["Suffocate"];
+        var second = t.DamageDealt["Asphyxiate"];
+        Assert.True(first > 0 && second > 0);
+        sim.RunUntilDeath(start + interval * 4 - 1, 1000, default);
+        Assert.Equal(3 * first, t.DamageDealt["Suffocate"]);
+        Assert.Equal(3 * second, t.DamageDealt["Asphyxiate"]);
+        sim.RunUntilDeath(start + interval * 4, 1000, default);
+        Assert.Equal(4 * first, t.DamageDealt["Suffocate"]);
+        Assert.Equal(4 * second, t.DamageDealt["Asphyxiate"]);
+        sim.RunUntilDeath(start + interval * 5, 1000, default);
+        Assert.Equal(0, t.Kills);
+        Assert.Equal(interval * 4, t.Uptime["enemy:MelvorBase:Suffocate"]);
+        Assert.Equal(interval * 4, t.Uptime["enemy:MelvorBase:Asphyxiate"]);
+    }
+
+    [GameDataFact]
+    public void An_effect_applied_by_an_expiring_effect_gets_all_its_own_turns()
+    {
+        var (l, levels) = Melee99();
+        var data = TestEnv.Data;
+        // A low-damage fight with no special attacks lasts all six turns.
+        levels["MelvorBase:Strength"] = levels["MelvorBase:Attack"] = 1;
+        var enemy = data.Get("Enemy", "MelvorBase:MangroveCaterpillar")!;
+        var mods = AtFightStart(("TurnCounting", "Starblight"));
+        var sim = new CombatEngine(new CombatSetupInput(data, levels, l, mods, enemy, null, null), 14);
+        var t = sim.Tally;
+        const string first = "enemy:MelvorBase:Starblight", next = "enemy:MelvorBase:Starblighted";
+        sim.Run(e => e.Tally.Applied.ContainsKey(next), 1500);
+        Assert.Equal(1, t.EnemyTurns);
+        Assert.Equal(1, t.Applied[first]);
+        Assert.Equal(1, t.Applied[next]);
+        long start = sim.Tick;
+        // The replacement subscribes to TurnEnded while its predecessor
+        // is being removed. Its five turns start with the following turn.
+        sim.Run(e => e.Tally.EnemyTurns >= 6, 3000);
+        Assert.Equal(6, t.EnemyTurns);
+        Assert.Equal(0, t.Kills + t.Deaths);
+        Assert.Equal(sim.Tick - start, t.Uptime[next]);
+        long active = t.Uptime[next];
+        sim.RunUntilDeath(sim.Tick + 10, 1000, default);
+        Assert.Equal(active, t.Uptime[next]);
     }
 
     private static ModifierSet WithOnHit(string type, string effect, double chance)
@@ -130,6 +279,71 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Armour_and_ward_bonus_XP_is_measured_per_kill_for_each_skill()
+    {
+        var data = TestEnv.Data;
+        var (l, levels) = Melee99("MelvorBase:DragonSword");
+        var mods = new ModifierSet();
+        RunSummary Fight(string id)
+        {
+            var enemy = data.Get("Enemy", "MelvorBase:" + id)!;
+            var input = new CombatSetupInput(data, levels, l, mods, enemy, null, new CombatFood("MelvorBase:Shark", null, mods));
+            return CombatFight.Summarize(input, 20, 2);
+        }
+
+        // Slash grants 0.12 Attack, 0.28 Strength and 0.133 HP per damage.
+        // On death the game adds 4 × base armour + 50 × base ward.
+        foreach (var (enemy, bonus) in new[] { ("Treant", 4 * 55), ("WillOWisp", 50 * 10) })
+        {
+            var run = Fight(enemy);
+            Assert.True(run.KillsPerHour > 0);
+            Assert.NotNull(run.XpOnKill);
+            foreach (var (name, per) in new[] { ("Attack", 0.12), ("Strength", 0.28), ("Hitpoints", 0.133) })
+            {
+                string skill = "MelvorBase:" + name;
+                Assert.Equal(per * bonus, run.XpOnKill[skill], 9);
+                Assert.True(run.XpBySkill[skill] > run.KillsPerHour * per * bonus);
+            }
+        }
+        var wolf = Fight("SavageDireWolf");
+        Assert.True(wolf.KillsPerHour > 0);
+        Assert.Null(wolf.XpOnKill);
+    }
+
+    [GameDataFact]
+    public void Repeated_loot_stacks_keep_separate_weights_and_doubling_rules()
+    {
+        const string bone = "MelvorBase:Bone", log = "MelvorBase:NormalLog", gp = "MelvorBase:GoldPieces";
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Golbin")!;
+        var drops = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            FixedItems = new[] { new { Item = bone, MinQuantity = 1, MaxQuantity = 3 } },
+            ItemTables = new[]
+            {
+                new
+                {
+                    Chance = 0.5,
+                    Table = new[]
+                    {
+                        new { Item = bone, MinQuantity = 4, MaxQuantity = 4, Weight = 1 },
+                        new { Item = log, MinQuantity = 1, MaxQuantity = 3, Weight = 3 },
+                    },
+                },
+            },
+            FixedCurrencies = new[] { new { Currency = gp, MinQuantity = 5, MaxQuantity = 7 } },
+        });
+        var rewards = new CombatLootTable(data, enemy, drops, itemDoubling: 0.5, buryDoubling: 1, currencyDoubling: 0.25);
+        Assert.True(Assert.Single(rewards.Items).Buriable);
+        var table = Assert.Single(rewards.Tables);
+        Assert.Equal(4, table.Total);
+        Assert.NotNull(table.Choices);
+        Assert.Equal([1d, 4d], table.Choices.Select(x => x.Cumulative));
+        Assert.False(table.Choices[1].Item.Buriable);
+        Assert.Equal([(bone, 6d), (bone, 1.5d), (log, 1.125d), (gp, 7.5d)], rewards.Expected);
+    }
+
+    [GameDataFact]
     public void Expected_drops_count_a_rare_drop_at_its_rate_not_its_rolls()
     {
         // Blackstone Golem: Map to Dense Cave is weight 2 of 6,002 in a table rolled every kill (1 in 3,001).
@@ -154,6 +368,8 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         // Each stun ends in Staggered (stun immunity), so stuns ≈ staggers.
         Assert.InRange(stun.Applied.GetValueOrDefault("enemy:MelvorBase:Staggered"), stun.Applied["enemy:MelvorBase:Stun"] - stun.Kills, stun.Applied["enemy:MelvorBase:Stun"]);
         Assert.True(stun.EnemyStunnedTurns > 0);
+        Assert.Equal(stun.Applied["enemy:MelvorBase:Stun"], stun.EnemyStuns);
+        Assert.Equal(0, Run(WithOnHit("Stun", "Sleep", 1), enemy).EnemyStuns);
     }
 
     [GameDataFact]
@@ -165,9 +381,42 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         double bleedDamage = bleed.DamageDealt.GetValueOrDefault("Bleed");
         output.WriteLine($"kills/h {plain.Kills / plain.Hours:0.0} → {bleed.Kills / bleed.Hours:0.0}; bleed share {bleedDamage / bleed.DamageDealt.Values.Sum():P1}; xp/kill {plain.Xp.Values.Sum() / plain.Kills:0.0} → {bleed.Xp.Values.Sum() / bleed.Kills:0.0}");
         Assert.True(bleedDamage > 0);
+        Assert.Equal(bleedDamage, bleed.EnemyBleedDamage);
+        Assert.Equal(0, plain.EnemyBleedDamage);
         Assert.True(bleed.Kills / bleed.Hours > plain.Kills / plain.Hours);
         // XP comes from attack damage only: with part of each kill done by Bleed, XP per kill drops.
         Assert.True(bleed.Xp.Values.Sum() / bleed.Kills < plain.Xp.Values.Sum() / plain.Kills * 0.99);
+    }
+
+    [Fact]
+    public void Enemy_ward_counts_the_truncated_reduction_on_each_attack_before_armour()
+    {
+        var tally = new CombatTally();
+        Assert.Equal(0, CombatEngine.ApplyWard(9.75, 4, 4, tally));
+        Assert.Equal(9, tally.EnemyWardReduction);
+        Assert.Equal(4.875, CombatEngine.ApplyWard(9.75, 2, 4, tally));
+        Assert.Equal(9.75, CombatEngine.ApplyWard(9.75, 0, 4, tally));
+        Assert.Equal(13, tally.EnemyWardReduction);
+        Assert.Equal(6.5, tally.GuildRates(2).Ward);
+    }
+
+    [GameDataFact]
+    public void Lifesteal_includes_healing_from_effects_and_excludes_food_and_overhealing()
+    {
+        var mods = WithOnHit("DamageOverTime", "Bleed", 1);
+        foreach (string id in new[] { "WolfFangAmulet", "BloodhawkAmulet" })
+            mods.Add(new ModifierSource("Equipment", id), TestEnv.Data.Get("Item", "MelvorBase:" + id)!.Json
+                .GetProperty("Capabilities").GetProperty("MelvorBase:Equipment").GetProperty("Bonuses"));
+        var t = Run(mods, TestEnv.Data.Get("Enemy", "MelvorBase:RedDragon")!);
+        Assert.True(t.Healed["Lifesteal"] > 0);
+        Assert.True(t.Healed["Effect lifesteal"] > 0);
+        Assert.True(t.Healed["Food"] > 0);
+        Assert.Equal(t.Healed["Food"], t.FoodHealed);
+        Assert.Equal(t.Healed["Lifesteal"] + t.Healed["Effect lifesteal"], t.StolenHp);
+        Assert.True(t.FoodHealed + t.StolenHp <= t.DamageTaken.Values.Sum());
+        var rates = t.GuildRates(t.Hours);
+        Assert.Equal(t.FoodHealed / t.Hours, rates.AutoEat);
+        Assert.Equal(t.StolenHp / t.Hours, rates.Lifesteal);
     }
 
     [GameDataFact]
@@ -258,6 +507,35 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Equipping_an_optimizer_candidate_and_reopening_it_give_the_same_seeded_effect_rolls()
+    {
+        var data = TestEnv.Data;
+        var loadout = Gear("Powerful", ("Weapon", "Rune2HThrowHammer"), ("RingSlot1", "PestilenceRing"));
+        var w = new WorldSnapshot();
+        var inputs = w.ModifierInputs(data) with
+        {
+            Astrology = w.Astrology.Add("MelvorBase:Terra", new([], ["MelvorBase:TerraMajor3"]))
+                .Add("MelvorBase:Syllia", new([], ["MelvorBase:SylliaMajor3", "MelvorBase:SylliaMajor4"])),
+        };
+        var worn = loadout.Equipment.Values.ToHashSet();
+        var equipped = PlayerModifiers.Build(data, inputs);
+        PlayerModifiers.AddEquipment(data, equipped, worn);
+        var reopened = PlayerModifiers.Build(data, inputs with { Worn = worn });
+        Assert.Contains(equipped.CombatEffects, e => e.Source.Kind == "Equipment");
+        Assert.Contains(equipped.CombatEffects, e => e.Source.Kind == "Astrology");
+        Assert.Equal(equipped.CombatEffects.Select(e => e.Key), reopened.CombatEffects.Select(e => e.Key));
+        var target = data.Get("Enemy", "MelvorBase:SavageDireWolf")!;
+        var input = new CombatSetupInput(data, Levels99(), loadout, equipped, target, null, null, BigHitAt: 140);
+        var expected = CombatFight.Summarize(input, 100, 8);
+        var actual = CombatFight.Summarize(input with { PlayerMods = reopened }, 100, 8);
+        Assert.True(expected.KillsPerHour > 0);
+        Assert.Equal(expected.KillsPerHour, actual.KillsPerHour);
+        Assert.Equal(expected.BigHitsPerHour, actual.BigHitsPerHour);
+        Assert.Equal(expected.EvadesPerHour, actual.EvadesPerHour);
+        Assert.Equal(expected.UsedPerHour, actual.UsedPerHour);
+    }
+
+    [GameDataFact]
     public void Chaining_and_ensnare_need_their_combat_style()
     {
         var melee = Gear("Slash", ("Weapon", "IronSword"));
@@ -296,6 +574,39 @@ public class CombatConditionTests(Xunit.Abstractions.ITestOutputHelper output)
         engine.Run(e => e.Tally.Kills >= 200, (long)(20 * CombatEngine.TicksPerHour));
         Assert.True(engine.Tally.Applied.GetValueOrDefault("player:MelvorBase:MeleeChaining") > 0);
         Assert.DoesNotContain(engine.Skipped, s => s.Contains("Chaining"));
+    }
+
+    [GameDataFact]
+    public void Guild_counts_each_base_charge_on_its_own_turn_even_with_discounts_and_preservation()
+    {
+        var data = TestEnv.Data;
+        var gear = Gear("Slash", ("Weapon", "IronSword")) with { Prayers = ["MelvorBase:Empowerment", "MelvorBase:Guard"] };
+        var mods = new ModifierSet();
+        var slot = new HashSet<string> { "SlotType=MelvorBase:CombatPrayer", "Currency=MelvorBase:PrayerPoints" };
+        var one = new HashSet<string> { "Prayer=MelvorBase:Empowerment" };
+        ModifierEntry Entry(string name, double value, HashSet<string> context) =>
+            new(new("Test", name), "MelvorBase:Prayer", name, context, value, false, null, null);
+        mods.AddRange([Entry("FlatPrayerCost", -3, slot), Entry("PercentPrayerCost", -0.25, one)]);
+        var input = new CombatSetupInput(data, Levels99(), gear, mods, PlainEnemy(), null, new CombatFood("MelvorBase:Shark", null, mods));
+        CombatTally Run()
+        {
+            var engine = new CombatEngine(input, 12345);
+            engine.Run(e => e.Tally.Kills >= 50, (long)(4 * CombatEngine.TicksPerHour));
+            var t = engine.Tally;
+            Assert.True(t.PlayerTurns > 0 && t.EnemyTurns > 0);
+            Assert.Equal(7 * t.PlayerTurns + t.EnemyTurns, t.PrayerBasePoints);
+            var rate = CombatFight.Summarize(input, 50, 4);
+            Assert.Equal(new PrayerUsage(8, 3, t.PrayerBasePoints / t.Hours, t.PrayerPoints / t.Hours), rate.Prayer);
+            Assert.Equal(rate.PrayerPointsPerHour, rate.Prayer.SpentPerHour);
+            return t;
+        }
+        var paid = Run();
+        Assert.Equal(2 * paid.PlayerTurns + paid.EnemyTurns, paid.PrayerPoints);
+        mods.AddRange([Entry("CostPreservationChance", 1, one)]);
+        var discount = Run();
+        Assert.Equal(discount.EnemyTurns, discount.PrayerPoints);
+        mods.AddRange([Entry("CostPreservationChance", 1, slot)]);
+        Assert.Equal(0, Run().PrayerPoints);
     }
 
     [GameDataFact]

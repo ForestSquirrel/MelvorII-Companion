@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { FoodSourceKey } from "../api/types";
