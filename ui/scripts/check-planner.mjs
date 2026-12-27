@@ -140,7 +140,7 @@ for (const status of ["waiting for sale", "waiting for source"]) {
 }
 
 // A projection must keep the original run intact as live rows are replaced.
-const { forecastAt, previewDelta, withoutSupplyCombat } = await load("screens/plannerForecast.ts");
+const { forecastAt } = await load("screens/plannerForecast.ts");
 assert.deepEqual([0, 1, 2, 3, 4].map(n => forecastAt(remaining.parts, n).items[0].end), [0, 7, 4, 0, 0]);
 assert.equal(forecastAt(remaining.parts, 2).hours, 3);
 assert.equal(forecastAt(remaining.parts, 2).skills[0].xpGained, 3);
@@ -148,10 +148,18 @@ const capped = { ...mat(4, 20, 1, 0, 5), change: 2 };
 const checkpoint = forecastAt([{ index: 0, quote: part(1, capped) }], 1).items[0];
 assert.deepEqual([checkpoint.start, checkpoint.end], [9, 11]);
 assert.equal(forecastAt([{ index: 0, quote: {} }], 1).incomplete, true);
-const quote = { reached: true, snapshotTime: "start", mode: "sequence", bestHours: 3 };
-assert.equal(previewDelta(quote, { ...quote, bestHours: 2 }), 1);
-assert.equal(previewDelta({ ...quote, mode: "advance" }, { ...quote, mode: "advance", bestHours: 4 }), 1);
-assert.equal(previewDelta(quote, { ...quote, snapshotTime: "different" }), undefined);
-assert.equal(previewDelta(quote, { ...quote, reached: false }), undefined);
-assert.equal(withoutSupplyCombat({ ...req, bestLoadout: ["cow"] }).bestLoadout, undefined);
-console.log("Planner requests, migration, shared supplies, alternatives, replay, tree, forecasts and comparisons passed");
+// Every eligible target uses the shared setup, even if an old goal had its own.
+const hunting = { compareTraps: "on" };
+const batch = plannerRequest([
+  { ...goals[0], options: { hunting: { bait: "on" } } }, goals[1], goals[2],
+  { kind: "sell", item: "bars", quantity: 3, fightSupplies: true },
+  { kind: "drops", item: "ore", quantity: 1, sources: { ore: "enemy:cow" } },
+  { kind: "level", skill: "mining", target: 75 }, { kind: "technique", technique: "sprint", target: 8 },
+], { ...plan, hunting }, "Practical");
+assert.deepEqual(batch.sequence.map(x => x.hunting), [hunting, hunting, undefined, undefined, undefined, hunting, hunting]);
+assert.deepEqual(batch.sequence[3], { mode: "sell", item: "bars", quantity: 3 });
+assert.equal(batch.sequence[4].mode, "drops");
+assert.equal(batch.sequence[4].sources.ore, "enemy:cow");
+assert.equal(worldGoal({ kind: "sell", quantity: 2 }), undefined);
+assert.equal(worldGoal({ kind: "drops", item: "ore", quantity: 0 }), undefined);
+console.log("Planner requests, migration, shared supplies, alternatives, replay, tree, forecasts and shared hunting passed");

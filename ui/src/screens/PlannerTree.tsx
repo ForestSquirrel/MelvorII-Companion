@@ -95,7 +95,7 @@ export function GoalTree({ route, part, onOpenCalc, openPart, saveReadAt }: Rout
   return <div className="planner-tree-wrap" data-help="planner.tree">
     <div className="planner-tree-col">
       <div className="wm-tools">
-        <span className="planner-hint">Select a step or material to inspect it.</span>
+        <span className="planner-hint">Select a step for details or a material to change its source.</span>
         <div className="planner-tree-tools">
           <button type="button" className="planner-link" onClick={() => setFolded(new Set())}>Expand all</button>
           <button type="button" className="planner-link" onClick={() => setFolded(new Set([...all.keys()].filter(k => k !== "root")))}>Fold inputs</button>

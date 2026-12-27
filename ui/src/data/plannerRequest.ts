@@ -26,8 +26,13 @@ export function worldGoal(g: PlanGoal): WorldSequenceGoal | undefined {
     farming: nonempty(g.farming) ? g.farming : undefined,
   };
   const common = { ...sources, fightSupplies: g.fightSupplies };
-  const supplies = { ...common, fromScratch: g.useBank === false, hunting: g.options?.hunting };
+  const supplies = { ...common, fromScratch: g.useBank === false };
   switch (g.kind) {
+    case "sell":
+    case "drops":
+      if (!g.item || !amount(g.quantity)) return;
+      return g.kind === "sell" ? { mode: "sell", item: g.item, quantity: g.quantity! }
+        : { ...common, mode: "drops", item: g.item, quantity: g.quantity! };
     case "note":
       return g.text?.trim() ? { mode: "note", text: g.text.trim() } : undefined;
     case "level":
@@ -62,13 +67,18 @@ export function worldGoal(g: PlanGoal): WorldSequenceGoal | undefined {
   }
 }
 
+/** The host accepts trap settings only on these goals, including hunts for supplies. */
+export function withHunting<T extends WorldPlanRequest | WorldSequenceGoal>(goal: T, hunting?: Record<string, string>): T {
+  return hunting && ["item", "goal", "actions", "technique"].includes(goal.mode) ? { ...goal, hunting } : goal;
+}
+
 export function plannerRequest(goals: PlanGoal[], plan: PlanState, luck: LuckLevel): WorldPlanRequest | undefined {
   const sequence: WorldSequenceGoal[] = [];
   if (!goals.length || !Object.values(plan.rules.keep).every(amount)) return;
   for (const goal of goals) {
     const part = worldGoal(goal);
     if (!part) return;
-    sequence.push(part);
+    sequence.push(withHunting(part, plan.hunting));
   }
   const enemies = plan.rules.combatSuppliers ? [...new Set(goals.flatMap(g => g.bestLoadout ?? []))] : [];
   const alwaysBestLoadout = plan.rules.combatSuppliers && plan.alwaysBestLoadout;
@@ -98,7 +108,7 @@ export async function resolvePlotChoices(req: WorldPlanRequest, defaults: PlanFa
       if (!key.startsWith("farm:") || key === "farm:saved" || farming[item]) continue;
       const menu = (await lookup(item)).find(s => s.farm)?.farm;
       if (!menu || (key !== "farm:choose" && key !== "farm:" + menu.recipe && key !== "farm:" + menu.recipe + "#bare"))
-        throw new Error("The selected crop is no longer available. Review its source in this goal.");
+        throw new Error("The selected crop is no longer available. Review its source in Tree.");
       const count = menu.category ? defaults.plots?.[menu.category] : undefined;
       const plots = menu.plots.filter(p => p.available && !taken.has(p.id)).slice(0, count).map(p => p.id);
       if (!plots.length) throw new Error("No free plots for this crop. Choose plots or change the source in this goal.");

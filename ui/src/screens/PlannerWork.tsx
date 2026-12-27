@@ -1,12 +1,11 @@
 import { useState } from "react";
-import type { ObjectRef, PlanGoal, PlanQuantity, WorldFarmChoice, WorldGoalSources, WorldStretch } from "../api/types";
+import type { ObjectRef, PlanQuantity, WorldFarmChoice, WorldStretch } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
-import { runQuestion, setBestLoadout, updateGoal, usePlan } from "../data/planStore";
+import { previewQuestion, runQuestion, setBestLoadout, updateGoal, usePlan } from "../data/planStore";
 import { formatLevelRange } from "../lib/format";
-import { HuntingInputs } from "./NextStepsHunting";
-import { SourceChoices, SourceRow } from "./NextStepsSources";
+import { SourceRow } from "./NextStepsSources";
 import { FightDetails } from "./NextStepsScreen";
 import type { RouteTools } from "./PlannerMaterials";
 import { count, planHours as duration, units } from "./plannerLogic";
@@ -21,25 +20,11 @@ export function PlannerSprite({ part, step, item }: { part: RoutePart; step?: Wo
   </span> : null;
 }
 
-/** Keep overrides reachable while a search runs or a source is blocked. */
-export function GoalSources({ goal, resolved, saveReadAt }: { goal: PlanGoal; resolved?: WorldGoalSources; saveReadAt?: string }) {
-  const { rules } = usePlan();
-  if (goal.kind === "note") return null;
-  return <div className="wm-sources">
-    <SourceChoices choices={resolved?.sources ?? goal.sources ?? {}} farming={resolved?.farming ?? goal.farming ?? {}}
-      target={goal.item} fight={rules.combatSuppliers} saveReadAt={saveReadAt}
-      gatherPlanting={rules.gatherPlanting} gatherUpkeep={rules.gatherUpkeep} repairPastures={rules.repairPastures}
-      onChange={(_, sources, farming) => updateGoal(goal.id, { sources, farming })} />
-    {(goal.kind === "item" || goal.kind === "level" || goal.kind === "action" || goal.kind === "technique") &&
-      <HuntingInputs value={goal.options?.hunting} saveReadAt={saveReadAt} free={false} onChange={hunting =>
-        updateGoal(goal.id, { options: { ...goal.options, hunting: hunting ?? {} } })} />}
-  </div>;
-}
-
 export function ItemSource({ route, part, item, saveReadAt }: {
   route: PlannerRoute; part: RoutePart; item: string; saveReadAt?: string;
 }) {
-  const { saved, since } = usePlan();
+  const { saved, since, preview } = usePlan();
+  const rerun = (request: typeof route.request) => preview ? previewQuestion(request) : runQuestion(request, since);
   const req = route.request;
   const settings = part.question ?? req;
   const [sources, setSources] = useState(settings.sources ?? {});
@@ -48,10 +33,10 @@ export function ItemSource({ route, part, item, saveReadAt }: {
   const apply = (next: typeof sources, plots: typeof farming) => {
     if (part.goal) updateGoal(part.goal.id, { sources: next, farming: plots });
     else if (part.question && req.sequence) {
-      runQuestion({ ...req, sequence: req.sequence.map(g => g === part.question ? { ...g, sources: next, farming: plots } : g) }, since);
-    } else runQuestion({ ...req, sources: next, farming: plots }, since);
+      rerun({ ...req, sequence: req.sequence.map(g => g === part.question ? { ...g, sources: next, farming: plots } : g) });
+    } else rerun({ ...req, sources: next, farming: plots });
   };
-  if (saved || !part.number || settings.mode === "note" || settings.mode === "advance" || settings.mode === "slayer") return null;
+  if (saved || !part.number || settings.mode === "note" || settings.mode === "sell" || settings.mode === "advance" || settings.mode === "slayer") return null;
   const change = (key: string) => {
     const next = { ...sources };
     if (key) next[item] = key;

@@ -134,15 +134,18 @@ Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.me
 
 **Plan** edits ordered goal tabs. **Journey** follows saves and expands
 goals into activities, gains, shared supplies and conditional decisions.
-**Explore** contains one-off questions, comparisons, the original report
-and Future bank. The bank slider stops at goal and shared preparation
+**Explore** contains the original report and Future bank. The bank slider stops at goal and shared preparation
 boundaries. It uses the original ledger for each part, including stock
 returned after a from-scratch goal. The slider never splices a live replay
 into a projection from an older save.
 
 A tab can group several targets. The UI sends all active targets in order
-in a single `sequence` and keeps tab IDs in the client. A one-off question
-uses the same job, result views and tracker without overwriting the list.
+in a single `sequence` and keeps tab IDs in the client. **Add goal** offers
+the same choices for plans and one-off questions. Sales and combat drops
+can join a sequence. Time windows, Guild tasks, pets and Slayer assignments
+run as standalone plans. One-off questions use the isolated preview job,
+including Tree edits, and leave the live job and tracker alone.
+**Follow this plan** recalculates from the latest save with new counters.
 Opening a named plan displays the stored answer. Running it again starts
 a new job and keeps the original estimate for comparison.
 
@@ -151,11 +154,13 @@ It stores the world model response separately in `planner.worldResult`
 and the new stock and supply settings in `planner.worldRules`. Older
 Farming recipes are resolved against available plots by category and
 compost preference. Older Ranching choices use the saved pastures.
-The goal editor exposes those resolved choices. Changing a source at
+The Tree inspector exposes those resolved choices. Plan options stores
+one Hunting setup in `planner.hunting`, seeded from the first legacy
+target with a setup. Requests copy it to each eligible goal. Changing a source at
 any depth sends the complete list again. A save update just reads
 Following, preserving counters for actions, sales, kills and drops.
 
-**Comparisons and save recaps**
+**Previews and save recaps**
 
 - `POST /api/world/preview` accepts a normal world plan request and
   returns the same job status as `/api/world/plan`. Poll or cancel via
@@ -163,7 +168,7 @@ Following, preserving counters for actions, sales, kills and drops.
   with no save observer or live tracker. Once the first job finishes, pass
   `?baseline={id}` on the second POST to reuse that exact save. An expired
   baseline or character change returns 400. Both searches start the full
-  request afresh. Only the explicit one-off run can replace Following.
+  request afresh. Neither preview replaces Following.
 - `GET /api/world/track` can include `recap` with `at`, `offlineHours`
   and a ledger of observed net changes between two unrestricted saves.
   It records offline training or a gap of at least five minutes with
@@ -260,7 +265,7 @@ If a recipe level plan has no usable action, `outOfReach` can name
 ingredients that neither spendable stock nor the selected suppliers
 can provide. It reports one blocker per eligible recipe and shows up
 to five examples. Getting everything on this list may reveal another
-shortfall. For a crop, **Item sources** offers **Choose plots**.
+shortfall. For a crop, the Tree inspector offers **Choose plots**.
 After selecting a plot, the message can show its missing seed and
 compost quantities. **Gather missing planting supplies** still requires
 an explicit choice. A failed request leaves Following unchanged.

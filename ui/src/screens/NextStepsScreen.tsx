@@ -4,16 +4,16 @@ import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
 import type { GuildLink, TrainingLink } from "../data/Navigation";
 import { DropInputs, EnemyPicker } from "./NextStepsCombat";
-import { HuntingInputs } from "./NextStepsHunting";
+import { withHunting } from "../data/plannerRequest";
 import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueInputs, TrainingInputs, productTitle, studyChance, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { EnemySummary, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldFight,
-  WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldCombatTiming, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldHuntingStock, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldCombatTiming, WorldFightRisk, WorldGuildTask, WorldHuntingStock, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import type { PlanItemLists } from "../data/planLists";
-import { newGoalId } from "../data/planStore";
+import { newGoalId, usePlan } from "../data/planStore";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
-import { AppliedSources, GoldReport, LootEnemies, PassiveReport, ShoppingList, SourceChoices, type GoalSourceChoice } from "./NextStepsSources";
+import { AppliedSources, GoldReport, LootEnemies, PassiveReport, ShoppingList } from "./NextStepsSources";
 import { ChecklistInput, FightSupplyChoice, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "../data/planLoadout";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
@@ -22,7 +22,7 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
-import { canHunt, combatTitle, defaultFight, deletePlan, estimateOnly, fightSetup, requestFight, validFight, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
+import { combatTitle, defaultFight, deletePlan, estimateOnly, fightSetup, requestFight, validFight, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
 import { planHours as hrs } from "./plannerLogic";
 import { formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 import { guildOutlook, levelOutlook, NEAR_TERM_LEVELS, planOutlook, singleOutlook, type LevelRange } from "../data/worldOutlook";
@@ -114,17 +114,20 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired, second }:
 }
 
 /** More ways to build a question for the Planner's single job. */
-export type QuickQuestion = "advance" | "skilltask" | "pets" | "drops" | "slayer" | "sell" | "task";
+export type QuickQuestion = Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell" | "pets" | "combat";
 
-export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, initialTraining, initialItems, onRun, onClose, onReset }: {
-  initialMode?: QuickQuestion; open: boolean; onReset: () => void;
+export function PlannerQuestions({ open, title, standalone, initialMode, saveReadAt, initialTask, initialTraining, initialItems, onRun }: {
+  initialMode?: QuickQuestion; open: boolean; title?: string; standalone?: boolean;
   saveReadAt?: string; initialTask?: GuildLink; initialTraining?: TrainingLink; initialItems?: PlanQuantity[];
-  onRun: (request: WorldPlanRequest) => void; onClose: () => void;
+  onRun: (request: WorldPlanRequest) => void;
 }) {
   const hostConnected = open;
-  const [luck, setLuck] = useLuck();
+  const [defaultLuck] = useLuck();
+  const [luck, setLuck] = useState(defaultLuck);
+  const plan = usePlan();
+  const hunting = plan.hunting;
   const skills = useFetch(hostConnected ? api.worldSkills : null, hostConnected ? `world-skills-${saveReadAt}` : "");
-  const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell">(initialTask?.mode ?? (initialMode === "pets" ? "skilltask" : initialMode) ?? (initialItems?.length ? "item" : initialTraining ? "goal" : "advance"));
+  const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell">(initialTask?.mode ?? (initialMode === "pets" ? "skilltask" : initialMode === "combat" ? "goal" : initialMode) ?? (initialItems?.length ? "item" : initialTraining ? "goal" : "advance"));
   const [note, setNote] = useState("");
   const tab = mode === "skilltask" ? "task" : mode;
   const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
@@ -185,7 +188,6 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
   const drops = useFetch(hostConnected ? api.worldDrops : null, hostConnected ? "world-drops" : "");
   const [item, setItem] = useState<string>();
   const [quantity, setQuantity] = useState(100);
-  const [hunting, setHunting] = useState<WorldPlanRequest["hunting"]>();
   const [activity, setActivity] = useState<ActionChoice>({ skill: "woodcutting", rows: [], count: 100 });
   const [scratch, setScratch] = useState(false);
   const [product, setProduct] = useState<ItemChoice>(
@@ -194,12 +196,12 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
   const invalidProduct = (mode === "item" || mode === "sell") && (!product.item || !product.quantity || !validCount(product.quantity));
   const invalidAction = mode === "actions" && (!activity.rows.length || !activity.count || !validCount(activity.count));
   const [fight, setFight] = useState(false);
-  const [fightSupplies, setFightSupplies] = useState(true);
+  const [fightSupplies, setFightSupplies] = useState(plan.fightSupplies);
   const [firstSupplies, setFirstSupplies] = useState<boolean>();
   const [prayerFights, setPrayerFights] = useState(false);
   const [bestLoot, setBestLoot] = useState(false);
   const [lootEnemies, setLootEnemies] = useState<string[]>([]);
-  const [skill, setSkill] = useState(initialTraining?.skill ?? "woodcutting");
+  const [skill, setSkill] = useState(initialTraining?.skill ?? (initialMode === "combat" ? "attack" : "woodcutting"));
   const [trainingChoice, setTrainingChoice] = useState<TrainingChoice>({
     trainWith: initialTraining?.trainWith, trainAt: initialTraining?.trainAt,
   });
@@ -207,12 +209,9 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
   const [target, setTarget] = useState<number | undefined>(initialTraining?.targetLevel);
   const [hours, setHours] = useState(4);
   const [free, setFree] = useState(false);
-  const [lists, setLists] = useState<PlanItemLists>({ whitelist: [], blacklist: [] });
-  const [protectLocked, setProtectLocked] = useState(true);
-  const [keep, setKeep] = useState<Record<string, number>>({});
-  const [firstSources, setFirstSources] = useState<WorldGoalSources>({});
-  const [sources, setSources] = useState<Record<string, string>>({});
-  const [farming, setFarming] = useState<Record<string, WorldFarmChoice>>({});
+  const [lists, setLists] = useState<PlanItemLists>({ whitelist: plan.whitelist, blacklist: plan.blacklist });
+  const [protectLocked, setProtectLocked] = useState(plan.rules.protectLocked);
+  const [keep, setKeep] = useState(plan.rules.keep);
   const [gatherPlanting, setGatherPlanting] = useState(true);
   const [repairPastures, setRepairPastures] = useState(false);
   const [gatherUpkeep, setGatherUpkeep] = useState(false);
@@ -224,7 +223,6 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
   const [mergeShared, setMergeShared] = useState(false);
   const activityGoal = mode === "actions" || mode === "technique";
   const canList = mode === "goal" || activityGoal || mode === "item" || mode === "sell" || mode === "note" || mode === "drops" || (mode === "kills" && !extra);
-  const showHunting = canHunt(mode, mode === "actions" ? activity.skill : skill, free);
   const selectedTechnique = techniqueGoal(technique, scratch && !free);
   const then = canList ? queue.map(({ step }) => (step.mode === "actions" || step.mode === "technique") && free ? { ...step, fromScratch: false } : step) : [];
   const onlyNotes = mode === "note" && then.every(g => g.mode === "note");
@@ -256,38 +254,11 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
   const chooseBank = !nodeTask && !observationTask && !onlyNotes;
   const chooseSources = chooseBank && !savedSetup && !manualOnly;
   const invalidReserve = chooseBank && Object.values(keep).some((n) => !validCount(n));
-  const sourceList = canList && (then.length > 0 || !!firstSources.sources);
-  const sourceSkill = (key?: string) => skills.value?.find(s => s.key === key)?.name;
-  const sourceGoals: GoalSourceChoice[] = sourceList ? [
-    ...(mode === "note" || mode === "sell" ? [] : [{ ...firstSources, id: "first", number: 1, target: mode === "item" ? product.item : undefined,
-      drop: mode === "drops" ? item : undefined,
-      name: mode === "kills" ? "Fight" : sourceSkill(mode === "actions" ? activity.skill : mode === "technique" ? "agility" : skill) }]),
-    ...then.flatMap((g, i) => g.mode === "note" || g.mode === "sell" ? [] : [{
-      id: queue[i].id, number: i + 2, target: g.mode === "item" ? g.item : undefined, drop: g.mode === "drops" ? g.item : undefined,
-      name: g.mode === "goal" ? sourceSkill(g.skill) : queue[i].names[0], sources: g.sources, farming: g.farming,
-    }]),
-  ] : [];
-  const changeSources = (number: number, items: Record<string, string>, plots: Record<string, WorldFarmChoice>) => {
-    if (!number) {
-      setSources(items);
-      setFarming(plots);
-      return;
-    }
-    const change = {
-      sources: Object.keys(items).length ? items : undefined,
-      farming: Object.keys(plots).length ? plots : undefined,
-    };
-    if (number === 1) setFirstSources(change);
-    else setQueue(q => q.map((g, i) => i + 2 === number ? { ...g, step: { ...g.step, ...change } } : g));
-  };
-  const allSources: GoalSourceChoice[] = [{ id: "plan", number: 0, sources, farming }, ...sourceGoals];
-  const missingPlot = chooseSources && allSources.find(g => Object.entries(g.sources ?? {})
-    .some(([id, key]) => key === "farm:choose" && !g.farming?.[id]?.plots.length));
-  const passiveSources = allSources.flatMap(g => Object.values(g.sources ?? {}));
+  const sourceList = canList && then.length > 0;
   const producer = skillTask?.passiveItem ? (skillTask.key === "farming" ? "farm" : "ranch") : undefined;
   const pastures = (passiveTraining && skillTask?.key === "ranching")
-    || (chooseSources && (producer === "ranch" || passiveSources.includes("ranch:saved")));
-  const plots = chooseSources && (producer === "farm" || passiveSources.some(key => key === "farm:saved" || key === "farm:choose"));
+    || (chooseSources && producer === "ranch");
+  const plots = chooseSources && producer === "farm";
   const findItem = mode === "item" || laterItems.length > 0 || (mode === "skilltask" && skillGroup === "equipment");
   const skilling = mode === "advance" ? !goals || goals.some((g) => skillingKey(g.skill))
     : findItem || activityGoal || (mode === "skilltask" && chooseSources &&
@@ -336,8 +307,6 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
       bestLoadout: offerLoot && lootEnemies.length ? lootEnemies : undefined,
       loadout: searchGear && customLoadout ? loadout : undefined,
       mergeShared: then.length && !free && mergeShared ? true : undefined,
-      sources: Object.keys(sources).length ? sources : undefined,
-      farming: Object.keys(farming).length ? farming : undefined,
       gatherPlanting: (plots && gatherPlanting && !free) || undefined,
       gatherUpkeep: (pastures && gatherUpkeep && !free) || undefined,
     };
@@ -368,9 +337,9 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
           if (invalidAction || !activity.count) return;
           first = { mode, ...activity, count: activity.count, fromScratch: scratch && !free };
         }
-        if (showHunting && hunting) first = { ...first, hunting };
+        first = withHunting(first, hunting);
         if (!sourceList) req = { ...first, ...options };
-        else if (mode === "goal" && !firstSources.sources && overrideFirst == null && then.every(g => g.mode === "goal") &&
+        else if (mode === "goal" && !hunting && overrideFirst == null && then.every(g => g.mode === "goal") &&
           then.every(g => !g.sources && !g.rows && !g.fromScratch && !g.fastestXp && !g.trainWith && !g.trainAt && !g.hunting && (!overrideLater(g) || g.fightSupplies == null)))
           req = { ...first, then: then.map(g => ({ skill: g.skill, level: g.targetLevel })), ...options };
         else req = { mode: "sequence", sequence: [first, ...then], ...options };
@@ -403,7 +372,7 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
     }
     if (req.sequence) {
       req.sequence = req.sequence.map((g, i) => ({
-        ...g, ...(!i && g.mode !== "note" && g.mode !== "sell" ? firstSources : {}), fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
+        ...withHunting(g, hunting), fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
       }));
     }
     onRun(req);
@@ -414,13 +383,8 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
   if (!open) return null;
   return (
     <section className="planner-card next-ask">
-      <div className="planner-card-head">
-        <h3>Plan from your save</h3>
-        <div className="planner-header-actions">
-          <button type="button" className="btn btn--ghost btn--small" data-help="planner.newQuestion" onClick={onReset}>New question</button>
-          <button type="button" className="btn btn--ghost btn--small" data-help="planner.closePanel" onClick={onClose}>Close</button>
-        </div>
-      </div>
+      <div className="planner-card-head"><h3>{title ?? "Plan from your save"}</h3></div>
+      {standalone && <p className="planner-hint">This goal runs separately. Starting it switches Following. Your ordered goals stay saved.</p>}
       <div className="next-ask-row">
         {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || killChance || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
           <label className="field field--inline" data-help="next.luck">
@@ -437,34 +401,6 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
       </div>
 
         <div className="next-ask-row">
-          <div className="segmented" role="radiogroup" data-help="next.mode">
-            {(
-              [
-                ["goal", "Reach a level"],
-                ["item", "Get an item"],
-                ["sell", "Sell an item"],
-                ["actions", "Do an action"],
-                ["technique", "Agility technique"],
-                ["note", "Checklist line"],
-                ["kills", "Fight an enemy"],
-                ["task", "Guild task"],
-                ["slayer", "Slayer"],
-                ["drops", "Combat drops"],
-                ["advance", "What now, for a few hours"],
-              ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                role="radio"
-                aria-checked={tab === v}
-                className={tab === v ? "segmented-btn segmented-btn--active" : "segmented-btn"}
-                onClick={() => { if (v !== tab) { setMode(v); setFirstSupplies(undefined); setFirstSources({}); pairWith(); } }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           {tab === "task" && (
             <div className="segmented" role="radiogroup" aria-label="Guild task type" data-help="next.guildType">
               {([["task", "Fights"], ["skilltask", "Skilling"], ["levels", "Levels, Slayer & loot"], ["equipment", "Equipment"], ["pets", "Pets"]] as const).map(([v, label]) => (
@@ -627,10 +563,10 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
             </label>
           )}
           <button type="button" className="btn btn--primary" data-help="next.go"
-            disabled={atLimit || invalidReserve || !!missingPlot || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidTraining || invalidProduct || (mode === "technique" && !selectedTechnique) || (mode === "drops" && (!item || !validCount(quantity)))
+            disabled={atLimit || invalidReserve || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidTraining || invalidProduct || (mode === "technique" && !selectedTechnique) || (mode === "drops" && (!item || !validCount(quantity)))
               || (mode === "advance" && goals?.length === 0) || (mode === "note" && !note.trim())}
             onClick={ask}>
-            Plan
+            {standalone ? "Start separate plan" : "Preview"}
           </button>
         </div>
         <ForecastNotice range={outlook} preview />
@@ -642,14 +578,6 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
         )}
         {chooseBank && <ItemLists lists={lists} onChange={setLists} free={free && !savedSetup} keep={keep} onKeep={setKeep} />}
         {invalidReserve && <p className="sim-error" role="alert">In Item lists, enter a whole number from 1 to 2,147,483,647 for each amount to keep.</p>}
-        {chooseSources && (
-          <SourceChoices choices={sources} onChange={changeSources} goals={sourceGoals} farming={farming} saveReadAt={saveReadAt} fight={combatSuppliers}
-            gatherPlanting={plots && gatherPlanting && !free}
-            gatherUpkeep={pastures && gatherUpkeep && !free} repairPastures={pastures && repairPastures}
-            target={mode === "item" ? product.item : skillTask?.passiveItem?.id ?? skillTask?.equipItem?.id} laterItems={laterItems}
-            producer={producer}
-            drop={mode === "drops" ? item : skillTask?.combatItem?.id} laterDrops={laterDrops} />
-        )}
         {plots && (free ? <p className="planner-hint" data-help="next.gatherPlanting">Free action inputs leave planting supplies limited to your bank.</p> :
           <label className="toggle" data-help="next.gatherPlanting">
             <input type="checkbox" checked={gatherPlanting} onChange={(e) => setGatherPlanting(e.target.checked)} />
@@ -667,8 +595,6 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
           <input type="checkbox" checked={repairPastures} onChange={(e) => setRepairPastures(e.target.checked)} />
           Plan enclosure repairs below 75% maintenance
         </label>}
-        {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each crop in {missingPlot.number ? `Goal ${missingPlot.number}` : "Plan defaults"}.</p>}
-        {showHunting && <HuntingInputs value={hunting} onChange={setHunting} free={free} saveReadAt={saveReadAt} />}
         {offerLoot && <LootEnemies enemies={picker.enemies} selected={lootEnemies} onChange={setLootEnemies} automatic={bestLoot}
           item={mode === "drops" ? item : laterDrops[0] ?? (mode === "item" ? product.item : skillTask?.combatItem?.id)} saveReadAt={saveReadAt} />}
         {searchGear && (
@@ -685,9 +611,12 @@ export function PlannerQuestions({ open, initialMode, saveReadAt, initialTask, i
         {mode === "advance" ? (
           <GoalsEditor goals={goals} onChange={setGoals} skills={skills.value ?? []} />
         ) : canList ? (
-          <SequenceEditor spot={initialTraining} goals={queue} onChange={setQueue} skills={skills.value ?? []}
+          <details className="next-loadout" open={queue.length > 0}>
+            <summary data-help="next.then">Additional goals{queue.length > 0 && " · " + queue.length}</summary>
+            <SequenceEditor spot={initialTraining} goals={queue} onChange={setQueue} skills={skills.value ?? []}
             supplies={showSupplies ? { plan: fightSupplies, applies: overrideLater } : undefined}
             enemies={picker.enemies} initialStances={wantsFight ? picker.stances : undefined} drops={drops.value ?? []} free={free} saveReadAt={saveReadAt} />
+          </details>
         ) : null}
         {!!then.length && !free && !manualOnly && (
           <label className="toggle" data-help="next.mergeShared">
@@ -1195,6 +1124,7 @@ export function PlanView({ request, result, since, saved, onItems, enemies }: {
   onItems: (costs: PlanQuantity[]) => void;
   enemies: EnemySummary[];
 }) {
+  const { preview } = usePlan();
   const goal = result.mode !== "advance";
   const onlyNotes = result.parts?.every(p => p.note);
   const manualOnly = result.parts?.every(p => p.note || p.production?.sale);
@@ -1449,7 +1379,7 @@ export function PlanView({ request, result, since, saved, onItems, enemies }: {
                 : actionLabel[result.next.kind] + result.next.what}
               {!goal && result.skillName ? ` (${result.skillName})` : ""}
             </div>
-            {result.next.until ? (
+            {result.next.until && !(preview && result.parts?.[0]?.note) ? (
               <div className="next-do-sub">
                 {result.next.kind === "wait" ? `About ${hrs(result.next.untilHours)}. ${result.next.until}`
                   : result.next.kind !== "run"
@@ -1483,7 +1413,7 @@ export function PlanView({ request, result, since, saved, onItems, enemies }: {
         <BatchNote batch={result.batching ?? (result.parts?.length === 1 ? result.parts[0].batching : undefined)} />
         <div className="planner-kpis" data-help="next.kpis">
           {onlyNotes ? (
-            <Kpi k="Checklist" v={String(result.parts!.length)} sub="Mark each line done in Following" />
+            <Kpi k="Checklist" v={String(result.parts!.length)} sub={preview ? "Manual steps" : "Mark each line done in Following"} />
           ) : manualOnly ? (
             <>
               <Kpi k="Bank sales" v={formatNumber(sales.length)}
@@ -1630,10 +1560,10 @@ export function PlanView({ request, result, since, saved, onItems, enemies }: {
           <p className="planner-hint">Only current assignments count toward Slayer. New assignments can change the route.</p>
         )}
         {result.parts?.some(p => p.note) && !onlyNotes && <p className="planner-hint" data-help="next.checklist">
-          Times exclude checklist lines. Following waits for you to mark each one done.
+          Times exclude checklist lines.{!preview && " Following waits for you to mark each one done."}
         </p>}
         {saved ? <p className="planner-hint">Saved result. Run again to plan from your current save.</p>
-          : result.tracking ? <p className="planner-hint">Check “Following” for progress from each save.</p> : null}
+          : !preview && result.tracking ? <p className="planner-hint">Check “Following” for progress from each save.</p> : null}
       </section>
 
       {result.why.length > 0 ? (

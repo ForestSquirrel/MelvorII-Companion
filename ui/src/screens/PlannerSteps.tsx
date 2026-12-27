@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { WorldAlt, WorldStretch } from "../api/types";
+import { usePlan } from "../data/planStore";
 import { usePlannerLayout, type PlannerView } from "../data/plannerLayout";
 import { formatLevelRange } from "../lib/format";
 import { AltTable, BatchNote, DropAdvice } from "./NextStepsScreen";
@@ -74,12 +75,14 @@ export function PlannerViewToggle({
 // ---- ticks --------------------------------------------------------------------------------------------------------
 
 function useTicks(tabId: string) {
+  const { preview } = usePlan();
   const [done, setDone] = useState<Set<string>>(
     () =>
-      new Set(readStore<Record<string, string[]>>(DONE_KEY, {})[tabId] ?? []),
+      new Set(preview ? [] : readStore<Record<string, string[]>>(DONE_KEY, {})[tabId] ?? []),
   );
   const save = (next: Set<string>) => {
     setDone(next);
+    if (preview) return;
     const all = readStore<Record<string, string[]>>(DONE_KEY, {});
     if (next.size) all[tabId] = [...next];
     else delete all[tabId];
@@ -156,7 +159,7 @@ export function GoalSteps({ route, part, onOpenCalc }: ViewProps) {
   const side = layout.side && (!!changes.length || !!levels || !!part.ledger?.skills.length || !!part.ledger?.techniques.length);
   if (part.waiting) return null;
   if (!part.rows.length) return <p className="planner-hint">{part.quote.note
-    ? part.done ? "Checklist entry complete." : part.current ? "Mark this line done in Following when you’re ready." : "Following will wait for you here."
+    ? part.done ? "Checklist entry complete." : part.current ? "Mark this line done in Following when you’re ready." : "Manual checklist step · No time added to the estimate."
     : part.done || part.quote.reached ? "No more steps for this target." : "No available steps."}</p>;
   return <div className={"planner-steps-wrap" + (side ? "" : " is-single")}>
     <div className={"planner-steps" + (layout.compact ? " is-compact" : "")} data-help="planner.steps">

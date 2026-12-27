@@ -38,6 +38,11 @@ export function goalTitle(g: PlanGoal, skills: CalcSkill[], lookup: Lookup): str
       return `${skill()} ${g.target ? formatLevel(g.target) : ""}`.trim();
     case "action":
       return `${g.rowName ?? skill()} ×${formatNumber(g.count ?? 0)}`;
+    case "sell":
+    case "drops": {
+      const verb = g.kind === "sell" ? "Sell" : "Loot";
+      return g.item ? `${verb} ${lookup(g.item, "Item")?.name ?? idName(g.item)} ×${formatNumber(g.quantity ?? 0)}` : verb + " an item";
+    }
     case "item":
       return g.item ? `${lookup(g.item, "Item")?.name ?? idName(g.item)} ×${formatNumber(g.quantity ?? 0)}` : "Get an item";
     case "combat":
@@ -74,6 +79,8 @@ export const GOAL_KINDS: [PlanGoal["kind"], string][] = [
   ["combat", "Train combat skills"],
   ["kill", "Kill an enemy N times"],
   ["technique", "Agility technique level"],
+  ["drops", "Find a combat drop"],
+  ["sell", "Sell bank items"],
   ["note", "Checklist line"],
 ];
 
@@ -85,6 +92,8 @@ export function newGoal(kind: PlanGoal["kind"], skills: CalcSkill[]): PlanGoal {
       return { id: newGoalId(), kind, skill: first?.key, target: Math.min(VIRTUAL_CAP, (first?.virtualLevel ?? first?.level ?? 1) + 1), method: "selfsufficient" };
     case "action":
       return { id: newGoalId(), kind, skill: first?.key, count: 100 };
+    case "sell":
+    case "drops":
     case "item":
       return { id: newGoalId(), kind, quantity: 1, useBank: true };
     case "combat":

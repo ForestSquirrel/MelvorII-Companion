@@ -1,4 +1,4 @@
-import type { ObjectRef, WorldPlanRequest, WorldPlanResult } from "../api/types";
+import type { ObjectRef } from "../api/types";
 import { xpOf, type RoutePart } from "./plannerRoute";
 
 /** Checkpoints always use a single original run. Gross receipts and inputs cannot
@@ -22,14 +22,4 @@ export function forecastAt(parts: RoutePart[], through: number) {
     hours: selected.reduce((sum, p) => sum + (p.ledger?.hours ?? 0), 0),
     incomplete: selected.some(p => !p.quote.note && !p.ledger),
   };
-}
-
-export function previewDelta(base: WorldPlanResult, candidate: WorldPlanResult) {
-  if (!base.reached || !candidate.reached || base.bestHours == null || candidate.bestHours == null ||
-      base.mode !== candidate.mode || base.snapshotTime !== candidate.snapshotTime) return;
-  return (candidate.bestHours - base.bestHours) * (base.mode === "advance" ? 1 : -1);
-}
-
-export function withoutSupplyCombat(req: WorldPlanRequest): WorldPlanRequest {
-  return { ...req, combatSuppliers: false, bestLoadout: undefined, alwaysBestLoadout: false };
 }

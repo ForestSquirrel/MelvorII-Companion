@@ -1,4 +1,5 @@
 import type { QuickQuestion } from "./NextStepsScreen";
+import { huntingSummary } from "../data/worldPlans";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
 import type { CalcSkill } from "../api/types";
@@ -82,13 +83,16 @@ export function PlanOptions({
   onBest,
   onLists,
   onFarming,
+  onHunting,
 }: {
   /** Turning "always best loadout" on asks first. */
   onBest: () => void;
   onLists: () => void;
   onFarming: () => void;
+  onHunting: () => void;
 }) {
   const plan = usePlan();
+  const { lookup } = useGameData();
   return (
     <Popover label="Plan options ▾" data-help="planner.options" panelClass="planner-options">
       {(close) => (
@@ -125,6 +129,10 @@ export function PlanOptions({
             <span className="planner-hint">
               {plan.whitelist.length} free · {plan.blacklist.length} ignored
             </span>
+          </button>
+          <button type="button" className="planner-pop-item" data-help="next.hunting" onClick={() => (close(), onHunting())}>
+            Hunting setup
+            <span className="planner-hint">{plan.hunting ? huntingSummary(plan.hunting, id => lookup(id, "Item")?.name ?? id) : "Automatic"}</span>
           </button>
           <button type="button" className="planner-pop-item" data-help="planner.farming" onClick={() => (close(), onFarming())}>
             Farming &amp; ranching
@@ -187,29 +195,45 @@ function LayoutOptions() {
 
 // ---- add a goal ---------------------------------------------------------------------------------------------------
 
-/** "+ Add goal ▾": a new tab with one goal of the kind picked; with `tab`, a new target in that tab instead. */
-const quickGoals: [QuickQuestion, string][] = [
+const standalone: [QuickQuestion, string][] = [
   ["advance", "Make the most of my time"], ["skilltask", "Skilling Guild task"], ["task", "Combat Guild task"],
-  ["pets", "Unlock a pet"], ["drops", "Find a combat drop"], ["slayer", "Slayer assignments"], ["sell", "Sell bank items"],
+  ["pets", "Unlock a pet"], ["slayer", "Slayer assignments"],
 ];
+const questionMode = {
+  level: "goal", action: "actions", combat: "combat", kill: "kills", technique: "technique",
+  item: "item", note: "note", sell: "sell", drops: "drops",
+} as const;
+type Ask = (mode: QuickQuestion, title: string, standalone: boolean) => void;
 
 export function GoalChoices({ skills, tab, ask, close }: {
-  skills: CalcSkill[]; tab?: string; ask?: (mode: QuickQuestion) => void; close?: () => void;
+  skills: CalcSkill[]; tab?: string; ask?: Ask; close?: () => void;
 }) {
+  const [preview, setPreview] = useState(false);
   const options = GOAL_KINDS.map(([kind, text]) => <button key={kind} type="button" className="planner-pop-item" aria-label={text}
-    data-help="planner.add" disabled={!skills.length && (kind === "action" || kind === "level")} onClick={() => {
+    data-help={preview ? "planner.question" : "planner.add"} disabled={!skills.length && (kind === "action" || kind === "level")} onClick={() => {
       close?.();
+      if (preview && ask) return ask(questionMode[kind], text, false);
       const goal = newGoal(kind, skills);
       if (tab) addTargets(tab, [goal]);
       else addGoalTab([goal]);
       if (!worldGoal(goal)) openTargetEditor(goal.id);
     }}>{text}</button>);
   if (!ask) return options;
-  return <div className="journey-goals">
-    <div><h3>Add to your plan</h3>{options}</div>
-    <div><h3>One-off questions</h3>{quickGoals.map(([mode, label]) =>
-      <button key={mode} type="button" className="planner-pop-item" aria-label={label} data-help="planner.question"
-        onClick={() => { close?.(); ask(mode); }}>{label}</button>)}</div>
+  return <div className="wm-stack">
+    <div className="journey-nav goal-mode" role="group" aria-label="Goal mode">
+      <button type="button" data-help="planner.add" aria-pressed={!preview} onClick={() => setPreview(false)}>Add to plan</button>
+      <button type="button" data-help="planner.question" aria-pressed={preview} onClick={() => setPreview(true)}>One-off question</button>
+    </div>
+    <p className="planner-hint">{preview ? "Preview from your save. Your goals and live progress stay in place."
+      : "Add a goal to your list or start a separate plan."}</p>
+    <div className="journey-goals">
+      <div><h3>Goals</h3>{options}</div>
+      <div><h3 data-help="planner.standalone">Standalone goals</h3>{standalone.map(([mode, label]) =>
+        <button key={mode} type="button" className="planner-pop-item" aria-label={label} data-help={preview ? "planner.question" : "planner.standalone"}
+          onClick={() => { close?.(); ask(mode, label, !preview); }}>{label}</button>)}
+        {!preview && <p className="planner-pop-hint">These run separately. Starting one switches Following and keeps your goal list.</p>}
+      </div>
+    </div>
   </div>;
 }
 
@@ -221,7 +245,7 @@ export function AddGoalMenu({
   align = "right",
   "data-help": help,
 }: {
-  skills: CalcSkill[]; ask?: (mode: QuickQuestion) => void;
+  skills: CalcSkill[]; ask?: Ask;
   label?: ReactNode;
   className?: string;
   tab?: string;

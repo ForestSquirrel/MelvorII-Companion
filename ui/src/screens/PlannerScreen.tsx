@@ -15,8 +15,8 @@ import type { GuildLink, TrainingLink } from "../data/Navigation";
 import { useFetch } from "../data/useFetch";
 import {
   activeGoals, cancelPlan, computePlan, duplicateTab, moveGoal, planKey, planTabs, removeGoal, removeTab, selectTab,
-  setGoalMeta, updateGoal, usePlan, setAlwaysBestLoadout, setFarming, ensureLists, resetLists, setLists, setRules,
-  GOAL_COLORS, type PlanTab, tabId, discardStopped, showGoals, runQuestion, openAnswer,
+  setGoalMeta, updateGoal, usePlan, setAlwaysBestLoadout, setFarming, setHunting, ensureLists, resetLists, setLists, setRules,
+  GOAL_COLORS, type PlanTab, tabId, discardStopped, showGoals, runQuestion, openAnswer, previewQuestion, closePreview,
 } from "../data/planStore";
 import { worldGoal } from "../data/plannerRequest";
 import { usePlannerView } from "../data/plannerLayout";
@@ -25,9 +25,10 @@ import { levelOutlook, planOutlook } from "../data/worldOutlook";
 import { formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
 import { Quantities } from "./PlannerCommon";
 import { goalTitle, n, openTargetEditor, planHours, tabName, type TabStats } from "./plannerLogic";
-import { GoalSources } from "./PlannerWork";
+import { HuntingInputs } from "./NextStepsHunting";
+import { DropInputs } from "./NextStepsCombat";
 import { Journey, WelcomeBack } from "./PlannerJourney";
-import { WhatIf, FutureBank } from "./PlannerExplore";
+import { FutureBank } from "./PlannerExplore";
 import { PlannerOverview } from "./PlannerOverview";
 import { PlannerViewToggle, RouteViews, type RouteTools } from "./PlannerSteps";
 import { plannerRoute, tabProgress, type PlannerRoute, type RoutePart } from "./plannerRoute";
@@ -63,8 +64,8 @@ function useCalcRows(skill: string | undefined) {
   return useFetch(skill ? () => calcRows(skill, version) : null, `${version}|${skill ?? ""}`);
 }
 
-type Panel = "ask" | "plans" | "journey" | "compare" | "bank" | "report";
-type OpenQuestion = { revision: number; mode?: QuickQuestion; guild?: GuildLink; training?: TrainingLink; items?: PlanQuantity[] };
+type Panel = "ask" | "plans" | "journey" | "bank" | "report";
+type OpenQuestion = { revision: number; mode?: QuickQuestion; title?: string; standalone?: boolean; guild?: GuildLink; training?: TrainingLink; items?: PlanQuantity[] };
 
 function useFollowing(connected: boolean, readAt?: string, trackingId?: string) {
   const [track, setTrack] = useState<WorldTrack>();
@@ -121,13 +122,14 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
   const world = useFetch(hostConnected ? api.worldSkills : null, `planner-levels|${saveReadAt}`);
   const [panel, setPanel] = useState<Panel | undefined>(() => {
     if (initialTask || initialTraining) return "ask";
-    if (plan.result?.tracking && !plan.saved && (plan.special || plan.computedFor === planKey(plan, luck, saveId))) return "journey";
+    if (!plan.preview && plan.result?.tracking && !plan.saved && (plan.special || plan.computedFor === planKey(plan, luck, saveId))) return "journey";
   });
   const [question, setQuestion] = useState<OpenQuestion | undefined>(
     initialTask || initialTraining ? { revision: 0, guild: initialTask, training: initialTraining } : undefined);
   const [section, setSection] = useState<number>();
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
+  const [huntOpen, setHuntOpen] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
   const [original, setOriginal] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -135,10 +137,19 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
   const editing = panel == null;
   const report = panel === "report";
   const asking = panel === "ask";
-  const explore = !editing && !journey;
-  const quick = (mode?: QuickQuestion) => {
-    setQuestion(q => mode ? { revision: (q?.revision ?? 0) + 1, mode } : q ?? { revision: 0 });
+  const explore = report || panel === "bank";
+  const oneOff = asking ? !question?.standalone : !!plan.preview;
+  const quick = (mode: QuickQuestion, title: string, standalone: boolean) => {
+    setQuestion(q => ({ revision: (q?.revision ?? 0) + 1, mode, title, standalone }));
     setPanel("ask");
+  };
+  const back = () => {
+    setPanel(undefined);
+    setQuestion(undefined);
+    setSection(undefined);
+    setOriginal(false);
+    if (plan.preview) closePreview();
+    else if (!asking) showGoals();
   };
   const scroll = useRef<HTMLDivElement>(null);
   const toTop = () => scroll.current?.scrollTo({ top: 0 });
@@ -151,8 +162,8 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
   const request = stale ? undefined : plan.request;
   const { track, failed, refresh } = useFollowing(hostConnected, saveReadAt, result?.trackingId);
   const route = useMemo(() => result && request
-    ? plannerRoute(request, result, plan.special ? [] : active, plan.saved ? undefined : track, original)
-    : undefined, [request, result, active, plan.special, plan.saved, track, original]);
+    ? plannerRoute(request, result, plan.special ? [] : active, plan.saved || plan.preview ? undefined : track, original)
+    : undefined, [request, result, active, plan.special, plan.preview, plan.saved, track, original]);
   const stats = new Map(tabs.map(t => [t.id, tabProgress(t, route)]));
   const edits = active.map(worldGoal);
   const incomplete = edits.findIndex(x => !x);
@@ -197,11 +208,12 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
     }
     toTop();
   };
-  const ask = (req: WorldPlanRequest, since?: NamedPlan) => {
-    setPanel(since ? "report" : "journey");
+  const ask = (req: WorldPlanRequest, since?: NamedPlan, preview = false) => {
+    setPanel(preview ? undefined : since ? "report" : "journey");
     setOriginal(false);
-    setSection(req.mode === "sequence" || req.then?.length ? undefined : 0);
-    runQuestion(req, since);
+    setSection((req.sequence?.length ?? 0) > 1 || req.then?.length ? undefined : 0);
+    if (preview) previewQuestion(req);
+    else runQuestion(req, since);
   };
   const prepare = (items: PlanQuantity[]) => {
     setQuestion(q => ({ revision: (q?.revision ?? 0) + 1, items }));
@@ -210,7 +222,8 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
   };
   const replan = () => {
     setOriginal(false);
-    if (plan.special && request) ask(request, plan.since);
+    if (plan.preview && request) previewQuestion(request);
+    else if (plan.special && request) ask(request, plan.since);
     else void computePlan(luck, saveId);
   };
   if (!hostConnected) return <div className="screen"><div className="empty-state">
@@ -220,7 +233,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
 
   const common = { onOpenCalc, openPart, saveReadAt, prepare };
   return (
-    <div className="screen planner-screen">
+    <div className={"screen planner-screen" + (oneOff ? " is-preview" : "")}>
       {confirmBest ? (
         <ConfirmDialog
           title="Always use the best loadout?"
@@ -240,20 +253,34 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
         </ConfirmDialog>
       ) : null}
       {listsOpen ? <ListsDialog onClose={() => setListsOpen(false)} /> : null}
+      {huntOpen && <HuntingDialog saveReadAt={saveReadAt} onClose={() => setHuntOpen(false)} />}
       {farmOpen ? <FarmingDialog onClose={() => setFarmOpen(false)} /> : null}
       <header className="screen-header planner-head">
-        <h1 className="screen-title">Planner</h1>
+        {oneOff || asking ? <>
+          <div className="planner-mode-title">
+            <h1 className="screen-title">{oneOff ? "One-off question" : "Standalone plan"}</h1>
+            {oneOff && <span>Preview only · Your plan and live progress stay unchanged</span>}
+          </div>
+          <div className="planner-header-actions">
+            {plan.preview && !asking && <>
+              {question && <button className="btn" type="button" data-help="planner.editQuestion" onClick={() => setPanel("ask")}>Edit question</button>}
+              {!editing && <button className="btn" type="button" data-help="planner.questionTabs" onClick={() => setPanel(undefined)}>View result</button>}
+              {editing && valid && <button className="btn" type="button" data-help="planner.future" onClick={() => setPanel("bank")}>Future bank</button>}
+            </>}
+            <button type="button" className="btn btn--primary" data-help="planner.yourGoals" onClick={back}>← Back to my plan</button>
+          </div>
+        </> : <>
+        <h1 className="screen-title">{plan.saved ? "Saved plan" : plan.special ? "Standalone plan" : "Planner"}</h1>
         <nav className="journey-nav" aria-label="Planner views">
           <button type="button" aria-pressed={editing} data-help="planner.plan" onClick={() => setPanel(undefined)}>Plan</button>
           <button type="button" aria-pressed={journey} data-help="planner.journey" onClick={() => {
             setPanel("journey"); setOriginal(false);
           }}>Journey{track?.tracking && track.status !== "complete" && <span className="journey-live" />}</button>
-          <button type="button" aria-pressed={explore} data-help="planner.explore" onClick={() => { if (!explore) { if (valid) setPanel("compare"); else quick(); } }}>Explore</button>
+          <button type="button" aria-pressed={explore} data-help="planner.explore" disabled={!valid}
+            onClick={() => setPanel("bank")}>Explore</button>
         </nav>
         <div className="planner-header-actions">
-          {plan.special && <button className="btn" type="button" data-help="planner.yourGoals" onClick={() => {
-            setPanel(undefined); setSection(undefined); setOriginal(false); showGoals();
-          }}>← Your goals</button>}
+          {plan.special && <button className="btn" type="button" data-help="planner.yourGoals" onClick={back}>← Back to my plan</button>}
           {editing && !plan.special && <>
             <label className="field field--inline" data-help="next.luck">
               <span className="field-label">Luck</span>
@@ -261,7 +288,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
                 {LUCK_LEVELS.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}
               </Select>
             </label>
-            <PlanOptions onBest={() => setConfirmBest(true)} onLists={() => setListsOpen(true)} onFarming={() => setFarmOpen(true)} />
+            <PlanOptions onHunting={() => setHuntOpen(true)} onBest={() => setConfirmBest(true)} onLists={() => setListsOpen(true)} onFarming={() => setFarmOpen(true)} />
             <AddGoalMenu skills={skills.value ?? []} ask={quick} data-help="planner.add" />
           </>}
           {journey && track?.tracking && <button type="button" className="btn" data-help="planner.focus"
@@ -269,6 +296,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
           {!compact && <button type="button" className="btn" data-help="planner.plans" aria-expanded={panel === "plans"}
             onClick={() => setPanel(panel === "plans" ? undefined : "plans")}>Saved plans{named.length ? ` (${named.length})` : ""}</button>}
         </div>
+        </>}
       </header>
       {editing && !plan.special && tabs.length > 0 && <GoalTabs tabs={tabs} stats={stats} skills={skills.value ?? []} />}
       {editing && plan.special && route && !result?.combatStopped && <div className="planner-tabs wm-tabs" data-help="planner.questionTabs">
@@ -279,14 +307,13 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
       </div>}
       <div className="planner-scroll" ref={scroll}>
         {explore && <div className="wm-links journey-explore">
-          <button type="button" className="btn btn--small" aria-pressed={panel === "ask"} data-help="planner.question" onClick={() => quick()}>One-off question</button>
-          <button type="button" className="btn btn--small" aria-pressed={panel === "compare"} data-help="planner.compare" disabled={!valid || running} onClick={() => setPanel("compare")}>What if?</button>
           <button type="button" className="btn btn--small" aria-pressed={panel === "bank"} data-help="planner.future" disabled={!valid} onClick={() => setPanel("bank")}>Future bank</button>
           <button type="button" className="btn btn--small" aria-pressed={report} data-help="planner.report" disabled={!valid} onClick={() => setPanel("report")}>Plan details</button>
         </div>}
-        {question && <PlannerQuestions initialMode={question.mode} key={question.revision} open={asking}
+        {question && <PlannerQuestions initialMode={question.mode} title={question.title} standalone={question.standalone} key={question.revision} open={asking}
           initialTask={question.guild} initialTraining={question.training} initialItems={question.items} saveReadAt={saveReadAt}
-          onRun={req => ask(req)} onReset={() => setQuestion({ revision: question.revision + 1 })} onClose={() => setPanel(undefined)} />}
+          onRun={req => ask(req, undefined, oneOff)} />}
+        {!asking && <>
         {panel === "plans" && <div className="wm-stack">
           <div className="planner-card">
             <div className="planner-card-head"><h3>Save this plan</h3>
@@ -308,16 +335,26 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
         </div>}
         {skills.error && !plan.special && <p className="planner-error" role="alert">{skills.error}</p>}
         {plan.error && <p className="planner-error" role="alert">{plan.error}</p>}
-        {failed && <p role="status" className="planner-error">Following could not refresh. Progress may be out of date.</p>}
+        {!oneOff && failed && <p role="status" className="planner-error">Following could not refresh. Progress may be out of date.</p>}
+        {journey && !compact && <section className="wm-tools journey-intro" data-help="planner.journey">
+          <div>
+            <h2 className="planner-pane-title">{track?.tracking ? "Live progress" : "Journey · Not following"}</h2>
+            <p className="planner-hint">{track?.tracking
+              ? "Each game save updates your current goal and next action. Expand a goal below to see upcoming steps."
+              : "Follow a plan to see your next action, when to switch and how much work remains after each save."}</p>
+            {valid && !route?.track?.tracking && <p className="planner-hint">Following starts from your latest save. Action, kill and drop counters start over.</p>}
+          </div>
+          {valid && !route?.track?.tracking && <button type="button" className="btn btn--primary" data-help="planner.follow"
+            disabled={running} onClick={replan}>{track?.tracking ? "Follow this plan instead" : "Follow this plan"}</button>}
+        </section>}
         {journey && !compact && track?.tracking && track.recap &&
           <WelcomeBack key={track.recap.at} recap={track.recap} />}
-        {track && ((journey && track.tracking) || track.status === "stopped") && <TrackCard compact={compact} fraction={following?.fraction} key={track.trackingId}
+        {!oneOff && track && ((journey && track.tracking) || track.status === "stopped") && <TrackCard compact={compact} fraction={following?.fraction} key={track.trackingId}
           track={track} onItems={prepare} onRefresh={refresh}
           onCurrent={following && !compact ? () => { setOriginal(false); setPanel(undefined); openPart(following); } : undefined}
           other={!!route && !route.track}
           instruction={route?.track && !track.saves && !track.noteId ? result?.next : undefined} />}
-        {editing && plan.special && <p className="planner-hint">One-off plan · Your editable goal list is unchanged.</p>}
-        {editing && track?.tracking && <div className="wm-tools journey-follow">
+        {editing && !oneOff && track?.tracking && <div className="wm-tools journey-follow">
           <span>{route?.track ? "Following" : "Following another plan"} · {track.status === "complete" ? "Complete" : track.next ?? track.skillName}</span>
           <button className="planner-link" type="button" data-help="planner.journey" onClick={() => { setOriginal(false); setPanel("journey"); }}>View journey →</button>
         </div>}
@@ -331,33 +368,31 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
             openTargetEditor(goal.id);
           }}>Edit target</button>
         </p>}
-        {journey && !running && !valid && !track?.tracking && !result?.combatStopped && !stopped && <section className="planner-card">
+        {journey && !running && !valid && !track?.tracking && !result?.combatStopped && !stopped && !plan.special && <section className="planner-card">
           <h3>No active journey</h3>
           <div className="wm-links"><button className="btn btn--primary" type="button" data-help="planner.plan" onClick={() => setPanel(undefined)}>
-            {tabs.length ? "Review goals" : "Choose a goal"}</button>
-            <button type="button" className="btn" data-help="planner.question" onClick={() => quick("advance")}>Plan a time window</button></div>
+            {tabs.length ? "Review goals" : "Choose a goal"}</button></div>
         </section>}
         {result?.combatStopped && <CombatStopNotice reason={result.outOfReach} />}
         {journey && !compact && track?.tracking && !route?.track && route &&
           <p className="planner-hint">Following belongs to a different plan. Open Plan to inspect the separate estimate.</p>}
-        {valid && route && request && result && !compact && !(journey && track?.tracking && !route.track) && !asking && panel !== "plans" && <>
+        {valid && route && request && result && !compact && !(journey && track?.tracking && !route.track) && panel !== "plans" && <>
           {panel === "bank" && <FutureBank key={result.snapshotTime} route={route} openPart={openPart} />}
-          {panel === "compare" && <WhatIf key={result.trackingId ?? result.snapshotTime} route={route} apply={ask} />}
           {(journey || editing) && <>
             {plan.special && <ForecastNotice range={planOutlook(result)} />}
-            {(!route.track?.tracking || plan.saved) && <div className="wm-quote planner-card" data-help="next.next">
+            {!oneOff && (!route.track?.tracking || plan.saved) && <div className="wm-quote planner-card" data-help="next.next">
               <div><strong>{plan.saved ? "Saved estimate" : result.tracking ? "Previous estimate" : "Plan estimate"}</strong>
                 <span className="planner-hint"> · {new Date(result.snapshotTime).toLocaleString()}</span></div>
-              {result.next && <div><b>{result.next.what}</b> {result.next.until}</div>}
+              {result.next && <div><b>{result.next.what}</b> {!route.parts[0]?.quote.note && result.next.until}</div>}
               {track?.tracking && <span className="planner-hint">Following belongs to a different plan.</span>}
             </div>}
             {result.outOfReach && !result.reached && <p className="next-out" role="status">{result.outOfReach}</p>}
             {journey && <Journey key={result.trackingId ?? result.snapshotTime} route={route} openPart={openPart}
-              bank={() => setPanel("bank")} compare={() => setPanel("compare")} />}
+              bank={() => setPanel("bank")} />}
             <div className="wm-tools">
               <span className="planner-hint">{request.mode === "advance"
                 ? route.remaining ? "Remaining to the reference level" : planHours(request.hours) + " window · " + planHours(result.bestHours) + " saved"
-                : route.remaining ? "Remaining work" : "Original estimate"}
+                : oneOff ? "Preview" : route.remaining ? "Remaining work" : "Original estimate"}
                 {" · "}{request.luck ?? "Practical"}
                 {route.remaining && route.active && route.active.index < route.parts.length - 1 ? " · Later goals use the original estimates" : ""}
               </span>
@@ -366,9 +401,9 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
                   data-help="planner.original" onClick={() => setOriginal(!original)}>{original ? "Remaining" : "Original plan"}</button>}
                 <button className="btn btn--ghost btn--small" type="button" data-help="planner.report"
                   onClick={() => setPanel("report")}>Plan details</button>
-                <button className="btn btn--small" type="button" data-help="planner.recompute" disabled={running} onClick={replan}>
-                  {plan.saved ? "Run from current save" : "Re-plan from here"}
-                </button>
+                {!journey && <button className="btn btn--small" type="button" data-help={oneOff ? "planner.question" : route.track?.tracking ? "planner.recompute" : "planner.follow"} disabled={running} onClick={replan}>
+                  {oneOff ? "Refresh preview" : route.track?.tracking ? "Re-plan from here" : track?.tracking ? "Follow this plan instead" : "Follow this plan"}
+                </button>}
               </div>
             </div>
           </>}
@@ -378,11 +413,10 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
           </div>}
         </>}
         {(editing || journey && !compact) && (!result || stopped || result.combatStopped) && !running && (plan.special || active.length > 0 && incomplete < 0) &&
-          <div><button className="btn btn--small" data-help="planner.recompute" type="button" onClick={replan}>Plan from current save</button></div>}
+          <div><button className="btn btn--small" data-help="planner.recompute" type="button" onClick={replan}>{oneOff ? "Retry preview" : "Plan from current save"}</button></div>}
         {editing && (!plan.special && !tabs.length ? (
           <section className="planner-card journey-start">
             <h2 className="planner-pane-title">What do you want to achieve?</h2>
-            <p className="planner-hint">Add goals in order or start a separate question. You can also use + Plan around the app.</p>
             <GoalChoices skills={skills.value ?? []} ask={quick} />
             <a className="empty-state-link" data-help-open="planner#about" href="#help">How the Planner works</a>
           </section>
@@ -392,6 +426,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
         ) : route && !stopped && !result?.combatStopped && (focused ?
           <QuestionView key={focused.tabId} route={route} part={focused} {...common} />
           : <PlannerOverview route={route} tabs={plan.special ? [] : tabs} skills={skills.value ?? []} {...common} />))}
+        </>}
       </div>
     </div>
   );
@@ -413,6 +448,7 @@ function GoalTabView({ tab, tabs, stats, route, skills, ...tools }: RouteTools &
 }) {
   const { lookup } = useGameData();
   const [view, setView] = usePlannerView(tab.id);
+  const { error } = usePlan();
   const [renaming, setRenaming] = useState(false);
   const name = tabName(tab, skills, lookup);
   const done = !!tab.meta.done;
@@ -499,11 +535,16 @@ function GoalTabView({ tab, tabs, stats, route, skills, ...tools }: RouteTools &
       </div>
 
       <TargetStrip tab={tab} parts={parts} skills={skills} done={done} />
-      {!done && <GoalSettings tab={tab} />}
-      {!done && tab.goals.map((goal, i) => <div key={goal.id} className="wm-source-goal">
-        {tab.goals.length > 1 && goal.kind !== "note" && <span className="planner-hint">Target {i + 1}</span>}
-        <GoalSources goal={goal} resolved={parts.find(p => p.goal?.id === goal.id)?.question} saveReadAt={tools.saveReadAt} />
-      </div>)}
+      {!done && tab.goals.some(g => g.kind !== "note" && g.kind !== "sell") && <GoalSettings tab={tab} />}
+      {!done && view === "tree" && !route && error && tab.goals.map(goal =>
+        Object.keys(goal.sources ?? {}).map(item =>
+          <button type="button" className="planner-link" data-help="planner.resetSource" key={goal.id + item} onClick={() => {
+            const sources = { ...goal.sources };
+            const farming = { ...goal.farming };
+            delete sources[item];
+            delete farming[item];
+            updateGoal(goal.id, { sources, farming });
+          }}>Reset source for {lookup(item, "Item")?.name ?? item} · {goalTitle(goal, skills, lookup)}</button>))}
       {!done && route && <RouteViews route={route} parts={parts} view={view} {...tools} />}
     </div>
   );
@@ -562,14 +603,14 @@ function TargetStrip({ tab, parts, skills, done }: {
         const step = parts.find(p => p.goal?.id === g.id);
         const fraction = step?.fraction;
         const now = step?.current;
-        const item = g.kind === "item" && g.item ? lookup(g.item, "Item") : undefined;
+        const item = g.item ? lookup(g.item, "Item") : undefined;
         const have = item ? (item.owned ?? 0) : undefined;
         const skill = g.kind === "level" ? skills.find((s) => s.key === g.skill) : undefined;
         const level = skill?.virtualLevel ?? skill?.level;
         const sub =
           g.kind === "note"
             ? "checklist"
-            : item && g.quantity
+            : g.kind === "drops" ? "new drops" : g.kind === "sell" ? "bank sale" : item && g.quantity
               ? g.useBank === false
                 ? fraction == null ? "from scratch" : `gained ${formatNumber(Math.round(g.quantity * fraction))} of ${formatNumber(g.quantity)}`
                 : `have ${formatNumber(Math.min(have ?? 0, g.quantity))} of ${formatNumber(g.quantity)}`
@@ -663,6 +704,8 @@ const KIND_LABEL: Record<PlanGoal["kind"], string> = {
   kill: "Fight",
   technique: "Technique",
   note: "Checklist",
+  drops: "Combat drop",
+  sell: "Sell",
 };
 
 function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?: string; onChange: (key: string) => void }) {
@@ -740,6 +783,13 @@ function CountBank({ goal, set, title }: { goal: PlanGoal; set: (patch: Partial<
   );
 }
 
+function DropEditor({ goal }: { goal: PlanGoal }) {
+  const drops = useFetch(api.worldDrops, "world-drops");
+  return drops.error ? <span className="planner-error">{drops.error}</span> :
+    <DropInputs drops={drops.value ?? []} item={goal.item} quantity={goal.quantity ?? 1}
+      onItem={item => updateGoal(goal.id, { item })} onQuantity={quantity => updateGoal(goal.id, { quantity })} />;
+}
+
 function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
   const set = (patch: Partial<PlanGoal>) => updateGoal(goal.id, patch);
   switch (goal.kind) {
@@ -775,13 +825,16 @@ function GoalEditor({ goal, skills }: { goal: PlanGoal; skills: CalcSkill[] }) {
           <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first" />
         </>
       );
+    case "drops":
+      return <DropEditor goal={goal} />;
+    case "sell":
     case "item":
       return (
         <>
           <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
-          <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />
+          {goal.kind === "item" && <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />}
         </>
       );
     case "combat":
@@ -989,6 +1042,15 @@ function RowPicker({ skill, selected, onChange }: { skill: string; selected: str
   );
 }
 
+function HuntingDialog({ saveReadAt, onClose }: { saveReadAt?: string; onClose: () => void }) {
+  const { hunting } = usePlan();
+  const [draft, setDraft] = useState(hunting);
+  return <ConfirmDialog title="Hunting setup" confirm="Apply to all goals" onCancel={onClose}
+    onConfirm={() => { setHunting(draft); onClose(); }}>
+    <HuntingInputs value={draft} onChange={setDraft} saveReadAt={saveReadAt} />
+  </ConfirmDialog>;
+}
+
 /** The plan's farming (compost, plots per category) and the save's pastures, which the plan uses as they are. */
 function FarmingDialog({ onClose }: { onClose: () => void }) {
   const { farming, rules } = usePlan();
@@ -1018,7 +1080,7 @@ function FarmingDialog({ onClose }: { onClose: () => void }) {
                 <h3>Farming</h3>
                 <p className="sim-hint">
                   The plan checks your planted crops and empty plots. These defaults apply when converting older plot choices.
-                  Use Item sources on a goal to choose individual plots or set compost.
+                  Select a crop in Tree to choose individual plots or set compost.
                 </p>
                 <label className="toggle" data-help="next.gatherPlanting">
                   <input type="checkbox" checked={rules.gatherPlanting} onChange={e => setRules({ gatherPlanting: e.target.checked })} />
@@ -1186,7 +1248,7 @@ function ConfirmDialog({
           </h2>
         </header>
         <div className="modal-body">{children}</div>
-        <footer className="update-modal-actions">
+        <footer className="update-modal-actions" data-help="planner.confirmOptions">
           <button type="button" className="btn btn--ghost" onClick={onCancel}>
             Cancel
           </button>

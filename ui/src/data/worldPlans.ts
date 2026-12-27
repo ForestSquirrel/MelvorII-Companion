@@ -39,11 +39,6 @@ function trainingKey(spot?: TrainingSelection) {
   return JSON.stringify([spot.enemy, spot.stance, slots(spot.equipment), slots(spot.toolbelt), [...spot.prayers].sort(), spot.spell, spot.imbuement]);
 }
 
-/** An item can come directly from Hunting. Other skills can hunt for their inputs. */
-export function canHunt(mode: string, skill: string, free: boolean) {
-  return mode === "item" || ((mode === "actions" || mode === "goal" || mode === "technique") && (!free || (mode !== "technique" && skill === "hunting")));
-}
-
 export function huntingSummary(choices: Record<string, string>, itemName: (id: string) => string) {
   const traps = Object.keys(choices).filter(k => k.startsWith("trap:")).sort().map(k => itemName(choices[k]));
   if (choices.compareTraps) traps.push("compare traps");
@@ -134,7 +129,7 @@ function cached<T>(key: string, fallback: T): T {
   return cache.get(key) as T;
 }
 
-/** The luck setting shared by the goal tabs and one-off questions. */
+/** The goal list’s luck setting also seeds a local copy for new questions. */
 export function useLuck(): [LuckLevel, (l: LuckLevel) => void] {
   const luck = useSyncExternalStore(subscribe, () => cached<LuckLevel>(LUCK_KEY, "Practical"));
   return [luck, (l) => write(LUCK_KEY, l)];

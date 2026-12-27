@@ -1708,7 +1708,7 @@ export interface HelpOverride {
  */
 export interface PlanGoal {
   id: string;
-  kind: "level" | "action" | "item" | "combat" | "kill" | "technique" | "note";
+  kind: "level" | "action" | "item" | "combat" | "kill" | "technique" | "note" | "drops" | "sell";
   skill?: string;
   target?: number;
   method?: "fastest" | "selfsufficient" | "chosen";

@@ -17,6 +17,8 @@ export interface PlanState {
   result?: WorldPlanResult;
   request?: WorldPlanRequest;
   special?: boolean;
+  preview?: boolean;
+  hunting?: Record<string, string>;
   saved?: boolean;
   since?: NamedPlan;
   error?: string;
@@ -227,7 +229,30 @@ export const GOAL_COLORS = ["#7cc4ff", "#ffd166", "#a6e36d", "#ff7eb6", "#c3a6ff
 
 const storedGoals = load();
 
+const HUNTING_KEY = "planner.hunting";
+
+function saveHunting(hunting?: Record<string, string>) {
+  try { localStorage.setItem(HUNTING_KEY, JSON.stringify(hunting ?? null)); } catch { /* session only */ }
+}
+
+function loadHunting(): Record<string, string> | undefined {
+  try {
+    const raw = localStorage.getItem(HUNTING_KEY);
+    if (raw) return JSON.parse(raw) ?? undefined;
+  } catch { /* use the old setup */ }
+  // Old goals could disagree. Seed the shared choice once, in plan order.
+  const first = storedGoals.find(g => Object.keys(g.options?.hunting ?? {}).length)?.options?.hunting;
+  if (first) saveHunting(first);
+  return first;
+}
+
+export function setHunting(hunting?: Record<string, string>) {
+  saveHunting(hunting);
+  set({ hunting });
+}
+
 let state: PlanState = {
+  hunting: loadHunting(),
   ...storedResult,
   goals: storedGoals,
   rules: loadRules(storedGoals.length > 0),
@@ -307,6 +332,7 @@ const listeners = new Set<() => void>();
 
 function set(patch: Partial<PlanState>) {
   const goalsChanged = patch.goals !== undefined && patch.goals !== state.goals;
+  if (goalsChanged && preview) closePreview();
   if (goalsChanged && state.special) {
     stop();
     state = { ...state, ...restoredGoals() };
@@ -346,7 +372,7 @@ export function usePlan(): PlanState {
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    () => state,
+    () => preview ?? state,
   );
 }
 
@@ -545,13 +571,18 @@ export function discardStopped(id: string) {
 }
 
 export function cancelPlan() {
+  if (preview) {
+    previewJob?.abort();
+    updatePreview({ status: undefined });
+    return;
+  }
   stop();
   set({ status: undefined });
 }
 
 export function planKey(plan: PlanState, luck: LuckLevel, saveId?: string) {
-  const { goals, meta, alwaysBestLoadout, whitelist, blacklist, rules, fightSupplies, farming, mergeShared, loadout } = plan;
-  return JSON.stringify({ goals: activeGoals(goals, meta), alwaysBestLoadout, whitelist, blacklist, rules, fightSupplies, farming, mergeShared, loadout, luck, saveId });
+  const { goals, meta, alwaysBestLoadout, whitelist, blacklist, rules, fightSupplies, farming, mergeShared, loadout, hunting } = plan;
+  return JSON.stringify({ goals: activeGoals(goals, meta), alwaysBestLoadout, whitelist, blacklist, rules, fightSupplies, farming, mergeShared, loadout, luck, saveId, hunting });
 }
 
 function fail(err: unknown, rev: number) {
@@ -608,7 +639,60 @@ export async function computePlan(luck: LuckLevel, saveId?: string) {
   }
 }
 
-/** A one-off question never replaces the player's editable goal list. */
+// Preview has its own job and display state. A live calculation may finish
+// underneath it without being cancelled or having its answer overwritten.
+let preview: PlanState | undefined;
+let previewJob: AbortController | undefined;
+let previewPost = Promise.resolve();
+
+function updatePreview(patch: Partial<PlanState>) {
+  if (!preview) return;
+  preview = { ...preview, ...patch };
+  for (const listener of listeners) listener();
+}
+
+export function closePreview() {
+  previewJob?.abort();
+  previewJob = undefined;
+  preview = undefined;
+  for (const listener of listeners) listener();
+}
+
+export function previewQuestion(request: WorldPlanRequest) {
+  previewJob?.abort();
+  previewJob = new AbortController();
+  const { signal } = previewJob;
+  preview = state;
+  updatePreview({ preview: true, special: true, saved: false, since: undefined, request,
+    result: undefined, computedFor: undefined, status: starting(), error: undefined });
+  // Serialize POSTs only. Polling should never hold up a replacement preview.
+  const submit = previewPost.then(() => signal.aborted ? undefined : api.worldPreview(request));
+  previewPost = submit.then(() => {}, () => {});
+  void submit.then(async job => {
+    if (!job) return;
+    const id = job.jobId;
+    const cancel = () => { if (id) void api.worldPreviewCancel(id).catch(() => undefined); };
+    if (signal.aborted) { if (!job.finished) cancel(); return; }
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      while (!job.finished) {
+        updatePreview({ status: job });
+        await new Promise(resolve => window.setTimeout(resolve, 250));
+        if (signal.aborted) return;
+        job = await api.worldPreviewStatus(id);
+        if (signal.aborted) return;
+      }
+      if (!job.result || job.error) throw new Error(job.error || "No forecast returned.");
+      updatePreview({ result: job.result, status: job });
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }).catch(e => {
+    if (!signal.aborted) updatePreview({ error: e instanceof Error ? e.message : "Could not preview this goal.", status: undefined });
+  });
+}
+
+/** Start a standalone plan or rerun a saved plan with live tracking. */
 export function runQuestion(request: WorldPlanRequest, since?: NamedPlan) {
   stop();
   set({ special: true, request, since, saved: false, result: undefined, computedFor: undefined, status: starting(), error: undefined });

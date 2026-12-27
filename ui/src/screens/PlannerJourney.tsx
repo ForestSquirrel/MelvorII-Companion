@@ -108,8 +108,8 @@ function SharedSupplies({ route, openPart }: { route: PlannerRoute; openPart: Ro
   </section>;
 }
 
-export function Journey({ route, openPart, bank, compare }: {
-  route: PlannerRoute; openPart: RouteTools["openPart"]; bank: () => void; compare: () => void;
+export function Journey({ route, openPart, bank }: {
+  route: PlannerRoute; openPart: RouteTools["openPart"]; bank: () => void;
 }) {
   const { result, parts, active } = route;
   const total = timeOf(parts);
@@ -151,7 +151,6 @@ export function Journey({ route, openPart, bank, compare }: {
           "Timing assumes you switch activities when prompted."}</p>}
         <div className="planner-header-actions">
           <button className="btn btn--small" data-help="planner.future" type="button" onClick={bank}>Future bank</button>
-          <button className="btn btn--small" data-help="planner.compare" type="button" onClick={compare}>What if?</button>
         </div>
       </section>
       <SharedSupplies route={route} openPart={openPart} />

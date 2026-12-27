@@ -6,10 +6,9 @@ import { newGoalId } from "../data/planStore";
 import { Select } from "../components/Select";
 import type { TrainingLink } from "../data/Navigation";
 import { useGameData } from "../data/GameDataContext";
-import { canHunt, combatTitle, defaultFight, estimateOnly, fightIds, huntingSummary, requestFight, techniqueGoal, validCount, validFight, type TechniqueChoice } from "../data/worldPlans";
+import { combatTitle, defaultFight, estimateOnly, fightIds, requestFight, techniqueGoal, validCount, validFight, type TechniqueChoice } from "../data/worldPlans";
 import { formatLevel, formatNumber, VIRTUAL_CAP } from "../lib/format";
 import { DropInputs, EnemyPicker } from "./NextStepsCombat";
-import { HuntingInputs } from "./NextStepsHunting";
 import { ActionInputs, ItemInputs, TechniqueInputs, TrainingInputs, type ActionChoice, type ItemChoice, type TrainingChoice } from "./NextStepsProduction";
 
 export interface QueuedGoal {
@@ -67,7 +66,6 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
   const stances = initialStances ?? setup.value?.allStances ?? [];
   const [skill, setSkill] = useState("mining");
   const [training, setTraining] = useState<TrainingChoice>({});
-  const [hunting, setHunting] = useState<Record<string, string>>();
   const [level, setLevel] = useState<number | "">();
   const [product, setProduct] = useState<ItemChoice>({ quantity: 100 });
   const [activity, setActivity] = useState<ActionChoice>({ skill: "mining", rows: [], count: 100 });
@@ -112,9 +110,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
       return { mode: kind, ...activity, count: activity.count, fromScratch: scratch && !free };
     }
   };
-  const showHunting = canHunt(kind, kind === "actions" ? activity.skill : skill, free);
-  const draft = entry();
-  const add = draft && draft.mode !== "note" && showHunting && hunting ? { ...draft, hunting } : draft;
+  const add = entry();
   const move = (i: number, step: number) => {
     const next = [...goals];
     next.splice(i + step, 0, ...next.splice(i, 1));
@@ -126,10 +122,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
         <ol className="next-queued" start={2} aria-label="Following goals">
           {goals.map((g, i) => <li key={g.id}>
             <div>
-              <span>{describe(g)}
-                {"hunting" in g.step && g.step.hunting &&
-                  " · " + huntingSummary(g.step.hunting, id => lookup(id, "Item")?.name ?? id)}
-              </span>
+              <span>{describe(g)}</span>
               {supplies?.applies(g.step) && (
                 <FightSupplyChoice number={i + 2} plan={supplies.plan} value={g.step.fightSupplies} onChange={value =>
                   onChange(goals.map((other, j) => j === i ? { ...g, step: { ...g.step, fightSupplies: value } } : other))} />
@@ -183,7 +176,6 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
             Start this goal from scratch
           </label>
         )}
-        {showHunting && <HuntingInputs next value={hunting} onChange={setHunting} free={free} saveReadAt={saveReadAt} />}
         <button type="button" className="btn btn--ghost btn--small" data-help="next.addGoal" disabled={!add}
           onClick={() => {
             if (!add) return;
@@ -194,7 +186,6 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
               : add.mode === "technique" && technique ? [technique.name] : [];
             onChange([...goals, { id: newGoalId(), step: add, names: labels }]);
             if (kind === "note") setNote("");
-            if (showHunting) setHunting(undefined);
           }}>
           Add goal
         </button>
