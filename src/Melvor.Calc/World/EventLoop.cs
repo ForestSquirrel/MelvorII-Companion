@@ -506,7 +506,10 @@ public static class EventLoop
         private bool GatherKills => O.KillSupplies is not null && O.FightShopping is null && O.HasSuppliers;
         private bool Production => _order is not null || _guild is not null || GatherKills ||
             Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet;
-        private bool DeepSupplies => Production || Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true };
+        // Comparing traps can require the spikes, bars and ores for a
+        // replacement even when the player chose no particular animal.
+        private bool DeepSupplies => Production || Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true }
+            || SkillKey == WorldSims.Hunting && RecipeTraining;
         private int SupplyDepth => DeepSupplies ? 8 : 4;
         private bool RecipeTraining => O.WholeActions && !O.StockFirst && O.HasSuppliers && !O.FitSuppliesToHorizon &&
             Goal is WorldGoal.Xp { Work: null, FastestXp: false } && _rows.Count > 0 && _rows[0].RecipeInputs is not null;

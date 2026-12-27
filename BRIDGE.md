@@ -284,6 +284,17 @@ basic trap when the type is unset. `"bait": "on"` uses each animal’s
 preferred bait where applicable. A mismatched trap type or an unknown
 setting is rejected.
 
+Set `"compareTraps": "on"` to try each compatible trap for types
+without an explicit selection. Each animal still uses just one type.
+Trapless retains priority and preferred bait is unchanged. The search
+compares time including missing supplies. The usual free-input and
+raw XP/h settings still take precedence. A level goal with this option
+counts completed catches and complete supply actions. It checks for a
+trap before the preservation roll and charges expected consumption per
+catch. The hunt can change traps between stretches. Without this option,
+including on existing saved plans, Automatic still uses usable stock
+as above. This setting applies only to Next steps.
+
 Choices cover hunts for ingredients too. Supplies use the goal’s normal
 bank, item and source settings. A shared order that hunts for multiple
 goals requires matching Hunting options. The plan labels each customized

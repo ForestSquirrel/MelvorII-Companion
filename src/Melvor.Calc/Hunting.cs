@@ -43,8 +43,8 @@ public sealed record HuntingStats(
 /// Hunting, ported from HuntingActionComponent / ActiveHuntingAnimal / HuntingActionStats (0.11.6).
 /// A hunt: surveys (Survey interval each) until the tracking roll succeeds (always on the 3rd);
 /// tracking steps (uniform min..max, random interval each, a skip moves two while more than one is
-/// left); trap attempts (random interval) succeeding with the trapping chance; a failed attempt spends
-/// the trap (unless preserved) and bait, then retries at once (reattempt chance) or tracks the minimum
+/// left). Each trap attempt spends the trap (unless preserved) and bait before rolling for a catch.
+/// On a failure the player retries at once (reattempt chance) or tracks the minimum
 /// steps again. A catch gives products and XP × the size multiplier (average 0.9 + journal level / 100),
 /// doubled products on a rare species plus its extra products. Trap and bait are calculator options.
 /// Journal level bonuses apply to the animal; trap fail bonuses stack once per failed attempt and reset

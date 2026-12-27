@@ -26,6 +26,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         : _replacement ??= new LazyHours(id => Prices.Hours(id, Training.Cancellation));
     internal WorldGoldDto? Gold(WorldRun? run) => run is null ? null : Prices?.Report(run, Training.Cancellation);
     internal IReadOnlyDictionary<string, string>? Hunting { get; init; }
+    internal bool CompareTraps => Hunting?.GetValueOrDefault("compareTraps") == "on";
     internal bool MayShop => !request.FightSupplies || Sources?.Values.Contains(Planner.BuySource) == true;
     internal bool GetOutside(string item) => Sources?.GetValueOrDefault(item) == Planner.BuySource;
     internal Action<string, int, int>? LootProgress { get; set; }
@@ -184,7 +185,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     {
         var last = _levels.Value;
         if (last is not null && ReferenceEquals(last.World, world)) return last;
-        string traps = last is not null && ReferenceEquals(last.World.Bank, world.Bank)
+        string traps = CompareTraps ? "" : last is not null && ReferenceEquals(last.World.Bank, world.Bank)
             ? last.Traps : planner.TrapStock(world, Hunting);
         if (last is not null && last.Traps == traps && (ReferenceEquals(last.World.Xp, world.Xp) ||
             DeclaredInputs.SameLevels(last.World, world)))

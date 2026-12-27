@@ -266,6 +266,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
             req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood, itemsInPlan, sources)
         {
+            Traps = _traps,
             // Search the selected prayers. Actual replay uses paid prayers.
             Gear = fightStock is null && world.ActivePrayers is null ? world
                 : world with { Bank = fightStock?.Owned.Bank ?? world.Bank, ActivePrayers = null },
@@ -784,6 +785,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
 
+        public Lazy<(string Option, string Id)[]>? Traps { get; init; }
+
         private static string OptionsKey(IReadOnlyDictionary<string, string>? options) =>
             options is null ? "" : string.Join(";", options.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
 
@@ -815,6 +818,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     : Melvor.Core.Saves.ExperienceTable.SkillLevel(kv.Value).ToString(CultureInfo.InvariantCulture)));
             string key = skillKey + "|" + OptionsKey(options) + "|" + levels;
             if (_rows.TryGetValue(key, out var cached)) return cached;
+            if (skillKey == "hunting" && Traps is not null && options?.GetValueOrDefault("compareTraps") == "on")
+                return _rows[key] = HuntingRows(xp, options, Traps.Value);
             // Farming and Ranching are passive: one row, every plot (or pasture) the plan may use at once.
             if (skillKey == "farming")
                 return _rows[key] = FarmTables(xp).Select(t => FarmRow(t.Table, t.Bare)).OfType<PlanRow>().ToList();
@@ -859,6 +864,45 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                     .Select(r => r with { Name = r.Name + " (without food bonus)", Variant = "nofood" + r.Variant }));
             }
             return _rows[key] = rows;
+        }
+
+        // Each animal uses one family. One table per tier covers every
+        // alternative without taking a product across unrelated families.
+        private IReadOnlyList<PlanRow> HuntingRows(IReadOnlyDictionary<string, double> xp,
+            IReadOnlyDictionary<string, string> options, (string Option, string Id)[] traps)
+        {
+            var setup = new Dictionary<string, string>(options, StringComparer.Ordinal);
+            setup.Remove("compareTraps");
+            var families = traps.Where(t => !setup.ContainsKey(t.Option))
+                .GroupBy(t => t.Option, t => t.Id).Select(g => (g.Key, Ids: g.ToArray())).ToArray();
+            var seen = new HashSet<(string, string?, string?)>();
+            var result = new List<PlanRow>();
+            for (int i = 0; i == 0 || families.Any(f => f.Ids.Length > i); i++)
+            {
+                foreach (var (key, ids) in families)
+                    if (i < ids.Length) setup[key] = ids[i];
+                foreach (var row in Rows("hunting", xp, setup))
+                {
+                    string? trap = row.Hunt?.Trap;
+                    if (!seen.Add((row.RowId, row.Variant, trap))) continue;
+                    // Require a trap before the preservation roll. Charge
+                    // the expected consumption across all attempts per catch.
+                    var required = new Dictionary<string, double>(StringComparer.Ordinal);
+                    var costs = row.Costs;
+                    if (trap is not null)
+                    {
+                        required[trap] = 1;
+                        if (!costs.ContainsKey(trap)) costs = new Dictionary<string, double>(costs) { [trap] = 0 };
+                    }
+                    if (row.Hunt?.Bait is { } bait) required[bait] = 1;
+                    result.Add(row with
+                    {
+                        Costs = costs, RecipeInputs = required,
+                        Variant = trap is null ? row.Variant : $"trap:{trap}/{row.Variant}",
+                    });
+                }
+            }
+            return result;
         }
 
         /// <summary>

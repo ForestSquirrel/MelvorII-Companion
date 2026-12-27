@@ -239,7 +239,8 @@ internal sealed partial class WorldView
             var rows = actions.Rows(rates, world, k);
             // An excluded activity is still a valid selection. Keep the requested
             // names and let the other selected rows contribute to the count.
-            var choices = rates.Lists.Banned.Count == 0 ? rows : actions.Rows(rates.SavedRates, world, k);
+            var choices = rates.Lists.Banned.Count == 0 && !(k == "hunting" && rates.CompareTraps)
+                ? rows : actions.Rows(rates.SavedRates, world, k);
             info = ActionInfo(k, actions, choices, req.FromScratch);
             sources.Add(new Source(k, actions, rows));
         }

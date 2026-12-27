@@ -139,7 +139,7 @@ public partial class WorldViewTests
         var job = Wait(w, w.Start(new("sequence", Sequence: [Note("Keep this plan")])));
         Assert.True(job.Tracking);
         var before = w.Track();
-        foreach (var (key, value) in new[] { (SnareChoice, SeedBait), ("trap:bad", BetterSnare), ("trapless", "off"), ("unknown", "on") })
+        foreach (var (key, value) in new[] { (SnareChoice, SeedBait), ("trap:bad", BetterSnare), ("trapless", "off"), ("compareTraps", "off"), ("unknown", "on") })
         {
             var bad = new Dictionary<string, string> { [key] = value };
             Assert.Throws<InvalidOperationException>(() => w.Start(new("goal", "hunting", 99, Hunting: bad)));
@@ -298,5 +298,155 @@ public partial class WorldViewTests
             Assert.Equal(BasicSnare, choice.Rows(held, "hunting").Single(r => r.RowId == WildChicken).Hunt!.Trap);
             Assert.Same(choice.Rows(empty, "hunting"), choice.Rows(held, "hunting"));
         }
+    }
+
+    [GameDataFact]
+    public void Comparing_Hunting_traps_prices_each_family_once_and_leaves_observed_hunts_alone()
+    {
+        using var watch = SyntheticPlanner(out var planner, ListSave(99, new() { [BasicSnare] = 50 }));
+        var world = new CalcView(new Lookups(TestEnv.Data, TestEnv.Index), watch).Snapshot(watch.Current!);
+        var selected = new Dictionary<string, string> { ["compareTraps"] = "on", ["bait"] = "on" };
+        var compare = new WorldPlanRates(planner, new PlanRequestDto([])) { Hunting = selected };
+        var rows = compare.Rows(world, "hunting");
+        Assert.Same(rows, compare.Rows(world with { Bank = world.Bank.Add(BetterSnare, new Flow(20)) }, "hunting"));
+        Assert.Equal(rows.Count, rows.DistinctBy(r => (r.RowId, r.Variant)).Count());
+        var chickens = rows.Where(r => r.RowId == WildChicken).ToList();
+        var snares = Hunting.TrapsOfType(TestEnv.Data, SnareChoice[5..]);
+        Assert.Equal(snares.Select(t => t.Id), chickens.Select(r => r.Hunt!.Trap));
+        foreach (var row in chickens)
+        {
+            string trap = row.Hunt!.Trap!;
+            Assert.Equal(SeedBait, row.Hunt.Bait);
+            Assert.Equal(SeedBait, row.Guild!.Bait);
+            Assert.True(row.InputBill(trap, 1 / row.ActionsPerHour) >= 1);
+            var fixedTrap = new WorldPlanRates(planner, new PlanRequestDto([]))
+                { Hunting = new Dictionary<string, string> { [SnareChoice] = trap, ["bait"] = "on" } };
+            var expected = Assert.Single(fixedTrap.Rows(world, "hunting"), r => r.RowId == WildChicken);
+            Assert.Equal(expected.XpPerHour, row.XpPerHour);
+            Assert.Equal(expected.ActionsPerHour, row.ActionsPerHour);
+            Assert.Equal(expected.Costs, row.Costs);
+            Assert.Equal(expected.Gives, row.Gives);
+        }
+        PlanRow Chicken(string key, string value)
+        {
+            var rates = new WorldPlanRates(planner, new PlanRequestDto([]))
+                { Hunting = new Dictionary<string, string>(selected) { [key] = value } };
+            return Assert.Single(rates.Rows(world, "hunting"), r => r.RowId == WildChicken);
+        }
+        Assert.Equal(BetterSnare, Chicken(SnareChoice, BetterSnare).Hunt!.Trap);
+        Assert.True(Chicken("trapless", "on").Hunt!.Trapless);
+        var save = SaveFile.Parse(SaveFile.Decompress(FormatTests.SyntheticHunt(true, false, false, true)));
+        var hunt = Assert.IsType<HuntingActivity>(Observation.Of(save, world, compare, ["hunting"]).Hunt);
+        var observed = compare.ForObservation(Hunting.Entity, hunt);
+        var actual = Assert.Single(observed.Rows(world, "hunting"), r => r.RowId == WildChicken);
+        Assert.Equal(BasicSnare, actual.Hunt!.Trap);
+        Assert.Null(actual.Hunt.Bait);
+    }
+
+    [GameDataFact]
+    public void Comparing_Hunting_traps_respects_reserves_source_choices_and_exclusions()
+    {
+        const string dragon = "MelvorBase:DragonruneSnare";
+        using var watch = SyntheticPlanner(out _, ListSave(99, new() { [BasicSnare] = 100, [dragon] = 100 },
+            new HashSet<string> { dragon }));
+        var (w, _) = Setup(out _, source: watch);
+        var req = new WorldPlanRequestDto("actions", "hunting", Rows: [WildChicken], Count: 12, ProtectLocked: true,
+            Hunting: new Dictionary<string, string> { ["compareTraps"] = "on" });
+        WorldPlanResultDto Run(WorldPlanRequestDto request, string trap)
+        {
+            var result = Wait(w, w.Start(request));
+            Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+            var hunt = Assert.Single(result.Stretches, s => s.RowId == WildChicken);
+            Assert.Equal(12, hunt.Production!.Actions);
+            Assert.Equal(trap, Assert.Single(hunt.Production.Supplies).Item.Id);
+            if (result.Shopping is { Count: > 0 })
+                Assert.Contains(Assert.Single(result.Shopping).Item.Name, w.Track().Next);
+            else Assert.Contains(hunt.Name!, w.Track().Next);
+            return result;
+        }
+        var keep = Run(req, BasicSnare);
+        Assert.Empty(keep.Shopping ?? []);
+        var use = Run(req with { ProtectLocked = false }, dragon);
+        Assert.True(use.BestHours < keep.BestHours);
+        var buy = Run(req with { Sources = new Dictionary<string, string> { [dragon] = Planner.BuySource } }, dragon);
+        Assert.Equal(use.BestHours, buy.BestHours);
+        Assert.Equal(dragon, Assert.Single(buy.Shopping!).Item.Id);
+        Assert.Equal(keep.BestHours, Run(req with { ProtectLocked = false, Blacklist = [dragon] }, BasicSnare).BestHours);
+    }
+
+    [GameDataFact]
+    public void Comparing_Hunting_traps_keeps_a_ready_snare_for_one_catch_and_crafts_for_a_longer_order()
+    {
+        const string dragon = "MelvorBase:DragonruneSnare";
+        using var watch = SyntheticPlanner(out _, ListSave(99, new()
+        {
+            [BasicSnare] = 1000, ["MelvorBase:Stick"] = 1000,
+            ["MelvorBase:FortifiedString"] = 1000, ["MelvorBase:DragonruneBar"] = 1000,
+        }));
+        var (w, _) = Setup(out _, source: watch);
+        var req = new WorldPlanRequestDto("actions", "hunting", Rows: [WildChicken], Count: 100,
+            Hunting: new Dictionary<string, string> { ["compareTraps"] = "on" });
+        var shortRun = Wait(w, w.Start(req with { Count = 1 }));
+        Assert.Contains("Basic Snare", Assert.Single(shortRun.Stretches).Name);
+        var result = Wait(w, w.Start(req));
+        Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+        Assert.Equal(2, result.Stretches.Count);
+        var craft = result.Stretches[0];
+        var hunt = result.Stretches[1];
+        Assert.Equal(dragon, craft.RowId);
+        Assert.Equal(WildChicken, hunt.RowId);
+        Assert.Contains("Dragonrune Snare", w.Track().Next);
+        var need = Assert.Single(hunt.Production!.Supplies);
+        Assert.Equal(dragon, need.Item.Id);
+        Assert.Equal(Math.Ceiling(need.Quantity), craft.Production!.Actions);
+        Assert.Equal(2 * craft.Production.Actions, Assert.Single(craft.Production.Supplies, s => s.Item.Id == "MelvorBase:Stick").Quantity);
+        var basic = Wait(w, w.Start(req with { Hunting = null }));
+        var fixedTrap = Wait(w, w.Start(req with { Hunting = new Dictionary<string, string> { [SnareChoice] = dragon } }));
+        Assert.Equal(fixedTrap.BestHours, result.BestHours);
+        Assert.True(result.BestHours < basic.BestHours);
+    }
+
+    [GameDataFact]
+    public void Following_reprices_trap_alternatives_as_unreserved_stock_changes()
+    {
+        const string dragon = "MelvorBase:DragonruneSnare";
+        var character = Guid.NewGuid();
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int minute, int available)
+        {
+            var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
+            File.WriteAllBytes(path, ListSave(99, new() { [BasicSnare] = 100, [dragon] = 100 + available },
+                new HashSet<string> { dragon }, character, time));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 0);
+            var (w, _) = Setup(out _, source: watch);
+            var selected = new Dictionary<string, string> { ["compareTraps"] = "on" };
+            var job = w.Start(new("actions", "hunting", Rows: [WildChicken], Count: 12, Hunting: selected, ProtectLocked: true));
+            selected.Clear();
+            var plan = Wait(w, job);
+            Assert.True(plan.Tracking && plan.Reached, plan.OutOfReach);
+            Assert.Contains("Basic Snare", w.Track().Next);
+            WorldTrackDto After(int minute, int available)
+            {
+                Load(minute, available);
+                Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == minute, TimeSpan.FromSeconds(15)));
+                var track = w.Track();
+                Assert.Equal(100, track.ReservedBank![dragon]);
+                return track;
+            }
+            var stocked = After(1, 25);
+            Assert.Contains("Dragonrune Snare", stocked.Next);
+            Assert.True(stocked.PlanHours < plan.BestHours);
+            var used = After(2, 0);
+            Assert.Contains("Basic Snare", used.Next);
+            Assert.Equal(plan.BestHours, used.PlanHours);
+        }
+        finally { File.Delete(path); }
     }
 }
