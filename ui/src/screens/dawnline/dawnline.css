@@ -1,6 +1,5 @@
 /* Automatic palette: built from the app tokens, so the default blue and any future theme work with no extra CSS. */
 .dawnline {
-  --bar-pixel: 3;
   --bar-scene: hills;
   --bar-done-1: color-mix(in srgb, var(--accent) 55%, var(--bg));
   --bar-done-2: color-mix(in srgb, var(--accent) 75%, var(--text));

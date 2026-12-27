@@ -12,12 +12,25 @@ export class HorizonBar {
     this.ro = new ResizeObserver(() => this.refresh()); this.ro.observe(canvas);
     this.mo = new MutationObserver(() => this.refresh());
     for (const el of new Set([document.documentElement, canvas.closest('[data-theme]')])) if (el) this.mo.observe(el, { attributes: true, attributeFilter: ['data-theme'] });
-    this.refresh();
+    // Moving to a different display can change the pixel ratio without
+    // changing the canvas's size in CSS pixels.
+    this.watchScale = () => {
+      this.scaleQuery = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      this.scaleQuery.addEventListener('change', this.watchScale, { once: true });
+      this.refresh();
+    };
+    this.watchScale();
   }
-  destroy() { this.ro.disconnect(); this.mo.disconnect(); }
+  destroy() {
+    this.ro.disconnect();
+    this.mo.disconnect();
+    this.scaleQuery.removeEventListener('change', this.watchScale);
+  }
 
   /* Re-read colors and repaint the scenery. Runs by itself on resize and on theme change. */
   refresh() {
+    const { width: w, height: h } = this.c.getBoundingClientRect();
+    if (!w || !h) return;
     const cs = getComputedStyle(this.c), probe = document.createElement('span'), one = document.createElement('canvas');
     one.width = one.height = 1; const o = one.getContext('2d', { willReadFrequently: true });
     probe.style.display = 'none'; this.c.parentElement?.append(probe);
@@ -30,12 +43,27 @@ export class HorizonBar {
     probe.remove();
     const sc = cs.getPropertyValue('--bar-scene').trim(); this.kind = HorizonBar.KIT[sc] ? sc : 'hills';
     this.font = cs.fontFamily; this.radius = Math.min(12, parseFloat(cs.getPropertyValue('--radius')) || 0);
-    this.px = +cs.getPropertyValue('--bar-pixel') || 0;           // e.g. --bar-pixel: 3 for chunky pixel scenery
-    const d = this.d = Math.min(devicePixelRatio || 1, 2), w = this.w = this.c.clientWidth || 600, h = this.h = this.c.clientHeight || 300;
-    this.c.width = w * d; this.c.height = h * d;
-    const z = this.z = this.px ? 1 / (h < 40 ? 1 : Math.min(this.px, h / 40)) : d;
-    const make = done => { const c = document.createElement('canvas'); c.width = Math.ceil(w * z); c.height = Math.ceil(h * z); if (done !== null) { const g = c.getContext('2d'); g.scale(z, z); this.scene(g, w, h, done); } return c; };
+    this.w = w;
+    this.h = h;
+    this.ratio = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(w * this.ratio));
+    const height = Math.max(1, Math.round(h * this.ratio));
+    this.scaleX = width / w;
+    this.scaleY = height / h;
+    // Paint both landscapes at the exact backing resolution of the overlay.
+    const make = done => {
+      const layer = document.createElement('canvas');
+      layer.width = width;
+      layer.height = height;
+      if (done !== null) {
+        const g = layer.getContext('2d');
+        g.scale(this.scaleX, this.scaleY);
+        this.scene(g, w, h, done);
+      }
+      return layer;
+    };
     this.night = make(false); this.day = make(true); this.mix = make(null);
+    this.mixBoundary = undefined;
     this.invalidate();
   }
   static css(c, a = 1) { return `rgba(${c.map(Math.round)},${a})`; }
@@ -238,8 +266,10 @@ export class HorizonBar {
 
   /* ---------- Frame ---------- */
   draw(now) {
-    const dt = Math.min(.2, Math.max(0, now - this.t)); this.t = now; const s = this.s; if (!s) return;
-    const g = this.g, { w, h, d, C, z } = this, css = HorizonBar.css, [headType, motion] = HorizonBar.KIT[this.kind], k = Math.max(.3, Math.min(1.1, h / 360)), big = h >= 200, thin = h < 40, ease = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+    // Some WebViews report a new scale before delivering a resize event.
+    if (this.ratio !== (window.devicePixelRatio || 1)) this.refresh();
+    const dt = Math.min(.2, Math.max(0, now - this.t)); this.t = now; const s = this.s; if (!s || !this.mix) return;
+    const g = this.g, { w, h, C } = this, css = HorizonBar.css, [headType, motion] = HorizonBar.KIT[this.kind], k = Math.max(.3, Math.min(1.1, h / 360)), big = h >= 200, thin = h < 40, ease = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
     const T = this.still ? 99 : Math.max(0, now - this.t0), known = s.trail.concat(s.plan.slice(1)).map(i => this.m.get(i)), cur = this.m.get(s.trail[s.trail.length - 1]), done = cur.x >= s.goalX;
     const nxt = this.m.get(s.plan[1]);
     const glide = nxt && s.interval && !this.still ? Math.min(.85, Math.max(0, T - 2) / s.interval) : 0;
@@ -251,9 +281,33 @@ export class HorizonBar {
     const mx = this.X(this.pos), my = this.Y(this.y), edge = Math.min(s.goalX, this.pos + s.horizon), ex = this.X(edge);
 
     if (this.still) now = 0;
-    const m = this.mix.getContext('2d'); m.setTransform(1, 0, 0, 1, 0, 0); m.globalCompositeOperation = 'copy'; m.drawImage(this.day, 0, 0); m.globalCompositeOperation = 'destination-in';
-    if (!done || this.p < .985) { const fillX = this.X(cur.x); const q = m.createLinearGradient((fillX - h * .06) * z, 0, (fillX + h * .22) * z, 0); q.addColorStop(0, '#000'); q.addColorStop(1, '#0000'); m.fillStyle = q; m.fillRect(0, 0, w * z + 1, h * z + 1); }
-    g.setTransform(d, 0, 0, d, 0, 0); g.imageSmoothingEnabled = !this.px; g.drawImage(this.night, 0, 0, this.night.width / z, this.night.height / z); g.drawImage(this.mix, 0, 0, this.mix.width / z, this.mix.height / z); g.lineCap = g.lineJoin = 'round';
+    // The full-resolution background only changes when the boundary moves.
+    const boundary = done && this.p >= .985 ? null : Math.round(this.X(cur.x) * this.scaleX);
+    if (boundary !== this.mixBoundary) {
+      const m = this.mix.getContext('2d');
+      m.globalCompositeOperation = 'copy';
+      m.drawImage(this.day, 0, 0);
+      if (boundary !== null) {
+        const fade = h * this.scaleX;
+        const mask = m.createLinearGradient(boundary - fade * .06, 0, boundary + fade * .22, 0);
+        mask.addColorStop(0, '#000');
+        mask.addColorStop(1, '#0000');
+        m.globalCompositeOperation = 'destination-in';
+        m.fillStyle = mask;
+        m.fillRect(0, 0, this.mix.width, this.mix.height);
+        m.globalCompositeOperation = 'destination-over';
+        m.drawImage(this.night, 0, 0);
+      }
+      this.mixBoundary = boundary;
+    }
+    // Resizing clears a canvas. Keep the last frame visible until the
+    // replacement is ready, including during a continuous window resize.
+    if (this.c.width !== this.mix.width) this.c.width = this.mix.width;
+    if (this.c.height !== this.mix.height) this.c.height = this.mix.height;
+    g.resetTransform();
+    g.drawImage(this.mix, 0, 0);
+    g.scale(this.scaleX, this.scaleY);
+    g.lineCap = g.lineJoin = 'round';
 
     // particles, using the same motions as the topbar scene
     if (!thin && motion !== 'none') for (let i = 0; i < Math.min(70, w / h * (big ? 16 : 7)); i++) {
