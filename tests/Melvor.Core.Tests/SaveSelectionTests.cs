@@ -110,22 +110,29 @@ public sealed class SaveWatcherTests : IDisposable
     {
         string path = Path.Combine(_dir, "save_aaa.sav");
         File.WriteAllBytes(path, FormatTests.SyntheticSave("Alice"));
-        using var w = new SaveWatcher(() => path, TimeSpan.FromHours(1)); // we poll by hand
-        SpinWait.SpinUntil(() => w.Current is not null, TimeSpan.FromSeconds(5));
-        Assert.Equal("Alice", w.Current!.Header.CharacterName);
+        File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch); // ensure the replacement has a different timestamp
+        using var w = new SaveWatcher(() => path);
+        w.Poll();
+        Assert.Null(w.Error);
+        Assert.Equal("Alice", w.Current?.Header.CharacterName);
 
         File.Delete(path); // mid-replace
         w.Poll();
         w.Poll();
         Assert.Null(w.Error);
-        Assert.Equal("Alice", w.Current!.Header.CharacterName);
+        Assert.Equal("Alice", w.Current?.Header.CharacterName);
 
         File.WriteAllBytes(path, FormatTests.SyntheticSave("Alice")); // swapped in again
         w.Poll();
         Assert.Null(w.Error);
 
-        File.Delete(path); // now gone for good
-        for (int i = 0; i < SaveWatcher.FailuresBeforeError; i++) w.Poll();
+        File.Delete(path); // the successful replacement must have reset the failure count
+        for (int i = 1; i < SaveWatcher.FailuresBeforeError; i++)
+        {
+            w.Poll();
+            Assert.Null(w.Error);
+        }
+        w.Poll();
         Assert.NotNull(w.Error);
     }
 
