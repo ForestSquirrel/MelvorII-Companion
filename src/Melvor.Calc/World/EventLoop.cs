@@ -464,7 +464,8 @@ public static class EventLoop
                 training = new(O.HorizonHours - T, Value(S.Bank, drop.Item) - surplus, use, minimum - surplus);
             }
             var stream = SupplyingTheft ? Rolls.SupplyStream() : Rolls;
-            return stream.Roll(row.EnemyId ?? row.RowId, drop, row.ActionsPerHour, window, gap, cost, O.WholeActions, _phase, training);
+            var promotion = SkillingLoot is null ? O.GuildProgress?.CombatItemRank(S, drop.Item) : null;
+            return stream.Roll(row.EnemyId ?? row.RowId, drop, row.ActionsPerHour, window, gap, cost, O.WholeActions, _phase, training, promotion);
         }
 
         // A fork can ask to branch just before the next decision. Keep the opportunity open
@@ -1486,8 +1487,21 @@ public static class EventLoop
         // action. Use one boundary for the supplier and the activity.
         private (double Hours, string Name)? NextGuild(string entity, PlanRow row)
         {
-            if (row.EnemyId is not null) return null;
             (double Hours, string Name)? next = null;
+            if (row.EnemyId is not null)
+            {
+                if (O.GuildProgress is not { } combat) return null;
+                foreach (var (item, rate) in row.Gives)
+                {
+                    if (!(rate > 0) || Rolls is not null && item == Loot?.Item ||
+                        combat.CombatItemRank(S, item) is not { } earned) continue;
+                    double at = _training && Loot is null
+                        ? Until(earned.Left, rate, row.ActionsPerHour, WholeTiming, PhaseFor(row))
+                        : AfterAction(row, earned.Left / rate);
+                    if (next is null || at < next.Value.Hours) next = (at, earned.Rank);
+                }
+                return next;
+            }
             if (_guild is not null && row.Skill is null && _guild.Hours(S, row) is var work and > 0)
                 next = (Until(work, 1, row.ActionsPerHour, Timing(row), PhaseFor(row)), _guild.Name);
             if (O.GuildProgress?.Next(S, entity, row, Loot is not null) is { } rank)
@@ -1929,7 +1943,13 @@ public static class EventLoop
                 int level = Level(xp);
                 if (level < ExperienceTable.SkillCap && ExperienceTable.XpForLevel(level + 1) is var edge && edge - xp <= 1e-9 * edge)
                 {
+                    var before = S;
                     S = S with { Xp = S.Xp.SetItem(entity, new Flow(edge, 0)) };
+                    if (Row?.EnemyId is not null && O.GuildProgress is { } combat)
+                    {
+                        S = combat.CombatLevels(before, S);
+                        RecordCombatRanks(before, T, combat);
+                    }
                     _rows = OwnRows();
                     Row = ResolveAny(Row);
                     continue;
@@ -1960,12 +1980,13 @@ public static class EventLoop
                         ? Until(gap, rate, aph, timing, _phase) : XpHours(r, skill, gap, rate);
                     if (level < ExperienceTable.SkillCap && r.XpPerHour > 0 && !(entity == CombatEngine.SlayerEntity && r.Slayer.Count > 0))
                         due.Add((UntilXp(entity, ExperienceTable.XpForLevel(level + 1) - xp, r.XpPerHour), new LevelUp(entity, level + 1, [])));
-                    if ((r.Training is not null || WorldCombat.DropOf(RowKey) is not null) && r.XpTo is { } others)
+                    bool sideLevels = r.Training is not null || WorldCombat.DropOf(RowKey) is not null;
+                    if ((sideLevels || r.EnemyId is not null && O.GuildProgress is not null) && r.XpTo is { } others)
                         foreach (var (skill, rate) in others)
                         {
                             if (!(rate > 0) || skill == entity || (skill == CombatEngine.SlayerEntity && r.Slayer.Count > 0)) continue;
                             double other = Value(S.Xp, skill);
-                            int next = Level(other) + 1;
+                            int next = sideLevels ? Level(other) + 1 : O.GuildProgress!.NextCombatLevel(S, skill, r) ?? int.MaxValue;
                             if (next <= ExperienceTable.SkillCap)
                                 due.Add((UntilXp(skill, ExperienceTable.XpForLevel(next) - other, rate), new LevelUp(skill, next, [])));
                         }
@@ -2058,6 +2079,8 @@ public static class EventLoop
                     _batch = Roll(window);
                     if (_batch is { Reached: true } paid)
                         due.Add((paid.Hours, _gather is not null ? new StockReached(Loot.Item) : new GoalReached(Goal.Name)));
+                    else if (_batch is { Rank: { } rank } ranked)
+                        due.Add((ranked.Hours, new GuildWorkDone(Row!.RowId, rank)));
                     else if (due.Count == 0 && double.IsFinite(window))
                         return new Step(window, [], true, short0, view);
                 }
@@ -2118,21 +2141,27 @@ public static class EventLoop
             (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, actions, Goal, Counter,
                 row is null ? Entity! : RowEntity, _isFree, _timingOnly ? null : _stretches, SkillKey, _session.Online, T, _gather?.Target, O.Slayer?.Sample ?? 0,
                 paid, SharedStats, CombatOdds, _order?.Action.Id ?? _guild?.Id, _gather?.Item, kills);
-            if (row is not null && actions > 0)
+            if (row?.EnemyId is not null && O.GuildProgress is { } combat)
+            {
+                double lootHours = row.ActionsPerHour > 0 ? (kills ?? actions) / row.ActionsPerHour : hours;
+                S = combat.CombatItems(combat.CombatLevels(before, S), row, lootHours, paid);
+                RecordCombatRanks(before, T + hours, combat);
+            }
+            else if (row is not null && actions > 0)
             {
                 double working = row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours;
                 string entity = RowEntity;
                 var order = RowKey == SkillKey ? _guild : null;
-                if (O.GuildProgress is { } progress && row.EnemyId is null && progress.Tracks(S, entity))
+                if (O.GuildProgress is { } progress && progress.Tracks(S, entity))
                 {
                     S = progress.Credit(before, S, entity, row, working, paid);
                     if (S.Guild[entity].RankMin is { } rank && rank != before.Guild[entity].RankMin)
-                        EarnRank(entity, "guild:" + rank, progress.Name(rank));
+                        EarnRank(entity, "guild:" + rank, progress.Name(rank), T + hours);
                 }
                 else if (order is not null)
                 {
                     S = order.Refresh(order.Credit(S, row, working));
-                    if (order.Earned(S)) EarnRank(entity, order.Id, order.Name);
+                    if (order.Earned(S)) EarnRank(entity, order.Id, order.Name, T + hours);
                 }
                 if (order?.Earned(S) == true)
                 {
@@ -2142,18 +2171,27 @@ public static class EventLoop
                 }
             }
 
-            // A qualifying action earns the rank even if the XP goal ends
-            // the plan before the next decision.
-            void EarnRank(string skill, string id, string name)
-            {
-                var earned = new ActionTaken(id, name + " (Mastery Guild)", 0) { GuildSkill = skill };
-                _events.Add(new TimedEvent(T + hours, earned, ImmutableHashSet.Create(WorldInput.Guild)));
-                _foodPrices = [];
-            }
             if (row is null && hours > 0 && !_timingOnly && !_session.Capped && _waiting is { } wait)
                 _stretches[^1] = _stretches[^1] with { Name = O.Passive!.WaitFor(wait.Item), SupplyItem = wait.Item };
             if (row is not null) _phase = NextPhase(_phase, hours * row.ActionsPerHour);
             T += hours;
+        }
+
+        // A qualifying action earns the rank even if the XP goal ends
+        // the plan before the next decision.
+        private void EarnRank(string skill, string id, string name, double at)
+        {
+            var earned = new ActionTaken(id, name + " (Mastery Guild)", 0) { GuildSkill = skill };
+            _events.Add(new TimedEvent(at, earned, ImmutableHashSet.Create(WorldInput.Guild)));
+            _foodPrices = [];
+        }
+
+        private void RecordCombatRanks(WorldSnapshot before, double at, GuildProgress progress)
+        {
+            if (S.Guild == before.Guild) return;
+            foreach (var (_, skill) in WorldCombat.Skills)
+                if (S.Guild.GetValueOrDefault(skill)?.RankMin is { } rank && rank != before.Guild.GetValueOrDefault(skill)?.RankMin)
+                    EarnRank(skill, "guild:" + rank, progress.Name(rank), at);
         }
 
         // A fixed kill count can include supplies that the first attack
@@ -2290,9 +2328,16 @@ public static class EventLoop
                             foreach (var l in _lanes.Values) S = l.Delay(S, by);
                     }
                     double counter = Counter;
+                    var before = S;
                     WorldSnapshot s2;
                     (s2, _session, counter, touched, done) = Handle(e, S, _session, counter, Goal, entity, O, T);
                     S = s2;
+                    if (running && Row?.EnemyId is not null && before.Xp != S.Xp && O.GuildProgress is { } combat)
+                    {
+                        // Level and goal events can snap XP up by a rounding sliver.
+                        S = combat.CombatLevels(before, S);
+                        RecordCombatRanks(before, T, combat);
+                    }
                     Counter = counter;
                 }
                 if (e is StockReached stock && _gather is { } batchGoal)
@@ -2346,7 +2391,13 @@ public static class EventLoop
                 } : e is DetourEnds buy && paid > 0 ? buy with { GoldSpent = paid } : e;
                 if (e is SlayerCompleted finished)
                 {
+                    var before = S;
                     (S, ev) = WorldSlayer.Complete(S, Start, finished, O.Slayer, fightArea, (Goal as SlayerGoal)?.Master, SharedStats);
+                    if (O.GuildProgress is { } progress)
+                    {
+                        S = progress.Assignment(before, S, finished.Master);
+                        RecordCombatRanks(before, T, progress);
+                    }
                     if (ev is SlayerCompleted { AutoSelected: true, Next.EnemyId: { } selected })
                         fightArea = O.Slayer!.Pools[finished.Master].First(selected)?.Area;
                     touched = ImmutableHashSet.Create(WorldInput.SlayerTasks, WorldInput.Statistics, WorldInput.Xp, WorldInput.Currencies);

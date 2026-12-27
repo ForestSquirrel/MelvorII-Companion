@@ -82,25 +82,24 @@ internal static class WorldSlayer
             _ => double.PositiveInfinity,
         };
         bool coins = goal is SlayerGoal { Measure: SlayerMeasure.Coins };
-        int level = 0;
+        double levelGap = double.PositiveInfinity;
         // A Slayer level can unlock new gear during training for a different
         // combat skill. Only completed kills pay that XP, including double credit.
-        if (goal is WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } || row.Training is not null)
-        {
-            int current = ExperienceTable.SkillLevel(SlayerGoal.Experience(w));
-            if (current < ExperienceTable.SkillCap && ExperienceTable.XpForLevel(current + 1) - SlayerGoal.Experience(w) is var edge && edge > 0 && (edge < gap || edge == gap && goal is CombatLevelSet))
-            {
-                level = current + 1;
-                gap = edge;
-            }
-        }
+        // On other goals watch for Guild levels, even while counting coins.
+        int level = goal is WorldGoal.Xp { Skill: CombatEngine.SlayerEntity } || row.Training is not null
+            ? ExperienceTable.SkillLevel(SlayerGoal.Experience(w)) + 1
+            : options.GuildProgress?.NextCombatLevel(w, CombatEngine.SlayerEntity) ?? 0;
+        if (level is > 0 and <= ExperienceTable.SkillCap &&
+            ExperienceTable.XpForLevel(level) - SlayerGoal.Experience(w) is var edge && edge > 0 &&
+            (coins || edge < gap || edge == gap && goal is CombatLevelSet))
+            levelGap = edge;
         int kills;
         var remaining = active.Select(r => w.SlayerTasks[r.Master].Length - w.SlayerTasks[r.Master].Progress).ToArray();
         if (active.All(r => r.DoubleChance is 0 or 1))
         {
             // With fixed progress the whole interval has a closed form, independent of the task length.
             kills = int.MaxValue;
-            double perKill = 0;
+            double perKill = 0, xpPerKill = 0;
             for (int i = 0; i < active.Length; ++i)
             {
                 var r = active[i];
@@ -108,10 +107,13 @@ internal static class WorldSlayer
                 if (finalXp is not null) finalXp[i] = points * r.Xp;
                 kills = Math.Min(kills, (remaining[i] + points - 1) / points);
                 perKill += points * (coins ? r.Coins : r.Xp);
+                xpPerKill += points * r.Xp;
             }
             kills = UntilTarget(kills, gap, perKill);
+            kills = UntilTarget(kills, levelGap, xpPerKill);
             for (int i = 0; i < active.Length; ++i) remaining[i] -= kills * (active[i].DoubleChance == 1 ? 2 : 1);
             gap -= kills * perKill;
+            levelGap -= kills * xpPerKill;
         }
         else
         {
@@ -127,8 +129,9 @@ internal static class WorldSlayer
                     if (finalXp is not null) finalXp[i] = points * r.Xp;
                     remaining[i] -= points;
                     gap -= points * (coins ? r.Coins : r.Xp);
+                    levelGap -= points * r.Xp;
                 }
-            } while (gap > 1e-9 && remaining.All(n => n > 0));
+            } while (gap > 1e-9 && levelGap > 1e-9 && remaining.All(n => n > 0));
         }
 
         double hours = (kills - (options.WholeActions || goal.TrainsCombat ? phase : Carry(w, enemy))) / row.ActionsPerHour;
@@ -140,8 +143,9 @@ internal static class WorldSlayer
                 { HandlerIndex = i, LaterXp = laterXp }));
             laterXp += finalXp?[i] ?? 0;
         }
-        if (gap <= 1e-9) due.Add((hours, level > 0 ? new LevelUp(CombatEngine.SlayerEntity, level, [])
-            : goal is CombatLevelSet ? new TrainingTargetReached(CombatEngine.SlayerEntity) : new GoalReached(goal.Name)));
+        if (levelGap <= 1e-9) due.Add((hours, new LevelUp(CombatEngine.SlayerEntity, level, [])));
+        if (gap <= 1e-9 && (coins || levelGap > 1e-9))
+            due.Add((hours, goal is CombatLevelSet ? new TrainingTargetReached(CombatEngine.SlayerEntity) : new GoalReached(goal.Name)));
         return hours;
     }
 

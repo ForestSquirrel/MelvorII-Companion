@@ -1850,6 +1850,14 @@ expected yields, except where the plan has rolled a particular item.
 In that case only the simulated drop counts toward item and sale value
 tasks. Agility counts a course once per lap, regardless of path.
 
+Fights also count combat skill levels, Prayer loot and completed
+Slayer assignments. This includes training and fighting for supplies.
+A rolled drop credits the full stack on the kill that pays it,
+including any excess. Side loot uses its expected quantity. Spending
+the drops later leaves the lifetime count intact. The earning event
+can split one fight into two stretches. Following recognises the
+planned rank from the next save.
+
 A lifetime item requirement can open another selected recipe between
 levels. For example, a Herblore level plan can switch potion tiers
 on the batch that earns the required number of bottles. The supply

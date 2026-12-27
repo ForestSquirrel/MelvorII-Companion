@@ -381,7 +381,7 @@ public sealed record LoopOptions
     internal bool StockFirst { get; init; }
     /// <summary>Gather through an incidental promotion. Its bonuses still begin at the earning action.</summary>
     internal bool GatherPastRank { get; init; }
-    /// <summary>Credit ordinary skilling activities toward the player's Guild tasks.</summary>
+    /// <summary>Credit activities and combat toward the player's Guild tasks.</summary>
     public GuildProgress? GuildProgress { get; init; }
     /// <summary>One sample of future assignments. Absent for plans that only credit known tasks.</summary>
     public SlayerDraws? Slayer { get; init; }

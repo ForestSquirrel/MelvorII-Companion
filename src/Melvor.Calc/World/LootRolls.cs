@@ -23,6 +23,7 @@ internal sealed record LootRolls(int Sample = -1, int Count = 1, long Cursor = 0
 
     internal sealed record Batch(double Hours, double Quantity, bool Reached, LootRolls Next)
     {
+        internal string? Rank { get; init; }
         private IReadOnlyDictionary<string, double>? Extra { get; init; }
 
         internal double Amount(string item, double expected) =>
@@ -80,7 +81,8 @@ internal sealed record LootRolls(int Sample = -1, int Count = 1, long Cursor = 0
     /// Keep the entire last stack.
     /// </summary>
     internal Batch Roll(string source, StackDistribution drop, double actionsPerHour, double hours, double needed,
-        double costPerAction, bool wholeActions, double actionPhase, Window? training = null)
+        double costPerAction, bool wholeActions, double actionPhase, Window? training = null,
+        (double Left, string Rank)? promotion = null)
     {
         double phase = wholeActions ? actionPhase : source == Source ? Phase : 0;
         bool continuing = source == Source && drop.SameStacks(Drop);
@@ -96,10 +98,14 @@ internal sealed record LootRolls(int Sample = -1, int Count = 1, long Cursor = 0
         // With fractional rates, costs from the earlier part of an action have already been spent.
         if (!wholeActions) needed -= phase * costPerAction;
         bool reached = false;
+        // A rank counts gross loot, including stacks spent on the way.
+        // Keep the draw for the original request when splitting a sampled run.
+        double untilRank = promotion?.Left ?? double.PositiveInfinity;
         if (drop.Certain)
         {
             double net = drop.Max - costPerAction;
             double target = net > 0 ? Math.Max(1, Math.Ceiling(needed / net - 1e-10)) : double.PositiveInfinity;
+            cap = Math.Min(cap, Math.Max(1, Math.Ceiling(untilRank / drop.Max - 1e-10)));
             reached = double.IsFinite(target) && target <= cap;
             actions = Math.Min(cap, target);
             paid = actions * drop.Max;
@@ -144,7 +150,7 @@ internal sealed record LootRolls(int Sample = -1, int Count = 1, long Cursor = 0
                     // For a very large request, sample a block far from the final action using its
                     // normal approximation. Leave at least eight standard deviations of headroom
                     // and resolve the finish with the discrete table. A short wait stays exact.
-                    double gap = needed + costPerAction * actions - paid;
+                    double gap = Math.Min(needed + costPerAction * actions, untilRank) - paid;
                     double block = Math.Min(cap - actions, Math.Floor(gap / (2 * drop.Mean)));
                     if (double.IsFinite(block) && block * drop.Chance >= 4096 &&
                         block * drop.Mean + 8 * Math.Sqrt(block * drop.Variance) < gap)
@@ -168,17 +174,19 @@ internal sealed record LootRolls(int Sample = -1, int Count = 1, long Cursor = 0
                 paid += history is not null && index < history.Length ? history[index++].Stack
                     : drop.FixedStack ? drop.Max : drop.Stack(NextDraw());
                 if (paid - costPerAction * actions >= needed - 1e-9) { reached = true; break; }
+                if (paid >= untilRank - 1e-9) break;
             }
             if (actions >= stop) reached = true;
         }
 
-        double elapsed = reached ? (actions - phase) / actionsPerHour : hours;
-        double remainder = reached || wholeActions ? 0 : phase + elapsed * actionsPerHour - actions;
+        bool promoted = !reached && promotion.HasValue && paid >= untilRank - 1e-9;
+        double elapsed = reached || promoted ? (actions - phase) / actionsPerHour : hours;
+        double remainder = reached || promoted || wholeActions ? 0 : phase + elapsed * actionsPerHour - actions;
         var next = this with
         {
             Cursor = cursor, Source = source, Drop = drop, UntilHit = untilHit, Phase = Math.Max(0, remainder), Approximate = approximate,
             History = history, HistoryChance = historyChance, HitIndex = index,
         };
-        return new Batch(elapsed, paid, reached, next);
+        return new Batch(elapsed, paid, reached, next) { Rank = promoted ? promotion?.Rank : null };
     }
 }

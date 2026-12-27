@@ -465,4 +465,52 @@ public partial class WorldViewTests
         Assert.Null(free.CombatStock);
         Assert.Equal(free.CombatTiming, w.Track().CombatTiming);
     }
+
+    [GameDataFact]
+    public void Following_recognises_a_combat_loot_promotion_even_after_the_bones_were_spent()
+    {
+        const string bone = "MelvorBase:Bone";
+        var character = Guid.NewGuid();
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int minute, int looted)
+        {
+            var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
+            var combat = new Dictionary<string, byte[]>
+            {
+                ["Equipment"] = SavedBow(),
+                ["Player"] = FormatTests.Region(w => { w.Write(4); w.Write(920); }),
+                ["Statistics"] = FormatTests.CombatStatistics(new Dictionary<string, double> { [bone] = looted },
+                    new Dictionary<string, IReadOnlyDictionary<string, double>>()),
+            };
+            File.WriteAllBytes(path, ListSave(92, new(), character: character, timestamp: time, combat: combat));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 1249);
+            var (w, _) = Setup(out _, source: watch);
+            var result = Wait(w, w.Start(new("drops", Item: bone, Quantity: 17)));
+            Assert.True(result.Tracking && result.Reached, result.OutOfReach);
+            Assert.Equal(3, result.Stretches.Count);
+            Assert.Equal(1, result.Stretches[0].Loot!.Kills, 8);
+            var promotion = result.Stretches[1];
+            Assert.Contains("Rank earned · Apprentice Prayer", promotion.Name);
+            Assert.Equal(promotion.From, promotion.To);
+            Assert.Equal(result.Stretches[0].To, promotion.From);
+            Assert.Equal(16, result.Stretches[2].Loot!.Kills, 8);
+            Assert.Null(result.CombatTiming);
+            Load(1, 1250);
+            var after = GroupReport(w, 1);
+            Assert.Equal(1, after.DropsDone);
+            Assert.Contains(after.Interrupts, i => i.Kind == "Milestone" && i.What.Contains("Apprentice Prayer"));
+            Assert.DoesNotContain(after.Interrupts, i => i.Kind == "Deviation" && i.What.Contains("guild"));
+            Assert.Equal(16, after.CombatTiming!.Drop!.Quantity);
+            Load(2, 1266);
+            Assert.Equal("complete", GroupReport(w, 2).Status);
+        }
+        finally { File.Delete(path); }
+    }
 }

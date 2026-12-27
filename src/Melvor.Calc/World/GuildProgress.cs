@@ -7,7 +7,7 @@ namespace Melvor.Calc.World;
 
 /// <summary>Guild events for ordinary activities, including work done as a supplier.
 /// Compiled from the same definitions as the Guild task picker. One instance per search.</summary>
-public sealed class GuildProgress
+public sealed partial class GuildProgress
 {
     public sealed record Rule(string Entity, GuildWork Work, IReadOnlySet<string>? Rows, int Points);
 
@@ -24,11 +24,16 @@ public sealed class GuildProgress
     {
         _data = data;
         _inputs = new(data);
-        _bySkill = rules.Where(r => r.Work.Counter is not null ||
+        var groups = rules.ToLookup(r => WorldCombat.IsTraining(r.Work.Key));
+        _bySkill = groups[false].Where(r => r.Work.Counter is not null ||
                 r.Work.Measure is GuildMeasure.Action or GuildMeasure.ItemGained or GuildMeasure.Level or
                     GuildMeasure.Technique or GuildMeasure.Techniques)
             .GroupBy(r => r.Entity).ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
-        _ranks = _bySkill.Keys.ToDictionary(k => k, k => MasteryGuild.OrderedRanks(data, k), StringComparer.Ordinal);
+        _combatLevels = Conditions(groups[true], GuildMeasure.Level);
+        _combatItems = Conditions(groups[true], GuildMeasure.CombatLoot);
+        _assignments = Conditions(groups[true], GuildMeasure.Assignments);
+        _ranks = _bySkill.Keys.Concat(groups[true].Select(r => r.Entity)).Distinct()
+            .ToDictionary(k => k, k => MasteryGuild.OrderedRanks(data, k), StringComparer.Ordinal);
     }
 
     private Rule[] Rules(string entity, PlanRow row) =>
@@ -41,21 +46,23 @@ public sealed class GuildProgress
         PlanRow row, IReadOnlyList<PlanRow> choices) =>
         Tracks(w, entity) ? _inputs.NextRecipe(w, entity, row, choices) : null;
 
+    private (int Need, string Name)? NextRank(WorldSnapshot w, string entity)
+    {
+        if (!w.Guild.TryGetValue(entity, out var standing) || !_ranks.TryGetValue(entity, out var ranks)) return null;
+        foreach (var rank in ranks)
+        {
+            int need = MasteryGuild.PointsForRank(_data, rank.Id, standing.TotalPoints) - (int)standing.Points.Min;
+            if (need > 0) return (need, rank.DisplayName ?? rank.Id);
+        }
+        return null;
+    }
+
     // Only interrupt an activity for a new rank. Levels and technique changes
     // have their own events. A sampled drop must actually arrive before it counts.
     internal (double Hours, string Rank)? Next(WorldSnapshot w, string entity, PlanRow row, bool rolled)
     {
-        if (!Tracks(w, entity) || !_ranks.TryGetValue(entity, out var ranks)) return null;
-        var standing = w.Guild[entity];
-        int total = standing.TotalPoints;
-        string? next = null;
-        int need = 0;
-        foreach (var rank in ranks)
-        {
-            need = MasteryGuild.PointsForRank(_data, rank.Id, total) - (int)standing.Points.Min;
-            if (need > 0) { next = rank.Id; break; }
-        }
-        if (next is null) return null;
+        if (!_bySkill.ContainsKey(entity) || NextRank(w, entity) is not { } next) return null;
+        int need = next.Need;
         List<(double Hours, int Points)>? due = null;
         int possible = 0;
         foreach (var rule in Rules(entity, row))
@@ -70,7 +77,7 @@ public sealed class GuildProgress
         if (possible < need || due is null) return null;
         due.Sort();
         foreach (var (hours, points) in due)
-            if ((need -= points) <= 0) return (hours, _data.Get("MasteryGuildRank", next)?.DisplayName ?? next);
+            if ((need -= points) <= 0) return (hours, next.Name);
         return null;
     }
 
@@ -130,8 +137,12 @@ public sealed class GuildProgress
             earned += rule.Points;
             done++;
         }
-        if (done == 0) return w;
+        return Award(w, entity, earned, done);
+    }
 
+    private WorldSnapshot Award(WorldSnapshot w, string entity, int earned, int done)
+    {
+        if (done == 0) return w;
         var old = w.Guild[entity];
         int low = (int)old.Points.Min + earned, high = (int)old.Points.Max + earned;
         var ranks = _ranks[entity];
