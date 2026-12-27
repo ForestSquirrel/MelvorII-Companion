@@ -1724,6 +1724,8 @@ export interface PlanGoal {
   xpPerHour?: Record<string, number>;
   /** The chosen enemy and owned setup from the training search. */
   spot?: TrainSpot;
+  /** Fixed setup on a legacy plan without the full training search result. */
+  trainAt?: TrainingSelection;
   /** Enemies whose fights use the best loadout you own instead of the current gear (plan-wide). */
   bestLoadout?: string[];
   /** Item goals: item → the source to get it by (a world source key or "buy"), at any depth; others take the fastest. */

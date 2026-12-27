@@ -132,8 +132,10 @@ Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.me
 
 ### One Planner for goals and one-off questions
 
-**Plan** edits ordered goal tabs. **Journey** follows saves and expands
-goals into activities, gains, shared supplies and conditional decisions.
+**Plan** edits ordered goal tabs and follows the open plan across saves.
+It shows the next instruction, progress and checklist controls above the goal.
+Combat goals show equipment and tactics before the work views. Overview
+shows shared supplies.
 **Explore** contains the original report and Future bank. The bank slider stops at goal and shared preparation
 boundaries. It uses the original ledger for each part, including stock
 returned after a from-scratch goal. The slider never splices a live replay
@@ -146,8 +148,11 @@ can join a sequence. Time windows, Guild tasks, pets and Slayer assignments
 run as standalone plans. One-off questions use the isolated preview job,
 including Tree edits, and leave the live job and tracker alone.
 **Follow this plan** recalculates from the latest save with new counters.
-Opening a named plan displays the stored answer. Running it again starts
-a new job and keeps the original estimate for comparison.
+Named plans store an editor snapshot alongside the request and original estimate.
+Opening one restores the editable tabs and plan options and follows the selected plan.
+The browser keeps displaced unsaved lists and standalone requests in `planner.drafts`. Older plans
+rebuild targets from the request. Standalone plans reopen in their own editor.
+Saving under the same name updates the stored copy.
 
 The browser keeps the existing `planner.plan` goals and tab preferences.
 It stores the world model response separately in `planner.worldResult`
@@ -1923,7 +1928,7 @@ after the requested window.
 ### Planner and offline progress
 
 Plans assume the player can act on each instruction. Named plans keep their saved answers,
-including any historical offline stretches. Run again strips `awayHours` from the saved
+including any historical offline stretches. Opening a plan strips `awayHours` from the saved
 question. The planning window in `advance` is still set by `hours`.
 
 Following uses save timestamps and the game's online and offline activity counters. A new

@@ -11,7 +11,7 @@ import { iconUrl } from "../api/icons";
 import type { EnemySummary, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldFight,
   WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldCombatTiming, WorldFightRisk, WorldGuildTask, WorldHuntingStock, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import type { PlanItemLists } from "../data/planLists";
-import { newGoalId, usePlan } from "../data/planStore";
+import { newGoalId, usePlan, saveActivePlan } from "../data/planStore";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
 import { AppliedSources, GoldReport, LootEnemies, PassiveReport, ShoppingList } from "./NextStepsSources";
 import { ChecklistInput, FightSupplyChoice, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
@@ -22,7 +22,7 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
-import { combatTitle, defaultFight, deletePlan, estimateOnly, fightSetup, requestFight, validFight, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
+import { combatTitle, defaultFight, deletePlan, estimateOnly, fightSetup, requestFight, validFight, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
 import { planHours as hrs } from "./plannerLogic";
 import { formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 import { guildOutlook, levelOutlook, NEAR_TERM_LEVELS, planOutlook, singleOutlook, type LevelRange } from "../data/worldOutlook";
@@ -116,14 +116,14 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired, second }:
 /** More ways to build a question for the Planner's single job. */
 export type QuickQuestion = Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell" | "pets" | "combat";
 
-export function PlannerQuestions({ open, title, standalone, initialMode, saveReadAt, initialTask, initialTraining, initialItems, onRun }: {
-  initialMode?: QuickQuestion; open: boolean; title?: string; standalone?: boolean;
+export function PlannerQuestions({ open, title, standalone, initialRequest: initial, initialMode, saveReadAt, initialTask, initialTraining, initialItems, onRun }: {
+  initialRequest?: WorldPlanRequest; initialMode?: QuickQuestion; open: boolean; title?: string; standalone?: boolean;
   saveReadAt?: string; initialTask?: GuildLink; initialTraining?: TrainingLink; initialItems?: PlanQuantity[];
   onRun: (request: WorldPlanRequest) => void;
 }) {
   const hostConnected = open;
   const [defaultLuck] = useLuck();
-  const [luck, setLuck] = useState(defaultLuck);
+  const [luck, setLuck] = useState(initial?.luck ?? defaultLuck);
   const plan = usePlan();
   const hunting = plan.hunting;
   const skills = useFetch(hostConnected ? api.worldSkills : null, hostConnected ? `world-skills-${saveReadAt}` : "");
@@ -131,12 +131,15 @@ export function PlannerQuestions({ open, title, standalone, initialMode, saveRea
   const [note, setNote] = useState("");
   const tab = mode === "skilltask" ? "task" : mode;
   const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
-  const [primary, setPrimary] = useState(defaultFight);
-  const [secondary, setSecondary] = useState(defaultFight);
-  const [extra, setExtra] = useState<"task" | "kills">();
-  const [masterId, setMasterId] = useState<string>();
-  const [slayerMeasure, setSlayerMeasure] = useState<SlayerMeasure>("tasks");
-  const [slayerCount, setSlayerCount] = useState<number | "">();
+  const [primary, setPrimary] = useState(initial?.mode === "kills" ? {
+    enemy: initial.enemy, enemies: initial.enemies, count: initial.count ?? initial.kills ?? 1, style: initial.style,
+    stance: initial.stance, minHit: initial.minHit ?? 20, measure: (initial.measure as typeof defaultFight.measure) ?? "kills",
+  } : defaultFight);
+  const [secondary, setSecondary] = useState(initial?.secondFight ? { ...initial.secondFight, minHit: initial.secondFight.minHit ?? 20 } : defaultFight);
+  const [extra, setExtra] = useState<"task" | "kills" | undefined>(initial?.secondTaskId ? "task" : initial?.secondFight ? "kills" : undefined);
+  const [masterId, setMasterId] = useState<string | undefined>(initial?.masterId);
+  const [slayerMeasure, setSlayerMeasure] = useState<SlayerMeasure>(initial?.mode === "slayer" ? initial.measure as SlayerMeasure ?? "tasks" : "tasks");
+  const [slayerCount, setSlayerCount] = useState<number | "" | undefined>(initial?.count ?? initial?.targetLevel);
   const [skillTaskId, setSkillTaskId] = useState<string | undefined>(initialTask?.mode === "skilltask" ? initialTask.id : undefined);
   const wantsSkillTask = hostConnected && mode === "skilltask";
   const skillTasks = useFetch(wantsSkillTask ? api.worldSkillTasks : null, wantsSkillTask ? `world-skill-tasks-${saveReadAt}` : "");
@@ -163,7 +166,7 @@ export function PlannerQuestions({ open, title, standalone, initialMode, saveRea
   const invalidSlayer = mode === "slayer" && (!assignment || assignment.locked || !!slayer.error || !slayerCount ||
     !validCount(slayerCount) || (slayerMeasure === "level" && slayerCount > VIRTUAL_CAP));
   const [taskId, setTaskId] = useState<string | undefined>(initialTask?.mode === "task" ? initialTask.id : undefined);
-  const [secondTaskId, setSecondTaskId] = useState<string>();
+  const [secondTaskId, setSecondTaskId] = useState<string | undefined>(initial?.secondTaskId);
   const manual = [...(mode === "kills" ? [primary] : []), ...(extra === "kills" ? [secondary] : [])];
   const wantsFight = hostConnected && manual.length > 0;
   const setup = useFetch(wantsFight ? () => api.combatSetup({}) : null, wantsFight ? "world-combat" : "");
@@ -195,28 +198,28 @@ export function PlannerQuestions({ open, title, standalone, initialMode, saveRea
   const [technique, setTechnique] = useState<TechniqueChoice>();
   const invalidProduct = (mode === "item" || mode === "sell") && (!product.item || !product.quantity || !validCount(product.quantity));
   const invalidAction = mode === "actions" && (!activity.rows.length || !activity.count || !validCount(activity.count));
-  const [fight, setFight] = useState(false);
-  const [fightSupplies, setFightSupplies] = useState(plan.fightSupplies);
+  const [fight, setFight] = useState(initial?.combatSuppliers ?? false);
+  const [fightSupplies, setFightSupplies] = useState(initial ? initial.fightSupplies !== false : plan.fightSupplies);
   const [firstSupplies, setFirstSupplies] = useState<boolean>();
-  const [prayerFights, setPrayerFights] = useState(false);
-  const [bestLoot, setBestLoot] = useState(false);
-  const [lootEnemies, setLootEnemies] = useState<string[]>([]);
+  const [prayerFights, setPrayerFights] = useState(initial?.combatSuppliers ?? false);
+  const [bestLoot, setBestLoot] = useState(initial?.alwaysBestLoadout ?? false);
+  const [lootEnemies, setLootEnemies] = useState<string[]>(initial?.bestLoadout ?? []);
   const [skill, setSkill] = useState(initialTraining?.skill ?? (initialMode === "combat" ? "attack" : "woodcutting"));
   const [trainingChoice, setTrainingChoice] = useState<TrainingChoice>({
     trainWith: initialTraining?.trainWith, trainAt: initialTraining?.trainAt,
   });
   const invalidTraining = mode === "goal" && trainingChoice.rows?.length === 0;
   const [target, setTarget] = useState<number | undefined>(initialTraining?.targetLevel);
-  const [hours, setHours] = useState(4);
-  const [free, setFree] = useState(false);
-  const [lists, setLists] = useState<PlanItemLists>({ whitelist: plan.whitelist, blacklist: plan.blacklist });
-  const [protectLocked, setProtectLocked] = useState(plan.rules.protectLocked);
-  const [keep, setKeep] = useState(plan.rules.keep);
-  const [gatherPlanting, setGatherPlanting] = useState(true);
-  const [repairPastures, setRepairPastures] = useState(false);
-  const [gatherUpkeep, setGatherUpkeep] = useState(false);
-  const [customLoadout, setCustomLoadout] = useState<PlanLoadout>();
-  const [goals, setGoals] = useState<WorldRefGoal[]>();
+  const [hours, setHours] = useState(initial?.hours ?? 4);
+  const [free, setFree] = useState(initial?.freeInputs ?? false);
+  const [lists, setLists] = useState<PlanItemLists>({ whitelist: initial ? initial.whitelist ?? [] : plan.whitelist, blacklist: initial ? initial.blacklist ?? [] : plan.blacklist });
+  const [protectLocked, setProtectLocked] = useState(initial ? !!initial.protectLocked : plan.rules.protectLocked);
+  const [keep, setKeep] = useState(initial ? initial.keep ?? {} : plan.rules.keep);
+  const [gatherPlanting, setGatherPlanting] = useState(initial ? !!initial.gatherPlanting : true);
+  const [repairPastures, setRepairPastures] = useState(initial?.repairPastures ?? false);
+  const [gatherUpkeep, setGatherUpkeep] = useState(initial?.gatherUpkeep ?? false);
+  const [customLoadout, setCustomLoadout] = useState<PlanLoadout | undefined>(initial?.loadout);
+  const [goals, setGoals] = useState<WorldRefGoal[] | undefined>(initial?.goals);
   const [queue, setQueue] = useState<QueuedGoal[]>(() => (initialItems ?? []).slice(1).map(({ item, quantity }) => ({
     id: newGoalId(), step: { mode: "item", item: item.id, quantity }, names: [item.name],
   })));
@@ -375,7 +378,7 @@ export function PlannerQuestions({ open, title, standalone, initialMode, saveRea
         ...withHunting(g, hunting), fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
       }));
     }
-    onRun(req);
+    onRun({ ...req, sources: initial?.sources, farming: initial?.farming });
   };
 
   // Keep the draft when the user opens a result, without leaving any
@@ -384,7 +387,7 @@ export function PlannerQuestions({ open, title, standalone, initialMode, saveRea
   return (
     <section className="planner-card next-ask">
       <div className="planner-card-head"><h3>{title ?? "Plan from your save"}</h3></div>
-      {standalone && <p className="planner-hint">This goal runs separately. Starting it switches Following. Your ordered goals stay saved.</p>}
+      {standalone && !initial && <p className="planner-hint">This goal runs separately. Starting it switches Following. Your ordered goals stay saved.</p>}
       <div className="next-ask-row">
         {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || killChance || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
           <label className="field field--inline" data-help="next.luck">
@@ -566,7 +569,7 @@ export function PlannerQuestions({ open, title, standalone, initialMode, saveRea
             disabled={atLimit || invalidReserve || manual.some((f) => !validFight(f)) || invalidTask || invalidSlayer || invalidAction || invalidTraining || invalidProduct || (mode === "technique" && !selectedTechnique) || (mode === "drops" && (!item || !validCount(quantity)))
               || (mode === "advance" && goals?.length === 0) || (mode === "note" && !note.trim())}
             onClick={ask}>
-            {standalone ? "Start separate plan" : "Preview"}
+            {initial ? "Apply changes" : standalone ? "Start separate plan" : "Preview"}
           </button>
         </div>
         <ForecastNotice range={outlook} preview />
@@ -1119,8 +1122,8 @@ export function ForecastNotice({ range, preview }: { range?: LevelRange; preview
 }
 
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
-export function PlanView({ request, result, since, saved, onItems, enemies }: {
-  request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean;
+export function PlanView({ request, result, since, onItems, enemies }: {
+  request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan;
   onItems: (costs: PlanQuantity[]) => void;
   enemies: EnemySummary[];
 }) {
@@ -1562,8 +1565,7 @@ export function PlanView({ request, result, since, saved, onItems, enemies }: {
         {result.parts?.some(p => p.note) && !onlyNotes && <p className="planner-hint" data-help="next.checklist">
           Times exclude checklist lines.{!preview && " Following waits for you to mark each one done."}
         </p>}
-        {saved ? <p className="planner-hint">Saved result. Run again to plan from your current save.</p>
-          : !preview && result.tracking ? <p className="planner-hint">Check “Following” for progress from each save.</p> : null}
+        {!preview && result.tracking ? <p className="planner-hint">Check “Following” for progress from each save.</p> : null}
       </section>
 
       {result.why.length > 0 ? (
@@ -1703,17 +1705,17 @@ export function PlanView({ request, result, since, saved, onItems, enemies }: {
   );
 }
 
-export function SavePlan({ request, result, since }: { request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan }) {
-  const [name, setName] = useState(since?.name ?? "");
+export function SavePlan({ initialName }: { initialName?: string }) {
+  const [luck] = useLuck();
+  const [name, setName] = useState(initialName ?? "");
   const [saved, setSaved] = useState("");
   return <form className="next-ask-row" data-help="next.save" onSubmit={e => {
     e.preventDefault();
     if (!name.trim()) return;
-    savePlan({ name: name.trim(), savedAt: new Date().toISOString(), request, result });
+    saveActivePlan(name.trim(), luck);
     setSaved(name.trim());
-    setName("");
   }}>
-    <input className="input" placeholder="Name this plan" aria-label="Plan name" value={name} onChange={e => setName(e.target.value)} />
+    <input className="input" placeholder="Name this plan" aria-label="Plan name" value={name} onChange={e => { setName(e.target.value); setSaved(""); }} />
     <button type="submit" className="btn btn--small" disabled={!name.trim()}>Save plan</button>
     {saved && <span className="planner-hint" role="status">Saved “{saved}”</span>}
   </form>;
@@ -1786,13 +1788,15 @@ export function AltTable({ title, alts, empty, pet, link }: { title: string; alt
   );
 }
 
-/** Ordered goals after the first level. */
-export function TrackCard({ track, onItems, onRefresh, instruction, other, onCurrent, compact, fraction }: {
-  compact?: boolean; fraction?: number;
+/** The active plan always shows its next instruction. Expand for save details. */
+export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, fraction }: {
+  fraction?: number;
   track: WorldTrack; onItems: (targets: PlanQuantity[]) => void; onRefresh: () => void;
   onCurrent?: () => void;
-  instruction?: WorldPlanResult["next"]; other?: boolean;
+  instruction?: WorldPlanResult["next"];
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const compact = !expanded;
   const [marking, setMarking] = useState(false);
   const [failure, setFailure] = useState<{ id: string; message: string }>();
   const markDone = async (id: string) => {
@@ -1851,12 +1855,14 @@ export function TrackCard({ track, onItems, onRefresh, instruction, other, onCur
             : "Off track · the plan no longer reaches the goal"
           : "On plan";
   return (
-    <section className="planner-card next-track" data-help="next.track">
+    <section className={"planner-card next-track" + (compact ? " is-compact" : "")} data-help="next.track">
       <div className="planner-card-head">
         <h3>
-          {complete ? "Completed" : other ? "Following another plan" : "Following"} · {complete && list ? goalCount === 1 ? "Goal" : `All ${goalCount} goals` : goal}
+          {complete ? "Completed" : "Following"} · {complete && list ? goalCount === 1 ? "Goal" : `All ${goalCount} goals` : goal}
         </h3>
         <div className="planner-header-actions">
+          <button type="button" className="btn btn--small" data-help="planner.live" aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}>{expanded ? "Less" : "Progress"}</button>
           {onCurrent && <button type="button" className="btn btn--small" data-help="planner.current" onClick={onCurrent}>
             View current goal
           </button>}
@@ -1900,7 +1906,7 @@ export function TrackCard({ track, onItems, onRefresh, instruction, other, onCur
           <DropAdvice responses={track.responses} />
         </div>
       ) : null}
-      {!compact && (track.interrupts.length > 0 ? (
+      {track.interrupts.length > 0 ? (
         <ul className="next-list">
           {track.interrupts.map((i, k) => (
             <li key={k} className={`next-int next-int--${i.kind.toLowerCase()}`}>
@@ -1909,13 +1915,13 @@ export function TrackCard({ track, onItems, onRefresh, instruction, other, onCur
             </li>
           ))}
         </ul>
-      ) : track.saves > 0 && !track.noteId && !needsSource && !work?.sale && !track.switched ? (
+      ) : !compact && track.saves > 0 && !track.noteId && !needsSource && !work?.sale && !track.switched ? (
         <p className="planner-hint">The last save matched the plan.</p>
-      ) : null)}
+      ) : null}
       {track.why && !needsSource && (!compact || track.switched) && <p className="planner-hint"><strong>{track.switched ? "Changed course" : "Kept the plan"}</strong> · {track.why}</p>}
       {!compact && (list || work || goals || track.reservedBank || track.gold || track.shopping?.length || track.passive?.length ||
         track.slayer || track.combatTiming || track.combatStock || track.huntingStock || track.combatLoot || fight) ?
-        <details className="wm-follow-details">
+        <details className="wm-follow-details" open>
           <summary data-help="planner.followDetails">
             {list && !complete && <>{orderLabel(list.position, shared)} of {list.position <= shared ? shared : goalCount} · </>}
             Progress &amp; supplies
@@ -1986,7 +1992,7 @@ const KIND: Record<string, string> = {
 };
 
 /** Saved plans: open one, delete it, or compare two side by side with where they differ. */
-export function NamedPlans({ onOpen, onRerun }: { onOpen: (p: NamedPlan) => void; onRerun: (p: NamedPlan) => void }) {
+export function NamedPlans({ onOpen }: { onOpen: (p: NamedPlan) => void }) {
   const plans = useNamedPlans();
   const [a, setA] = useState<string>();
   const [b, setB] = useState<string>();
@@ -2008,11 +2014,8 @@ export function NamedPlans({ onOpen, onRerun }: { onOpen: (p: NamedPlan) => void
               <td className="num">{p.result.mode === "advance" ? `saves ${hrs(p.result.bestHours)}` : hrs(p.result.bestHours)}</td>
               <td className="planner-hint">{new Date(p.savedAt).toLocaleString()}</td>
               <td>
-                <button type="button" className="btn btn--ghost btn--small" onClick={() => onOpen(p)}>
+                <button type="button" className="btn btn--small" data-help="planner.openPlan" onClick={() => onOpen(p)}>
                   Open
-                </button>
-                <button type="button" className="btn btn--ghost btn--small" data-help="next.rerun" onClick={() => onRerun(p)}>
-                  Run again
                 </button>
                 <button type="button" className="btn btn--ghost btn--small" onClick={() => deletePlan(p.name)}>
                   Delete

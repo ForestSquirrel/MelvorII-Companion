@@ -2,7 +2,8 @@ import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { JobStatus, LuckLevel, PlanGoal, PlanFarming, PlanLoadout, WorldPlanRequest, WorldPlanResult } from "../api/types";
 import { defaultRules, plannerRequest, resolvePlotChoices, type PlannerRules } from "./plannerRequest";
-import type { NamedPlan } from "./worldPlans";
+import { savePlan, type NamedPlan } from "./worldPlans";
+import { capturePlan, planSignature, recoverPlan, type PlanDocument } from "./planDocument";
 import { DEFAULT_PLAN_LOADOUT } from "./planLoadout";
 import { defaultLists, loadLists, saveLists, updateLists, type PlanItemLists } from "./planLists";
 import { plannerLayout } from "./plannerLayout";
@@ -19,7 +20,8 @@ export interface PlanState {
   special?: boolean;
   preview?: boolean;
   hunting?: Record<string, string>;
-  saved?: boolean;
+  listName?: string;
+  drafts: Draft[];
   since?: NamedPlan;
   error?: string;
   computedFor?: string;
@@ -185,7 +187,7 @@ function saveResult(value?: StoredResult) {
 }
 
 function restoredGoals(): Partial<PlanState> {
-  return { special: false, saved: false, since: undefined, result: storedResult?.result, request: storedResult?.request,
+  return { special: false, since: undefined, result: storedResult?.result, request: storedResult?.request,
     computedFor: storedResult?.computedFor, status: undefined, error: undefined };
 }
 
@@ -251,7 +253,20 @@ export function setHunting(hunting?: Record<string, string>) {
   set({ hunting });
 }
 
+type Draft = { name?: string; at: string } & (
+  { editor: PlanDocument } | { standalone: WorldPlanRequest }
+);
+const DRAFTS_KEY = "planner.drafts";
+const NAME_KEY = "planner.listName";
+function loadWorkspace() {
+  try {
+    const drafts = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "[]") as Draft[];
+    return { listName: localStorage.getItem(NAME_KEY) || undefined, drafts: Array.isArray(drafts) ? drafts : [] };
+  } catch { return { drafts: [] }; }
+}
+
 let state: PlanState = {
+  ...loadWorkspace(),
   hunting: loadHunting(),
   ...storedResult,
   goals: storedGoals,
@@ -344,6 +359,8 @@ function set(patch: Partial<PlanState>) {
     if (goalsChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(state.goals));
     if (goalsChanged || patch.rules) localStorage.setItem(RULES_KEY, JSON.stringify(state.rules));
     if (metaChanged) localStorage.setItem(META_KEY, JSON.stringify(state.meta));
+    if ("listName" in patch) localStorage.setItem(NAME_KEY, state.listName ?? "");
+    if (patch.drafts) localStorage.setItem(DRAFTS_KEY, JSON.stringify(state.drafts));
     if (patch.tab !== undefined) localStorage.setItem(TAB_KEY, state.tab);
   } catch {
     /* storage unavailable: kept for this session */
@@ -422,7 +439,7 @@ export function removeGroup(group: string) {
 export function clearPlan() {
   stop();
   saveResult();
-  set({ goals: [], tab: "overview", ...restoredGoals() });
+  set({ goals: [], tab: "overview", listName: undefined, ...restoredGoals() });
 }
 
 /** Blocks of the plan: an ungrouped goal alone, or the consecutive goals of one Mastery task. */
@@ -567,7 +584,7 @@ function stop() {
 /** A dismissed death warning must never reveal the stopped route again. */
 export function discardStopped(id: string) {
   if (storedResult?.result.trackingId === id) saveResult();
-  if (!state.saved && state.result?.trackingId === id) set({ result: undefined });
+  if (state.result?.trackingId === id) set({ result: undefined });
 }
 
 export function cancelPlan() {
@@ -594,7 +611,7 @@ function start(request: WorldPlanRequest, rev: number, key?: string, since?: Nam
     if (rev !== revision) return;
     if (status.finished) {
       if (!status.result || status.error) return fail(new Error(status.error || "No plan returned."), rev);
-      set({ status, error: undefined, result: status.result, request, computedFor: key, since, saved: false });
+      set({ status, error: undefined, result: status.result, request, computedFor: key, since });
       if (key) saveResult({ result: status.result, request, computedFor: key });
       return;
     }
@@ -633,7 +650,7 @@ export async function computePlan(luck: LuckLevel, saveId?: string) {
   set({ error: undefined, status: starting() });
   try {
     const resolved = await resolvePlotChoices(request, state.farming, api.worldSources);
-    if (rev === revision) start(resolved, rev, key);
+    if (rev === revision) start(resolved, rev, key, state.since);
   } catch (e) {
     fail(e, rev);
   }
@@ -663,7 +680,7 @@ export function previewQuestion(request: WorldPlanRequest) {
   previewJob = new AbortController();
   const { signal } = previewJob;
   preview = state;
-  updatePreview({ preview: true, special: true, saved: false, since: undefined, request,
+  updatePreview({ preview: true, special: true, since: undefined, request,
     result: undefined, computedFor: undefined, status: starting(), error: undefined });
   // Serialize POSTs only. Polling should never hold up a replacement preview.
   const submit = previewPost.then(() => signal.aborted ? undefined : api.worldPreview(request));
@@ -695,17 +712,98 @@ export function previewQuestion(request: WorldPlanRequest) {
 /** Start a standalone plan or rerun a saved plan with live tracking. */
 export function runQuestion(request: WorldPlanRequest, since?: NamedPlan) {
   stop();
-  set({ special: true, request, since, saved: false, result: undefined, computedFor: undefined, status: starting(), error: undefined });
+  set({ special: true, request, since, result: undefined, computedFor: undefined, status: starting(), error: undefined });
   start(request, revision, undefined, since);
 }
 
-export function openAnswer(p: NamedPlan) {
-  stop();
-  set({ special: true, request: p.request, result: p.result, since: undefined, saved: true, computedFor: undefined, status: undefined, error: undefined });
+export function saveActivePlan(name: string, luck: LuckLevel) {
+  const { request, result, special } = state;
+  if (!request || !result) return;
+  const entry: NamedPlan = { name, savedAt: new Date().toISOString(), request, result,
+    editor: special ? undefined : capturePlan(state, luck) };
+  savePlan(entry);
+  set(special ? { since: entry } : { listName: name, since: entry });
 }
 
-export function showGoals() {
-  if (!state.special) return;
+export function forgetDraft(draft: Draft) {
+  set({ drafts: state.drafts.filter(d => d !== draft) });
+}
+
+// Keep legacy tab IDs stable while switching plans. The saved copy stays
+// untouched until the user explicitly saves the reconstructed editor.
+const recovered = new WeakMap<NamedPlan, PlanDocument>();
+function editorFor(entry: NamedPlan | Draft) {
+  if ("standalone" in entry) return;
+  if (entry.editor) return entry.editor;
+  if (!("request" in entry)) return;
+  const cached = recovered.get(entry);
+  if (cached) return cached;
+  const editor = recoverPlan(entry.request, newGoalId);
+  if (editor) {
+    editor.meta = withMeta(editor.goals, {});
+    recovered.set(entry, editor);
+  }
+  return editor;
+}
+
+function keepStandalone(drafts: Draft[], named: NamedPlan[]) {
+  if (!state.special || !state.request) return drafts;
+  const request = JSON.stringify(state.request);
+  if (named.some(p => JSON.stringify(p.request) === request)
+      || drafts.some(d => "standalone" in d && JSON.stringify(d.standalone) === request)) return drafts;
+  return [{ standalone: state.request, name: state.since?.name, at: new Date().toISOString() }, ...drafts];
+}
+
+// Opening the plan already being followed must not restart its counters.
+// Explicitly reopening a stopped plan, however, starts following again.
+export function openPlan(entry: NamedPlan | Draft, luck: LuckLevel, setLuck: (luck: LuckLevel) => void,
+    named: NamedPlan[], following: boolean) {
+  const saved = "request" in entry ? entry : named.find(p => p.name === entry.name);
+  const editor = editorFor(entry);
+  const drafts = keepStandalone(state.drafts.filter(d => d !== entry), named);
+  if (!editor) {
+    const request = "standalone" in entry ? entry.standalone : saved?.request;
+    if (!request) return;
+    if (following && state.special && JSON.stringify(state.request) === JSON.stringify(request)) {
+      set({ since: saved });
+      return;
+    }
+    set({ drafts });
+    runQuestion(request, saved);
+    return;
+  }
+  const current = capturePlan(state, luck);
+  const snapshot = planSignature(current);
+  const same = (other?: PlanDocument) => other && planSignature(other) === snapshot;
+  const unchanged = same(editor);
+  if (state.goals.length && !unchanged && !named.some(p => same(p.editor ?? recovered.get(p)))
+      && !drafts.some(d => "editor" in d && same(d.editor))) {
+    drafts.unshift({ editor: current, name: state.listName, at: new Date().toISOString() });
+  }
+  const { luck: nextLuck, ...settings } = editor;
+  const replace = state.special || !unchanged || !following;
+  if (replace) {
+    stop();
+    saveResult();
+    saveLists(settings);
+    saveHunting(settings.hunting);
+    try {
+      localStorage.setItem(ALWAYS_BEST_KEY, settings.alwaysBestLoadout ? "1" : "0");
+      localStorage.setItem(MERGE_KEY, settings.mergeShared ? "1" : "0");
+      localStorage.setItem(FIGHT_SUPPLIES_KEY, settings.fightSupplies ? "1" : "0");
+      localStorage.setItem(LOADOUT_KEY, JSON.stringify(settings.loadout));
+      localStorage.setItem(FARMING_KEY, JSON.stringify(settings.farming));
+    } catch { /* session only */ }
+    setLuck(nextLuck);
+  }
+  // JSON omits an unset Hunting choice. Clear any choice from the previous plan.
+  set({ ...(replace ? restoredGoals() : {}), ...settings, hunting: settings.hunting, listsReady: true, drafts,
+    listName: entry.name, since: saved, special: false });
+}
+
+/** Standalone plans keep the ordered list available in the plan picker. */
+export function openGoalList(named: NamedPlan[]) {
   stop();
-  set(restoredGoals());
+  saveResult();
+  set({ ...restoredGoals(), drafts: keepStandalone(state.drafts, named) });
 }

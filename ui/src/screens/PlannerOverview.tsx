@@ -1,3 +1,5 @@
+import { SharedSupplies } from "./PlannerProgress";
+import { CombatLoadouts } from "./PlannerLoadouts";
 import type { CalcSkill } from "../api/types";
 import { useGameData } from "../data/GameDataContext";
 import { GOAL_COLORS, selectTab, type PlanTab } from "../data/planStore";
@@ -21,6 +23,7 @@ export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & 
   const common = materialsOf(route, parts).filter(m => m.owners.size > 1);
   const merge = result.merge;
   return <div className="planner-overview">
+    <CombatLoadouts route={route} parts={route.active ? [route.active] : parts.filter(p => !p.done)} />
     <div className="planner-pane-head"><h2 className="planner-pane-title">Overview</h2></div>
     <div className="planner-kpis" data-help="planner.summary">
       <div className="planner-kpi">
@@ -86,6 +89,7 @@ export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & 
       <summary data-help="planner.sharedPrep">Shared preparation · {p.title} · {duration(p.hours)}</summary>
       <RouteViews route={route} parts={[p]} view="steps" {...tools} />
     </details>)}
+    {common.length > 0 && <SharedSupplies route={route} openPart={tools.openPart} />}
     <Materials route={route} parts={parts} openPart={tools.openPart} />
   </div>;
 }

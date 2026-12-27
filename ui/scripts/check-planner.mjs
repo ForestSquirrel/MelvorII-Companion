@@ -7,6 +7,7 @@ const load = async path => (await runnerImport(fileURLToPath(new URL("../src/" +
 const { worldGoal, plannerRequest, defaultRules, resolvePlotChoices } = await load("data/plannerRequest.ts");
 const { plannerRoute, materialsOf, timeOf, shoppingOf, xpOf, stepIcon, stepProduct } = await load("screens/plannerRoute.ts");
 const { supplyTree } = await load("screens/plannerSupply.ts");
+const { capturePlan, planSignature, recoverPlan } = await load("data/planDocument.ts");
 
 const item = { id: "ore", type: "Item", name: "Ore" };
 const goals = [
@@ -34,6 +35,31 @@ assert.deepEqual(trained.sequence[0].trainWith, ["prayer"]);
 assert.equal(trained.sequence[0].trainAt.enemy, "cow");
 assert.equal(trained.loadout.prayers, "search");
 assert.equal(plan.loadout.prayers, "none");
+
+// Named plans retain tab identity and settings, even when a completed
+// tab was left out of the world model request.
+const meta = { group: { title: "Bars" }, c: { done: true } };
+const document = capturePlan({ ...plan, goals, meta, tab: "group", result: { trackingId: 12 } }, "Practical");
+assert.deepEqual(document.meta, meta);
+assert.deepEqual(document.goals, goals);
+assert.equal(document.tab, "group");
+assert.equal(document.luck, "Practical");
+assert.ok(!("result" in document));
+let n = 0;
+const nextId = () => String(++n);
+const legacy = recoverPlan(req, nextId);
+assert.equal(planSignature(legacy), planSignature(capturePlan({ ...legacy, tab: "overview" }, legacy.luck)));
+assert.notEqual(planSignature(legacy), planSignature({ ...legacy, luck: "Cautious" }));
+assert.deepEqual(legacy.goals.map(g => g.id), ["1", "2", "3"]);
+assert.deepEqual(plannerRequest(legacy.goals, legacy, legacy.luck).sequence, req.sequence);
+const fixed = recoverPlan(trained, nextId);
+assert.deepEqual(worldGoal(fixed.goals[0]), trained.sequence[0]);
+assert.deepEqual(recoverPlan({ mode: "kills", enemy: "cow", kills: 12 }, nextId).goals[0].enemies, ["cow"]);
+const trades = [{ mode: "drops", item: "bone", quantity: 3 }, { mode: "sell", item: "bone", quantity: 2 }];
+const trading = recoverPlan({ mode: "sequence", sequence: trades }, nextId);
+assert.deepEqual(JSON.parse(JSON.stringify(trading.goals.map(worldGoal))), trades);
+assert.equal(recoverPlan({ mode: "task", taskId: "guild" }, nextId), undefined);
+assert.equal(recoverPlan({ mode: "kills", secondFight: { enemy: "cow" } }, nextId), undefined);
 
 const older = { sequence: [{ sources: { melon: "farm:melon#bare", milk: "ranch:cow" } }] };
 const resolved = await resolvePlotChoices(older, { plots: { allotment: 1 } }, async () => [{ farm: {

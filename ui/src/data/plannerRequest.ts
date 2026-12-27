@@ -2,6 +2,7 @@ import type { LuckLevel, PlanFarming, PlanGoal, WorldGoalSources, WorldItemSourc
 import type { PlanState } from "./planStore";
 
 export interface PlannerRules {
+  freeInputs?: boolean;
   protectLocked: boolean;
   keep: Record<string, number>;
   combatSuppliers: boolean;
@@ -62,7 +63,7 @@ export function worldGoal(g: PlanGoal): WorldSequenceGoal | undefined {
         trainAt: c && g.spot ? {
           enemy: g.spot.enemy.id, stance: c.stance.id, equipment: c.equipment, toolbelt: c.toolbelt,
           prayers: c.prayers.map(p => p.id), spell: c.spell?.id, imbuement: c.imbuement?.id,
-        } : undefined };
+        } : g.trainAt };
     }
   }
 }

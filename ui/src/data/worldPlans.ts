@@ -1,3 +1,4 @@
+import type { PlanDocument } from "./planDocument";
 import { useSyncExternalStore } from "react";
 import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldEnemyRequest, WorldGoalSources, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
@@ -82,6 +83,7 @@ const PLANS_KEY = "melvor-calc.worldPlans";
 
 /** A named plan: the question, the answer and when it was saved (the answer carries its snapshot time and choices). */
 export interface NamedPlan {
+  editor?: PlanDocument;
   name: string;
   savedAt: string;
   request: WorldPlanRequest;

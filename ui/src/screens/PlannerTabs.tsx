@@ -98,6 +98,10 @@ export function PlanOptions({
       {(close) => (
         <>
           <p className="planner-pop-hint">Defaults for every goal in the plan.</p>
+          {plan.rules.freeInputs != null && <label className="planner-pop-check" data-help="next.free">
+            <input type="checkbox" checked={plan.rules.freeInputs} onChange={e => setRules({ freeInputs: e.target.checked })} />
+            Unlimited training supplies
+          </label>}
           <label className="planner-pop-check" data-help="planner.alwaysBest">
             <input type="checkbox" checked={plan.alwaysBestLoadout} onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
             Always use best loadout

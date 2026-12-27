@@ -23,7 +23,7 @@ export function PlannerSprite({ part, step, item }: { part: RoutePart; step?: Wo
 export function ItemSource({ route, part, item, saveReadAt }: {
   route: PlannerRoute; part: RoutePart; item: string; saveReadAt?: string;
 }) {
-  const { saved, since, preview } = usePlan();
+  const { since, preview } = usePlan();
   const rerun = (request: typeof route.request) => preview ? previewQuestion(request) : runQuestion(request, since);
   const req = route.request;
   const settings = part.question ?? req;
@@ -36,7 +36,7 @@ export function ItemSource({ route, part, item, saveReadAt }: {
       rerun({ ...req, sequence: req.sequence.map(g => g === part.question ? { ...g, sources: next, farming: plots } : g) });
     } else rerun({ ...req, sources: next, farming: plots });
   };
-  if (saved || !part.number || settings.mode === "note" || settings.mode === "sell" || settings.mode === "advance" || settings.mode === "slayer") return null;
+  if (!part.number || settings.mode === "note" || settings.mode === "sell" || settings.mode === "advance" || settings.mode === "slayer") return null;
   const change = (key: string) => {
     const next = { ...sources };
     if (key) next[item] = key;
