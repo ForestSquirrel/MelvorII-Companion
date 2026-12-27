@@ -1436,6 +1436,15 @@ hits and evades.
   replenish it. With `freeInputs`, the estimate remains visible and the wallet stays untouched.
   Following reads the Guild counters for progress and the combat consumption statistic for costs,
   so earning points between saves does not hide combat spending.
+- For a Prayer level goal, including one in a combat group, damaging hits
+  can earn XP before the first kill. Fight time still determines the expected
+  spending. Only completed kills contribute drops, direct GP and Slayer credit.
+  Drops per kill and kill times are averages. An instant burial can continue the
+  same fight. Switching to Firemaking starts a fresh fight on return.
+  Points from Firemaking arrive on completed burns. When the wallet covers
+  less than a minute or one average kill, the plan can top up before returning
+  to combat if a supplier can cover the gap to the next decision. It uses the
+  remaining points first if they cover that decision or no refill is available.
 - With `combatSuppliers: true`, a Prayer level goal or a Guild fight that requires
   active prayers can gather items for burial or Firemaking in combat. For a pair,
   both tasks must require active prayers. The supplier always disables prayers,

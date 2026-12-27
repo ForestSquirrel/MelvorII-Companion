@@ -1090,7 +1090,10 @@ function FightDetails({ fight, measure, goals, changes }: {
       : `+${amount(advances[t.id])} ${units[t.measure]}`;
     return [`${label} ${i + 1} ${gain}`];
   });
-  const kills = `${amount(fight.kills)} ${dungeon ? "boss " : ""}${fight.kills === 1 ? "kill" : "kills"}`;
+  const beforeKill = fight.kills === 0 && !dungeon && !("target" in fight)
+    ? fight.xp.find(x => x.skill.id === "MelvorBase:Prayer" && x.xp > 0) : undefined;
+  const kills = beforeKill ? `+${amount(beforeKill.xp)} ${beforeKill.skill.name} XP before the next kill`
+    : `${amount(fight.kills)} ${dungeon ? "boss " : ""}${fight.kills === 1 ? "kill" : "kills"}`;
   return (
     <details className="next-loot" data-help="next.loot">
       <summary>

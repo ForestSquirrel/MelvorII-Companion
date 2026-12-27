@@ -22,12 +22,19 @@ public partial class CombatMeasureTests
         PlanCombatSource? alternative = null) : IWorldRates
     {
         private readonly Rates _rates = alternative is null ? new(source) : new(source, alternative);
-        public string? SkillEntity(string key) => key == "firemaking" ? "T:Firemaking" : WorldCombat.Entity(key);
+        public string? SkillEntity(string key) => key switch
+        {
+            "firemaking" => "T:Firemaking",
+            "runes" => "T:Runecrafting",
+            _ => WorldCombat.Entity(key),
+        };
         public int TechniqueCap(string id) => 1;
         public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot w, string item, CancellationToken cancel = default) =>
             supplier is not null && supplier.Gives.ContainsKey(item) && WorldCombat.Fight(supplier, null) is { } fight ? [fight] : [];
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) =>
             burn && key == "firemaking" ? [new("burn", "Blessed log", true, 1, 200, 200, D(), D(("log", 200)), Earns: D((Points, 400)))]
+            : key == "runes" ? [new("air", "Air Rune", true, 1, 0, 20, D(("air", 20)), D()),
+                new("body", "Body Rune", true, 1, 0, 20, D(("body", 20)), D())]
             : key == "prayer" ? [WorldCombat.Fight(source, null)! with { XpPerHour = 10, XpTo = null }] : [];
         public IReadOnlyList<PlanRow> TaskRows(WorldSnapshot w, CombatTarget target) => WorldCombat.TaskRows(_rates, target, null, default);
         public IReadOnlyList<PlanRecipe> Recipes(string id, WorldSnapshot w) =>
@@ -350,5 +357,204 @@ public partial class CombatMeasureTests
         Assert.DoesNotContain("A", other.CombatAdvances.Keys);
         Assert.DoesNotContain(Points, other.Costs.Keys);
         Assert.DoesNotContain(plan.Alternatives, x => x.Name.Contains("throughout"));
+    }
+
+    [Fact]
+    public void Prayer_training_earns_hit_xp_and_spends_points_before_the_first_kill_but_cannot_bury_it()
+    {
+        var enemy = Praying with { Gives = D(("bone", 10)), GoldPerHour = 50 };
+        var world = Wallet(79, ("bone", 0));
+        var run = EventLoop.Run(world, new PrayerRates(enemy, bury: true), "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, 0.75), new RunnablePolicy(),
+            new LoopOptions { Suppliers = ["firemaking"] });
+        Assert.True(run.Reached);
+        Assert.Equal(0.075, run.Hours, 8);
+        Assert.Equal(19, run.End.Stock(Points), 8);
+        Assert.Equal(0.75, run.End.Xp[TrainingObjective.Prayer].Value, 8);
+        var step = Assert.Single(run.Stretches);
+        Assert.Equal(0, step.Actions);
+        Assert.Equal(0, step.FightGold);
+        Assert.Empty(step.Gives);
+        Assert.Equal(0, run.End.Stock("bone"));
+    }
+
+    [Fact]
+    public void Prayer_keeps_the_same_enemy_across_a_level_and_pays_loot_at_the_kill()
+    {
+        double next = ExperienceTable.XpForLevel(2);
+        var start = Wallet(400);
+        start = start with { Xp = start.Xp.SetItem(TrainingObjective.Prayer, new Flow(next - 0.6)) };
+        var enemy = Praying with { Gives = D(("bone", 10)), GoldPerHour = 50 };
+        var run = EventLoop.Run(start, new PrayerRates(enemy), "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, next + 0.6), new RunnablePolicy());
+        Assert.True(run.Reached);
+        Assert.Equal(0.12, run.Hours, 8);
+        Assert.Equal([0d, 1d], run.Stretches.Select(s => s.Actions));
+        Assert.Empty(run.Stretches[0].Gives);
+        Assert.Equal(1, run.End.Stock("bone"), 8);
+        Assert.Equal(5, run.Stretches[1].FightGold, 8);
+        Assert.Equal(304, run.End.Stock(Points), 8);
+    }
+
+    [Fact]
+    public void A_prayer_supply_fight_needs_the_entire_kill_and_keeps_the_surplus_bone()
+    {
+        var supply = Golem with
+        {
+            Name = "Bat", EnemyId = Bat, XpPerHour = D(), Gives = D(("bone", 30)), Costs = D(("rune", 20)),
+        };
+        var rates = new PrayerRates(Praying, bury: true, supplier: supply);
+        var run = EventLoop.Run(Wallet(0, ("rune", 2)), rates, "prayer", new WorldGoal.Xp(TrainingObjective.Prayer, 0.05),
+            new RunnablePolicy(), new LoopOptions { CombatSuppliers = true, Suppliers = ["firemaking"] });
+        Assert.True(run.Reached);
+        Assert.Equal(0.105, run.Hours, 8);
+        Assert.Equal(1, run.Stretches[0].Actions, 8);
+        Assert.Equal(0, run.End.Stock("rune"), 8);
+        Assert.Equal(2, Assert.Single(run.Events.Select(e => e.Event).OfType<Converted>()).Uses);
+        Assert.Equal(8, run.End.Stock(Points), 8);
+        Assert.Equal(1, run.End.Stock("bone"), 8);
+    }
+
+    [Fact]
+    public void Prayer_tops_up_a_short_wallet_before_returning_to_the_enemy()
+    {
+        var rates = new PrayerRates(Praying, burn: true);
+        var run = EventLoop.Run(Wallet(10, ("log", 75)), rates, "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, 2), new RunnablePolicy(),
+            new LoopOptions { Suppliers = ["firemaking"] });
+        Assert.True(run.Reached);
+        Assert.Equal(0.575, run.Hours, 8);
+        Assert.Equal(["burn", Praying.EnemyId], run.Merged().Select(s => s.EnemyId ?? s.RowId));
+        Assert.Equal(2, run.Merged()[1].Actions, 8);
+        Assert.Equal(4, run.End.Stock("ore"), 8);
+        Assert.Equal(0, run.End.Stock(Points), 8);
+        Assert.Equal(0, run.End.Stock("log"), 8);
+    }
+
+    [Fact]
+    public void Prayer_spends_the_last_points_when_the_next_goal_fits_or_the_refill_is_unavailable()
+    {
+        var opts = new LoopOptions { Suppliers = ["firemaking"] };
+        var rates = new PrayerRates(Praying, burn: true);
+        WorldRun Fight(double points, double logs, double total) =>
+            EventLoop.Run(Wallet(points, ("log", logs)), rates, "prayer",
+                new WorldGoal.Xp(TrainingObjective.Prayer, total), new RunnablePolicy(), opts);
+        var finish = Fight(10, 4, 0.1);
+        Assert.True(finish.Reached);
+        Assert.Equal(4, finish.End.Stock("log"));
+        Assert.Equal(2, finish.End.Stock(Points), 8);
+        var partial = Fight(10, 0, 0.2);
+        Assert.False(partial.Reached);
+        Assert.Equal(0.125, partial.End.Xp[TrainingObjective.Prayer].Value, 8);
+        Assert.Equal(0, partial.End.Stock(Points), 8);
+    }
+
+    [Theory]
+    [InlineData(41, true, 1, 41)]
+    [InlineData(40.9, false, 0, 40)]
+    public void Prayer_points_arrive_only_after_a_whole_burn(double logs, bool enough, double left, int burns)
+    {
+        var run = EventLoop.Run(Wallet(0, ("log", logs)), new PrayerRates(Praying, burn: true), "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, 81d / 80), new RunnablePolicy(),
+            new LoopOptions { Suppliers = ["firemaking"] });
+        Assert.Equal(enough, run.Reached);
+        Assert.Equal(burns, Assert.Single(run.Merged(), s => s.RowId == "burn").Actions, 8);
+        Assert.Equal(burns, run.End.Xp["T:Firemaking"].Value, 8);
+        Assert.Equal(logs - burns, run.End.Stock("log"), 8);
+        Assert.Equal(left, run.End.Stock(Points), 8);
+        Assert.Equal(burns / 200d + (2 * burns - left) / 800, run.Hours, 8);
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 1)]
+    public void Prayer_keeps_an_unfinished_kill_through_burial_but_loses_it_when_switching_to_Firemaking(bool bury, int kills)
+    {
+        const string master = "Test:Master";
+        var enemy = Praying with
+        {
+            Gives = D(("bone", 100)), Slayer = [new SlayerReward(master, 3, 1, 0)],
+        };
+        var start = Wallet(125, ("log", 26));
+        var task = new SlayerTask(master, enemy.EnemyId, 20, 0, false, false, []);
+        var carry = WorldCombat.SlayerPrefix + enemy.EnemyId;
+        start = start with
+        {
+            SlayerTasks = start.SlayerTasks.Add(master, task),
+            CombatProgress = start.CombatProgress.SetItem(carry, 0.6),
+        };
+        var run = EventLoop.Run(start, new PrayerRates(enemy, bury: bury, burn: true), "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, 2.2), new RunnablePolicy(),
+            new LoopOptions { Suppliers = ["firemaking"] });
+        Assert.True(run.Reached);
+        Assert.Equal(0.22 + (bury ? 0 : 0.13), run.Hours, 8);
+        Assert.Equal(kills, run.Stretches.Where(s => s.EnemyId is not null).Sum(s => s.Actions), 8);
+        Assert.Equal(kills, run.End.SlayerTasks[master].Progress);
+        Assert.DoesNotContain(carry, run.End.CombatProgress.Keys);
+        Assert.Equal(3 * kills, SlayerGoal.Experience(run.End), 8);
+        Assert.Equal(10 * kills - (bury ? 9 : 0), run.End.Stock("bone"), 8);
+        Assert.Equal(bury ? 26 : 0, run.End.Stock("log"), 8);
+        Assert.Equal(bury ? 3 : 1, run.End.Stock(Points), 8);
+    }
+
+    [Fact]
+    public void Following_reprices_the_prayer_refill_from_the_saved_bones_wallet_and_hit_xp()
+    {
+        var enemy = Praying with { Gives = D(("bone", 10)) };
+        var rates = new PrayerRates(enemy, bury: true, burn: true);
+        var opts = new SearchOptions { MaxDepth = 0, Loop = new LoopOptions { Suppliers = ["firemaking"] } };
+        var tracker = new PlanTracker(rates, new AnyUpgrades(), "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, 2.2), new RunnablePolicy(), new TrackerOptions { Search = opts });
+        var start = Wallet(125, ("log", 50));
+        tracker.Adopt(new(start, null, null), []);
+        Assert.Equal(1, Assert.Single(tracker.Run!.Events.Select(e => e.Event).OfType<Converted>()).Uses);
+        var next = Wallet(5, ("bone", 2), ("log", 50)) with
+        {
+            Time = start.Time.AddHours(0.15), Xp = start.Xp.SetItem(TrainingObjective.Prayer, new Flow(1.5)),
+        };
+        var report = tracker.Observe(new(next, null, null));
+        var run = tracker.Run!;
+        Assert.True(run.Reached);
+        Assert.Equal(2, Assert.Single(run.Events.Select(e => e.Event).OfType<Converted>()).Uses);
+        Assert.Equal(20, Assert.Single(run.Merged(), s => s.RowId == "burn").Actions, 8);
+        Assert.Equal(0.17, report.PlanHours, 8);
+        Assert.Equal(0, run.End.Stock("bone"), 8);
+        Assert.Equal(30, run.End.Stock("log"), 8);
+        Assert.Equal(1, run.End.Stock(Points), 8);
+    }
+
+    [Theory]
+    [InlineData(7, 0.1, 1)]
+    [InlineData(10, 0.15, 0)]
+    public void Prayer_tops_up_only_the_unpaid_part_of_the_activation_or_next_charge(double wallet, double target, double left)
+    {
+        var run = EventLoop.Run(Wallet(wallet, ("log", 20)), new PrayerRates(Praying, burn: true), "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, target), new RunnablePolicy(),
+            new LoopOptions { Suppliers = ["firemaking"] });
+        Assert.True(run.Reached);
+        Assert.Equal(1, run.Merged()[0].Actions, 8);
+        Assert.Equal(19, run.End.Stock("log"), 8);
+        Assert.Equal(left, run.End.Stock(Points), 8);
+    }
+
+    [Fact]
+    public void Prayer_collects_both_runes_before_trying_for_the_first_bone()
+    {
+        var supplier = Golem with
+        {
+            Name = "Bat", EnemyId = Bat, XpPerHour = D(), Gives = D(("bone", 30)),
+            Costs = D(("air", 20), ("body", 20)),
+        };
+        var rates = new PrayerRates(Praying, bury: true, supplier: supplier);
+        var run = EventLoop.Run(Wallet(0, ("body", 1)), rates, "prayer",
+            new WorldGoal.Xp(TrainingObjective.Prayer, 0.05), new RunnablePolicy(),
+            new LoopOptions { Suppliers = ["runes"], CombatSuppliers = true, MaxEvents = 30 });
+        Assert.True(run.Reached);
+        Assert.Equal(0.255, run.Hours, 8);
+        Assert.Equal(["air", "body", Bat, Praying.EnemyId], run.Merged().Select(s => s.EnemyId ?? s.RowId));
+        Assert.Equal(1, Assert.Single(run.Merged(), s => s.EnemyId == Bat).Actions, 8);
+        Assert.Equal(0, run.End.Stock("air"), 8);
+        Assert.Equal(0, run.End.Stock("body"), 8);
+        Assert.Equal(1, run.End.Stock("bone"), 8);
     }
 }

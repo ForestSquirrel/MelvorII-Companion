@@ -131,7 +131,7 @@ internal static class WorldSlayer
             } while (gap > 1e-9 && remaining.All(n => n > 0));
         }
 
-        double hours = (kills - (options.WholeActions ? phase : Carry(w, enemy))) / row.ActionsPerHour;
+        double hours = (kills - (options.WholeActions || goal.TrainsPrayer ? phase : Carry(w, enemy))) / row.ActionsPerHour;
         if (due is null) return hours;
         double laterXp = 0;
         for (int i = active.Length - 1; i >= 0; --i)
@@ -146,11 +146,14 @@ internal static class WorldSlayer
     }
 
     /// <summary>Advance every matching master independently. An unfinished fight buys no progress.</summary>
-    internal static (WorldSnapshot, SlayerGain?) Advance(WorldSnapshot w, PlanRow row, double actions, int sample, SharedStats? shared)
+    internal static (WorldSnapshot, SlayerGain?) Advance(WorldSnapshot w, PlanRow row, double actions, int sample,
+        SharedStats? shared, double? completedKills = null)
     {
         if (row.Slayer.Count == 0 || row.EnemyId is not { } enemy) return (w, null);
         string key = WorldCombat.SlayerPrefix + enemy;
-        double total = Carry(w, enemy) + actions;
+        // When the event loop tracks the current enemy, its phase already
+        // accounts for any progress that survives into this fight.
+        double total = completedKills ?? Carry(w, enemy) + actions;
         int kills = (int)Math.Floor(total + 1e-9);
         if (!Qualifies(w, row)) return (w, null);
         var carry = total - kills > 1e-9 ? w.CombatProgress.SetItem(key, total - kills) : w.CombatProgress.Remove(key);

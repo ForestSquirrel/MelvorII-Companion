@@ -792,6 +792,29 @@ public class WorldTrainingTests
         Assert.Equal(target, run.End.Xp[Hp].Value);
     }
 
+    [Fact]
+    public void Shared_prayer_training_keeps_hit_xp_and_costs_separate_from_completed_kills()
+    {
+        const string prayer = TrainingObjective.Prayer;
+        var start = Start with { Currencies = Start.Currencies.Add(PrayerRules.Points, new Flow(200)) };
+        var row = WorldCombat.WithPrayers(Fight() with
+        {
+            Gives = new Dictionary<string, double> { ["bone"] = 10 },
+            XpTo = new Dictionary<string, double> { [prayer] = LevelTwo },
+        }, new(14, 8, 1400, 800));
+        var goal = new CombatLevelSet([Ranged, prayer], 0.14 * LevelTwo);
+        var run = EventLoop.Run(start, new Rates(_ => [row]), "ranged", goal, new RunnablePolicy());
+        Assert.True(run.Reached);
+        var step = Assert.Single(run.Merged());
+        Assert.Equal(0.14, step.Hours, 8);
+        Assert.Equal(goal.Total, step.FightXp![prayer], 8);
+        Assert.Equal(goal.Total, step.FightXp[Ranged], 8);
+        Assert.Equal(88, run.End.Stock(PrayerRules.Points), 8);
+        Assert.Equal(1, step.Actions, 8);
+        Assert.Equal(1, run.End.Stock("bone"), 8);
+        Assert.Null(CombatWindow.For(step)!.Value.Kills);
+    }
+
     [Theory]
     [InlineData(0, 3)]
     [InlineData(1, 2)]
