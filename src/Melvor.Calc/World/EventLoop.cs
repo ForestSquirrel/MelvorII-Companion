@@ -472,6 +472,8 @@ public static class EventLoop
         private bool Production => _equipment is not null || Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet;
         private bool DeepSupplies => Production || Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true };
         private int SupplyDepth => DeepSupplies ? 8 : 4;
+        private bool RecipeTraining => O.WholeActions && !O.StockFirst && O.HasSuppliers && !O.FitSuppliesToHorizon &&
+            Goal is WorldGoal.Xp { Work: null, FastestXp: false } && _rows.Count > 0 && _rows[0].RecipeInputs is not null;
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
         // A fight with prayers off cannot advance any of these counters. Only its
         // drops for burial or Firemaking can pay for the main fight. A supply fight
@@ -1098,6 +1100,29 @@ public static class EventLoop
             return high * unitsPerAction;
         }
 
+        // If only a few seconds of work fit, gather for the batch now
+        // instead of returning to the same activity to use those scraps.
+        // Never delay an affordable start for a passive or unpriced input.
+        private string? Refill(PlanRow row, double hours, bool fights, Prices pending)
+        {
+            if (!(hours > 0) || row.RecipeInputs is not { Count: > 0 } bill) return null;
+            double window = Math.Min(hours, 1d / 60);
+            foreach (var (id, _) in bill.OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                if (_isFree(id) || O.Passive?.Supplies(id) == true) continue;
+                double stock = S.Stock(id);
+                if (stock + 1e-9 >= row.InputBill(id, window)) continue;
+                double missing = row.InputBill(id, hours) - Math.Max(0, stock);
+                // The supplier (including a nested conversion) might spend
+                // another ingredient for this craft. Use the ready batch
+                // first in that case, even if the supplier looks affordable.
+                var prices = new Prices(pending) { Checks = bill.Count > 1 ? [] : null };
+                if (UnitHours(id, prices, fights, quantity: missing) is null) continue;
+                if (prices.Checks?.Any(c => !c.Currency && id != c.Item && bill.ContainsKey(c.Item)) != true) return id;
+            }
+            return null;
+        }
+
         /// <summary>
         /// The row to run for the chosen one: itself when it can run (or nothing can make what it lacks), else the row that
         /// gathers its first missing input (that row's own missing inputs first), with the stock to reach. A missing input a
@@ -1141,8 +1166,10 @@ public static class EventLoop
                 bool recipe = !ReferenceEquals(row, real) || (depth == 0 && recipeUses is not null);
                 string? shortage = ShortOf(row, S, O, recipe ? RecipeFree : _isFree, recipe);
                 var plots = O.Passive is { HasPlots: true } farm && (row.EnemyId is null || O.FightShopping is null) ? farm : null;
-                if (shortage is null && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
+                bool refill = shortage is null && !recipe && depth < SupplyDepth && RecipeTraining && row.RecipeInputs is not null;
+                if (shortage is null && !refill && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
+                if (refill && double.IsFinite(hours)) shortage = Refill(row, hours, fights, pending);
                 if (depth == 0)
                     trainingXp = !recipe && (!O.WholeActions || want.RecipeInputs is not null) && !_training && Goal is WorldGoal.Xp xp &&
                         xp.Skill == Entity && double.IsFinite(hours) ? want.XpPerHour : 0;
@@ -1215,29 +1242,37 @@ public static class EventLoop
                 pending[(item, false, -1)] = default;
                 if (fights) pending[(item, true, -1)] = default;
                 var memo = new Prices(pending);
-                double batch = Production ? qty - have : 0;
+                double batch = Production || RecipeTraining ? qty - have : 0;
                 bool meal = batch > 0 && depth == 0 && want.Eats is not null && _foods?.Any(f => f.ItemId == item) == true;
                 double amount = batch;
                 PlanRow? by = null;
-                double byHours = double.PositiveInfinity;
-                foreach (var source in Producers(item, fights))
-                {
-                    var r = source.Row;
-                    if (r.RowId == row.RowId && r.Skill == row.Skill) continue;
-                    double order = meal ? MealBatch(source, batch, perAction - have) : batch;
-                    double? cost = RowHours(source, item, memo, fights, tier, order, byHours);
-                    // A nested ingredient can have a smaller budget than the meal.
-                    if (meal && cost is null && order > perAction - have && by is null)
-                    {
-                        order = perAction - have;
-                        cost = RowHours(source, item, memo, fights, tier, order, byHours);
-                    }
-                    if (cost is { } h && h < byHours) (by, byHours, amount) = (r, h, order);
-                }
-                // A recipe whose missing inputs are quicker to gather: gather those (the recipe is used at the next choice).
                 PlanRecipe? viaRecipe = null;
-                foreach (var rec in Recipes(item))
-                    if (RecipeHours(rec, item, memo, fights, tier, batch, byHours) is { } u && u < byHours) { viaRecipe = rec; byHours = u; }
+                // Full batch prices keep a few leftover supplies from
+                // distorting an entire order. If stock can fund only a
+                // partial batch, use it and re-evaluate at the next event.
+                while (true)
+                {
+                    double byHours = double.PositiveInfinity;
+                    foreach (var source in Producers(item, fights))
+                    {
+                        var r = source.Row;
+                        if (r.RowId == row.RowId && r.Skill == row.Skill) continue;
+                        double order = meal ? MealBatch(source, batch, perAction - have) : batch;
+                        double? cost = RowHours(source, item, memo, fights, tier, order, byHours);
+                        // A nested ingredient can have a smaller budget than the meal.
+                        if (meal && cost is null && order > perAction - have && by is null)
+                        {
+                            order = perAction - have;
+                            cost = RowHours(source, item, memo, fights, tier, order, byHours);
+                        }
+                        if (cost is { } h && h < byHours) (by, byHours, amount) = (r, h, order);
+                    }
+                    // A recipe whose missing inputs are quicker to gather: gather those (the recipe is used at the next choice).
+                    foreach (var rec in Recipes(item))
+                        if (RecipeHours(rec, item, memo, fights, tier, batch, byHours) is { } u && u < byHours) { viaRecipe = rec; byHours = u; }
+                    if (by is not null || viaRecipe is not null || batch <= 0 || Production) break;
+                    batch = 0;
+                }
                 if (viaRecipe is not null)
                 {
                     double perR = viaRecipe.Gives[item];
@@ -1294,7 +1329,7 @@ public static class EventLoop
                 needed = missing / net;
                 row = real = by;
                 if (row.EnemyId is not null) fights = false;
-                if (ShortOf(row, S, O, _isFree) is null) return row;
+                if (ShortOf(row, S, O, _isFree) is null && !(RecipeTraining && row.RecipeInputs is not null)) return row;
             }
             return real;
         }
@@ -1389,12 +1424,14 @@ public static class EventLoop
             else if (O.WholeActions) c = c with { WholeActions = true };
             if (Goal is CombatLevelSet group)
                 c = c with { TrainingXp = group.ToNextLevel(c.World), TrainingWindowHours = SupplyWindow };
-            if (Goal is WorldGoal.Xp target && c.Rows.Count > 0 && c.Rows[0].Training is not null)
+            bool crafts = RecipeTraining && c.Rows.Count > 1;
+            if (Goal is WorldGoal.Xp target && c.Rows.Count > 0 && (crafts || c.Rows[0].Training is not null))
             {
                 double xp = Value(c.World.Xp, target.Skill);
                 int next = Level(xp) + 1;
                 double until = next <= ExperienceTable.SkillCap ? Math.Min(target.Total, ExperienceTable.XpForLevel(next)) : target.Total;
-                c = c with { TrainingXp = until - xp, TrainingWindowHours = SupplyWindow };
+                c = crafts ? c with { CraftXp = until - xp }
+                    : c with { TrainingXp = until - xp, TrainingWindowHours = SupplyWindow };
             }
             if (!O.HasSuppliers) return c;
             var memo = new Prices();
@@ -1403,7 +1440,7 @@ public static class EventLoop
             {
                 FightShopping = O.FightShopping,
                 Gather = item => UnitHours(item, memo, CanFightForInputs || item == PrayerRules.Points && CanFundPrayers),
-                BatchUnitHours = Production ? (item, quantity, limit, firstAvailable) =>
+                BatchUnitHours = Production || crafts ? (item, quantity, limit, firstAvailable) =>
                 {
                     var prices = firstAvailable ? check ??= new Prices { FirstAvailable = true } : memo;
                     return UnitHours(item, prices, CanFightForInputs, quantity: quantity, limit: limit);

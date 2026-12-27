@@ -31,6 +31,9 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
     internal delegate double? BatchPrice(string item, double quantity, double limit, bool firstAvailable);
     internal BatchPrice? BatchUnitHours { get; init; }
 
+    /// <summary>XP needed from a choice of recipes until the next level or goal.</summary>
+    internal double CraftXp { get; init; }
+
     /// <summary>XP left to the next combat level or the goal, whichever comes first.</summary>
     public double? TrainingXp { get; init; }
     /// <summary>Time left in the initial comparison window. After it ends, price the full level again.</summary>
@@ -131,6 +134,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => (isFree?.Invoke(kv.Key) ?? false)
             || EventLoop.HasInput(c.World, want, kv.Key, kv.Value, c.WholeActions) || c.SupplyHours(want, kv.Key) is not null)) return want;
         if (c.TrainingXp is > 0 and { } xp && Training(c, xp) is { } fight) return fight;
+        if (c.CraftXp > 0 && c.BatchUnitHours is { } quote && Craft(c, c.CraftXp, quote) is { } craft) return craft;
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
         // Yield per hour ÷ (1 + Σ input per hour × hours to gather one).
         PlanRow? best = null;
@@ -162,6 +166,41 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         // Nothing needs gathering: today's pick among the ready rows (its tie rules).
         return !enemy && item is null && best is { TrainingRate: null } && CanRun(best, c.World, isFree, c.WholeActions)
             ? Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree, c.WholeActions)).ToList()) : best;
+    }
+
+    // A few leftover ingredients can cover one craft without making the
+    // recipe a good way to reach the next level. Price the whole order at
+    // this setup and use only the missing quantity of each input. A partial
+    // order can still help if there is no way to fund a complete one.
+    private PlanRow? Craft(Choice c, double xp, Choice.BatchPrice price)
+    {
+        PlanRow? best = null;
+        double fastest = double.PositiveInfinity;
+        foreach (var row in c.Rows)
+        {
+            if (!row.Unlocked || !(row.XpPerHour > 0) || !(row.ActionsPerHour > 0)) continue;
+            double count = Math.Max(1, Math.Ceiling(xp * row.ActionsPerHour / row.XpPerHour - 1e-9));
+            double hours = count / row.ActionsPerHour;
+            double total = hours;
+            if (c.Current is { } current && (current.RowId != row.RowId || current.Variant != row.Variant))
+                total += minTrainingGain;
+            if (total >= fastest) continue;
+            foreach (var (id, use) in row.Costs)
+            {
+                if (isFree?.Invoke(id) == true) continue;
+                double missing = row.InputBill(id, use, hours) - Math.Max(0, c.World.Stock(id));
+                if (missing <= 1e-9) continue;
+                if (price(id, missing, (fastest - total) / missing, false) is not { } unit)
+                {
+                    total = double.PositiveInfinity;
+                    break;
+                }
+                total += missing * unit;
+                if (total >= fastest) break;
+            }
+            if (total < fastest) { best = row; fastest = total; }
+        }
+        return best;
     }
 
     // A few arrows in the bank can make a very short switch look attractive.

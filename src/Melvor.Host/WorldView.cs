@@ -811,6 +811,8 @@ internal sealed partial class WorldView
         var policy = new RunnablePolicy(opts.Loop.IsFree, opts.MinGainHours);
         bool training = WorldCombat.IsTraining(key);
         bool complete = target <= from;
+        if (!complete && opts.Loop.WholeActions && goal is WorldGoal.Xp recipeLevel)
+            opts = HorizonSearch.CompareCraftOrders(world, rates, key, recipeLevel, policy, opts);
         var empty = new WorldRun(world, world, [], [], true, 0);
         var s = complete ? new SearchResult(empty, empty, [], [], 0, 0, 0, 0, TimeSpan.Zero, false)
             : HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);

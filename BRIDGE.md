@@ -391,6 +391,16 @@ level goals for Artisan skills, Cooking, Herblore and Firemaking finish
 whole actions. The last craft can carry XP past the target. A supplier
 in the same skill also advances that level.
 
+For recipe skills, the default search compares the time to the next
+level or goal, including the time to supply the missing ingredients.
+It also tries using banked stacks first before the upgrade search. If
+both routes finish, it keeps the stock-first route when it saves more
+than the minimum gain (normally one minute) per additional timed step,
+with a minimum of one such gain. This comparison adds no time to the
+forecast. A short stack can be topped up before crafting to avoid an
+extra switch. If the full order is out of reach, the planner can still
+use smaller batches. **Rank by XP/h** skips these comparisons.
+
 A recipe needs its full discounted ingredient quantities before its
 preservation roll, even when every craft preserves them. For two crafts
 that need ten ore each and spend nine on average, have 19 ore ready.

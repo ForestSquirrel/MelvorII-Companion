@@ -128,6 +128,35 @@ public static class HorizonSearch
     private sealed record Node(IReadOnlyList<SearchStep> Steps, WorldRun Run, Choice? Next, double Score,
         IReadOnlyList<double> Points, IReadOnlySet<string>? ParentOffer);
 
+    // A ready chain can run long enough to finish the goal even when no
+    // individual recipe can fund a full level. Compare it with batch
+    // pricing once on the same starting stock. Keep one policy throughout
+    // the search, sampling and Following. Extra switches have to save at
+    // least the normal minimum gain each, without adding time to the plan.
+    public static SearchOptions CompareCraftOrders(WorldSnapshot start, IWorldRates rates, string skillKey,
+        WorldGoal.Xp goal, IActivityPolicy policy, SearchOptions options)
+    {
+        var loop = options.Loop;
+        // Even an empty bank can accumulate spare materials while training.
+        if (!loop.WholeActions || !loop.HasSuppliers || goal.Work is not null ||
+            goal.FastestXp || loop.FitSuppliesToHorizon) return options;
+        var cancel = options.Fork.Cancellation;
+        cancel.ThrowIfCancellationRequested();
+        var batches = EventLoop.Run(start, rates, skillKey, goal, policy.Branch(), loop);
+        cancel.ThrowIfCancellationRequested();
+        var stock = loop with { StockFirst = true };
+        var bank = EventLoop.Run(start, rates, skillKey, goal, policy.Branch(),
+            batches.Reached ? stock with { HorizonHours = batches.Hours } : stock);
+        if (!bank.Reached) return options;
+        if (batches.Reached)
+        {
+            if (bank.Hours >= batches.Hours) return options;
+            int extra = bank.Merged().Count - batches.Merged().Count;
+            if (batches.Hours - bank.Hours <= options.MinGainHours * Math.Max(1, extra)) return options;
+        }
+        return options with { Loop = stock };
+    }
+
     public static SearchResult Solve(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey, WorldGoal goal,
         IActivityPolicy policy, SearchOptions? options = null) =>
         Search(start, rates, upgrades, skillKey, goal, policy, options ?? new SearchOptions(), r => r.Reached ? r.Hours : double.PositiveInfinity, true);
