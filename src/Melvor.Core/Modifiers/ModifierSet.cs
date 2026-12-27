@@ -346,6 +346,48 @@ public sealed class ModifierSet
         return total;
     }
 
+    /// <summary>
+    /// Query one local stat for a family of contexts. Each context extends
+    /// <paramref name="common"/> with one key mapped to a result index.
+    /// Use the same comparison rules for the shared and variant keys.
+    /// No FromContext or global stat groups apply. Add a shared bonus to
+    /// every result in place to preserve the order of the scalar sums.
+    /// </summary>
+    public void QueryTotals(string statsType, string name, IReadOnlySet<string> common,
+        IReadOnlyDictionary<string, int> variants, Span<double> totals)
+    {
+        totals.Clear();
+        var ix = StatIndex();
+        for (int i = ix.ByStat.GetValueOrDefault((statsType, name), ix.Count); i < ix.Count; i = ix.Next[i])
+        {
+            var e = _entries[i];
+            if (e.Unevaluated is not null || e.FromContext is not null) continue;
+            int index = -1;
+            bool Match(string key)
+            {
+                if (common.Contains(key)) return true;
+                if (!variants.TryGetValue(key, out int slot) || index >= 0 && index != slot) return false;
+                index = slot;
+                return true;
+            }
+            bool Applies(IReadOnlySet<string> context)
+            {
+                // Avoid boxing an enumerator for each parsed context.
+                if (context is HashSet<string> keys)
+                {
+                    foreach (string key in keys) if (!Match(key)) return false;
+                }
+                else
+                    foreach (string key in context) if (!Match(key)) return false;
+                return true;
+            }
+            if (!Applies(e.Context)) continue;
+
+            if (index >= 0) totals[index] += e.Value;
+            else for (int j = 0; j < totals.Length; j++) totals[j] += e.Value;
+        }
+    }
+
     private static bool Subset(IReadOnlySet<string> part, IReadOnlySet<string> whole)
     {
         // Parsed contexts are HashSets. Iterating via the interface boxes an

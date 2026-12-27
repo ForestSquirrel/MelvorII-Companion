@@ -27,6 +27,8 @@ internal sealed class CombatMeta
     public string[] CombatLevelIds { get; }
     public string[] EquipmentSlots { get; }
     public StatDef[] CombatStats { get; }
+    internal IReadOnlyDictionary<string, int> LevelContexts { get; }
+    internal IReadOnlyDictionary<string, int> StatContexts { get; }
     public string[] DamageTypeIds { get; }
     public StanceDef[] StanceList { get; }
     public Dictionary<string, StanceDef> Stances { get; }
@@ -45,6 +47,10 @@ internal sealed class CombatMeta
             ? [.. slots.EnumerateArray().Select(s => ActionCtx.Str(s, "Id")).OfType<string>()] : [];
         CombatStats = data.OfType("CombatStat").Select(cs => new StatDef(
             cs.Id, cs.DisplayName ?? cs.Id, Flag(cs.Json, "IsPercent"), Flag(cs.Json, "AllowNegative"))).ToArray();
+        LevelContexts = CombatLevelIds.Select((id, i) => (Key: "CombatLevel=" + id, i))
+            .ToDictionary(p => p.Key, p => p.i, StringComparer.Ordinal);
+        StatContexts = CombatStats.Select((stat, i) => (Key: "CombatStat=" + stat.Id, i))
+            .ToDictionary(p => p.Key, p => p.i, StringComparer.Ordinal);
         DamageTypeIds = data.OfType("DamageType").Select(dt => dt.Id).ToArray();
 
         Styles = new Dictionary<string, StyleDef>(StringComparer.Ordinal);

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -150,8 +151,14 @@ public static class CombatFight
         return weapon is not null && Cap(weapon, "MelvorBase:Weapon") is { } w && ActionCtx.Str(w, "Type") is { } t ? data.Get("WeaponType", t) : null;
     }
 
+    // The slot search tries many loadouts with the same weapon type.
+    // Share its immutable, ordered stance list for the life of that game data.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameObject, IReadOnlyList<string>> StanceCache = new();
     public static IReadOnlyList<string> Stances(GameData data, CombatLoadout l) =>
-        WeaponType(data, l) is { } wt && wt.Json.TryGetProperty("Stances", out var s) ? s.EnumerateArray().Select(x => x.GetString()!).ToList() : ["MelvorBase:Stab"];
+        WeaponType(data, l) is { } wt ? StanceCache.GetValue(wt, static type =>
+            type.Json.TryGetProperty("Stances", out var s)
+                ? Array.AsReadOnly(s.EnumerateArray().Select(x => x.GetString()!).ToArray())
+                : ["MelvorBase:Stab"]) : ["MelvorBase:Stab"];
 
     /// <summary>The stance the player fights in: the loadout's if the weapon allows it, else the weapon's first.</summary>
     public static string Stance(GameData data, CombatLoadout l)
@@ -236,17 +243,22 @@ public static class CombatFight
     /// <summary>Player setup: summed gear stats (default weapon when unarmed), the spell's stats for magic.</summary>
     public static CombatantSetup PlayerSetup(GameData data, IReadOnlyDictionary<string, int> levels, CombatLoadout l, ModifierSet mods, int darkness)
     {
-        var stats = new Dictionary<string, double>(StringComparer.Ordinal);
+        var meta = CombatMeta.Of(data);
+        var stats = new Dictionary<string, double>(meta.CombatStats.Length, StringComparer.Ordinal);
         var power = new Dictionary<string, int>(StringComparer.Ordinal);
         var protection = new Dictionary<string, int>(StringComparer.Ordinal);
         string element = "MelvorBase:Neutral", damageType = "MelvorBase:Normal";
+        void Add(GearStats g)
+        {
+            foreach (var (k, v) in g.Stats) CollectionsMarshal.GetValueRefOrAddDefault(stats, k, out _) += v;
+            foreach (var (k, v) in g.Power) CollectionsMarshal.GetValueRefOrAddDefault(power, k, out _) += v;
+            foreach (var (k, v) in g.Protection) CollectionsMarshal.GetValueRefOrAddDefault(protection, k, out _) += v;
+        }
         void AddGear(string id)
         {
             if (data.Get("Item", id) is not { } item) return;
             var g = GearStatsOf(item);
-            foreach (var (k, v) in g.Stats) stats[k] = stats.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in g.Power) power[k] = power.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in g.Protection) protection[k] = protection.GetValueOrDefault(k) + v;
+            Add(g);
             if (g.Weapon)
             {
                 damageType = g.DamageType ?? damageType;
@@ -256,15 +268,12 @@ public static class CombatFight
         foreach (var id in l.Equipment.Values) AddGear(id);
         if (!l.Equipment.ContainsKey("MelvorBase:Weapon")) AddGear(DefaultWeapon);
         string stance = Stance(data, l);
-        var meta = CombatMeta.Of(data);
         string style = meta.Stances.TryGetValue(stance, out var stDef) ? stDef.StyleId : StyleOf(data, stance);
         if (meta.Styles.TryGetValue(style, out var styleDef) && styleDef.UsesSpells
             && l.SpellId is not null && data.Get("MagicSpell", l.SpellId) is { } spell)
         {
             var sg = SpellStatsOf(spell);
-            foreach (var (k, v) in sg.Stats) stats[k] = stats.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in sg.Power) power[k] = power.GetValueOrDefault(k) + v;
-            foreach (var (k, v) in sg.Protection) protection[k] = protection.GetValueOrDefault(k) + v;
+            Add(sg);
             element = sg.Element ?? element;
         }
         return new CombatantSetup("Player", stance, levels, stats, power, protection, element, damageType, darkness, mods);

@@ -671,6 +671,56 @@ public class CombatOptimizerFastPathTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Batched_modifier_totals_match_scalar_queries_in_entry_order_across_appends(bool ignoreCase)
+    {
+        var comparison = ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var shared = new HashSet<string>(comparison) { "player", "magic" };
+        var variants = new Dictionary<string, int>(comparison) { ["ward"] = 2, ["light"] = 0, ["armour"] = 1 };
+        var source = new ModifierSource("tests", "equipment");
+        var m = new ModifierSet();
+        var result = new double[variants.Count];
+        void Check()
+        {
+            Array.Fill(result, double.NaN);
+            m.QueryTotals("character", "flat", shared, variants, result);
+            foreach (var (key, index) in variants)
+            {
+                var ctx = new HashSet<string>(shared, comparison) { key };
+                Assert.Equal(m.Query("character", "flat", ctx).Total, result[index]);
+                Assert.Equal(m.QueryTotal("character", "flat", ctx), result[index]);
+            }
+        }
+        Check();
+        // Combining shared and stat-specific sums separately would change
+        // the low bits of the final result for ward.
+        m.AddRange([
+            new(source, "character", "flat", new HashSet<string> { "player" }, 1e17, false, null, null),
+            new(source, "character", "flat", new SortedSet<string> { "ward" }, 1, false, null, null),
+            new(source, "character", "flat", new HashSet<string>(), -1e17, false, null, null),
+            new(source, "character", "flat", new HashSet<string> { "ward", "armour" }, 16, false, null, null),
+            new(source, "character", "flat", new HashSet<string> { "PLAYER", "WARD", "ward" }, 32, false, null, null),
+            new(source, "character", "flat", new HashSet<string> { "magic", "light" }, 2, false, null, null),
+            new(source, "character", "flat", new SortedSet<string> { "other" }, 4, false, null, null),
+            new(source, "character", "flat", new HashSet<string> { "armour" }, 8, false, null, "inactive"),
+            new(source, "character", "flat", new HashSet<string>(), 64, false, new HashSet<string>(), null),
+            new(source, null, "flat", new HashSet<string>(), 128, true, null, null),
+        ]);
+        Check();
+        var random = new Random(73);
+        string[] fields = ["player", "enemy", "ward", "light", "armour", "magic", "other"];
+        for (int i = 0; i < 160; i++)
+        {
+            var ctx = fields.Where(_ => random.Next(5) == 0).ToHashSet(StringComparer.Ordinal);
+            m.AddRange([new(source, i % 7 == 0 ? "other" : "character", i % 11 == 0 ? "percent" : "flat",
+                ctx, random.NextDouble() * 4 - 2, false, null, null)]);
+            if (i % 7 == 0) Check();
+        }
+        Check();
+    }
+
     [Fact]
     public void QueryTotal_matches_Query_across_small_and_indexed_sets()
     {
@@ -712,6 +762,63 @@ public class CombatOptimizerFastPathTests
             resolvedB.AddEntriesResolved(m, _ => true);
             Assert.Equal(resolvedA.Query("MelvorBase:Experience", "PercentXPGained", xpCtx, from, "GlobalPercentXpGained").Total,
                 resolvedB.QueryTotal("MelvorBase:Experience", "PercentXPGained", xpCtx, from, "GlobalPercentXpGained"), 12);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1.25, 83)]
+    [InlineData(-0.75, 84)]
+    [InlineData(0.75, 85)]
+    public void Combat_levels_truncate_after_applying_the_modifier(double bonus, int expected)
+    {
+        using var data = BuildSyntheticGameData();
+        var levels = data.OfType("CombatLevel").ToDictionary(l => l.Id, _ => 85, StringComparer.Ordinal);
+        string level = levels.Keys.First();
+        var mods = new ModifierSet();
+        mods.AddRange([new(new ModifierSource("test", "level"), CombatModel.CharacterStats, "FlatCombatLevel",
+            new HashSet<string> { "CombatLevel=" + level }, bonus, false, null, null)]);
+        var gear = new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:Sword0" };
+        var setup = CombatFight.PlayerSetup(data, levels, new(gear, "MelvorBase:Slash", null, [], null), mods, 0);
+        Assert.Equal(expected, CombatModel.Compute(data, setup).Levels[level]);
+        Assert.Equal(expected, CombatModel.ComputeFast(data, setup).Levels[level]);
+    }
+
+    [Fact]
+    public void Fast_stats_match_the_detailed_view_with_local_and_shared_bonuses()
+    {
+        using var data = BuildSyntheticGameData();
+        var meta = CombatMeta.Of(data);
+        var mods = new ModifierSet();
+        var source = new ModifierSource("tests", "equipment");
+        foreach (var side in new[] { "Player", "Enemy" })
+        {
+            string key = ModifierSet.ComponentKey(CombatFight.Entity, side);
+            double scale = side == "Player" ? 1 : -1;
+            foreach (var (level, i) in meta.CombatLevelIds.Select((level, i) => (level, i)))
+                mods.AddRange([new(source, CombatModel.CharacterStats, "FlatCombatLevel",
+                    new HashSet<string> { key, "CombatLevel=" + level }, scale * (i + 1), false, null, null)]);
+            foreach (var (stat, i) in meta.CombatStats.Select((stat, i) => (stat, i)))
+            {
+                var ctx = new HashSet<string> { key, "CombatStat=" + stat.Id };
+                mods.AddRange([
+                    new(source, CombatModel.CharacterStats, "FlatCombatStatValue", ctx, (i + 1) * scale, false, null, null),
+                    new(source, CombatModel.CharacterStats, "PercentCombatStatValue", ctx, (i + 1) * scale / 100, false, null, null),
+                ]);
+            }
+            mods.AddRange([new(source, CombatModel.CharacterStats, "FlatCombatStatValue",
+                new HashSet<string> { key, "CombatStyle=MelvorBase:Melee" }, 1.5, false, null, null)]);
+        }
+        foreach (var enemy in data.OfType("Enemy"))
+        foreach (var (stance, _) in CombatFight.EnemyStances(enemy))
+        foreach (var side in new[] { "Player", "Enemy" })
+        {
+            var setup = CombatFight.EnemySetup(enemy, stance, mods) with { Component = side };
+            var detailed = CombatModel.Compute(data, setup);
+            var fast = CombatModel.ComputeFast(data, setup);
+            Assert.Equal(detailed.Levels, fast.Levels);
+            Assert.Equal(detailed.Stats, fast.Stats);
+            Assert.Equal(detailed.MaxHit, fast.MaxHit);
+            Assert.Equal(detailed.AccuracyRating, fast.AccuracyRating);
         }
     }
 
@@ -758,6 +865,10 @@ public class CombatOptimizerFastPathTests
             var fastE = CombatModel.ComputeFast(data, eSetup, onlyEvasionStance: pSetup.StanceId,
                 onlyPowerType: eSetup.DamageTypeId, onlyProtectionType: pSetup.DamageTypeId);
 
+            Assert.Equal(fullP.Levels, fastP.Levels);
+            Assert.Equal(fullE.Levels, fastE.Levels);
+            Assert.Equal(fullP.Stats, fastP.Stats);
+            Assert.Equal(fullE.Stats, fastE.Stats);
             Assert.Equal(fullP.AccuracyRating, fastP.AccuracyRating);
             Assert.Equal(fullP.EvasionRatings[est], fastP.EvasionRatings[est]);
             Assert.Equal(fullP.MaxHit, fastP.MaxHit);
