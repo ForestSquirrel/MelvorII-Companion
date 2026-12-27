@@ -1187,4 +1187,48 @@ public partial class WorldViewTests
         Assert.Contains("Plant Penril Herb", supplied.Next!.What);
         Assert.Null(supplied.OutOfReach);
     }
+
+    [GameDataFact]
+    public void Corn_earns_Apprentice_Farmer_before_harvest_XP_and_Following_checks_the_saved_rank()
+    {
+        using var saves = new SupplySaves();
+        double target = ExperienceTable.XpForLevel(99);
+        // Level 98 and the first Corn task total 20 points. The stack
+        // crosses 2,800 Corn. Its XP bonus makes 219 enough for 230 XP.
+        saves.Load(1, FarmingPlotSave.Grown, cornGained: 2799, farmingXp: target - 230);
+        var req = new WorldPlanRequestDto("skilltask", TaskId: "MelvorBase:FarmingTask6");
+        var plan = Wait(saves.View, saves.View.Start(req));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        Assert.Equal(0, plan.BestHours);
+        Assert.Equal("Harvest Corn on Allotment 1", plan.Next!.What);
+        Assert.Equal(plan.Next.What, saves.Seen(0).Next);
+        var harvest = Assert.Single(plan.Passive!);
+        Assert.Equal(7, Assert.Single(harvest.Products).Quantity);
+        Assert.True(harvest.Xp >= 230);
+        Assert.Equal(target - 230 + harvest.Xp.Value, plan.Production!.PassiveXp!.To, 7);
+        Assert.Single(plan.Stretches, step => step.RowId == "guild:MelvorBase:ApprenticeFarmer");
+
+        saves.Load(2, FarmingPlotSave.Empty, corn: 0, finds: 57, cornGained: 2806, farmingXp: target);
+        var done = saves.Seen(1);
+        Assert.Equal("complete", done.Status);
+        Assert.Contains(done.Interrupts, i => i.Kind == "Milestone" && i.What.Contains("Apprentice Farmer"));
+        Assert.DoesNotContain(done.Interrupts, i => i.Kind == "Deviation" && i.What.Contains("guild"));
+    }
+
+    [GameDataFact]
+    public void A_harvest_for_an_item_goal_can_earn_a_Farming_rank_without_finishing_the_order()
+    {
+        using var saves = new SupplySaves(FarmingPlotSave.Grown, seeds: 3, cornGained: 2799);
+        var req = new WorldPlanRequestDto("item", Item: Corn, Quantity: 20, Sources: Via(Corn, SavedSupplies.Plots));
+        var plan = Wait(saves.View, saves.View.Start(req));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        Assert.Equal("Harvest Corn on Allotment 1", plan.Next!.What);
+        Assert.Single(plan.Stretches, step => step.RowId == "guild:MelvorBase:ApprenticeFarmer");
+        saves.Load(1, FarmingPlotSave.Empty, corn: 17, finds: 57, seeds: 3, cornGained: 2806);
+        var after = saves.Seen(1);
+        Assert.Equal(17, after.Production!.Done);
+        Assert.Equal("Plant Corn on Allotment 1", after.Next);
+        Assert.Contains(after.Interrupts, i => i.Kind == "Milestone" && i.What.Contains("Apprentice Farmer"));
+        Assert.DoesNotContain(after.Interrupts, i => i.Kind == "Deviation" && i.What.Contains("guild"));
+    }
 }

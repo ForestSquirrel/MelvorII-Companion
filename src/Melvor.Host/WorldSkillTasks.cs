@@ -76,7 +76,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
     private readonly Lazy<IReadOnlyDictionary<string, SkillTask>> _tasks = new(() => Build(lk, calc, mastery));
 
     public GuildProgress Progress(WorldCombatTasks? combat = null) => new(lk.Data, _tasks.Value.Values
-        .Where(t => t.Info.Key is not ("farming" or "ranching") && t.Work is not null)
+        .Where(t => t.Info.Key != "ranching" && t.Work is not null)
         .Select(t => new GuildProgress.Rule(t.Info.Skill.Id, t.Work!, t.Rows, t.Info.Points)),
         combat is null ? null : combat.Progress);
 

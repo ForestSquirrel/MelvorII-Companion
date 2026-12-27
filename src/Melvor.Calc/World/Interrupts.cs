@@ -603,6 +603,24 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 }
         }
 
+        // Only a new saved rank can confirm an expected promotion.
+        // Include ranks earned by a supplier or on the final action.
+        bool ConfirmRank(string skill)
+        {
+            if (w.Guild.GetValueOrDefault(skill)?.RankMin is not { } rank ||
+                rank == b.Guild.GetValueOrDefault(skill)?.RankMin ||
+                planned.Events.FirstOrDefault(e => e.Event is ActionTaken a && a.GuildSkill == skill && a.Id == "guild:" + rank)
+                    is not { Event: ActionTaken earned } promotion) return false;
+            list.Add(new Interrupt(InterruptKind.Milestone, Math.Min(dt, promotion.Hours), $"earned {earned.Label}"));
+            return true;
+        }
+
+        void ConfirmRanks()
+        {
+            if (b.Guild == w.Guild) return;
+            foreach (string skill in w.Guild.Keys) ConfirmRank(skill);
+        }
+
         // A player can stop or change activities immediately after finishing.
         // Keep the original tally for Project() until we rebase onto this save.
         var actions = goal is WorldGoal.Actions work ? Actions?.Observe(work, skillKey, rates, _base, obs) : null;
@@ -610,6 +628,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (ready || (goal.Work is not null || goal is ProductGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
             || goal is WorldGoal.Actions targetActions && actions?.Done >= targetActions.Count)
         {
+            ConfirmRanks();
             if (ready)
             {
                 if (!ReadyToEquip) list.Add(new Interrupt(InterruptKind.Milestone, dt, $"{Equip!.Name} is ready to equip"));
@@ -629,6 +648,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // unlocks, journal entries and counters decide credit, including offline.
         if (goal is StudyGoal or HuntingGoal or RanchGoal or PassiveTraining)
         {
+            ConfirmRanks();
             string? previousNext = Next();
             double gained = goal.Work!.Read(w) - goal.Work.Read(b);
             if (gained > 0) list.Add(new(InterruptKind.Milestone, dt, goal switch
@@ -793,15 +813,9 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         bool Moves(string section) => moves.TryGetValue(section, out var m) ? m : moves[section] = Signature(Take(b, w, section)) != before;
         foreach (var c in WorldDiff.Changes(b, w))
         {
-            // The same Guild points can come from an order, ordinary
-            // training or a supplier. Confirm the rank and skill together.
-            if (c.Section == "guild" && w.Guild.GetValueOrDefault(c.Key)?.RankMin is { } rank &&
-                rank != b.Guild.GetValueOrDefault(c.Key)?.RankMin &&
-                planned.Events.FirstOrDefault(e => e.Event is ActionTaken a && a.GuildSkill == c.Key && a.Id == "guild:" + rank)
-                    is { Event: ActionTaken earned } promotion)
+            if (c.Section == "guild" && ConfirmRank(c.Key))
             {
                 if (expected.Contains(c)) applied = true;
-                list.Add(new Interrupt(InterruptKind.Milestone, Math.Min(dt, promotion.Hours), $"earned {earned.Label}"));
                 continue;
             }
             if (previous.Contains(c)) continue;
@@ -974,7 +988,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         var w = _base!.World;
         if (goal is PassiveTraining training)
         {
-            _run = training.Forecast(w, _search.Loop.Passive!, _search.Luck);
+            _run = training.Forecast(w, _search.Loop.Passive!, _search.Luck, progress: _search.Loop.GuildProgress);
             return;
         }
         if (goal is RanchGoal ranch)

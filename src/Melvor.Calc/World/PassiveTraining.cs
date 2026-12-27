@@ -11,7 +11,8 @@ public sealed record PassiveTraining : WorldGoal
     public double Target(WorldSnapshot w, LuckLevel luck) => Work!.Pet is not null
         ? Work.PetTarget(w, luck) : ExperienceTable.XpForLevel((int)Work.Max);
 
-    public WorldRun Forecast(WorldSnapshot start, SavedSupplies supplies, LuckLevel luck, CancellationToken cancel = default)
+    public WorldRun Forecast(WorldSnapshot start, SavedSupplies supplies, LuckLevel luck, CancellationToken cancel = default,
+        GuildProgress? progress = null)
     {
         bool ranching = Work!.Key == "ranching";
         double goal = Target(start, luck);
@@ -23,7 +24,7 @@ public sealed record PassiveTraining : WorldGoal
         double t = 0, last = 0;
         var empty = ImmutableDictionary<string, double>.Empty;
         string? shortage = null;
-        LaneView Now() => new(w, t, start.Time, true);
+        LaneView Now() => new(w, t, start.Time, true) { GuildProgress = progress };
         bool Earned() => w.Xp.GetValueOrDefault(Entity).Value >= goal;
         void Wait()
         {
@@ -42,8 +43,9 @@ public sealed record PassiveTraining : WorldGoal
         void Apply(LaneEvent e, LaneOutcome result, SupplyChange? change)
         {
             if (change?.Manual == true) Wait();
-            w = result.World;
             events.Add(new(t, e, result.Touched) { Supply = change });
+            if (progress?.PassiveRank(w, result.World, t) is { } promotion) events.Add(promotion);
+            w = result.World;
         }
 
         // A pet can take many years of game time. Limit the work even

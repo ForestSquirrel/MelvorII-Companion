@@ -38,7 +38,7 @@ internal sealed class PassiveBelt
 /// flowers the snapshot grows, the plot's watering, the compost given), plus the recipe's automation costs (wine) and
 /// whether its automation requirements (Farmhand purchases) are met.
 /// </summary>
-internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
+internal sealed class WorldFarmRates(Lookups lk, CalcView calc, GuildProgress? progress = null) : IFarmRates
 {
     // FarmRecipe reads watering on this plot and flower bonuses across all
     // plots. Crop timers and product counts vary on every sampled route.
@@ -58,6 +58,7 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
     // every crop. Only normalize the key. Spend from the real snapshot.
     private WorldSnapshot RateInputs(WorldSnapshot world)
     {
+        if (progress is not null) world = progress.ForRates(world);
         if (_lastPlayer.Value is { } last)
         {
             if (ReferenceEquals(world, last)) return last;
@@ -101,10 +102,14 @@ internal sealed class WorldFarmRates(Lookups lk, CalcView calc) : IFarmRates
         private readonly PassiveBelt _belt = new();
         private readonly Dictionary<(int, string), IReadOnlyList<ToolUse>> _uses = [];
 
+        private string? _rank;
+
         private int Level(WorldSnapshot w)
         {
-            if (_belt.Changed(w, Skill))
+            string? rank = w.Guild.GetValueOrDefault(Skill)?.RankMin;
+            if (_belt.Changed(w, Skill) || _rank != rank)
             {
+                _rank = rank;
                 _crops.Clear();
                 _batches.Clear();
                 _uses.Clear();

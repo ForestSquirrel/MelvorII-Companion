@@ -25,7 +25,13 @@ public sealed partial class GuildProgress
         _data = data;
         _inputs = new(data);
         _fights = fights;
-        var groups = rules.ToLookup(r => WorldCombat.IsTraining(r.Work.Key));
+        var byLane = rules.ToLookup(r => r.Work.Key == "farming");
+        var crops = byLane[true];
+        _farmLevels = Conditions(crops, GuildMeasure.Level);
+        _farmItems = Conditions(crops, GuildMeasure.ItemGained);
+        _harvests = crops.Where(r => r.Work.Measure == GuildMeasure.Harvest && r.Work.Counter is not null)
+            .ToLookup(r => r.Work.Subject!, StringComparer.Ordinal);
+        var groups = byLane[false].ToLookup(r => WorldCombat.IsTraining(r.Work.Key));
         _bySkill = groups[false].Where(r => r.Work.Counter is not null ||
                 r.Work.Measure is GuildMeasure.Action or GuildMeasure.ItemGained or GuildMeasure.Level or
                     GuildMeasure.Technique or GuildMeasure.Techniques)
@@ -33,7 +39,7 @@ public sealed partial class GuildProgress
         _combatLevels = Conditions(groups[true], GuildMeasure.Level);
         _combatItems = Conditions(groups[true], GuildMeasure.CombatLoot);
         _assignments = Conditions(groups[true], GuildMeasure.Assignments);
-        _ranks = _bySkill.Keys.Concat(groups[true].Select(r => r.Entity))
+        _ranks = _bySkill.Keys.Concat(groups[true].Select(r => r.Entity)).Concat(crops.Select(r => r.Entity))
             .Concat(fights is null ? [] : WorldCombat.Skills.Select(s => s.Entity)).Distinct()
             .ToDictionary(k => k, k => MasteryGuild.OrderedRanks(data, k), StringComparer.Ordinal);
     }

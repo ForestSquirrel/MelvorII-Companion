@@ -180,8 +180,14 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
         {
             if (automatic is PlotComposted c) automatic = c with { AfterHarvest = harvested };
             else if (automatic is PlotPlanted p) automatic = p with { AfterHarvest = harvested };
-            else result = Charge(result, harvested, "FarmingRecipeHarvested");
+            else
+            {
+                result = Charge(result, harvested, "FarmingRecipeHarvested");
+                if (view.GuildProgress is { } guild)
+                    result = result with { World = guild.Harvest(result.World, rates.Skill, harvested) };
+            }
         }
+        result = result.WithProgressSince(view.World);
         return automatic is null ? result : result with { Automatic = automatic };
     }
 
@@ -214,6 +220,8 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
             }
             case PlotHarvested h:
             {
+                if (view.GuildProgress is { } guild)
+                    w = guild.FarmProduct(w, rates.Skill, h.Item, h.Quantity);
                 var c = rates.Cycle(w, plot, h.Recipe, p.Compost);
                 var bank = w.Bank;
                 if (h.Auto && c is not null) bank = Spend(bank, c.AutomationCost);
@@ -224,8 +232,10 @@ public sealed class FarmLane(string plot, IFarmRates rates) : ILane
                     ? p with { State = FarmingPlotSave.Regrowing, Due = view.TimeAt(view.Hours + c.RegrowHours), Product = null, ProductQuantity = 0 }
                     : p with { State = FarmingPlotSave.Empty, Recipe = null, Due = null, RegrowsLeft = -1, Product = null, ProductQuantity = 0, Compost = null,
                         Watered = !SavedActions && p.Watered };
-                return new LaneOutcome(w with { Bank = bank, Xp = xp, Plots = w.Plots.SetItem(plot, next) },
-                    ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Xp, WorldInput.Plots)) { Costs = h.Auto ? c?.AutomationCost : null };
+                var paid = w with { Bank = bank, Xp = xp, Plots = w.Plots.SetItem(plot, next) };
+                if (view.GuildProgress is { } progress) paid = progress.FarmLevel(w, paid, rates.Skill);
+                return new LaneOutcome(paid, ImmutableHashSet.Create(WorldInput.Bank, WorldInput.Xp, WorldInput.Plots))
+                    { Costs = h.Auto ? c?.AutomationCost : null };
             }
             case PlotComposted compost:
             {

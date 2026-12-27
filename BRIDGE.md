@@ -1870,6 +1870,15 @@ another meal, it skips the auto-eat healing estimate for that stretch.
 A promotion can combine points from several tasks. It appears only
 when the projected work and any required rolls have earned it.
 
+Farming counts crops and levels while supplying other goals as well
+as during passive training. A crop can earn an item rank before the
+harvest awards XP. The stack was fixed at growth, with the expected
+doubling applied at harvest. The recipe counts once after automatic
+composting and replanting. A paid Grain Mill batch also counts toward
+level tasks. Following confirms promotions from the saved rank, even
+when that save completes the goal. A projected pet date confers no
+unlock or bonus.
+
 A lifetime item requirement can open another selected recipe between
 levels. For example, a Herblore level plan can switch potion tiers
 on the batch that earns the required number of bottles. The supply

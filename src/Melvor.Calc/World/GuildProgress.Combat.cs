@@ -50,15 +50,20 @@ public sealed partial class GuildProgress
             // The combat ItemGained statistic counts the full stack before spending or burial.
             double gain = paid?.Amount(item, rate * lootHours) ?? rate * lootHours;
             if (!(gain > 0)) continue;
-            var key = group.Statistic!;
-            double from = w.Statistics.GetValueOrDefault(key);
-            double to = from + gain;
-            if (Math.Abs(to - Math.Round(to)) < 1e-9) to = Math.Round(to);
-            var stats = w.Statistics.SetItem(key, to);
-            if (!_inputs.ChangesRates(key, from, to)) _inputs.SameRates(w.Statistics, stats);
-            w = Crossed(w with { Statistics = stats }, group, from, to);
+            w = ItemGained(w, group, gain);
         }
         return w;
+    }
+
+    private WorldSnapshot ItemGained(WorldSnapshot w, Milestones group, double gain)
+    {
+        var key = group.Statistic!;
+        double from = w.Statistics.GetValueOrDefault(key);
+        double to = from + gain;
+        if (Math.Abs(to - Math.Round(to)) < 1e-9) to = Math.Round(to);
+        var stats = w.Statistics.SetItem(key, to);
+        if (!_inputs.ChangesRates(key, from, to)) _inputs.SameRates(w.Statistics, stats);
+        return Crossed(w with { Statistics = stats }, group, from, to);
     }
 
     // A kill goal can span several secondary levels without stopping.

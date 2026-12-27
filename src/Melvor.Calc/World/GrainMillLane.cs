@@ -41,13 +41,14 @@ public sealed class GrainMillLane(IFarmRates rates) : ILane
             Bank = w.Bank.SetItem(paid.Product, stock with { Value = stock.Value + paid.Quantity }),
             Xp = w.Xp.SetItem(rates.Skill, xp with { Value = xp.Value + paid.Xp }),
         };
+        if (view.GuildProgress is { } progress) next = progress.FarmLevel(w, next, rates.Skill);
         // AddStatsXp precedes the affordability check and restart in the game.
         var following = ExperienceTable.SkillLevel(xp.Value) == ExperienceTable.SkillLevel(xp.Value + paid.Xp)
             ? paid : rates.Mill(next, mill.Recipe!);
         DateTime? due = following?.Batches(storage) > 0
             ? view.TimeAt(view.Hours).AddTicks((long)following.IntervalTicks * TimeSpan.TicksPerSecond / 60) : null;
-        return new(next with { GrainMill = mill with { Storage = storage, Due = due } },
-            ImmutableHashSet.Create(WorldInput.GrainMill, WorldInput.Bank, WorldInput.Xp));
+        return new LaneOutcome(next with { GrainMill = mill with { Storage = storage, Due = due } },
+            ImmutableHashSet.Create(WorldInput.GrainMill, WorldInput.Bank, WorldInput.Xp)).WithProgressSince(w);
     }
 
     public WorldSnapshot Delay(WorldSnapshot world, TimeSpan by) => world.GrainMill is { Due: { } at } mill

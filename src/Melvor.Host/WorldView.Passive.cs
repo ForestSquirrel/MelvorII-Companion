@@ -31,7 +31,7 @@ internal sealed partial class WorldView
         var opts = Options(rates, req, TimeSpan.FromSeconds(3));
         var supplies = SavedLanes(rates, req);
         opts = opts with { Loop = opts.Loop with { Passive = supplies } };
-        var run = goal.Forecast(world, supplies, opts.Luck, cancel);
+        var run = goal.Forecast(world, supplies, opts.Luck, cancel, opts.Loop.GuildProgress);
         var info = TaskInfo(task, opts.Luck);
         var xp = PassiveXp(run, info);
         var failure = run.Events.LastOrDefault()?.Event as Stuck;

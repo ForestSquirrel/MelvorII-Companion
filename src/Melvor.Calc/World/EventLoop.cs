@@ -2174,8 +2174,7 @@ public static class EventLoop
         // the plan before the next decision.
         private void EarnRank(string skill, string id, string name, double at)
         {
-            var earned = new ActionTaken(id, name + " (Mastery Guild)", 0) { GuildSkill = skill };
-            _events.Add(new TimedEvent(at, earned, ImmutableHashSet.Create(WorldInput.Guild)));
+            _events.Add(GuildProgress.Promotion(skill, id, name, at));
             _foodPrices = [];
         }
 
@@ -2286,6 +2285,7 @@ public static class EventLoop
             for (int i = 0; i < batch.Count || automatic is not null;)
             {
                 var e = automatic ?? batch[i++];
+                var prior = S;
                 automatic = null;
                 IReadOnlySet<WorldInput> touched;
                 SupplyChange? change = null;
@@ -2293,7 +2293,7 @@ public static class EventLoop
                 if (e is LaneEvent le && _lanes.TryGetValue(le.Lane, out var lane))
                 {
                     var before = S.Xp;
-                    var now = new LaneView(S, T, Start.Time, _session.Online);
+                    var now = new LaneView(S, T, Start.Time, _session.Online) { GuildProgress = O.GuildProgress };
                     var passive = _passive.Contains(lane) ? O.Passive : null;
                     var outcome = passive?.Fire(lane, le, now, out change) ?? lane.Fire(le, now);
                     S = outcome.World;
@@ -2399,6 +2399,11 @@ public static class EventLoop
                 // A fight may only be checking whether a pending drop can
                 // now earn the rank. RecordCombatRanks logs actual promotions.
                 if (ev is not GuildWorkDone || Row?.EnemyId is null) Record(ev, touched, change);
+                if (ev is LaneEvent && O.GuildProgress?.PassiveRank(prior, S, T) is { } promotion)
+                {
+                    _events.Add(promotion);
+                    _foodPrices = [];
+                }
                 Reached |= done;
             }
             // XP a lane gave (a harvest, a ranching tick): a level-up event for every level it crossed.

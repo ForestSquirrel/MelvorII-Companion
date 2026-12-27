@@ -350,7 +350,7 @@ internal sealed partial class WorldView
     private static readonly IReadOnlyList<string> SupplySkills = UpgradeSkills.Where(k => k != "agility").ToArray();
 
     private SavedSupplies SavedLanes(WorldPlanRates rates, WorldPlanRequestDto req) =>
-        new(req.Sources ?? new Dictionary<string, string>(), new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
+        new(req.Sources ?? new Dictionary<string, string>(), new WorldFarmRates(lk, calc, rates.GuildProgress), new WorldRanchRates(lk, calc),
             rates.Lists, ItemName, id => lk.NameOf("FarmingPlot", id), req.PlotOrders)
         {
             GatherPlanting = req.GatherPlanting && !req.FreeInputs, RepairPastures = req.RepairPastures,

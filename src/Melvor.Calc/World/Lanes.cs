@@ -10,6 +10,7 @@ namespace Melvor.Calc.World;
 public sealed record LaneView(WorldSnapshot World, double Hours, DateTime Start, bool Online)
 {
     internal bool ReportCosts { get; init; }
+    internal GuildProgress? GuildProgress { get; init; }
     /// <summary>Run hours of an absolute time.</summary>
     public double HoursAt(DateTime at) => (at - Start).TotalHours;
 
@@ -24,6 +25,17 @@ public sealed record LaneOutcome(WorldSnapshot World, IReadOnlySet<WorldInput> T
     /// <summary>Finish this synchronous transition before checking goals or advancing another timer.</summary>
     internal LaneEvent? Automatic { get; init; }
     public static LaneOutcome Same(WorldSnapshot w) => new(w, ImmutableHashSet<WorldInput>.Empty);
+
+    internal LaneOutcome WithProgressSince(WorldSnapshot before)
+    {
+        if (World.Guild == before.Guild && World.GuildTasks == before.GuildTasks && World.Statistics == before.Statistics)
+            return this;
+        var touched = Touched.ToImmutableHashSet();
+        if (World.Guild != before.Guild) touched = touched.Add(WorldInput.Guild);
+        if (World.GuildTasks != before.GuildTasks) touched = touched.Add(WorldInput.GuildTasks);
+        if (World.Statistics != before.Statistics) touched = touched.Add(WorldInput.Statistics);
+        return this with { Touched = touched };
+    }
 }
 
 /// <summary>
