@@ -190,7 +190,7 @@ public partial class CombatDropTests
     [Fact]
     public void Skilling_fights_for_missing_hides_and_keeps_all_the_fights_side_effects()
     {
-        var rates = new Rates(Cow);
+        var rates = new Rates(Cow with { GoldPerHour = 245 });
         var w = Start(("rune", 100), ("pie", 10), ("potion", 5));
         var opts = new LoopOptions { Suppliers = ["craft"] };
         Assert.False(MakeGloves(rates, w, opts).Reached);
@@ -199,6 +199,8 @@ public partial class CombatDropTests
         Assert.True(run.Reached);
         Assert.Equal(2, run.Hours, 6);
         Assert.Equal(10, run.End.Bank["gloves"].Value, 6);
+        Assert.Equal(245, run.End.Currencies[UnitCosts.Gold].Value, 7);
+        Assert.DoesNotContain(UnitCosts.Gold, run.End.Bank.Keys);
         Assert.Equal(0, run.End.Bank["hide"].Value, 6);
         Assert.Equal(10, run.End.Bank["bones"].Value, 6);
         Assert.Equal(70, run.End.Bank["rune"].Value, 6);

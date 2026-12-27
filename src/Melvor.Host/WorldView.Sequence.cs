@@ -490,6 +490,7 @@ internal sealed partial class WorldView
         }
         cancel.ThrowIfCancellationRequested();
         var opening = active?.Result ?? first!;
+        req.Prices?.ApplyQuote(parts);
         var luck = LuckOf(req.Luck);
         bool reached = blocked is null;
         var confidence = reached && (exact || forked)

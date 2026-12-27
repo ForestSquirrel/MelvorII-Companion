@@ -236,6 +236,36 @@ public class CombatCheckTests
     }
 
     [Fact]
+    public void Combat_gold_uses_the_loot_counter_even_when_the_wallet_falls_and_an_aurora_expires()
+    {
+        const string key = Combat + "CurrencyGained|" + UnitCosts.Gold;
+        var a = At(0, 0);
+        var b = At(1, 10, offline: 0.75);
+        a = a with { World = a.World with
+        {
+            Statistics = a.World.Statistics.Add(key, 5000),
+            Currencies = a.World.Currencies.Add(UnitCosts.Gold, 2000),
+        } };
+        b = b with { World = b.World with
+        {
+            Statistics = b.World.Statistics.Add(key, 5500).Add("MelvorBase:BankCurrencyFromSale|" + UnitCosts.Gold, 12345),
+            Currencies = b.World.Currencies.Add(UnitCosts.Gold, 10),
+        } };
+        static ObservedFight WithGold(double rate) => Fight with
+        {
+            Row = Fight.Row with { Earns = new Dictionary<string, double> { [UnitCosts.Gold] = rate } },
+        };
+        var mixed = WithGold(800).UntilExpiry(.25, WithGold(400));
+        var check = CombatCheck.Of(a, b, mixed)!;
+        var coins = Assert.Single(check.Flows, f => f.Key == UnitCosts.Gold);
+        Assert.Equal("currency", coins.Section);
+        Assert.Equal(500, coins.Observed);
+        Assert.True(coins.Within);
+        var wrong = b with { World = b.World with { Statistics = b.World.Statistics.SetItem(key, 5100) } };
+        Assert.False(Assert.Single(CombatCheck.Of(a, wrong, mixed)!.Flows, f => f.Key == UnitCosts.Gold).Within);
+    }
+
+    [Fact]
     public void Check_enemy_hp_and_evades_on_the_combat_clock_with_an_unfinished_kill()
     {
         var fight = Fight with { EnemyHpDamagePerHour = 2100, EvadesPerHour = 35 };

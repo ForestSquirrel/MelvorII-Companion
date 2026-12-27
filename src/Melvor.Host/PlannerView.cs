@@ -3,6 +3,7 @@ using Melvor.Calc.Planning;
 using Melvor.Core.Data;
 using Melvor.Core.Progress;
 using Melvor.Core.Saves;
+using UnitCosts = Melvor.Calc.World.UnitCosts;
 
 namespace Melvor.Host;
 
@@ -1240,6 +1241,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             e.XpBySkill ?? new Dictionary<string, double>(),
             Sum(e.Drops), Sum(e.Used), null, e.Hp, FoodHp: FoodNeed(e.Values.GetValueOrDefault("food") ?? 0, CurrentFood()))
         {
+            GoldPerHour = e.Values.GetValueOrDefault("gp") ?? 0,
             Slayer = e.Measures?.Slayer ?? [], FightArea = (world is null ? lk.Locations.AreasOf(e.Id).FirstOrDefault() : Area(e.Id))?.Id,
             Chances = e.Measures?.Chances, Replay = e.Measures?.Replay, Prayer = e.Measures?.Prayer ?? default,
         };
@@ -1412,6 +1414,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 ? run.Guild : run.Guild with { AutoEat = 0 };
             return new PlanCombatSource(e.Id, e.Name, kills, xp, gives, costs, key, e.Hp, run.BigHitsPerHour, food)
             {
+                GoldPerHour = run.DropsPerHour.GetValueOrDefault(UnitCosts.Gold),
                 EvadesPerHour = run.EvadesPerHour, EnemyHpDamagePerHour = run.EnemyHpDamagePerHour, Prayer = run.Prayer,
                 Stance = stance, HitRates = run.HitRates, Slayer = run.Slayer, FightArea = run.Dungeon?.Id ?? (world is null ? sim.Target(e.Id)?.Area : Area(e.Id))?.Id,
                 Dungeon = run.Dungeon, Guild = guild, Chances = run.Chances, Replay = run.Replay,
@@ -1664,7 +1667,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var gives = run.DropsPerHour.Where(kv => lk.Data.Get("Item", kv.Key) is not null && double.IsFinite(kv.Value) && kv.Value > 0)
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
             return new PlanCombatSpot(spot.XpBySkill, key, gives, Supplies(run), FoodNeed(run.FoodPerHour, run.Food))
-                { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id, KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, FightArea = spot.Target?.Area?.Id,
+                { Enemy = spot.Enemy.Name, EnemyId = spot.Enemy.Id, KillsPerHour = run.KillsPerHour,
+                    GoldPerHour = run.DropsPerHour.GetValueOrDefault(UnitCosts.Gold), Slayer = run.Slayer, FightArea = spot.Target?.Area?.Id,
                     Chances = run.Chances, Replay = run.Replay };
         }
 

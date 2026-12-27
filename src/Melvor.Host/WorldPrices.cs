@@ -39,8 +39,20 @@ internal sealed class WorldPrices(MoneyView money, WorldSnapshot start)
 
     public WorldGoldDto? Report(GoldFlow bill, CancellationToken cancel)
     {
-        if (bill.Spent <= 0 && bill.Earned <= 0 && Volatile.Read(ref _book) is null) return null;
-        var best = Book(cancel).Best;
+        // Showing a fight's direct earnings should not launch a search over every enemy.
+        // The first payment or supply comparison still prices the original snapshot.
+        var book = bill.Spent > 0 ? Book(cancel) : Volatile.Read(ref _book);
+        if (bill.Earned <= 0 && book is null) return null;
+        var best = book?.Best;
         return new(bill.Start, bill.Earned, bill.Spent, bill.End, best?.Row.Name, best?.NetPerHour);
+    }
+
+    /// <summary>A later goal may be the first to need the comparison. Share it with earlier earnings.</summary>
+    public void ApplyQuote(List<WorldPartDto> parts)
+    {
+        if (Volatile.Read(ref _book)?.Best is not { } best) return;
+        for (int i = 0; i < parts.Count; i++)
+            if (parts[i].Gold is { GpPerHour: null } gold)
+                parts[i] = parts[i] with { Gold = gold with { Method = best.Row.Name, GpPerHour = best.NetPerHour } };
     }
 }

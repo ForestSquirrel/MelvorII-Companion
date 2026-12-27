@@ -144,8 +144,8 @@ public sealed record NoteGoal(string Id, string Text) : PlanGoal(Id);
 /// <see cref="Lanes"/>: passive lanes (<see cref="PlanPassive.Lane"/>) the row keeps busy while it runs — a Farming or Ranching
 /// level goal's plots and pastures, so item steps can't also count on them meanwhile.
 /// <see cref="Progress"/>: XP per hour to things other than the skill — Agility techniques (technique entity id → raw XP / h).
-/// <see cref="Earns"/>: currencies the action earns per hour (Firemaking's prayer points, Thieving's GP): shown as made,
-/// never planned with (not in <see cref="Gives"/>, so they don't steer picks or the blacklist).
+/// <see cref="Earns"/>: currencies earned per hour (Prayer Points or direct GP). The world loop credits
+/// the wallet separately from inventory outputs in <see cref="Gives"/>.
 public sealed record PlanRow(string RowId, string Name, bool Unlocked, int LevelRequired, double XpPerHour, double ActionsPerHour,
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Variant = null,
     IReadOnlyList<string>? Lanes = null, IReadOnlyDictionary<string, double>? Progress = null,
@@ -251,6 +251,7 @@ public sealed record PlanCombatSpot(IReadOnlyDictionary<string, double> XpPerHou
     public string? Enemy { get; init; }
     public string? EnemyId { get; init; }
     public double KillsPerHour { get; init; }
+    public double GoldPerHour { get; init; }
 
     /// <summary>
     /// The same spot with a loadout whose consumables (ammo, runes, potions) the bank has for at least an hour; null when the
@@ -277,6 +278,9 @@ public sealed record PlanCombatSource(string EnemyId, string Name, double KillsP
     IReadOnlyDictionary<string, double> Gives, IReadOnlyDictionary<string, double> Costs, string? Loadout = null, double Hitpoints = 0,
     double BigHitsPerHour = 0, PlanFoodNeed? FoodHp = null)
 {
+    /// <summary>Expected GP credited directly for kills or dungeon clears, before any item sales.</summary>
+    public double GoldPerHour { get; init; }
+
     /// <summary>Enemy hits that missed the player per hour (an "evade attacks" task's measure).</summary>
     public double EvadesPerHour { get; init; }
 

@@ -372,7 +372,7 @@ export function GoldReport({ gold, parts, following, duration }: {
           At the start of this plan, the best rate after supplies was {formatNumber(Math.round(gold.gpPerHour))} GP/h with {gold.method}.
           {gold.replacementHours != null && ` Replacing the GP spent would take about ${duration(gold.replacementHours)}. This estimate is separate from the plan time.`}
         </p>
-      ) : <p className="planner-hint">No repeatable GP rate was available at the start of the plan.</p>}
+      ) : (gold.spent > 0 || !gold.earned) && <p className="planner-hint">No repeatable GP rate was available at the start of the plan.</p>}
     </details>
   );
 }

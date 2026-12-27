@@ -2467,6 +2467,8 @@ export interface WorldCombatStock {
 }
 
 export interface WorldFight extends WorldFightRisk {
+  /** Expected GP from combat loot, excluding the sale of items. */
+  directGp?: number;
   progress?: number;
   prayerBaseCost?: number;
   prayerActivation?: number;
@@ -2488,6 +2490,7 @@ export interface WorldFight extends WorldFightRisk {
 
 /** A fight for the goal or a supply. With chancePerKill, target.quantity holds actual stacks on this example route. */
 export interface WorldLoot extends WorldFightRisk {
+  directGp?: number;
   loadout?: OptimizeCandidate;
   prayerBaseCost?: number;
   prayerActivation?: number;

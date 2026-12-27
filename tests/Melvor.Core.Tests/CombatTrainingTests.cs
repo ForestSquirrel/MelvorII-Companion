@@ -240,6 +240,10 @@ public class CombatTrainingTests
         var again = Assert.Single(CombatTrainer.Replay(input, [first]));
         Assert.Equal(first.XpPerHour, again.XpPerHour);
         Assert.Equal(first.Best.Run.KillsPerHour, again.Best.Run.KillsPerHour);
+        var trained = WorldCombat.TrainingRow(data, again, "MelvorBase:Defence", [])!;
+        Assert.True(again.Best.Run.DropsPerHour[UnitCosts.Gold] > 0);
+        Assert.Equal(again.Best.Run.DropsPerHour[UnitCosts.Gold], trained.Earns![UnitCosts.Gold]);
+        Assert.DoesNotContain(UnitCosts.Gold, trained.Gives.Keys);
         Assert.Equal(first.Best.Run.UsedPerHour, again.Best.Run.UsedPerHour);
         Assert.Equal(first.Best.Run.XpBySkill, again.Best.Run.XpBySkill);
         Assert.Equal(first.Best.AmmoPerHour, again.Best.AmmoPerHour);

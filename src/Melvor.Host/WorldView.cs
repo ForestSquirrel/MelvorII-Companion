@@ -129,6 +129,7 @@ public sealed record WorldFightDto(
     IReadOnlyList<PlanQuantityDto> Drops, OptimizeCandidateDto? Loadout, IReadOnlyDictionary<string, double>? GuildAdvances = null,
     IReadOnlyDictionary<string, double>? CombatAdvances = null, WorldSlayerGainDto? Slayer = null)
 {
+    public double DirectGp { get; init; }
     public int PrayerBaseCost { get; init; }
     public int PrayerActivation { get; init; }
     public WorldDungeonDto? Dungeon { get; init; }
@@ -141,6 +142,7 @@ public sealed record WorldLootDto(PlanQuantityDto Target, double Kills, IReadOnl
     IReadOnlyList<PlanSkillXpDto> Xp, IReadOnlyList<PlanQuantityDto> OtherDrops, WorldSlayerGainDto? Slayer = null,
     double? ChancePerKill = null, int? MinStack = null, int? MaxStack = null, double DeathsPerHour = 0)
 {
+    public double DirectGp { get; init; }
     public OptimizeCandidateDto? Loadout { get; init; }
     public WorldDeathPenaltyDto? DeathPenalty { get; init; }
     public int PrayerBaseCost { get; init; }
@@ -1612,6 +1614,7 @@ internal sealed partial class WorldView
             [.. planner.Quantities(s.Gives).Where(q => q.Item.Id != item)], s.Slayer is { } gain ? SlayerGain(gain) : null,
             s.Loot?.Chance, s.Loot?.Min, s.Loot?.Max, s.DeathsPerHour)
         {
+            DirectGp = s.FightGold,
             Loadout = planner.FightLoadout(s.FightLoadout, s.Training),
             DeathPenalty = DeathPenalty(s.DeathPenalty),
             PrayerBaseCost = s.Prayer.BaseCost,
@@ -1630,6 +1633,7 @@ internal sealed partial class WorldView
             planner.Quantities(s.Gives), planner.FightLoadout(s.FightLoadout, s.Training), guild ? s.CombatAdvances : null,
             guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null)
         {
+            DirectGp = s.FightGold,
             PrayerBaseCost = s.Prayer.BaseCost, PrayerActivation = s.Prayer.ActivationCost,
             DeathsPerHour = s.DeathsPerHour, DeathPenalty = DeathPenalty(s.DeathPenalty),
             Dungeon = s.Dungeon is { } d ? new(lk.Ref("Dungeon", d.Id), lk.Ref("Enemy", d.Boss), d.Samples, d.Deadlines) : null,

@@ -1097,6 +1097,7 @@ function FightDetails({ fight, measure, goals, changes }: {
         {!!changes?.length && <strong data-help="next.setupChange">Change setup</strong>}
         {perKill != null ? "This route" : "Expected"} {credits?.length ? credits.join(" · ") : <>{progress && `${progress} · `}{kills}</>}
         {fight.slayer && ` · +${amount(fight.slayer.coins)} Slayer coins`}
+        {!!fight.directGp && ` · +${amount(fight.directGp)} GP`}
         {loadout && ` · ${fightSetup(loadout)}`}
       </summary>
       {!!changes?.length && <div><strong>Changes</strong> {changes.join(", ")}</div>}

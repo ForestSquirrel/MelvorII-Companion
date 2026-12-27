@@ -156,7 +156,7 @@ public partial class CombatMeasureTests
         Assert.Equal(0, CombatSchedule.Rate(config with { Dungeon = null }, t.Target));
         Assert.Equal(0, CombatSchedule.Rate(config with { Dungeon = new("T:Other", [(Enemy, 1)], 1) }, t.Target));
         Assert.Equal(0, CombatSchedule.Rate(config with { Dungeon = new(Camp, [(Bat, 1)], 1) }, t.Target));
-        var rates = new PlanRatesWorld(new Rates(BossFight));
+        var rates = new PlanRatesWorld(new Rates(BossFight with { GoldPerHour = 1500 }));
         WorldRun Run(int stock) => EventLoop.Run(Start(("rune", stock)), rates, WorldCombat.TaskPrefix + "A", t,
             new RunnablePolicy(), new LoopOptions { WholeActions = true });
         var r = Run(2 * clears);
@@ -167,6 +167,7 @@ public partial class CombatMeasureTests
         Assert.Equal(1, stretch.FightProgress!.Value, 8);
         Assert.Equal(2 * clears, stretch.Costs["rune"], 8);
         Assert.Equal(2 * clears, stretch.Gives["ore"], 8);
+        Assert.Equal(150 * clears, r.End.Currencies[UnitCosts.Gold].Value, 8);
         Assert.Equal(2, stretch.Dungeon!.Samples);
         Assert.Equal(new BossDeadline("A", 10000, 1, chance), Assert.Single(stretch.Dungeon.Deadlines));
         Assert.False(Run(2 * clears - 1).Reached);

@@ -50,6 +50,8 @@ public sealed record ObservedFight(PlanRow Row, string? Food, double FoodPerHour
                     .ToDictionary(s => s.Entity, s => Mix(Xp(s.Entity), after.Xp(s.Entity)), StringComparer.Ordinal),
                 Gives = Rates(Row.Gives, after.Row.Gives),
                 Costs = Rates(Row.Costs, after.Row.Costs),
+                Earns = Row.Earns is null && after.Row.Earns is null ? null
+                    : Rates(Row.Earns ?? WorldSnapshot.Empty<double>(), after.Row.Earns ?? WorldSnapshot.Empty<double>()),
             },
             FoodPerHour = Mix(FoodPerHour, after.FoodPerHour),
             EnemyHpDamagePerHour = Mix(EnemyHpDamagePerHour, after.EnemyHpDamagePerHour),
@@ -141,7 +143,7 @@ public sealed class CombatObservations(GameData data)
             if (input.Loadout.Prayers.Count > 0) Record("used", PrayerRules.Points, t.PrayerPoints);
             if (input.Food is { } f) Record("food", f.ItemId, t.FoodEaten);
             foreach (var (item, used) in t.Used) Record("used", item, used);
-            foreach (var (item, qty) in t.Drops) Record("drop", item, qty);
+            foreach (var (item, qty) in t.Drops) Record(item == UnitCosts.Gold ? "currency" : "drop", item, qty);
             foreach (var (item, qty) in t.ExpectedDrops) expected[item] = qty;
             return kills >= 600;
         }, (long)(10 * CombatEngine.TicksPerHour));
@@ -152,7 +154,10 @@ public sealed class CombatObservations(GameData data)
         var drops = expected.Where(p => input.Data.Get("Item", p.Key) is not null)
             .ToDictionary(p => p.Key, p => p.Value / hours, StringComparer.Ordinal);
         var source = new PlanCombatSource(input.Enemy.Id, input.Enemy.DisplayName ?? input.Enemy.Id, kills / hours,
-            Rates("xp"), drops, Rates("used")) { Prayer = engine.PrayerRates(hours) };
+            Rates("xp"), drops, Rates("used"))
+        {
+            Prayer = engine.PrayerRates(hours), GoldPerHour = expected.GetValueOrDefault(UnitCosts.Gold) / hours,
+        };
         double food = input.Food is { } f && samples.TryGetValue(("food", f.ItemId), out var eaten) ? eaten.Sum / hours : 0;
         return new ObservedFight(WorldCombat.Fight(source, null)!, input.Food?.ItemId, food, duration.Deviation(kills) * kills / hours)
         {
@@ -200,7 +205,7 @@ public sealed record CombatCheck(TimeSpent Spent, IReadOnlyList<FlowCheck> Flows
             double unit = rate / row.ActionsPerHour;
             double predicted = kills * unit;
             double sigma = fight.Deviation.GetValueOrDefault((section, id));
-            double batch = section == "drop" ? fight.DropSizes.GetValueOrDefault(id, 1) : Math.Max(1, unit);
+            double batch = section is "drop" or "currency" ? fight.DropSizes.GetValueOrDefault(id, 1) : Math.Max(1, unit);
             double tol = Math.Max(share * predicted, Math.Max(batch, 3 * sigma * Math.Sqrt(kills + 1)));
             flows.Add(new FlowCheck(section, id, initial, predicted, observed, tol));
         }
@@ -228,6 +233,9 @@ public sealed record CombatCheck(TimeSpent Spent, IReadOnlyList<FlowCheck> Flows
             if (fight.Xp(skill) > 0 || observed != 0) Check("xp", skill, fight.Xp(skill), initial, observed);
         }
         foreach (var (id, rate) in row.Gives) Item("drop", "ItemGained", id, rate);
+        // The combat loot counter survives spending and excludes sales, purchases and non-combat income.
+        if (row.Earns?.GetValueOrDefault(UnitCosts.Gold) is > 0 and var gp)
+            Item("currency", "CurrencyGained", UnitCosts.Gold, gp);
         if (fight.Food is { } food) Item("food", "FoodItemEaten", food, fight.FoodPerHour);
         foreach (var (id, rate) in row.Costs)
         {

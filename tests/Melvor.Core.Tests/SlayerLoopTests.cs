@@ -27,7 +27,8 @@ public class SlayerLoopTests
         };
     }
 
-    private sealed class Rates(double chance = 0, string area = Area, RunSummary? sim = null, WorldSnapshot? cached = null) : IWorldRates
+    private sealed class Rates(double chance = 0, string area = Area, RunSummary? sim = null, WorldSnapshot? cached = null,
+        double gold = 0) : IWorldRates
     {
         public int Searches { get; private set; }
         public int TechniqueCap(string id) => 1;
@@ -45,7 +46,7 @@ public class SlayerLoopTests
             var xp = sim?.XpBySkill ?? new Dictionary<string, double> { [CombatEngine.SlayerEntity] = 1000000 };
             var costs = sim?.UsedPerHour ?? new Dictionary<string, double> { ["food"] = rate * 2 };
             return [new PlanRow(WorldCombat.EnemyPrefix + enemy, enemy, true, 0, xp.GetValueOrDefault(WorldCombat.Hitpoints), rate,
-                Empty, costs)
+                Empty, costs, Earns: gold > 0 ? new Dictionary<string, double> { [UnitCosts.Gold] = gold } : null)
             {
                 Slayer = awards, EnemyId = enemy, FightArea = area, FightProgressPerHour = target.Measure == "damage" ? rate * 10 : rate,
                 XpTo = xp.Where(p => p.Key != WorldCombat.Hitpoints && (p.Key != CombatEngine.SlayerEntity || active.Count > 0))
@@ -407,13 +408,15 @@ public class SlayerLoopTests
         var goal = Tasks(15);
         var loop = Draws(new SlayerEnemy(Enemy, Area), new SlayerEnemy(Other, "cave"));
         var opts = new SearchOptions { Loop = loop };
-        var quick = SlayerForecast.Solve(w, new Rates(), goal, opts);
-        var full = SlayerForecast.Solve(w, new Rates(), goal, opts with { Loop = loop with { HorizonHours = 10000 } });
+        var quick = SlayerForecast.Solve(w, new Rates(gold: 250), goal, opts);
+        var full = SlayerForecast.Solve(w, new Rates(gold: 250), goal, opts with { Loop = loop with { HorizonHours = 10000 } });
         Assert.True(quick.Reached);
         Assert.Equal(full.Times.Count, quick.Times.Count);
         foreach (var (a, b) in quick.Times.Zip(full.Times)) Assert.Equal(a, b, 8);
         Assert.Equal(full.Example.End.Hash, quick.Example.End.Hash);
+        Assert.Equal(250 * quick.Example.Hours, quick.Example.End.Currencies[UnitCosts.Gold].Value, 7);
         var draws = loop.Slayer! with { Samples = 128 };
+        Assert.NotNull(new SlayerStock(w, new Rates(gold: 250), goal, loop).Hours(draws, default));
         Assert.NotNull(new SlayerStock(w, new Rates(), goal, loop).Hours(draws, default));
         Assert.Null(new SlayerStock(w with { Bank = w.Bank.Clear() }, new Rates(), goal, loop).Hours(draws, default));
         Assert.Null(new SlayerStock(Start(2, 1), new Rates(), goal, loop).Hours(draws, default));

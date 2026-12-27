@@ -87,8 +87,10 @@ internal sealed class SlayerStock(WorldSnapshot start, IWorldRates rates, Slayer
             foreach (var (id, rate) in row.Gives)
                 if (rate > 0) drops.Add(id);
             if (_missing.Overlaps(drops)) return null;
+            // In this shortcut all inputs come from starting stock. Direct GP cannot change
+            // the target or pay for a refill. The full example still credits every kill.
             if (row.Slayer is not [var reward] || reward.Master != goal.Master || reward.DoubleChance is not (0 or 1)
-                || row.Progress is { Count: > 0 } || row.Earns is { Count: > 0 }) return null;
+                || row.Progress is { Count: > 0 } || row.Earns?.Keys.Any(k => k != UnitCosts.Gold) == true) return null;
             int points = reward.DoubleChance == 1 ? 2 : 1;
             int kills = (task.Length - task.Progress + points - 1) / points;
             if (goal.Measure != SlayerMeasure.Tasks)

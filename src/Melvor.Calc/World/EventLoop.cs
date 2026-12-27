@@ -21,6 +21,8 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public DungeonStep? Dungeon { get; init; }
     /// <summary>XP gained in a fight for loot or a combat target, including every skill the fight trains.</summary>
     public IReadOnlyDictionary<string, double>? FightXp { get; init; }
+    /// <summary>Expected GP credited directly by a fight, without selling any loot.</summary>
+    public double FightGold { get; init; }
     /// <summary>XP at the start of a shared training fight. Merged fights retain the first start.</summary>
     public IReadOnlyDictionary<string, double>? GroupStartXp { get; init; }
     public double? FightProgress { get; init; }
@@ -168,6 +170,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                     XpPerHour = hours > 0 ? (a.XpPerHour * a.Hours + s.XpPerHour * s.Hours) / hours : s.XpPerHour,
                     Gives = Plus(a.Gives, s.Gives), Costs = Plus(a.Costs, s.Costs),
                     FightXp = a.FightXp is { } xp && s.FightXp is { } more ? Plus(xp, more) : a.FightXp,
+                    FightGold = a.FightGold + s.FightGold,
                     FightProgress = a.FightProgress + s.FightProgress,
                     CountKills = a.CountKills && s.CountKills,
                     TaskProgress = a.TaskProgress + s.TaskProgress,
@@ -2224,6 +2227,7 @@ public static class EventLoop
             row.ActionsPerHour > 0 ? actions : 0, gives!, costs!, online)
         {
             EnemyId = row.EnemyId, FightXp = fightXp, GroupStartXp = groupStart, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
+            FightGold = row.EnemyId is not null ? (row.Earns?.GetValueOrDefault(UnitCosts.Gold) ?? 0) * hours : 0,
             Dungeon = DungeonStep.For(row, goal, combatAdvances), HuntMethod = row.Hunt,
             ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,

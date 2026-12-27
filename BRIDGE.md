@@ -989,18 +989,28 @@ when Woodcutting produces enough logs before the next tree seed drops.
 
 The optional `gold` object on a plan, list part or Following report
 gives the example wallet’s `start`, `earned`, `spent` and `end` in GP.
-It includes expected direct earnings, whole conversions and completed
-upgrades, herd purchases and repairs. A blocked order can show payments made before the block.
+It includes expected direct earnings, whole conversions, explicit bank
+sales and completed upgrades, herd purchases and repairs. A blocked
+order can show payments made before the block.
 An unfinished upgrade has no charge. The list total combines the selected
 parts and Following reports the active goal only.
+
+On `fight` and `loot` steps, `directGp` is the expected GP paid by
+combat, including eligible dungeon rewards. It is included once in
+`gold.earned` and available to later orders. Selling items requires a
+separate sale. Following checks a single enemy’s earnings against the
+combat currency statistic, so other purchases or sales can change the
+wallet without hiding the fight’s income.
 
 `method` and `gpPerHour` identify the best net Money making activity
 on the starting save. The same rate values replacement supplies across
 alternatives and list parts. `replacementHours` is the time to earn
 the GP spent at that rate. It does not change plan time or make an
 unaffordable purchase possible. The rate and replacement estimate
-are absent when there is no profitable method. A comparison can use
-prices even when the chosen route spends no GP.
+are absent when there is no profitable method or when income alone
+needs no price comparison. If a later order needs a quote, earlier
+parts with income share it too. A comparison can use prices even when
+the chosen route spends no GP.
 
 ### Shopping for Next steps
 

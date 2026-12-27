@@ -166,13 +166,18 @@ public static class WorldCombat
         return row with { Costs = costs, Prayer = prayer };
     }
 
+    private static IReadOnlyDictionary<string, double>? Gold(double perHour) =>
+        perHour is > 0 and < double.PositiveInfinity ? new Dictionary<string, double> { [UnitCosts.Gold] = perHour } : null;
+
     internal static PlanRow? Fight(PlanCombatSource f, string? variant)
     {
         if (!(f.KillsPerHour is > 0 and < double.PositiveInfinity)) return null;
         var others = f.XpPerHour.Where(kv => kv.Key != Hitpoints && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         var row = new PlanRow(EnemyPrefix + f.EnemyId, f.Name + (variant == Stocked ? " (with the bank's supplies)" : ""), true, 0,
-            f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour, f.Gives.Where(kv => kv.Value > 0 && kv.Key != CombatEngine.SlayerCoins).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
-            f.Costs, variant)
+            f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour,
+            f.Gives.Where(kv => kv.Value > 0 && kv.Key is not (CombatEngine.SlayerCoins or UnitCosts.Gold))
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
+            f.Costs, variant, Earns: Gold(f.GoldPerHour))
         {
             XpTo = others,
             Slayer = f.Slayer, FightArea = f.FightArea, Chances = f.Chances, Replay = f.Replay,
@@ -222,6 +227,7 @@ public static class WorldCombat
             food is null ? null : new PlanFoodNeed(food.Hp * run.FoodPerHour, food.ItemId, food.Hp))
         {
             EnemyId = enemy.Id, Enemy = enemy.DisplayName ?? enemy.Id, FightArea = training.Target.Area?.Id,
+            GoldPerHour = run.DropsPerHour.GetValueOrDefault(UnitCosts.Gold),
             KillsPerHour = run.KillsPerHour, Slayer = run.Slayer, Chances = run.Chances, Replay = run.Replay,
         };
         return Row(spot, entity, key) is { } row
@@ -235,7 +241,8 @@ public static class WorldCombat
         var others = spot.XpPerHour.Where(kv => kv.Key != entity && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         string name = (spot.Enemy ?? "Training spot") + (variant == Stocked ? " (with the bank's supplies)" : "");
         return new PlanRow("fight:" + entity, name, true, 0, own, spot.KillsPerHour,
-            spot.Gives ?? new Dictionary<string, double>(), spot.Costs ?? new Dictionary<string, double>(), variant)
+            spot.Gives ?? new Dictionary<string, double>(), spot.Costs ?? new Dictionary<string, double>(), variant,
+            Earns: Gold(spot.GoldPerHour))
         {
             XpTo = others,
             EnemyId = spot.EnemyId, Slayer = spot.Slayer, FightArea = spot.FightArea, Chances = spot.Chances, Replay = spot.Replay,
