@@ -292,6 +292,7 @@ public sealed class Planner
             _ => target - done,
         };
         double Eps() => 1e-9 * Math.Max(1, Math.Abs(target));
+        static bool AtLevel(double xp, double boundary) => double.IsFinite(boundary) && boundary - xp <= 1e-9 * boundary;
         for (int guard = 0; Left() > Eps(); guard++)
         {
             _cancel.ThrowIfCancellationRequested();
@@ -304,7 +305,7 @@ public sealed class Planner
             double xp = _xp.GetValueOrDefault(entity);
             int level = Level(xp);
             // A rounding sliver under the next level is that level (else the stretch to it is ~0 hours, forever).
-            if (level < LevelCap && ExperienceTable.XpForLevel(level + 1) is var boundary && boundary - xp <= 1e-9 * boundary)
+            if (level < LevelCap && ExperienceTable.XpForLevel(level + 1) is var boundary && AtLevel(xp, boundary))
             {
                 _xp[entity] = xp = boundary;
                 level = Level(xp);
@@ -416,7 +417,8 @@ public sealed class Planner
             else if (inputs.Count > 0) bankInputs = inputs.All(kv => _bank.GetValueOrDefault(kv.Key) >= kv.Value * hours - 1e-9);
             done += rate * hours;
             double newXp = xp + row.XpPerHour * hours;
-            if (levelUp) newXp = Math.Max(newXp, nextXp);
+            // Stock can run out just shy of an unlock. End this segment at the same level used to pick the next row.
+            if (levelUp || AtLevel(newXp, nextXp)) newXp = Math.Max(newXp, nextXp);
             // Land exactly on the stop so rounding never leaves the goal a sliver short (level 89.99… for 90).
             if (stop is Stop.Xp && Math.Abs(target - newXp) <= 1e-7 * Math.Max(1, target)) newXp = Math.Max(newXp, target);
             _xp[entity] = newXp;

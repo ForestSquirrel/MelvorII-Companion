@@ -186,4 +186,147 @@ public class RecipeTrainingTests
         Assert.Equal(3, Assert.Single(run.Stretches).Actions);
         Assert.Equal(["ore"], Assert.IsType<Stuck>(run.Events.Last().Event).UnavailableIngredients);
     }
+
+    [Theory]
+    [InlineData(104.999, 2, true)]
+    [InlineData(105, 2, true)]
+    [InlineData(105.001, 2, false)]
+    [InlineData(105.001, 0, false)]
+    [InlineData(100, 4, false)]
+    [InlineData(99, 5, false)]
+    [InlineData(double.PositiveInfinity, 2, false)]
+    public void Grouping_requires_fewer_switches_and_at_most_five_percent_more_time(double hours, int changes, bool expected)
+    {
+        Assert.Equal(expected, SupplyBatches.Prefer(new(4, changes, 100, hours)));
+    }
+
+    [Fact]
+    public void The_batching_limit_stays_inside_the_default_switch_margin()
+    {
+        var tracker = new TrackerOptions();
+        Assert.Equal(7.62448, tracker.SwitchHours(1) * 60, 5);
+        foreach (double original in new[] { 5d / 60, 1, 2, 24, 180 })
+        {
+            double grouped = original * 1.05;
+            Assert.True(SupplyBatches.Prefer(new(4, 1, original, grouped)));
+            // Following compares the longer remaining time on the same save.
+            Assert.True(grouped - original < tracker.SwitchHours(grouped));
+        }
+        // The short-horizon floor could otherwise double the first estimate.
+        Assert.True(tracker.SwitchHours(10d / 60) > 5d / 60);
+        Assert.False(SupplyBatches.Prefer(new(4, 1, 5d / 60, 10d / 60)));
+    }
+
+    [Fact]
+    public void Grouping_replays_one_mining_order_before_both_crafts_and_following_uses_it()
+    {
+        var world = Bank(("ore", 4));
+        var rates = new Rates([Row("finish", 60, "part")],
+            Row("part", 60, "ore", "part"), Row("mine", 60, null, "ore"));
+        var goal = new WorldGoal.Xp("T:make", 10);
+        var options = new SearchOptions { Loop = Loop, MaxDepth = 0 };
+        var policy = new RunnablePolicy();
+        var shop = new AnyUpgrades();
+        var first = HorizonSearch.Solve(world, rates, shop, "make", goal, policy, options);
+        Assert.Equal(["part", "finish", "mine", "part", "finish"], first.Timeline.Merged().Select(s => s.RowId));
+        var (plan, chosen) = SupplyBatches.Compare(first, world, rates, shop, "make", goal, policy, options);
+        var batch = Assert.IsType<SupplyBatchComparison>(plan.Batching);
+        Assert.Equal((4, 2), (batch.OriginalSwitches, batch.GroupedSwitches));
+        Assert.Equal(batch.OriginalHours, batch.GroupedHours, 10);
+        Assert.Equal(26, plan.BestScore * 60, 8);
+        var steps = plan.Timeline.Merged();
+        Assert.Equal(["mine", "part", "finish"], steps.Select(s => s.RowId));
+        Assert.Equal([6d, 10d, 10d], steps.Select(s => s.Actions));
+        Assert.Equal(10, steps[1].Ingredients!["ore"], 8);
+        Assert.Equal(0, plan.Timeline.End.Stock("ore"), 8);
+        Assert.Equal(0, plan.Timeline.End.Stock("part"), 8);
+        Assert.Equal(10, plan.Timeline.End.Stock("result"), 8);
+        Assert.False(options.Loop.GroupRefills);
+
+        var tracker = new PlanTracker(rates, shop, "make", goal, policy, new TrackerOptions { Search = chosen });
+        var report = tracker.Adopt(new(world, null, null), plan.Steps, plan.Tree);
+        Assert.StartsWith("mine", report.Next);
+        Assert.Equal(plan.BestScore, report.PlanHours, 8);
+        Assert.Equal(steps.Select(s => s.RowId), tracker.Run!.Merged().Select(s => s.RowId));
+        var mid = Bank(("ore", 7)) with { Time = world.Time.AddMinutes(3) };
+        var rest = tracker.Observe(new(mid, "T:supply", "mine"));
+        Assert.StartsWith("mine", rest.Next);
+        Assert.Equal(3, tracker.Run!.Merged()[0].Actions, 8);
+        Assert.Equal(23, rest.PlanHours * 60, 8);
+    }
+
+    [Fact]
+    public void A_craft_that_only_splits_on_a_level_is_not_a_switch()
+    {
+        var run = Run(Bank(("ore", 100)), new Rates([Row("smelt", 60, "ore")]), new("T:make", 100));
+        Assert.True(run.Reached);
+        Assert.True(run.Stretches.Count >= 2);
+        Assert.Equal((0, false), SupplyBatches.Count(run));
+    }
+
+    [Fact]
+    public void Mine_craft_mine_craft_collapses_to_one_order_across_a_supplier_level()
+    {
+        double next = ExperienceTable.XpForLevel(2);
+        var world = Bank() with { Xp = WorldSnapshot.Empty<Flow>().Add("T:supply", new Flow(next - 4)) };
+        var rates = new Rates([Row("craft", 60, "ore")], Row("mine", 60, null, "ore"));
+        var goal = new WorldGoal.Xp("T:make", 10);
+        var options = new SearchOptions { Loop = Loop, MaxDepth = 0 };
+        var policy = new RunnablePolicy();
+        var shop = new AnyUpgrades();
+        var first = HorizonSearch.Solve(world, rates, shop, "make", goal, policy, options);
+        Assert.Equal(["mine", "craft", "mine", "craft"], first.Timeline.Merged().Select(s => s.RowId));
+        var (plan, _) = SupplyBatches.Compare(first, world, rates, shop, "make", goal, policy, options);
+        var steps = plan.Timeline.Merged();
+        Assert.Equal(["mine", "craft"], steps.Select(s => s.RowId));
+        Assert.Equal([10d, 10d], steps.Select(s => s.Actions));
+        Assert.Equal((1, 2), (steps[0].FromLevel, steps[0].ToLevel));
+        Assert.Equal(first.BestScore, plan.BestScore, 10);
+        Assert.Equal(20, plan.BestScore * 60, 8);
+        Assert.Equal(first.Timeline.End.Xp["T:supply"].Value, plan.Timeline.End.Xp["T:supply"].Value, 8);
+        Assert.Equal(10, plan.Timeline.End.Stock("result"), 8);
+        Assert.Equal(0, plan.Timeline.End.Stock("ore"), 8);
+
+        var tracker = new PlanTracker(rates, shop, "make", goal, policy, new TrackerOptions { Search = options });
+        tracker.Start(new(world, null, null));
+        Assert.Equal(["mine", "craft"], tracker.Run!.Merged().Select(s => s.RowId));
+    }
+
+    private sealed class DiscountRates(double miningSpeed) : IWorldRates
+    {
+        public string SkillEntity(string k) => "T:" + k;
+        public string SkillKey(string entity) => entity[2..];
+        public int TechniqueCap(string id) => 10;
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string k)
+        {
+            if (k == "supply") return [Row("mine", miningSpeed, null, "ore")];
+            double cost = w.Xp["T:make"].Value < ExperienceTable.XpForLevel(2) ? 2 : 1;
+            return [Row("craft", 60, "ore") with { Costs = Qty("ore", 60 * cost), RecipeInputs = Qty("ore", cost) }];
+        }
+    }
+
+    [Theory]
+    [InlineData(720, true)]
+    [InlineData(600, false)]
+    public void Grouping_compares_real_time_when_a_new_level_reduces_the_bill(double speed, bool group)
+    {
+        // Four crafts with banked ore unlock a discount. Mining for all ten
+        // up front costs six extra actions, which may exceed the margin.
+        double next = ExperienceTable.XpForLevel(2);
+        var world = Bank(("ore", 8)) with { Xp = WorldSnapshot.Empty<Flow>().Add("T:make", new Flow(next - 4)) };
+        var goal = new WorldGoal.Xp("T:make", next + 6);
+        var options = new SearchOptions { Loop = Loop, MaxDepth = 0 };
+        var policy = new RunnablePolicy();
+        var shop = new AnyUpgrades();
+        var rates = new DiscountRates(speed);
+        var first = HorizonSearch.Solve(world, rates, shop, "make", goal, policy, options);
+        Assert.Equal(["craft", "mine", "craft"], first.Timeline.Merged().Select(s => s.RowId));
+        Assert.Equal(10d / 60 + 6 / speed, first.BestScore, 9);
+        var (plan, chosen) = SupplyBatches.Compare(first, world, rates, shop, "make", goal, policy, options);
+        Assert.Equal(group, chosen.Loop.GroupRefills);
+        Assert.Equal(group, plan.Batching is not null);
+        Assert.Equal(10d / 60 + (group ? 12 : 6) / speed, plan.BestScore, 9);
+        Assert.Equal(group ? 6 : 0, plan.Timeline.End.Stock("ore"), 9);
+        Assert.Equal(10, plan.Timeline.End.Stock("result"), 9);
+    }
 }

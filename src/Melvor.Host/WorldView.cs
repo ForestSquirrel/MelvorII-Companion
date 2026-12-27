@@ -88,7 +88,7 @@ public sealed record WorldPartDto(string Skill, string SkillName, string? SkillI
     double? Hours, double? BaselineHours, bool Reached, string? OutOfReach, WorldProductionDto? Production = null,
     IReadOnlyList<PlanShoppingDto>? Shopping = null, IReadOnlyList<int>? SharedFor = null,
     WorldLevelChoiceDto? LevelChoice = null, string? Note = null, WorldCombatGoalDto? Combat = null, int? Quantity = null,
-    IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, WorldGoldDto? Gold = null);
+    IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, WorldGoldDto? Gold = null, SupplyBatchComparison? Batching = null);
 
 /// <summary>A reference goal of advance mode: a skill (calculator key) to a level (fractional: an effective level).</summary>
 public sealed record WorldRefGoalDto(string Skill, double Level);
@@ -203,7 +203,14 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null,
     WorldMergeDto? Merge = null, IReadOnlyList<WorldPassiveDto>? Passive = null,
     IReadOnlyList<PlanQuantityDto>? StockTargets = null, CombatRisk? CombatRisk = null, WorldCombatStockDto? CombatStock = null,
-    WorldLevelChoiceDto? LevelChoice = null, WorldGoldDto? Gold = null, CombatTiming? CombatTiming = null);
+    WorldLevelChoiceDto? LevelChoice = null, WorldGoldDto? Gold = null, CombatTiming? CombatTiming = null)
+{
+    // A part's FromLevel already includes earlier work. Keep the saved
+    // starting level of each requested skill for the whole list as well.
+    public IReadOnlyDictionary<string, int>? StartingLevels { get; init; }
+    public bool CombatStopped { get; init; }
+    public SupplyBatchComparison? Batching { get; init; }
+}
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -555,7 +562,7 @@ internal sealed partial class WorldView
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             JobStatusDto<WorldPlanResultDto> Finish(WorldPlanResultDto plan) => new("", "done", 3, 3, 1, 0, true, null,
-                WithActivityRisk(plan, world, LuckOf(req.Luck), cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+                plan with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
             if (skillTask is { } finishedSkill && finishedSkill.Info.Progress >= finishedSkill.Info.Max)
                 return Finish(NoTaskRun(world, finishedSkill, true, "Guild task already complete"));
             if (skillTask is { Info.Unavailable: { } blocked })
@@ -596,10 +603,10 @@ internal sealed partial class WorldView
                 level: mode == "goal" ? req : null);
             report(new("", "searching", 0, 3, 0, 0, false, null, null));
             if (advance) return Finish(Advance(save, world, rates, shop, req, cancel));
-            if (fight is not null || drops) return Finish(Activate(save, CombatGoal(world, rates, shop, req, fight, task?.Info, skillTask, report, cancel), cancel));
-            var plan = production ? Production(save, world, rates, shop, req, item, report, cancel, skillTask)
+            var plan = fight is not null || drops ? CombatGoal(world, rates, shop, req, fight, task?.Info, skillTask, report, cancel)
+                : production ? Production(save, world, rates, shop, req, item, report, cancel, skillTask)
                 : Goal(world, rates, shop, req, report, cancel, skillTask);
-            return Finish(Activate(save, plan, cancel));
+            return Finish(CheckRoute(plan.Result, world, LuckOf(req.Luck), cancel, () => Activate(save, plan, cancel)));
         });
         return job.Status();
     }
@@ -848,6 +855,9 @@ internal sealed partial class WorldView
         cancel.ThrowIfCancellationRequested();
         report(new("", "confidence", 2, 3, 2 / 3.0, 0, false, null, null));
 
+        var originalRollouts = s.Evaluated;
+        (s, opts) = SupplyBatches.Compare(s, world, rates, shop, key, goal, policy, opts);
+        tried += s.Evaluated - originalRollouts;
         var timeline = s.Timeline;
         bool reached = double.IsFinite(s.BestScore);
         double best = reached ? s.BestScore : double.NaN;
@@ -911,7 +921,7 @@ internal sealed partial class WorldView
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, tried, false, LootForecast: LootOutlook(s), Production: info, LevelChoice: choice,
             Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates),
-            Gold: incomplete ? null : rates.Gold(timeline));
+            Gold: incomplete ? null : rates.Gold(timeline)) { Batching = s.Batching };
         if (result.Confidence is { Forked: false } && result.Stretches.Any(x => x.Loot is not null || x.Fight is not null))
             result = result with { Confidence = null };
         return new(result, complete ? null : new GoalPath(world, rates, shop, key, goal, target, policy, opts, s, held));
@@ -1132,6 +1142,7 @@ internal sealed partial class WorldView
             else (s, alts, policy) = Compare(opts);
         }
         if (compareGear) alts = WithGear(alts, rows);
+        (s, opts) = SupplyBatches.Compare(s, world, rates, shop, key, goal, policy, opts);
         bool reached = double.IsFinite(s.BestScore);
         double best = reached ? s.BestScore : double.NaN;
         var timeline = s.Timeline;
@@ -1176,7 +1187,7 @@ internal sealed partial class WorldView
             incomplete ? null : NextOf(timeline, key), incomplete ? [] : Stretches(timeline, key, production: supplies), incomplete ? [] : Why(s.Choices),
             Alts(alts, best, "row"), Alts(alts, best, "buy"), outOfReach, confidence, null, null,
             world.Time.ToString("o"), 0, s.Evaluated, false)
-            { Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drop is null ? null : (int)Math.Ceiling(drop.Quantity),
+            { Batching = s.Batching, Kills = task is null && target is { Measure: "kills" } ? target.Need : null, Quantity = drop is null ? null : (int)Math.Ceiling(drop.Quantity),
                 Combat = combat, GuildTask = task, LootForecast = LootOutlook(s), Production = production,
                 Shopping = incomplete ? null : Shopping(timeline, rates), Passive = incomplete ? null : Passive(timeline, rates),
                 Gold = incomplete ? null : rates.Gold(timeline) };
@@ -1223,15 +1234,16 @@ internal sealed partial class WorldView
         }
         var rows = pair.Goal.Rows(rates, world, pair.Key);
         var alternatives = WithGear(plan.Alternatives, rows);
-        bool tracking = best.Reached && pair.Goal.Trackable && Follow(save, world, rates, new AnyUpgrades(), pair.Key, plan.Goal, null,
-            plan.Policy, opts, s.Steps, cancel, pairGoals: pair.Goals);
-        return new WorldPlanResultDto(pair.Mode, pair.Key, name, null, null, null, null, s.Baseline.Reached ? s.Baseline.Hours : null,
+        var result = new WorldPlanResultDto(pair.Mode, pair.Key, name, null, null, null, null, s.Baseline.Reached ? s.Baseline.Hours : null,
             best.Reached ? best.Hours : null, s.Baseline.Reached && best.Reached ? s.SavedHours : 0, best.Reached,
             NextOf(best, pair.Key, pair.Goals), Stretches(best, pair.Key), Why(s.Choices), Alts(alternatives, s.BestScore, "row"), [],
-            blocked, null, null, null, world.Time.ToString("o"), 0, s.Evaluated, tracking,
+            blocked, null, null, null, world.Time.ToString("o"), 0, s.Evaluated, false,
             GuildPair: guild is null ? null : new WorldGuildPairDto(guild, plan.CanShare, shared),
             CombatPair: guild is null ? new WorldCombatPairDto(pair.Goals, plan.CanShare, shared) : null,
             Shopping: Shopping(best, rates), Passive: Passive(best, rates), Gold: rates.Gold(best));
+        return CheckRoute(result, world, opts.Luck, cancel, () => best.Reached && pair.Goal.Trackable &&
+            Follow(save, world, rates, new AnyUpgrades(), pair.Key, plan.Goal, null,
+                plan.Policy, opts, s.Steps, cancel, pairGoals: pair.Goals));
     }
 
     public IReadOnlyList<WorldGuildTaskDto> CombatTasks(string? withTaskId = null) => tasks.Unfinished(Now(), withTaskId);
@@ -1273,7 +1285,7 @@ internal sealed partial class WorldView
             ReferenceLevel = double.IsFinite(reviewHours) && goal is WorldGoal.Xp xp ? Math.Round(EffectiveLevel.Of(xp.Total), 1) : null,
         };
         t.Status = StatusOf(t, first, 0, list is not null && setAside is not null ? Now(save, keep: t.Reserve) : world, cancel);
-        return InstallTracking(t, save, cancel);
+        return t.Status.Tracking && InstallTracking(t, save, cancel);
     }
 
     private bool InstallTracking(TrackedPlan t, SaveFile save, CancellationToken cancel, TrackedPlan? expected = null)
@@ -1324,15 +1336,15 @@ internal sealed partial class WorldView
         }).ToList();
         string? bestEntity = best is null ? null : EntityOf(best.SkillKey);
         // The chosen skill's plan is followed toward its reference goal (the goal its hours were measured on).
-        bool tracking = false;
-        if (best is not null && bestEntity is not null && r.Goals.FirstOrDefault(g => g.SkillKey == best.SkillKey) is { } refGoal
-            && refGoal.Xp > Value(world.Xp, bestEntity))
+        bool StartReference()
         {
+            if (best is null || bestEntity is null || r.Goals.FirstOrDefault(g => g.SkillKey == best.SkillKey) is not { } refGoal
+                || refGoal.Xp <= Value(world.Xp, bestEntity)) return false;
             int level = Math.Clamp((int)Math.Ceiling(EffectiveLevel.Of(refGoal.Xp)), 1, Planner.LevelCap);
             // Keep the window's supply rules. Prayer training uses average drops,
             // and other combat training never starts a supply fight.
             if (WorldCombat.IsTraining(best.SkillKey)) opts = opts with { Odds = null };
-            tracking = Follow(save, world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts,
+            return Follow(save, world, rates, shop, best.SkillKey, new WorldGoal.Xp(bestEntity, refGoal.Xp), level, policy, opts,
                 best.Search.Steps, cancel, reviewHours: hours);
         }
         string? blocked = best is not null ? null
@@ -1340,14 +1352,15 @@ internal sealed partial class WorldView
             : r.Goals.Where(g => Value(world.Xp, g.Entity) < g.Xp).All(g => g.SkillKey == "slayer") && OutOfAssignments(world)
                 ? "No current Slayer assignment. Get a task before comparing Slayer training."
             : "No available activity makes progress on these goals in the chosen time.";
-        return new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
+        var result = new WorldPlanResultDto("advance", best?.SkillKey, bestEntity is null ? null : Skills.Name(bestEntity), bestEntity is null ? null : Skills.Icon(bestEntity),
             null, null, hours, best?.BaselineSaved ?? 0, best?.Saved ?? 0, best is null ? 0 : best.Saved - best.BaselineSaved, best is not null,
             best is null ? null : NextOf(best.Search.Timeline, best.SkillKey, window: hours), best is null ? [] : Stretches(best.Search.Timeline, best.SkillKey), best is null ? [] : Why(best.Search.Choices),
             [], [], blocked, null, refs, skills, world.Time.ToString("o"), 0,
-            r.Skills.Sum(p => p.Search.Evaluated), tracking,
+            r.Skills.Sum(p => p.Search.Evaluated), false,
             LootForecast: best is not null && LootOutlook(best.Search) is { } loot ? loot with { ReachedChance = null } : null,
             Shopping: Shopping(best?.Search.Timeline, rates), Passive: Passive(best?.Search.Timeline, rates),
             Gold: rates.Gold(best?.Search.Timeline));
+        return CheckRoute(result, world, opts.Luck, cancel, StartReference);
     }
 
     /// <summary>Skills a goal can name: the skilling skills (farming and ranching aside), then the combat skills; levels from the save.</summary>
@@ -1377,7 +1390,7 @@ internal sealed partial class WorldView
     {
         lock (_gate)
         {
-            if (_tracked is not { Observing: false } t || t.Status.Status == "complete") return;
+            if (_tracked is not { Observing: false, Status.Tracking: true } t || t.Status.Status == "complete") return;
             t.Observing = true;
             _ = Task.Factory.StartNew(() => ObserveLatest(t), CancellationToken.None,
                 TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
@@ -1413,7 +1426,10 @@ internal sealed partial class WorldView
                     if (world.Time > t.Seen)
                     {
                         int saves = t.Status.Saves + 1;
-                        if (t is Paused { Pending: null } note)
+                        if (t is Tracked current && DiedInCombat(current, world))
+                            status = Stopped(t.Status.Skill, t.Status.SkillName, full, saves, t.Status.DriftEntries,
+                                "The save recorded a combat death. Check your gear and supplies, then plan again.");
+                        else if (t is Paused { Pending: null } note)
                             status = PausedStatus(note, full, saves, complete: false);
                         else if (t is Selling { List: { } list })
                         {
@@ -1464,7 +1480,7 @@ internal sealed partial class WorldView
                     t.Seen = save!.Header.UtcTimestamp;
                 }
                 if (next is not null) _tracked = t = next;
-                t.Observing = t.Status.Status != "complete" && !ReferenceEquals(watcher?.Current, save);
+                t.Observing = t.Status.Tracking && t.Status.Status != "complete" && !ReferenceEquals(watcher?.Current, save);
                 if (!t.Observing) return;
             }
         }
@@ -1537,6 +1553,10 @@ internal sealed partial class WorldView
             && WorldCombat.DropOf(first.Skill) is not null;
         var step = combatRun is not null && (showLoot || combat)
             ? NextOf(combatRun, t.Skill, t.PairGoals, production: t.Product, pet: t.Production?.Guild?.Pet?.Name) : null;
+        var timing = step?.Kind == "run" && first?.EnemyId is not null
+            ? drops?.Timing ?? CombatTiming.Measure(world.CurrentHitpoints, first, t.Tracker.SelectedLuck, cancel) : null;
+        if (step?.Kind == "run" && NoSurvivors(risk, timing))
+            return Stopped(t.Skill, name, world, saves, (t.List?.Drift ?? 0) + t.Tracker.Drift.Count, NoSurvivorsMessage(risk!), risk);
         var nextFight = step?.Kind == "run" && first is not null ? Fight(first) : null;
         var current = t.PairGoals is { } pair && t.Tracker.PairDone is { } counters
             ? pair.Select(g => g.At(counters[g.Id])).ToList() : null;
@@ -1575,8 +1595,7 @@ internal sealed partial class WorldView
             CombatStock = step?.Kind == "run" ? stock : null,
             HuntingStock = first?.HuntMethod is not null && combatRun!.InitialAction() is null && combatRun.FirstSupply() is null
                 ? StockForHunt(world, first, t.Tracker.SelectedLuck, cancel) : null,
-            CombatTiming = step?.Kind == "run" && first?.EnemyId is not null
-                ? drops?.Timing ?? CombatTiming.Measure(world.CurrentHitpoints, first, t.Tracker.SelectedLuck, cancel) : null,
+            CombatTiming = timing,
         };
     }
 

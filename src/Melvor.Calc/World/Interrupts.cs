@@ -227,7 +227,8 @@ public sealed record TrackerOptions
     /// <summary>Advance mode's review interval. The chosen reference goal can take longer than this.</summary>
     public double ReviewHours { get; init; } = double.PositiveInfinity;
     public double TauHours { get; init; } = 2;
-    public double Delta { get; init; } = 0.05;
+    internal const double DefaultDelta = 0.05;
+    public double Delta { get; init; } = DefaultDelta;
     public double Tolerance { get; init; } = 0.02;
     public double GapSeconds { get; init; } = 60;
     public string? DriftLogPath { get; init; }
@@ -387,7 +388,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         if (goal is SlayerGoal or StudyGoal or HuntingGoal or RanchGoal or PassiveTraining) Replay();
         else
         {
-            var s = Solve(first.World);
+            var (s, selected) = Solve(first.World);
+            _search = selected;
             Keep(s.Steps, s.Tree);
         }
         return new SyncReport(first.World.Time, 0, [], Next(), true, true, null, PlanHours);
@@ -942,7 +944,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             replanned = true;
             if (due) _reviewedAt = w.Time;
             var incumbent = PlanHours;
-            var s = Solve(w);
+            var (s, selected) = Solve(w);
             double challenger = s.BestScore;
             double horizon = double.IsFinite(_search.Loop.HorizonHours) ? _search.Loop.HorizonHours
                 : double.IsFinite(incumbent) ? Math.Max(incumbent, challenger) : challenger;
@@ -956,6 +958,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             if (gain > need || (!double.IsFinite(incumbent) && double.IsFinite(challenger)))
             {
                 switched = true;
+                _search = selected;
                 Keep(s.Steps, s.Tree);
                 why = skipDetour ? "the goal can finish before the planned detour ends"
                     : double.IsFinite(gain) ? $"the new plan saves {H(gain)} and switching needs {H(need)}" : "the plan no longer reaches the goal";
@@ -977,10 +980,16 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 if (t.GuildTask is not null && credit.ContainsKey(t.Target.GoalId)) yield return t.Target;
     }
 
-    private SearchResult Solve(WorldSnapshot w)
+    private (SearchResult Search, SearchOptions Options) Solve(WorldSnapshot w)
     {
         Searches++;
-        return HorizonSearch.Solve(w, rates, upgrades, skillKey, Remaining(w), policy, _search);
+        // Compare from today's bank. An old order can be wrong after a
+        // supply change. Only adopt the new policy if its plan wins.
+        var original = _search.Loop.GroupRefills
+            ? _search with { Loop = _search.Loop with { GroupRefills = false } } : _search;
+        var target = Remaining(w);
+        var plan = HorizonSearch.Solve(w, rates, upgrades, skillKey, target, policy, original);
+        return SupplyBatches.Compare(plan, w, rates, upgrades, skillKey, target, policy, original);
     }
 
     private void Replay()

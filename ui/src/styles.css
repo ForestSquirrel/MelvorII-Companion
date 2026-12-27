@@ -9120,6 +9120,14 @@ button.sync-badge:focus-visible,
 .next-needed { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
 .next-needed .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .next-out { color: var(--danger, #d9534f); font-weight: 600; }
+.next-forecast {
+  border-inline-start: 3px solid var(--warn);
+  padding: 0.35rem 0.7rem;
+  margin: 0.55rem 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.next-forecast strong { color: var(--warn); }
 .next-confidence { margin-top: 0.6rem; }
 .next-reference { margin-top: 0.65rem; font-size: 0.88rem; }
 .next-reference summary { cursor: pointer; color: var(--accent); line-height: 1.65; }

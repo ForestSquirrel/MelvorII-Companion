@@ -315,6 +315,7 @@ public static class EventLoop
         public WorldSnapshot S { get; private set; }
         public double T { get; private set; }
         public double Counter { get; private set; }
+        private double? _mealHp;
         private double _phase;
         private Session _session;
         private IReadOnlyList<PlanRow> _rows = [];
@@ -587,6 +588,51 @@ public static class EventLoop
             var costs = new Dictionary<string, double>(r.Costs, StringComparer.Ordinal);
             costs[pick.ItemId] = costs.GetValueOrDefault(pick.ItemId) + need.PerHour / pick.Hp;
             return r with { Costs = costs, FightFood = pick.ItemId };
+        }
+
+        // A short rate sample can lose HP without eating. Price only
+        // the meals due before this drop, rank or other interruption.
+        // Keep the original rate row intact for a shorter outcome.
+        private PlanRow MealFor(PlanRow row, double hours)
+        {
+            if (row.Eats is not null || row.Replay?.FirstMeal is not { } meal ||
+                !(hours > 0) || !double.IsFinite(hours)) return row;
+            double healing = meal.After(_mealHp ?? S.CurrentHitpoints, hours).FoodHp;
+            return healing > 0 ? Fed(row with { Eats = new PlanFoodNeed(healing / hours, meal.Item, meal.HpPerItem) }) : row;
+        }
+
+        private bool PrepareMeal(PlanRow row, double hours)
+        {
+            if (!double.IsFinite(hours)) return false;
+            if (row.ActionsPerHour > 0) hours = Done(row, hours, _phase, Timing(row)) / row.ActionsPerHour;
+            var fed = MealFor(row, hours);
+            if (ReferenceEquals(fed, row) || fed.FightFood is not { } item || _isFree(item) ||
+                _session.Online && O.FightShopping?.Covers(row, item) == true) return false;
+            double quantity = fed.Costs[item] * hours;
+            if (quantity <= S.Stock(item) + 1e-9) return false;
+            // A partial stack cannot pay a fraction of every meal before
+            // the first one. Order the missing servings as a single bill.
+            if (_session.Online && O.HasSuppliers)
+            {
+                var order = new PlanRow(row.RowId, row.Name, true, 0, 0, 0, Empty,
+                    new Dictionary<string, double> { [item] = quantity }) { EnemyId = row.EnemyId };
+                // A fight supplying a different activity must pause for its
+                // own meal. Resume that order immediately after a conversion.
+                var gathering = _gather;
+                _gather = null;
+                var next = Supply(order, 1);
+                if (!ReferenceEquals(next, order))
+                {
+                    Row = next;
+                    return true;
+                }
+                _gather = gathering;
+                if (quantity <= S.Stock(item) + 1e-9) return true;
+            }
+            _events.Add(new TimedEvent(T, new Stuck($"Missing food for {row.Name}")
+                { UnavailableIngredients = [item] }, ImmutableHashSet<WorldInput>.Empty));
+            Finished = true;
+            return true;
         }
 
         // Fights at the same decision share a bank and a menu. How many
@@ -1158,6 +1204,9 @@ public static class EventLoop
             return high * unitsPerAction;
         }
 
+        private bool CanRefill(PlanRow row) => row.RecipeInputs is { Count: > 0 } &&
+            (RecipeTraining || O.GroupRefills && Timing(row).WholeActions);
+
         // If only a few seconds of work fit, gather for the batch now
         // instead of returning to the same activity to use those scraps.
         // Never delay an affordable start for a passive or unpriced input.
@@ -1168,7 +1217,8 @@ public static class EventLoop
             // While gathering, finish stocking the other supplies needed up
             // to this decision. Otherwise only bring forward a short refill.
             double kill = combat && row.ActionsPerHour > 0 ? 1 / row.ActionsPerHour : 0;
-            double window = combat && Row?.Skill is not null ? hours : Math.Min(hours, Math.Max(1d / 60, kill));
+            double window = O.GroupRefills || combat && Row?.Skill is not null
+                ? hours : Math.Min(hours, Math.Max(1d / 60, kill));
             // A level can interrupt the estimate partway through an enemy.
             // If stock covers the rest, keep fighting and collect the kill.
             if (kill > 0 && PhaseFor(row) is var phase and > 0) window = Math.Min(window, (1 - phase) * kill);
@@ -1241,7 +1291,7 @@ public static class EventLoop
                 if (depth == 0 && continuingHunt && shortage is null) return real;
                 bool stockHunt = O.HuntingOrders is not null && row.Trapping is not null && (depth > 0 || HuntProduction);
                 bool refill = shortage is null && !recipe && depth < SupplyDepth &&
-                    (stockHunt || topUp || RecipeTraining && row.RecipeInputs is not null);
+                    (stockHunt || topUp || CanRefill(row));
                 if (shortage is null && !refill && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
                 bool toRank = false;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want, out toRank) : needed;
@@ -1420,7 +1470,7 @@ public static class EventLoop
                 needed = missing / net;
                 row = real = by;
                 if (row.EnemyId is not null) fights = false;
-                if (ShortOf(row, S, Timing(row), _isFree) is null && !(RecipeTraining && row.RecipeInputs is not null)
+                if (ShortOf(row, S, Timing(row), _isFree) is null && !CanRefill(row)
                     && !(O.HuntingOrders is not null && row.Trapping is not null)) return row;
             }
             return real;
@@ -1849,6 +1899,7 @@ public static class EventLoop
             _isFree = r._isFree; _lanes = r._lanes; _stretches = [.. r._stretches]; _events = [.. r._events];
             _passive = r._passive; _waiting = r._waiting; _crops = r._crops;
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
+            _mealHp = r._mealHp;
             Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _pending = r._pending;
             _gather = r._gather; _supplying = r._supplying; _supplyToRank = r._supplyToRank;
             _unavailableIngredients = r._unavailableIngredients;
@@ -2070,9 +2121,11 @@ public static class EventLoop
                         due.Add((paid.Hours, _gather is not null ? new StockReached(Loot.Item) : new GoalReached(Goal.Name)));
                     else if (_batch is { Rank: { } rank } ranked)
                         due.Add((ranked.Hours, new GuildWorkDone(Row!.RowId, rank)));
-                    else if (due.Count == 0 && double.IsFinite(window))
-                        return new Step(window, [], true, short0, view);
                 }
+                if (running && Row is { Replay.FirstMeal: not null } fight &&
+                    PrepareMeal(fight, due.Count == 0 ? O.HorizonHours - T : Math.Min(O.HorizonHours - T, due.Min(d => d.Dt)))) continue;
+                if (running && Loot is not null && due.Count == 0 && double.IsFinite(O.HorizonHours))
+                    return new Step(O.HorizonHours - T, [], true, short0, view);
                 if (double.IsFinite(O.HorizonHours) && due.Count > 0 && due.Min(d => d.Dt) > O.HorizonHours - T)
                     // Let the caller interrupt this last step for a watched drop or a scheduled
                     // death. Apply closes the window if neither arrives before the horizon.
@@ -2120,6 +2173,12 @@ public static class EventLoop
             if (paid is not null) Rolls = SupplyingTheft ? Rolls!.AfterSupply(paid.Next) : paid.Next;
             _batch = null;
             double actions = Done(row, hours, _phase, Timing(row));
+            if (row?.EnemyId is not null)
+            {
+                double working = row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours;
+                if (row.Replay?.FirstMeal is not null) row = MealFor(row, working);
+                _mealHp = row.Replay?.FirstMeal?.After(_mealHp ?? S.CurrentHitpoints, working).Hp;
+            }
             // Hit XP accrues in combat. Armour and ward XP and loot arrive on death.
             // Keep the fight in progress across a level or an instant burial.
             double? kills = _training && row is { EnemyId: not null, ActionsPerHour: > 0 } &&

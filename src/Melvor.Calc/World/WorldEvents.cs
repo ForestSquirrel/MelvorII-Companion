@@ -379,6 +379,8 @@ public sealed record LoopOptions
     public bool WholeActions { get; init; }
     /// <summary>Use small banked stacks first when they beat pricing the whole level.</summary>
     internal bool StockFirst { get; init; }
+    /// <summary>Stock the full craft order before switching back, including intermediate recipes.</summary>
+    internal bool GroupRefills { get; init; }
     /// <summary>Gather through an incidental promotion. Its bonuses still begin at the earning action.</summary>
     internal bool GatherPastRank { get; init; }
     /// <summary>Credit activities and combat toward the player's Guild tasks.</summary>

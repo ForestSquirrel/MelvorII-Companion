@@ -12,6 +12,23 @@ public sealed class CombatReplay
     internal IReadOnlyList<string> Charges { get; init; } = [];
     internal IReadOnlyList<CombatCost> Runes { get; init; } = [];
     internal IReadOnlyList<CombatCost> ImbuementRunes { get; init; } = [];
+    internal DelayedMeal? FirstMeal { get; init; }
+
+    // A rate sample can end before the first Auto Eat. Use the measured
+    // net HP loss only for the supply estimate. The separate health
+    // replays still roll every attack and heal.
+    internal sealed record DelayedMeal(string Item, double LossPerHour, int Maximum, int Threshold,
+        int Healing, double HpPerItem)
+    {
+        internal (double Hp, double FoodHp) After(double? hp, double hours)
+        {
+            double left = Math.Min(hp ?? Maximum, Maximum) - LossPerHour * hours;
+            if (hours <= 0 || left > Threshold + 1e-9) return (left, 0);
+            int restored = Math.Min(Healing, Maximum - Threshold);
+            double meals = 1 + Math.Floor((Threshold - left + 1e-9) / Math.Max(1, restored));
+            return (left + meals * restored, meals * Healing);
+        }
+    }
 
     // A turn checks ammo and the spell before preservation, then pays
     // for the imbuement from the remaining bank. A shared rune must cover

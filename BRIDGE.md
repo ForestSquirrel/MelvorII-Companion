@@ -150,6 +150,17 @@ levels, up to 120.
 
 ### Next steps for skill levels
 
+Next steps warns when a target is over five levels above the starting
+save. This is a guide to search time and the reliability of later steps.
+It leaves the calculation and selected luck level unchanged.
+For ordered lists, optional `startingLevels` maps each targeted skill
+key to its original XP level, including shared combat targets. A part's
+`fromLevel` already includes progress from earlier goals. Older saved
+lists fall back to the first recorded level of each skill. The UI shows
+the largest gain in any one skill. The optional `targetLevel` on
+`/api/world/skill-tasks` entries and `production.guild` identifies
+actual skill requirements and excludes technique levels and counts.
+
 Send `{"mode":"goal","skill":"smithing","targetLevel":82,"rows":["MelvorBase:SteelSword"],"fromScratch":true}`.
 For non-combat skills, omit `rows` to allow every activity or pass one or
 more IDs from the skill calculator. All variants of each chosen activity
@@ -183,6 +194,17 @@ bars for swords earns Smithing XP. The timeline marks that work with
 `production.main: false`. Following counts all saved XP toward the level.
 `fromScratch` sets aside the items held at the start of this goal. Equipped
 tools, currency, XP and new supplies remain available.
+
+For repeated gathering or crafting, the selected route can group
+supplies. Optional `batching` on a result or individual list part contains
+`originalSwitches`, `groupedSwitches`, `originalHours` and `groupedHours`.
+Each replay starts with the same inventory and uses the selected luck
+level. A switch is a change of active work in that example. Crossing a
+level while continuing the same activity adds no switch. The grouped
+route must reach the goal and have fewer switches. It may add up to 5% to that goal's estimate.
+`bestHours` includes the full time for the chosen route. An alternative
+may be faster. The separate margin for replacing a tracked plan after
+a save still accounts for short horizons.
 
 When any of these options are set, the result and Following include
 `levelChoice` with `fastestXp`, `fromScratch` and a `rows` map of activity
@@ -1340,7 +1362,33 @@ rate. A sample with zero deaths cannot establish safety.
 
 The check uses 16–256 seeded trials, selected from the estimated work before sampling.
 Missing health or setup data, a truncated route or exhausting the 200,000 event or 1,024
-encounter budget omits the estimate. The replay does not change the rate tables or ETA.
+encounter budget omits the estimate. The replay leaves the rate tables unchanged.
+
+When a fight's rate sample loses HP without reaching Auto Eat, a
+longer order can still need food. The supply estimate projects that
+net loss from starting HP to the Auto Eat threshold. It charges for
+meals reached by the example, including across rank changes. A
+shorter draw can finish before the first meal. The health replay
+still simulates individual hits and healing independently.
+
+If all completed health replays die and no separate check shows a
+surviving finish, a proposed route returns `combatStopped: true`,
+`reached: false`, `tracking: false` and an explanation in `outOfReach`.
+It has no next action or ETA. A single encounter can still qualify
+if it finishes in a separate timing trial, including an early drop.
+The result is a sampling precaution. It cannot prove a fight is impossible.
+A missing replay, some deaths or a supply shortage alone cannot trigger
+this stop. When the whole route cannot be measured, a complete replay
+of an immediate opening fight can still stop it. In this case the
+message and `combatRisk` describe only that fight. A blocked proposal
+leaves the current tracker in place.
+
+During Following, the same check applies to the next fight. A new
+`MelvorBase:CombatPlayerDeaths` in the saved statistics also stops
+a tracked route containing fights, even if HP is now full. In either
+case `GET /api/world/track` returns `status: "stopped"`, `tracking: false`
+and a reason in `why`. It stays stopped until dismissal or a new plan.
+The companion never issues in-game commands or assumes gear was replaced.
 
 `combatStock` checks the **first combat stretch** of the example or the next active
 fight in Following. With `drop: {item, quantity}` it runs until that many copies

@@ -157,6 +157,8 @@ public partial class SkillGuildTests
             var task = catalogue.Resolve(Start, new WorldPlanRequestDto("skilltask", TaskId: t.TaskId));
             Assert.Equal(t.TaskId, task.Info.Id);
             Assert.Equal(t.BasePoints, task.Info.Points);
+            // Agility technique levels use the same display unit as skill levels.
+            Assert.Equal(task.Work?.Measure == GuildMeasure.Level ? (int?)task.Info.Max : null, task.Info.TargetLevel);
             bool binary = t.HasTrigger || task.Info.Pet is not null;
             Assert.Equal(binary ? 1 : t.GoalMax ?? t.ConditionMax, task.Info.Max);
             Assert.Equal(binary ? 0 : t.GoalProgress ?? t.ConditionProgress, task.Info.Progress);
@@ -671,6 +673,7 @@ public partial class SkillGuildTests
                 .Where(t => t.Info.PassiveTraining).ToList();
             Assert.Equal(7, tasks.Count);
             var pet = Assert.Single(tasks, t => t.Info.Pet is not null);
+            Assert.Null(pet.Info.TargetLevel);
             Assert.Equal(entity, pet.Work!.Pet!.Entity);
             Assert.Equal(GuildMeasure.Pet, pet.Work.Measure);
             var levels = tasks.Where(t => t.Info.Pet is null).OrderBy(t => t.Info.Max).ToList();
@@ -678,6 +681,7 @@ public partial class SkillGuildTests
             foreach (var t in levels)
             {
                 Assert.Equal(GuildMeasure.Level, t.Work!.Measure);
+                Assert.Equal((int)t.Info.Max, t.Info.TargetLevel);
                 Assert.Equal(entity, t.Work.Subject);
                 var goal = Assert.IsType<PassiveTraining>(t.Goal(Start));
                 Assert.Equal(entity, goal.Entity);

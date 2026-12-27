@@ -17,6 +17,7 @@ public sealed record WorldSkillTaskDto(string Id, string Key, ObjectRefDto Skill
     public ObjectRefDto? PassiveItem { get; init; }
     public bool RanchTask { get; init; }
     public bool PassiveTraining { get; init; }
+    public int? TargetLevel { get; init; }
     public ObjectRefDto? Animal { get; init; }
     public int? HerdSize { get; init; }
     public int? LargestHerd { get; init; }
@@ -220,6 +221,7 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
             return new SkillTask(info with
             {
                 Max = work.Max, Unit = unit, Rule = rule,
+                TargetLevel = work.Measure == GuildMeasure.Level ? (int)work.Max : null,
                 PassiveTraining = work.Measure == GuildMeasure.Level && info.Key is "farming" or "ranching",
             }, work, rows);
         }

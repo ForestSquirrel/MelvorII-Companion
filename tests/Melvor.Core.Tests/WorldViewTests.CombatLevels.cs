@@ -83,6 +83,9 @@ public partial class WorldViewTests
             Assert.Equal("Attack + Strength", part.SkillName);
             Assert.Equal(["attack", "strength"], part.LevelChoice!.Group!.Select(g => g.Key));
             Assert.Equal([60, 60], part.LevelChoice.Group!.Select(g => g.Level));
+            Assert.Equal(2, plan.StartingLevels!.Count);
+            Assert.Equal(60, plan.StartingLevels["attack"]);
+            Assert.Equal(60, plan.StartingLevels["strength"]);
             Assert.True(part.Hours > 0);
             var fights = plan.Stretches.Where(s => s.Fight is not null).ToArray();
             Assert.NotEmpty(fights);

@@ -1227,6 +1227,31 @@ public class PlannerTests
         Assert.Equal(37, r.Steps[0].Segments[^1].ToLevel);
     }
 
+    [Theory]
+    [InlineData(0.5e-9, true)]
+    [InlineData(2e-9, false)]
+    public void Running_out_of_ore_near_an_unlock_keeps_adjacent_levels_and_charges_the_remaining_work(
+        double relativeGap, bool rounds)
+    {
+        // Five ore give 100 XP. The faster row unlocks at 10. Only a
+        // rounding sliver can skip making more bars before switching.
+        double edge = ExperienceTable.XpForLevel(10);
+        double gap = relativeGap * edge;
+        var planner = new Planner(new FakeRates(), Xp(edge - 100 - gap), D(("ore", 5)));
+        var plan = planner.Run([new SkillLevelGoal("g", "smithing", 11, LevelMethod.Fastest, [])]);
+        var step = Assert.Single(plan.Steps);
+        Assert.True(step.Reached);
+        Assert.Equal(["bar", "fastbar"], step.Segments.Select(s => s.RowId));
+        var first = step.Segments[0];
+        var second = step.Segments[1];
+        Assert.Equal((9, 10), (first.FromLevel, first.ToLevel));
+        Assert.Equal((10, 11), (second.FromLevel, second.ToLevel));
+        double xp = rounds ? 100 : 100 + gap;
+        Assert.Equal(xp / 2000, first.Hours, 12);
+        Assert.Equal(xp / 20, first.Costs!["ore"], 10);
+        Assert.Equal((ExperienceTable.XpForLevel(11) - edge) / 4000, second.Hours, 12);
+    }
+
     [Fact]
     public void Counting_inputs_prefers_what_the_bank_covers()
     {

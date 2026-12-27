@@ -35,7 +35,8 @@ internal sealed partial class WorldView
 {
     // Previewing later goals must never publish an intermediate tracker. Keep
     // only the first unfinished path for adoption after the search succeeds.
-    private sealed record PlannedGoal(WorldPlanResultDto Result, GoalPath? Path = null, WorldSnapshot? SaleEnd = null);
+    private sealed record PlannedGoal(WorldPlanResultDto Result, GoalPath? Path = null, WorldSnapshot? SaleEnd = null,
+        Func<bool>? StartHunt = null);
 
     private sealed record GoalPath(WorldSnapshot Start, WorldPlanRates Rates, IUpgradeSource Shop, string Key,
         WorldGoal Goal, int? Target, IActivityPolicy Policy, SearchOptions Options, SearchResult Search,
@@ -56,13 +57,13 @@ internal sealed partial class WorldView
         }
     }
 
-    private WorldPlanResultDto Activate(SaveFile save, PlannedGoal plan, CancellationToken cancel, GoalList? list = null)
+    private bool Activate(SaveFile save, PlannedGoal plan, CancellationToken cancel, GoalList? list = null)
     {
         cancel.ThrowIfCancellationRequested();
-        if (!plan.Result.Reached || plan.Result.Combat?.TrackingNote is not null || plan.Path is not { } p) return plan.Result;
-        bool tracking = Follow(save, p.Start, p.Rates, p.Shop, p.Key, p.Goal, p.Target, p.Policy, p.Options,
+        if (plan.StartHunt is not null) return plan.StartHunt();
+        if (!plan.Result.Reached || plan.Result.Combat?.TrackingNote is not null || plan.Path is not { } p) return plan.Result.Tracking;
+        return Follow(save, p.Start, p.Rates, p.Shop, p.Key, p.Goal, p.Target, p.Policy, p.Options,
             p.Search.Steps, cancel, p.Search.Tree, production: plan.Result.Production, setAside: p.Held, list: list, levelChoice: plan.Result.LevelChoice);
-        return plan.Result with { Tracking = tracking };
     }
 
     private sealed record GoalList(WorldPlanRequestDto Request, IReadOnlyList<WorldPartDto> Parts,
@@ -264,7 +265,7 @@ internal sealed partial class WorldView
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var result = Sequence(save, world, req, goals, legacy, report, cancel);
                 return new("", "done", goals.Length, goals.Length, 1, 0, true, null,
-                    WithActivityRisk(result, world, LuckOf(req.Luck), cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+                    result with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
             }).Status();
     }
 
@@ -357,13 +358,20 @@ internal sealed partial class WorldView
         // A later estimate-only fight cannot supply a save counter on handoff.
         // Leave the existing tracker in place for the whole preview.
         bool trackable = chosen.List.Parts.All(p => p.Combat?.TrackingNote is null);
-        bool tracking = trackable && chosen.Active is { } active && (chosen.List.Parts[chosen.List.Index] switch
+        bool StartList() => trackable && chosen.Active is { } active && (chosen.List.Parts[chosen.List.Index] switch
         {
             { Note: not null } => InstallTracking(StartNote(save, w, chosen.List, Reserved(w), 0), save, cancel),
             { Production.Sale: not null, Reached: true } => InstallTracking(StartSale(save, w, chosen.List, Reserved(w), 0, cancel), save, cancel),
-            _ => Activate(save, active, cancel, chosen.List).Tracking,
+            _ => Activate(save, active, cancel, chosen.List),
         });
-        return chosen.Result with { Tracking = tracking, Rollouts = rollouts, Merge = merge };
+        var startingLevels = goals.Where(g => g.Mode == "goal")
+            .SelectMany(g => (g.TrainWith ?? []).Prepend(g.Skill!)).Distinct(StringComparer.Ordinal)
+            .ToDictionary(k => k, k => ExperienceTable.LevelFromXp(Value(w.Xp, LevelEntity(k)!), Planner.LevelCap), StringComparer.Ordinal);
+        return CheckRoute(chosen.Result with
+        {
+            Rollouts = rollouts, Merge = merge,
+            StartingLevels = startingLevels.Count == 0 ? null : startingLevels,
+        }, w, LuckOf(req.Luck), cancel, StartList);
     }
 
     private static string? KeepOrder(WorldPlanResultDto original, WorldPlanResultDto grouped)
@@ -438,7 +446,7 @@ internal sealed partial class WorldView
             parts.Add(new(r.Skill ?? ProductGoal.Inventory, name, r.SkillIcon, r.FromLevel ?? 0, r.TargetLevel ?? 0,
                 at, r.BestHours, r.BaselineHours, r.Reached, r.Reached ? null : r.OutOfReach, r.Production, r.Shopping,
                 i < orders.Count ? orders[i].Goals : null, r.LevelChoice, Combat: r.Combat, Quantity: step.Mode == "drops" ? r.Quantity : null,
-                Sources: goals[i].Resolved?.Overrides, Gold: r.Gold));
+                Sources: goals[i].Resolved?.Overrides, Gold: r.Gold, Batching: r.Batching));
             stretches.AddRange(r.Stretches.Select(s => s with
             {
                 From = s.From + timelineAt, To = s.To + timelineAt, GoalNumber = i + 1,
@@ -500,7 +508,7 @@ internal sealed partial class WorldView
         {
             Mode = legacy ? "goal" : "sequence", Reached = reached, OutOfReach = blocked,
             Next = opening.Next, BestWays = opening.BestWays, Upgrades = opening.Upgrades,
-            Combat = null, Kills = null, Quantity = null,
+            Combat = null, Kills = null, Quantity = null, Batching = null,
             BestHours = reached ? at : null, BaselineHours = baseline, SavedHours = reached ? Math.Max(0, (baseline ?? at) - at) : 0,
             Stretches = stretches, Why = why, Rollouts = rollouts, Confidence = confidence,
             LootForecast = loot, Parts = parts, Shopping = Shopping(parts), Gold = WorldGoldDto.Combine(parts),

@@ -153,17 +153,17 @@ internal sealed partial class WorldView
                 : "No usable fight or supply route was found for this assignment.";
             cancel.ThrowIfCancellationRequested();
             var info = task is null ? null : TaskInfo(task, options.Luck, loadout);
-            bool tracking = forecast.Reached && !goal.Met(w) && Follow(save, w, rates, new AnyUpgrades(), goal.Key, goal, req.TargetLevel,
+            bool StartTracking() => forecast.Reached && !goal.Met(w) && Follow(save, w, rates, new AnyUpgrades(), goal.Key, goal, req.TargetLevel,
                 new RunnablePolicy(options.Loop.IsFree), options, [], cancel, forecast: forecast, production: info);
             var result = new WorldPlanResultDto(task is null ? "slayer" : "skilltask", goal.Key,
                 task?.Info.Skill.Name ?? SlayerName(status), status.Assignment.Master.Icon, status.Level,
                 req.TargetLevel, null, null, forecast.Reached ? forecast.Hours : null, 0, forecast.Reached,
                 NextOf(run, goal.Key, pet: task?.Info.Pet?.Name), [.. steps.Take(preview)], [], [], [], why, null, null, null,
-                w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, tracking, Slayer: plan, Production: info,
+                w.Time.ToString("o"), clock.Elapsed.TotalMilliseconds, plan.Samples, false, Slayer: plan, Production: info,
                 ReservedBank: Reserved(w), Sources: selected, Shopping: forecast.Incomplete ? null : Shopping(run, rates),
                 Passive: forecast.Incomplete ? null : Passive(run, rates), Gold: forecast.Incomplete ? null : rates.Gold(run));
             return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null,
-                WithActivityRisk(result, w, options.Luck, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds });
+                CheckRoute(result, w, options.Luck, cancel, StartTracking) with { SearchMs = clock.Elapsed.TotalMilliseconds });
         });
         return job.Status();
     }

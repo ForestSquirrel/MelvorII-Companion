@@ -304,9 +304,20 @@ public sealed class CombatEngine
     internal CombatReplay Replay(double hours) => new(_in, Tally.Events / hours)
     {
         Ammo = _ammo?.Item, Runes = _runes, ImbuementRunes = _imbuementRunes,
+        FirstMeal = FirstMeal(hours),
         PrayerActivation = _prayerActivationCost,
         Charges = _consumables.Count == 0 ? [] : [.. _consumables.Select(c => c.ItemId).Distinct(StringComparer.Ordinal)],
     };
+
+    private CombatReplay.DelayedMeal? FirstMeal(double hours)
+    {
+        if (_food is not { } food || _in.Food is not { Count: null } meal || !(hours > 0) ||
+            Tally.FoodHealed > 0 || Tally.FoodEaten > 0 || Tally.Deaths > 0 || CurrentHitpoints >= MaxHitpoints) return null;
+        int threshold = (int)Math.Round(food.Threshold * MaxHitpoints);
+        int count = Math.Max(1, (int)Math.Floor((food.Limit * MaxHitpoints - threshold) / food.Heal));
+        return new(meal.ItemId, (MaxHitpoints - CurrentHitpoints) / hours, MaxHitpoints, threshold,
+            count * food.Heal, food.Heal / (1 - Math.Min(food.Preservation, 0.95)));
+    }
     private CombatSupplyTrace? _trace;
 
     // Changing fights can reduce the maximum. A larger maximum does not heal the player.

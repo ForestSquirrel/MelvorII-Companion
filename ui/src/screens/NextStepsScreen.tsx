@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
@@ -25,6 +25,7 @@ import { useFetch } from "../data/useFetch";
 import { usePolledJob, type JobEndpoints } from "../data/usePolledJob";
 import { canHunt, combatTitle, defaultFight, deletePlan, estimateOnly, fightSetup, requestFight, validFight, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, savePlan, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
 import { formatHours, formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
+import { guildOutlook, levelOutlook, NEAR_TERM_LEVELS, planOutlook, singleOutlook, type LevelRange } from "../data/worldOutlook";
 
 const ENDPOINTS: JobEndpoints<WorldPlanRequest, JobStatus<WorldPlanResult>> = {
   start: api.worldPlan,
@@ -134,7 +135,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   hostConnected: boolean; saveReadAt?: string; initialTask?: GuildLink; initialTraining?: TrainingLink;
 }) {
   const [luck, setLuck] = useLuck();
-  const skills = useFetch(hostConnected ? api.worldSkills : null, "world-skills");
+  const skills = useFetch(hostConnected ? api.worldSkills : null, hostConnected ? `world-skills-${saveReadAt}` : "");
   const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell">(initialTask?.mode ?? "goal");
   const [note, setNote] = useState("");
   const tab = mode === "skilltask" ? "task" : mode;
@@ -251,6 +252,10 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const currentLevels = firstLevels.map(k => skills.value?.find(s => s.key === k)?.level ?? 1);
   const level = Math.min(...currentLevels);
   const goalLevel = target ?? Math.min(VIRTUAL_CAP, currentLevels[0] + 1);
+  const outlook = mode === "skilltask" ? guildOutlook(skillTask)
+    : mode === "slayer" && slayerMeasure === "level" ? singleOutlook("Slayer", slayer.value?.level, slayerCount || undefined)
+    : levelOutlook(skills.value ?? [], mode === "goal"
+      ? [{ mode, skill, targetLevel: goalLevel, trainWith: trainingChoice.trainWith }, ...then] : then);
   const atLimit = mode === "goal" && level >= VIRTUAL_CAP && !then.length;
   const combatSkill = (k: string) => skills.value?.some((s) => s.key === k && s.combat);
   const training = levels.some(combatSkill);
@@ -334,6 +339,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   // A finished job is the plan shown (a named plan opened replaces it until the next run).
   const finished = job.status?.finished ? job.status.result : undefined;
   const [asked, setAsked] = useState<WorldPlanRequest>();
+  const clearStoppedPlan = useCallback(() => {
+    setShown(current => current?.result.tracking && !current.saved ? undefined : current);
+  }, []);
   useEffect(() => {
     if (finished && asked) setShown({ request: asked, result: finished, since: rerun });
   }, [finished, asked, rerun]);
@@ -485,7 +493,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
         )}
       </div>
 
-      <TrackCard refresh={finished} onItems={prepareItems} />
+      <TrackCard refresh={finished} onItems={prepareItems} onStop={clearStoppedPlan} />
 
       <section className="planner-card next-ask" ref={askCard}>
         <div className="planner-card-head">
@@ -693,6 +701,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
             </button>
           ) : null}
         </div>
+        <ForecastNotice range={outlook} preview />
         {showSupplies && !fightSupplies && <p className="planner-hint" data-help="next.fightSupplies">
           Fights spend bank stock first. Missing consumables go on the shopping list. Their acquisition time is excluded.
         </p>}
@@ -1241,6 +1250,45 @@ function FightDetails({ fight, measure, goals, changes }: {
   );
 }
 
+function BatchNote({ batch }: { batch?: WorldPlanResult["batching"] }) {
+  if (!batch) return null;
+  const { originalHours, groupedHours, originalSwitches, groupedSwitches } = batch;
+  const diff = groupedHours - originalHours;
+  const time = Math.abs(diff) * 3600 < 0.5 ? "Same estimated time"
+    : `${hrs(Math.abs(diff))} ${diff > 0 ? "longer" : "faster"} (${chance(Math.abs(diff) / originalHours)})`;
+  return (
+    <div className="planner-hint" data-help="next.batching">
+      <strong>Grouped supplies</strong> · {originalSwitches} → {groupedSwitches} activity switches · {time}
+    </div>
+  );
+}
+
+function CombatStopNotice({ name, reason, dismiss }: { name?: string; reason?: string; dismiss?: () => void }) {
+  return (
+    <section className={`planner-card ${dismiss ? "next-track" : "next-answer"}`} data-help="next.combatStop">
+      <div className="planner-card-head">
+        <h3>{dismiss ? "Following stopped" : "Combat plan stopped"}{name && ` · ${name}`}</h3>
+        {dismiss && <button type="button" className="btn btn--ghost btn--small" data-help="next.stop" onClick={dismiss}>Dismiss</button>}
+      </div>
+      <p className="next-out" role="alert">{reason}</p>
+      {!dismiss && <p className="planner-hint">Any plan already in Following stays active.</p>}
+    </section>
+  );
+}
+
+function ForecastNotice({ range, preview }: { range?: LevelRange; preview?: boolean }) {
+  if (!range) return null;
+  const { name, from, to } = range;
+  return (
+    <p className="next-forecast" data-help="next.longRange" role="status">
+      <strong>Long-range estimate · {name} {formatLevelRange(from, to)}</strong>
+      {preview
+        ? ` Planning more than ${NEAR_TERM_LEVELS} levels ahead can take longer. Later steps are less certain.`
+        : <> Gear and supplies can change the route and timing. Check again after {NEAR_TERM_LEVELS} levels.</>}
+    </p>
+  );
+}
+
 /** The answer: next step, time and confidence, why, the plan's stretches, the other ways and upgrades, saving it. */
 function PlanView({ request, result, since, saved, onItems, enemies }: {
   request: WorldPlanRequest; result: WorldPlanResult; since?: NamedPlan; saved?: boolean;
@@ -1297,6 +1345,8 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
   const alreadyDone = pairGoals ? completeCount === pairGoals.length : slayer ? result.bestHours === 0
     : skillTask ? skillTask.progress >= skillTask.max : guild && guild.progress >= guild.max;
   const pairLabel = result.guildPair ? "tasks" : "goals";
+  const grouped = result.batching || result.parts?.some(p => !!p.batching);
+  const vsDefault = result.baselineHours != null && result.bestHours != null ? result.baselineHours - result.bestHours : 0;
   const risk = result.stretches.find((s) => ((s.fight ?? s.loot)?.deathsPerHour ?? 0) > 0)
     ?? result.stretches.find((s) => (s.fight ?? s.loot)?.deathPenalty);
   const evades = result.combat?.measure === "evades" || pairGoals?.some((g) => g.measure === "evades") || result.parts?.some(p => p.combat?.measure === "evades");
@@ -1306,6 +1356,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
     () => (since ? planDifferences(since, { name: "now", savedAt: new Date().toISOString(), request, result }) : []),
     [since, request, result],
   );
+  if (result.combatStopped) return <CombatStopNotice name={planTitle(result)} reason={result.outOfReach} />;
   return (
     <>
       {since ? (
@@ -1328,6 +1379,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
             {result.guildPair ? "Two Guild tasks" : result.combatPair ? "Two combat goals" : planTitle(result)}
           </h3>
         </div>
+        <ForecastNotice range={planOutlook(result)} />
         {skillTask && <SkillTaskSummary task={skillTask} />}
         <AppliedLists request={request} />
         <AppliedSources sources={result.sources} defaults={result.parts?.some(p => !!p.sources)} />
@@ -1447,6 +1499,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                   <span className="planner-hint"> · fight supplies as {request.sequence[i - shared].fightSupplies ? "steps" : "shopping"}</span>}
                 {!p.sharedFor && <AppliedSources sources={p.sources} />}
                 <EnemySearchHint combat={p.combat} />
+                <BatchNote batch={p.batching} />
                 {p.combat?.trackingNote && <div className="planner-hint">{p.combat.trackingNote} Following stays on your previous plan.</div>}
                 {p.reached && p.hours && p.baselineHours !== undefined && p.baselineHours !== null && p.baselineHours - p.hours > 1 / 120
                   ? <span className="planner-hint"> · {hrs(p.baselineHours - p.hours)} less than the default plan</span>
@@ -1528,6 +1581,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
             <DropAdvice responses={responses} />
           </div>
         ) : null}
+        <BatchNote batch={result.batching ?? (result.parts?.length === 1 ? result.parts[0].batching : undefined)} />
         <div className="planner-kpis" data-help="next.kpis">
           {onlyNotes ? (
             <Kpi k="Checklist" v={String(result.parts!.length)} sub="Mark each line done in Following" />
@@ -1596,7 +1650,8 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
               <Kpi k="This plan" v={result.bestHours === 0 && result.shopping?.length ? "No training needed" : result.bestHours === 0 && result.production ? "No time needed" : hrs(result.bestHours)}
                 sub={result.bestHours === 0 && result.production ? result.tracking ? "complete the listed steps" : "already reached" : unavailable ? "forecast limit" : !result.reached ? "out of reach" : byLuck ? `at ${result.confidence?.luck} luck` : theft ? "at average Thieving speed" : outlook || training ? "at average combat speed" : "to the goal, as expected"} />
               <Kpi k={pair ? "Separate fights" : "Default plan"} v={hrs(result.baselineHours)}
-                sub={unavailable ? "forecast limit" : result.baselineHours == null ? "out of reach" : result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} slower` : "the same"} />
+                sub={unavailable ? "forecast limit" : result.baselineHours == null ? "out of reach"
+                  : Math.abs(vsDefault) > (grouped ? 0.5 / 3600 : 1 / 120) ? `${hrs(Math.abs(vsDefault))} ${vsDefault > 0 ? "slower" : "faster"}` : "the same"} />
             </>
           ) : (
             <>
@@ -1646,7 +1701,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
         {training && (
           <div className="next-confidence" data-help="next.training">
             Combat times use average rates. Expand each fight for its gear, supplies, XP and loot.
-            {result.bestWays.some((a) => (a.vsPlanHours ?? 0) < -1e-8) && " An extra setup change would save less than a minute."}
+            {!grouped && result.bestWays.some((a) => (a.vsPlanHours ?? 0) < -1e-8) && " An extra setup change would save less than a minute."}
           </div>
         )}
         {combat && !slayer && result.reached && !alreadyDone && (
@@ -1888,7 +1943,9 @@ function AltTable({ title, alts, empty, pet }: { title: string; alts: WorldAlt[]
 }
 
 /** Ordered goals after the first level. */
-function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (targets: PlanQuantity[]) => void }) {
+function TrackCard({ refresh, onItems, onStop }: {
+  refresh?: WorldPlanResult; onItems: (targets: PlanQuantity[]) => void; onStop: () => void;
+}) {
   const [track, setTrack] = useState<WorldTrack>();
   const [marking, setMarking] = useState(false);
   const [failure, setFailure] = useState<{ id: string; message: string }>();
@@ -1898,7 +1955,11 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
     const tick = () =>
       api
         .worldTrack()
-        .then((t) => alive && setTrack(t))
+        .then((t) => {
+          if (!alive) return;
+          setTrack(t);
+          if (t.status === "stopped") onStop();
+        })
         .catch(() => undefined);
     void tick();
     const id = window.setInterval(tick, 5000);
@@ -1906,7 +1967,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
       alive = false;
       window.clearInterval(id);
     };
-  }, [refresh, marking]);
+  }, [refresh, marking, onStop]);
   const markDone = async (id: string) => {
     setMarking(true);
     setFailure(undefined);
@@ -1919,6 +1980,8 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
       setMarking(false);
     }
   };
+  const dismiss = () => void api.worldTrackStop().then(() => api.worldTrack()).then(setTrack);
+  if (track?.status === "stopped") return <CombatStopNotice name={track.skillName} reason={track.why} dismiss={dismiss} />;
   if (!track?.tracking) return null;
   const complete = track.status === "complete";
   const list = track.sequence ?? track.levelList;
@@ -1969,12 +2032,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
           type="button"
           className="btn btn--ghost btn--small"
           data-help="next.stop"
-          onClick={() =>
-            void api
-              .worldTrackStop()
-              .then(() => api.worldTrack())
-              .then(setTrack)
-          }
+          onClick={dismiss}
         >
           {complete ? "Dismiss" : "Stop following"}
         </button>

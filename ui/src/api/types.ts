@@ -2292,8 +2292,17 @@ export interface WorldGold {
   replacementHours?: number;
 }
 
+/** Two replays of the same goal, including its ingredients and supply activities. */
+export interface SupplyBatchComparison {
+  originalSwitches: number;
+  groupedSwitches: number;
+  originalHours: number;
+  groupedHours: number;
+}
+
 /** One goal of a goal list: when it starts in the plan, its hours, today's planner's from the same start. */
 export interface WorldPart {
+  batching?: SupplyBatchComparison;
   gold?: WorldGold;
   /** Changes to the plan’s default item sources for this goal. */
   sources?: Record<string, WorldItemSource>;
@@ -2337,6 +2346,8 @@ export interface WorldSkillTask {
   passiveItem?: ObjectRef;
   ranchTask?: boolean;
   passiveTraining?: boolean;
+  /** Skill level requirement. Technique levels and other Guild counters have their own units. */
+  targetLevel?: number;
   herdSize?: number;
   largestHerd?: number;
   animal?: ObjectRef;
@@ -2638,6 +2649,11 @@ export interface WorldPassive {
 }
 
 export interface WorldPlanResult {
+  batching?: SupplyBatchComparison;
+  /** Starting save's XP levels for skills targeted in a list, before any earlier goals. */
+  startingLevels?: Record<string, number>;
+  /** No completed health replay survived. The prior tracker is unchanged. */
+  combatStopped?: boolean;
   gold?: WorldGold;
   levelChoice?: WorldLevelChoice;
   /** Bank targets include stock the plan must leave behind. */
@@ -2765,7 +2781,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to sell" | "waiting for sale" | "ready to set up" | "check the herd" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
+  status: "none" | "stopped" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to sell" | "waiting for sale" | "ready to set up" | "check the herd" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;

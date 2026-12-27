@@ -1,5 +1,6 @@
 using Melvor.Calc;
 using Melvor.Calc.World;
+using Melvor.Host;
 
 namespace Melvor.Core.Tests;
 
@@ -95,6 +96,20 @@ public partial class CombatDropTests
     }
 
     [GameDataFact]
+    public void An_incomplete_route_can_still_block_a_fatal_opening_fight()
+    {
+        var first = Encounter(BowFight(), 46, 3);
+        var route = CombatRisk.Measure(1, [first, first with { Replay = null }]);
+        Assert.Null(route);
+        var blocked = Assert.IsType<CombatRisk>(WorldView.BlockingRisk(route, null, first, 1, LuckLevel.Practical, default));
+        Assert.Equal(1, blocked.Steps);
+        Assert.Equal(blocked.Samples, blocked.Deaths);
+        Assert.Null(WorldView.BlockingRisk(route, null, first, 990, LuckLevel.Practical, default));
+        Assert.Null(WorldView.BlockingRisk(route, null, first, null, LuckLevel.Practical, default));
+        Assert.Null(WorldView.BlockingRisk(route, null, null, 1, LuckLevel.Practical, default));
+    }
+
+    [GameDataFact]
     public void Combat_risk_replays_the_planned_food_and_removes_the_previous_bonus()
     {
         const string old = "MelvorBase:Lasagna", next = "MelvorBase:MangoPancake";
@@ -124,5 +139,33 @@ public partial class CombatDropTests
         var route = new WorldRun(new(), new(), [first, second], [], true, second.To);
         Assert.Equal(2, route.Merged().Count);
         Assert.Single((route with { Stretches = [first, second with { FightFood = null }] }).Merged());
+    }
+
+    [GameDataFact]
+    public void Delayed_eating_checks_the_duration_remaining_HP_and_stock_before_ordering()
+    {
+        // Ten kills an hour, ten HP lost per kill. Eat a pie at 20 HP.
+        var replay = new CombatReplay(BowFight(), 0) { FirstMeal = new("pie", 100, 100, 20, 20, 20) };
+        var rates = new Rates(Bare with { Replay = replay, XpPerHour = D() });
+        var full = Start(("pie", 3)) with { CurrentHitpoints = 100 };
+        var options = new LoopOptions { WholeActions = true };
+        var shortRun = Drops(rates, full, 14, options);
+        Assert.True(shortRun.Reached);
+        Assert.Equal(3, shortRun.End.Stock("pie"), 8);
+        var hurt = Drops(rates, full with { CurrentHitpoints = 90 }, 14, options);
+        Assert.True(hurt.Reached);
+        Assert.Equal(2, hurt.End.Stock("pie"), 8);
+        var longRun = Drops(rates, full, 24, options);
+        Assert.True(longRun.Reached);
+        Assert.Equal(0, longRun.End.Stock("pie"), 8);
+        var scarce = Start(("pie", 1)) with { CurrentHitpoints = 100 };
+        var shop = Drops(rates, scarce, 24, options with { FightShopping = ShopForFight });
+        Assert.True(shop.Reached);
+        Assert.Equal(3, shop.Stretches.Sum(s => s.Costs.GetValueOrDefault("pie")), 8);
+        Assert.Equal(0, shop.End.Stock("pie"), 8);
+        var cook = Drops(rates, scarce, 24, options with { Suppliers = ["cook"] });
+        Assert.True(cook.Reached);
+        Assert.Equal(2, cook.Stretches.Where(s => s.RowId == "pie").Sum(s => s.Actions), 8);
+        Assert.Equal(3, cook.Stretches.Sum(s => s.Costs.GetValueOrDefault("pie")), 8);
     }
 }

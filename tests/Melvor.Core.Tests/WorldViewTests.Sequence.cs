@@ -289,6 +289,9 @@ public partial class WorldViewTests
         var plan = Wait(w, w.Start(req));
         Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
         Assert.Equal(0, plan.Parts![0].Hours);
+        var start = Assert.Single(plan.StartingLevels!);
+        Assert.Equal(("mining", 94), (start.Key, start.Value));
+        Assert.True(plan.Parts[^1].FromLevel >= 95);
         Assert.Equal("mining", saves.Seen(0, 2).Skill);
         // Caller changes cannot modify the plan that is being followed.
         rows[0] = "unknown";
@@ -648,5 +651,28 @@ public partial class WorldViewTests
         Assert.True(legacy.Parts![0].LevelChoice!.FromScratch);
         Assert.Equal("Coal", w.Track().LevelList!.Goals[0].LevelChoice!.Rows[Coal]);
         Assert.Null(w.Track().LevelList!.Goals[1].LevelChoice);
+    }
+
+    [GameDataFact]
+    public void A_list_measures_the_full_level_gain_from_its_own_save_across_virtual_levels()
+    {
+        using var saves = new SequenceSaves();
+        var view = saves.View;
+        // Two short targets in the same skill still span six levels.
+        var request = new WorldPlanRequestDto("goal", "mining", 97, FreeInputs: true,
+            Then: [new("mining", 100)]);
+        var plan = Wait(view, view.Start(request));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        Assert.Equal(94, plan.StartingLevels!["mining"]);
+        Assert.Equal([94, 97], plan.Parts!.Select(p => p.FromLevel));
+        Assert.Equal([97, 100], plan.Parts!.Select(p => p.TargetLevel));
+
+        saves.Load(1, 95, 40, 1000, 40);
+        var rerun = Wait(view, view.Start(request));
+        Assert.True(rerun.Reached && rerun.Tracking, rerun.OutOfReach);
+        Assert.Equal(95, rerun.StartingLevels!["mining"]);
+        Assert.Equal(94, plan.StartingLevels["mining"]);
+        var note = Wait(view, view.Start(new("sequence", Sequence: [Note("Check food")])));
+        Assert.Null(note.StartingLevels);
     }
 }

@@ -169,7 +169,7 @@ internal sealed partial class WorldView
             if (objective is StudyGoal study)
                 return new(StudyPlan(save, world, rates, req, task, study, cancel));
             if (objective is HuntingGoal hunt)
-                return new(HuntPlan(save, world, rates, req, task, hunt, report, cancel));
+                return HuntPlan(save, world, rates, req, task, hunt, report, cancel);
             if (objective is RanchGoal ranch)
                 return new(RanchPlan(save, world, rates, req, task, ranch, cancel));
             if (objective is PassiveTraining training)
@@ -287,7 +287,7 @@ internal sealed partial class WorldView
             .ThenBy(r => r.Search.Timeline.Stretches.Count).First();
         var key = winner.Source.Key;
         var goal = winner.Source.Goal;
-        var s = winner.Search;
+        var (s, selected) = SupplyBatches.Compare(winner.Search, world, rates, winner.Upgrades, key, goal, winner.Policy, winner.Options);
         double best = s.BestScore;
         bool reached = double.IsFinite(best);
         foreach (var route in routes)
@@ -303,7 +303,7 @@ internal sealed partial class WorldView
         double baseline = routes.Min(r => r.Search.BaselineScore);
         string? blocked = !reached && item && routes.Count > 1 ? NoSource(req.Item!, req.CombatSuppliers) : winner.Blocked;
         cancel.ThrowIfCancellationRequested();
-        var path = new GoalPath(world, rates, winner.Upgrades, key, goal, null, winner.Policy, winner.Options, s, held);
+        var path = new GoalPath(world, rates, winner.Upgrades, key, goal, null, winner.Policy, selected, s, held);
         var steps = incomplete ? [] : Stretches(timeline, key, production: goal);
         if (reached && task?.Equipment is { Target: var target })
             steps.Add(EquipmentStep(target, timeline.End, timeline.Hours));
@@ -314,9 +314,9 @@ internal sealed partial class WorldView
             reached ? NextOf(timeline, key, production: goal) : null, steps, incomplete ? [] : Why(s.Choices),
             ways, Alts(winner.Alternatives, best, "buy"), blocked,
             reached && s.Tree is { LootSamples: > 1 } ? Confidence(s.Tree, opts.Luck, best) : null,
-            null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated), false, Production: info, LootForecast: LootOutlook(s),
+            null, null, world.Time.ToString("o"), 0, routes.Sum(r => r.Search.Evaluated) + s.Evaluated - winner.Search.Evaluated, false, Production: info, LootForecast: LootOutlook(s),
             Shopping: incomplete ? null : Shopping(timeline, rates), Passive: incomplete ? null : Passive(timeline, rates),
-            Gold: incomplete ? null : rates.Gold(timeline));
+            Gold: incomplete ? null : rates.Gold(timeline)) { Batching = s.Batching };
         if (!reached && !incomplete && goal is ProductGoal productGoal &&
             opts.Loop.Passive?.RepairShortfall(world, s.Best.End, productGoal.Item)?.StockTargets is { } targets)
             result = req.FromScratch
@@ -325,7 +325,7 @@ internal sealed partial class WorldView
         return new(result, path);
     }
 
-    private WorldPlanResultDto HuntPlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
+    private PlannedGoal HuntPlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,
         SkillTask task, HuntingGoal goal, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         // A named species has a long tail and a single inexpensive wait.
@@ -353,19 +353,19 @@ internal sealed partial class WorldView
             string why = routes.Incomplete ? LootLimit : routes.ReachedChance > 0
                 ? $"Only {routes.ReachedChance:P1} of the sampled routes finished with these supplies."
                 : (run.Events.LastOrDefault()?.Event as Stuck)?.Why ?? "No available hunt advances the journal.";
-            return NoTaskRun(world, task, false, why) with { Rollouts = routes.Incomplete ? routes.ExampleIndex + 1 : samples, LootForecast = forecast };
+            return new(NoTaskRun(world, task, false, why) with { Rollouts = routes.Incomplete ? routes.ExampleIndex + 1 : samples, LootForecast = forecast });
         }
         var confidence = new WorldConfidenceDto(opts.Luck.ToString(), LuckLabel(opts.Luck), routes.Hours,
             routes.HoursAt(.5), [.. new[] { 1.0, 1.1, 1.25, 1.5 }
                 .Select(f => new WorldChanceDto(routes.Hours * f, routes.ChanceBy(routes.Hours * f)))], true);
-        bool following = Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null, new ProductionPolicy(),
-            opts, [], cancel, forecast: routes, production: TaskInfo(task));
-        return NoTaskRun(world, task, true, "") with
+        var result = NoTaskRun(world, task, true, "") with
         {
-            BaselineHours = null, BestHours = routes.Hours, Tracking = following, Confidence = confidence,
+            BaselineHours = null, BestHours = routes.Hours, Confidence = confidence,
             Next = NextOf(run, task.Info.Key, production: goal), Stretches = Stretches(run, task.Info.Key, production: goal),
             Rollouts = samples, LootForecast = forecast, Shopping = Shopping(run, rates), Passive = Passive(run, rates), Gold = rates.Gold(run),
         };
+        return new(result, StartHunt: () => Follow(save, world, rates, new AnyUpgrades(), task.Info.Key, goal, null,
+            new ProductionPolicy(), opts, [], cancel, forecast: routes, production: TaskInfo(task)));
     }
 
     private WorldPlanResultDto StudyPlan(SaveFile save, WorldSnapshot world, WorldPlanRates rates, WorldPlanRequestDto req,

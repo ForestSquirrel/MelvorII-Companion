@@ -94,15 +94,16 @@ public sealed record Alternative(SearchStep Step, string Name, double Hours, boo
 public sealed record PlannedChoice(double Hours, SearchStep Step, string What, double SavesHours);
 
 /// <summary>
-/// The search's answer: the baseline (the default policy alone — today's planner's choices), the best plan found (never
-/// slower than the baseline), its choices that differ from the default, and what the search did.
+/// The baseline uses the default policy. The chosen plan includes any accepted supply grouping,
+/// along with the choices that differ from the default and the search statistics.
 /// </summary>
 public sealed record SearchResult(WorldRun Baseline, WorldRun Best, IReadOnlyList<SearchStep> Steps, IReadOnlyList<PlannedChoice> Choices,
     int Evaluated, int Pruned, int Transpositions, int Depth, TimeSpan Elapsed, bool OutOfTime)
 {
     // A deterministic alternative can displace a sampled baseline. Both scores already
     // use the requested objective, even when only the baseline needed a forecast.
-    public double SavedHours => BaselineScore == BestScore ? 0 : BaselineScore - BestScore;
+    public double SavedHours => BaselineScore == BestScore ? 0 : Math.Max(0, BaselineScore - BestScore);
+    public SupplyBatchComparison? Batching { get; init; }
     /// <summary>The objective of the baseline and of the best plan (lower is better: hours in goal mode, at the luck level when re-ranked; minus hours saved in advance mode).</summary>
     public double BaselineScore { get; init; }
     public double BestScore { get; init; }
