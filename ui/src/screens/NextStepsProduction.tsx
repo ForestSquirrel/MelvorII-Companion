@@ -9,6 +9,8 @@ import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
 import { formatLevel, formatNumber } from "../lib/format";
 import { fightSetup, taskProgress, taskUnit as goalUnit, techniqueGoal, type TechniqueChoice } from "../data/worldPlans";
+import { materialCount } from "./plannerLogic";
+import { productionBill } from "./plannerRoute";
 
 export function TechniqueInputs({ value, onChange, saveReadAt, next }: {
   value?: TechniqueChoice;
@@ -260,7 +262,7 @@ export function ProductionNote({ goal }: { goal: WorldProduction }) {
 }
 
 function quantities(items: PlanQuantity[]) {
-  return items.map(({ item, quantity }) => `${quantity < 0.01 ? "<0.01" : formatNumber(Number(quantity.toFixed(2)))} × ${item.name}`).join(", ");
+  return items.map(({ item, quantity }) => `${materialCount(quantity)} × ${item.name}`).join(", ");
 }
 
 // A Golden Starfall can be far below 0.1% per study.
@@ -269,6 +271,7 @@ export function studyChance(p: number) {
 }
 
 export function ProductionDetails({ step, unit: taskUnit, technique, hunting }: { step: WorldProductionStep; unit?: string; technique?: string; hunting?: boolean }) {
+  const ready = productionBill(step);
   if (step.hunt) {
     const h = step.hunt;
     return (
@@ -279,8 +282,7 @@ export function ProductionDetails({ step, unit: taskUnit, technique, hunting }: 
         </summary>
         <div><strong>Journal XP</strong> {formatNumber(h.fromXp)} → {formatNumber(h.toXp)}</div>
         <div>{formatNumber(h.tracks)} tracking {h.tracks === 1 ? "step" : "steps"} · {formatNumber(h.attempts)} trap {h.attempts === 1 ? "attempt" : "attempts"}</div>
-        {h.trap && <div><strong>Have ready</strong> {formatNumber(h.requiredTraps)} × {h.trap.name}</div>}
-        {!!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
+        {!!ready.length && <div><strong>Have ready</strong> {quantities(ready)}</div>}
         {!!step.products.length && <div><strong>In this example</strong> {quantities(step.products)}</div>}
       </details>
     );
@@ -302,17 +304,13 @@ export function ProductionDetails({ step, unit: taskUnit, technique, hunting }: 
     : `${step.guildRank ?? (step.main ? "Goal" : "Supplies")} · ${amount} ${unit}${step.actions === 1 ? "" : hunting ? "es" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
-  const ready = hunting ? undefined : step.requiredIngredients;
-  if (!techniques?.length && !rolled && !step.products.length && !step.supplies.length && !ready?.length) return <div className="planner-hint">{label}</div>;
+  if (!techniques?.length && !rolled && !step.products.length && !ready.length) return <div className="planner-hint">{label}</div>;
   return (
     <details className="next-loot" data-help="next.materials">
       <summary>{label} · {techniques?.length ? "Technique XP & materials" : "Materials"}</summary>
       {!!techniques?.length && <div><strong>{technique ? "Technique XP" : "Toward the task"}</strong> {techniques.map(({ item, quantity }) =>
         `${item.name} +${formatNumber(Number(quantity.toFixed(2)))} XP`).join(", ")}</div>}
-      {ready?.length ? <>
-        <div><strong>Have ready</strong> {quantities(ready)}</div>
-        <div><strong>Expected use</strong> {step.supplies.length ? quantities(step.supplies) : "None"}</div>
-      </> : !!step.supplies.length && <div><strong>{hunting ? "Expected use" : "Uses"}</strong> {quantities(step.supplies)}</div>}
+      {!!ready.length && <div><strong>Have ready</strong> {quantities(ready)}</div>}
       {rolled && <div><strong>In this example</strong> {formatNumber(step.products.find((q) => q.item.id === rolled.id)?.quantity ?? 0)} × {rolled.name}</div>}
       {!!expected.length && <div><strong>Expected output</strong> {quantities(expected)}</div>}
     </details>

@@ -1,13 +1,9 @@
 import { useMemo, useState } from "react";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import type { RouteTools } from "./PlannerMaterials";
-import { count, planHours } from "./plannerLogic";
+import { count, materialCount, planHours } from "./plannerLogic";
 import { forecastAt } from "./plannerForecast";
 import { type PlannerRoute } from "./plannerRoute";
-
-function delta(n: number) {
-  return Math.abs(n) < 1e-8 ? "0" : (n < 0 ? "−" : "+") + count(Math.abs(n));
-}
 
 export function FutureBank({ route, openPart }: { route: PlannerRoute; openPart: RouteTools["openPart"] }) {
   const { parts, result } = route;
@@ -32,7 +28,7 @@ export function FutureBank({ route, openPart }: { route: PlannerRoute; openPart:
       </div>
       <div aria-live="polite" className="planner-card-head"><b>{stage} / {parts.length} · {label}</b>
         <span>{forecast.incomplete ? "Incomplete ledger" : planHours(forecast.hours) + " elapsed"}</span></div>
-      <div className="planner-hint">One possible outcome at each goal and shared batch. Balances exclude protected stock and include returned stock.</div>
+      <div className="planner-hint">One possible outcome at each goal and shared batch. Balances exclude protected stock and include returned stock. ≈ marks rounded forecasts.</div>
       {forecast.incomplete && <p className="next-out">Some steps have no ledger. Only recorded changes are shown.</p>}
       <div className="journey-gains">{forecast.skills.map(x => <span key={x.skill.id}><ObjectRefChip objectRef={x.skill} />
         {x.fromLevel} → {x.toLevel} · +{count(x.xpGained)} XP</span>)}</div>
@@ -47,8 +43,8 @@ export function FutureBank({ route, openPart }: { route: PlannerRoute; openPart:
         </tr></thead><tbody>{shown.map(m => <tr key={m.item.id} className={selected === m ? "wm-picked" : ""}>
           <td><button className="planner-link" type="button" data-help="planner.trail" aria-pressed={selected === m}
             onClick={() => setItem(m.item.id)}>{m.item.name}</button></td>
-          <td className="num">{count(m.start)}</td><td className="num">{delta(m.end - m.start)}</td>
-          <td className="num">{count(m.end)}</td></tr>)}</tbody></table></div>
+          <td className="num">{materialCount(m.start)}</td><td className="num">{materialCount(m.end - m.start, true)}</td>
+          <td className="num">{materialCount(m.end)}</td></tr>)}</tbody></table></div>
         {!shown.length && <span className="planner-hint">No matching items</span>}
       </section>
       {selected && <section className="planner-card" data-help="planner.trail">
@@ -58,8 +54,8 @@ export function FutureBank({ route, openPart }: { route: PlannerRoute; openPart:
           <li key={part.index} className={part.index < stage ? "is-past" : ""}>
             <button type="button" className="planner-link" data-help="planner.checkpoint" aria-pressed={part.index + 1 === stage}
               onClick={() => setThrough(part.index + 1)}>{part.index + 1} · {part.title}</button>
-            <b>{delta(change)}</b>
-            <small>{[used && count(used) + " used", made && count(made) + " made or found", outside && count(outside) + " from shopping"]
+            <b>{materialCount(change, true)}</b>
+            <small>{[used && "Expected use " + materialCount(used), made && materialCount(made) + " made or found", outside && materialCount(outside) + " from shopping"]
               .filter(Boolean).join(" · ")}</small>
           </li>)}</ol>
         {stage > 0 && <button className="btn btn--small" type="button" data-help="planner.link" onClick={() => openPart(parts[stage - 1])}>Inspect checkpoint →</button>}

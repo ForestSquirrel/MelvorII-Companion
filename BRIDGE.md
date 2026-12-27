@@ -613,6 +613,13 @@ not add the same reserve twice. `production.supplies` still reports
 expected use. Never add those lists together. This is a forecast.
 Actual preservation rolls may leave more or fewer items.
 
+Steps, Tree and Materials display whole stacks under **Have ready**.
+For repeated batches, take the largest sum of prior expected spending
+and the next step's stack, rounding up. This includes supplies made
+along the way. The Tree traces the whole stack to its sources and
+debits only expected spending. The ledger keeps full precision for
+stock changes and balances. The UI marks rounded forecasts with ≈.
+
 A manual enemy goal and a combat drop can also appear in order.
 
 ```json

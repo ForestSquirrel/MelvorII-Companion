@@ -5,10 +5,10 @@ import { usePlannerLayout, type PlannerView } from "../data/plannerLayout";
 import { formatLevelRange } from "../lib/format";
 import { AltTable, BatchNote, DropAdvice } from "./NextStepsScreen";
 import { Experience, GoalLinks, Materials, type RouteTools } from "./PlannerMaterials";
-import { count, planHours as duration, units } from "./plannerLogic";
+import { materialCount, planHours as duration, units } from "./plannerLogic";
 import { GoalTree } from "./PlannerTree";
 import { Bill, PlannerSprite, WorkDetails } from "./PlannerWork";
-import { activity, inputs, materialsOf, outputs, type PlannerRoute, type RoutePart } from "./plannerRoute";
+import { activity, inputs, materialsOf, outputs, readyInputs, type PlannerRoute, type RoutePart } from "./plannerRoute";
 
 export type { RouteTools };
 
@@ -124,15 +124,15 @@ function groups(part: RoutePart, phases: boolean) {
 }
 
 function Hint({ part, step }: { part: RoutePart; step: WorldStretch }) {
-  const materials = inputs(step);
+  const materials = readyInputs(step);
   const receipts = outputs(step);
   const upgrade = part.quote.upgrades?.find(u => u.id === step.work?.forUpgrade || u.id === step.rowId);
-  const flow = (lines: typeof materials) => lines.slice(0, 2).map(p => count(p.quantity) + " × " + p.item.name).join(", ") +
+  const flow = (lines: typeof receipts) => lines.slice(0, 2).map(p => materialCount(p.quantity) + " × " + p.item.name).join(", ") +
     (lines.length > 2 ? " +" + (lines.length - 2) : "");
   return <div className="planner-step-sub">
     {step.work?.forUpgrade && upgrade && <>For {upgrade.name} · </>}
     {step.fromLevel > 0 && step.toLevel !== step.fromLevel && <>{formatLevelRange(step.fromLevel, step.toLevel)} · </>}
-    {materials.length > 0 && <>{step.equipItems ? "Equip " : step.payment ? "Pay " : "Use "}{flow(materials)}{receipts.length > 0 && " → "}</>}
+    {materials.length > 0 && <>{step.equipItems ? "Equip " : step.payment ? "Pay " : "Have ready "}{flow(materials)}{receipts.length > 0 && " → "}</>}
     {receipts.length > 0 && <>{step.outside ? "Get separately " : step.loot || step.fight ? "Expected " : ""}{flow(receipts)}</>}
     {!step.online && " · Offline"}
   </div>;
@@ -217,7 +217,7 @@ export function GoalSteps({ route, part, onOpenCalc }: ViewProps) {
     {side && <aside className="planner-side">
       {changes.length > 0 && <section className="planner-card">
         <div className="planner-card-head"><h3>Supplies</h3></div>
-        {changes.some(m => m.used > 0) ? <Bill label="Uses" lines={changes.filter(m => m.used).slice(0, 5).map(m => ({ item: m.item, quantity: m.used }))} />
+        {changes.some(m => m.ready > 0) ? <Bill label="Have ready" lines={changes.filter(m => m.ready).slice(0, 5).map(m => ({ item: m.item, quantity: m.ready }))} />
           : <p className="planner-hint">No supplies spent.</p>}
         <Bill label="Net gains" lines={changes.filter(m => m.change > 0).slice(0, 4).map(m => ({ item: m.item, quantity: m.change }))} />
         {changes.length > 5 && <p className="planner-hint">See Materials for all {changes.length} changes.</p>}

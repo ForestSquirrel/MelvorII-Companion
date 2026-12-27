@@ -1,5 +1,5 @@
 import type { ObjectRef, PlanGoal, PlanQuantity, PlanShopping, PlanSkillChange, WorldLedger,
-  WorldMaterial, WorldPart, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldStretch, WorldTrack } from "../api/types";
+  WorldMaterial, WorldPart, WorldPlanRequest, WorldPlanResult, WorldProductionStep, WorldSequenceGoal, WorldStretch, WorldTrack } from "../api/types";
 import type { PlanTab } from "../data/planStore";
 import type { TabStats } from "./plannerLogic";
 
@@ -39,6 +39,32 @@ export interface PlannerRoute {
 
 export function inputs(s: WorldStretch): PlanQuantity[] {
   return s.equipItems ?? s.payment ?? s.production?.supplies ?? s.work?.inputs ?? s.fight?.supplies ?? s.loot?.supplies ?? [];
+}
+
+// A recipe checks stock before rolling preservation. Keep that requirement
+// separate from the debit, including ingredients preserved on every action.
+const whole = (value: number) => Math.max(0, Math.ceil(value - 1e-9));
+function readyBill(costs: PlanQuantity[], required: PlanQuantity[] = []) {
+  const lines = new Map<string, PlanQuantity & { spent: number }>();
+  for (const { item, quantity } of costs) {
+    const spent = (lines.get(item.id)?.spent ?? 0) + quantity;
+    lines.set(item.id, { item, spent, quantity: whole(spent) });
+  }
+  for (const { item, quantity } of required) {
+    const spent = lines.get(item.id)?.spent ?? 0;
+    lines.set(item.id, { item, spent, quantity: whole(Math.max(quantity, spent)) });
+  }
+  return [...lines.values()].filter(q => q.quantity > 0);
+}
+
+export function productionBill(step: WorldProductionStep) {
+  const hunt = step.hunt;
+  return readyBill(step.supplies, hunt?.trap && hunt.requiredTraps > 0
+    ? [...(step.requiredIngredients ?? []), { item: hunt.trap, quantity: hunt.requiredTraps }] : step.requiredIngredients);
+}
+
+export function readyInputs(step: WorldStretch) {
+  return step.production ? productionBill(step.production) : readyBill(inputs(step));
 }
 
 export function outputs(s: WorldStretch): PlanQuantity[] {
@@ -201,6 +227,7 @@ export function shoppingOf(parts: RoutePart[]) {
 }
 
 export interface Material extends WorldMaterial {
+  ready: number;
   /** Stock targets are inventory requirements, never another debit. */
   target: number;
   shortage: number;
@@ -220,16 +247,29 @@ export function materialsOf(route: PlannerRoute, parts: RoutePart[]) {
   for (const p of parts) {
     if (p.done && route.remaining) continue;
     const inventory = p.inventory;
+    // To supply successive batches, cover the peak of earlier spending
+    // plus the next batch's requirement. Never spend the reserve twice.
+    const bills = new Map<string, { item: ObjectRef; ready: number; spent: number }>();
+    for (const step of p.rows) {
+      for (const { item, quantity, spent } of readyInputs(step)) {
+        const bill = bills.get(item.id) ?? { item, ready: 0, spent: 0 };
+        bill.ready = Math.max(bill.ready, bill.spent + quantity);
+        bill.spent += spent;
+        bills.set(item.id, bill);
+      }
+    }
     const add = (line: WorldMaterial) => {
       const id = line.item.id;
       const item = items.get(id) ?? { ...line, start: line.start + (parts.length > 1 ? line.setAside ?? 0 : 0),
-        change: 0, used: 0, made: 0, outside: 0, target: 0, shortage: 0, owners: route.owners.get(id) ?? new Set<number>(),
+        change: 0, used: 0, ready: 0, made: 0, outside: 0, target: 0, shortage: 0, owners: route.owners.get(id) ?? new Set<number>(),
         free: true };
       if (line.used > 0 && !freeInput(route.request, line)) item.free = false;
       item.change += line.change;
       item.made += line.made;
       item.outside += line.outside;
+      item.ready = Math.max(item.ready, whole(item.used + Math.max(line.used, bills.get(id)?.ready ?? 0)));
       item.used += line.used;
+      bills.delete(id);
       if (inventory?.item === id) {
         item.target = Math.max(item.target, inventory.target);
         item.shortage = Math.max(item.shortage, inventory.target - inventory.bank - inventory.protected);
@@ -240,6 +280,10 @@ export function materialsOf(route: PlannerRoute, parts: RoutePart[]) {
     if (inventory?.item && !p.ledger?.materials.some(m => m.item.id === inventory.item)) {
       const item: ObjectRef = { id: inventory.item, type: "Item", name: inventory.name };
       add({ item, start: inventory.bank, change: 0, made: 0, used: 0, outside: 0 });
+    }
+    // A fully preserved ingredient can have no entry in the spend ledger.
+    for (const { item, spent } of bills.values()) {
+      add({ item, start: 0, change: 0, made: 0, used: spent, outside: 0 });
     }
   }
   return [...items.values()].sort((a, b) => b.outside - a.outside || b.target - a.target || b.used - a.used || a.item.name.localeCompare(b.item.name));

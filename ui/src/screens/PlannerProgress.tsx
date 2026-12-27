@@ -3,7 +3,7 @@ import type { WorldTrack } from "../api/types";
 import { Select } from "../components/Select";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { type RouteTools } from "./PlannerMaterials";
-import { count, planHours } from "./plannerLogic";
+import { count, materialCount, planHours } from "./plannerLogic";
 import { materialsOf, type PlannerRoute } from "./plannerRoute";
 
 export function WelcomeBack({ recap }: { recap: NonNullable<WorldTrack["recap"]> }) {
@@ -46,14 +46,14 @@ export function SharedSupplies({ route, openPart }: { route: PlannerRoute; openP
       value={item.item.id} onChange={setPicked}>
       {materials.map(m => <option value={m.item.id} key={m.item.id}>{m.item.name}</option>)}
     </Select>}
-    <div className="wm-links"><ObjectRefChip objectRef={item.item} /> {count(item.start)} at start</div>
+    <div className="wm-links"><ObjectRefChip objectRef={item.item} /> {materialCount(item.start)} at start</div>
     <ol className="journey-flow">{route.parts.map(p => {
-      const m = p.ledger?.materials.find(line => line.item.id === item.item.id);
-      if (!m || (!m.made && !m.used && !m.outside)) return null;
+      const m = materialsOf(route, [p]).find(line => line.item.id === item.item.id);
+      if (!m || (!m.made && !m.ready && !m.outside)) return null;
       return <li key={p.index} className={p.current ? "is-past" : ""}>
         <button type="button" className="planner-link" data-help="planner.link" onClick={() => openPart(p)}>
           {p.number ? p.number + " · " : "Shared · "}{p.title}</button>
-        <small>{[m.used && count(m.used) + " used", m.made && count(m.made) + " made or found",
+        <small>{[m.ready && "Have ready " + count(m.ready), m.made && materialCount(m.made) + " made or found",
           m.outside && count(m.outside) + " from shopping"].filter(Boolean).join(" · ")}</small>
       </li>;
     })}</ol>

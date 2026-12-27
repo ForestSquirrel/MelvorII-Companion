@@ -3,7 +3,7 @@ import type { PlanQuantity } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { formatLevelRange } from "../lib/format";
 import { materialsOf, shoppingOf, xpOf, type PlannerRoute, type RoutePart } from "./plannerRoute";
-import { count, planHours } from "./plannerLogic";
+import { count, materialCount, planHours } from "./plannerLogic";
 import { ShoppingList } from "./NextStepsSources";
 
 export interface RouteTools {
@@ -46,7 +46,7 @@ export function Materials({ route, parts, openPart }: {
   const shared = rows.filter(r => r.owners.size > 1);
   const [filter, setFilter] = useState<"all" | "shared" | "spent">("all");
   const [search, setSearch] = useState("");
-  const shown = rows.filter(r => (filter === "all" || (filter === "shared" ? r.owners.size > 1 : r.used > 0 || r.outside > 0)) &&
+  const shown = rows.filter(r => (filter === "all" || (filter === "shared" ? r.owners.size > 1 : r.ready > 0 || r.outside > 0)) &&
     r.item.name.toLowerCase().includes(search.trim().toLowerCase()));
   const reserved = route.remaining ? route.track?.reservedBank : route.result.reservedBank;
   const multiple = route.parts.length - route.shared > 1;
@@ -66,14 +66,15 @@ export function Materials({ route, parts, openPart }: {
           </span>
         </div>
       </div>
-      <p className="planner-hint">Spendable stock at the start of the selected work. Stock targets count protected copies.
+      <p className="planner-hint">Have ready includes supplies made along the way. Preserved items carry over between steps.
+        ≈ marks expected amounts. Stock targets count protected copies.
         {route.result.confidence?.forked || route.result.lootForecast ? " Quantities follow one possible outcome." : ""}
         {parts.some(p => p.quote.production?.fromScratch || p.quote.levelChoice?.fromScratch) &&
           (parts.length === 1 ? " Stock set aside for this target is excluded." : " Totals include stock returned after a target planned from scratch.")}</p>
       {missingLedger && <p className="planner-hint">This estimate lacks full material and XP totals. Run from the current save to calculate them.</p>}
       {unavailable.length > 0 && <p className="next-out">Missing ingredients · {unavailable.map(x => x.name).join(", ")}</p>}
       {shown.length ? <div className="wm-table-scroll"><table className="planner-table wm-materials">
-        <thead><tr><th>Item</th><th className="num">Start</th><th className="num">Used</th><th className="num">Made / found</th>
+        <thead><tr><th>Item</th><th className="num">Start</th><th className="num">Have ready</th><th className="num">Made / found</th>
           <th className="num">Shopping</th><th className="num">Change</th><th className="num">End</th>{multiple && <th>Needed by</th>}</tr></thead>
         <tbody>{shown.map(m => {
           const keep = reserved?.[m.item.id] ?? 0;
@@ -83,13 +84,13 @@ export function Materials({ route, parts, openPart }: {
               {m.target > 0 && <small>Target {count(m.target)}{m.shortage > 0 && " · Need " + count(m.shortage) + " more at start"}</small>}
               {keep > 0 && <small>{count(keep)} protected</small>}
               {m.free && m.used > 0 && <small>Free input</small>}</td>
-            <td className="num">{count(m.start)}</td>
-            <td className="num">{m.used ? count(m.used) : "—"}</td>
-            <td className="num">{m.made ? count(m.made) : "—"}</td>
-            <td className="num">{m.outside ? count(m.outside) : "—"}</td>
+            <td className="num">{materialCount(m.start)}</td>
+            <td className="num">{m.ready ? count(m.ready) : "—"}</td>
+            <td className="num">{m.made ? materialCount(m.made) : "—"}</td>
+            <td className="num">{m.outside ? materialCount(m.outside) : "—"}</td>
             <td className={`num ${sign > 0 ? "planner-pos" : sign < 0 ? "planner-neg" : ""}`}>
-              {sign > 0 ? "+" : sign < 0 ? "−" : ""}{sign ? count(Math.abs(m.change)) : "—"}</td>
-            <td className="num">{count(Math.max(0, m.start + m.change))}</td>
+              {sign ? materialCount(m.change, true) : "—"}</td>
+            <td className="num">{materialCount(Math.max(0, m.start + m.change))}</td>
             {multiple && <td><GoalLinks route={route} numbers={m.owners} openPart={openPart} /></td>}
           </tr>;
         })}</tbody>

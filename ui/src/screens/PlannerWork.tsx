@@ -8,8 +8,8 @@ import { formatLevelRange } from "../lib/format";
 import { SourceRow } from "./NextStepsSources";
 import { FightDetails } from "./NextStepsScreen";
 import type { RouteTools } from "./PlannerMaterials";
-import { count, planHours as duration, units } from "./plannerLogic";
-import { activity, inputs, outputs, stepIcon, type PlannerRoute, type RoutePart } from "./plannerRoute";
+import { count, materialCount, planHours as duration, units } from "./plannerLogic";
+import { activity, readyInputs, outputs, stepIcon, type PlannerRoute, type RoutePart } from "./plannerRoute";
 
 export function PlannerSprite({ part, step, item }: { part: RoutePart; step?: WorldStretch; item?: ObjectRef }) {
   const { lookup } = useGameData();
@@ -62,7 +62,7 @@ export function Bill({ label, lines }: { label: string; lines: PlanQuantity[] })
   if (!lines.length) return null;
   return <div className="wm-bill"><span className="planner-hint">{label}</span>
     {lines.map(({ item, quantity }, i) => <span key={i}>
-      <ObjectRefChip objectRef={item} /> × {count(quantity)}
+      <ObjectRefChip objectRef={item} /> × {materialCount(quantity)}
     </span>)}
   </div>;
 }
@@ -85,14 +85,12 @@ export function WorkDetails({ step, part, onOpenCalc }: {
     </div>
     {!!step.xpPerHour && <div>{count(step.xpPerHour)} XP/h · {formatLevelRange(step.fromLevel, step.toLevel)}</div>}
     {step.meal && <div>Auto-eat · {step.meal.food?.name ?? "No food"} {step.meal.risk && " · " + step.meal.risk}</div>}
-    {hunt && <div>{hunt.tracks} tracks · {count(hunt.attempts)} attempts
-      {hunt.trap && <> · Have {count(hunt.requiredTraps)} × {hunt.trap.name}</>}</div>}
+    {hunt && <div>{hunt.tracks} tracks · {count(hunt.attempts)} attempts</div>}
     {step.production?.guildRank && <div>Working towards {step.production.guildRank}</div>}
     {step.work?.forUpgrade && <div>For {part.quote.upgrades?.find(u => u.id === step.work?.forUpgrade)?.name ??
       activity(part.rows.find(s => s.rowId === step.work?.forUpgrade) ?? step)}</div>}
-    <Bill label="Have ready" lines={step.production?.requiredIngredients ?? []} />
     {!fight && <>
-      <Bill label={step.equipItems ? "Equip" : step.payment ? "Pay" : "Uses"} lines={inputs(step)} />
+      <Bill label={step.equipItems ? "Equip" : step.payment ? "Pay" : "Have ready"} lines={readyInputs(step)} />
       <Bill label={step.outside ? "Get separately" : "Yields"} lines={outputs(step)} />
     </>}
     {fight && <FightDetails fight={fight} measure={part.quote.combat?.measure} />}

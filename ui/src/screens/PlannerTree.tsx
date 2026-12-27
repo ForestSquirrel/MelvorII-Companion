@@ -2,9 +2,9 @@ import { useMemo, useState } from "react";
 import type { ObjectRef } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { GoalLinks, type RouteTools } from "./PlannerMaterials";
-import { count, planHours as duration } from "./plannerLogic";
+import { materialCount as count, planHours as duration } from "./plannerLogic";
 import { ItemSource, PlannerSprite, WorkDetails } from "./PlannerWork";
-import { activity, stepProduct, type PlannerRoute, type RoutePart } from "./plannerRoute";
+import { activity, materialsOf, stepProduct, type PlannerRoute, type RoutePart } from "./plannerRoute";
 import { supplyTree, type Allocation } from "./plannerSupply";
 
 interface Branch {
@@ -62,7 +62,8 @@ export function GoalTree({ route, part, onOpenCalc, openPart, saveReadAt }: Rout
   const selected = all.get(picked) ?? root;
   const row = selected.row == null ? undefined : part.rows[selected.row];
   const item = selected.item;
-  const m = part.ledger?.materials.find(m => m.item.id === item?.id);
+  const materials = useMemo(() => materialsOf(route, [part]), [route, part]);
+  const m = materials.find(m => m.item.id === item?.id);
   const shared = route.parts.filter(p => p.quote.sharedFor?.includes(part.number!) &&
     item && p.ledger?.materials.some(x => x.item.id === item.id && x.change > 0));
   const select = (b: Branch) => {
@@ -111,7 +112,7 @@ export function GoalTree({ route, part, onOpenCalc, openPart, saveReadAt }: Rout
         part={part} route={route} item={item.id} saveReadAt={saveReadAt} />}
       {m && <div className="wm-breakdown">
         <span>Starting stock <b>{count(m.start)}</b></span><span>Made / found <b>{count(m.made)}</b></span>
-        <span>Shopping <b>{count(m.outside)}</b></span><span>Used <b>{count(m.used)}</b></span>
+        <span>Shopping <b>{count(m.outside)}</b></span><span>Have ready <b>{count(selected.bill?.quantity ?? m.ready)}</b></span>
         <span>End <b>{count(Math.max(0, m.start + m.change))}</b></span>
       </div>}
       {shared.map(p => <button key={p.index} className="planner-link" type="button" data-help="planner.link" onClick={() => openPart(p)}>

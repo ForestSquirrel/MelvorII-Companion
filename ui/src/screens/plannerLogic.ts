@@ -117,6 +117,16 @@ export function planHours(hours?: number | null): string {
 export const count = (value: number) => value !== 0 && Math.abs(value) < 0.01 ? "<0.01" :
   formatNumber(Math.round(value * 100) / 100);
 
+/** Show whole stacks without pretending expected yields are guaranteed. */
+export function materialCount(value: number, signed = false) {
+  const amount = Math.abs(value);
+  if (amount < 1e-8) return "0";
+  const sign = value < 0 ? "−" : signed ? "+" : "";
+  const rounded = Math.round(amount);
+  if (Math.abs(amount - rounded) < 1e-8) return sign + formatNumber(rounded);
+  return amount < 1 ? sign + "<1" : "≈" + sign + formatNumber(rounded);
+}
+
 export function units(step: WorldStretch) {
   const kills = step.fight?.kills ?? step.loot?.kills;
   const actions = kills ?? step.production?.actions ?? step.work?.actions;

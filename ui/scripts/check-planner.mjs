@@ -5,7 +5,7 @@ import { runnerImport } from "vite";
 
 const load = async path => (await runnerImport(fileURLToPath(new URL("../src/" + path, import.meta.url)))).module;
 const { worldGoal, plannerRequest, defaultRules, resolvePlotChoices } = await load("data/plannerRequest.ts");
-const { plannerRoute, materialsOf, timeOf, shoppingOf, xpOf, stepIcon, stepProduct } = await load("screens/plannerRoute.ts");
+const { plannerRoute, materialsOf, readyInputs, timeOf, shoppingOf, xpOf, stepIcon, stepProduct } = await load("screens/plannerRoute.ts");
 const { supplyTree } = await load("screens/plannerSupply.ts");
 const { planningFrame, followingFrame } = await load("screens/dawnline/frames.ts");
 const { capturePlan, planSignature, recoverPlan } = await load("data/planDocument.ts");
@@ -164,6 +164,26 @@ assert.deepEqual(tree.roots, [1, 2]);
 assert.deepEqual(tree.costs.slice(1).map(a => a[0].lots[0].quantity), [3, 2]);
 assert.equal(materialsOf(original, [first])[0].start, 0);
 assert.equal(materialsOf(original, [first, original.parts[1]])[0].start, 12);
+
+// Two batches can reuse the preserved copy. Trace the full stack needed
+// at each step, while only spending nine of the ten copies each time.
+const craft = (spent, ready) => ({ production: { products: [], supplies: spent ? [qty(spent)] : [],
+  requiredIngredients: ready ? [qty(ready)] : undefined } });
+const crafts = [craft(9, 10), craft(9, 10)];
+const saved = { ...part(1, mat(19, 0, 18)), rows: crafts };
+const [oreBill] = materialsOf(original, [saved]);
+assert.deepEqual([oreBill.ready, oreBill.used, oreBill.start + oreBill.change], [19, 18, 1]);
+assert.deepEqual(supplyTree(saved, req).costs.map(([q]) => [q.quantity, q.bank, q.other]), [[10, 10, 0], [10, 10, 0]]);
+const produced = { ...part(1, mat(0, 19, 18)), rows: [{ work: { outputs: [qty(19)] } }, ...crafts] };
+assert.deepEqual(supplyTree(produced, req).costs.slice(1).map(([q]) => q.lots[0].quantity), [10, 10]);
+const oneBatch = { ...part(1, mat(19, 0, 9)), rows: [crafts[0]] };
+assert.equal(materialsOf(original, [oneBatch, oneBatch])[0].ready, 19);
+assert.equal(readyInputs(craft(499.55, 500))[0].quantity, 500);
+assert.equal(readyInputs(craft(2490.96, 2492))[0].quantity, 2492);
+assert.equal(readyInputs({ production: { supplies: [qty(2)], hunt: { trap: qty(1).item, requiredTraps: 3 } } })[0].quantity, 3);
+assert.equal(readyInputs(craft(499.55))[0].quantity, 500);
+assert.equal(readyInputs(craft(0, 4))[0].quantity, 4);
+assert.equal(materialsOf(original, [{ rows: [craft(0, 4), craft(0, 4)] }])[0].ready, 4);
 
 // Keep protected copies in inventory goals, out of craft bills and out
 // of the spendable balance. Only new finds count on from-scratch reruns.

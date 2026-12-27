@@ -1,5 +1,5 @@
 import type { ObjectRef, PlanQuantity, WorldPlanRequest } from "../api/types";
-import { freeInput, inputs, outputs, type RoutePart } from "./plannerRoute";
+import { freeInput, readyInputs, outputs, type RoutePart } from "./plannerRoute";
 
 interface Lot {
   row: number;
@@ -21,26 +21,30 @@ export function supplyTree(part: RoutePart, request: WorldPlanRequest) {
   const produced = new Map<string, { first: number; lots: Lot[] }>();
   const linked = new Set<number>();
   const allowed = new Set(part.ledger?.materials.filter(m => freeInput(request, m)).map(m => m.item.id));
-  const allocate = ({ item, quantity }: PlanQuantity, target = false): Allocation => {
+  const allocate = ({ item, quantity }: PlanQuantity, target = false, spent = quantity): Allocation => {
     const free = !target && allowed.has(item.id) ? quantity : 0;
     const bank = Math.min(quantity - free, Math.max(0, opening.get(item.id) ?? 0));
-    opening.set(item.id, (opening.get(item.id) ?? 0) - bank);
+    // Trace every copy that must be present, but debit only expected use.
+    opening.set(item.id, (opening.get(item.id) ?? 0) - Math.min(spent, bank));
+    let debit = Math.max(0, spent - bank - free);
     const stock = produced.get(item.id);
     let other = quantity - free - bank;
     const lots: Lot[] = [];
-    while (other > 1e-8 && stock && stock.first < stock.lots.length) {
-      const lot = stock.lots[stock.first];
+    for (let i = stock?.first ?? 0; other > 1e-8 && stock && i < stock.lots.length; i++) {
+      const lot = stock.lots[i];
       const used = Math.min(lot.quantity, other);
       lots.push({ row: lot.row, quantity: used });
       linked.add(lot.row);
       other -= used;
-      lot.quantity -= used;
+      const cost = Math.min(debit, used);
+      lot.quantity -= cost;
+      debit -= cost;
       if (lot.quantity < 1e-8) stock.first++;
     }
     return { item, quantity, free, bank, lots, protected: 0, other: other > 1e-8 ? other : 0 };
   };
   const costs = part.rows.map((step, row) => {
-    const bill = inputs(step).filter(q => q.quantity > 0).map(q => allocate(q));
+    const bill = readyInputs(step).map(q => allocate(q, false, q.spent));
     for (const { item, quantity } of outputs(step)) {
       if (!(quantity > 0)) continue;
       const stock = produced.get(item.id) ?? { first: 0, lots: [] };
