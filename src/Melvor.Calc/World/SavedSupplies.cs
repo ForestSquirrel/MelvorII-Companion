@@ -80,7 +80,7 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         ? $"The Grain Mill cannot supply enough {name}. Load its storage and start the matching recipe."
         : $"The saved pastures cannot supply enough {name}. Check the animals, feed and enclosure maintenance.";
 
-    public string Shortfall(string item, WorldSnapshot? world = null)
+    public string Shortfall(string item, WorldSnapshot? world = null, bool explainPlanting = false)
     {
         if (sources[item] == Mill && world?.GrainMill is { Recipe: { } recipe } mill &&
             farm.Mill(world, recipe) is { } batch && batch.Product == item)
@@ -92,12 +92,14 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         if (world is not null && RepairShortfall(world, world, item) is { } repairs) return repairs.Why;
         if (world is not null && sources[item] == Pastures && PastureProblem(world, item) is { } problem)
             return $"The saved pastures cannot supply enough {itemName(item)}. {problem}";
-        if (world is not null && Grows(item) && Materials(world, item, 1) is { } order)
+        if (world is not null && (GatherPlanting || explainPlanting) && Grows(item) && PlantingMaterials(world, item, 1) is { } order)
         {
             var missing = order.Required.Where(kv => world.Stock(kv.Key) + 1e-9 < kv.Value || lists.Banned.Contains(kv.Key))
                 .Select(kv => lists.Banned.Contains(kv.Key) ? $"{itemName(kv.Key)} (excluded)" :
                     $"{Math.Ceiling(kv.Value - world.Stock(kv.Key) - 1e-9):0} × {itemName(kv.Key)}");
-            return $"To plant {itemName(item)} on {plotName(order.Id)}, get {string.Join(", ", missing)}. Check the sources and protected stock.";
+            string hint = GatherPlanting || order.Blocked ? "Check the sources and protected stock."
+                : "Turn on Gather missing planting supplies to plan how to get them.";
+            return $"To plant {itemName(item)} on {plotName(order.Id)}, get {string.Join(", ", missing)}. {hint}";
         }
         return Shortfall(sources[item], itemName(item));
     }
@@ -171,7 +173,12 @@ public sealed partial class SavedSupplies(IReadOnlyDictionary<string, string> so
         if (need <= 1e-9 || lists.Banned.Contains(item)) return null;
         if (sources.GetValueOrDefault(item) == Pastures)
             return GatherUpkeep ? PastureSupplies(world, item, need) : null;
-        if (!GatherPlanting || !Grows(item)) return null;
+        return GatherPlanting && Grows(item) ? PlantingMaterials(world, item, need, harvestRecipe) : null;
+    }
+
+    // A disabled supply order still has a useful seed bill to show.
+    private Provision? PlantingMaterials(WorldSnapshot world, string item, double need, string? harvestRecipe = null)
+    {
         Provision? order = null;
         var funded = Funded(world);
         foreach (var p in world.Plots.Values)

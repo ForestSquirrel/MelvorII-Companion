@@ -331,6 +331,7 @@ public static class EventLoop
         /// </summary>
         private Gathering? _gather;
         private PlanRow? _supplying;
+        private IReadOnlyList<string>? _unavailableIngredients;
 
         private sealed record Gathering(string Skill, string Item, double Target);
 
@@ -1498,6 +1499,7 @@ public static class EventLoop
         /// </summary>
         private void Decide(Choice c)
         {
+            _unavailableIngredients = null;
             _waiting = null;
             _crops = null;
             // Prepare will record completion. A funded goal must not spend any more of its inputs.
@@ -1568,8 +1570,29 @@ public static class EventLoop
                 return;
             }
             var want = Policy.Choose(c);
+            if (want is null && !_timingOnly && c.WholeActions && c.Gather is not null && Goal is WorldGoal.Xp { Work: null })
+                _unavailableIngredients = UnavailableIngredients(c);
             Row = Goal is ProductGoal { Recipe: not null } product ? Produce(product) : Supply(want);
             _supplying = _gather is null ? null : want;
+        }
+
+        // Reuse the chooser's supply quotes. Each eligible recipe needs
+        // only one blocker to explain why it could not start. Do not list
+        // missing stock that a supplier can actually replace.
+        private IReadOnlyList<string>? UnavailableIngredients(Choice c)
+        {
+            var items = new List<string>();
+            foreach (var row in c.Rows)
+            {
+                if (!row.Unlocked || row.XpPerHour <= 0 || row.RecipeInputs is null) continue;
+                foreach (var (id, cost) in row.Costs)
+                {
+                    if (_isFree(id) || HasInput(c.World, row, id, cost, c.WholeActions) || c.SupplyHours(row, id) is not null) continue;
+                    if (!items.Contains(id)) items.Add(id);
+                    break;
+                }
+            }
+            return items.Count > 0 ? items : null;
         }
 
         private void BeginAction(WorldAction act)
@@ -1607,6 +1630,7 @@ public static class EventLoop
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
             Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _pending = r._pending;
             _gather = r._gather; _supplying = r._supplying;
+            _unavailableIngredients = r._unavailableIngredients;
             _foodPrices = r._foodPrices;
             _offers = r._offers;
             AwaitDecision = r.AwaitDecision; _decision = r._decision;
@@ -1806,7 +1830,7 @@ public static class EventLoop
                     string why = _waiting is { } wait ? O.Passive!.Shortfall(wait.Item, S)
                         : Row is not null ? $"{Row.Name} cannot run" : _equipment is { } gear
                         ? $"cannot obtain {gear.Equip.Label} with these supplies" : "no usable action";
-                    _events.Add(new TimedEvent(T, new Stuck(why), none));
+                    _events.Add(new TimedEvent(T, new Stuck(why) { UnavailableIngredients = _unavailableIngredients }, none));
                     Finished = true;
                     break;
                 }

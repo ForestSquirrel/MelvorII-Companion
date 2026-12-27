@@ -460,4 +460,30 @@ public class PlanTrackerTests
         Assert.Equal(1.2, o.SwitchHours(24), 3);
         Assert.True(o.SwitchHours(2) > 0.1 && o.SwitchHours(2) < 0.2);
     }
+
+    private sealed class Study(Upgrade lesson) : IUpgradeSource
+    {
+        public IReadOnlyList<Upgrade> Available(WorldSnapshot w, string skillEntity) =>
+            w.ShopPurchases.ContainsKey(lesson.Id) ? [] : [lesson];
+    }
+
+    [Theory]
+    [InlineData(0.5, true)]
+    [InlineData(3, false)]
+    [InlineData(30, false)]
+    public void Following_skips_a_detour_only_when_the_goal_can_finish_before_it(double left, bool skip)
+    {
+        var study = new Upgrade("study", "Lesson", new Dictionary<string, double>(), new Dictionary<string, double>())
+            { WorkHours = 0.01 };
+        var tracker = new PlanTracker(new Rates(), new Study(study), "skill", Goal, new FastestPolicy(),
+            new TrackerOptions { ReviewHours = 1, Search = new SearchOptions { MaxDepth = 0 } });
+        tracker.Adopt(Doing(At(0, 0, 100), "chop"), [new SearchStep.Buy(study, study.WorkHours)]);
+        Assert.IsType<ActionTaken>(tracker.Run!.InitialAction());
+        var report = tracker.Observe(Doing(At(1, 2000 - left, 100), "fast"));
+        Assert.True(report.Replanned);
+        Assert.Equal(skip, report.Switched);
+        Assert.Equal(left / 300 + (skip ? 0 : study.WorkHours), report.PlanHours, 8);
+        if (skip) Assert.Equal("Fast", report.Next);
+        else Assert.IsType<ActionTaken>(tracker.Run!.InitialAction());
+    }
 }

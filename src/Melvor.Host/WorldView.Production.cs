@@ -447,11 +447,33 @@ internal sealed partial class WorldView
     private string PassiveShortfall(string item, IWorldRates rates) =>
         SavedSupplies.Shortfall(rates.Sources?.GetValueOrDefault(item), ItemName(item));
 
+    private string? PlotHint(IReadOnlyList<string> items, WorldSnapshot w, IWorldRates rates)
+    {
+        string? blocked = null;
+        foreach (var item in items)
+        {
+            if (rates.Sources?.ContainsKey(item) == true) continue;
+            foreach (var source in lk.Index.SourcesOf(item))
+            {
+                if (source.SourceType != "FarmingRecipe" || lk.Data.Get("FarmingRecipe", source.SourceId) is not { } recipe ||
+                    Farming.IsFlower(recipe)) continue;
+                var plots = new List<WorldItemSourceDto>();
+                PlotSources(plots, w, recipe);
+                if (plots.FirstOrDefault(p => p.Key == SavedSupplies.ChosenPlots) is not { } option) continue;
+                if (option.Available)
+                    return $"For {ItemName(item)}, open Item sources, select Choose plots and assign a plot. Turn on Gather missing planting supplies if needed.";
+                blocked ??= $"To grow {ItemName(item)}, check Farming. {option.Reason}";
+            }
+        }
+        return blocked;
+    }
+
     private string Missing(IReadOnlyList<PlanRow> rows, WorldRun run, IWorldRates rates,
         Func<string, bool>? free, bool whole = true, WorldGoal.Actions? actions = null, SavedSupplies? passive = null,
         bool suggestCombat = false)
     {
-        var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv =>
+        var blockers = (run.Events.LastOrDefault()?.Event as Stuck)?.UnavailableIngredients;
+        var inputs = blockers ?? rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv =>
                 free?.Invoke(kv.Key) != true && !EventLoop.HasInput(run.End, r, kv.Key, kv.Value, whole)).Select(kv => kv.Key)
                 .Append(EventLoop.MissingMeal(r, run.End, free))
                 .Append(EventLoop.MissingPrayer(r, run.End, free) ? PrayerRules.Points : null)).OfType<string>()
@@ -459,7 +481,7 @@ internal sealed partial class WorldView
         if (inputs.Count == 0) return run.Events.Select(e => e.Event).OfType<Stuck>().LastOrDefault()?.Why
             ?? "The plan could not supply enough materials.";
         if (inputs.FirstOrDefault(id => SavedSupplies.IsSource(rates.Sources?.GetValueOrDefault(id))) is { } saved)
-            return passive?.Shortfall(saved, run.End) ?? PassiveShortfall(saved, rates);
+            return passive?.Shortfall(saved, run.End, explainPlanting: blockers is not null) ?? PassiveShortfall(saved, rates);
 
         // Full-batch pricing can reject a route before the first purchase, even
         // when the wallet covers many uses. Quote the cheapest remaining order
@@ -499,7 +521,12 @@ internal sealed partial class WorldView
             return name;
         }
 
-        var message = $"This route runs short of materials. Check {string.Join(", ", inputs.Select(Explain))}.";
+        var message = blockers is null
+            ? $"This route runs short of materials. Check {string.Join(", ", inputs.Select(Explain))}."
+            : blockers.Count == 1 ? $"This route cannot supply {Explain(blockers[0])}."
+            : $"The available recipes need ingredients this route cannot supply, including {string.Join(", ", blockers.Take(5).Select(Explain))}.";
+        if (blockers is not null && PlotHint(blockers, run.End, rates) is { } hint)
+            message += " " + hint;
         if (suggestCombat && inputs.Any(id => rates.Sources?.ContainsKey(id) != true && planner.CombatDropItems.Contains(id)))
             message += " Turn on Fight for supplies to include combat drops.";
         return message;

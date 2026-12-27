@@ -901,14 +901,19 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
             double challenger = s.BestScore;
             double horizon = double.IsFinite(_search.Loop.HorizonHours) ? _search.Loop.HorizonHours
                 : double.IsFinite(incumbent) ? Math.Max(incumbent, challenger) : challenger;
+            // The switch margin prevents churn between similar activities.
+            // A pending detour can now take longer than finishing the goal.
+            bool skipDetour = _run?.InitialAction() is ActionTaken { Hours: > 0 } detour &&
+                challenger + 1e-9 < detour.Hours && s.Timeline.Reached && s.Timeline.InitialAction() is null;
             // After a goal or supply runs out we must choose the next fight anyway.
-            double need = pairDecision ? 0 : _o.SwitchHours(horizon);
+            double need = pairDecision || skipDetour ? 0 : _o.SwitchHours(horizon);
             double gain = incumbent - challenger;
             if (gain > need || (!double.IsFinite(incumbent) && double.IsFinite(challenger)))
             {
                 switched = true;
                 Keep(s.Steps, s.Tree);
-                why = double.IsFinite(gain) ? $"the new plan saves {H(gain)}; switching needs {H(need)}" : "the plan no longer reaches the goal";
+                why = skipDetour ? "the goal can finish before the planned detour ends"
+                    : double.IsFinite(gain) ? $"the new plan saves {H(gain)} and switching needs {H(need)}" : "the plan no longer reaches the goal";
             }
             else if (!double.IsFinite(challenger)) why = "the other plan falls short of the goal at the selected luck level";
             else why = $"the other plan saves only {H(Math.Max(0, gain))}; switching needs {H(need)}";

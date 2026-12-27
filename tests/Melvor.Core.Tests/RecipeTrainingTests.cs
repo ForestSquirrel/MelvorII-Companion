@@ -158,4 +158,32 @@ public class RecipeTrainingTests
         Assert.Equal(3600 + 150, run.Hours * 3600, 7);
         Assert.Equal(45, run.End.Stock("wood"), 8);
     }
+
+    [Fact]
+    public void Blocked_recipes_name_unavailable_inputs_once_and_ignore_free_or_obtainable_stock()
+    {
+        var make = Row("mix", 360, "herb") with
+        {
+            Costs = new Dictionary<string, double> { ["vial"] = 360, ["water"] = 360, ["herb"] = 360 },
+            RecipeInputs = new Dictionary<string, double> { ["vial"] = 1, ["water"] = 1, ["herb"] = 1 },
+        };
+        var rates = new Rates([make, make with { RowId = "other" }, Row("closed", 720, "locked") with { Unlocked = false }],
+            Row("craft", 720, null, "vial"));
+        var run = Run(Bank(), rates, new("T:make", 10), Loop with { IsFree = id => id == "water" });
+        Assert.False(run.Reached);
+        Assert.Empty(run.Stretches);
+        Assert.Equal(["herb"], Assert.IsType<Stuck>(run.Events.Last().Event).UnavailableIngredients);
+    }
+
+    [Fact]
+    public void Report_only_the_ingredient_that_runs_out_at_the_stop()
+    {
+        var world = Bank(("ore", 3));
+        var rates = new Rates([Row("smelt", 60, "ore"), Row("carve", 120, "wood")]);
+        var goal = new WorldGoal.Xp("T:make", 5) { RowIds = new HashSet<string> { "smelt" } };
+        var run = Run(world, rates, goal);
+        Assert.False(run.Reached);
+        Assert.Equal(3, Assert.Single(run.Stretches).Actions);
+        Assert.Equal(["ore"], Assert.IsType<Stuck>(run.Events.Last().Event).UnavailableIngredients);
+    }
 }

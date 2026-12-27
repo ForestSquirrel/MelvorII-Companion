@@ -157,6 +157,15 @@ are eligible. Locked activities can become available later. A missing ID
 or an empty list is an error. If every choice is locked or excluded,
 the result explains the obstacle and keeps the existing tracker.
 
+If a recipe level plan has no usable action, `outOfReach` can name
+ingredients that neither spendable stock nor the selected suppliers
+can provide. It reports one blocker per eligible recipe and shows up
+to five examples. Getting everything on this list may reveal another
+shortfall. For a crop, **Item sources** offers **Choose plots**.
+After selecting a plot, the message can show its missing seed and
+compost quantities. **Gather missing planting supplies** still requires
+an explicit choice. A failed request leaves Following unchanged.
+
 Leave **Rank by XP/h** off for the default search by total time. Set
 `fastestXp: true` to choose the highest training XP per hour among the
 allowed activities at each decision, using the Planner's `PickFastest`
@@ -1628,8 +1637,9 @@ Following uses save timestamps and the game's online and offline activity counte
 save after the planning window, or a return past the estimated finish, triggers one search
 from the actual state if the goal is unfinished. In `advance` this reviews the chosen skill's
 reference goal. A fresh request ranks all skills again. `replanned` reports a new search and
-`switched` says whether it beat the current route by enough to change it. A duplicate save
-or a completed goal needs no search.
+`switched` says whether it beat the current route by enough to change it. If the new route
+can finish the goal before the pending detour ends, Following can go straight to the activity
+even for a small saving. A duplicate save or a completed goal needs no search.
 
 ### Next steps and watched drops
 

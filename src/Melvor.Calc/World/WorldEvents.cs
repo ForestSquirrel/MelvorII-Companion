@@ -215,6 +215,8 @@ public sealed record Stuck(string Why) : WorldEvent
 {
     /// <summary>Absolute item goals to cover missing supplies and any protected stock.</summary>
     public IReadOnlyDictionary<string, double>? StockTargets { get; init; }
+    /// <summary>Recipe ingredients without a usable supplier at the last decision.</summary>
+    public IReadOnlyList<string>? UnavailableIngredients { get; init; }
     internal const string Limit = "too many events";
     internal const string DateLimit = "forecast exceeds the supported date range";
     public override EventKind Kind => EventKind.Decision;

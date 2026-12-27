@@ -53,11 +53,17 @@ public partial class WorldViewTests
             parent.Write(data);
         }
 
-        private static byte[] Farming(int state, bool extraPlots) => Region(w =>
+        private static byte[] Farming(int state, bool extraPlots, bool herbPlot) => Region(w =>
         {
             w.Write(false);
             w.Write(1000L);
-            w.Write(extraPlots ? 3 : 1);
+            w.Write((extraPlots ? 3 : 1) + (herbPlot ? 1 : 0));
+            if (herbPlot)
+                Nested(w, "MelvorBase:Herb1", p =>
+                {
+                    for (int i = 0; i < 8; i++) p.Write(false);
+                    p.Write(FarmingPlotSave.Empty);
+                });
             Nested(w, Allotment1, p =>
             {
                 for (int i = 0; i < 5; i++) p.Write(false);
@@ -142,7 +148,7 @@ public partial class WorldViewTests
 
         public void Load(int minute, int state, int corn = 10, int finds = 50, int seeds = 0, bool locked = false, int milk = 0,
             bool extraPlots = false, int cornGained = 0, int hidesGained = 0, AnimalState? animals = null, MillState? mill = null,
-            double? farmingXp = null, double? ranchXp = null, string? unlocked = null, int farmPotions = 0)
+            double? farmingXp = null, double? ranchXp = null, string? unlocked = null, int farmPotions = 0, bool herbPlot = false)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -156,7 +162,7 @@ public partial class WorldViewTests
                         w.Write(1);
                         Nested(w, unlocked, t => { t.Write(true); t.Write(false); t.Write(false); });
                     });
-                if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots);
+                if (skill == "Farming") parts[FarmingReader.ComponentId] = Farming(state, extraPlots, herbPlot);
                 if (skill == "Farming" && farmPotions > 0) parts["Toolbelt"] = Tool("MelvorBase:FarmingPotion", FarmPotion, farmPotions);
                 if (skill == "Farming" && mill is not null) GrainMillTests.AddMill(parts, mill.Wheat, mill.Ticks);
                 if (skill == "Ranching") parts[RanchingReader.ComponentId] = Ranching(animals);
@@ -1142,5 +1148,43 @@ public partial class WorldViewTests
         var harvest = Assert.Single(ready.Passive!);
         Assert.Null(harvest.Toolbelt);
         Assert.Equal(7, Assert.Single(harvest.Products).Quantity);
+    }
+
+    [GameDataFact]
+    public void Recipe_training_names_the_missing_crop_and_planting_bill_without_replacing_following()
+    {
+        const string penril = "MelvorBase:PenrilHerb", plot = "MelvorBase:Herb1";
+        using var saves = new SupplySaves();
+        saves.Load(1, FarmingPlotSave.Empty, herbPlot: true);
+        var w = saves.View;
+        var active = Wait(w, w.Start(new("goal", "mining", 96)));
+        Assert.True(active.Reached && active.Tracking, active.OutOfReach);
+        var following = saves.Seen(0);
+
+        var request = new WorldPlanRequestDto("goal", "herblore", 2, FromScratch: true,
+            Whitelist: ["MelvorBase:EmptyVial", "MelvorBase:Seaweed", "MelvorBase:Clay", "MelvorBase:Stick"]);
+        var automatic = Wait(w, w.Start(request));
+        Assert.False(automatic.Reached || automatic.Tracking);
+        Assert.Contains("Penril Herb", automatic.OutOfReach);
+        Assert.Contains("Choose plots", automatic.OutOfReach);
+        Assert.DoesNotContain("Empty Vial", automatic.OutOfReach);
+        Assert.DoesNotContain("Fight for supplies", automatic.OutOfReach);
+
+        var chosen = request with
+        {
+            Sources = new Dictionary<string, string> { [penril] = SavedSupplies.ChosenPlots },
+            Farming = new Dictionary<string, WorldFarmChoiceDto> { [penril] = new([plot]) },
+        };
+        var blocked = Wait(w, w.Start(chosen));
+        Assert.False(blocked.Reached || blocked.Tracking);
+        Assert.Contains("Herb 1", blocked.OutOfReach);
+        Assert.Contains("2 × Penril Herb Seed", blocked.OutOfReach);
+        Assert.Contains("Gather missing planting supplies", blocked.OutOfReach);
+        Assert.Equal(following, saves.Seen(0));
+
+        var supplied = Wait(w, w.Start(chosen with { Whitelist = [.. request.Whitelist!, "MelvorBase:PenrilHerbSeed"] }));
+        Assert.True(supplied.Reached && supplied.Tracking, supplied.OutOfReach);
+        Assert.Contains("Plant Penril Herb", supplied.Next!.What);
+        Assert.Null(supplied.OutOfReach);
     }
 }

@@ -862,7 +862,8 @@ internal sealed partial class WorldView
             string at = target is null ? $"{Math.Max(0, Value(end.Xp, entity) - Value(world.Xp, entity)):N0} extra {Skills.Name(entity)} XP" : $"level {level}";
             outOfReach = $"Stopped at {at} after {Fmt(s.Best.Hours)}. {Missing(rates.Rows(end, key), s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive)}";
         }
-        else if (!reached && goal is WorldGoal.Xp xp && (xp.RowIds is not null || xp.FastestXp))
+        else if (!reached && goal is WorldGoal.Xp xp && (xp.RowIds is not null || xp.FastestXp ||
+            s.Best.Events.LastOrDefault()?.Event is Stuck { UnavailableIngredients.Count: > 0 }))
         {
             var end = s.Best.End;
             var rows = goal.Rows(rates, end, key);
@@ -870,8 +871,10 @@ internal sealed partial class WorldView
             outOfReach = rows.Count == 0 ? "Every chosen activity uses or produces an excluded item. Check the item lists."
                 : rows.All(r => !r.Unlocked) ? Locked(rows.MinBy(r => r.LevelRequired)!)
                 : rows.All(r => !r.Unlocked || r.XpPerHour <= 0) ? "No available chosen activity gives XP."
-                : Missing(choices, s.Best, rates, opts.Loop.IsFree, whole: false, passive: opts.Loop.Passive,
-                    suggestCombat: xp.FastestXp && !req.FreeInputs && !req.CombatSuppliers);
+                : Missing(choices, s.Best, rates, opts.Loop.IsFree, whole: opts.Loop.WholeActions, passive: opts.Loop.Passive,
+                    suggestCombat: (xp.FastestXp || opts.Loop.WholeActions) && !req.FreeInputs && !req.CombatSuppliers);
+            if (s.Best.Hours > 0 && opts.Loop.WholeActions)
+                outOfReach = $"Stopped at level {ExperienceTable.LevelFromXp(Value(end.Xp, entity), Planner.LevelCap)} after {Fmt(s.Best.Hours)}. {outOfReach}";
             if (xp.FastestXp && choices.Count > 0)
             {
                 outOfReach = $"Rank by XP/h selected {choices[0].Name}. {outOfReach}";
