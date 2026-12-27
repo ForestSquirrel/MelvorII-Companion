@@ -138,6 +138,7 @@ public sealed record InputAvailable(string Item) : WorldEvent
 public sealed record ActionTaken(string Id, string Label, double Hours) : WorldEvent
 {
     public IReadOnlyDictionary<string, double>? ItemCosts { get; init; }
+    public IReadOnlyDictionary<string, double>? CurrencyCosts { get; init; }
     public string Instruction => Upgrades.Instruction(Id, Label, Hours);
     public override EventKind Kind => EventKind.Decision;
     public override int Order => 4;
@@ -393,9 +394,9 @@ public sealed record LoopOptions
     public bool CombatSuppliers { get; init; }
     /// <summary>When set, put combat consumables missing from the bank on the shopping list.</summary>
     public FightShopping? FightShopping { get; init; }
-    /// <summary>Skills for equipment orders, including when ordinary action inputs are free.</summary>
+    /// <summary>Skills for gear and shop orders, including when ordinary action inputs are free.</summary>
     public IReadOnlyList<string>? EquipmentSuppliers { get; init; }
-    internal bool GatherEquipment => EquipmentSuppliers is not null;
+    internal bool GatherUpgrades => EquipmentSuppliers is not null;
     internal bool HasSuppliers => Suppliers.Count > 0 || CombatSuppliers || FightShopping is not null;
     /// <summary>A fight already gathering materials at the observed save.</summary>
     internal WorldStretch? SupplyFight { get; init; }

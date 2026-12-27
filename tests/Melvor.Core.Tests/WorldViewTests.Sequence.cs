@@ -183,6 +183,7 @@ public partial class WorldViewTests
         private readonly string _path = Path.GetTempFileName();
         private readonly SaveWatcher _watch;
         public WorldView View { get; }
+        public CalcView Calc => new(new Lookups(TestEnv.Data, TestEnv.Index), _watch);
 
         public SequenceSaves(int trails = 50)
         {
@@ -500,7 +501,7 @@ public partial class WorldViewTests
         Assert.Equal("Coal", Assert.Single(r.LevelChoice!.Rows).Value);
         Assert.False(r.LevelChoice.FromScratch);
         Assert.Equal(Coal, Assert.Single(r.BestWays).Id);
-        Assert.Equal(Coal, Assert.Single(r.Stretches, s => s.Kind == "run").RowId);
+        Assert.Equal(Coal, Assert.Single(MiningRuns(saves.Calc, r.Stretches)).RowId);
         Assert.Equal(r.BestHours!.Value, w.Track().PlanHours!.Value, 8);
         var before = w.Track();
         Assert.Equal(r.LevelChoice, before.LevelChoice);
@@ -564,7 +565,7 @@ public partial class WorldViewTests
         Assert.Equal("Coal", training.LevelChoice.Rows[Coal]);
         // A pickaxe purchase can come before the first mining action.
         Assert.Equal(list.Parts![1].Hours!.Value, training.PlanHours!.Value, 8);
-        Assert.Equal([Coal], list.Stretches.Where(s => s.GoalNumber == 2 && s.Kind == "run").Select(s => s.RowId).Distinct());
+        Assert.Equal([Coal], MiningRuns(saves.Calc, list.Stretches.Where(s => s.GoalNumber == 2)).Select(s => s.RowId).Distinct());
         saves.Load(500, 95, 55, 1015, 42);
         var closer = saves.Seen(2, 2);
         Assert.True(closer.PlanHours < training.PlanHours);

@@ -205,4 +205,53 @@ public partial class WorldViewTests
         Assert.Equal(1, example.End.Statistics[SlayerGoal.CompletedKey(task.MasterId)]);
         Assert.Single(example.Events, e => e.Event is SlayerCompleted { Enemy: cow });
     }
+
+    [GameDataFact]
+    public void Fletching_stations_spend_the_full_bill_and_unlock_in_sequence()
+    {
+        const string smith = "MelvorBase:Smithing", fletch = "MelvorBase:Fletching";
+        const string bar = "MelvorBase:MithrilBar", rune = "MelvorBase:RuniteBar", shaft = "MelvorBase:ArrowShaft";
+        const string fourth = "MelvorBase:FletchingStationIV", fifth = "MelvorBase:FletchingStationV";
+        using var watch = SyntheticPlanner(out var planner);
+        var rates = new WorldPlanRates(planner, new([]));
+        var shop = new ShopUpgrades(TestEnv.Data);
+        double xp = ExperienceTable.XpForLevel(62);
+        var start = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().Add(smith, new(ExperienceTable.XpForLevel(70))).Add(fletch, new(xp)),
+            ShopPurchases = WorldSnapshot.Empty<int>().Add("MelvorBase:FletchingStationI", 1)
+                .Add("MelvorBase:FletchingStationII", 1).Add("MelvorBase:FletchingStationIII", 1),
+            Currencies = WorldSnapshot.Empty<Flow>().Add(UnitCosts.Gold, new(350_000)),
+            Bank = WorldSnapshot.Empty<Flow>().Add(bar, new(249)).Add(rune, new(500))
+                .Add("MelvorBase:MithrilOre", new(1)).Add("MelvorBase:Coal", new(2)).Add("MelvorBase:NormalLog", new(1)),
+        };
+        var first = Assert.Single(shop.Available(start, fletch), u => u.Id == fourth);
+        Assert.DoesNotContain(shop.Available(start, fletch), u => u.Id == fifth);
+        var second = Assert.Single(shop.Available(start with { ShopPurchases = start.ShopPurchases.Add(fourth, 1) },
+            fletch), u => u.Id == fifth);
+        var run = HorizonSearch.Evaluate(start, rates, shop, "fletching", new WorldGoal.Xp(fletch, xp + 2),
+            new FastestPolicy(), [new SearchStep.Buy(first, 1), new SearchStep.Buy(second, 0), new SearchStep.Run(shaft, null, "Arrow Shafts")],
+            new LoopOptions { EquipmentSuppliers = ["smithing"], WholeActions = true }).Run;
+
+        Assert.True(run.Reached);
+        Assert.Equal([bar, shaft], run.Stretches.Select(t => t.RowId));
+        Assert.Equal(fourth, run.Stretches[0].ForUpgrade);
+        Assert.Equal(1, run.Stretches[0].Actions);
+        Assert.Equal(9, run.End.Xp[smith].Value - start.Xp[smith].Value, 9);
+        var purchases = run.Events.Select(e => e.Event).OfType<ActionTaken>().ToArray();
+        Assert.Equal([fourth, fifth], purchases.Select(t => t.Id));
+        Assert.Equal(250, purchases[0].ItemCosts![bar]);
+        Assert.Equal(100_000, purchases[0].CurrencyCosts![UnitCosts.Gold]);
+        Assert.Equal(500, purchases[1].ItemCosts![rune]);
+        Assert.Equal(250_000, purchases[1].CurrencyCosts![UnitCosts.Gold]);
+        Assert.All(purchases, t => Assert.Equal(0, t.Hours));
+        Assert.Equal(new GoldFlow(350_000, 0, 350_000, 0), GoldFlow.Of(run));
+        foreach (var id in new[] { bar, rune, "MelvorBase:MithrilOre", "MelvorBase:Coal" })
+            Assert.Equal(0, run.End.Stock(id));
+        // Station III adds one shaft and 2% preservation. II and IV
+        // together double the full stack on 5% of attempts.
+        Assert.Equal(0.02, run.End.Stock("MelvorBase:NormalLog"), 9);
+        Assert.Equal(21 * 1.05, run.End.Stock(shaft), 9);
+        Assert.DoesNotContain(shop.Available(run.End, fletch), u => u.Id is fourth or fifth);
+    }
 }

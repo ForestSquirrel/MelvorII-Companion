@@ -2405,6 +2405,8 @@ export interface WorldStretch {
   goalNumber?: number;
   /** Whole copies needed from outside the plan at this point. */
   outside?: PlanQuantity;
+  /** Items and currencies charged together when buying this shop upgrade. */
+  payment?: PlanQuantity[];
   production?: WorldProductionStep;
   meal?: {
     skill: "agility" | "thieving";

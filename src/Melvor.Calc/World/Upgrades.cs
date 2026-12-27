@@ -8,6 +8,10 @@ namespace Melvor.Calc.World;
 public sealed record Upgrade(string Id, string Name, IReadOnlyDictionary<string, double> Items, IReadOnlyDictionary<string, double> Currencies)
 {
     internal bool HasItems(WorldSnapshot w) => Items.All(p => w.Bank.GetValueOrDefault(p.Key).Value + 1e-9 >= p.Value);
+    internal bool HasCurrencies(WorldSnapshot w) => Currencies.All(p => w.Currencies.GetValueOrDefault(p.Key).Value + 1e-9 >= p.Value);
+    internal bool IsShop => WorkHours == 0 && Apply is null && Upgrades.Verb(Id) == "buy";
+    internal bool PayInFull => IsShop || WorkHours == 0 && Upgrades.Verb(Id) == "equip";
+    internal bool CollectItems => Items.Count > 0 && PayInFull;
 
     /// <summary>Time studying or doing tasks, in addition to the time to get any missing inputs.</summary>
     public double WorkHours { get; init; }

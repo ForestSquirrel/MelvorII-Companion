@@ -17,7 +17,7 @@ public abstract record SearchStep
         // An optional equipment change paid for by a projected Thieving drop.
         // A miss must never silently turn into a detour to obtain the gear.
         internal bool IfFound { get; init; }
-        // When gathering equipment or working toward a Guild rank, the
+        // When gathering supplies or working toward a Guild rank, the
         // actual time and XP come from the activities in each rollout.
         public bool Gather { get; init; }
         internal string Label => IfFound ? Upgrade.Name + " if found" : Upgrade.Name;
@@ -65,12 +65,11 @@ public sealed record SearchOptions
     public LuckLevel Luck { get; init; } = World.Luck.Default;
     public ForkOptions Fork { get; init; } = new();
 
-    private bool CanGather(Upgrade u) => Loop.GatherEquipment && !StockedUpgradesOnly
-        && u.Items.Count > 0 && u.Currencies.Count == 0 && u.WorkHours == 0 && Upgrades.Verb(u.Id) == "equip";
+    private bool CanGather(Upgrade u) => Loop.GatherUpgrades && !StockedUpgradesOnly && u.CollectItems;
 
     // A missing root price should not hide a feasible recipe from the comparison
     // or invalidate a saved order. The rollout must still obtain every item.
-    internal double? OpeningPrice(WorldSnapshot w, Upgrade u) => Price(w, u) ?? (CanGather(u) ? 0 : null);
+    internal double? OpeningPrice(WorldSnapshot w, Upgrade u) => Price(w, u) ?? (CanGather(u) && u.HasCurrencies(w) ? 0 : null);
 
     internal SearchStep.Buy Buy(WorldSnapshot w, Upgrade u, double hours) => new(u, hours)
     {
@@ -79,7 +78,7 @@ public sealed record SearchOptions
     };
 
     internal double? Price(WorldSnapshot w, Upgrade u) =>
-        StockedUpgradesOnly && !u.HasItems(w)
+        (StockedUpgradesOnly && !u.HasItems(w)) || (Loop.GatherUpgrades && u.PayInFull && !u.HasCurrencies(w))
             ? null : Upgrades.DetourHours(w, u, UnitHours, Money) ?? (u.Guild is not null ? u.WorkHours : null);
 }
 
@@ -249,14 +248,14 @@ public static class HorizonSearch
             throw new InvalidOperationException("The combat loot forecast did not cover the requested chance.");
         }
 
-        // Supplying gear can introduce a loot roll in any skill. If the
+        // Supplying an upgrade can introduce a loot roll in any skill. If the
         // finalists are deterministic, keep the beam's result even when
         // pricing candidates consumed the remaining search budget.
-        bool deterministicGear = o.Loop.GatherEquipment && goal is WorldGoal.Xp
+        bool deterministicOrders = o.Loop.GatherUpgrades && goal is WorldGoal.Xp
             && o.Fork.Watch.Count == 0 && o.Loop.Away.Count == 0 && !o.Loop.CombatSuppliers
             && !finalists.Append(best).Any(n => n.Run.Stretches.Any(s =>
                 s.ForUpgrade is not null && s.Skill == WorldSims.Thieving && s.StockTarget.HasValue));
-        if (lucky && !deterministicGear && o.Odds is { } odds)
+        if (lucky && !deterministicOrders && o.Odds is { } odds)
         {
             // The unmodified default policy always competes, including when the search runs out of time.
             var deterministic = best;
@@ -435,6 +434,7 @@ public static class HorizonSearch
     public static string Describe(SearchStep step) => step switch
     {
         SearchStep.Buy { Upgrade.Guild: not null } b => $"work toward {b.Label}",
+        SearchStep.Buy { Gather: true, Upgrade.IsShop: true } b => $"gather supplies and buy {b.Label} if you still need XP",
         SearchStep.Buy { Gather: true } b => $"work toward {b.Label} and equip it if you still need XP",
         SearchStep.Buy b => Upgrades.Instruction(b.Upgrade.Id, b.Label, b.DetourHours) + (b.DetourHours > 0 ? $" ({Upgrades.Duration(b.DetourHours)} detour)" : ""),
         SearchStep.Run r => $"run {r.Name}",
@@ -471,7 +471,7 @@ public static class HorizonSearch
                 : tree is { ReachedChance: > 0 } ? $"Only {tree.ReachedChance:P1} of paths finish."
                 : alt.Reason ?? "This route cannot supply enough loot.";
             double? chance = null;
-            if (alt.Step is SearchStep.Buy { Gather: true, Upgrade.Guild: null } buy && tree is not { LootIncomplete: true })
+            if (alt.Step is SearchStep.Buy { Gather: true, Upgrade.Guild: null, Upgrade.IsShop: false } buy && tree is not { LootIncomplete: true })
             {
                 bool Equipped(WorldRun r) => r.Events.Any(e => e.Event is ActionTaken a && a.Id == buy.Upgrade.Id);
                 chance = tree is null ? Equipped(run) ? 1 : 0
@@ -666,7 +666,7 @@ public static class HorizonSearch
                     // Not on offer here (a plan replayed without what opened it, or from another save): the point passes.
                     if (b.At(c.World, upgrades, entity) is not { } buy) return null;
                     return new WorldAction(buy.Upgrade.Id, buy.Label, buy.DetourHours, w => Upgrades.Buy(w, buy.Upgrade),
-                        buy.Upgrade.Items) { Guild = buy.Upgrade.Guild };
+                        buy.Upgrade.Items) { Upgrade = buy.Upgrade };
                 case SearchStep.Run r:
                     _run = r;
                     break;

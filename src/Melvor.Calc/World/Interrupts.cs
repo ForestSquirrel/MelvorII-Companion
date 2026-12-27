@@ -374,7 +374,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // A fixed-window choice is followed to its reference goal. Its sampled progress
         // in that window cannot be reused as a time-to-goal distribution.
         else if (tree is null && _search.Odds is not null &&
-            (_run!.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null) || HasEquipmentRolls))
+            (_run!.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null) || HasUpgradeRolls))
             Reforecast(null, 0);
     }
 
@@ -641,7 +641,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // The activity against the plan's.
         var plannedRow = StretchAt(planned, planTime);
         // The example can finish gathering well before or after a real drop.
-        // Match the source the player is still running until the gear is equipped.
+        // Keep matching the source while the player is still working toward the upgrade.
         if (_steps.FirstOrDefault() is SearchStep.Buy { Gather: true } order
             && obs.Entity is not null && obs.RowId is not null
             && planned.Stretches.TakeWhile(s => s.ForUpgrade == order.Upgrade.Id)
@@ -1048,13 +1048,13 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         };
     }
 
-    private bool HasEquipmentRolls => _search.Loop.GatherEquipment
+    private bool HasUpgradeRolls => _search.Loop.GatherUpgrades
         && _run!.Stretches.Any(s => s.ForUpgrade is not null && s.Skill == WorldSims.Thieving && s.StockTarget.HasValue);
 
     private void Reforecast(ForkObservation? observed, double dt)
     {
         bool loot = _search.Odds is not null && (_drop is not null || _search.Loop.CombatSuppliers
-            || HasEquipmentRolls
+            || HasUpgradeRolls
             || (goal is ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet)
                 && _search.Loop.Suppliers.Contains(WorldSims.Thieving)
             || goal is ProductGoal p && _search.Odds.StacksFor(skillKey, p.Item) is not null);

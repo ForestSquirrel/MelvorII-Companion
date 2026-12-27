@@ -102,7 +102,7 @@ public sealed class ScriptPolicy(string entity, IReadOnlyList<PlanSegment> segme
 public sealed record WorldAction(string Id, string Label, double Hours, Func<WorldSnapshot, WorldSnapshot> Apply,
     IReadOnlyDictionary<string, double>? ItemCosts = null)
 {
-    internal GuildRoute? Guild { get; init; }
+    internal Upgrade? Upgrade { get; init; }
 }
 
 /// <summary>

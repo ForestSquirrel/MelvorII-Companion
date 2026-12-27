@@ -1122,6 +1122,17 @@ public partial class WorldViewTests(ITestOutputHelper output)
         finally { File.Delete(path); }
     }
 
+    // A pickaxe order can run other skills for bars or shop currency.
+    // Check every Mining row, even a supplier marked as a secondary step.
+    private static WorldStretchDto[] MiningRuns(CalcView calc, IEnumerable<WorldStretchDto> steps)
+    {
+        var mining = calc.Table("mining", new Dictionary<string, string?>())!.Rows.Select(row => row.Id).ToHashSet();
+        var runs = steps.Where(s => s.Kind == "run").ToArray();
+        foreach (var run in runs.Where(s => !mining.Contains(s.RowId!)))
+            Assert.False(run.Production!.Main);
+        return runs.Where(s => mining.Contains(s.RowId!)).ToArray();
+    }
+
     [GameDataFact]
     public void Following_a_virtual_level_waits_for_xp_and_preserves_the_level_cap_in_live_stats()
     {
@@ -1184,7 +1195,7 @@ public partial class WorldViewTests(ITestOutputHelper output)
             Assert.Equal(100, fresh.FromLevel);
             Assert.Equal(fresh.BestHours, w.Track().PlanHours);
             Assert.Equal(ExperienceTable.XpForLevel(101) - activity.Xp,
-                fresh.Stretches.Where(s => s.Kind == "run").Sum(s => (s.To - s.From) * s.XpPerHour), 5);
+                MiningRuns(calc, fresh.Stretches).Sum(s => (s.To - s.From) * s.XpPerHour), 5);
 
             Load(2, 101);
             Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(10)));

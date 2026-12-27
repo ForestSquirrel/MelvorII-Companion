@@ -1722,6 +1722,20 @@ the work unfinished. These rank orders have neither `equipChance` nor
 `detourHours`. Other goals can still compare optional Guild ranks
 using estimated supply times.
 
+Skilling level plans also gather the items for a shop upgrade. The
+supplier may only spend currency above the purchase price. Both
+balances are checked again before the shop takes payment. A short
+wallet cannot be covered by an estimated GP rate. Free action inputs
+do not waive the shop bill or the item costs of a supplier's conversions.
+The `get` row for a shop upgrade includes `payment`, a list of item
+and currency quantities spent together. It is absent from ordinary
+supply rows and older plans. A protected copy counts toward the
+`next.neededItems` target but cannot pay the shop. If gathering earns
+the target XP first, the player keeps the materials and currency and
+there is no purchase. An order still gathering stock has neither
+`equipChance` nor a separate `detourHours` estimate. Following checks
+the current stock and saved purchase count before moving on.
+
 When an initial upgrade is priced as a detour, `next.neededItems` lists the unmet
 costs. Each entry has an `item` reference and the full `quantity` to have
 in the bank, including any copies set aside for the plan. For missing gear the `get` instruction includes both getting

@@ -1644,6 +1644,9 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                       : skillTask?.nodeTask && s.kind === "get" ? <strong data-help="next.astrologyNodes">{s.name?.replace(/^unlock /, "Unlock ")}</strong>
                       : s.kind === "idle" ? "nothing (stalled)" : s.name}
                     {s.online ? "" : " · away"}
+                    {!!s.payment?.length && <div className="planner-hint" data-help="next.shopPayment">
+                      Pay {s.payment.map(p => `${formatNumber(p.quantity)} × ${p.item.name}`).join(", ")}
+                    </div>}
                     {s.meal?.food && (!s.production || s.meal.keepOne) && <div className="planner-hint" data-help="next.skillFood">
                       {s.meal.keepOne ? "Keep one" : `About ${fightAmount(s.meal.quantity)} ×`} {s.meal.food.name}
                     </div>}

@@ -104,6 +104,7 @@ public sealed record WorldStretchDto(double From, double To, string Kind, string
 {
     // Keep the measured encounter through goal-list assembly. The wire format only carries the result.
     internal WorldStretch? Encounter { get; init; }
+    public IReadOnlyList<PlanQuantityDto>? Payment { get; init; }
     public IReadOnlyList<WorldTrainingRateDto>? GroupRates { get; init; }
 }
 
@@ -337,8 +338,8 @@ internal sealed partial class WorldView
         _ => l.ToString(),
     };
 
-    private static readonly IReadOnlyList<string> GearSkills = Keys;
-    private static readonly IReadOnlyList<string> SupplySkills = GearSkills.Where(k => k != "agility").ToArray();
+    private static readonly IReadOnlyList<string> UpgradeSkills = Keys;
+    private static readonly IReadOnlyList<string> SupplySkills = UpgradeSkills.Where(k => k != "agility").ToArray();
 
     private SavedSupplies SavedLanes(WorldPlanRates rates, WorldPlanRequestDto req) =>
         new(req.Sources ?? new Dictionary<string, string>(), new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc),
@@ -362,7 +363,7 @@ internal sealed partial class WorldView
                 ReplacementHours = rates.ReplacementHours,
                 // Inputs from the bank: what runs short is gathered by any skill's row (a plan across skills).
                 Suppliers = req.FreeInputs ? [] :
-                    req.Sources?.Values.Any(v => v.StartsWith("row:agility/", StringComparison.Ordinal)) == true ? GearSkills : SupplySkills,
+                    req.Sources?.Values.Any(v => v.StartsWith("row:agility/", StringComparison.Ordinal)) == true ? UpgradeSkills : SupplySkills,
                 CombatSuppliers = !req.FreeInputs && req.CombatSuppliers,
                 FightShopping = req.FreeInputs || req.FightSupplies ? null : new(rates.Lists, ItemName),
                 Passive = req.Sources?.Values.Any(SavedSupplies.IsSource) == true ? SavedLanes(rates, req) : null,
@@ -599,7 +600,7 @@ internal sealed partial class WorldView
 
     private SearchOptions GoalOptions(SearchOptions options, WorldSnapshot w, WorldPlanRates rates, IUpgradeSource shop, string key, WorldGoal goal)
     {
-        // Even with unlimited action inputs, a gear order can require
+        // Even with unlimited action inputs, an upgrade can require
         // regular supplies or Agility Marks for the shop.
         bool gather = !WorldCombat.IsTraining(key);
         // Recipe XP arrives on completion. Stopping partway through a sword
@@ -609,7 +610,7 @@ internal sealed partial class WorldView
         options = options with { Loop = options.Loop with
         {
             WholeActions = options.Loop.WholeActions || crafts,
-            EquipmentSuppliers = gather ? GearSkills : null,
+            EquipmentSuppliers = gather ? UpgradeSkills : null,
             Techniques = key == "agility" ? TechniqueEvents.All : TechniqueEvents.GoalOnly,
         } };
         // Level plans only display and follow the run at their chosen luck.
@@ -1603,6 +1604,7 @@ internal sealed partial class WorldView
             Converted c => $"you need more {ItemName(c.Item)}",
             ActionTaken when production is NodeGoal => "you have a point to spend",
             ActionTaken action when action.Id.StartsWith("guild:", StringComparison.Ordinal) => $"you earn {action.Label}",
+            ActionTaken { CurrencyCosts: not null } purchase => $"you can buy {purchase.Label}",
             GuildWorkDone work => $"you finish this batch for {work.Rank}",
             ActionTaken => "the next upgrade",
             DetourEnds => "an upgrade's detour ends",
@@ -1617,13 +1619,13 @@ internal sealed partial class WorldView
         string what = Label(first, key, production);
         if (planner.FightLoadout(first.FightLoadout, first.Training) is { } loadout)
             what += " · " + FightSetup(loadout);
-        // Keep the item shortcut while showing the first activity of the
-        // actual order. A goal reached before the gear arrives needs no item.
-        var equipment = first.ForUpgrade is { } id
+        // Keep the item shortcut while showing the first supplier. A goal
+        // reached before buying the upgrade needs no additional stock.
+        var order = first.ForUpgrade is { } id
             ? run.Events.Select(e => e.Event).OfType<ActionTaken>().FirstOrDefault(a => a.Id == id)
             : null;
         return new WorldNextDto("run", what, to - first.From, until,
-            equipment is null ? null : UpgradeStep(lk, run.Start, equipment).NeededItems);
+            order is null ? null : UpgradeStep(lk, run.Start, order).NeededItems);
     }
 
     private IReadOnlyList<Alternative> WithGear(IReadOnlyList<Alternative> alternatives, IReadOnlyList<PlanRow> rows) =>
@@ -1718,7 +1720,11 @@ internal sealed partial class WorldView
                 Production: production is null || x.Costs is null ? null : ConversionStep(x, production),
                 Outside: x.Id == Planner.BuySource ? new(lk.Ref("Item", x.Item), x.Uses) : null),
             ActionTaken x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id,
-                x.Id.StartsWith("guild:", StringComparison.Ordinal) ? $"Rank earned · {x.Label}" : $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true),
+                x.Id.StartsWith("guild:", StringComparison.Ordinal) ? $"Rank earned · {x.Label}" : $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true)
+            {
+                Payment = x is { CurrencyCosts: { } money, ItemCosts: { } items } && (money.Count > 0 || items.Count > 0)
+                    ? [.. planner.Quantities(items), .. planner.Quantities(money)] : null,
+            },
             _ => throw new InvalidOperationException(),
         }).ToList();
         var stretches = Runs();

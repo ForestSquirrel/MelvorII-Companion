@@ -234,11 +234,11 @@ public static class ForkLoop
         IActivityPolicy policy, LoopOptions options, ForkOptions fo, ForkChoices? choices, ForkObservation? observed = null, double elapsed = 0)
     {
         var forked = new HashSet<string>(fo.Watch, StringComparer.Ordinal);
-        // An opening equipment order rolls its supplier directly and stops as soon as
+        // An opening upgrade order rolls its supplier directly and stops as soon as
         // the item is available. A second watch would roll the same upgrade again.
-        if (forked.Count > 0 && fo.WatchOnce && options.GatherEquipment && goal is WorldGoal.Xp
+        if (forked.Count > 0 && fo.WatchOnce && options.GatherUpgrades && goal is WorldGoal.Xp
             && HorizonSearch.PendingSteps(policy) is [SearchStep.Buy { IfFound: false } first, ..] steps
-            && Upgrades.Verb(first.Upgrade.Id) == "equip")
+            && first.Upgrade.CollectItems)
         {
             forked.ExceptWith(first.Upgrade.Items.Keys);
             // Once the only scripted action is paid, the default XP policy has no
