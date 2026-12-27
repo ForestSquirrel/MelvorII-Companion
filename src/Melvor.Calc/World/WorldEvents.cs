@@ -230,8 +230,7 @@ public abstract record WorldGoal
     /// <summary>A named skilling task whose absolute progress comes from each save.</summary>
     public GuildWork? Work { get; init; }
 
-    internal bool TrainsPrayer => this is Xp { Skill: TrainingObjective.Prayer } ||
-        this is CombatLevelSet group && group.Skills.Contains(TrainingObjective.Prayer);
+    internal bool TrainsCombat => this is CombatLevelSet || this is Xp x && WorldCombat.Skills.Any(s => s.Entity == x.Skill);
 
     /// <summary>A skill (entity) reaches an XP total.</summary>
     public sealed record Xp(string Skill, double Total) : WorldGoal

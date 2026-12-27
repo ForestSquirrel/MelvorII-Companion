@@ -36,6 +36,8 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
 
     /// <summary>XP left to the next combat level or the goal, whichever comes first.</summary>
     public double? TrainingXp { get; init; }
+    internal string? TrainingSkill { get; init; }
+    internal double FightPhase { get; init; }
     /// <summary>Time left in the initial comparison window. After it ends, price the full level again.</summary>
     internal double TrainingWindowHours { get; init; }
 
@@ -217,7 +219,12 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             double speed = r.TrainingRate ?? r.XpPerHour;
             if (!r.Unlocked || !(speed > 0) || r.Training is not { } setup) continue;
             if (EventLoop.MissingPrayer(r, c.World, isFree) && c.Gather?.Invoke(PrayerRules.Points) is null) continue;
-            double hours = xp / speed, total = hours;
+            // A high average can depend on a kill that comes after the
+            // target. A nearly defeated enemy can pay sooner than average.
+            var gain = c.TrainingSkill is { } skill && !c.WholeActions
+                ? CombatXp.For(r, skill, speed) : new CombatXp(speed, r.ActionsPerHour, 0);
+            double phase = CombatXp.Carry(c.Current, r, c.FightPhase);
+            double hours = gain.Until(xp, phase), total = hours;
             if (rate > 0)
             {
                 // Charge supplies only for the time available. If the level is still
@@ -226,7 +233,8 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
                 if (funded < hours)
                 {
                     hours = funded;
-                    total = hours + (xp - hours * speed) / rate;
+                    double kills = Math.Floor(phase + hours * r.ActionsPerHour + 1e-9);
+                    total = hours + Math.Max(0, xp - gain.Earned(hours, kills)) / rate;
                 }
             }
             foreach (var (item, use) in r.Costs)
@@ -235,10 +243,14 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
                 double have = Math.Max(0, c.World.Stock(item));
                 // Food can be replaced without changing gear when a stack runs out.
                 if (have > 1e-9 && item != PrayerRules.Points && r.Eats is not null && !setup.Run.UsedPerHour.ContainsKey(item)) continue;
-                double missing = hours * use - have;
+                double missing = Math.Max(hours * use, item == PrayerRules.Points ? r.PrayerActivation : 0) - have;
                 if (missing <= 1e-9) continue;
-                if (c.SupplyHours(r, item) is not { } price) { total = double.PositiveInfinity; break; }
-                total += price * missing;
+                // One burial can be free but leave thousands of points
+                // still to earn. Compare the full order with prayers off.
+                double? price = item == PrayerRules.Points && c.BatchUnitHours is { } quote
+                    ? quote(item, missing, double.PositiveInfinity, false) : c.SupplyHours(r, item);
+                if (price is null) { total = double.PositiveInfinity; break; }
+                total += price.Value * missing;
             }
             if (!double.IsFinite(total)) continue;
             if (r.Variant == c.Current?.Variant) { current = r; keep = total; }

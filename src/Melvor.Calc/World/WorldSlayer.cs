@@ -131,7 +131,7 @@ internal static class WorldSlayer
             } while (gap > 1e-9 && remaining.All(n => n > 0));
         }
 
-        double hours = (kills - (options.WholeActions || goal.TrainsPrayer ? phase : Carry(w, enemy))) / row.ActionsPerHour;
+        double hours = (kills - (options.WholeActions || goal.TrainsCombat ? phase : Carry(w, enemy))) / row.ActionsPerHour;
         if (due is null) return hours;
         double laterXp = 0;
         for (int i = active.Length - 1; i >= 0; --i)

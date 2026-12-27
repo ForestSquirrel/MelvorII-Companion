@@ -2484,6 +2484,7 @@ export interface WorldFight extends WorldFightRisk {
   };
   kills: number;
   supplies: PlanQuantity[];
+  /** Combat level goals put the trained skill first, followed by side XP. */
   xp: { skill: ObjectRef; xp: number }[];
   drops: PlanQuantity[];
   loadout?: OptimizeCandidate;

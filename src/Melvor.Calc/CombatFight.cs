@@ -42,6 +42,8 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     IReadOnlyDictionary<string, double> DropEventsPerHour, double Hours, string? CantAttack, double PrayerXpPerHour = 0,
     double BigHitsPerHour = 0, string? Food = null, double EvadesPerHour = 0, double EnemyHpDamagePerHour = 0)
 {
+    /// <summary>Armour and ward XP included in the hourly rates, per completed enemy.</summary>
+    internal IReadOnlyDictionary<string, double>? XpOnKill { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatHitRates? HitRates { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
@@ -623,6 +625,7 @@ public static class CombatFight
             t.DropEvents.ToDictionary(kv => kv.Key, kv => kv.Value / h), t.Hours, t.OutOfSuppliesHint(engine), t.PrayerXp / h,
             t.BigHits / h, input.Food?.ItemId, (t.EnemyAttacks - t.EnemyHits) / h, t.EnemyHpDamage / h)
         {
+            XpOnKill = engine.XpOnKill,
             HitRates = t.HitsByDamage is { } hits ? new CombatHitRates(hits, h) : null, Slayer = engine.SlayerRewards,
             Guild = t.GuildRates(h),
             Dungeon = t.BossKills is { } kills ? new DungeonRates(input.Area!.Id, kills, h) : null,

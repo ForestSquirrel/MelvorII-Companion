@@ -874,6 +874,10 @@ public sealed class CombatEngine
         }
     }
 
+    // A single enemy always has the same base armour and ward. The
+    // training planner needs the part of its XP that arrives on death.
+    internal Dictionary<string, double>? XpOnKill { get; private set; }
+
     private void Killed()
     {
         Tally.Kills++;
@@ -881,7 +885,14 @@ public sealed class CombatEngine
             Tally.BossKills?.Add((_ctx.Enemy.Id, Tick - _spawnTick));
         Consume("EnemyKilled");
         var e = S(_e);
-        foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));
+        double bonus = 4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard;
+        foreach (var (skill, per, pct) in _xp)
+        {
+            double xp = per * bonus * (1 + pct);
+            if (Tally.Kills == 1 && _dungeon is null && xp > 0)
+                CombatTally.Add(XpOnKill ??= new(StringComparer.Ordinal), skill, xp);
+            AddXp(skill, xp);
+        }
         SlayerTaskKill(e.BaseMaxHitpoints);
         if (_dropsLoot) RollDrops(_ctx.Enemy, "Drops");
     }

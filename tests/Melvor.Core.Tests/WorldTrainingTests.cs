@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Melvor.Core.Tests;
 
-public class WorldTrainingTests
+public partial class WorldTrainingTests
 {
     private const string Ranged = "MelvorBase:Ranged", Hp = TrainingObjective.Hitpoints, Weapon = "MelvorBase:Weapon";
     private const string Enemy = "Test:Wisp", Bow = "Test:Bow", Crossbow = "Test:Crossbow";
@@ -15,6 +15,11 @@ public class WorldTrainingTests
 
     private sealed class Rates(Func<WorldSnapshot, IReadOnlyList<PlanRow>> rows, params PlanRow[] supplies) : IWorldRates
     {
+        public IReadOnlyList<PlanFood> Menu { get; init; } = [];
+        public IReadOnlyList<PlanFood> Foods() => Menu;
+        public IReadOnlyList<PlanRecipe> Conversions { get; init; } = [];
+        public IReadOnlyList<PlanRecipe> Recipes(string id, WorldSnapshot w) =>
+            Conversions.Where(r => r.Gives.ContainsKey(id)).ToList();
         public string? SkillEntity(string key) => key == "workshop" ? "Test:Workshop" : WorldCombat.Entity(key);
         public int TechniqueCap(string id) => 1;
         public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => key == "workshop" ? supplies : rows(w);
@@ -651,6 +656,14 @@ public class WorldTrainingTests
         var funded = world with { Currencies = world.Currencies.Add(PrayerRules.Points, new Flow(1e6)) };
         Assert.Same(active, Assert.Single(study.Rows(funded, TrainingObjective.Slayer, foods)));
         Assert.Same(bare, Assert.Single(study.Rows(world, TrainingObjective.Slayer, foods), r => r.PrayerActivation == 0));
+
+        // Covering an hour is still short of a full level. Keep the option
+        // to fight without prayers after the next affordable stretch.
+        var later = world with { Xp = world.Xp.SetItem(TrainingObjective.Slayer, new Flow(ExperienceTable.XpForLevel(95))) };
+        var longFight = Assert.Single(study.Rows(later, TrainingObjective.Slayer, foods), r => r.PrayerActivation > 0);
+        Assert.True(ExperienceTable.XpForLevel(96) - ExperienceTable.XpForLevel(95) > longFight.XpPerHour);
+        var oneHour = later with { Currencies = world.Currencies.Add(PrayerRules.Points, new Flow(longFight.Costs[PrayerRules.Points])) };
+        Assert.Contains(study.Rows(oneHour, TrainingObjective.Slayer, foods), r => r.PrayerActivation == 0);
 
         // Without any food the same swap has a measured death rate. Keep
         // the safe winner and require the player to fund its prayers.

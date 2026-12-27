@@ -1660,14 +1660,18 @@ internal sealed partial class WorldView
         };
     }
 
-    private List<PlanSkillXpDto> FightXp(IReadOnlyDictionary<string, double> xp) =>
-        [.. xp.OrderByDescending(p => p.Value).Select(p => new PlanSkillXpDto(planner.SkillRef(p.Key), p.Value))];
+    private List<PlanSkillXpDto> FightXp(IReadOnlyDictionary<string, double> xp, string? training = null) =>
+        [.. xp.OrderByDescending(p => p.Key == training).ThenByDescending(p => p.Value)
+            .Select(p => new PlanSkillXpDto(planner.SkillRef(p.Key), p.Value))];
 
     private WorldFightDto? Fight(WorldStretch s)
     {
         if (s.FightProgress is null && s.CombatAdvances is null && s.Training is null || s.FightXp is not { } xp) return null;
         bool guild = s.Skill.StartsWith(WorldCombat.TaskPrefix, StringComparison.Ordinal);
-        return new WorldFightDto(s.FightProgress ?? 0, s.Actions, planner.Quantities(s.Costs), FightXp(xp),
+        // Plan and Following both lead with the skill being trained, even
+        // when a short fight earns more side XP than the goal itself.
+        string? training = s.Training is null ? null : WorldCombat.Entity(s.Skill);
+        return new WorldFightDto(s.FightProgress ?? 0, s.Actions, planner.Quantities(s.Costs), FightXp(xp, training),
             planner.Quantities(s.Gives), planner.FightLoadout(s.FightLoadout, s.Training), guild ? s.CombatAdvances : null,
             guild ? null : s.CombatAdvances, s.Slayer is { } gain ? SlayerGain(gain) : null)
         {

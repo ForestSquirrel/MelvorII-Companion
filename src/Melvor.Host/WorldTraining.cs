@@ -4,6 +4,7 @@ using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
+using Melvor.Core.Saves;
 
 namespace Melvor.Host;
 
@@ -292,8 +293,19 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
         void WithoutPrayers(TrainingSpot spot)
         {
             var prayer = spot.Best.Run.Prayer;
-            if (prayer.ActivationCost <= 0 ||
-                w.Stock(PrayerRules.Points) >= Math.Max(prayer.ActivationCost, prayer.SpentPerHour)) return;
+            if (prayer.ActivationCost <= 0) return;
+            // A late level can last many hours. Keep a measured alternative
+            // while a refill could still be needed before that level.
+            double wallet = w.Stock(PrayerRules.Points);
+            if (wallet >= prayer.ActivationCost)
+            {
+                if (prayer.SpentPerHour <= 0) return;
+                double xp = w.Xp.GetValueOrDefault(entity).Value;
+                int next = ExperienceTable.SkillLevel(xp) + 1;
+                double rate = spot.Best.Run.XpBySkill.GetValueOrDefault(entity);
+                if (rate > 0 && next <= ExperienceTable.SkillCap &&
+                    wallet >= prayer.SpentPerHour * Math.Max(1, (ExperienceTable.XpForLevel(next) - xp) / rate)) return;
+            }
             var bare = spot with { Best = spot.Best with { Prayers = [] } };
             string key = WorldCombat.TrainingKey(bare);
             if (!measured.Extras.TryGetValue(key, out var alternatives))

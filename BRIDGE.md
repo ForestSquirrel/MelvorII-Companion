@@ -1436,15 +1436,24 @@ hits and evades.
   replenish it. With `freeInputs`, the estimate remains visible and the wallet stays untouched.
   Following reads the Guild counters for progress and the combat consumption statistic for costs,
   so earning points between saves does not hide combat spending.
-- For a Prayer level goal, including one in a combat group, damaging hits
-  can earn XP before the first kill. Fight time still determines the expected
-  spending. Only completed kills contribute drops, direct GP and Slayer credit.
-  Drops per kill and kill times are averages. An instant burial can continue the
-  same fight. Switching to Firemaking starts a fresh fight on return.
-  Points from Firemaking arrive on completed burns. When the wallet covers
-  less than a minute or one average kill, the plan can top up before returning
-  to combat if a supplier can cover the gap to the next decision. It uses the
-  remaining points first if they cover that decision or no refill is available.
+- For combat level goals, including groups, damaging hits earn XP throughout
+  a fight. Only completed kills pay the enemy's armour and ward XP bonus,
+  loot, direct GP and Slayer credit. The trained skill leads `fight.xp`,
+  followed by side XP. A step can show XP and supplies with zero kills.
+  Times, hit XP, spending and amounts per kill are averages. Changing
+  equipment or burying an item can continue the same enemy. Changing areas,
+  switching enemies or gathering supplies starts a new fight.
+- Combat training schedules whole actions for supplies. When stock covers
+  less than a minute or one average kill, the plan can gather in advance
+  and replenish other inputs for the next decision in the same trip.
+  It uses stock first if it covers that decision, no refill is available
+  or a different food can take over. Shopping and passive sources keep
+  their own timing.
+- For automatic combat training where prayers are optional, the search
+  keeps a measured setup with prayers off if points may run out before
+  the next level. When comparing the two, it prices the missing points
+  for the batch. One ready burial only pays for the points it gives.
+  Pinned setups keep the chosen prayers.
 - With `combatSuppliers: true`, a Prayer level goal or a Guild fight that requires
   active prayers can gather items for burial or Firemaking in combat. For a pair,
   both tasks must require active prayers. The supplier always disables prayers,

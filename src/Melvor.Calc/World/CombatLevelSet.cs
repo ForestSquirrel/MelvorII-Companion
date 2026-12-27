@@ -29,23 +29,14 @@ public sealed record CombatLevelSet(IReadOnlyList<string> Skills, double Total) 
             .Select(r => r with { TrainingRate = Rate(r, pending[0]) })];
     }
 
-    internal double ToNextLevel(WorldSnapshot w)
-    {
-        var skill = Skills.FirstOrDefault(s => Left(w, s) > 0);
-        if (skill is null) return 0;
-        double xp = w.Xp.GetValueOrDefault(skill).Value;
-        int next = ExperienceTable.SkillLevel(xp) + 1;
-        return next > ExperienceTable.SkillCap ? Total - xp : Math.Min(Total, ExperienceTable.XpForLevel(next)) - xp;
-    }
-
     // Ordinary levels already trigger a review. A virtual target can fall
     // between decisions. Slayer's discrete XP is handled at the paying kill.
-    internal IEnumerable<(string Skill, double Hours)> Thresholds(WorldSnapshot w, PlanRow row)
+    internal IEnumerable<(string Skill, double Left, double Rate)> Thresholds(WorldSnapshot w, PlanRow row)
     {
         foreach (var skill in Skills)
             if ((skill != TrainingObjective.Slayer || row.Slayer.Count == 0) &&
                 Left(w, skill) is var left and > 0 && Rate(row, skill) is var rate and > 0)
-                yield return (skill, left / rate);
+                yield return (skill, left, rate);
     }
 }
 

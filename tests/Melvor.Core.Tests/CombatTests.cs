@@ -278,6 +278,38 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [GameDataFact]
+    public void Armour_and_ward_bonus_XP_is_measured_per_kill_for_each_skill()
+    {
+        var data = TestEnv.Data;
+        var (l, levels) = Melee99("MelvorBase:DragonSword");
+        var mods = new ModifierSet();
+        RunSummary Fight(string id)
+        {
+            var enemy = data.Get("Enemy", "MelvorBase:" + id)!;
+            var input = new CombatSetupInput(data, levels, l, mods, enemy, null, new CombatFood("MelvorBase:Shark", null, mods));
+            return CombatFight.Summarize(input, 20, 2);
+        }
+
+        // Slash grants 0.12 Attack, 0.28 Strength and 0.133 HP per damage.
+        // On death the game adds 4 × base armour + 50 × base ward.
+        foreach (var (enemy, bonus) in new[] { ("Treant", 4 * 55), ("WillOWisp", 50 * 10) })
+        {
+            var run = Fight(enemy);
+            Assert.True(run.KillsPerHour > 0);
+            Assert.NotNull(run.XpOnKill);
+            foreach (var (name, per) in new[] { ("Attack", 0.12), ("Strength", 0.28), ("Hitpoints", 0.133) })
+            {
+                string skill = "MelvorBase:" + name;
+                Assert.Equal(per * bonus, run.XpOnKill[skill], 9);
+                Assert.True(run.XpBySkill[skill] > run.KillsPerHour * per * bonus);
+            }
+        }
+        var wolf = Fight("SavageDireWolf");
+        Assert.True(wolf.KillsPerHour > 0);
+        Assert.Null(wolf.XpOnKill);
+    }
+
+    [GameDataFact]
     public void Repeated_loot_stacks_keep_separate_weights_and_doubling_rules()
     {
         const string bone = "MelvorBase:Bone", log = "MelvorBase:NormalLog", gp = "MelvorBase:GoldPieces";
