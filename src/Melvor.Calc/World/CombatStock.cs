@@ -1,9 +1,17 @@
 using System.Runtime.CompilerServices;
+using Melvor.Calc.Planning;
 
 namespace Melvor.Calc.World;
 
 /// <summary>Starting quantities for a fight. Only equipped ammunition can require manual refills from drops.</summary>
 public sealed record CombatStockLine(string Item, bool Equip, long Available, long Ready, int Reserve, long? WithRefills);
+
+/// <summary>Prepare for a known number of kills at the goal's chosen chance of having enough supplies.</summary>
+public sealed record KillSupplies(LuckLevel Luck, CancellationToken Cancellation = default)
+{
+    /// <summary>Defer checks for fully stocked alternatives during a shopping comparison.</summary>
+    public bool Preview { get; init; }
+}
 
 /// <summary>
 /// How often all checked items lasted together. The check is conditional on the example fight.
@@ -48,32 +56,53 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
     public static CombatStock? Measure(int? savedHp, WorldStretch step, LuckLevel luck, CancellationToken cancel = default)
     {
         cancel.ThrowIfCancellationRequested();
-        if (savedHp is not > 0 || step.OpeningSupplies is not { Count: > 0 } stock || step.Replay is not { } replay ||
-            step.CombatSetup is not { Supplies: null } setup || setup.Food?.Count is not null || CombatWindow.For(step) is not { } window) return null;
+        if (step.OpeningSupplies is not { Count: > 0 } stock || step.Replay is not { } replay ||
+            CombatWindow.For(step) is not { } window) return null;
+        return Measure(savedHp, replay, step.FightFood, stock, window, step.Hours, step.Loot?.Item, luck, cancel);
+    }
+
+    internal static CombatStock? ForKills(WorldSnapshot world, PlanRow row, double kills, Func<string, bool> free, KillSupplies order)
+    {
+        order.Cancellation.ThrowIfCancellationRequested();
+        if (world.CurrentHitpoints is not > 0 || row.Replay is not { } replay || !(row.ActionsPerHour > 0)) return null;
+        double hours = kills / row.ActionsPerHour;
+        if (order.Preview && row.Costs.All(p => free(p.Key) || world.Stock(p.Key) >= row.InputBill(p.Key, p.Value, hours))) return null;
+        if (CombatWindow.For(hours, kills) is not { Kills: not null } window ||
+            Opening(world, replay, row.FightFood, free) is not { Count: > 0 } stock) return null;
+        return Measure(world.CurrentHitpoints, replay, row.FightFood, stock, window, hours, null, order.Luck, order.Cancellation);
+    }
+
+    private static CombatStock? Measure(int? savedHp, CombatReplay replay, string? food,
+        IReadOnlyDictionary<string, long> stock, CombatWindow window, double hours, string? target, LuckLevel luck, CancellationToken cancel)
+    {
+        if (savedHp is not > 0 || replay.WithFood(food) is not { Supplies: null } setup || setup.Food?.Count is not null) return null;
         var last = Cache.GetOrCreateValue(setup);
         var m = last.Value;
         if (m is null || m.Hp != savedHp || m.Window != window)
         {
-            var runs = Simulate(setup, savedHp.Value, window, replay.EventsPerHour * step.Hours, cancel);
+            var runs = Simulate(setup, savedHp.Value, window, replay.EventsPerHour * hours, cancel);
             last.Value = m = new(savedHp.Value, window, runs);
         }
-        return m.Trials is { } trials ? Estimate(trials, window.Kills, luck.Quantile(), stock, replay.Ammo, step.Loot?.Item) : null;
+        return m.Trials is { } trials ? Estimate(trials, window.Kills, luck.Quantile(), stock, replay.Ammo, target) : null;
     }
 
     private static CombatSupplyTrace[]? Simulate(CombatSetupInput setup, int hp, CombatWindow window, double events, CancellationToken cancel)
     {
         // Count complete paths, including immediate restarts after death. Taking just the paths
         // that fit would bias the sample toward fights with fewer attacks and lower use.
-        const long budget = 600_000;
-        int n = 256;
-        while (n > 16 && events * n > budget * 0.8) n /= 2;
+        // Small samples on long kill orders can underestimate food and
+        // Prayer Points together. Use the event allowance without rounding
+        // down to a power of two. Leave headroom for longer random fights.
+        long budget = window.Kills is null ? 600_000 : 2_400_000;
+        int n = events > 0 ? (int)Math.Clamp(budget * 0.8 / events, 16, 256) : 256;
         long left = budget;
+        var seeds = new Random(2389);
         var trials = new CombatSupplyTrace[n];
         for (int i = 0; i < n; i++)
         {
             cancel.ThrowIfCancellationRequested();
             if (left <= 0) return null;
-            var engine = new CombatEngine(setup, 2389 + i * 8191, hp);
+            var engine = new CombatEngine(setup, seeds.Next(), hp);
             trials[i] = engine.RunForSupplies(window.Ticks, left, cancel, window.Kills);
             left -= engine.Tally.Events;
             if (engine.OutOfSupplies || (window.Kills is { } count ? engine.Tally.Kills < count : engine.Tick < window.Ticks)) return null;
@@ -84,7 +113,9 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
     internal static CombatStock? Estimate(CombatSupplyTrace[] trials, long? kills, double chance,
         IReadOnlyDictionary<string, long> stock, string? ammo, string? target)
     {
-        int n = trials.Length, wanted = (int)Math.Ceiling(n * chance);
+        // Include the next observation in the rank. Even for a single
+        // continuous cost, rank k out of n covers k / (n + 1) future draws.
+        int n = trials.Length, wanted = Math.Min(n, (int)Math.Ceiling((n + 1) * chance));
         var rows = new List<(string Id, long Have, long[] Need, long[] Sorted)>();
         long[]? refill = null;
         foreach (var (id, have) in stock.OrderBy(x => x.Key, StringComparer.Ordinal))

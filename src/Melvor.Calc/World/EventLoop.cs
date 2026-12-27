@@ -1697,6 +1697,9 @@ public static class EventLoop
                 _unavailableIngredients = UnavailableIngredients(c);
             Row = Goal is ProductGoal { Recipe: not null } product ? Produce(product) : Supply(want);
             _supplying = _gather is null ? null : want;
+            if (O.FightShopping is { } shopping && Row is { EnemyId: not null } row && KillStock(row) is { } check &&
+                check.Covered < check.Samples * check.Chance)
+                foreach (var line in check.Items) BuyFightSupply(shopping, row, line.Item, line.Ready);
         }
 
         // Reuse the chooser's supply quotes. Each eligible recipe needs
@@ -2063,21 +2066,35 @@ public static class EventLoop
             T += hours;
         }
 
+        // A kill goal has a known end. Prepare only up to the next
+        // assignment or horizon. Do not spend or draw from protected
+        // stock, or turn a fractional replay into another full fight.
+        private CombatStock? KillStock(PlanRow row)
+        {
+            if (O.KillSupplies is not { } order || !_session.Online || row.Skill is not null ||
+                Goal is not WorldGoal.Combat { Target: { Measure: "kills", Dungeon: null } } goal ||
+                row.FightProgressPerHour != row.ActionsPerHour || !(row.ActionsPerHour > 0)) return null;
+            double hours = Math.Min(O.HorizonHours - T, WorldSlayer.Next(S, row, Goal, O, PhaseFor(row)));
+            double kills = Math.Min(goal.Target.Need - Counter, hours * row.ActionsPerHour);
+            return CombatStock.ForKills(S, row, kills, _isFree, order);
+        }
+
+        private void BuyFightSupply(FightShopping shopping, PlanRow row, string item, double required)
+        {
+            double missing = required - Math.Max(0, S.Stock(item));
+            if (missing > 1e-9 && !_isFree(item) && shopping.Covers(row, item))
+                Convert(shopping.Order(item), item, Math.Ceiling(missing - 1e-9), fightSupply: true);
+        }
+
         // Record the order at the start of this stretch, after the loot
         // rolls, horizon and other interruptions have fixed its duration.
         // Pricing a mean wait here would buy past the end of lucky routes
         // and make their unused supplies available to later goals.
         private void OrderForFight(FightShopping shopping, PlanRow row, double hours)
         {
-            void Buy(string item, double required)
-            {
-                double missing = required - Math.Max(0, S.Stock(item));
-                if (missing > 1e-9 && !_isFree(item) && shopping.Covers(row, item))
-                    Convert(shopping.Order(item), item, Math.Ceiling(missing - 1e-9), fightSupply: true);
-            }
-            if (MissingMeal(row, S, _isFree) is { } food) Buy(food, 1);
+            if (MissingMeal(row, S, _isFree) is { } food) BuyFightSupply(shopping, row, food, 1);
             foreach (var (id, perHour) in row.Costs)
-                Buy(id, row.InputBill(id, perHour, hours));
+                BuyFightSupply(shopping, row, id, row.InputBill(id, perHour, hours));
         }
 
         // A shorter crop can be ready before the ingredient that is holding

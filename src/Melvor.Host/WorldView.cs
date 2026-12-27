@@ -119,7 +119,7 @@ public sealed record WorldDungeonDto(ObjectRefDto Area, ObjectRefDto Boss, int S
 public sealed record WorldLossSlotDto(string Slot, ObjectRefDto Item, bool Stack);
 public sealed record WorldDeathPenaltyDto(int Slots, bool Protected, IReadOnlyList<WorldLossSlotDto> Items);
 
-public sealed record WorldCombatStockLineDto(ObjectRefDto Item, bool Equip, long Available, long Ready, int Reserve, long? WithRefills);
+public sealed record WorldCombatStockLineDto(ObjectRefDto Item, bool Equip, long Available, long Ready, int Reserve, long? WithRefills, long? PlanStart = null);
 public sealed record WorldCombatStockDto(string Enemy, double Chance, int Samples, long? Kills, int Covered,
     int CoveredWithRefills, int Prepared, IReadOnlyList<WorldCombatStockLineDto> Items, IReadOnlyList<PlanQuantityDto> Targets);
 
@@ -998,7 +998,12 @@ internal sealed partial class WorldView
     private WorldCombatStockDto? StockForFight(WorldSnapshot world, WorldStretch step, LuckLevel luck, CancellationToken cancel)
     {
         if (step.EnemyId is not { } id || CombatStock.Measure(world.CurrentHitpoints, step, luck, cancel) is not { } check) return null;
-        var items = check.Items.Select(x => new WorldCombatStockLineDto(planner.ItemRef(x.Item), x.Equip, x.Available, x.Ready, x.Reserve, x.WithRefills)).ToList();
+        var items = check.Items.Select(x =>
+        {
+            long before = Math.Max(0, (long)Math.Floor(world.Stock(x.Item) + 1e-8));
+            return new WorldCombatStockLineDto(planner.ItemRef(x.Item), x.Equip, x.Available, x.Ready, x.Reserve, x.WithRefills,
+                before != x.Available ? before : null);
+        }).ToList();
         // Item goals use absolute quantities. Add the shortfall to everything already owned,
         // including protected copies. Stock available at the fight includes earlier supply steps.
         var targets = check.Covered >= check.Chance * check.Samples ? [] : items.Where(x => x.Ready > x.Available && x.Item.Id != PrayerRules.Points)
@@ -1053,21 +1058,41 @@ internal sealed partial class WorldView
         var production = lootTask is null ? null : TaskInfo(lootTask);
         var opts = Options(rates, req, TimeSpan.FromSeconds(4));
         if (fight?.Target.Dungeon is not null) opts = opts with { Loop = opts.Loop with { WholeActions = true } };
+        else if (fight?.Target.Measure == "kills" && opts.Loop.FightShopping is not null)
+            opts = opts with { Loop = opts.Loop with { KillSupplies = new(opts.Luck, cancel) } };
         if (drop is not null) opts = opts with { Odds = new SimOdds(lk.Data), Fork = new ForkOptions { Cancellation = cancel } };
         // Measure the eligible droppers before starting the timed search.
         var rows = goal.Rows(rates, world, key);
         bool compareGear = fight is not null || rates.SearchLoot;
         if (compareGear) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
-        IActivityPolicy policy = new RunnablePolicy(opts.Loop.IsFree);
-        var s = HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
-        cancel.ThrowIfCancellationRequested();
-        report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
-        var alts = HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
-        if (drop is not null) (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
-        else
+        (SearchResult, IReadOnlyList<Alternative>, IActivityPolicy) Compare(SearchOptions options)
         {
-            s = HorizonSearch.IncludeAlternatives(s, alts);
-            (s, alts, policy) = CombatLoop.ComparePrayers(world, rates, shop, key, goal, rows, opts.Loop, s, alts, policy, cancel);
+            IActivityPolicy fallback = new RunnablePolicy(options.Loop.IsFree);
+            var search = HorizonSearch.Solve(world, rates, shop, key, goal, fallback, options);
+            cancel.ThrowIfCancellationRequested();
+            report(new("", "alternatives", 1, 3, 1 / 3.0, 0, false, null, null));
+            var offers = HorizonSearch.Alternatives(world, rates, shop, key, goal, fallback, options, compareGear ? rows.Count : 12);
+            if (drop is not null)
+            {
+                (search, offers) = HorizonSearch.CompareLoot(search, offers, world, rates, shop, key, goal, fallback, options);
+                return (search, offers, fallback);
+            }
+            search = HorizonSearch.IncludeAlternatives(search, offers);
+            return CombatLoop.ComparePrayers(world, rates, shop, key, goal, rows, options.Loop, search, offers, fallback, cancel);
+        }
+
+        // Shopping takes no time. When the bank can already sustain
+        // the projected fight, defer checking spare stock until the
+        // winner is known. Recheck all offers if the order changes time.
+        var preview = opts.Loop.KillSupplies is { } orders && opts.Loop.FightShopping is not null && rows.Count > 1
+            ? opts with { Loop = opts.Loop with { KillSupplies = orders with { Preview = true } } } : opts;
+        var (s, alts, policy) = Compare(preview);
+        if (!ReferenceEquals(preview, opts))
+        {
+            var final = HorizonSearch.Evaluate(world, rates, shop, key, goal, policy, s.Steps, opts.Loop).Run;
+            if (final.Reached && s.Best.Reached && Math.Abs(final.Hours - s.BestScore) < 1e-9)
+                s = s with { Best = final };
+            else (s, alts, policy) = Compare(opts);
         }
         if (compareGear) alts = WithGear(alts, rows);
         bool reached = double.IsFinite(s.BestScore);
@@ -1181,7 +1206,11 @@ internal sealed partial class WorldView
         IActivityPolicy policy, SearchOptions opts, double reviewHours = double.PositiveInfinity) =>
         new(rates, shop, key, goal, policy, new TrackerOptions
         {
-            Search = opts with { Budget = TimeSpan.FromSeconds(2), Fork = opts.Fork with { Cancellation = default } },
+            Search = opts with
+            {
+                Budget = TimeSpan.FromSeconds(2), Fork = opts.Fork with { Cancellation = default },
+                Loop = opts.Loop with { KillSupplies = opts.Loop.KillSupplies is null ? null : new(opts.Luck) },
+            },
             ReviewHours = reviewHours, DriftLogPath = driftLog, Stocked = true,
             Lanes = () => new SaveLanes(new WorldFarmRates(lk, calc), new WorldRanchRates(lk, calc)),
             Fight = new CombatObservations(lk.Data).Rates,

@@ -409,6 +409,8 @@ public sealed record LoopOptions
     public bool CombatSuppliers { get; init; }
     /// <summary>When set, put combat consumables missing from the bank on the shopping list.</summary>
     public FightShopping? FightShopping { get; init; }
+    /// <summary>Check joint stock before starting a fixed kill goal. Absent for replay and unmeasured plans.</summary>
+    public KillSupplies? KillSupplies { get; init; }
     /// <summary>Skills for gear and shop orders, including when ordinary action inputs are free.</summary>
     public IReadOnlyList<string>? EquipmentSuppliers { get; init; }
     internal bool GatherUpgrades => EquipmentSuppliers is not null;

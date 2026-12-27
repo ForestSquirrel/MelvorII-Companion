@@ -2467,7 +2467,7 @@ export interface WorldCombatStock {
   covered: number;
   coveredWithRefills: number;
   prepared: number;
-  items: { item: ObjectRef; equip: boolean; available: number; ready: number; reserve: number; withRefills?: number }[];
+  items: { item: ObjectRef; equip: boolean; available: number; ready: number; reserve: number; withRefills?: number; planStart?: number }[];
   targets: PlanQuantity[];
 }
 

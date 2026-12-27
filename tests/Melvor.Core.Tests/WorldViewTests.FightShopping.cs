@@ -160,4 +160,112 @@ public partial class WorldViewTests
         }
         finally { File.Delete(path); }
     }
+
+    [GameDataFact]
+    public void Kill_shopping_loads_enough_for_the_whole_fight_and_updates_on_each_save()
+    {
+        const string enemy = "MelvorBase:RedSlime";
+        var character = Guid.NewGuid();
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int minute, int arrows, int kills)
+        {
+            var time = DateTime.UnixEpoch.AddYears(55).AddMinutes(minute);
+            var combat = new Dictionary<string, byte[]>
+            {
+                ["Equipment"] = SavedBow(51),
+                ["Player"] = FormatTests.Region(w => { w.Write(4); w.Write(990); }),
+                ["Statistics"] = FormatTests.CombatStatistics(new Dictionary<string, double>(),
+                    new Dictionary<string, IReadOnlyDictionary<string, double>>
+                    {
+                        ["MelvorBase:CombatEnemyKilled"] = new Dictionary<string, double> { [enemy] = kills },
+                    }),
+            };
+            File.WriteAllBytes(path, ListSave(99, new() { [ListArrow] = arrows }, new HashSet<string> { ListArrow },
+                character, time, combat));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 4, 10);
+            var (w, _) = Setup(out _, source: watch);
+            var req = new WorldPlanRequestDto("kills", Enemy: enemy, Kills: 50, Loadout: new("none"),
+                ProtectLocked: true, FightSupplies: false);
+            var plan = Wait(w, w.Start(req));
+            Assert.True(plan.Tracking && plan.Reached, plan.OutOfReach);
+            var check = Assert.IsType<WorldCombatStockDto>(plan.CombatStock);
+            var ammo = Assert.Single(check.Items);
+            Assert.Equal(50, check.Kills);
+            Assert.True(ammo.Ready > ammo.WithRefills && ammo.WithRefills > 51);
+            var order = Assert.Single(plan.Shopping!);
+            Assert.Equal(ListArrow, order.Item.Id);
+            Assert.Equal(ammo.Ready - 51, order.Quantity);
+            Assert.Equal(order.Quantity, plan.Stretches.First().Outside!.Quantity);
+            Assert.Equal(order, Assert.Single(w.Track().Shopping!));
+            Assert.Equal(51, ammo.PlanStart);
+            Assert.Equal(ammo.Ready, ammo.Available);
+            Assert.True(check.Covered >= check.Samples * check.Chance);
+            Assert.Empty(check.Targets);
+
+            Load(1, 14, 10);
+            var partial = GroupReport(w, 1);
+            Assert.Equal(4, partial.ReservedBank![ListArrow]);
+            Assert.Equal(order.Quantity - 10, Assert.Single(partial.Shopping!).Quantity);
+            Load(2, 4, 20);
+            var fewer = GroupReport(w, 2);
+            Assert.Equal(10, fewer.KillsDone);
+            Assert.Equal("get", fewer.CombatStep!.Kind);
+            Assert.Null(fewer.CombatStock);
+            double missing = Assert.Single(fewer.Shopping!).Quantity;
+            Assert.InRange(missing, 1, order.Quantity - 1);
+            Load(3, 200, 20);
+            var stocked = GroupReport(w, 3);
+            Assert.Null(stocked.Shopping);
+            Assert.Equal("run", stocked.CombatStep!.Kind);
+            Assert.Equal(40, stocked.CombatStock!.Kills);
+            var ready = Assert.Single(stocked.CombatStock.Items);
+            Assert.Null(ready.PlanStart);
+            Assert.Equal(247, ready.Available);
+            Assert.Equal(ready.Ready - 51, missing);
+            Load(4, 4, 60);
+            var done = GroupReport(w, 4);
+            Assert.Equal("complete", done.Status);
+            Assert.Null(done.Shopping);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public void Kill_shopping_checks_the_winner_even_when_the_bank_covers_mean_spending()
+    {
+        const int equipped = 95;
+        var save = ListSave(99, combat: new Dictionary<string, byte[]>
+        {
+            ["Equipment"] = SavedBow(equipped),
+            ["Player"] = FormatTests.Region(p => { p.Write(4); p.Write(990); }),
+        });
+        using var watch = SyntheticPlanner(out _, save);
+        var (w, _) = Setup(out _, source: watch);
+        var req = new WorldPlanRequestDto("kills", Enemies: ["MelvorBase:RedSlime", "MelvorBase:RainbowSlime"],
+            Count: 50, Loadout: new("none"), FightSupplies: false);
+        var plan = Wait(w, w.Start(req));
+        Assert.True(plan.Tracking && plan.Reached, plan.OutOfReach);
+        var fight = Assert.Single(plan.Stretches, s => s.Fight is not null).Fight!;
+        double spent = Assert.Single(fight.Supplies, line => line.Item.Id == ListArrow).Quantity;
+        var practical = Assert.Single(plan.CombatStock!.Items);
+        Assert.True(spent < equipped && equipped < practical.Ready);
+        Assert.Equal(practical.Ready - equipped, Assert.Single(plan.Shopping!).Quantity);
+        var safer = Wait(w, w.Start(req with { Luck = "VerySafe" }));
+        var ammo = Assert.Single(safer.CombatStock!.Items);
+        Assert.True(ammo.Ready > practical.Ready);
+        Assert.Equal(ammo.Ready - equipped, Assert.Single(safer.Shopping!).Quantity);
+        Assert.Equal(safer.Shopping, w.Track().Shopping);
+        Assert.Equal(plan.BestHours, safer.BestHours);
+        var exempt = Wait(w, w.Start(req with { Whitelist = [ListArrow] }));
+        Assert.True(exempt.Reached, exempt.OutOfReach);
+        Assert.Null(exempt.Shopping);
+        Assert.Null(exempt.CombatStock);
+    }
 }

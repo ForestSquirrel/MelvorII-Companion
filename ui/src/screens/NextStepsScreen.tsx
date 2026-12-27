@@ -313,6 +313,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const searchGear = searchLoot || laterFights || searchTraining || mode === "slayer" || mode === "kills" || mode === "task"
     || (mode === "advance" && goals?.some((g) => skills.value?.some((s) => s.key === g.skill && s.combat)))
     || (mode === "skilltask" && skillTask?.combat && !skillTask.combatItem && !skillTask.equipItem);
+  const supplyChance = !free && (
+    (mode === "kills" && !extra && primary.measure === "kills") ||
+    (mode === "task" && !extra && task?.measure === "kills" && !task.dungeon) ||
+    (canList && then.some(g => g.mode === "kills" && g.measure === "kills")));
+  const luckLabel = timedBoss ? "Boss kill chance" : mode === "skilltask" && skillGroup === "pets" ? "Pet chance"
+    : supplyChance ? (canList && then.length ? "Time and supply targets" : "Supply coverage") : "Times quoted";
   const showSupplies = chooseSources && !free && !!(offerLoot || training || searchGear);
   const usesSupplies = (kind: typeof mode, key?: string) => kind !== "note" && kind !== "sell" && (combatSuppliers
     || kind === "kills" || kind === "drops" || (kind === "goal" && !!key && !!combatSkill(key)));
@@ -463,9 +469,9 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
+        {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || supplyChance || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
           <label className="field field--inline" data-help="next.luck">
-            <span className="field-label">{timedBoss ? "Boss kill chance" : mode === "skilltask" && skillGroup === "pets" ? "Pet chance" : "Times quoted"}</span>
+            <span className="field-label">{luckLabel}</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
               {LUCK_LEVELS.map((l) => (
                 <option key={l.value} value={l.value}>
@@ -1006,7 +1012,9 @@ function CombatSupplies({ stock, onItems }: { stock: WorldCombatStock; onItems: 
       {stock.items.map(x => (
         <div key={x.item.id}>
           <strong>{x.equip ? "Equip" : "Have"} {x.ready.toLocaleString()} × {x.item.name}</strong>
-          {" "}{x.available.toLocaleString()} available at the start
+          {x.planStart != null
+            ? ` · ${x.planStart.toLocaleString()} usable before the plan, ${x.available.toLocaleString()} expected at fight start`
+            : ` · ${x.available.toLocaleString()} available at fight start`}
           {short && x.ready > x.available && <span className="next-out"> · {(x.ready - x.available).toLocaleString()} short</span>}
           {x.reserve > 0 && ` · includes ${x.reserve.toLocaleString()} to keep bonuses active`}
           {x.withRefills != null && <div>Or equip {x.withRefills.toLocaleString()} and reload from drops during the fight.</div>}

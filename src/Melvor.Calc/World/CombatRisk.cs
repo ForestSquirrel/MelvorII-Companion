@@ -5,12 +5,14 @@ namespace Melvor.Calc.World;
 /// <summary>One replay stops on its exact kill count or immediately after the final allowed tick.</summary>
 internal readonly record struct CombatWindow(long Ticks, long? Kills)
 {
-    internal static CombatWindow? For(WorldStretch s)
+    internal static CombatWindow? For(WorldStretch s) => For(s.Hours, s.CountKills ? s.Actions : null);
+
+    internal static CombatWindow? For(double hours, double? actions)
     {
-        double ticks = Math.Floor(s.Hours * CombatEngine.TicksPerHour + 1e-8);
+        double ticks = Math.Floor(hours * CombatEngine.TicksPerHour + 1e-8);
         if (!double.IsFinite(ticks) || ticks >= long.MaxValue || ticks < 0) return null;
-        long? kills = s.CountKills && s.Actions >= 1 - 1e-8 && s.Actions <= int.MaxValue &&
-            Math.Abs(s.Actions - Math.Round(s.Actions)) < 1e-8 ? (long)Math.Round(s.Actions) : null;
+        long? kills = actions is { } n && n >= 1 - 1e-8 && n <= int.MaxValue &&
+            Math.Abs(n - Math.Round(n)) < 1e-8 ? (long)Math.Round(n) : null;
         return new((long)ticks, kills);
     }
 }
