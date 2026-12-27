@@ -315,13 +315,8 @@ internal sealed partial class WorldView
     {
         var world = calc.Snapshot(read ?? Current).ReserveStock(protectLocked, keep);
         var bank = world.Bank;
-        foreach (var (_, belt) in world.Toolbelts)
-            foreach (var (_, slot) in belt)
-                if (slot.Quantity > 0 && PlannerView.Consumable(lk, slot.Item))
-                    bank = bank.SetItem(slot.Item, new Flow((bank.TryGetValue(slot.Item, out var f) ? f.Value : 0) + slot.Quantity));
-        foreach (var slot in world.Worn.Values)
-            if (slot is { Item: { } id, IsOccupied: false, Quantity: > 0 } && WorldSims.WornConsumable(lk.Data, id))
-                bank = bank.SetItem(id, new Flow(bank.GetValueOrDefault(id).Value + slot.Quantity));
+        foreach (var (id, quantity) in WorldSims.EquippedSupplies(lk.Data, world))
+            bank = bank.SetItem(id, new Flow(bank.GetValueOrDefault(id).Value + quantity));
         return world with { Bank = bank };
     }
 
@@ -1308,6 +1303,12 @@ internal sealed partial class WorldView
                         int saves = t.Status.Saves + 1;
                         if (t is Paused { Pending: null } note)
                             status = PausedStatus(note, full, saves, complete: false);
+                        else if (t is Selling { List: { } list })
+                        {
+                            if (list.Sold(full, list.Index) >= list.Parts[list.Index].Production!.Target)
+                                next = NextGoal(t, save, full, saves, [], null);
+                            if (next is null) status = SaleStatus(list, full, saves);
+                        }
                         else if (t.List?.SkipSupplies(full) is { } resume)
                         {
                             next = NextGoal(t, save, full, saves, [], resume);

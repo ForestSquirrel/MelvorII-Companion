@@ -35,7 +35,7 @@ internal sealed partial class WorldView
 {
     // Previewing later goals must never publish an intermediate tracker. Keep
     // only the first unfinished path for adoption after the search succeeds.
-    private sealed record PlannedGoal(WorldPlanResultDto Result, GoalPath? Path = null);
+    private sealed record PlannedGoal(WorldPlanResultDto Result, GoalPath? Path = null, WorldSnapshot? SaleEnd = null);
 
     private sealed record GoalPath(WorldSnapshot Start, WorldPlanRates Rates, IUpgradeSource Shop, string Key,
         WorldGoal Goal, int? Target, IActivityPolicy Policy, SearchOptions Options, SearchResult Search,
@@ -66,7 +66,8 @@ internal sealed partial class WorldView
     }
 
     private sealed record GoalList(WorldPlanRequestDto Request, IReadOnlyList<WorldPartDto> Parts,
-        int Index, bool Legacy, int Drift = 0, IReadOnlyDictionary<int, double>? Skipped = null)
+        int Index, bool Legacy, IReadOnlyDictionary<int, double> SaleStart,
+        int Drift = 0, IReadOnlyDictionary<int, double>? Skipped = null)
     {
         private int SharedCount { get; } = Parts.TakeWhile(p => p.SharedFor is not null).Count();
 
@@ -74,8 +75,29 @@ internal sealed partial class WorldView
             ? $"Planned shared step {Index + 1} of {SharedCount} from this save."
             : $"Planned goal {Index + 1 - SharedCount} of {Parts.Count - SharedCount} from this save.";
 
-        // Only absolute targets can be met before their turn. Actions, fights
-        // and new finds get a fresh counter on the save that starts the goal.
+        public int Sold(WorldSnapshot w, int index)
+        {
+            var entry = Request.Sequence![index];
+            return (int)Math.Clamp(BankSale.Sold(w, entry.Item!) - SaleStart[index], 0, entry.Quantity!.Value);
+        }
+
+        public IEnumerable<WorldSequenceGoalDto> Following(WorldSnapshot w)
+        {
+            for (int i = Index + 1; i < Parts.Count; i++)
+            {
+                var step = Request.Sequence![i];
+                if (step.Mode == "sell")
+                {
+                    int remaining = step.Quantity!.Value - Sold(w, i);
+                    if (remaining == 0) continue;
+                    step = step with { Quantity = remaining };
+                }
+                yield return step;
+            }
+        }
+
+        // Absolute targets and sales can be met before their turn. Actions,
+        // fights and new finds start counting on the first save of the goal.
         public int Next(WorldSnapshot w) => FirstUnmet(w, Index + 1);
 
         private int FirstUnmet(WorldSnapshot w, int start)
@@ -86,7 +108,11 @@ internal sealed partial class WorldView
                 if (part.Note is not null || part.Combat is not null || part.Quantity is not null) return i;
                 if (part.Production is { } work)
                 {
-                    if (work.Technique is { } technique)
+                    if (work.Sale is not null)
+                    {
+                        if (Sold(w, i) < work.Target) return i;
+                    }
+                    else if (work.Technique is { } technique)
                     {
                         if (Value(w.Techniques, technique.Id) < work.Target) return i;
                     }
@@ -138,6 +164,7 @@ internal sealed partial class WorldView
                     if (Skipped is not null && Skipped.TryGetValue(i, out var saved))
                         return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, work with { Done = saved }, part.SharedFor, true);
                     double done = complete || i < Index ? work.Target
+                        : work.Sale is not null ? Sold(w, i)
                         : work.Item is not null && !work.FromScratch ? Math.Min(work.Target, w.OwnedStock(work.Item)) : 0;
                     var progress = i == Index && active is not null ? active : work with { Done = done };
                     return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, progress, part.SharedFor);
@@ -197,6 +224,12 @@ internal sealed partial class WorldView
                 throw new InvalidOperationException("Choose an enemy goal to set combat restrictions.");
             switch (goal)
             {
+                case { Mode: "sell", Skill: null, TargetLevel: null, Rows: null, Count: null, FromScratch: false,
+                    Technique: null, FightSupplies: null, Hunting: null }:
+                    ValidateProduction(goal.Request(request), true);
+                    break;
+                case { Mode: "sell" }:
+                    throw new InvalidOperationException("Choose only the bank item and quantity to sell.");
                 case { Mode: "kills", Skill: null, TargetLevel: null, Item: null, Quantity: null,
                     Rows: null, FromScratch: false, Technique: null }:
                     EnemyTarget(lk.Data, goal.Request(request));
@@ -220,7 +253,7 @@ internal sealed partial class WorldView
                     ValidateProduction(goal.Request(request), goal.Mode == "item");
                     break;
                 default:
-                    throw new InvalidOperationException($"Choose a checklist line, fight, combat drop, item, activity, Agility technique or skill level from 1 to {Planner.LevelCap}.");
+                    throw new InvalidOperationException($"Choose a checklist line, sale, fight, combat drop, item, activity, Agility technique or skill level from 1 to {Planner.LevelCap}.");
             }
         }
         var req = request with { Mode = "sequence", Then = null, Sequence = goals, Rows = null, FromScratch = false, FastestXp = false, TrainWith = null, TrainAt = null, Hunting = null, Farming = null };
@@ -240,6 +273,7 @@ internal sealed partial class WorldView
         IEnumerable<WorldSequenceGoalDto> following, IReadOnlyDictionary<string, Flow>? held = null)
     {
         if (req.Technique is not null && CompletedTechnique(w, req) is { } done) return new(done);
+        if (req.Mode == "sell") return SalePreview(w, req, 0, cancel);
         bool item = req.Mode == "item";
         if (item && !req.FromScratch && w.OwnedStock(req.Item!) >= req.Quantity!.Value)
             return new(NoItemRun(w, req, true, [], "You already have enough."));
@@ -283,10 +317,16 @@ internal sealed partial class WorldView
         {
             var orders = demand.Orders();
             if (!original.Reached || orders.Count == 0)
-                merge = new(false, original.BestHours, null, !original.Reached
-                    ? "Resolve the blocked goal before grouping supplies."
-                    : goals.Any(g => g.Mode == "note") ? "No shared ingredients are needed before the first checklist line."
-                    : "The goals have no ingredients to make together.");
+            {
+                string reason = goals.FirstOrDefault(g => g.Mode is "sell" or "note")?.Mode switch
+                {
+                    _ when !original.Reached => "Resolve the blocked goal before grouping supplies.",
+                    "sell" => "No shared ingredients are needed before the first sale.",
+                    "note" => "No shared ingredients are needed before the first checklist line.",
+                    _ => "The goals have no ingredients to make together.",
+                };
+                merge = new(false, original.BestHours, null, reason);
+            }
             else
             {
                 // Stockpiling a crafted ingredient can unlock an upgrade
@@ -317,9 +357,12 @@ internal sealed partial class WorldView
         // A later estimate-only fight cannot supply a save counter on handoff.
         // Leave the existing tracker in place for the whole preview.
         bool trackable = chosen.List.Parts.All(p => p.Combat?.TrackingNote is null);
-        bool tracking = trackable && chosen.Active is { } active && (chosen.List.Parts[chosen.List.Index].Note is not null
-            ? InstallTracking(StartNote(save, w, chosen.List, Reserved(w), 0), save, cancel)
-            : Activate(save, active, cancel, chosen.List).Tracking);
+        bool tracking = trackable && chosen.Active is { } active && (chosen.List.Parts[chosen.List.Index] switch
+        {
+            { Note: not null } => InstallTracking(StartNote(save, w, chosen.List, Reserved(w), 0), save, cancel),
+            { Production.Sale: not null, Reached: true } => InstallTracking(StartSale(save, w, chosen.List, Reserved(w), 0, cancel), save, cancel),
+            _ => Activate(save, active, cancel, chosen.List).Tracking,
+        });
         return chosen.Result with { Tracking = tracking, Rollouts = rollouts, Merge = merge };
     }
 
@@ -340,6 +383,7 @@ internal sealed partial class WorldView
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel)
     {
         var parts = new List<WorldPartDto>();
+        var saleStarts = SaleStarts(w, goals);
         var stretches = new List<WorldStretchDto>();
         var passive = new List<WorldPassiveDto>();
         var why = new List<WorldChoiceDto>();
@@ -385,7 +429,7 @@ internal sealed partial class WorldView
             if (r.Passive is not null)
                 passive.AddRange(r.Passive.Select(p => p with { GoalNumber = i + 1, FirstHours = p.FirstHours + timelineAt }));
             first ??= r;
-            if (active is null && (plan.Path is not null || !r.Reached))
+            if (active is null && (plan.Path is not null || plan.SaleEnd is not null || !r.Reached))
             {
                 index = i;
                 active = plan;
@@ -411,6 +455,13 @@ internal sealed partial class WorldView
             if (!r.Reached)
             {
                 blocked = $"Goal {i + 1} ({name}) — {r.OutOfReach ?? "no route found"}";
+                continue;
+            }
+            if (plan.SaleEnd is { } sold)
+            {
+                // Later ingredients may be paid for by this sale. Do not move them ahead of it.
+                demand = null;
+                w = sold;
                 continue;
             }
             if (plan.Path is not { } path) continue;
@@ -454,12 +505,18 @@ internal sealed partial class WorldView
             LootForecast = loot, Parts = parts, Shopping = Shopping(parts), Gold = WorldGoldDto.Combine(parts),
             Passive = passive.Count > 0 ? passive : null,
         };
-        return new(result, active, new(req, parts, index, legacy), conflict);
+        return new(result, active, new(req, parts, index, legacy, saleStarts), conflict);
     }
 
     private WorldPartDto NotRun(WorldPlanRequestDto req, WorldSnapshot world, double at)
     {
         const string reason = "An earlier goal is out of reach.";
+        if (req.Mode == "sell")
+        {
+            var item = lk.Ref("Item", req.Item!);
+            return new("sell", item.Name, item.Icon, 0, 0, at, null, null, false, reason,
+                new(item.Name, req.Quantity!.Value, 0, false, Item: item.Id, Sale: new(0, 0, false)));
+        }
         if (req.Mode == "kills")
         {
             var fight = new WorldGoal.Combat(EnemyTarget(lk.Data, req));
@@ -512,10 +569,11 @@ internal sealed partial class WorldView
         if (i == list.Parts.Count) return null;
         var current = list with { Index = i, Drift = list.Drift + (previous is Tracked t ? t.Tracker.Drift.Count : 0) };
         if (list.Parts[i].Note is not null) return StartNote(save, w, current, previous.Reserve, saves);
+        if (list.Parts[i].Production?.Sale is not null) return StartSale(save, w, current, previous.Reserve, saves, cancel);
         var step = list.Request.Sequence![i].Request(list.Request);
         if (!retry) found = 0;
         if (found > 0) step = step with { Quantity = step.Quantity - checked((int)found) };
-        var plan = PlanPart(save, w, step, _ => { }, cancel, list.Request.Sequence.Skip(i + 1), retry ? previous.SetAside : null);
+        var plan = PlanPart(save, w, step, _ => { }, cancel, current.Following(w), retry ? previous.SetAside : null);
         if (plan.Path is not { } p || step.Mode == "item" && !plan.Result.Reached)
         {
             var item = new ProductGoal(step.Item!, list.Parts[i].Production!.Target, step.FromScratch);

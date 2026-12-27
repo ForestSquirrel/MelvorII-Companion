@@ -63,7 +63,8 @@ public class FormatTests
         IReadOnlyDictionary<string, string[]>? triggered = null, Guid? character = null, DateTime? timestamp = null,
         IReadOnlyDictionary<string, (string Component, byte[] Bytes)>? extra = null,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, byte[]>>? components = null,
-        IReadOnlySet<string>? locked = null, IReadOnlyDictionary<string, double>? found = null)
+        IReadOnlySet<string>? locked = null, IReadOnlyDictionary<string, double>? found = null,
+        IReadOnlyDictionary<string, double>? sold = null)
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -101,7 +102,8 @@ public class FormatTests
         }
         byte[] bankEntity = Region(w =>
         {
-            w.Write(1 + (opened is null && found is null ? 0 : 1) + (wallet is null ? 0 : 1));
+            bool stats = opened is not null || found is not null || sold is not null;
+            w.Write(1 + (stats ? 1 : 0) + (wallet is null ? 0 : 1));
             w.Write("Inventory"); w.Write(inventory.Length); w.Write(inventory);
             if (wallet is not null)
             {
@@ -112,11 +114,12 @@ public class FormatTests
                 });
                 w.Write("Wallet"); w.Write(currencies.Length); w.Write(currencies);
             }
-            if (opened is not null || found is not null)
+            if (stats)
             {
                 var bankStats = new Dictionary<string, IReadOnlyDictionary<string, double>>();
                 if (opened is not null) bankStats["MelvorBase:BankItemOpened"] = opened;
                 if (found is not null) bankStats["MelvorBase:BankItemFound"] = found;
+                if (sold is not null) bankStats["MelvorBase:BankItemSold"] = sold;
                 WriteItems(w, KeyedStatistics(bankStats));
             }
         });

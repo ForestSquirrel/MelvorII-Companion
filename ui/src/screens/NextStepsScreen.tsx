@@ -135,7 +135,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
 }) {
   const [luck, setLuck] = useLuck();
   const skills = useFetch(hostConnected ? api.worldSkills : null, "world-skills");
-  const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence"> | "note">(initialTask?.mode ?? "goal");
+  const [mode, setMode] = useState<Exclude<WorldPlanRequest["mode"], "sequence"> | "note" | "sell">(initialTask?.mode ?? "goal");
   const [note, setNote] = useState("");
   const tab = mode === "skilltask" ? "task" : mode;
   const enemies = useFetch(hostConnected ? api.enemies : null, "enemies");
@@ -202,7 +202,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const [product, setProduct] = useState<ItemChoice>({ quantity: 100 });
   const askCard = useRef<HTMLElement>(null);
   const [technique, setTechnique] = useState<TechniqueChoice>();
-  const invalidProduct = mode === "item" && (!product.item || !product.quantity || !validCount(product.quantity));
+  const invalidProduct = (mode === "item" || mode === "sell") && (!product.item || !product.quantity || !validCount(product.quantity));
   const invalidAction = mode === "actions" && (!activity.rows.length || !activity.count || !validCount(activity.count));
   const [fight, setFight] = useState(false);
   const [fightSupplies, setFightSupplies] = useState(true);
@@ -232,11 +232,12 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const [queue, setQueue] = useState<QueuedGoal[]>([]);
   const [mergeShared, setMergeShared] = useState(false);
   const activityGoal = mode === "actions" || mode === "technique";
-  const canList = mode === "goal" || activityGoal || mode === "item" || mode === "note" || mode === "drops" || (mode === "kills" && !extra);
+  const canList = mode === "goal" || activityGoal || mode === "item" || mode === "sell" || mode === "note" || mode === "drops" || (mode === "kills" && !extra);
   const showHunting = canHunt(mode, mode === "actions" ? activity.skill : skill, free);
   const selectedTechnique = techniqueGoal(technique, scratch && !free);
   const then = canList ? queue.map(({ step }) => (step.mode === "actions" || step.mode === "technique") && free ? { ...step, fromScratch: false } : step) : [];
   const onlyNotes = mode === "note" && then.every(g => g.mode === "note");
+  const manualOnly = (mode === "sell" || mode === "note") && then.every(g => g.mode === "sell" || g.mode === "note");
   const firstLevels = [skill, ...trainingChoice.trainWith ?? []];
   const levels = [...(mode === "goal" ? firstLevels : []), ...then.flatMap(g => g.mode === "goal" ? [g.skill, ...g.trainWith ?? []] : [])];
   const laterItems = then.flatMap(g => g.mode === "item" ? [g.item] : []);
@@ -262,15 +263,15 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const passiveTraining = mode === "skilltask" && !!skillTask?.passiveTraining;
   const savedSetup = ranchTask || passiveTraining;
   const chooseBank = !nodeTask && !observationTask && !onlyNotes;
-  const chooseSources = chooseBank && !savedSetup;
+  const chooseSources = chooseBank && !savedSetup && !manualOnly;
   const invalidReserve = chooseBank && Object.values(keep).some((n) => !validCount(n));
   const sourceList = canList && (then.length > 0 || !!firstSources.sources);
   const sourceSkill = (key?: string) => skills.value?.find(s => s.key === key)?.name;
   const sourceGoals: GoalSourceChoice[] = sourceList ? [
-    ...(mode === "note" ? [] : [{ ...firstSources, id: "first", number: 1, target: mode === "item" ? product.item : undefined,
+    ...(mode === "note" || mode === "sell" ? [] : [{ ...firstSources, id: "first", number: 1, target: mode === "item" ? product.item : undefined,
       drop: mode === "drops" ? item : undefined,
       name: mode === "kills" ? "Fight" : sourceSkill(mode === "actions" ? activity.skill : mode === "technique" ? "agility" : skill) }]),
-    ...then.flatMap((g, i) => g.mode === "note" ? [] : [{
+    ...then.flatMap((g, i) => g.mode === "note" || g.mode === "sell" ? [] : [{
       id: queue[i].id, number: i + 2, target: g.mode === "item" ? g.item : undefined, drop: g.mode === "drops" ? g.item : undefined,
       name: g.mode === "goal" ? sourceSkill(g.skill) : queue[i].names[0], sources: g.sources, farming: g.farming,
     }]),
@@ -313,7 +314,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     || (mode === "advance" && goals?.some((g) => skills.value?.some((s) => s.key === g.skill && s.combat)))
     || (mode === "skilltask" && skillTask?.combat && !skillTask.combatItem && !skillTask.equipItem);
   const showSupplies = chooseSources && !free && !!(offerLoot || training || searchGear);
-  const usesSupplies = (kind: typeof mode, key?: string) => kind !== "note" && (combatSuppliers
+  const usesSupplies = (kind: typeof mode, key?: string) => kind !== "note" && kind !== "sell" && (combatSuppliers
     || kind === "kills" || kind === "drops" || (kind === "goal" && !!key && !!combatSkill(key)));
   const overrideFirst = showSupplies && then.length && usesSupplies(mode, skill) ? firstSupplies : undefined;
   const overrideLater = (g: WorldSequenceGoal) => showSupplies && usesSupplies(g.mode, g.mode === "goal" ? g.skill : undefined);
@@ -353,10 +354,14 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     switch (mode) {
       case "note":
         if (!note.trim()) return;
-        req = { mode: "sequence", sequence: [{ mode, text: note.trim() }, ...then], ...(onlyNotes ? { protectLocked } : options) };
+        req = { mode: "sequence", sequence: [{ mode, text: note.trim() }, ...then], ...(onlyNotes ? { protectLocked } : manualOnly ? stock : options) };
+        break;
+      case "sell":
+        if (invalidProduct || !product.item || !product.quantity) return;
+        req = { mode: "sequence", sequence: [{ mode, item: product.item, quantity: product.quantity }, ...then], ...(manualOnly ? stock : options) };
         break;
       case "goal": case "item": case "actions": case "technique": {
-        let first: Exclude<WorldSequenceGoal, { mode: "note" | "kills" | "drops" }>;
+        let first: Exclude<WorldSequenceGoal, { mode: "note" | "sell" | "kills" | "drops" }>;
         if (mode === "goal") {
           if (invalidTraining) return;
           first = { mode, skill, targetLevel: goalLevel, rows: trainingChoice.rows, fromScratch: trainingChoice.fromScratch,
@@ -406,7 +411,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     }
     if (req.sequence) {
       req.sequence = req.sequence.map((g, i) => ({
-        ...g, ...(!i && g.mode !== "note" ? firstSources : {}), fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
+        ...g, ...(!i && g.mode !== "note" && g.mode !== "sell" ? firstSources : {}), fightSupplies: !i ? overrideFirst : overrideLater(g) ? g.fightSupplies : undefined,
       }));
     }
     setRerun(undefined);
@@ -458,7 +463,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || mode === "goal" || mode === "item" || (mode === "note" && !onlyNotes) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
+        {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
           <label className="field field--inline" data-help="next.luck">
             <span className="field-label">{timedBoss ? "Boss kill chance" : mode === "skilltask" && skillGroup === "pets" ? "Pet chance" : "Times quoted"}</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
@@ -484,6 +489,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
               [
                 ["goal", "Reach a level"],
                 ["item", "Get an item"],
+                ["sell", "Sell an item"],
                 ["actions", "Do an action"],
                 ["technique", "Agility technique"],
                 ["note", "Checklist line"],
@@ -565,8 +571,8 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
               </label>
               {skills.value && <TrainingInputs skill={skill} skills={skills.value} saveReadAt={saveReadAt} value={trainingChoice} onChange={setTrainingChoice} spot={initialTraining} />}
             </>
-          ) : mode === "item" ? (
-            <ItemInputs value={product} onChange={setProduct} scratch={scratch} />
+          ) : mode === "item" || mode === "sell" ? (
+            <ItemInputs value={product} onChange={setProduct} scratch={scratch} sale={mode === "sell"} />
           ) : mode === "technique" ? (
             <TechniqueInputs value={technique} onChange={setTechnique} saveReadAt={saveReadAt} />
           ) : mode === "actions" ? (
@@ -637,7 +643,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
               Inputs are free
             </label>
           )}
-          {chooseBank && (
+          {chooseBank && !manualOnly && (
             <label className="toggle" data-help="next.protectLocked">
               <input type="checkbox" checked={protectLocked} onChange={(e) => setProtectLocked(e.target.checked)} />
               Protect locked bank stock
@@ -734,7 +740,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
             supplies={showSupplies ? { plan: fightSupplies, applies: overrideLater } : undefined}
             enemies={picker.enemies} initialStances={wantsFight ? picker.stances : undefined} drops={drops.value ?? []} free={free} saveReadAt={saveReadAt} />
         ) : null}
-        {!!then.length && !free && !onlyNotes && (
+        {!!then.length && !free && !manualOnly && (
           <label className="toggle" data-help="next.mergeShared">
             <input type="checkbox" checked={mergeShared} onChange={(e) => setMergeShared(e.target.checked)} />
             Make shared supplies first when it’s as fast or faster
@@ -1140,6 +1146,8 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
   const [name, setName] = useState(since?.name ?? "");
   const goal = result.mode !== "advance";
   const onlyNotes = result.parts?.every(p => p.note);
+  const manualOnly = result.parts?.every(p => p.note || p.production?.sale);
+  const sales = result.parts?.filter(p => p.production?.sale) ?? [];
   const shared = result.parts?.filter(p => p.sharedFor).length ?? 0;
   const skillTask = result.production?.guild;
   const suppliedEarly = request.gatherPlanting && request.mode === "item" && request.item && result.reached &&
@@ -1322,7 +1330,9 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                   groupTitle(p.levelChoice, p.targetLevel) ?? <>{p.skillName} {p.fromLevel >= p.targetLevel ? formatLevel(p.targetLevel) : formatLevelRange(p.fromLevel, p.targetLevel)}{levelSuffix(p.levelChoice)}</>}
                 {p.production?.fromScratch && !p.production.item && " · from scratch"} ·{" "}
                 {p.reached
-                  ? p.note ? "manual checklist line" : p.hours === 0
+                  ? p.note ? "manual checklist line"
+                    : p.production?.sale && p.gold ? `${formatNumber(p.production.sale.unitGp)} GP each · ${formatNumber(p.gold.earned)} GP total`
+                    : p.hours === 0
                     ? p.shopping?.length ? "get separately" : result.stretches.some(s => s.goalNumber === i + 1) ? "ready now" : "already there"
                     : `${hrs(p.hours ?? undefined)} from ${hrs(p.startHours)}`
                   : `out of reach (${p.outOfReach ?? "nothing gets there"})`}
@@ -1412,6 +1422,14 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
         <div className="planner-kpis" data-help="next.kpis">
           {onlyNotes ? (
             <Kpi k="Checklist" v={String(result.parts!.length)} sub="Mark each line done in Following" />
+          ) : manualOnly ? (
+            <>
+              <Kpi k="Bank sales" v={formatNumber(sales.length)}
+                sub={result.reached ? "Sell by hand in the game" : "Check the blocked step"} />
+              <Kpi k="Sale proceeds" v={result.reached && result.gold ? `${formatNumber(result.gold.earned)} GP` : "—"}
+                sub={sales.length === 1 && sales[0].production?.sale
+                  ? `${formatNumber(sales[0].production.sale.available)} available to sell` : "Across the list"} />
+            </>
           ) : passiveXp ? (
             <>
               <Kpi k={result.reached ? pet ? "Time for XP" : "Time to goal" : "Time covered"} v={hrs(passiveXp.hours)}
@@ -1477,7 +1495,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
               <Kpi k={battleGoals ? "Default plan" : "Today's pick"} v={hrs(result.baselineHours)} sub={result.savedHours > 1 / 120 ? `${hrs(result.savedHours)} less` : "the same"} />
             </>
           )}
-          {!onlyNotes && !pet && !slayer && !study && !journal && !skillTask?.ranchTask && !skillTask?.passiveTraining && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
+          {!manualOnly && !pet && !slayer && !study && !journal && !skillTask?.ranchTask && !skillTask?.passiveTraining && <Kpi k="Search" v={`${(result.searchMs / 1000).toFixed(1)} s`} sub={`${formatNumber(result.rollouts)} ${result.rollouts === 1 ? "plan" : "plans"} tried`} />}
         </div>
         {pet && slayer && slayer.samples > 1 && slayer.reachedChance != null && (
           <div className="next-confidence">
@@ -1530,7 +1548,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
         )}
         <EnemySearchHint combat={result.combat} />
         {result.reached && result.combat?.trackingNote && <p className="planner-hint">{result.combat.trackingNote}</p>}
-        {!onlyNotes && result.confidence && !combat && ((!loot && !training) || result.confidence.forked) ? (
+        {!manualOnly && result.confidence && !combat && ((!loot && !training) || result.confidence.forked) ? (
           <div className="next-confidence" data-help="next.confidence">
             {result.confidence.forked ? (
               <>
@@ -1610,6 +1628,8 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                       <div className="planner-hint" data-help="next.parts">{orderLabel(s.goalNumber, shared)}</div>
                     )}
                     {s.kind === "equip" ? <strong data-help="next.equipment">{s.name}</strong>
+                      : s.kind === "manual" && s.goalNumber && result.parts?.[s.goalNumber - 1]?.production?.sale
+                        ? <strong data-help="next.sale">{s.name} · in the bank</strong>
                       : s.kind === "manual" ? <strong data-help="next.passive">{s.name} · by hand</strong>
                       : s.kind === "wait" ? <span data-help="next.passive">{s.name}</span>
                       : skillTask?.nodeTask && s.kind === "get" ? <strong data-help="next.astrologyNodes">{s.name?.replace(/^unlock /, "Unlock ")}</strong>
@@ -1804,8 +1824,10 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
         ? `${track.skillName} · ${formatNumber(track.dropsDone ?? 0)} / ${formatNumber(track.targetDrops)} collected in combat`
         : groupTitle(track.levelChoice, track.targetLevel) ?? `${track.skillName} to ${formatLevel(track.referenceLevel ?? track.targetLevel)}${levelSuffix(track.levelChoice)}`;
   const waiting = track.status === "needs assignments";
-  const needsSource = track.status === "waiting for source";
+  const needsSource = track.status === "waiting for source" || track.status === "waiting for sale";
   const status = track.noteId ? "Waiting for you to mark this line done"
+    : track.status === "ready to sell" ? "Waiting for the game to record this sale"
+    : track.status === "waiting for sale" ? "Checking bank stock and locks on each save"
     : track.status === "ready to equip" ? "Waiting for the Guild to record the equip action"
     : track.status === "ready to set up" ? "Ready for the next purchase"
     : track.status === "check the herd" ? "Check the herd and supplies"
@@ -1861,7 +1883,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
                   {g.combat ? units[g.combat.measure] : "collected in combat"}
                   {complete || i + 1 < list.position ? " · reached" : active ? " · now" : ""}
                 </> : g.note ? <>{g.note}{complete || i + 1 < list.position ? " · done" : active ? " · now" : ""}</> : g.production ? <>
-                  {productTitle(g.production, active || !!g.production.technique)}
+                  {productTitle(g.production, active || !!g.production.technique || (!!g.production.sale && g.production.done > 0))}
                   {g.skipped ? " · no longer needed" : complete || i + 1 < list.position ? " · reached" : active ? " · now" : ""}
                 </> : g.levelChoice?.group ? <>
                   {groupTitle(g.levelChoice, g.targetLevel)}{g.level >= g.targetLevel ? " · reached" : active ? " · now" : ""}
@@ -1932,7 +1954,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
             </li>
           ))}
         </ul>
-      ) : track.saves > 0 && !track.noteId && !needsSource && !track.switched ? (
+      ) : track.saves > 0 && !track.noteId && !needsSource && !work?.sale && !track.switched ? (
         <p className="planner-hint">The last save matched the plan.</p>
       ) : null}
       {track.why && !needsSource ? <p className="planner-hint">{track.switched ? "Changed course: " : "Kept the plan: "}{track.why}</p> : null}

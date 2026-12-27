@@ -69,6 +69,8 @@ public sealed record WorldSnapshot
     public ImmutableSortedDictionary<string, Flow> Bank { get; init; } = Empty<Flow>();
     /// <summary>Positive locked quantities on the save. The game still allows using them for ordinary activities.</summary>
     public ImmutableSortedDictionary<string, long> LockedBank { get; init; } = Empty<long>();
+    /// <summary>Additional bank locks that will apply when an empty stack is refilled.</summary>
+    public ImmutableSortedSet<string> EmptyBankLocks { get; init; } = ImmutableSortedSet.Create<string>(StringComparer.Ordinal);
     /// <summary>Physical bank units set aside for a plan. Only the remainder is in Bank for spending.</summary>
     public ImmutableSortedDictionary<string, long> ReservedBank { get; init; } = Empty<long>();
     /// <summary>Currency id → amount. The header also supplies gold and Slayer coins in older saves.</summary>
@@ -201,6 +203,8 @@ public sealed record WorldSnapshot
         v.Map("xp", a.Xp, b.Xp);
         v.Map("bank", a.Bank, b.Bank);
         v.Map("lockedBank", a.LockedBank, b.LockedBank);
+        if (a.EmptyBankLocks.Count > 0 || b.EmptyBankLocks.Count > 0)
+            v.Set("emptyBankLocks", a.EmptyBankLocks, b.EmptyBankLocks);
         v.Map("reservedBank", a.ReservedBank, b.ReservedBank);
         v.Map("currency", a.Currencies, b.Currencies);
         v.Set("found", a.Found, b.Found);
@@ -290,7 +294,9 @@ public sealed record WorldSnapshot
         var stances = data.OfType("AttackStance").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var stats = save.ReadAllStatistics();
         var wallet = save.ReadWallet();
-        var bank = save.ReadBank(out var locked);
+        var locks = new HashSet<string>(StringComparer.Ordinal);
+        var bank = save.ReadBank(out var locked, lockedItems: locks);
+        locks.ExceptWith(locked.Keys);
         var (selected, active) = save.ReadPrayerSlots();
         wallet.TryAdd("MelvorBase:GoldPieces", save.Header.GP);
         wallet.TryAdd("MelvorBase:SlayerCoins", save.Header.SlayerCoins);
@@ -306,6 +312,7 @@ public sealed record WorldSnapshot
             Xp = Flows(save.ReadExperience()),
             Bank = Flows(bank.Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
             LockedBank = Sorted(locked),
+            EmptyBankLocks = locks.ToImmutableSortedSet(StringComparer.Ordinal),
             Currencies = Flows(wallet.Select(kv => KeyValuePair.Create(kv.Key, (double)kv.Value))),
             Found = save.ReadFoundItems().ToImmutableSortedSet(StringComparer.Ordinal),
             CurrentHitpoints = save.ReadCurrentHitpoints(),

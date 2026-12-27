@@ -205,11 +205,12 @@ export interface ItemChoice {
   quantity: number | "";
 }
 
-export function ItemInputs({ value, onChange, scratch, next }: {
+export function ItemInputs({ value, onChange, scratch, next, sale }: {
   value: ItemChoice;
   onChange: (choice: ItemChoice) => void;
   scratch: boolean;
   next?: boolean;
+  sale?: boolean;
 }) {
   return (
     <div className="next-production">
@@ -218,16 +219,20 @@ export function ItemInputs({ value, onChange, scratch, next }: {
         <ItemPicker label={next ? "Next item" : undefined} value={value.item} onChange={(item) => onChange({ ...value, item })} />
       </div>
       <label className="field field--inline" data-help="next.productQuantity">
-        <span className="field-label">{scratch ? "Gain" : "Have"}</span>
+        <span className="field-label">{sale ? "Sell" : scratch ? "Gain" : "Have"}</span>
         <input aria-label={next ? "Next item quantity" : "Item quantity"} type="number" className="input next-target-count" min={1} max={2147483647}
           value={value.quantity} step={1} onChange={(e) => onChange({ ...value, quantity: e.target.value === "" ? "" : Number(e.target.value) })} />
       </label>
+      {sale && <span className="planner-hint" data-help="next.sale">
+        Sell unlocked bank copies for GP in the game. Add an earlier goal to collect them first.
+      </span>}
     </div>
   );
 }
 
 export function productTitle(goal: WorldProduction, progress = false): string {
   const count = `${progress ? `${formatNumber(goal.done)} / ` : ""}${formatNumber(goal.target)}`;
+  if (goal.sale) return `Sell ${count} × ${goal.name}`;
   if (goal.guild) {
     const { skill, label } = goal.guild;
     const name = label.startsWith(skill.name + " ") ? label : `${skill.name} · ${label}`;

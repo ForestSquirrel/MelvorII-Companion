@@ -81,6 +81,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
   const describe = ({ step, names }: QueuedGoal) => {
     switch (step.mode) {
       case "note": return "Checklist · " + step.text;
+      case "sell": return "Sell " + formatNumber(step.quantity) + " × " + (lookup(step.item, "Item")?.name ?? step.item);
       case "kills": return combatTitle({ skillName: names.join(" or "), combat: { ...step, enemies: undefined, style: step.style?.split(":").pop(),
         stance: stances.find(s => s.item.id === step.stance)?.item.name ?? step.stance?.split(":").pop() } })
         + (estimateOnly(step) ? " · estimate only" : "");
@@ -94,6 +95,8 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
   };
   const entry = (): WorldSequenceGoal | undefined => {
     if (kind === "note") return note.trim() ? { mode: "note", text: note.trim() } : undefined;
+    if (kind === "sell") return product.item && product.quantity && validCount(product.quantity)
+      ? { mode: kind, item: product.item, quantity: product.quantity } : undefined;
     if (kind === "kills") return validFight(enemy) ? { mode: kind, ...requestFight(enemy) } : undefined;
     if (kind === "drops") return drop && validCount(quantity) ? { mode: kind, item: drop, quantity } : undefined;
     if (kind === "goal") {
@@ -151,6 +154,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
         }}>
           <option value="goal">Reach a level</option>
           <option value="item">Get an item</option>
+          <option value="sell">Sell an item</option>
           <option value="actions">Do an action</option>
           <option value="technique">Agility technique</option>
           <option value="kills">Fight an enemy</option>
@@ -170,7 +174,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
           {needSetup && setup.error && <span className="sim-error" role="alert">{setup.error}</span>}
           {estimateOnly(enemy) && <span className="planner-hint">This restriction makes the entire list an estimate. Following will stay on the previous plan.</span>}
         </> : kind === "drops" ? <DropInputs drops={drops} item={drop} onItem={setDrop} quantity={quantity} onQuantity={setQuantity} next /> :
-          kind === "item" ? <ItemInputs value={product} onChange={setProduct} scratch={scratch} next /> :
+          kind === "item" || kind === "sell" ? <ItemInputs value={product} onChange={setProduct} scratch={scratch} sale={kind === "sell"} next /> :
           kind === "technique" ? <TechniqueInputs value={technique} onChange={setTechnique} saveReadAt={saveReadAt} next /> :
           <ActionInputs value={activity} onChange={(v, n) => { setActivity(v); if (n) setNames(n); }} skills={skills} saveReadAt={saveReadAt} next />}
         {(kind === "item" || ((kind === "actions" || kind === "technique") && !free)) && (

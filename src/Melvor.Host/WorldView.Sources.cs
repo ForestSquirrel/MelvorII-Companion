@@ -182,6 +182,7 @@ internal sealed partial class WorldView
             return goal;
         }
         if (goal.Mode == "note") throw new InvalidOperationException("A checklist line cannot choose item sources.");
+        if (goal.Mode == "sell") throw new InvalidOperationException("Add an item goal before the sale to choose a source.");
         var keys = list.Sources?.ToDictionary(StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
         var farms = list.Farming?.ToDictionary(StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
         var overrides = new Dictionary<string, WorldItemSourceDto>(StringComparer.Ordinal);

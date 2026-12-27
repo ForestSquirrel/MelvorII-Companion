@@ -35,9 +35,10 @@ internal sealed class WorldPrices(MoneyView money, WorldSnapshot start)
     public double? Hours(string id, CancellationToken cancel) =>
         Book(cancel).UnitHours.TryGetValue(id, out var hours) ? hours : null;
 
-    public WorldGoldDto? Report(WorldRun run, CancellationToken cancel)
+    public WorldGoldDto? Report(WorldRun run, CancellationToken cancel) => Report(GoldFlow.Of(run), cancel);
+
+    public WorldGoldDto? Report(GoldFlow bill, CancellationToken cancel)
     {
-        var bill = GoldFlow.Of(run);
         if (bill.Spent <= 0 && bill.Earned <= 0 && Volatile.Read(ref _book) is null) return null;
         var best = Book(cancel).Best;
         return new(bill.Start, bill.Earned, bill.Spent, bill.End, best?.Row.Name, best?.NetPerHour);

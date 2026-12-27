@@ -345,7 +345,7 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
       g.mode, "hunting" in g ? hunt(g.hunting) : [],
       g.mode === "note" ? g.text.trim()
         : g.mode === "kills" ? [fightKey(g), g.measure, g.count, g.minHit, g.style, g.stance]
-        : g.mode === "drops" ? [g.item, g.quantity]
+        : g.mode === "drops" || g.mode === "sell" ? [g.item, g.quantity]
         : g.mode === "item" ? [g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
         : g.mode === "technique" ? [g.technique, g.targetLevel, !!g.fromScratch]

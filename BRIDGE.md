@@ -317,6 +317,44 @@ A repeated or stale confirmation returns HTTP 409. Refresh the tracking
 report to see the current step. Running the plan again starts a fresh
 checklist, even when two reminders have identical text.
 
+### Next steps for a bank sale
+
+Use a `sell` entry in a sequence, including for a single sale. This
+example collects a new combat drop and sells one copy in the bank.
+
+```json
+{
+  "mode": "sequence",
+  "protectLocked": true,
+  "sequence": [
+    { "mode": "drops", "item": "MelvorBase:BlackstoneGolemCore", "quantity": 1 },
+    { "mode": "sell", "item": "MelvorBase:BlackstoneGolemCore", "quantity": 1 }
+  ]
+}
+```
+
+Only the player can sell in the game. The preview spends the requested
+whole quantity and credits the proceeds to later goals. A sale takes
+zero action time and appears as a manual step. It needs enough
+unlocked, unreserved copies in the bank and a positive GP price. It
+cannot sell equipment, use an excluded item or assume free copies.
+The game's Sell button stays disabled for locked stacks even with
+`protectLocked` off. A sale also respects the requested `keep` quantity
+when earlier steps have added copies. An insufficient stack blocks the
+whole sale. Put an item or drop goal before it to collect the shortfall.
+Grouping shared supplies stops before a sale or a checklist line.
+
+On an evaluated sale, `production.sale` gives `unitGp`, `available` and
+`locked`. The item and target quantity are in `production.item` and
+`production.target`. Read `gold.earned` for the expected credit.
+Following checks the game's `BankItemSold` counter for each item from
+the start of the list. Single and bulk sales count. Matching entries
+receive credit in order. A later goal can already be satisfied.
+`production.done` gives the number credited to that goal. The status is
+`ready to sell` or `waiting for sale` until the target is met. A new
+save updates the price, locks and balance for the remaining copies.
+Later goals use the real wallet on handoff.
+
 ### Next steps for an ordered goal list
 
 Send an array of goals in `sequence`. For example, collect 20 more Coal,
@@ -373,7 +411,7 @@ both targets. Ordered entries start fresh counters in turn.
 
 The result’s `parts` follow request order. Each part gives its own start and
 duration. An enemy part reports `combat` and a drop part reports `quantity`.
-The optional `production` holds item counts, action counts or technique XP.
+The optional `production` holds item counts, sale counts, action counts or technique XP.
 Timeline entries carry a one-based `goalNumber`. Expand
 `production` for materials, including inputs and outputs from level training.
 Time estimates
@@ -748,7 +786,7 @@ wallet can pay for now. Each conversion appears separately in the
 timeline. The `inventory:combine` alternative describes the result
 and cannot be pinned as a source. The planner compares amounts left for
 the other ingredients and, for tied instant item routes, later inventory
-targets up to the next checklist line. It prefers spending supplies
+and sale targets up to the next checklist line. It prefers spending supplies
 with less replacement work. An unknown price uses the share of the
 available stack at risk. Replacement time only ranks choices. It adds
 no waiting time to the plan. Chest results still use expected drops.

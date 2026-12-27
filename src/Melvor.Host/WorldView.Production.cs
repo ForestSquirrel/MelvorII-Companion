@@ -16,7 +16,7 @@ public sealed record WorldTechniqueDto(string Id, int Level, int TargetLevel, in
 /// <summary>A named activity, technique or item goal, including progress since its first save.</summary>
 public sealed record WorldProductionDto(string Name, double Target, double Done, bool FromScratch,
     string? TrackingNote = null, bool Uncertain = false, string? Item = null, WorldSkillTaskDto? Guild = null, WorldPetDto? Pet = null,
-    WorldPassiveXpDto? PassiveXp = null, WorldTechniqueDto? Technique = null);
+    WorldPassiveXpDto? PassiveXp = null, WorldTechniqueDto? Technique = null, WorldSaleDto? Sale = null);
 
 public sealed record WorldHuntStepDto(double FromXp, double ToXp, int FromLevel, int ToLevel, int Tracks, int Attempts,
     ObjectRefDto? Trap, long RequiredTraps, ObjectRefDto? Found, bool Training);
@@ -130,6 +130,29 @@ internal sealed partial class WorldView
             null, null, world.Time.ToString("o"), 0, 0, false, Production: ItemInfo(world, req));
     }
 
+    // A stock target can reuse copies held for a later sale. Once sold,
+    // those copies cannot also cover a subsequent sale or inventory goal.
+    private Dictionary<string, double> LaterStock(WorldSnapshot w, WorldPlanRequestDto req, IEnumerable<WorldSequenceGoalDto> following)
+    {
+        var needed = new Dictionary<string, double>(StringComparer.Ordinal);
+        var sold = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var goal in following)
+        {
+            if (goal.Mode == "note") break;
+            if (goal.Item is not { } id || goal.Quantity is not { } count || goal.FromScratch || goal.Mode is not ("item" or "sell"))
+                continue;
+            double target = sold.GetValueOrDefault(id) + count;
+            if (goal.Mode == "sell")
+            {
+                sold[id] = target;
+                target += Math.Max(w.ReservedBank.GetValueOrDefault(id), req.Keep?.GetValueOrDefault(id) ?? 0);
+                target += WorldSims.EquippedSupplies(lk.Data, w).Where(s => s.Item == id).Sum(s => (long)s.Quantity);
+            }
+            needed[id] = Math.Min(w.OwnedStock(id), Math.Max(target, needed.GetValueOrDefault(id)));
+        }
+        return needed;
+    }
+
     private PlannedGoal Production(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop,
         WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null,
         IReadOnlyDictionary<string, Flow>? heldStock = null, IEnumerable<WorldSequenceGoalDto>? following = null)
@@ -241,12 +264,7 @@ internal sealed partial class WorldView
             report(new("", "searching", routes.Count, sources.Count, (double)routes.Count / sources.Count, 0, false, null, null));
             routes.Add(TrySource(source, world, rates, shop, opts, cancel));
         }
-        // Prefer leaving later inventory targets intact. A checklist can
-        // change the bank, and a new-find counter cannot use old stock.
-        var later = item && following is not null
-            ? following.TakeWhile(g => g.Mode != "note").Where(g => g.Mode == "item" && !g.FromScratch)
-                .GroupBy(g => g.Item!).ToDictionary(g => g.Key, g => Math.Min(world.OwnedStock(g.Key), g.Max(x => x.Quantity!.Value)))
-            : null;
+        var later = item && following is not null ? LaterStock(world, req, following) : null;
         // Two different stacks can cover an order even when neither
         // could pay for the whole thing. Keep the individual alternatives.
         if (item && !req.FreeInputs && sources.Count(t => t.Recipe is not null) > 1)

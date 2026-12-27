@@ -64,6 +64,18 @@ public static class WorldSims
         && (ActionCtx.Str(gear, "AmmoType") is not null || gear.TryGetProperty("CanEquipQuantity", out var q) && q.ValueKind == JsonValueKind.True
             && gear.TryGetProperty("ConsumesOn", out var on) && on.ValueKind == JsonValueKind.Array && on.GetArrayLength() > 0);
 
+    /// <summary>Equipped supplies included in the planner's stock but unavailable to sell in the bank.</summary>
+    public static IEnumerable<(string Item, int Quantity)> EquippedSupplies(GameData data, WorldSnapshot w)
+    {
+        foreach (var belt in w.Toolbelts.Values)
+            foreach (var slot in belt.Values)
+                if (slot.Quantity > 0 && ToolbeltConsumable(data, slot.Item))
+                    yield return (slot.Item, slot.Quantity);
+        foreach (var slot in w.Worn.Values)
+            if (slot is { Item: { } id, IsOccupied: false, Quantity: > 0 } && WornConsumable(data, id))
+                yield return (id, slot.Quantity);
+    }
+
     public static JsonElement? FoodCap(GameObject i) =>
         i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty("MelvorBase:Food", out var f) ? f : null;
 

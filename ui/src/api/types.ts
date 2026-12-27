@@ -2254,6 +2254,7 @@ export interface WorldGoalSources {
 
 export type WorldSequenceGoal = WorldGoalSources & { fightSupplies?: boolean } & (
   | { mode: "note"; text: string }
+  | { mode: "sell"; item: string; quantity: number }
   | ({ mode: "kills" } & WorldEnemyRequest)
   | { mode: "drops"; item: string; quantity: number }
   | ({ hunting?: Record<string, string> } & (
@@ -2360,6 +2361,8 @@ export interface WorldSkillTask {
 
 export interface WorldProduction {
   name: string;
+  /** Sale progress counts copies sold since the list began. Available excludes equipped and protected copies. */
+  sale?: { unitGp: number; available: number; locked: boolean };
   target: number;
   done: number;
   fromScratch: boolean;
@@ -2705,7 +2708,7 @@ export interface WorldTrack {
   targetDrops?: number;
   dropsDone?: number;
   next?: string;
-  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to set up" | "check the herd" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
+  status: "none" | "on plan" | "ahead" | "behind" | "off track" | "ready to equip" | "ready to sell" | "waiting for sale" | "ready to set up" | "check the herd" | "ready to unlock" | "waiting for sightings" | "waiting for pet" | "following journal" | "waiting for source" | "needs assignments" | "complete";
   /** Positive: ahead of the plan by this many hours. */
   aheadHours?: number;
   planHours?: number;
