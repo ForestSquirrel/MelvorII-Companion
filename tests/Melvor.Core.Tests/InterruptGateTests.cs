@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
+using Melvor.Core.Data;
 using Melvor.Core.Saves;
 using Melvor.Host;
 using Xunit;
@@ -45,6 +47,61 @@ public class InterruptGateTests(ITestOutputHelper output)
         }
     }
 
+    // The Mining clock covers every rock. A gain credited to Mining survives spending
+    // the ore and switching back to the original rock before the next save.
+    private static string? OtherMiningProduct(WorldSnapshot before, WorldSnapshot after, string row)
+    {
+        static string Product(GameObject rock) => rock.Json.GetProperty("Product").GetProperty("Item").GetString()!;
+        var start = TestEnv.Data.Get("MiningRecipe", row)!;
+        var possible = new HashSet<string>(StringComparer.Ordinal) { Product(start) };
+        if (ActionCtx.Str(start.Json, "BarItem") is { } bar) possible.Add(bar);
+        foreach (var drop in start.Json.GetProperty("RandomProductsPerHit").EnumerateArray())
+            possible.Add(drop.GetProperty("Item").GetString()!);
+        var config = TestEnv.Data.Get(GameData.EntityConfigType, Mining.Entity)!.Json;
+        foreach (string list in new[] { "StoneItems", "EssenceItems" })
+            foreach (var drop in config.GetProperty(list).EnumerateArray())
+                possible.Add(drop.GetProperty("Id").GetString()!);
+
+        foreach (string item in TestEnv.Data.OfType("MiningRecipe").Select(Product).Except(possible, StringComparer.Ordinal))
+        {
+            string key = Mining.Entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item;
+            if (after.Statistics.GetValueOrDefault(key) > before.Statistics.GetValueOrDefault(key)) return item;
+        }
+        return null;
+    }
+
+    [GameDataFact]
+    public void Mining_gaps_detect_a_switch_even_after_the_gems_are_spent()
+    {
+        const string emerald = "MelvorBase:UncutEmerald";
+        const string gained = "MelvorBase:MiningItemGained|";
+        var before = new WorldSnapshot { Statistics = WorldSnapshot.Empty<double>().Add(gained + emerald, 10) };
+        var after = before with { Statistics = before.Statistics.SetItem(gained + emerald, 11) };
+        Assert.Null(OtherMiningProduct(before, after, "MelvorBase:Emerald"));
+        Assert.Equal(emerald, OtherMiningProduct(before, after, "MelvorBase:DenseCoal"));
+
+        after = after with { Statistics = after.Statistics.Add(gained + "MelvorBase:Coal", 100) };
+        Assert.Equal("MelvorBase:Coal", OtherMiningProduct(before, after, "MelvorBase:Emerald"));
+        Assert.Equal(emerald, OtherMiningProduct(before, after, "MelvorBase:DenseCoal"));
+    }
+
+    [GameDataFact]
+    public void Mining_gaps_stay_comparable_with_bonus_drops_and_gems_from_other_skills()
+    {
+        const string gained = "MelvorBase:MiningItemGained|MelvorBase:";
+        var before = new WorldSnapshot { Statistics = WorldSnapshot.Empty<double>().Add(gained + "UncutEmerald", 10) };
+        var after = before with
+        {
+            Bank = before.Bank.Add("MelvorBase:UncutEmerald", new Flow(20)),
+            Statistics = before.Statistics.Add(gained + "Coal", 100).Add(gained + "Stone", 2)
+                .Add(gained + "PureEssence", 3).Add(gained + "RuneEssence", 4)
+                .Add("MelvorBase:ThievingItemGained|MelvorBase:UncutEmerald", 20),
+        };
+
+        Assert.Null(OtherMiningProduct(before, after, "MelvorBase:DenseCoal"));
+        Assert.Null(OtherMiningProduct(before, after, "MelvorBase:Coal"));
+    }
+
     [SaveFact]
     public void Offline_gaps_match_what_the_game_applied_on_load()
     {
@@ -57,8 +114,13 @@ public class InterruptGateTests(ITestOutputHelper output)
             var (file, b) = saves[i];
             if (a is not { Entity: { } e, RowId: { } row } || env.Keys.FirstOrDefault(k => env.Rates.SkillEntity(k) == e) is not { } key) continue;
             var spent = SaveClock.Spent(a.World, b.World, e);
-            // A gap the game replayed: an hour or more, nearly all of it offline on this activity.
+            // ProgressCheck holds the opening action for the whole skill clock.
             if (spent.Total < 1 || spent.Offline < 0.9 * spent.Total) continue;
+            if (e == Mining.Entity && OtherMiningProduct(a.World, b.World, row) is { } other)
+            {
+                output.WriteLine($"{file}: mixed Mining gap ({spent.Total:F2} h), started on {row} and also mined {other}. No per-rock clock.");
+                continue;
+            }
             var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant, lanes: env.Lanes)!;
             var xp = c.Flows.Single(f => f.Section == "xp");
             output.WriteLine($"{file}: {key} {row}, {spent.Offline:F2} h offline + {spent.Online:F2} h online: XP predicted {xp.Predicted:F0}, " +
