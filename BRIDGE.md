@@ -398,6 +398,14 @@ The timeline counts 18 spent and leaves one for later goals. Supplies
 come from spendable stock after locks and reserves. A free input skips
 both the availability check and the payment.
 
+When preservation changes the quantity needed, a step's
+`production.requiredIngredients` lists the non-free recipe inputs
+to have ready, rounded up to whole items. Merged steps count the
+largest requirement after earlier spending, so a level change does
+not add the same reserve twice. `production.supplies` still reports
+expected use. Never add those lists together. This is a forecast.
+Actual preservation rolls may leave more or fewer items.
+
 A manual enemy goal and a combat drop can also appear in order.
 
 ```json

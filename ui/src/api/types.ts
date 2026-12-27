@@ -2392,6 +2392,7 @@ export interface WorldProductionStep {
   rolledItem?: ObjectRef;
   main: boolean;
   supplies: PlanQuantity[];
+  requiredIngredients?: PlanQuantity[];
   products: PlanQuantity[];
 }
 

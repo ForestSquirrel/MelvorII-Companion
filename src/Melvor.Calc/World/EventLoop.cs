@@ -16,6 +16,8 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public double Hours => To - From;
     public bool Running => RowId is not null;
     public SkillMeal? Meal { get; init; }
+    /// <summary>Stock needed to begin this stretch. Expected consumption stays in Costs.</summary>
+    public IReadOnlyDictionary<string, double>? Ingredients { get; init; }
     /// <summary>A Thieving item paid in whole stacks, including a zero on a miss.</summary>
     public string? RolledItem { get; init; }
     public string? EnemyId { get; init; }
@@ -170,6 +172,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                     To = s.To, ToLevel = s.ToLevel, Actions = a.Actions + s.Actions,
                     XpPerHour = hours > 0 ? (a.XpPerHour * a.Hours + s.XpPerHour * s.Hours) / hours : s.XpPerHour,
                     Gives = Plus(a.Gives, s.Gives), Costs = Plus(a.Costs, s.Costs),
+                    Ingredients = MergeIngredients(a, s),
                     FightXp = a.FightXp is { } xp && s.FightXp is { } more ? Plus(xp, more) : a.FightXp,
                     FightGold = a.FightGold + s.FightGold,
                     FightProgress = a.FightProgress + s.FightProgress,
@@ -185,6 +188,22 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
             else list.Add(s);
         }
         return list;
+    }
+
+    // Each segment checks a full first payment. Across a level boundary,
+    // the same surplus can still cover the next payment. Add earlier
+    // consumption once and keep the largest requirement seen so far.
+    private static IReadOnlyDictionary<string, double>? MergeIngredients(WorldStretch first, WorldStretch next)
+    {
+        if (next.Ingredients is not { } bill) return first.Ingredients;
+        var ready = first.Ingredients is { } prior ? new Dictionary<string, double>(prior, StringComparer.Ordinal)
+            : new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var (id, need) in bill)
+        {
+            double spent = first.Costs.GetValueOrDefault(id) - first.Gives.GetValueOrDefault(id);
+            ready[id] = Math.Max(ready.GetValueOrDefault(id), spent + need);
+        }
+        return ready;
     }
 
     private static Dictionary<string, double> Plus(IReadOnlyDictionary<string, double> a, IReadOnlyDictionary<string, double> b)
@@ -2279,9 +2298,14 @@ public static class EventLoop
         var techniqueCredit = goal is WorldGoal.Technique { Work: null }
             ? row.Progress?.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => p.Value * hours, StringComparer.Ordinal)
             : (goal as TechniqueSet)?.Credit(s, row, hours);
+        Dictionary<string, double>? ingredients = null;
+        if (row.RecipeInputs is { Count: > 0 } recipe && hours > 0)
+            foreach (string id in recipe.Keys)
+                if (!isFree(id)) (ingredients ??= new(StringComparer.Ordinal))[id] = row.InputBill(id, hours);
         stretches.Add(new WorldStretch(rowKey, row.RowId, row.Name, row.Variant, from, at, Level(xp0), Level(xp1), row.XpPerHour,
             row.ActionsPerHour > 0 ? actions : 0, gives!, costs!, online)
         {
+            Ingredients = ingredients,
             EnemyId = row.EnemyId, FightXp = fightXp, GroupStartXp = groupStart, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
             FightGold = row.EnemyId is not null ? (row.Earns?.GetValueOrDefault(UnitCosts.Gold) ?? 0) * hours : 0,
             Dungeon = DungeonStep.For(row, goal, combatAdvances), HuntMethod = row.Hunt,

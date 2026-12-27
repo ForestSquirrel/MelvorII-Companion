@@ -2,6 +2,7 @@ using Melvor.Calc;
 using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Modifiers;
+using Melvor.Core.Saves;
 using Melvor.Host;
 
 namespace Melvor.Core.Tests;
@@ -177,6 +178,24 @@ public class RecipeInputTests
         }
     }
 
+    [Theory]
+    [InlineData(9, 19, 18)]
+    [InlineData(0, 10, 0)]
+    public void Merging_crafts_at_a_level_boundary_counts_the_final_reserve_once(double spend, int ready, int used)
+    {
+        var world = Start(ready) with { Xp = WorldSnapshot.Empty<Flow>().Add("T:make", new(78)) };
+        var order = Order(world, true, spend);
+        Assert.True(order.Reached);
+        Assert.Equal(2, order.Stretches.Count);
+        Assert.All(order.Stretches, step => Assert.Equal(10, step.Ingredients!["ore"]));
+        var merged = Assert.Single(order.Merged());
+        Assert.Equal(ready, merged.Ingredients!["ore"]);
+        Assert.Equal(used, merged.Costs.GetValueOrDefault("ore"), 8);
+        Assert.Equal(ready - used, order.End.Stock("ore"), 8);
+        var free = Order(world, true, spend, free: true);
+        Assert.Null(Assert.Single(free.Merged()).Ingredients);
+    }
+
     [Fact]
     public void A_nested_supplier_gets_the_missing_ore_and_leaves_the_surplus()
     {
@@ -192,6 +211,47 @@ public class RecipeInputTests
 
 public partial class WorldViewTests
 {
+    [GameDataFact]
+    public void Materials_round_up_the_ready_stock_once_and_exclude_free_inputs()
+    {
+        // Iron Anvil grants 3% Smithing preservation. Each bar starts with
+        // one of each ingredient. 34 crafts spend 32.98 but need 33.01.
+        using var shop = new MemoryStream();
+        using (var writer = new BinaryWriter(shop))
+        {
+            writer.Write(false); writer.Write(false); writer.Write(false);
+            writer.Write(1); writer.Write(0);
+            writer.Write(1); writer.Write(1); writer.Write("MelvorBase:IronAnvil");
+        }
+        byte[] save = FormatTests.SyntheticSave(version: 34,
+            bankItems: new Dictionary<string, int> { [IronOre] = 34, [Coal] = 34 },
+            extra: new Dictionary<string, (string, byte[])>
+            {
+                ["MelvorBase:Shop"] = ("Shop", shop.ToArray()),
+                ["MelvorBase:Smithing"] = ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(50))),
+            });
+        using var watch = SyntheticPlanner(out _, save);
+        var (view, _) = Setup(out _, source: watch);
+        var order = new WorldPlanRequestDto("actions", "smithing", Count: 34, Rows: [Steel]);
+        WorldProductionStepDto Step(WorldPlanRequestDto req)
+        {
+            var result = Wait(view, view.Start(req));
+            Assert.True(result.Reached, result.OutOfReach);
+            return Assert.Single(result.Stretches, s => s.RowId == Steel).Production!;
+        }
+
+        var paid = Step(order);
+        Assert.Equal(34, paid.Actions);
+        Assert.Equal(new[] { Coal, IronOre }.Order(), paid.RequiredIngredients!.Select(p => p.Item.Id).Order());
+        Assert.All(paid.RequiredIngredients!, p => Assert.Equal(34, p.Quantity));
+        Assert.Equal(2, paid.Supplies.Count);
+        Assert.All(paid.Supplies, p => Assert.Equal(32.98, p.Quantity, 8));
+
+        var partial = Step(order with { Whitelist = [Coal] });
+        Assert.Equal(IronOre, Assert.Single(partial.RequiredIngredients!).Item.Id);
+        Assert.Null(Step(order with { FreeInputs = true }).RequiredIngredients);
+    }
+
     [GameDataFact]
     public void World_recipes_keep_the_full_game_quantities_separate_from_expected_consumption()
     {

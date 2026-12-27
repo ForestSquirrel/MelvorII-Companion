@@ -302,13 +302,17 @@ export function ProductionDetails({ step, unit: taskUnit, technique }: { step: W
     : `${step.main ? "Goal" : "Supplies"} · ${amount} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
-  if (!techniques?.length && !rolled && !step.products.length && !step.supplies.length) return <div className="planner-hint">{label}</div>;
+  const ready = step.requiredIngredients;
+  if (!techniques?.length && !rolled && !step.products.length && !step.supplies.length && !ready?.length) return <div className="planner-hint">{label}</div>;
   return (
     <details className="next-loot" data-help="next.materials">
       <summary>{label} · {techniques?.length ? "Technique XP & materials" : "Materials"}</summary>
       {!!techniques?.length && <div><strong>{technique ? "Technique XP" : "Toward the task"}</strong> {techniques.map(({ item, quantity }) =>
         `${item.name} +${formatNumber(Number(quantity.toFixed(2)))} XP`).join(", ")}</div>}
-      {!!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
+      {ready?.length ? <>
+        <div><strong>Have ready</strong> {quantities(ready)}</div>
+        <div><strong>Expected use</strong> {step.supplies.length ? quantities(step.supplies) : "None"}</div>
+      </> : !!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
       {rolled && <div><strong>In this example</strong> {formatNumber(step.products.find((q) => q.item.id === rolled.id)?.quantity ?? 0)} × {rolled.name}</div>}
       {!!expected.length && <div><strong>Expected output</strong> {quantities(expected)}</div>}
     </details>
