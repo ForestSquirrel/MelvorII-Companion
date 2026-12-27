@@ -30,6 +30,16 @@ public sealed record HuntingResult(
 /// <summary>One product roll: item, modified quantity, chance.</summary>
 public sealed record ProductRoll(string Item, int Quantity, double Chance);
 
+/// <summary>Attempt probabilities for one method at the current journal and skill levels.</summary>
+public sealed record TrapChances(double Success, double IncreaseOnFailure, double Preservation)
+{
+    // The joint supply calculation assumes preservation is independent
+    // of the miss counter. Don't apply it to a new kind of trap that isn't.
+    public static TrapChances? From(HuntingStats s) => s.FailPreservation != 0 ? null :
+        new(s.TrapBase + s.TrapFlat + s.TrapBase * s.TrapIncreased,
+            s.FailFlat + s.TrapBase * s.FailIncreased, Math.Clamp(s.Preservation, 0, 1));
+}
+
 /// <summary>Per-step stats of one hunting animal with the chosen trap/bait (for the simulator).</summary>
 public sealed record HuntingStats(
     double SurveyMs, double TrackMinMs, double TrackMaxMs, double TrapMinMs, double TrapMaxMs,

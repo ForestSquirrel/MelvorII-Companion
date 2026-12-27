@@ -35,6 +35,7 @@ public sealed record WorldStretch(string Skill, string? RowId, string? Name, str
     public StudyKnowledge? Knowledge { get; init; }
     public HuntStep? Hunt { get; init; }
     public HuntingMethod? HuntMethod { get; init; }
+    internal HuntSupplies? HuntSupplies { get; init; }
     public double? ObservationChance { get; init; }
     public IReadOnlyDictionary<string, double>? TechniqueCredit { get; init; }
     public SlayerGain? Slayer { get; init; }
@@ -176,6 +177,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                     XpPerHour = hours > 0 ? (a.XpPerHour * a.Hours + s.XpPerHour * s.Hours) / hours : s.XpPerHour,
                     Gives = Plus(a.Gives, s.Gives), Costs = Plus(a.Costs, s.Costs),
                     Ingredients = MergeIngredients(a, s),
+                    HuntSupplies = HuntSupplies.Merge(a, s),
                     FightXp = a.FightXp is { } xp && s.FightXp is { } more ? Plus(xp, more) : a.FightXp,
                     FightGold = a.FightGold + s.FightGold,
                     FightProgress = a.FightProgress + s.FightProgress,
@@ -2676,6 +2678,7 @@ public static class EventLoop
             EnemyId = row.EnemyId, FightXp = fightXp, GroupStartXp = groupStart, Slayer = slayer, StockTarget = stockTarget, Meal = row.Meal,
             FightGold = row.EnemyId is not null ? (row.Earns?.GetValueOrDefault(UnitCosts.Gold) ?? 0) * lootHours : 0,
             Dungeon = DungeonStep.For(row, goal, combatAdvances), HuntMethod = row.Hunt,
+            HuntSupplies = row.Trapping is null ? null : HuntSupplies.Opening(s, row, actions, isFree),
             ForUpgrade = forUpgrade, SupplyItem = supplyItem,
             RolledItem = rowKey == WorldSims.Thieving ? rolled : null,
             DeathsPerHour = combatOdds?.DeathsPerHour ?? row.Chances?.DeathsPerHour ?? 0, CombatOdds = paid is null ? null : combatOdds,

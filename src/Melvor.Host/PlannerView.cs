@@ -997,7 +997,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null)
             {
                 KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Hunt = r.Hunt, SimToolbelt = r.SimToolbelt,
-                JournalXpPerCatch = r.JournalXpPerCatch,
+                JournalXpPerCatch = r.JournalXpPerCatch, Trapping = r.Trapping,
                 Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal, Guild = r.Guild, RecipeInputs = r.RecipeInputs,
             };
         }

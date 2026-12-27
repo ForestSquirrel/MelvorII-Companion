@@ -36,6 +36,7 @@ public sealed record CalcRowDto(
     internal ThievingStats? Thieving { get; init; }
     internal HuntingMethod? Hunt { get; init; }
     internal double JournalXpPerCatch { get; init; }
+    internal TrapChances? Trapping { get; init; }
     internal IReadOnlyDictionary<string, string?>? SimToolbelt { get; init; }
     internal SkillMeal? Meal { get; init; }
     internal GuildEvents? Guild { get; init; }
@@ -598,6 +599,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                             CompletionsPerHour = r.CatchesPerHour,
                             // Only snapshot-backed tables can refresh the bonuses as the journal advances.
                             JournalXpPerCatch = world is null ? 0 : r.JournalXpPerCatch,
+                            Trapping = world is null ? null : TrapChances.From(r.Stats!),
                             Hunt = new(r.TrapItemId, r.Stats!.Trapless, r.Stats.BaitItem,
                                 r.Stats.BaitItem is { } id ? $"{r.Method} · {lk.NameOf("Item", id)}" : r.Method),
                             Guild = new GuildEvents

@@ -311,6 +311,27 @@ time, products and costs in that step include the rate changes.
 Estimates use average consumption. A string of failed catches can
 exhaust traps or bait sooner.
 
+For ordinary steps made of whole catches, `stretches[].huntingStock`
+checks whether the selected method can finish those catches with the
+usable stock at that step. Following reports `huntingStock` for the
+current hunt after earlier supplies are ready. Journal tasks keep
+their separate tick simulation. Fractional estimates, unsupported
+preservation changes and hunts with only free supplies omit the check.
+
+- `animal` and `catches` identify this step. `chance` is the luck
+  setting as a fraction. `covered` is the estimated chance that all
+  paid traps and bait last with the planned stock. `prepared` uses
+  the recommended stock. These are per-step probabilities. An item
+  target can still take more or fewer catches.
+- Each entry in `items` gives the item, usable whole units `available`,
+  units to have `ready` and average `expectedUse`. The two supplies
+  share an attempt count. Misses can improve the next attempt. One
+  trap must be present on the last try, even if it is preserved.
+- `targets` gives absolute item goals for shortages, including protected
+  copies and earlier net spending. It replaces the existing top-up for
+  those items. Starting an item goal is a separate action. The original
+  route still estimates costs at average consumption.
+
 ### Next steps for Agility techniques
 
 Send `{"mode":"technique","technique":"MelvorBase:Climbing","targetLevel":30}`.

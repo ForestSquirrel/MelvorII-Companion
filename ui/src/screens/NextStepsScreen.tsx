@@ -9,7 +9,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueI
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldFight,
-  WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldCombatTiming, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldCombatTiming, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldHuntingStock, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { newGoalId } from "../data/planStore";
@@ -318,6 +318,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
     (mode === "task" && !extra && task?.measure === "kills" && !task.dungeon) ||
     (canList && then.some(g => g.mode === "kills" && g.measure === "kills")));
   const luckLabel = timedBoss ? "Boss kill chance" : mode === "skilltask" && skillGroup === "pets" ? "Pet chance"
+    : !free && mode === "actions" && activity.skill === "hunting" && !then.length ? "Hunting supplies"
     : killChance && canList && then.length ? (free ? "Times quoted" : "Time and supply targets")
     : killChance ? (free ? "Fight time" : "Fight time and supplies") : "Times quoted";
   const showSupplies = chooseSources && !free && !!(offerLoot || training || searchGear);
@@ -1036,6 +1037,34 @@ function FightTime({ time }: { time: WorldCombatTiming }) {
   );
 }
 
+function HuntingSupplies({ stock, from, shortages = 0, onItems }: {
+  stock: WorldHuntingStock; from?: number; shortages?: number; onItems?: (targets: PlanQuantity[]) => void;
+}) {
+  const short = stock.covered < stock.chance;
+  const count = `${stock.catches.toLocaleString()} ${stock.catches === 1 ? "catch" : "catches"}`;
+  return (
+    <details className={onItems ? "next-loot next-combat-stock" : "next-loot"} data-help="next.huntStock" open={!!onItems && short}>
+      <summary>
+        <span className={short ? "next-out" : undefined}>{short ? "Check hunting supplies" : "Hunting supplies"}</span>
+        {onItems && ` · ${stock.animal}`}{from != null && from > 0 && ` at ${hrs(from)}`} · {chance(stock.covered)} chance stock lasts for {count}
+      </summary>
+      {shortages > 1 && <div>{shortages} hunts fall below your target. This is the first. Check each hunt in the steps below.</div>}
+      <div>With the amounts below, supplies last in {chance(stock.prepared)} of hunts. Your target is {chance(stock.chance)}.</div>
+      {stock.items.map(x => (
+        <div key={x.item.id}>
+          <strong>Have {x.ready.toLocaleString()} × {x.item.name}</strong>
+          {" "}{x.available.toLocaleString()} usable at the start · {fightAmount(x.expectedUse)} expected use
+          {x.ready > x.available && <span className="next-out"> · {(x.ready - x.available).toLocaleString()} short</span>}
+        </div>
+      ))}
+      {short && <div>Extra supplies and time to get them are outside this estimate.</div>}
+      {onItems && stock.targets.length > 0 && stock.targets.every(t => validCount(t.quantity)) &&
+        <button type="button" className="btn btn--ghost btn--small" data-help="next.huntTopUp"
+          onClick={() => onItems(stock.targets)}>Plan starting stock</button>}
+    </details>
+  );
+}
+
 function CombatSupplies({ stock, onItems }: { stock: WorldCombatStock; onItems: (targets: PlanQuantity[]) => void }) {
   const short = stock.covered < stock.chance * stock.samples;
   const count = stock.kills == null ? "planned duration" : `${stock.kills.toLocaleString()} ${stock.kills === 1 ? "kill" : "kills"}`;
@@ -1204,6 +1233,9 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
   const sales = result.parts?.filter(p => p.production?.sale) ?? [];
   const shared = result.parts?.filter(p => p.sharedFor).length ?? 0;
   const skillTask = result.production?.guild;
+  const hunts = result.stretches.flatMap(s => s.huntingStock ? [{ stock: s.huntingStock, from: s.from }] : []);
+  const shortHunts = hunts.filter(h => h.stock.covered < h.stock.chance);
+  const hunt = shortHunts[0] ?? hunts[0];
   const suppliedEarly = request.gatherPlanting && request.mode === "item" && request.item && result.reached &&
     result.sources?.[request.item]?.kind === "farm" && result.stretches.some(s => s.production?.products.some(p => p.item.id === request.item)) &&
     !result.passive?.some(line => line.products.some(p => p.item.id === request.item));
@@ -1427,6 +1459,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
         )}
         {result.combatTiming && <FightTime time={result.combatTiming} />}
         {result.combatStock && <CombatSupplies stock={result.combatStock} onItems={onItems} />}
+        {hunt && <HuntingSupplies {...hunt} shortages={shortHunts.length} onItems={onItems} />}
         {lootSpent > 0 && (
           <p data-help="next.quantity">
             These fights also use about <strong>{fightAmount(lootSpent)} × {result.skillName}</strong>.
@@ -1696,8 +1729,9 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                     {s.meal?.food && (!s.production || s.meal.keepOne) && <div className="planner-hint" data-help="next.skillFood">
                       {s.meal.keepOne ? "Keep one" : `About ${fightAmount(s.meal.quantity)} ×`} {s.meal.food.name}
                     </div>}
-                    {s.production && !s.outside && <ProductionDetails step={s.production} unit={skillTask?.unit}
+                    {s.production && !s.outside && <ProductionDetails step={s.production} hunting={!!s.huntingStock} unit={skillTask?.unit}
                       technique={(s.goalNumber ? result.parts?.[s.goalNumber - 1]?.production : result.production)?.technique?.id} />}
+                    {s.huntingStock && <HuntingSupplies stock={s.huntingStock} />}
                     {s.loot && <FightDetails key={s.rowId} fight={s.loot} changes={gearChanges[i]} />}
                     {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={(s.goalNumber ? result.parts?.[s.goalNumber - 1]?.combat : result.combat)?.measure} goals={pairGoals} changes={gearChanges[i]} />}
                   </td>
@@ -1978,6 +2012,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
         {!complete && track.combatRisk && <HealthReplay risk={track.combatRisk} following />}
         {!complete && track.combatTiming && <FightTime time={track.combatTiming} />}
         {!complete && track.combatStock && <CombatSupplies stock={track.combatStock} onItems={onItems} />}
+        {!complete && track.huntingStock && <HuntingSupplies stock={track.huntingStock} onItems={onItems} />}
         {!complete && track.combatLoot && (
           <>
             <FightRisk fight={track.combatLoot} />

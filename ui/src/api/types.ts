@@ -2399,6 +2399,8 @@ export interface WorldProductionStep {
 }
 
 export interface WorldStretch {
+  /** Joint chance of completing the catches in this step with its opening stock. */
+  huntingStock?: WorldHuntingStock;
   /** Levels and XP per hour for each selected skill trained by this fight. */
   groupRates?: { skill: string; fromLevel: number; toLevel: number; xpPerHour: number }[];
   /** One-based owner of this stretch in an ordered plan. */
@@ -2472,6 +2474,17 @@ export interface WorldCombatTiming {
   /** Of all trials, those finishing by each deadline on the supplies at fight start. */
   suppliedByEstimate?: number;
   suppliedByLuck?: number;
+}
+
+/** Probabilities are fractions. Free supplies and protected stock are excluded. */
+export interface WorldHuntingStock {
+  animal: string;
+  catches: number;
+  chance: number;
+  covered: number;
+  prepared: number;
+  items: { item: ObjectRef; available: number; ready: number; expectedUse: number }[];
+  targets: PlanQuantity[];
 }
 
 /** Supplies checked together in tick replays of the opening fight. */
@@ -2734,6 +2747,7 @@ export interface WorldTrack {
   combatRisk?: WorldCombatRisk;
   combatStock?: WorldCombatStock;
   combatTiming?: WorldCombatTiming;
+  huntingStock?: WorldHuntingStock;
   slayer?: WorldSlayerStatus;
   targetDrops?: number;
   dropsDone?: number;

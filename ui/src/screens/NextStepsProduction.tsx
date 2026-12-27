@@ -268,7 +268,7 @@ export function studyChance(p: number) {
   return p.toLocaleString(undefined, { style: "percent", maximumSignificantDigits: 4 });
 }
 
-export function ProductionDetails({ step, unit: taskUnit, technique }: { step: WorldProductionStep; unit?: string; technique?: string }) {
+export function ProductionDetails({ step, unit: taskUnit, technique, hunting }: { step: WorldProductionStep; unit?: string; technique?: string; hunting?: boolean }) {
   if (step.hunt) {
     const h = step.hunt;
     return (
@@ -285,7 +285,7 @@ export function ProductionDetails({ step, unit: taskUnit, technique }: { step: W
       </details>
     );
   }
-  const unit = step.conversion ? "use" : "action";
+  const unit = step.conversion ? "use" : hunting ? "catch" : "action";
   const amount = Math.abs(step.actions - Math.round(step.actions)) > 1e-8
     ? `≈${formatNumber(step.actions)}` : formatNumber(Math.round(step.actions));
   const xp = taskUnit === "levels" || taskUnit === "techniques" || taskUnit === "unlock";
@@ -299,10 +299,10 @@ export function ProductionDetails({ step, unit: taskUnit, technique }: { step: W
   const odds = step.observationChance ? ` · ${studyChance(step.observationChance)} per study` : "";
   const label = step.knowledge
     ? `${formatNumber(step.actions)} ${step.actions === 1 ? "study" : "studies"} · Knowledge ${formatNumber(Math.floor(step.knowledge.from))} → ${formatNumber(Math.floor(step.knowledge.to))}${odds}`
-    : `${step.guildRank ?? (step.main ? "Goal" : "Supplies")} · ${amount} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
+    : `${step.guildRank ?? (step.main ? "Goal" : "Supplies")} · ${amount} ${unit}${step.actions === 1 ? "" : hunting ? "es" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
-  const ready = step.requiredIngredients;
+  const ready = hunting ? undefined : step.requiredIngredients;
   if (!techniques?.length && !rolled && !step.products.length && !step.supplies.length && !ready?.length) return <div className="planner-hint">{label}</div>;
   return (
     <details className="next-loot" data-help="next.materials">
@@ -312,7 +312,7 @@ export function ProductionDetails({ step, unit: taskUnit, technique }: { step: W
       {ready?.length ? <>
         <div><strong>Have ready</strong> {quantities(ready)}</div>
         <div><strong>Expected use</strong> {step.supplies.length ? quantities(step.supplies) : "None"}</div>
-      </> : !!step.supplies.length && <div><strong>Uses</strong> {quantities(step.supplies)}</div>}
+      </> : !!step.supplies.length && <div><strong>{hunting ? "Expected use" : "Uses"}</strong> {quantities(step.supplies)}</div>}
       {rolled && <div><strong>In this example</strong> {formatNumber(step.products.find((q) => q.item.id === rolled.id)?.quantity ?? 0)} × {rolled.name}</div>}
       {!!expected.length && <div><strong>Expected output</strong> {quantities(expected)}</div>}
     </details>

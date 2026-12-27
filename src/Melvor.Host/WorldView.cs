@@ -102,8 +102,9 @@ public sealed record WorldStretchDto(double From, double To, string Kind, string
     WorldLootDto? Loot = null, WorldFightDto? Fight = null, WorldProductionStepDto? Production = null, WorldMealDto? Meal = null,
     int? GoalNumber = null, PlanQuantityDto? Outside = null)
 {
-    // Keep the measured encounter through goal-list assembly. The wire format only carries the result.
+    // Keep the fight or hunt through goal-list assembly. The wire format only carries the result.
     internal WorldStretch? Encounter { get; init; }
+    public WorldHuntingStockDto? HuntingStock { get; init; }
     public IReadOnlyList<PlanQuantityDto>? Payment { get; init; }
     public IReadOnlyList<WorldTrainingRateDto>? GroupRates { get; init; }
 }
@@ -122,6 +123,10 @@ public sealed record WorldDeathPenaltyDto(int Slots, bool Protected, IReadOnlyLi
 public sealed record WorldCombatStockLineDto(ObjectRefDto Item, bool Equip, long Available, long Ready, int Reserve, long? WithRefills, long? PlanStart = null);
 public sealed record WorldCombatStockDto(string Enemy, double Chance, int Samples, long? Kills, int Covered,
     int CoveredWithRefills, int Prepared, IReadOnlyList<WorldCombatStockLineDto> Items, IReadOnlyList<PlanQuantityDto> Targets);
+
+public sealed record WorldHuntingStockLineDto(ObjectRefDto Item, long Available, long Ready, double ExpectedUse);
+public sealed record WorldHuntingStockDto(string Animal, int Catches, double Chance, double Covered, double Prepared,
+    IReadOnlyList<WorldHuntingStockLineDto> Items, IReadOnlyList<PlanQuantityDto> Targets);
 
 /// <summary>One measure or separate credits by goal ID. Kills, XP, supplies and loot cover the same fight.</summary>
 public sealed record WorldFightDto(
@@ -239,6 +244,7 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     public WorldCombatStockDto? CombatStock { get; init; }
     public CombatTiming? CombatTiming { get; init; }
     public WorldSlayerStatusDto? Slayer { get; init; }
+    public WorldHuntingStockDto? HuntingStock { get; init; }
     public WorldProductionDto? Production { get; init; }
 }
 
@@ -547,7 +553,7 @@ internal sealed partial class WorldView
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             JobStatusDto<WorldPlanResultDto> Finish(WorldPlanResultDto plan) => new("", "done", 3, 3, 1, 0, true, null,
-                WithCombatRisk(plan, world, LuckOf(req.Luck), cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
+                WithActivityRisk(plan, world, LuckOf(req.Luck), cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
             if (skillTask is { } finishedSkill && finishedSkill.Info.Progress >= finishedSkill.Info.Max)
                 return Finish(NoTaskRun(world, finishedSkill, true, "Guild task already complete"));
             if (skillTask is { Info.Unavailable: { } blocked })
@@ -1012,17 +1018,35 @@ internal sealed partial class WorldView
         return new(EnemyRef(id).Name, check.Chance, check.Samples, check.Kills, check.Covered, check.CoveredWithRefills, check.Prepared, items, targets);
     }
 
-    /// <summary>Replay the selected route once after assembling the goals, without sampling every search candidate.</summary>
-    private WorldPlanResultDto WithCombatRisk(WorldPlanResultDto plan, WorldSnapshot world, LuckLevel luck, CancellationToken cancel)
+    private WorldHuntingStockDto? StockForHunt(WorldSnapshot world, WorldStretch step, LuckLevel luck, CancellationToken cancel)
     {
-        if (plan.Stretches.FirstOrDefault(s => s.Encounter is not null)?.Encounter is not { } first) return plan;
+        if (step.RowId is not { } animal || HuntingStock.Measure(step, luck, cancel) is not { } stock) return null;
+        var items = stock.Items.Select(i => new WorldHuntingStockLineDto(planner.ItemRef(i.Item), i.Available,
+            i.Ready, step.Costs.GetValueOrDefault(i.Item))).ToList();
+        // A separate item goal replaces any top-up the original plan
+        // would have made. Keep protected copies and prior net spending.
+        var targets = items.Where(i => i.Ready > i.Available).Select(i =>
+        {
+            double used = Math.Max(0, world.Stock(i.Item.Id) - i.Available);
+            return new PlanQuantityDto(i.Item, i.Ready + used + world.ReservedBank.GetValueOrDefault(i.Item.Id));
+        }).ToList();
+        return new(lk.NameOf("HuntingAnimal", animal), stock.Catches, stock.Chance, stock.Covered, stock.Prepared, items, targets);
+    }
+
+    /// <summary>Check the selected route after assembling the goals, without sampling every search candidate.</summary>
+    private WorldPlanResultDto WithActivityRisk(WorldPlanResultDto plan, WorldSnapshot world, LuckLevel luck, CancellationToken cancel)
+    {
+        if (!plan.Stretches.Any(s => s.Encounter is not null)) return plan;
+        var fights = plan.Stretches.Select(s => s.Encounter).OfType<WorldStretch>().Where(s => s.EnemyId is not null);
+        var first = fights.FirstOrDefault();
         bool incomplete = plan.Slayer?.MoreSteps == true || plan.LootForecast is { Samples: 0 };
-        var risk = incomplete ? null
-            : CombatRisk.Measure(world.CurrentHitpoints, plan.Stretches.Select(s => s.Encounter).OfType<WorldStretch>(), cancel);
+        var risk = incomplete || first is null ? null : CombatRisk.Measure(world.CurrentHitpoints, fights, cancel);
         int index = 0;
         WorldStretchDto Finish(WorldStretchDto s)
         {
-            if (s.Encounter is null) return s;
+            if (s.Encounter is not { } encounter) return s;
+            if (encounter.EnemyId is null)
+                return s with { Encounter = null, HuntingStock = StockForHunt(world, encounter, luck, cancel) };
             var penalty = risk?.PenaltyAt(index++);
             return s with
             {
@@ -1034,8 +1058,8 @@ internal sealed partial class WorldView
         return plan with
         {
             CombatRisk = risk, Stretches = [.. plan.Stretches.Select(Finish)],
-            CombatStock = plan.LootForecast is { Samples: 0 } || plan.Slayer is { Samples: 0 } ? null : StockForFight(world, first, luck, cancel),
-            CombatTiming = incomplete ? null : CombatTiming.Measure(world.CurrentHitpoints, first, luck, cancel),
+            CombatStock = first is null || plan.LootForecast is { Samples: 0 } || plan.Slayer is { Samples: 0 } ? null : StockForFight(world, first, luck, cancel),
+            CombatTiming = incomplete || first is null ? null : CombatTiming.Measure(world.CurrentHitpoints, first, luck, cancel),
             LootForecast = risk is not null && plan.LootForecast is { } loot ? loot with { DeathChance = risk.DeathChance } : plan.LootForecast,
         };
     }
@@ -1489,7 +1513,7 @@ internal sealed partial class WorldView
         bool combat = t.PairGoals is not null || t.Tracker.CombatGoal is not null || slayer is not null || WorldCombat.IsTraining(t.Skill);
         var combatRun = t.Tracker.Complete ? null : t.Tracker.Run;
         // A risky loot step needs the same warning even if there was no gear search.
-        var first = combatRun is not null && (combat || t.Rates.SearchLoot || combatRun.Stretches.Any(s => s.EnemyId is not null))
+        var first = combatRun is not null && (combat || t.Rates.SearchLoot || combatRun.Stretches.Any(s => s.EnemyId is not null || s.HuntMethod is not null))
             ? combatRun.Merged().FirstOrDefault(s => s.Running) : null;
         var risk = first?.EnemyId is not null ? CombatRisk.Measure(world.CurrentHitpoints, [first], cancel) : null;
         if (risk?.PenaltyAt(0) is { } penalty && first is { DeathPenalty: null }) first = first with { DeathPenalty = penalty };
@@ -1534,6 +1558,8 @@ internal sealed partial class WorldView
             CombatLoot = showLoot && step?.Kind == "run" ? Loot(first!) : null,
             CombatRisk = step?.Kind == "run" ? risk : null,
             CombatStock = step?.Kind == "run" ? stock : null,
+            HuntingStock = first?.HuntMethod is not null && combatRun!.InitialAction() is null && combatRun.FirstSupply() is null
+                ? StockForHunt(world, first, t.Tracker.SelectedLuck, cancel) : null,
             CombatTiming = step?.Kind == "run" && first?.EnemyId is not null
                 ? CombatTiming.Measure(world.CurrentHitpoints, first, t.Tracker.SelectedLuck, cancel) : null,
         };
@@ -1783,7 +1809,7 @@ internal sealed partial class WorldView
                 Loot(s), Fight(s), production is null || s.EnemyId is not null ? null : ProductionStep(s, key, production),
                 s.Meal is { } meal ? new WorldMealDto(s.Skill, meal.Item is { } food ? lk.Ref("Item", food) : null,
                     meal.Item is { } id ? s.Costs.GetValueOrDefault(id) : 0, meal.Risk, meal.KeepOne) : null)
-                { Encounter = s.EnemyId is null ? null : s, GroupRates = GroupRates(s) };
+                { Encounter = s.EnemyId is null && s.HuntMethod is null ? null : s, GroupRates = GroupRates(s) };
             if (s.SupplyItem is not null) return new WorldStretchDto(s.From, s.To, "wait", s.SupplyItem, s.Name, 0, 0, 0, s.Online);
             var got = detours.Where(d => d.Hours < s.To - 1e-9 && d.Hours + d.Item2.Hours > s.From + 1e-9)
                 .Select(d => d.Item2.Instruction).ToList();
