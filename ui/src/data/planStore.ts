@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { JobStatus, LuckLevel, PlanGoal, PlanFarming, PlanLoadout, WorldPlanRequest, WorldPlanResult } from "../api/types";

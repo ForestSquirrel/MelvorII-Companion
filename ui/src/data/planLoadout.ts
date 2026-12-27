@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { PlanLoadout } from "../api/types";
 
 export const DEFAULT_PLAN_LOADOUT: PlanLoadout = { prayers: "search", imbuement: "search", nonConsumableToolbelt: false };

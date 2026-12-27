@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { IndexEdge } from "../api/types";
 import { ObjectRefChip } from "./ObjectRefChip";
 

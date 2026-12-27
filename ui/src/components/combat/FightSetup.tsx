@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { CombatChoice, CombatSetup } from "../../api/types";
 import { IconPicker } from "../IconPicker";
 import type { IconOption } from "../IconPicker";

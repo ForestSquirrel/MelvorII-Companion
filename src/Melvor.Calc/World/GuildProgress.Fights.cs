@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 using System.Runtime.CompilerServices;
 using Melvor.Calc.Planning;
 using Melvor.Core.Progress;

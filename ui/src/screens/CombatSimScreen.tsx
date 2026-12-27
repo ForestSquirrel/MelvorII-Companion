@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { CombatSetup, EquipmentState, JobStatus, OptimizeCandidate, OptimizeRequest, OptimizeResult, SimRequest, SimResult, SimSlot, SimStopKind } from "../api/types";

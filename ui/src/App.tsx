@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useState } from "react";
 import type { ItemSummary } from "./api/types";
 import { AcquisitionTreeScreen } from "./screens/AcquisitionTreeScreen";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import { api } from "../api/client";
 import type { EnemySummary, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldGold, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";

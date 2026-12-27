@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ReactNode } from "react";
 import type { EffectLine, EffectRef } from "../api/types";
 import { ItemIcon } from "./ItemIcon";

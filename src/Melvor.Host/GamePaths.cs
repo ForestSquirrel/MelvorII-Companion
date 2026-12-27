@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Core.Extraction;
 
 namespace Melvor.Host;

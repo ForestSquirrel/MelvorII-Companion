@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc;

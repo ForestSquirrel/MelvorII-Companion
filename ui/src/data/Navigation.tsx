@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { createContext, useContext } from "react";
 import type { OptimizeCandidate, TrainingSelection } from "../api/types";
 

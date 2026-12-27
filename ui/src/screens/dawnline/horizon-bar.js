@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Horizon bar: a themed canvas progress bar for a receding horizon planner. No dependencies. Colors: dawnline.css */
 export class HorizonBar {
   static NAMES = ['done-1', 'done-2', 'done-3', 'done-ground', 'ahead-1', 'ahead-2', 'ahead-3', 'ahead-ground', 'plan', 'graph', 'trail', 'sun', 'pop', 'old'];

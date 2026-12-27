@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { JobStatus, WorldPlanResult, WorldTrack } from "../../api/types";
 import { activity, type RoutePart } from "../plannerRoute";
 import type { HorizonFrame } from "./horizon-bar";

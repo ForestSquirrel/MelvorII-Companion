@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { SharedSupplies } from "./PlannerProgress";
 import { CombatLoadouts } from "./PlannerLoadouts";
 import type { CalcSkill } from "../api/types";

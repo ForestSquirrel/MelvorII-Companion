@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { Fragment, useState } from "react";
 import { api } from "../api/client";
 import type { CombatRequest, FoodList, OptimizeCandidate, SlayerLoadout, SlayerMaster } from "../api/types";

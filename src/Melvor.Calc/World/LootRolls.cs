@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 using Melvor.Calc.Planning;
 
 namespace Melvor.Calc.World;

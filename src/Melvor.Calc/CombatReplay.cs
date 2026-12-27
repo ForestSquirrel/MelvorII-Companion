@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc;
 
 /// <summary>Inputs for a fresh tick simulation of a measured fight, kept separate from its drop probabilities.</summary>

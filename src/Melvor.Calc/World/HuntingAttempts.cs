@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 namespace Melvor.Calc.World;
 
 // Distribution of the number of attempts through the last catch.

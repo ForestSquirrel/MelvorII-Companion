@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { SyncStatus } from "../api/types";
 
 const LABELS: Record<SyncStatus["state"], string> = {

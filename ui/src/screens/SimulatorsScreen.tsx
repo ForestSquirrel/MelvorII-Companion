@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { SimAction, SimChoice, SimFood, SimRequest, SimResult, SimSetup, SimSlot, SimStopKind, SimTarget } from "../api/types";

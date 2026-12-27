@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 name: Build and Release
 
 on:
@@ -85,7 +86,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            [Download the matching source and build scripts (ZIP)](${{ github.server_url }}/${{ github.repository }}/archive/refs/tags/${{ github.ref_name }}.zip)
+
+            The combined app and world model use [AGPLv3 only](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/src/Melvor.Calc/World/LICENSE). The rest of the project source is available under [MIT](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/LICENSE).
+
           files: |
             release/MelvorIICompanion.exe
             release/MelvorIICompanion-x86_64.AppImage
-        

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { CalcSkill, ItemSummary, PlanGoal, WorldStretch } from "../api/types";
 import { newGoalId, type PlanTab } from "../data/planStore";
 import { formatHours, formatNumber, formatLevel, VIRTUAL_CAP } from "../lib/format";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * The cat's moves, read from cat.json (frames live in cat.png; see README.md). Nothing here is art: this file only
  * types the manifest and resolves its references, failing loudly at load if one points nowhere.

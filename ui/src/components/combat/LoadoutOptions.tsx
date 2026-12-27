@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { PlanLoadout } from "../../api/types";
 
 export function LoadoutOptions({ value, onChange, requiresPrayers = false }: {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Core.Index;
 
 /// <summary>Meaning of one edge pattern: its role and which object type the id refers to.</summary>

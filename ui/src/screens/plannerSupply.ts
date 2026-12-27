@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ObjectRef, PlanQuantity, WorldPlanRequest } from "../api/types";
 import { freeInput, readyInputs, outputs, type RoutePart } from "./plannerRoute";
 

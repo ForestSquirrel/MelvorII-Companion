@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { BREAKS, CHASE, IDLE, SLEEP, WAKE, type Pick } from "./moves";
 
 /** Idle this long (no active action) and the cat falls asleep. */

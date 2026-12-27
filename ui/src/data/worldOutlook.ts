@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { WorldGoalSkill, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";
 
 // A guideline for displaying estimates. It never limits the solver or changes drop odds.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { CalcOption } from "../api/types";
 import { IconPicker, itemChoice } from "./IconPicker";
 

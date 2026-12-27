@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { IndexEdge, ItemDetail, ItemSummary, ObjectRef } from "../api/types";
 import { itemRef } from "./items";
 

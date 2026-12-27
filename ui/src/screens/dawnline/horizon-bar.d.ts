@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export interface HorizonNode {
   id: string;
   x: number;

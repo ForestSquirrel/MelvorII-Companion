@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ItemSummary } from "../api/types";

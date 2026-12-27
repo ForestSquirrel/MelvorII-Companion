@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import { api } from "../api/client";
 import type { CombatChoice, EnemySummary, ObjectRef, WorldGoalSkill, WorldSequenceGoal } from "../api/types";

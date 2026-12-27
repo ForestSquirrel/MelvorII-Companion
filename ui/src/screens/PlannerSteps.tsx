@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import type { WorldAlt, WorldStretch } from "../api/types";
 import { usePlan } from "../data/planStore";

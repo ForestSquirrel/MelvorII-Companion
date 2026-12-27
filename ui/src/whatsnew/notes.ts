@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * The "What's new" popup shown at app start. Written by hand: keep it short, for players, not a commit log.
  *

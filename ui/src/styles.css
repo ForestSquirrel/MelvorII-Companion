@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 :root {
   color-scheme: dark;
 
@@ -6133,7 +6134,11 @@ button.sync-badge:focus-visible,
 /* ---------- What's new popup (shell/WhatsNew.tsx) ---------- */
 
 .whatsnew-modal {
-  width: min(560px, calc(100vw - 48px));
+  /* The backdrop already accounts for the player's UI scale. */
+  width: min(560px, calc(100% - 48px));
+  max-height: calc(100% - 48px);
+  min-width: 0;
+  min-height: 0;
 }
 
 .whatsnew-kicker {
@@ -6177,6 +6182,24 @@ button.sync-badge:focus-visible,
   color: var(--warn);
 }
 
+.whatsnew-licenses {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.whatsnew-licenses summary {
+  cursor: pointer;
+  padding: 3px 0;
+  font-weight: 600;
+}
+
+.whatsnew-licenses pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
 .whatsnew-contribute {
   padding: 10px 16px;
   border-top: 1px solid var(--border);
@@ -6185,6 +6208,7 @@ button.sync-badge:focus-visible,
   line-height: 1.5;
 }
 
+.whatsnew-licenses a,
 .whatsnew-contribute a {
   color: var(--accent);
 }

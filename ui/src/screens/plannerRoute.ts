@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ObjectRef, PlanGoal, PlanQuantity, PlanShopping, PlanSkillChange, WorldLedger,
   WorldMaterial, WorldPart, WorldPlanRequest, WorldPlanResult, WorldProductionStep, WorldSequenceGoal, WorldStretch, WorldTrack } from "../api/types";
 import type { PlanTab } from "../data/planStore";

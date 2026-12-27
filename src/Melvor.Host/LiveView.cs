@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Calc;
 using Melvor.Core.Data;
 using Melvor.Core.Index;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useMemo } from "react";
 import type { EdgeRole, IndexEdge, ItemSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import type { ObjectRef, OptimizeCandidate } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";

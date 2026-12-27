@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { api } from "../api/client";
 import { HuntingOptions } from "../components/HuntingOptions";
 import { useFetch } from "../data/useFetch";

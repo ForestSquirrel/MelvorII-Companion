@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import { UI_SCALES, applyUiScale, loadUiScale } from "../data/uiScale";
 

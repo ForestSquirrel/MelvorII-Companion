@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
 import type { LiveAurora } from "../api/types";
 import { EffectText } from "./EffectText";

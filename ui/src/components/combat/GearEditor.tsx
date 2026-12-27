@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useMemo } from "react";
 import type { Equippable, EquippedEntry, EquipmentState, Stat } from "../../api/types";
 import { IconPicker } from "../IconPicker";

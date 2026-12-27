@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { api } from "../api/client";
 import { iconUrl } from "../api/icons";
 import type { PlanQuantity, WorldGoalSkill, WorldProduction, WorldProductionStep } from "../api/types";

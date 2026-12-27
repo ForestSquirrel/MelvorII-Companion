@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HelpOverlay } from "../help/HelpOverlay";
 import { HoverHint } from "../help/HoverHint";

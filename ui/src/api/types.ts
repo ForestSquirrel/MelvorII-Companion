@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Draft API contract between Melvor.Host (C#) and the UI.
 // Mirrors what the Core reverse index and save reader produce. Will be refined as Core lands,
 // so UI code should import these types rather than redefine shapes.

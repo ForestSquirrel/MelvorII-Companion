@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Exercise the real TypeScript request mapper and route projections without a browser or a save.
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";

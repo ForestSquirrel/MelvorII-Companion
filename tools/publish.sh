@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Builds the React UI and publishes the standalone Windows exe to ./publish/MelvorIICompanion.exe and the Linux app to
 # ./publish/MelvorIICompanion-x86_64.AppImage (LINUX.md). MELVOR_SKIP_LINUX=1 skips the Linux build.
 # Works from WSL/Linux (cross-publish) or Git Bash on Windows.

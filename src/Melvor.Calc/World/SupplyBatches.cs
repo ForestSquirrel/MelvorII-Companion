@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 namespace Melvor.Calc.World;
 
 /// <summary>Time to the same goal at the selected luck level and changes of active work in each example.</summary>

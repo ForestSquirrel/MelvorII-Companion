@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc;
 
 /// <summary>New combat drops count even if spent on a later attack.</summary>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { QuickQuestion } from "./NextStepsScreen";
 import { huntingSummary } from "../data/worldPlans";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";

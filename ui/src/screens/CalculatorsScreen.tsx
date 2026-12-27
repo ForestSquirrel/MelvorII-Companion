@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { CalcColumn, CalcProgressRate, CalcRow, CalcSurvival, CalcTable, ItemRateInfo, StatBreakdownInfo } from "../api/types";

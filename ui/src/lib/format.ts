@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { Price } from "../api/types";
 
 // Match ExperienceTable. Higher levels are XP targets only.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { CSSProperties, ReactNode } from "react";
 import { GLYPHS, SHEET, type Move } from "./moves";
 import type { Sheet } from "./sheet";

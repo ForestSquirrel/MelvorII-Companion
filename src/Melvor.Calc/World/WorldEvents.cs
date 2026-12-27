@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 using Melvor.Calc.Planning;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Progress;

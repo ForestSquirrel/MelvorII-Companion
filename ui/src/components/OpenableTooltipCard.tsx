@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { LiveOpenable, LiveOpenableDrop } from "../api/types";
 import { formatNumber, formatProbability } from "../lib/format";
 import { ItemIcon } from "./ItemIcon";

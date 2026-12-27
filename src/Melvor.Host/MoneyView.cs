@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using System.Runtime.CompilerServices;
 using Melvor.Calc;
 using Melvor.Calc.Planning;

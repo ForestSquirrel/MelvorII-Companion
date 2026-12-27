@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ObjectRef } from "../api/types";
 import { xpOf, type RoutePart } from "./plannerRoute";
 

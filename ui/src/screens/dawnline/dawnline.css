@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Automatic palette: built from the app tokens, so the default blue and any future theme work with no extra CSS. */
 .dawnline {
   --bar-scene: hills;

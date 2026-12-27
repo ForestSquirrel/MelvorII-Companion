@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc;
 
 /// <summary>Time from full health to death. Each simulator restart starts a new life.</summary>

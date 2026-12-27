@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { LuckLevel, PlanGoal, WorldPlanRequest, WorldSequenceGoal } from "../api/types";
 import { DEFAULT_PLAN_LOADOUT } from "./planLoadout";
 import type { PlanState } from "./planStore";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc;
 
 /// <summary>Guild event rates per hour. Stuns count applications. All other values count HP.</summary>

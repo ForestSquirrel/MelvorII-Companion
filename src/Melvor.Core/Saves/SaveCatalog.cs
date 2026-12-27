@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Core.Saves;
 
 /// <summary>One save slot on disk. <see cref="Id"/> is the uuid from the file name (save_&lt;uuid&gt;.sav).</summary>

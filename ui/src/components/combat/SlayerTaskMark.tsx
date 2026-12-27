@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { SlayerTaskInfo } from "../../api/types";
 import { formatNumber } from "../../lib/format";
 import { ItemIcon } from "../ItemIcon";

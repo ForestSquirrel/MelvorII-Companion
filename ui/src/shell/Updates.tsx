@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { UpdateInfo, UpdateProgress } from "../api/types";

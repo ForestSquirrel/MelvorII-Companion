@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Core.Saves;
 
 /// <summary>A selected fight or dungeon, including the time spent waiting for enemies to spawn.</summary>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { CombatRequest, CombatResult, JobStatus } from "../api/types";

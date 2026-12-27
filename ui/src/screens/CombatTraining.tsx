@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import type { OptimizeCandidate, PlanGoal, TrainRequest, TrainSpot, TrainStatus } from "../api/types";
 import { AddToPlanButton } from "../components/AddToPlanButton";

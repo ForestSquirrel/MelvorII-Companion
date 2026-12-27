@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc.Planning;
 
 /// <summary>One specific final wave. Each limit applies to the boss's own spawn-to-death ticks.</summary>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import type { WorldPlanRequest } from "../api/types";
 import { ItemList } from "../components/PlannerItemPicker";

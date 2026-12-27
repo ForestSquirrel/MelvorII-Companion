@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Host;
 
 // Wire models. Must match ui/src/api/types.ts (serialized camelCase).

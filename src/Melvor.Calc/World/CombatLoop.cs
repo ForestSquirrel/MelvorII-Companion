@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 using System.Collections.Immutable;
 using Melvor.Calc.Planning;
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useMemo, useState } from "react";
 import type { WorldTrack } from "../api/types";
 import { Select } from "../components/Select";

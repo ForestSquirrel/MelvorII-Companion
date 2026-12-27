@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useMemo, useState } from "react";
 import type { AstroConstellation, AstroNode, AstroPointEta, AstroRequirement } from "../api/types";
 import { AstrologyRarePopup } from "../components/AstrologyRarePopup";

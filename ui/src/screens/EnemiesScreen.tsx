@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { AreaInfo, EnemyDetail, EnemySummary } from "../api/types";

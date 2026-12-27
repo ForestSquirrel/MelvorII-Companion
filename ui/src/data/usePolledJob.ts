@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** A host background job's endpoints: start one (a new one cancels the running one), read its status, cancel it. */

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dawnline } from "./dawnline/Dawnline";
 import { followingFrame } from "./dawnline/frames";

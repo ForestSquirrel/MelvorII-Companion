@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Help text consistency (run by `npm run build`): every data-help="key" in the UI has an entry in src/help/en.json,
 // and every entry has a hook (or its own "target"). Template-literal hooks (data-help={`nav.${id}`}) cover their prefix.
 import { readFileSync, readdirSync, statSync } from "node:fs";

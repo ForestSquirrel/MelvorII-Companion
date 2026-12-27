@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Top bar cat consistency (run by `npm run build`): every cell cat.json points at is inside cat.png and not empty,
 // and every move name it uses exists. See src/shell/cat/README.md.
 import { readFileSync } from "node:fs";

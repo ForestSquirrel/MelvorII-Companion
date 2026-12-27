@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import type { ObjectRef, PlanQuantity, WorldFarmChoice, WorldStretch } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";

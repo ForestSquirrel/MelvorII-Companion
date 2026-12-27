@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 namespace Melvor.Calc.World;
 
 /// <summary>Finish on the planned supplies without a death. Counts use all trials, including failures.</summary>

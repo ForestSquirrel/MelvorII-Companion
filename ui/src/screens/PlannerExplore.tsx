@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useMemo, useState } from "react";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import type { RouteTools } from "./PlannerMaterials";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { api, ApiError } from "../api/client";
 import type { HelpEntryRaw, HelpScreenRaw } from "../api/types";
 

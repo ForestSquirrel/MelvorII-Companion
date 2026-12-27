@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useSyncExternalStore } from "react";
 import type { CombatRequest } from "../api/types";
 

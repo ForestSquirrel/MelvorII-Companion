@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useState } from "react";
 import { api } from "../api/client";
 import type { TrainRequest, TrainStatus } from "../api/types";

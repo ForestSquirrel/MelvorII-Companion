@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useEffect } from "react";
 import { api } from "../api/client";
 import type { AstroConstellation } from "../api/types";

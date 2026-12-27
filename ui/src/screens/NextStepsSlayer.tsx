@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { iconUrl } from "../api/icons";
 import type { SlayerMeasure, WorldAssignment, WorldAssignments, WorldSlayerPlan, WorldSlayerStatus, WorldStretch } from "../api/types";
 import { IconPicker } from "../components/IconPicker";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { LivePet } from "../api/types";
 import { formatProbability } from "../lib/format";
 import { EffectText } from "./EffectText";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc.Planning;
 
 /// <summary>XP a step gains in one skill, from the XP it starts at in the plan.</summary>

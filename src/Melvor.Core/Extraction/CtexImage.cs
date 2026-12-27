@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Core.Extraction;
 
 /// <summary>Pulls the embedded PNG/WebP out of a Godot 4 CompressedTexture2D (.ctex, "GST2").</summary>

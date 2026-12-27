@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 namespace Melvor.Calc.Planning;
 
 /// <summary>How a skill-level goal picks the action at each level.</summary>

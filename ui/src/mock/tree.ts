@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { AcquisitionNode, ObjectRef } from "../api/types";
 import { skillRef } from "./itemDetail";
 import { itemRef } from "./items";

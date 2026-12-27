@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useMemo, useState } from "react";
 import type { WorldSkillTask } from "../api/types";
 import { IconPicker } from "../components/IconPicker";

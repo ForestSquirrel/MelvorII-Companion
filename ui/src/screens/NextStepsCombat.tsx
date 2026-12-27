@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useMemo } from "react";
 import type { CombatChoice, CombatMeasure, EnemySummary, ObjectRef } from "../api/types";
 import { IconPicker } from "../components/IconPicker";

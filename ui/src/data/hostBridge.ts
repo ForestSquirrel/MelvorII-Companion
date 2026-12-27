@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Messages from the UI to the app window around it: WebView2 on Windows (window.chrome.webview), Photino/WebKitGTK on
  * Linux (window.external.sendMessage, strings only). None in a plain browser or the dev server.

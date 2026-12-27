@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { FloatingPortal, autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ItemSummary } from "../api/types";

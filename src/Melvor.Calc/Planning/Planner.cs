@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 using Melvor.Core.Saves;
 
 namespace Melvor.Calc.Planning;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useLayoutEffect, useRef } from "react";
 import { HorizonBar, type HorizonFrame } from "./horizon-bar";
 import "./dawnline.css";

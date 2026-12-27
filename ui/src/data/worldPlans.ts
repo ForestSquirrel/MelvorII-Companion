@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { PlanDocument } from "./planDocument";
 import { useSyncExternalStore } from "react";
 import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldEnemyRequest, WorldGoalSources, WorldLevelChoice, WorldPlanRequest, WorldPlanResult, WorldSequenceGoal, WorldSkillTask } from "../api/types";

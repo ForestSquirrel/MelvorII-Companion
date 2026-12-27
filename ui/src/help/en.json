@@ -20,7 +20,11 @@
   "shell.uiScale": {"hover": "Scales the whole app: Normal, Big or Extra large", "side": "right"},
   "shell.theme": {"hover": "Colour theme", "side": "right"},
   "shell.folders": {"hover": "Where the tool finds the game and your saves; set them yourself if it can't", "side": "right"},
-  "shell.whatsNew": {"hover": "Reopen the notes on what changed in this version", "side": "right"},
+  "shell.whatsNew": {"hover": "Reopen the release notes, licenses and source code link", "side": "right"},
+  "shell.licenses": {"hover": "Read both licenses offline or find the source for your release"},
+  "shell.releaseSource": {"hover": "Open the releases page in your browser and choose Source code (zip) for your version"},
+  "shell.agpl": {"hover": "Read the GNU Affero General Public License, version 3"},
+  "shell.mit": {"hover": "Read the MIT license for the source outside the world model directory"},
   "shell.whatsNewHide": {"hover": "Stop showing these notes at start; they come back when a version brings new ones"},
 
   "nav.items": {"hover": "Every item; filter by source, found, or Advanced search", "side": "right"},

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { useCallback, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { MoneyRow, ObjectRef } from "../api/types";
