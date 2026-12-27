@@ -302,6 +302,15 @@ hunt with its actual method. Following uses the saved trap, bait and
 auto-swap flags to replay past activity and the requested choices to
 plan the remaining work.
 
+Ordinary hunts advance the animal’s journal, including hunts for
+ingredients. The planner uses expected journal XP from tracking,
+reattempts and catches. When a catch crosses a level, the next catch
+uses the new bonuses. Level 25 caps the bonus. XP continues to accrue.
+The same method can span several levels in one displayed step. The
+time, products and costs in that step include the rate changes.
+Estimates use average consumption. A string of failed catches can
+exhaust traps or bait sooner.
+
 ### Next steps for Agility techniques
 
 Send `{"mode":"technique","technique":"MelvorBase:Climbing","targetLevel":30}`.

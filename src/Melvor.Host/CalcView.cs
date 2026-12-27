@@ -35,6 +35,7 @@ public sealed record CalcRowDto(
     internal IReadOnlyDictionary<string, double>? RecipeInputs { get; init; }
     internal ThievingStats? Thieving { get; init; }
     internal HuntingMethod? Hunt { get; init; }
+    internal double JournalXpPerCatch { get; init; }
     internal IReadOnlyDictionary<string, string?>? SimToolbelt { get; init; }
     internal SkillMeal? Meal { get; init; }
     internal GuildEvents? Guild { get; init; }
@@ -584,7 +585,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                 cols = [Col("cycle", "Per catch", "seconds"), Col("track", "Track chance", "percent"), Col("trap", "Trap chance", "percent", true),
                     Col("steps", "Steps", "number"), Col("size", "Size ×", "number"), Col("xp", "XP / h", "number", true, true), Col("lasts", "Bank lasts", "hours", true)];
                 groupRows = true;
-                rows = Hunting.All(lk.Data, lk.Skills, mods, level, state, journal, bank, new HuntingSetup(byType, trapless, bait))
+                rows = Hunting.All(lk.Data, lk.Skills, mods, level, state, journal, bank, new HuntingSetup(byType, trapless, bait), requestedRows)
                     .Select(r => Row(r.AnimalId, r.Name, r.Icon, r.Location, r.LevelRequired,
                         Req("HuntingAnimal", r.AnimalId), Unlocked(state, "HuntingAnimal", r.AnimalId, r.Unlocked),
                         V(("cycle", r.SecondsPerCatch * 1000), ("track", r.TrackSuccess), ("trap", r.TrapSuccess), ("steps", r.StepsPerHunt),
@@ -595,6 +596,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
                         with
                         {
                             CompletionsPerHour = r.CatchesPerHour,
+                            // Only snapshot-backed tables can refresh the bonuses as the journal advances.
+                            JournalXpPerCatch = world is null ? 0 : r.JournalXpPerCatch,
                             Hunt = new(r.TrapItemId, r.Stats!.Trapless, r.Stats.BaitItem,
                                 r.Stats.BaitItem is { } id ? $"{r.Method} · {lk.NameOf("Item", id)}" : r.Method),
                             Guild = new GuildEvents

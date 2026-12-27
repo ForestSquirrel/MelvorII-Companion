@@ -43,6 +43,8 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
         {
             double hours = oneAction || c.AmountLeft <= 0 ? 1 / row.ActionsPerHour : c.AmountLeft / rate;
             if (c.WholeActions) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
+            var hunt = oneAction ? null : c.HuntOrder?.Invoke(c.World, row, c.AmountLeft);
+            if (hunt is not null) hours = hunt.Hours;
             if (hours >= fastest) return double.PositiveInfinity;
             double total = hours;
             // Each missing input must fit in the remaining time. A cutoff
@@ -60,7 +62,7 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
             {
                 if (free?.Invoke(item) == true) continue;
                 double duration = product?.Item == item && row.Gives.GetValueOrDefault(item) >= use ? 1 / row.ActionsPerHour : hours;
-                double needed = row.InputBill(item, use, duration);
+                double needed = hunt?.Need(item) ?? row.InputBill(item, use, duration);
                 double missing = needed - Math.Max(0, c.World.Bank.GetValueOrDefault(item).Value);
                 if (missing <= 1e-9) continue;
                 if (UnitHours(item, missing) is not { } price) return double.PositiveInfinity;

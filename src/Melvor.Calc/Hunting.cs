@@ -23,7 +23,8 @@ public sealed record HuntingResult(
     int JournalLevel, double RareSpeciesChance, double XpPerCatch, double CatchesPerHour, double XpPerHour,
     IReadOnlyList<ItemRate> Items, IReadOnlyList<IngredientRate> Costs, IReadOnlyList<StatBreakdown> Breakdown, HuntingStats? Stats = null)
 {
-    internal double JournalXpPerCatch { get; init; }
+    /// <summary>Expected journal XP for a catch, including extra tracking after failed attempts.</summary>
+    public double JournalXpPerCatch { get; init; }
 }
 
 /// <summary>One product roll: item, modified quantity, chance.</summary>
@@ -57,8 +58,10 @@ public static class Hunting
     private const string StatsType = "MelvorBase:HuntingAction";
 
     public static IReadOnlyList<HuntingResult> All(GameData data, Skills skills, ModifierSet mods, int level, PlayerState? state,
-        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, HuntingSetup setup) =>
-        data.OfType("HuntingAnimal").Select(a => Calculate(data, a, mods, level, state, journal, bank, setup))
+        IReadOnlyDictionary<string, (bool Discovered, double Xp)> journal, IReadOnlyDictionary<string, long>? bank, HuntingSetup setup,
+        IReadOnlySet<string>? animals = null) =>
+        data.OfType("HuntingAnimal").Where(a => animals is null || animals.Contains(a.Id))
+            .Select(a => Calculate(data, a, mods, level, state, journal, bank, setup))
             .OrderBy(r => r.LevelRequired).ToList();
 
     public static HuntingResult Calculate(GameData data, GameObject animal, ModifierSet baseMods, int level, PlayerState? state,

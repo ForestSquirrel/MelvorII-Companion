@@ -1561,7 +1561,7 @@ internal sealed partial class WorldView
             if (e.Hours < to - 1e-9) continue;
             if (e.Event is GoalReached) return e.Event;
             if (e.Event.Kind == EventKind.Decision) decision ??= e.Event;
-            if (e.Event is TechniqueLevelUp || rate is null && e.Event is LevelUp) rate = e.Event;
+            if (e.Event is TechniqueLevelUp or JournalLevelUp || rate is null && e.Event is LevelUp) rate = e.Event;
         }
         return decision ?? rate;
     }
@@ -1633,6 +1633,7 @@ internal sealed partial class WorldView
             TargetComplete t when goals is not null => $"you finish {(guild ? "Task" : "Goal")} {(goals[0].Id == t.GoalId ? 1 : 2)}",
             TargetComplete t => $"you finish {tasks.Name(t.GoalId)}",
             TechniqueLevelUp t => $"{lk.Ref("AgilityTechnique", t.Technique).Name} reaches level {t.Level}",
+            JournalLevelUp j => $"{lk.Ref("HuntingAnimal", j.Animal).Name} reaches journal level {j.Level}",
             LevelUp l => $"{Skills.Name(l.Skill)} reaches level {l.Level}",
             TrainingTargetReached t => $"{Skills.Name(t.Skill)} reaches the XP target",
             InputRunsOut i => $"{ItemName(i.Item)} runs out",

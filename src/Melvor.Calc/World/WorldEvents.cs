@@ -59,6 +59,14 @@ public sealed record TechniqueLevelUp(string Technique, int Level) : WorldEvent
     public override string Key => Technique;
 }
 
+/// <summary>One animal gains a Hunting journal level. Its bonuses can change from the next catch.</summary>
+public sealed record JournalLevelUp(string Animal, int Level) : WorldEvent
+{
+    public override EventKind Kind => EventKind.RateChange;
+    public override int Order => 1;
+    public override string Key => Animal;
+}
+
 /// <summary>The bank or wallet can no longer pay for another action.</summary>
 public sealed record InputRunsOut(string Item) : WorldEvent
 {

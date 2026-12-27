@@ -149,7 +149,7 @@ public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyL
                 }
                 orders.Add(refill.Item, events.Count);
             }
-            else if (e.Supply?.Manual == true || e.Event is not (LevelUp or TechniqueLevelUp or InputRunsOut))
+            else if (e.Supply?.Manual == true || e.Event is not (LevelUp or TechniqueLevelUp or JournalLevelUp or InputRunsOut))
                 orders.Clear();
             events.Add(e);
         }
@@ -817,6 +817,12 @@ public static class EventLoop
             // quantity items, otherwise we price one hour of net output.
             // Even free ingredients cannot beat a faster known source.
             double budget = best * (quantity > 0 ? quantity : net);
+            // Reprice direct ingredient choices through their journal changes.
+            // Nested comparisons use today's rates to bound the search. An
+            // actual order at any depth gets the full estimate in Supply.
+            var hunt = depth == 1 && whole && quantity > 0 && r.JournalXpPerCatch > 0
+                ? HuntingBatch.Price(SupplyRates, S, r, quantity, h => NetOutput(h, item), budget) : null;
+            if (hunt is not null) work = hunt.Hours;
             if (work >= budget) return null;
             double hours = work;
             if (r.Meal is { KeepOne: true, Item: { } kept }) memo.Checks?.Add(new(kept, 1, Whole: true));
@@ -835,7 +841,7 @@ public static class EventLoop
                     checks.Add(new(id, minimum, id == PrayerRules.Points, Whole: minimum > 0));
                 }
                 double missing = quantity > 0
-                    ? r.InputBill(id, perHour, work) - Math.Max(0, S.Stock(id))
+                    ? (hunt?.Need(id) ?? r.InputBill(id, perHour, work)) - Math.Max(0, S.Stock(id))
                     : HasInput(S, r, id, perHour, whole) ? 0 : Math.Max(perHour, r.Required(id));
                 if (missing <= 1e-9) continue;
                 // A self-supplying producer still needs enough for the first action.
@@ -1270,7 +1276,16 @@ public static class EventLoop
                     row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
                     row.ActionsPerHour > 0 ? use / row.ActionsPerHour : use;
                 double duration = double.IsFinite(hours) ? hours : 1;
-                double qty = Math.Max(Math.Max(perAction, row.Required(item)), row.InputBill(item, use, duration));
+                HuntingBatch? hunt = null;
+                if (timing.WholeActions && !recipe && row.JournalXpPerCatch > 0)
+                {
+                    if (depth > 0 && _gather is { } huntFor)
+                        hunt = HuntingBatch.Price(SupplyRates, S, row, beforeRounding * NetOutput(row, huntFor.Item),
+                            h => NetOutput(h, huntFor.Item));
+                    else if (depth == 0 && HuntProduction)
+                        hunt = HuntOrder(S, row, beforeRounding * GoalRate(Goal, row, Entity!, SkillKey, _isFree));
+                }
+                double qty = Math.Max(Math.Max(perAction, row.Required(item)), hunt?.Need(item) ?? row.InputBill(item, use, duration));
                 double have = Math.Max(0, S.Stock(item));
                 if (O.Passive?.Supplies(item) == true)
                 {
@@ -1525,6 +1540,14 @@ public static class EventLoop
             return hours;
         }
 
+        // Keep the selected method while quoting this order. The actual
+        // run can still choose again when the next journal level arrives.
+        private HuntingBatch? HuntOrder(WorldSnapshot snapshot, PlanRow row, double amount) =>
+            HuntingBatch.Price(Rates, snapshot, row, amount, r => GoalRate(Goal, r, Entity!, SkillKey, _isFree));
+
+        private bool HuntProduction => SkillKey == WorldSims.Hunting && O.WholeActions &&
+            Goal.Work is null && (Goal is WorldGoal.Actions or WorldGoal.Xp or ProductGoal);
+
         private double SupplyWindow => (O.FitSuppliesToHorizon ? O.HorizonHours : O.TrainingWindowHours) - T;
 
         /// <summary>A choice with the gathering hours, when the run has suppliers.</summary>
@@ -1533,7 +1556,11 @@ public static class EventLoop
             if (Production)
             {
                 var (progress, targetAmount) = BatchProgress();
-                c = c with { AmountLeft = Math.Max(0, targetAmount - progress), WholeActions = O.WholeActions };
+                c = c with
+                {
+                    AmountLeft = Math.Max(0, targetAmount - progress), WholeActions = O.WholeActions,
+                    HuntOrder = HuntProduction ? HuntOrder : null,
+                };
             }
             else if (O.WholeActions) c = c with { WholeActions = true };
             bool crafts = RecipeTraining && c.Rows.Count > 1;
@@ -1909,6 +1936,23 @@ public static class EventLoop
                         double tx = Value(S.Techniques, tid);
                         int tl = MoreProgressReader.TechniqueLevel(tx, cap);
                         if (tl < cap) due.Add((Until(MoreProgressReader.TechniqueXpFor(tl + 1) - tx, perHour, aph, timing, _phase), new TechniqueLevelUp(tid, tl + 1)));
+                    }
+                    if (r.JournalXpPerCatch > 0 && aph > 0)
+                    {
+                        double current = S.Journal.GetValueOrDefault(r.RowId).Xp.Value;
+                        int next = MoreProgressReader.JournalLevel(current) + 1;
+                        if (next <= MoreProgressReader.JournalLevelCap)
+                        {
+                            double gap = MoreProgressReader.JournalXpFor(next) - current;
+                            double time = Until(gap, r.JournalXpPerCatch * aph, aph, timing, _phase);
+                            // A single catch can cross several of the early levels.
+                            if (timing.WholeActions)
+                            {
+                                double after = current + Math.Round(time * aph + _phase) * r.JournalXpPerCatch;
+                                next = Math.Max(next, MoreProgressReader.JournalLevel(after));
+                            }
+                            due.Add((time, new JournalLevelUp(r.RowId, next)));
+                        }
                     }
                     WorldSlayer.Next(S, r, Goal, O, _phase, due);
                     if (Goal is CombatLevelSet group && r.Skill is null)
@@ -2306,6 +2350,12 @@ public static class EventLoop
             var prev = Row;
             _rows = OwnRows();
             Row = ResolveAny(Row);
+            // The new journal level changes the yield per catch. Keep
+            // gathering to the same stock target if the method still works.
+            if (running && Row is { Hunt: not null } hunt && hunt.Hunt == prev?.Hunt &&
+                _gather is { } order && S.Stock(order.Item) < order.Target - 1e-9 &&
+                fired.All(e => e is JournalLevelUp) && NetOutput(hunt, order.Item) > 0 &&
+                ShortOf(hunt, S, Timing(hunt), _isFree) is null) return;
             // Online (this includes the moment an away period starts), or just back: choose. In a gap the activity runs on.
             if (Busy) Row = null;
             else if (wasOnline || fired.Any(e => e is SessionStarts))
@@ -2542,6 +2592,14 @@ public static class EventLoop
                 double left = (bank.TryGetValue(id, out var had) ? had.Value : 0) - q;
                 bank[id] = new Flow(Math.Max(0, left), -perHour);
             }
+        var journal = s.Journal;
+        if (row.JournalXpPerCatch > 0 && actions > 0)
+        {
+            var entry = journal.GetValueOrDefault(row.RowId, new JournalEntry(true, default));
+            double rate = row.JournalXpPerCatch * row.ActionsPerHour;
+            var gained = new Flow(entry.Xp.Value + row.JournalXpPerCatch * actions, rate);
+            journal = journal.SetItem(row.RowId, entry with { Xp = gained });
+        }
         var techs = s.Techniques;
         foreach (var (tid, perHour) in row.Progress ?? new Dictionary<string, double>())
             if (perHour * hours is var q and > 0) techs = techs.SetItem(tid, new Flow(Value(techs, tid) + q, perHour));
@@ -2574,7 +2632,7 @@ public static class EventLoop
             var nodes = astrology.GetValueOrDefault(row.RowId) ?? new ConstellationNodes([], []);
             astrology = astrology.SetItem(row.RowId, nodes with { Knowledge = nodes.Knowledge + row.KnowledgePerHour * hours });
         }
-        var end = s with { Time = time, Xp = xpMap, Bank = bank.ToImmutable(), Techniques = techs, Currencies = currencies, Astrology = astrology };
+        var end = s with { Time = time, Xp = xpMap, Bank = bank.ToImmutable(), Techniques = techs, Journal = journal, Currencies = currencies, Astrology = astrology };
         if (stretches is null) return (end, counter);
 
         string rowKey = row.Skill ?? skillKey;
@@ -2660,6 +2718,14 @@ public static class EventLoop
                 var xp = s.Xp.GetValueOrDefault(up.Skill);
                 var actual = xp with { Value = Math.Max(xp.Value, group.Total) };
                 return (s with { Xp = s.Xp.SetItem(up.Skill, actual) }, session, counter, ImmutableHashSet.Create(WorldInput.Xp), false);
+            }
+            case JournalLevelUp ju:
+            {
+                double edge = MoreProgressReader.JournalXpFor(ju.Level);
+                var entry = s.Journal.GetValueOrDefault(ju.Animal, new JournalEntry(true, default));
+                if (entry.Xp.Value < edge)
+                    s = s with { Journal = s.Journal.SetItem(ju.Animal, entry with { Xp = entry.Xp with { Value = edge } }) };
+                return (s, session, counter, ImmutableHashSet.Create(WorldInput.JournalLevels), false);
             }
             case TechniqueLevelUp tu:
             {

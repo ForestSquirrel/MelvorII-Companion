@@ -234,7 +234,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     {
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         if (lk.Data.Get("HuntingAnimal", hunt.Animal) is not { } animal) return options;
-        bool Have(string id) => world.Bank.GetValueOrDefault(id).Value >= 1;
+        // Live quantities are whole. A journal change can interrupt
+        // continuous replay partway through spending the last unit.
+        // Keep its bonus until the same zero boundary as InputRunsOut.
+        bool Have(string id) => world.Bank.GetValueOrDefault(id) is
+            { Value: >= 1 } or { Value: > 1e-9, Rate: < 0 };
         if (hunt.UseBait && Melvor.Calc.ActionCtx.Str(animal.Json, "PreferredBait") is { } bait && Have(bait))
             options["bait"] = "on";
         if (hunt.Trapless) options["trapless"] = "on";
@@ -253,7 +257,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
     /// </summary>
     internal IPlanRates RatesFor(Melvor.Calc.World.WorldSnapshot world, PlanRequestDto req, string? observedBonus = null,
         bool combatResupply = false, bool fundFood = false, PlanLists? itemsInPlan = null,
-        IReadOnlyDictionary<string, string>? sources = null, WorldPlanRates.FightStock? fightStock = null)
+        IReadOnlyDictionary<string, string>? sources = null, WorldPlanRates.FightStock? fightStock = null, IReadOnlySet<string>? animals = null)
     {
         if (save?.Current is null || calc.State is not { } live)
             throw new InvalidOperationException("The Planner needs a save: none is loaded.");
@@ -266,7 +270,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(live) + "|" + loadout.Key, bestFor, _loadoutCache,
             req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, world, observedBonus, combatResupply, fundFood, itemsInPlan, sources)
         {
-            Traps = _traps,
+            Traps = _traps, Animals = animals,
             // Search the selected prayers. Actual replay uses paid prayers.
             Gear = fightStock is null && world.ActivePrayers is null ? world
                 : world with { Bank = fightStock?.Owned.Bank ?? world.Bank, ActivePrayers = null },
@@ -786,6 +790,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
 
         public Lazy<(string Option, string Id)[]>? Traps { get; init; }
+        public IReadOnlySet<string>? Animals { get; init; }
 
         private static string OptionsKey(IReadOnlyDictionary<string, string>? options) =>
             options is null ? "" : string.Join(";", options.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
@@ -826,7 +831,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (skillKey == "ranching") return _rows[key] = RanchRow(xp) is { } rr ? [rr] : [];
             // Check the actual belt first. WithRequiredTools can then price a missing consumable and leave a matching permanent key in place.
             var who = state.With(xp: new Dictionary<string, double>(xp, StringComparer.Ordinal));
-            var table = calc.Table(skillKey, Opts(options), who, world, observedBonus, fundFood: fundFood);
+            var table = calc.Table(skillKey, Opts(options), who, world, observedBonus, skillKey == "hunting" ? Animals : null, fundFood);
             if (table is not null) _calcOptions[skillKey + "|" + OptionsKey(options)] = table.Options;
             var rows = table is null ? [] : table.Rows.Select(r =>
             {
@@ -992,6 +997,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null)
             {
                 KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Hunt = r.Hunt, SimToolbelt = r.SimToolbelt,
+                JournalXpPerCatch = r.JournalXpPerCatch,
                 Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal, Guild = r.Guild, RecipeInputs = r.RecipeInputs,
             };
         }

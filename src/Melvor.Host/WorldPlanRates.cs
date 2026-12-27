@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Melvor.Calc;
 using Melvor.Calc.Planning;
@@ -83,14 +84,15 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     private sealed class Context(PlanRatesWorld rates, string startingLevels)
     {
         public PlanRatesWorld Rates { get; } = rates;
-        public ConcurrentDictionary<(PlanLevelInputs.Key Levels, string? Traps), IReadOnlyList<PlanRow>> Activities { get; } = new();
+        public ConcurrentDictionary<PlanLevelInputs.Key, IReadOnlyList<PlanRow>> Activities { get; } = new();
+        public ConcurrentDictionary<(PlanLevelInputs.Key Levels, string Traps), HuntTable> Hunts { get; } = new();
         private readonly ConcurrentDictionary<string, PlanRatesWorld> _projections = new(StringComparer.Ordinal);
 
         // A calculator's modifiers and combat inputs are built with the snapshot. Its XP argument
         // alone can update row unlocks but cannot rebuild those modifiers.
         public PlanRatesWorld At(WorldPlanRates owner, WorldSnapshot world)
         {
-            string levels = owner.SupplyLevels(world);
+            string levels = owner.Inputs(world).Base;
             return levels == startingLevels ? Rates :
                 _projections.GetOrAdd(levels, static (_, s) => s.Owner.Create(s.World), (Owner: owner, World: world));
         }
@@ -99,9 +101,46 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     }
 
     private readonly ConcurrentDictionary<string, IReadOnlyList<PlanRecipe>> _outside = new(StringComparer.Ordinal);
+    // Within a fixed setup, one animal's journal level changes only
+    // that animal's rows. Keep the methods together, including variants
+    // with an empty toolbelt. Guild tasks still see the full snapshot.
+    private sealed class HuntTable
+    {
+        private readonly Dictionary<string, IReadOnlyList<PlanRow>> _tables = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Animal, bool Discovered, int Level), IReadOnlyList<PlanRow>> _animals = [];
+        private string[]? _ids;
+        private readonly Dictionary<(string Animal, string? Variant), int> _order = [];
+
+        public IReadOnlyList<PlanRow> Rows(WorldPlanRates owner, WorldSnapshot w, string journal)
+        {
+            lock (_tables)
+            {
+                if (_tables.TryGetValue(journal, out var cached)) return cached;
+                (string, bool, int) Key(string id)
+                {
+                    var entry = w.Journal.GetValueOrDefault(id, new JournalEntry(true, default));
+                    return (id, entry.Discovered, MoreProgressReader.JournalLevel(entry.Xp.Value));
+                }
+                var changed = _ids?.Where(id => !_animals.ContainsKey(Key(id))).ToHashSet(StringComparer.Ordinal);
+                if (changed is not { Count: 0 })
+                {
+                    var rows = owner.Create(w, changed).Rows(w, "hunting");
+                    _ids ??= rows.Select(r => r.RowId).Distinct(StringComparer.Ordinal).ToArray();
+                    // The calculator returns each trap tier and toolbelt
+                    // setup in turn. Keep that order for ties after filtering.
+                    foreach (var row in rows) _order.TryAdd((row.RowId, row.Variant), _order.Count);
+                    foreach (var group in rows.GroupBy(r => r.RowId))
+                        _animals[Key(group.Key)] = owner.Allowed(group.ToArray());
+                }
+                return _tables[journal] = _ids!.SelectMany(id => _animals[Key(id)])
+                    .OrderBy(row => _order[(row.RowId, row.Variant)]).ToArray();
+            }
+        }
+    }
+
     private readonly ConcurrentDictionary<string, Context> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<WorldSnapshot, string> _shapes = new();
-    private sealed record LastLevels(WorldSnapshot World, string Traps, string Key);
+    private sealed record LastLevels(WorldSnapshot World, string Traps, string Base, string Journal, string Key);
     private readonly ThreadLocal<LastLevels?> _levels = new();
     private readonly Lazy<LazyHours> _units = new(() => new LazyHours(planner.Context(request).Rates.UnitHours));
 
@@ -187,12 +226,15 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         if (last is not null && ReferenceEquals(last.World, world)) return last;
         string traps = CompareTraps ? "" : last is not null && ReferenceEquals(last.World.Bank, world.Bank)
             ? last.Traps : planner.TrapStock(world, Hunting);
-        if (last is not null && last.Traps == traps && (ReferenceEquals(last.World.Xp, world.Xp) ||
+        if (last is not null && last.Traps == traps && ReferenceEquals(last.World.Journal, world.Journal)
+            && (ReferenceEquals(last.World.Xp, world.Xp) ||
             DeclaredInputs.SameLevels(last.World, world)))
             return _levels.Value = last with { World = world };
         // WorldSnapshot.Xp is sorted by entity.
         string key = string.Join('|', world.Xp.Select(p => $"{p.Key}/{ExperienceTable.SkillLevel(p.Value.Value)}"));
-        return _levels.Value = new(world, traps, key + "|traps:" + traps);
+        var journal = JournalLevels(world.Journal);
+        key += "|traps:" + traps;
+        return _levels.Value = new(world, traps, key, journal, key + "|journal:" + journal);
     }
 
     public (object Setup, string Levels)? SupplyKey(WorldSnapshot world) =>
@@ -231,11 +273,15 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
                 lock (rates) return Allowed(rates.Rows(world, skillKey));
             }
             var levels = planner.LevelInputs.For(world, skillKey);
-            var traps = skillKey == "hunting" ? Inputs(world).Traps : null;
-            return context.Activities.GetOrAdd((levels, traps), static (key, s) =>
+            if (skillKey == "hunting")
+            {
+                var inputs = Inputs(world);
+                return context.Hunts.GetOrAdd((levels, inputs.Traps), static _ => new()).Rows(this, world, inputs.Journal);
+            }
+            return context.Activities.GetOrAdd(levels, static (key, s) =>
             {
                 var rates = s.Context.At(s.Owner, s.World);
-                lock (rates) return s.Owner.Allowed(rates.Rows(s.World, key.Levels.Skill));
+                lock (rates) return s.Owner.Allowed(rates.Rows(s.World, key.Skill));
             }, (Owner: this, Context: context, World: world));
         }
         _first ??= world;
@@ -281,10 +327,10 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         _first ??= world;
         string shape = RateShape(world);
         if (_byShape.TryGetValue(shape, out var cached)) return cached;
-        return _byShape.GetOrAdd(shape, new Context(Create(world), SupplyLevels(world)));
+        return _byShape.GetOrAdd(shape, new Context(Create(world), Inputs(world).Base));
     }
 
-    private PlanRatesWorld Create(WorldSnapshot world)
+    private PlanRatesWorld Create(WorldSnapshot world, IReadOnlySet<string>? animals = null)
     {
         string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
         var options = observedHunt is not null
@@ -294,7 +340,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         // Charge the food in either mode. A replay can spend only what is in the bank and
         // recalculates without the bonus on the last serving. A plan can also get supplies.
         return new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply,
-            fundFood: observedEntity is null || HasMeal(world), itemsInPlan: Lists, sources: Sources, fightStock: SetAside),
+            fundFood: observedEntity is null || HasMeal(world), itemsInPlan: Lists, sources: Sources, fightStock: SetAside, animals: animals),
             options: options, skillKeys: CalcView.SkillKeys.Select(s => s.Key));
     }
 
@@ -328,6 +374,13 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     private bool HasMeal(WorldSnapshot world) =>
         observedEntity is not null && world.Food.TryGetValue(observedEntity, out var item) && world.Bank.GetValueOrDefault(item).Value >= 1;
 
+    // Journal XP and its earning rate can change on each catch. A
+    // calculator only needs discovery and the current level per animal.
+    private static readonly ConditionalWeakTable<ImmutableSortedDictionary<string, JournalEntry>, string> Journals = new();
+    private static string JournalLevels(ImmutableSortedDictionary<string, JournalEntry> journal) =>
+        Journals.GetValue(journal, static source => string.Join('|', source.Select(pair =>
+            $"{pair.Key}/{(pair.Value.Discovered ? 1 : 0)}/{MoreProgressReader.JournalLevel(pair.Value.Xp.Value)}")));
+
     /// <summary>The snapshot without what a plan moves: two snapshots of one shape give the same rows at the same levels.</summary>
     public static string Shape(WorldSnapshot w) => FixedInputs(w).Hash;
 
@@ -340,6 +393,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         CombatProgress = WorldSnapshot.Empty<double>(),
         Currencies = WorldSnapshot.Empty<Flow>(),
         Techniques = WorldSnapshot.Empty<Flow>(),
+        Journal = WorldSnapshot.Empty<JournalEntry>(),
         Plots = WorldSnapshot.Empty<Melvor.Core.Saves.FarmingPlotSave>(),
         GrainMill = null,
         Pastures = WorldSnapshot.Empty<Melvor.Core.Saves.RanchingLandSave>(),

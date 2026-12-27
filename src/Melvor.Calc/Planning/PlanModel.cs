@@ -233,6 +233,10 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     [System.Text.Json.Serialization.JsonIgnore]
     public HuntingMethod? Hunt { get; init; }
 
+    /// <summary>Journal XP from tracking and trapping one animal, including expected retries.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double JournalXpPerCatch { get; init; }
+
     /// <summary>Toolbelt slots changed for a simulator row, including empty slots on a no-consumables route.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyDictionary<string, string?>? SimToolbelt { get; init; }
