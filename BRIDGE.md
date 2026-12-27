@@ -295,6 +295,25 @@ catch. The hunt can change traps between stretches. Without this option,
 including on existing saved plans, Automatic still uses usable stock
 as above. This setting applies only to Next steps.
 
+Set `"stockForLuck": "on"` to plan extra traps and bait for missed
+attempts at the request's `luck` level. Omission keeps the average-use
+plan. This works independently of trap comparison. It counts whole
+catches on Hunting level goals. The starting bill uses the larger of
+the expected requirement and the joint stock target for the planned
+catches. Paid supplies follow the same bank, source and item rules as
+the rest of the goal. The timeline includes the work to get them.
+An outside purchase goes on the shopping list and has no modeled
+duration. Free items need no order. The hunt spends average amounts
+and leaves the rest available to later goals.
+
+A level search compares animals at current rates and can choose again
+at a journal change. Direct orders and actual refills include projected
+journal bonuses. Crossing a journal level in the same hunt does not
+order the same reserve again. A new save can change the next order.
+If the extra stock cannot be obtained, an otherwise playable hunt may
+still appear with a warning. A stock target applies to the catches in
+one hunt. It does not guarantee completion of a whole list or a drop.
+
 Choices cover hunts for ingredients too. Supplies use the goal’s normal
 bank, item and source settings. A shared order that hunts for multiple
 goals requires matching Hunting options. The plan labels each customized
@@ -330,7 +349,7 @@ preservation changes and hunts with only free supplies omit the check.
 - `targets` gives absolute item goals for shortages, including protected
   copies and earlier net spending. It replaces the existing top-up for
   those items. Starting an item goal is a separate action. The original
-  route still estimates costs at average consumption.
+  route uses average consumption and only orders extra stock when requested.
 
 ### Next steps for Agility techniques
 

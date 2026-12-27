@@ -727,7 +727,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           Plan enclosure repairs below 75% maintenance
         </label>}
         {missingPlot && <p className="sim-error" role="alert">In Item sources, select at least one plot for each crop in {missingPlot.number ? `Goal ${missingPlot.number}` : "Plan defaults"}.</p>}
-        {showHunting && <HuntingInputs value={hunting} onChange={setHunting} saveReadAt={saveReadAt} />}
+        {showHunting && <HuntingInputs value={hunting} onChange={setHunting} free={free} saveReadAt={saveReadAt} />}
         {offerLoot && <LootEnemies enemies={picker.enemies} selected={lootEnemies} onChange={setLootEnemies} automatic={bestLoot}
           item={mode === "drops" ? item : laterDrops[0] ?? (mode === "item" ? product.item : skillTask?.combatItem?.id)} saveReadAt={saveReadAt} />}
         {searchGear && (
@@ -1057,7 +1057,7 @@ function HuntingSupplies({ stock, from, shortages = 0, onItems }: {
           {x.ready > x.available && <span className="next-out"> · {(x.ready - x.available).toLocaleString()} short</span>}
         </div>
       ))}
-      {short && <div>Extra supplies and time to get them are outside this estimate.</div>}
+      {short && <div>Time to get the missing supplies is outside this estimate.</div>}
       {onItems && stock.targets.length > 0 && stock.targets.every(t => validCount(t.quantity)) &&
         <button type="button" className="btn btn--ghost btn--small" data-help="next.huntTopUp"
           onClick={() => onItems(stock.targets)}>Plan starting stock</button>}

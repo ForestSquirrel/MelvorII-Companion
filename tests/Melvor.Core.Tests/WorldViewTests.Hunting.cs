@@ -139,7 +139,7 @@ public partial class WorldViewTests
         var job = Wait(w, w.Start(new("sequence", Sequence: [Note("Keep this plan")])));
         Assert.True(job.Tracking);
         var before = w.Track();
-        foreach (var (key, value) in new[] { (SnareChoice, SeedBait), ("trap:bad", BetterSnare), ("trapless", "off"), ("compareTraps", "off"), ("unknown", "on") })
+        foreach (var (key, value) in new[] { (SnareChoice, SeedBait), ("trap:bad", BetterSnare), ("trapless", "off"), ("compareTraps", "off"), ("stockForLuck", "off"), ("unknown", "on") })
         {
             var bad = new Dictionary<string, string> { [key] = value };
             Assert.Throws<InvalidOperationException>(() => w.Start(new("goal", "hunting", 99, Hunting: bad)));

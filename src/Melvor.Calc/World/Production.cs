@@ -39,11 +39,12 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
     {
         double Rate(PlanRow row) => row.Unlocked && row.ActionsPerHour > 0
             ? product?.Rate(row, free) ?? technique?.Rate(row) ?? work?.Rate(row) ?? row.ActionsPerHour : 0;
-        double Price(PlanRow row, double rate, double fastest, bool firstAvailable = false, bool oneAction = false)
+        double Price(PlanRow row, double rate, double fastest, out bool stockingHunt, bool firstAvailable = false, bool oneAction = false)
         {
             double hours = oneAction || c.AmountLeft <= 0 ? 1 / row.ActionsPerHour : c.AmountLeft / rate;
             if (c.WholeActions) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
-            var hunt = oneAction ? null : c.HuntOrder?.Invoke(c.World, row, c.AmountLeft);
+            var hunt = oneAction ? null : c.HuntOrder?.Invoke(c, row, c.AmountLeft, fastest);
+            stockingHunt = hunt?.Refill is not null;
             if (hunt is not null) hours = hunt.Hours;
             if (hours >= fastest) return double.PositiveInfinity;
             double total = hours;
@@ -75,19 +76,37 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
         // Finish a supply chain before repricing other activities. Switching
         // on interim stock can consume the same ingredients over and over.
         if (c.Supplying is { } held && Rate(held) is var speed and > 0 &&
-            double.IsFinite(Price(held, speed, double.PositiveInfinity, firstAvailable: true))) return held;
+            double.IsFinite(Price(held, speed, double.PositiveInfinity, out _, firstAvailable: true))) return held;
         PlanRow? best = null, partial = null;
         double fastest = double.PositiveInfinity, partialRate = 0;
+        // A paid hunt can cross many journal levels. Its remaining time
+        // bounds the other methods before their supply trees are priced.
+        // Keep the original row order for ties, including the current row.
+        PlanRow? incumbent = null;
+        double incumbentHours = double.PositiveInfinity;
+        if (c.HuntOrder is not null && c.Rows.Count > 1 && c.Current is { } current &&
+            c.ContinuesHunt(current) && Rate(current) is var pace and > 0 && c.Rows.Any(r => ReferenceEquals(r, current)))
+        {
+            incumbentHours = Price(current, pace, double.PositiveInfinity, out _);
+            if (double.IsFinite(incumbentHours))
+            {
+                incumbent = current;
+                fastest = Math.BitIncrement(incumbentHours);
+            }
+        }
         foreach (var row in c.Rows)
         {
             double rate = Rate(row);
             if (!(rate > 0)) continue;
-            double total = Price(row, rate, fastest);
+            bool stockingHunt = false;
+            double total = ReferenceEquals(row, incumbent) ? incumbentHours : Price(row, rate, fastest, out stockingHunt);
             if (total < fastest) { best = row; fastest = total; }
             // The chosen food can run out before the last kill. When no full
             // route is priced, allow another meal after a funded first fight.
+            // Likewise a hunt may be playable even if the extra stock for
+            // misses cannot be supplied. Prefer a fully covered method.
             else if (best is null && rate > partialRate && (RunnablePolicy.CanRun(row, c.World, free, c.WholeActions)
-                || c.WholeActions && row.Eats is not null && double.IsFinite(Price(row, rate, fastest, oneAction: true))))
+                || c.WholeActions && (row.Eats is not null || stockingHunt) && double.IsFinite(Price(row, rate, fastest, out _, oneAction: true))))
             {
                 partial = row;
                 partialRate = rate;

@@ -367,6 +367,7 @@ internal sealed partial class WorldView
             Loop = new LoopOptions
             {
                 IsFree = free, Techniques = req.Skill == "agility" ? TechniqueEvents.All : TechniqueEvents.GoalOnly,
+                HuntingOrders = !req.FreeInputs && rates.Hunting?.GetValueOrDefault("stockForLuck") == "on" ? new(LuckOf(req.Luck)) : null,
                 ReplacementHours = rates.ReplacementHours,
                 GuildProgress = rates.GuildProgress ??= skillTasks.Progress(),
                 // Inputs from the bank: what runs short is gathered by any skill's row (a plan across skills).
@@ -617,7 +618,7 @@ internal sealed partial class WorldView
             calc.SourceType(key) is "ArtisanRecipe" or "HerbloreRecipe" or "CookingRecipe" or "FiremakingRecipe";
         options = options with { Loop = options.Loop with
         {
-            WholeActions = options.Loop.WholeActions || crafts || key == "hunting" && rates.CompareTraps,
+            WholeActions = options.Loop.WholeActions || crafts || key == "hunting" && (rates.CompareTraps || options.Loop.HuntingOrders is not null),
             EquipmentSuppliers = gather ? UpgradeSkills : null,
             Techniques = key == "agility" ? TechniqueEvents.All : TechniqueEvents.GoalOnly,
         } };
@@ -682,10 +683,10 @@ internal sealed partial class WorldView
         var copy = new Dictionary<string, string>(options, StringComparer.Ordinal);
         foreach (var (key, value) in copy)
         {
-            if (key is "bait" or "trapless" or "compareTraps" && value == "on") continue;
+            if (key is "bait" or "trapless" or "compareTraps" or "stockForLuck" && value == "on") continue;
             if (key.StartsWith("trap:", StringComparison.Ordinal) && lk.Data.Get("HuntingTrapType", key[5..]) is { } type &&
                 type.Id == key[5..] && Hunting.TrapsOfType(lk.Data, type.Id).Any(t => t.Id == value)) continue;
-            throw new InvalidOperationException("Choose a valid trap for each type or enable trap comparison, trapless mode or preferred bait.");
+            throw new InvalidOperationException("Choose a valid trap for each type or enable trap comparison, extra stock, trapless mode or preferred bait.");
         }
         return copy;
     }

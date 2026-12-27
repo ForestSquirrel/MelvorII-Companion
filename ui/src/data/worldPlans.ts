@@ -47,6 +47,7 @@ export function canHunt(mode: string, skill: string, free: boolean) {
 export function huntingSummary(choices: Record<string, string>, itemName: (id: string) => string) {
   const traps = Object.keys(choices).filter(k => k.startsWith("trap:")).sort().map(k => itemName(choices[k]));
   if (choices.compareTraps) traps.push("compare traps");
+  if (choices.stockForLuck) traps.push("supplies at selected luck");
   if (choices.trapless) traps.push("trapless where unlocked");
   if (choices.bait) traps.push("preferred bait");
   return traps.join(", ");

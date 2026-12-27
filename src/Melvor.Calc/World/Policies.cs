@@ -26,7 +26,13 @@ public sealed record Choice(WorldSnapshot World, double Hours, string Skill, IRe
 
     /// <summary>Units still needed from a production run, to price only the missing supplies.</summary>
     internal double AmountLeft { get; init; }
-    internal Func<WorldSnapshot, PlanRow, double, HuntingBatch?>? HuntOrder { get; init; }
+    internal delegate HuntingBatch? HuntPrice(Choice context, PlanRow row, double amount, double limit);
+    internal HuntPrice? HuntOrder { get; init; }
+
+    // The opening stock already covered the following journal levels.
+    // Reordering on a fractional expected balance splits a continuous hunt.
+    internal bool ContinuesHunt(PlanRow? row) => row?.Hunt is { } method && Current?.Hunt == method &&
+        Current.RowId == row.RowId && Current.Variant == row.Variant && Cause.Count > 0 && Cause.All(e => e is JournalLevelUp);
     internal bool WholeActions { get; init; }
     /// <summary>For a row being supplied we only need feasibility. Other rows must beat the current unit price limit.</summary>
     internal delegate double? BatchPrice(string item, double quantity, double limit, bool firstAvailable);
@@ -189,7 +195,8 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         {
             if (!row.Unlocked || !(row.XpPerHour > 0) || !(row.ActionsPerHour > 0)) continue;
             double count = Math.Max(1, Math.Ceiling(xp * row.ActionsPerHour / row.XpPerHour - 1e-9));
-            double hours = count / row.ActionsPerHour;
+            var hunt = c.HuntOrder?.Invoke(c, row, xp, fastest);
+            double hours = hunt?.Hours ?? count / row.ActionsPerHour;
             double total = hours;
             if (c.Current is { } current && (current.RowId != row.RowId || current.Variant != row.Variant))
                 total += minTrainingGain;
@@ -197,7 +204,7 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             foreach (var (id, use) in row.Costs)
             {
                 if (isFree?.Invoke(id) == true) continue;
-                double missing = row.InputBill(id, use, hours) - Math.Max(0, c.World.Stock(id));
+                double missing = (hunt?.Need(id) ?? row.InputBill(id, use, hours)) - Math.Max(0, c.World.Stock(id));
                 if (missing <= 1e-9) continue;
                 if (price(id, missing, (fastest - total) / missing, false) is not { } unit)
                 {

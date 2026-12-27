@@ -183,7 +183,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
             Start this goal from scratch
           </label>
         )}
-        {showHunting && <HuntingInputs next value={hunting} onChange={setHunting} saveReadAt={saveReadAt} />}
+        {showHunting && <HuntingInputs next value={hunting} onChange={setHunting} free={free} saveReadAt={saveReadAt} />}
         <button type="button" className="btn btn--ghost btn--small" data-help="next.addGoal" disabled={!add}
           onClick={() => {
             if (!add) return;

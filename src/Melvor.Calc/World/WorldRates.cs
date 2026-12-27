@@ -15,6 +15,10 @@ public interface IWorldRates
     /// <summary>The skill's rows for the player in <paramref name="world"/>.</summary>
     IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey);
 
+    /// <summary>Candidate methods for this animal at a projected journal level. Other animals may be omitted.</summary>
+    IReadOnlyList<PlanRow> JournalRows(WorldSnapshot world, string animal, JournalEntry entry) =>
+        Rows(world with { Journal = world.Journal.SetItem(animal, entry) }, WorldSims.Hunting);
+
     /// <summary>Rows with the original yields for sourcing an upgrade, even when its drop is watched.</summary>
     IWorldRates EquipmentSources => this;
 

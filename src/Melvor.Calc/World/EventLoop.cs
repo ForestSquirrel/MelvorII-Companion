@@ -520,7 +520,8 @@ public static class EventLoop
         private LoopOptions? _wholeTiming;
         private LoopOptions WholeTiming => _wholeTiming ??= _options with { WholeActions = true };
         private LoopOptions Timing(PlanRow? row) =>
-            !O.WholeActions && row?.Skill is not null && (_training || GatherKills) ? WholeTiming : O;
+            !O.WholeActions && row?.Skill is not null && (_training || GatherKills || O.HuntingOrders is not null && row.Hunt is not null)
+                ? WholeTiming : O;
 
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
         // A fight with prayers off cannot advance any of these counters. Only its
@@ -822,8 +823,8 @@ public static class EventLoop
             // Reprice direct ingredient choices through their journal changes.
             // Nested comparisons use today's rates to bound the search. An
             // actual order at any depth gets the full estimate in Supply.
-            var hunt = depth == 1 && whole && quantity > 0 && r.JournalXpPerCatch > 0
-                ? HuntingBatch.Price(SupplyRates, S, r, quantity, h => NetOutput(h, item), budget) : null;
+            var hunt = depth == 1 && whole && quantity > 0 && r.Hunt is not null
+                ? PriceHunt(SupplyRates, S, r, quantity, h => NetOutput(h, item), fights, budget, memo, depth) : null;
             if (hunt is not null) work = hunt.Hours;
             if (work >= budget) return null;
             double hours = work;
@@ -1195,7 +1196,7 @@ public static class EventLoop
         /// gathers its first missing input (that row's own missing inputs first), with the stock to reach. A missing input a
         /// recipe gets now (paid from the bank and currencies) is got that way first.
         /// </summary>
-        private PlanRow? Supply(PlanRow? want, double? recipeUses = null, SavedSupplies.Order? supplying = null)
+        private PlanRow? Supply(PlanRow? want, double? recipeUses = null, SavedSupplies.Order? supplying = null, bool continuingHunt = false)
         {
             // A Hitpoints level, food change or intermediate save can arrive with a few
             // materials already in the bank. Finish this batch before going back to skilling.
@@ -1236,12 +1237,14 @@ public static class EventLoop
                 var plots = O.Passive is { HasPlots: true } farm && (row.EnemyId is null || O.FightShopping is null) ? farm : null;
                 bool topUp = depth == 0 && _training && row.EnemyId is not null && !O.WholeActions &&
                     !O.FitSuppliesToHorizon && !O.StockFirst && row.Costs.Count > 0;
+                if (depth == 0 && continuingHunt && shortage is null) return real;
+                bool stockHunt = O.HuntingOrders is not null && row.Trapping is not null && (depth > 0 || HuntProduction);
                 bool refill = shortage is null && !recipe && depth < SupplyDepth &&
-                    (topUp || RecipeTraining && row.RecipeInputs is not null);
+                    (stockHunt || topUp || RecipeTraining && row.RecipeInputs is not null);
                 if (shortage is null && !refill && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
                 bool toRank = false;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want, out toRank) : needed;
-                if (refill && double.IsFinite(hours)) shortage = Refill(row, hours, fights, pending, topUp);
+                if (refill && !stockHunt && double.IsFinite(hours)) shortage = Refill(row, hours, fights, pending, topUp);
                 if (depth == 0)
                     trainingXp = _guild is null && !recipe && (!O.WholeActions || want.RecipeInputs is not null) && !_training && Goal is WorldGoal.Xp xp &&
                         xp.Skill == Entity && double.IsFinite(hours) ? want.XpPerHour : 0;
@@ -1269,6 +1272,17 @@ public static class EventLoop
                             plots.Materials(S, crop, cropShortfall) is { Blocked: false })
                             shortage = crop;
                     }
+                HuntingBatch? hunt = null;
+                if (timing.WholeActions && !recipe && row.Hunt is not null)
+                {
+                    if (depth > 0 && _gather is { } huntFor)
+                        hunt = PriceHunt(SupplyRates, S, row, beforeRounding * NetOutput(row, huntFor.Item),
+                            h => NetOutput(h, huntFor.Item), fights, pending: pending, depth: depth);
+                    else if (depth == 0 && HuntProduction)
+                        hunt = PriceHunt(Rates, S, row, beforeRounding * GoalRate(Goal, row, Entity!, SkillKey, _isFree),
+                            r => GoalRate(Goal, r, Entity!, SkillKey, _isFree), fights);
+                    shortage ??= hunt?.Refill;
+                }
                 if (shortage is not { } item) return real;
                 _supplyToRank |= toRank;
                 if (depth == 0 && item == PrayerRules.Points && CanFundPrayers) fights = true;
@@ -1278,15 +1292,6 @@ public static class EventLoop
                     row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
                     row.ActionsPerHour > 0 ? use / row.ActionsPerHour : use;
                 double duration = double.IsFinite(hours) ? hours : 1;
-                HuntingBatch? hunt = null;
-                if (timing.WholeActions && !recipe && row.JournalXpPerCatch > 0)
-                {
-                    if (depth > 0 && _gather is { } huntFor)
-                        hunt = HuntingBatch.Price(SupplyRates, S, row, beforeRounding * NetOutput(row, huntFor.Item),
-                            h => NetOutput(h, huntFor.Item));
-                    else if (depth == 0 && HuntProduction)
-                        hunt = HuntOrder(S, row, beforeRounding * GoalRate(Goal, row, Entity!, SkillKey, _isFree));
-                }
                 double qty = Math.Max(Math.Max(perAction, row.Required(item)), hunt?.Need(item) ?? row.InputBill(item, use, duration));
                 double have = Math.Max(0, S.Stock(item));
                 if (O.Passive?.Supplies(item) == true)
@@ -1414,7 +1419,8 @@ public static class EventLoop
                 needed = missing / net;
                 row = real = by;
                 if (row.EnemyId is not null) fights = false;
-                if (ShortOf(row, S, Timing(row), _isFree) is null && !(RecipeTraining && row.RecipeInputs is not null)) return row;
+                if (ShortOf(row, S, Timing(row), _isFree) is null && !(RecipeTraining && row.RecipeInputs is not null)
+                    && !(O.HuntingOrders is not null && row.Trapping is not null)) return row;
             }
             return real;
         }
@@ -1542,10 +1548,38 @@ public static class EventLoop
             return hours;
         }
 
+        // A reserve for unlucky attempts must be obtainable. Otherwise
+        // keep the playable hunt and report its remaining risk. Do not drain
+        // one of the hunt's own inputs to build up a second one.
+        private HuntingBatch? PriceHunt(IWorldRates rates, WorldSnapshot snapshot, PlanRow row, double amount,
+            Func<PlanRow, double> rate, bool fights, double budget = double.PositiveInfinity, Prices? pending = null, int depth = 0)
+        {
+            if (O.HuntingOrders is null || !Online || row.Trapping is null)
+                return HuntingBatch.Price(rates, snapshot, row, amount, rate, budget);
+            return HuntingBatch.Price(rates, snapshot, row, amount, rate, budget, O.HuntingOrders, _isFree, CanSupply);
+
+            bool CanSupply(string id, double missing)
+            {
+                if (O.Passive?.Supplies(id) == true) return false;
+                var prices = new Prices(pending ?? new()) { FirstAvailable = true, Checks = row.Costs.Count > 1 ? [] : null };
+                return UnitHours(id, prices, fights, depth, missing) is not null &&
+                    prices.Checks?.Any(c => !c.Currency && id != c.Item && row.Costs.ContainsKey(c.Item)) != true;
+            }
+        }
+
         // Keep the selected method while quoting this order. The actual
         // run can still choose again when the next journal level arrives.
-        private HuntingBatch? HuntOrder(WorldSnapshot snapshot, PlanRow row, double amount) =>
-            HuntingBatch.Price(Rates, snapshot, row, amount, r => GoalRate(Goal, r, Entity!, SkillKey, _isFree));
+        private HuntingBatch? HuntOrder(Choice c, PlanRow row, double amount, double budget)
+        {
+            double Rate(PlanRow r) => GoalRate(Goal, r, Entity!, SkillKey, _isFree);
+            // Level searches compare all animals at their current rates.
+            // Re-evaluate the choice on the next journal level. Production
+            // and actual orders always price through the journal changes.
+            // The chooser prices each item itself. Checking suppliers here
+            // as well repeats the whole search without its time cutoff.
+            var orders = O.HuntingOrders is not null && Online && !c.ContinuesHunt(row) ? O.HuntingOrders : null;
+            return HuntingBatch.Price(Rates, c.World, row, amount, Rate, budget, orders, _isFree, projectJournal: c.CraftXp <= 0);
+        }
 
         private bool HuntProduction => SkillKey == WorldSims.Hunting && O.WholeActions &&
             Goal.Work is null && (Goal is WorldGoal.Actions or WorldGoal.Xp or ProductGoal);
@@ -1564,7 +1598,11 @@ public static class EventLoop
                     HuntOrder = HuntProduction ? HuntOrder : null,
                 };
             }
-            else if (O.WholeActions) c = c with { WholeActions = true };
+            else if (O.WholeActions) c = c with
+            {
+                WholeActions = true,
+                HuntOrder = O.HuntingOrders is not null && HuntProduction ? HuntOrder : null,
+            };
             bool crafts = RecipeTraining && c.Rows.Count > 1;
             var (skill, target) = Goal switch
             {
@@ -1729,7 +1767,8 @@ public static class EventLoop
             if (want is null && !_timingOnly && c.WholeActions && c.Gather is not null && Goal is WorldGoal.Xp { Work: null })
                 _unavailableIngredients = UnavailableIngredients(c);
             Row = Goal is ProductGoal { Recipe: not null } product ? Produce(product)
-                : GatherKills && want is { EnemyId: not null } ? SupplyKills(want) : Supply(want);
+                : GatherKills && want is { EnemyId: not null } ? SupplyKills(want)
+                : Supply(want, continuingHunt: O.HuntingOrders is not null && c.ContinuesHunt(want));
             _supplying = _gather is null ? null : want;
             if (O.FightShopping is { } shopping && Row is { EnemyId: not null } row && KillStock(row) is { } check &&
                 check.Covered < check.Samples * check.Chance)

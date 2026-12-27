@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -321,9 +322,25 @@ public static class Hunting
         return sum / weight;
     }
 
+    // Trap families depend on the data packages only. Reusing the index
+    // avoids a scan through every item at each projected journal level.
+    private sealed class TrapIndex(IReadOnlyList<GameObject> items)
+    {
+        public readonly int Count = items.Count;
+        public readonly ILookup<string?, GameObject> Families = items.Where(i => Trap(i) is not null)
+            .ToLookup(i => ActionCtx.Str(Trap(i)!.Value, "TrapType"));
+    }
+
+    private static readonly ConditionalWeakTable<GameData, TrapIndex> s_traps = new();
+
     /// <summary>Trap items of one trap type, in data order (basic first).</summary>
-    public static IReadOnlyList<GameObject> TrapsOfType(GameData data, string? trapType) =>
-        data.OfType("Item").Where(i => Trap(i) is { } t && ActionCtx.Str(t, "TrapType") == trapType).ToList();
+    public static IReadOnlyList<GameObject> TrapsOfType(GameData data, string? trapType)
+    {
+        var index = s_traps.GetValue(data, static d => new(d.OfType("Item")));
+        var items = data.OfType("Item");
+        if (index.Count != items.Count) s_traps.AddOrUpdate(data, index = new(items));
+        return index.Families[trapType].ToArray();
+    }
 
     /// <summary>The best trap owned (by trapping-success bonus), else the weakest one of the type.</summary>
     public static GameObject? BestOwned(IReadOnlyList<GameObject> traps, IReadOnlyDictionary<string, long>? bank) =>

@@ -8,16 +8,33 @@ internal readonly record struct HuntGroup(TrapChances Chances, int Count);
 /// <summary>Usable stock at the start of the hunt and the rate changes inside the displayed step.</summary>
 internal sealed record HuntSupplies(string? Trap, long Traps, string? Bait, long Baits, IReadOnlyList<HuntGroup> Groups)
 {
+    public bool Equals(HuntSupplies? other) => other is not null &&
+        Trap == other.Trap && Bait == other.Bait && Traps == other.Traps && Baits == other.Baits && Groups.SequenceEqual(other.Groups);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Trap); hash.Add(Traps);
+        hash.Add(Bait); hash.Add(Baits);
+        foreach (var group in Groups) hash.Add(group);
+        return hash.ToHashCode();
+    }
+
     internal static HuntSupplies? Opening(WorldSnapshot world, PlanRow row, double actions, Func<string, bool> free)
     {
         if (row.Hunt is not { } method || row.Trapping is not { } odds ||
             !double.IsFinite(actions) || actions <= 0.5 || actions > int.MaxValue ||
             Math.Abs(actions - Math.Round(actions)) > 1e-8) return null;
-        string? Paid(string? id) => id is null || free(id) ? null : id;
+        return Opening(world, method, [new(odds, (int)Math.Round(actions))], free);
+    }
+
+    internal static HuntSupplies? Opening(WorldSnapshot world, HuntingMethod method, IReadOnlyList<HuntGroup> groups,
+        Func<string, bool>? free)
+    {
+        string? Paid(string? id) => id is null || free?.Invoke(id) == true ? null : id;
         long Have(string? id) => id is null ? 0 : Math.Max(0, (long)Math.Floor(world.Stock(id) + 1e-8));
         string? trap = Paid(method.Trap), bait = Paid(method.Bait);
-        return trap is null && bait is null ? null :
-            new(trap, Have(trap), bait, Have(bait), [new(odds, (int)Math.Round(actions))]);
+        return trap is null && bait is null ? null : new(trap, Have(trap), bait, Have(bait), groups);
     }
 
     internal static HuntSupplies? Merge(WorldStretch first, WorldStretch next)

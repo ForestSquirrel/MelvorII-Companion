@@ -111,6 +111,12 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         private string[]? _ids;
         private readonly Dictionary<(string Animal, string? Variant), int> _order = [];
 
+        public IReadOnlyList<PlanRow>? Known(string animal, JournalEntry entry)
+        {
+            lock (_tables)
+                return _animals.GetValueOrDefault((animal, entry.Discovered, MoreProgressReader.JournalLevel(entry.Xp.Value)));
+        }
+
         public IReadOnlyList<PlanRow> Rows(WorldPlanRates owner, WorldSnapshot w, string journal)
         {
             lock (_tables)
@@ -241,6 +247,16 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         SearchLoot || observedEntity is not null ? null : (ContextFor(world), SupplyLevels(world));
 
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
+
+    public IReadOnlyList<PlanRow> JournalRows(WorldSnapshot world, string animal, JournalEntry entry)
+    {
+        // Only this animal's journal is changing. Look it up before
+        // allocating a snapshot and indexing the entire projected table.
+        if (observedHunt is null && ContextFor(world).Hunts.TryGetValue(
+            (planner.LevelInputs.For(world, WorldSims.Hunting), Inputs(world).Traps), out var table) &&
+            table.Known(animal, entry) is { } rows) return rows;
+        return Rows(world with { Journal = world.Journal.SetItem(animal, entry) }, WorldSims.Hunting);
+    }
 
     public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey)
     {

@@ -868,7 +868,24 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 rows.AddRange(Rows(skillKey, xp, plain).Where(r => r.Meal is null && held.Contains((r.RowId, r.Variant)))
                     .Select(r => r with { Name = r.Name + " (without food bonus)", Variant = "nofood" + r.Variant }));
             }
+            if (skillKey == "hunting" && Traps is not null && options?.GetValueOrDefault("stockForLuck") == "on")
+                for (int i = 0; i < rows.Count; i++) rows[i] = WithHuntingInputs(rows[i]);
             return _rows[key] = rows;
+        }
+
+        // Require a trap before the preservation roll. Charge the expected
+        // consumption across all attempts per catch, including zero at full preservation.
+        private static PlanRow WithHuntingInputs(PlanRow row)
+        {
+            var required = new Dictionary<string, double>(StringComparer.Ordinal);
+            var costs = row.Costs;
+            if (row.Hunt?.Trap is { } trap)
+            {
+                required[trap] = 1;
+                if (!costs.ContainsKey(trap)) costs = new Dictionary<string, double>(costs) { [trap] = 0 };
+            }
+            if (row.Hunt?.Bait is { } bait) required[bait] = 1;
+            return row with { Costs = costs, RecipeInputs = required };
         }
 
         // Each animal uses one family. One table per tier covers every
@@ -878,6 +895,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         {
             var setup = new Dictionary<string, string>(options, StringComparer.Ordinal);
             setup.Remove("compareTraps");
+            setup.Remove("stockForLuck");
             var families = traps.Where(t => !setup.ContainsKey(t.Option))
                 .GroupBy(t => t.Option, t => t.Id).Select(g => (g.Key, Ids: g.ToArray())).ToArray();
             var seen = new HashSet<(string, string?, string?)>();
@@ -890,19 +908,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 {
                     string? trap = row.Hunt?.Trap;
                     if (!seen.Add((row.RowId, row.Variant, trap))) continue;
-                    // Require a trap before the preservation roll. Charge
-                    // the expected consumption across all attempts per catch.
-                    var required = new Dictionary<string, double>(StringComparer.Ordinal);
-                    var costs = row.Costs;
-                    if (trap is not null)
+                    result.Add(WithHuntingInputs(row) with
                     {
-                        required[trap] = 1;
-                        if (!costs.ContainsKey(trap)) costs = new Dictionary<string, double>(costs) { [trap] = 0 };
-                    }
-                    if (row.Hunt?.Bait is { } bait) required[bait] = 1;
-                    result.Add(row with
-                    {
-                        Costs = costs, RecipeInputs = required,
                         Variant = trap is null ? row.Variant : $"trap:{trap}/{row.Variant}",
                     });
                 }

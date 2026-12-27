@@ -419,6 +419,8 @@ public sealed record LoopOptions
     public FightShopping? FightShopping { get; init; }
     /// <summary>Check joint stock before starting a fixed kill goal. Absent for replay and unmeasured plans.</summary>
     public KillSupplies? KillSupplies { get; init; }
+    /// <summary>When selected, plan enough paid traps and bait for missed attempts on each ordinary hunt.</summary>
+    public HuntingOrders? HuntingOrders { get; init; }
     /// <summary>Skills for gear and shop orders, including when ordinary action inputs are free.</summary>
     public IReadOnlyList<string>? EquipmentSuppliers { get; init; }
     internal bool GatherUpgrades => EquipmentSuppliers is not null;

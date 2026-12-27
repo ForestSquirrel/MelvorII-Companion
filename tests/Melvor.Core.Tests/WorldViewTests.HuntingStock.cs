@@ -45,7 +45,14 @@ public partial class WorldViewTests
     }
 
     [GameDataFact]
-    public void Hunting_stock_uses_the_planned_refill_and_prepares_the_full_item_goal_even_after_a_new_save()
+    public void Hunting_stock_uses_the_planned_refill_and_prepares_the_full_item_goal_even_after_a_new_save() =>
+        CheckHuntRestock(prepare: false);
+
+    [GameDataFact]
+    public void Hunting_orders_follow_partial_shopping_and_keep_the_original_locked_stock() =>
+        CheckHuntRestock(prepare: true);
+
+    private static void CheckHuntRestock(bool prepare)
     {
         const string dragon = "MelvorBase:DragonruneSnare";
         var character = Guid.NewGuid();
@@ -64,30 +71,48 @@ public partial class WorldViewTests
         {
             Load(0, 0);
             var (w, _) = Setup(out _, source: watch);
+            var setup = new Dictionary<string, string> { [SnareChoice] = dragon };
+            if (prepare) setup["stockForLuck"] = "on";
             var req = new WorldPlanRequestDto("actions", "hunting", Rows: [WildChicken], Count: 100,
-                ProtectLocked: true, Hunting: new Dictionary<string, string> { [SnareChoice] = dragon },
+                ProtectLocked: true, Hunting: setup,
                 Sources: new Dictionary<string, string> { [dragon] = Planner.BuySource });
             var plan = Wait(w, w.Start(req));
             Assert.True(plan.Tracking && plan.Reached, plan.OutOfReach);
             var forecast = Assert.Single(plan.Stretches, s => s.RowId == WildChicken).HuntingStock!;
-            Assert.Equal(95, Assert.Single(plan.Shopping!).Quantity);
-            Assert.Equal(95, Assert.Single(forecast.Items).Available);
+            int ordered = prepare ? 103 : 95;
+            Assert.Equal(ordered, Assert.Single(plan.Shopping!).Quantity);
+            Assert.Equal(ordered, Assert.Single(forecast.Items).Available);
             Assert.Equal(103, Assert.Single(forecast.Items).Ready);
-            Assert.Equal(203, Assert.Single(forecast.Targets).Quantity);
+            if (prepare) Assert.Empty(forecast.Targets);
+            else Assert.Equal(203, Assert.Single(forecast.Targets).Quantity);
             Assert.Null(w.Track().HuntingStock);
-            WorldHuntingStockDto After(int minute, int available)
+            WorldTrackDto After(int minute, int available)
             {
                 Load(minute, available);
                 Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == minute, TimeSpan.FromSeconds(15)));
                 var live = w.Track();
                 Assert.Equal(100, live.ReservedBank![dragon]);
-                Assert.Contains("Wild Chicken", live.Next);
-                return Assert.IsType<WorldHuntingStockDto>(live.HuntingStock);
+                Assert.Equal(0, live.Production!.Done);
+                return live;
             }
-            var stocked = After(1, 95);
-            Assert.Equal(forecast.Covered, stocked.Covered);
-            Assert.Equal(203, Assert.Single(stocked.Targets).Quantity);
-            var enough = After(2, 103);
+            var partial = After(1, 95);
+            if (prepare)
+            {
+                Assert.Equal(8, Assert.Single(partial.Shopping!).Quantity);
+                Assert.Contains("Dragonrune Snare", partial.Next);
+                Assert.Null(partial.HuntingStock);
+            }
+            else
+            {
+                Assert.Contains("Wild Chicken", partial.Next);
+                var stocked = Assert.IsType<WorldHuntingStockDto>(partial.HuntingStock);
+                Assert.Equal(forecast.Covered, stocked.Covered);
+                Assert.Equal(203, Assert.Single(stocked.Targets).Quantity);
+            }
+            var full = After(2, 103);
+            Assert.Contains("Wild Chicken", full.Next);
+            Assert.Null(full.Shopping);
+            var enough = Assert.IsType<WorldHuntingStockDto>(full.HuntingStock);
             Assert.Equal(forecast.Prepared, enough.Covered);
             Assert.Empty(enough.Targets);
         }
