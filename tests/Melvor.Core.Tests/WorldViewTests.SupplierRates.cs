@@ -1,0 +1,163 @@
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
+using Melvor.Core.Saves;
+using Melvor.Host;
+using Xunit;
+
+namespace Melvor.Core.Tests;
+
+public partial class WorldViewTests
+{
+    [GameDataFact]
+    public void Smithing_one_bar_unlocks_a_firemaking_supplier_in_the_same_order()
+    {
+        const string smith = "MelvorBase:Smithing", fire = "MelvorBase:Firemaking";
+        const string bar = "MelvorBase:CopperBar", ore = "MelvorBase:CopperOre";
+        const string core = "MelvorBase:BlessedCore", glass = "MelvorBase:MoltenGlass";
+        using var watch = SyntheticPlanner(out var planner);
+        var rates = new WorldPlanRates(planner, new([]))
+        {
+            Sources = new Dictionary<string, string>
+            {
+                [bar] = WorldSources.Row("smithing", bar),
+                [glass] = WorldSources.Row("firemaking", core),
+            },
+        };
+        double next = ExperienceTable.XpForLevel(72);
+        var start = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().Add(smith, new(next - 1)).Add(fire, new(next)),
+            Bank = WorldSnapshot.Empty<Flow>().Add(ore, new(1)).Add(core, new(1)),
+        };
+        var initial = rates.Rows(start, "firemaking");
+        Assert.False(initial.Single(r => r.RowId == core).Unlocked);
+        var order = new WorldGoal.Stock(new Dictionary<string, double> { [bar] = 1, [glass] = 20 });
+        WorldRun Run(WorldSnapshot w) => EventLoop.Run(w, rates, ProductGoal.Inventory, order,
+            new ProductionPolicy(), new LoopOptions { Suppliers = ["smithing", "firemaking"], WholeActions = true });
+
+        var result = Run(start);
+        Assert.True(result.Reached);
+        Assert.Equal([bar, core], result.Stretches.Select(s => s.RowId));
+        Assert.Equal(20, result.End.Stock(glass));
+        Assert.Equal(1, result.End.Stock(bar));
+        Assert.Equal(0, result.End.Stock(core));
+        Assert.Equal(0, result.End.Stock(ore));
+        Assert.True(result.End.Xp[smith].Value >= next);
+        Assert.True(rates.Rows(result.End, "firemaking").Single(r => r.RowId == core).Unlocked);
+
+        // A sibling rollout that missed the level must not borrow this unlock.
+        var lower = start with { Xp = start.Xp.SetItem(smith, new(next - 100)) };
+        var blocked = Run(lower);
+        Assert.False(blocked.Reached);
+        Assert.Equal(0, blocked.End.Stock(glass));
+        Assert.Equal(1, blocked.End.Stock(core));
+        Assert.Same(initial, rates.Rows(lower, "firemaking"));
+        Assert.Same(initial, rates.Rows(start, "firemaking"));
+    }
+
+    [GameDataFact]
+    public void Terra_reprices_mining_at_projected_strength_and_reuses_it_until_the_next_level()
+    {
+        const string mine = "MelvorBase:Mining", strength = "MelvorBase:Strength", terra = "MelvorBase:Terra";
+        using var watch = SyntheticPlanner(out var planner);
+        var rates = new WorldPlanRates(planner, new([]));
+        var start = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().Add(mine, new(ExperienceTable.XpForLevel(79)))
+                .Add(strength, new(ExperienceTable.XpForLevel(22))),
+            Astrology = WorldSnapshot.Empty<ConstellationNodes>().Add(terra, new([], ["MelvorBase:TerraMajor2"])),
+        };
+        var later = start with { Xp = start.Xp.SetItem(strength, new(ExperienceTable.XpForLevel(50))) };
+        var before = rates.Rows(start, "mining");
+        var after = rates.Rows(later, "mining");
+        var fresh = new WorldPlanRates(planner, new([])).Rows(later, "mining");
+        Assert.Contains(after, r => r.Unlocked && before.Single(b => b.RowId == r.RowId).XpPerHour < r.XpPerHour);
+        Assert.Equal(fresh.Select(r => (r.RowId, r.XpPerHour, r.ActionsPerHour)),
+            after.Select(r => (r.RowId, r.XpPerHour, r.ActionsPerHour)));
+        var unrelated = later with { Xp = later.Xp.SetItem(strength, new(ExperienceTable.XpForLevel(50) + 1))
+            .SetItem("MelvorBase:Fletching", new(ExperienceTable.XpForLevel(60))) };
+        Assert.Same(after, rates.Rows(unrelated, "mining"));
+        Assert.Same(before, rates.Rows(start, "mining"));
+    }
+
+    private sealed class EquipForSupply(string row, string ingredient, WorldAction equip) : IActivityPolicy
+    {
+        public PlanRow? Choose(Choice c) => c.Rows.First(r => r.RowId == row && r.Unlocked);
+
+        public WorldAction? Act(Choice c)
+        {
+            if (c.World.Toolbelts.Count != 0) return null;
+            // Force the opening price lookup before changing the Mining toolbelt.
+            Assert.True(c.Gather!(ingredient) > 0);
+            return equip;
+        }
+    }
+
+    [GameDataFact]
+    public void A_toolbelt_change_reprices_the_mining_step_inside_a_smithing_plan()
+    {
+        const string smith = "MelvorBase:Smithing", mine = "MelvorBase:Mining", hat = "MelvorBase:NoviceMiningHat";
+        const string bar = "MelvorBase:RuniteBar", ore = "MelvorBase:RuniteOre", coal = "MelvorBase:Coal";
+        using var watch = SyntheticPlanner(out var planner);
+        var rates = new WorldPlanRates(planner, new([]))
+        {
+            Sources = new Dictionary<string, string> { [ore] = WorldSources.Row("mining", ore) },
+        };
+        var xp = new Flow(ExperienceTable.XpForLevel(85));
+        var start = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().Add(smith, xp).Add(mine, xp),
+            Bank = WorldSnapshot.Empty<Flow>().Add(coal, new(600)).Add(hat, new(1)),
+        };
+        WorldSnapshot Equip(WorldSnapshot s) => s.WithToolbelt(mine,
+            new Dictionary<string, string?> { ["MelvorBase:MiningHelmet"] = hat }) with { Bank = s.Bank.Remove(hat) };
+        var before = rates.Rows(start, "mining").Single(r => r.RowId == ore);
+        var after = new WorldPlanRates(planner, new([])).Rows(Equip(start), "mining").Single(r => r.RowId == ore);
+        Assert.True(after.ActionsPerHour > before.ActionsPerHour);
+        var gear = new WorldAction("equip:" + hat, "Equip a Mining hat", 0, Equip);
+        var run = EventLoop.Run(start, rates, "smithing", new WorldGoal.Actions(10) { RowIds = new HashSet<string> { bar } },
+            new EquipForSupply(bar, ore, gear), new LoopOptions { Suppliers = ["mining"], WholeActions = true });
+        Assert.True(run.Reached);
+        var mined = Assert.Single(run.Stretches, s => s.RowId == ore);
+        Assert.Equal(after.ActionsPerHour, mined.Actions / mined.Hours, 7);
+        Assert.Equal(after.XpPerHour, mined.XpPerHour, 7);
+        Assert.Equal(0, run.End.Stock(hat));
+        Assert.Equal(hat, run.End.Toolbelts[mine]["MelvorBase:MiningHelmet"].Item);
+    }
+
+    private sealed class StrengthSupply : IWorldRates
+    {
+        public const string Item = "hide", Strength = "MelvorBase:Strength";
+
+        public string? SkillEntity(string key) => key == ProductGoal.Inventory ? ProductGoal.BankEntity : WorldCombat.Entity(key);
+        public string? SkillKey(string entity) => WorldCombat.Key(entity);
+        public int TechniqueCap(string techniqueId) => 1;
+
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key)
+        {
+            if (WorldCombat.DropOf(key) != Item) return [];
+            double speed = ExperienceTable.SkillLevel(w.Xp[Strength].Value) >= 2 ? 10 : 2;
+            var fight = new PlanCombatSource("cow", "Cow", speed, new Dictionary<string, double> { [Strength] = speed },
+                new Dictionary<string, double> { [Item] = speed }, new Dictionary<string, double>());
+            return [WorldCombat.Fight(fight, null)!];
+        }
+    }
+
+    [Fact]
+    public void A_strength_level_during_a_supply_fight_updates_the_remaining_whole_kills()
+    {
+        var world = new WorldSnapshot
+        {
+            Xp = WorldSnapshot.Empty<Flow>().Add(StrengthSupply.Strength, new(ExperienceTable.XpForLevel(2) - 1)),
+        };
+        var order = new WorldGoal.Stock(new Dictionary<string, double> { [StrengthSupply.Item] = 4 });
+        var run = EventLoop.Run(world, new StrengthSupply(), ProductGoal.Inventory, order,
+            new ProductionPolicy(), new LoopOptions { CombatSuppliers = true, WholeActions = true });
+        Assert.True(run.Reached);
+        Assert.Equal(0.5 + 0.3, run.Hours, 8);
+        Assert.Equal(4, run.End.Stock(StrengthSupply.Item), 8);
+        Assert.Equal(1, run.Stretches[0].Actions, 8);
+        Assert.Equal(3, run.Stretches[1].Actions, 8);
+        Assert.Equal(ExperienceTable.XpForLevel(2) + 3, run.End.Xp[StrengthSupply.Strength].Value, 8);
+    }
+}

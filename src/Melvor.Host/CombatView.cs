@@ -252,7 +252,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var req = new CombatRequest(null, null, null, prayersOff ? [] : null, null);
         var resolved = world is null ? Resolve(req) : Projected(world, prayersOff);
         string signature = world is null ? Signature(req, resolved, save?.Current is null ? null : save.Found.Count)
-            : "world|" + Signature(req, resolved, world.Found.Count);
+            : "world|" + Signature(req, resolved, world.Found.Count, world.SlayerTasks.Values);
         var eligible = Data.OfType("Enemy").Where(e => ids.Contains(e.Id)).ToList();
         var areas = areaFor is null ? null : eligible.ToDictionary(e => e.Id, e => areaFor(e.Id), StringComparer.Ordinal);
         (string, string?) Key(string id) => (id, areas?.GetValueOrDefault(id)?.Id);
@@ -261,9 +261,9 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         {
             if (_lastSignature == signature && _last is not null)
                 return WithTaskProgress(_last.Enemies.Where(e => ids.Contains(e.Id)).ToList(), resolved.SlayerTasks);
-            if (_taskSignature == signature)
-                foreach (var e in eligible)
-                    if (_taskRows.TryGetValue(Key(e.Id), out var row)) available[e.Id] = row;
+            var rows = TaskRowsFor(signature);
+            foreach (var e in eligible)
+                if (rows.TryGetValue(Key(e.Id), out var row)) available[e.Id] = row;
         }
         var missing = eligible.Where(e => !available.ContainsKey(e.Id)).ToList();
         if (missing.Count > 0)
@@ -272,12 +272,8 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
             var fresh = SimulateEnemies(resolved, missing, survival, cancel, progress, areas);
             lock (_cacheLock)
             {
-                if (_taskSignature != signature)
-                {
-                    _taskRows.Clear();
-                    _taskSignature = signature;
-                }
-                foreach (var row in fresh) available[row.Id] = _taskRows[Key(row.Id)] = row;
+                var rows = TaskRowsFor(signature);
+                foreach (var row in fresh) available[row.Id] = rows[Key(row.Id)] = row;
             }
         }
         return WithTaskProgress(eligible.Select(e => available.GetValueOrDefault(e.Id)).OfType<CombatEnemyRowDto>().ToList(), resolved.SlayerTasks);
@@ -329,16 +325,17 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     }
 
     /// <summary>Everything a fight depends on, for reusing the last result across save re-reads.</summary>
-    internal static string Signature(CombatRequest req, Resolved r, int? foundCount) =>
+    internal static string Signature(CombatRequest req, Resolved r, int? foundCount, IEnumerable<SlayerTask>? assignments = null) =>
         string.Join("|", JsonSerializer.Serialize(req), JsonSerializer.Serialize(r.Levels), r.Food, r.Imbuement, r.Loadout.StanceId,
             r.Loadout.SpellId, string.Join(",", r.Loadout.Prayers),
             string.Join(";", r.Loadout.Equipment.Select(kv => $"{kv.Key}={kv.Value}")),
             string.Join(";", r.Mods.Entries.Select(e => $"{e.Source.Kind}:{e.Source.Name}:{e.Name}:{e.Value}")),
             string.Join(";", r.Mods.CombatEffects.Select(e => $"{e.Source.Name}:{e.Key}:{e.Chance}")),
             string.Join(";", r.Toolbelt.Select(kv => $"{kv.Key}={kv.Value}")),
-            // The task itself, not its kill count: the fights only use which enemy each master's task is (the count, shown on
-            // the rows, moves on every kill and is refreshed on a cached result by WithTaskProgress).
-            string.Join(";", r.SlayerTasks.SelectMany(kv => kv.Value).Select(t => $"{t.MasterId}={t.EnemyId}:{t.Length}:{t.Progress >= t.Length}")),
+            // Projected fights use only active assignments. Keep completed ones in the key too,
+            // so finishing a task cannot reuse a pre-assignment row. Refresh progress within it.
+            string.Join(";", (assignments ?? r.SlayerTasks.SelectMany(kv => kv.Value))
+                .Select(t => $"{t.MasterId}={t.EnemyId}:{t.Length}:{t.Progress >= t.Length}")),
             // Found items only grow: their count changes when a new one is found (the rows' unfound loot).
             foundCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-");
 
@@ -457,8 +454,27 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     private LiveFight? _live;
 
     private readonly Lock _cacheLock = new();
-    private string? _taskSignature;
-    private readonly Dictionary<(string Enemy, string? Area), CombatEnemyRowDto> _taskRows = [];
+    // A supplier search alternates between the same few sets of levels and equipment.
+    // Keep a bounded set of signatures, with enemy and area checked independently within each.
+    private sealed record TaskTable(string Signature)
+    {
+        public Dictionary<(string Enemy, string? Area), CombatEnemyRowDto> Rows { get; } = [];
+    }
+    private const int TaskTableLimit = 8;
+    private readonly List<TaskTable> _recentTasks = [];
+
+    // Caller holds _cacheLock. Simulations stay outside the lock.
+    private Dictionary<(string Enemy, string? Area), CombatEnemyRowDto> TaskRowsFor(string signature)
+    {
+        int i = _recentTasks.FindIndex(t => t.Signature == signature);
+        if (i == 0) return _recentTasks[0].Rows;
+        var table = i < 0 ? new TaskTable(signature) : _recentTasks[i];
+        if (i >= 0) _recentTasks.RemoveAt(i);
+        else if (_recentTasks.Count == TaskTableLimit) _recentTasks.RemoveAt(TaskTableLimit - 1);
+        _recentTasks.Insert(0, table);
+        return table.Rows;
+    }
+
     private string? _lastSignature;
     private CombatDto? _last;
 

@@ -113,4 +113,21 @@ public partial class CombatDropTests
         Assert.Equal(1800, world.End.Xp[Magic].Value, 6);
         Assert.Equal(Receipts(world)["hide"] + 40 - 50, world.End.Stock("hide"), 6);
     }
+
+    [Fact]
+    public void Expected_returns_from_a_fight_cannot_cover_a_refill_while_offline()
+    {
+        // One hide initially, charged at 25/h with 20/h returned. The expected
+        // balance runs out after 0.2 h. Shopping is unavailable until the return.
+        var rates = new Rates(Bare with { Costs = D(("hide", 25)) });
+        var goal = new ProductGoal("hide", 40, Gain: true);
+        var options = new LoopOptions { FightShopping = ShopForFight, Away = [new(0, 1)], HorizonHours = .8 };
+        var world = EventLoop.Run(Start(("hide", 1)), new PlanRatesWorld(rates), Key, goal,
+            new ProductionPolicy(product: goal), options);
+        Assert.False(world.Reached);
+        Assert.Empty(Receipts(world));
+        Assert.Equal(4, world.Stretches.Sum(s => s.Gives.GetValueOrDefault("hide")), 6);
+        Assert.Equal(180, world.End.Xp[Magic].Value, 6);
+        Assert.Equal(0, world.End.Stock("hide"), 6);
+    }
 }

@@ -337,7 +337,7 @@ public static class HuntingForecast
         // Keep the other skills' rate context stable across simulated journal
         // changes. Inventory, currencies and actual skill levels still carry over.
         var basis = w with { Journal = start.Journal, JournalCounts = start.JournalCounts, Statistics = start.Statistics, Found = start.Found };
-        var loop = options.Loop with { WholeActions = true, SupplierStart = start, Suppliers = [.. options.Loop.Suppliers.Where(s => s != Key && s != key)] };
+        var loop = options.Loop with { WholeActions = true, Suppliers = [.. options.Loop.Suppliers.Where(s => s != Key && s != key)] };
         IActivityPolicy policy = target is WorldGoal.Stock ? new ProductionPolicy() : new RunnablePolicy(loop.IsFree);
         if (options.Odds is null) return EventLoop.Run(basis, rates, key, target, policy, loop);
         var fork = options.Fork with { SupplyRolls = new LootRolls(sample, samples, Cursor: (long)(leg + 1) << 32) };

@@ -1,4 +1,5 @@
 using Melvor.Calc;
+using Melvor.Calc.World;
 using Melvor.Core.Modifiers;
 using Melvor.Core.Saves;
 using Melvor.Host;
@@ -68,5 +69,28 @@ public class CombatCacheTests
         Assert.Same(row, more.Single(r => r.Id == goblin));
         Assert.Equal(more, combat.TaskEnemies(ids, default, (_, _) => Assert.Fail("Recomputed cached fight")));
         Assert.Throws<OperationCanceledException>(() => combat.TaskEnemies(ids, new CancellationToken(true)));
+    }
+
+    [GameDataFact]
+    public void Alternate_supply_fights_reuse_a_setup_only_at_the_matching_levels_and_area()
+    {
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        var combat = new CombatView(lk, new EnemyView(lk, new ItemView(lk, null)), null);
+        const string enemy = "MelvorBase:Golbin", strength = "MelvorBase:Strength";
+        var area = lk.Locations.LootAreasOf(enemy).First();
+        var ids = new HashSet<string> { enemy };
+        var snapshot = new WorldSnapshot();
+        var weak = snapshot with { Xp = snapshot.Xp.Add(strength, new(ExperienceTable.XpForLevel(10))) };
+        var strong = snapshot with { Xp = snapshot.Xp.Add(strength, new(ExperienceTable.XpForLevel(85))) };
+        var low = Assert.Single(combat.TaskEnemies(ids, default, world: weak, areaFor: _ => area));
+        var high = Assert.Single(combat.TaskEnemies(ids, default, world: strong, areaFor: _ => area));
+        Assert.NotEqual(low.Values["kills"], high.Values["kills"]);
+        var other = Assert.Single(combat.TaskEnemies(ids, default, world: weak, areaFor: _ => null));
+        Assert.NotSame(low, other);
+        var copy = weak with { Bank = weak.Bank.Add("food", new(34)) };
+        Assert.Same(low, Assert.Single(combat.TaskEnemies(ids, default, (_, _) => Assert.Fail("Recomputed the original fight"),
+            world: copy, areaFor: _ => area)));
+        Assert.Same(high, Assert.Single(combat.TaskEnemies(ids, default, (_, _) => Assert.Fail("Recomputed the stronger setup"),
+            world: strong, areaFor: _ => area)));
     }
 }

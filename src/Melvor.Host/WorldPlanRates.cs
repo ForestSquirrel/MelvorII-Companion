@@ -8,10 +8,9 @@ using Melvor.Core.Saves;
 namespace Melvor.Host;
 
 /// <summary>
-/// <see cref="IWorldRates"/> over the planner's rates for any snapshot (EVENT_WORLD_MODEL Phase 6): a snapshot with a shop
-/// purchase, other gear or another toolbelt gets rows computed for it. One planner rates context per snapshot
-/// <em>shape</em> (everything but time, levels, bank, currencies, technique XP, plots and pastures), so moving along a plan
-/// reuses the planner's per-level row cache, and only a what-if (an upgrade) builds a new one.
+/// A planner context per setup (equipment, purchases, bonuses and assignments).
+/// Within it, reuse a skill's table only at matching levels and unlocks. Build fresh
+/// modifiers and combat inputs from the projected snapshot on a miss.
 /// </summary>
 internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request, string? observedEntity = null,
     bool combatResupply = false, bool preferredBait = false, HuntingActivity? observedHunt = null, TrainingSelection? trainingAt = null) : IWorldRates
@@ -80,9 +79,18 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return kept;
     }
 
-    private sealed class Context(PlanRatesWorld rates)
+    private sealed class Context(PlanRatesWorld rates, WorldSnapshot starting)
     {
         public PlanRatesWorld Rates { get; } = rates;
+        public ConcurrentDictionary<PlanLevelInputs.Key, IReadOnlyList<PlanRow>> Activities { get; } = new();
+        private readonly ConcurrentDictionary<string, PlanRatesWorld> _projections = new(StringComparer.Ordinal);
+
+        // A calculator's modifiers and combat inputs are built with the snapshot. Its XP argument
+        // alone can update row unlocks but cannot rebuild those modifiers.
+        public PlanRatesWorld At(WorldPlanRates owner, WorldSnapshot world) =>
+            DeclaredInputs.SameLevels(starting, world) ? Rates :
+            _projections.GetOrAdd(owner.SupplyLevels(world), static (_, s) => s.Owner.Create(s.World), (Owner: owner, World: world));
+        public void DiscardProjections() => _projections.Clear();
         public ConcurrentDictionary<(string Levels, string Item), IReadOnlyList<PlanRecipe>> Recipes { get; } = new();
     }
 
@@ -108,8 +116,9 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         Training.Cancellation = default;
         string shape = RateShape(current);
         string? root = _first is null ? null : RateShape(_first);
-        foreach (string key in _byShape.Keys)
+        foreach (var (key, context) in _byShape)
             if (key != shape && key != root) _byShape.TryRemove(key, out _);
+            else context.DiscardProjections(); // Keep the tables without retaining every sampled bank.
     }
 
     public string? SkillEntity(string skillKey) => skillKey == ProductGoal.Inventory ? ProductGoal.BankEntity
@@ -123,13 +132,12 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return Lists.Banned.Count == 0 ? foods : [.. foods.Where(f => !Lists.Banned.Contains(f.ItemId))];
     }
 
-    // Combat rows depend on the inventory and combat levels at the start
-    // of this goal. On a new save recheck both, even for the same setup.
+    // Recheck the snapshot's combat levels and gear. A new save may also change the inventory.
     private bool _usedFights;
     private PlanRatesWorld Fights(WorldSnapshot world)
     {
         _usedFights = true;
-        return For(world);
+        return ContextFor(world).At(this, world);
     }
 
     public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) =>
@@ -182,10 +190,26 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         if (WorldCombat.DropOf(skillKey) is { } drop)
             return Lists.Banned.Contains(drop) ? [] :
                 Allowed(Fights(world).DropRows(drop, LootProgress, Training.Cancellation));
+        if (WorldCombat.IsTarget(skillKey))
+        {
+            var rates = Fights(world);
+            lock (rates) return Allowed(rates.Rows(world, skillKey));
+        }
         if (!WorldCombat.IsTraining(skillKey))
         {
-            var rates = WorldCombat.IsTarget(skillKey) ? Fights(world) : For(world);
-            lock (rates) return Allowed(rates.Rows(world, skillKey));
+            var context = ContextFor(world);
+            if (skillKey == "agility")
+            {
+                // Technique levels can change within one Agility level. Its own calculator
+                // already keys by skill and technique levels.
+                var rates = context.At(this, world);
+                lock (rates) return Allowed(rates.Rows(world, skillKey));
+            }
+            return context.Activities.GetOrAdd(planner.LevelInputs.For(world, skillKey), static (key, s) =>
+            {
+                var rates = s.Context.At(s.Owner, s.World);
+                lock (rates) return s.Owner.Allowed(rates.Rows(s.World, key.Skill));
+            }, (Owner: this, Context: context, World: world));
         }
         _first ??= world;
         return Allowed(Training.Rows(world, WorldCombat.Entity(skillKey)!, For(null).Foods()));
@@ -230,6 +254,11 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         _first ??= world;
         string shape = RateShape(world);
         if (_byShape.TryGetValue(shape, out var cached)) return cached;
+        return _byShape.GetOrAdd(shape, new Context(Create(world), world));
+    }
+
+    private PlanRatesWorld Create(WorldSnapshot world)
+    {
         string? bonus = observedEntity is null ? null : ObservedAurora.From(world, observedEntity)?.EventId;
         var options = observedHunt is not null
             ? new Dictionary<string, IReadOnlyDictionary<string, string>> { ["hunting"] = planner.ObservedHunting(observedHunt, world) }
@@ -237,10 +266,9 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
             : preferredBait ? Bait : null;
         // Charge the food in either mode. A replay can spend only what is in the bank and
         // recalculates without the bonus on the last serving. A plan can also get supplies.
-        var rates = new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply,
+        return new PlanRatesWorld(planner.RatesFor(world, request, bonus, combatResupply,
             fundFood: observedEntity is null || HasMeal(world), itemsInPlan: Lists, sources: Sources, fightStock: SetAside),
             options: options, skillKeys: CalcView.SkillKeys.Select(s => s.Key));
-        return _byShape.GetOrAdd(shape, new Context(rates));
     }
 
     // A replay can cross the last meal. Only the presence of the selected

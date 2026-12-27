@@ -685,6 +685,8 @@ public static class ForkLoop
         // Tag the flows so a copy of the row (for example one with food attached) keeps its drop rates.
         private readonly ConditionalWeakTable<IReadOnlyDictionary<string, double>, IReadOnlyDictionary<string, double>> _removed = new();
 
+        private readonly ConditionalWeakTable<IReadOnlyList<PlanRow>, List<PlanRow>> _stripped = new();
+
         public ForkedRates Without(string item) => new(inner, forked.Where(id => id != item).ToHashSet(StringComparer.Ordinal));
 
         public IWorldRates EquipmentSources => inner;
@@ -701,7 +703,8 @@ public static class ForkLoop
             var rows = inner.Rows(world, skillKey);
             // Loot rolls are applied per kill. Keep the yield visible when pricing a supplier,
             // even if the same item is also watched on a separate skilling activity.
-            return WorldCombat.DropOf(skillKey) is not null ? rows : rows.Select(Strip).ToList();
+            return forked.Count == 0 || WorldCombat.DropOf(skillKey) is not null ? rows :
+                _stripped.GetValue(rows, table => table.Select(Strip).ToList());
         }
 
         private PlanRow Strip(PlanRow row)

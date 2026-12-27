@@ -126,15 +126,17 @@ internal sealed record LootRolls(int Sample = -1, int Count = 1, long Cursor = 0
             // Once the bank covers the remaining training time, another miss would
             // cost XP. Stop at that action even if a larger batch was planned.
             double stop = double.PositiveInfinity;
-            while (actions < cap)
+            // A payment on the last kill before a level or timer can cover the
+            // remaining window. Check it before ending the batch at that boundary.
+            while (true)
             {
                 if (training is { } w && w.Stock + paid > 0 && w.Stock + paid >= w.Minimum)
                 {
                     double spare = w.Hours - (w.Stock + paid) / w.UsePerHour;
                     stop = Math.Max(actions, Math.Ceiling(phase + Math.Max(0, spare) * actionsPerHour - 1e-9));
                     cap = Math.Min(cap, stop);
-                    if (actions >= cap) break;
                 }
+                if (actions >= cap) break;
                 if (untilHit == 0 && history is not null && index < history.Length)
                     untilHit = Rescale(history[index].Wait, historyChance);
                 if (untilHit == 0)

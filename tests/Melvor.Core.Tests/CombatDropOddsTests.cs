@@ -779,4 +779,20 @@ public partial class CombatDropTests
         Assert.True(protectedFight.Chances.Penalty!.Protected);
         Assert.Empty(protectedFight.Chances.Penalty.Items);
     }
+
+    [Fact]
+    public void The_last_kill_before_a_level_can_cover_the_training_window()
+    {
+        var table = new CombatDrop("hide", [(10, 0.5)]);
+        var stream = new LootRolls(Cursor: 1, Source: "cow", Drop: table, UntilHit: 3);
+        var window = new LootRolls.Window(0.8, 0, 20, 0);
+        // Planned batch 12, actual cost 10 after three kills. The next level is
+        // just after the third kill and before the unneeded fourth.
+        var split = stream.Roll("cow", table, 10, 0.31, 12, 0, false, 0, window);
+        var straight = stream.Roll("cow", table, 10, 0.8, 12, 0, false, 0, window);
+        Assert.True(split.Reached);
+        Assert.Equal(0.3, split.Hours, 9);
+        Assert.Equal(10, split.Quantity);
+        Assert.Equal(straight, split);
+    }
 }

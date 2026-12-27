@@ -126,11 +126,15 @@ public sealed class Skills
     /// Skill level requirements (Type "Level") of a holder's Requirements / UnlockRequirements /
     /// AccessRequirements, as (skill entity, level). Other requirement types are skipped.
     /// </summary>
-    public static IReadOnlyList<(string Skill, int Level)> LevelRequirements(JsonElement holder)
+    public static IReadOnlyList<(string Skill, int Level)> LevelRequirements(JsonElement holder) =>
+        LevelRequirements(holder, RequirementKeys);
+
+    /// <summary>Also used for secondary constellation and trapless hunting requirements.</summary>
+    public static IReadOnlyList<(string Skill, int Level)> LevelRequirements(JsonElement holder, IReadOnlyList<string> fields)
     {
         var list = new List<(string, int)>();
         if (holder.ValueKind != JsonValueKind.Object) return list;
-        foreach (var key in RequirementKeys)
+        foreach (var key in fields)
         {
             if (!holder.TryGetProperty(key, out var reqs) || reqs.ValueKind != JsonValueKind.Array) continue;
             foreach (var req in reqs.EnumerateArray())

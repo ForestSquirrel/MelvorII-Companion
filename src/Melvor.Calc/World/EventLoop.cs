@@ -294,16 +294,10 @@ public static class EventLoop
 
         private sealed record Gathering(string Skill, string Item, double Target);
 
-        /// <summary>The plan's own rows tagged as supplier rows (for the rows that make its own inputs: smelting).</summary>
-        private (IReadOnlyList<PlanRow>? Source, List<PlanRow>? Tagged) _own;
+        // A table belongs to a projected setup and may be reused across runs by the rate provider.
+        // Tag the table itself so an upgrade or a different skill's level can change a supplier.
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<PlanRow>,
-            System.Collections.Concurrent.ConcurrentDictionary<string, List<PlanRow>>> s_ownRows = new();
-
-        // The same missing material can be priced dozens of times in each sampled route.
-        // Only rebuild the shared cache key when the supplier's inputs actually change.
-        private sealed record SupplierRows(IWorldRates Source, string? Entity, int Level,
-            ImmutableSortedDictionary<string, SlayerTask>? Tasks, List<PlanRow> Rows);
-        private readonly Dictionary<string, SupplierRows> _suppliers = new(StringComparer.Ordinal);
+            System.Collections.Concurrent.ConcurrentDictionary<string, List<PlanRow>>> s_tagged = new();
 
         // Different batch sizes consult the same eligible rows and recipes many
         // times. They depend on the exact inventory, so discard this table on
@@ -319,9 +313,6 @@ public static class EventLoop
 
         private Sources? _sources;
         private Sources CurrentSources => _sources is { } s && s.Current(S, Rates) ? s : _sources = new(S, Rates);
-
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IWorldRates,
-            System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot, System.Collections.Concurrent.ConcurrentDictionary<string, List<PlanRow>>>> s_supplierRows = new();
 
         /// <summary>The skill (key) of the running row: a gathering row's own, else the plan's.</summary>
         private string RowKey => Row?.Skill ?? SkillKey;
@@ -408,11 +399,7 @@ public static class EventLoop
         // A named recipe may depend on several other crafts. Give these goals
         // the Planner's eight tiers without widening every training rollout.
         private bool Production => _equipment is not null || Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet;
-        // Combat training compares many setups against the same snapshot.
-        // Reuse the eligible suppliers and recipes without changing the pricing
-        // depth or treating a training plan as a whole-action production goal.
         private bool DeepSupplies => Production || Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true };
-        private bool CacheSources => _training || DeepSupplies;
         private int SupplyDepth => DeepSupplies ? 8 : 4;
         private bool CanFightForInputs => O.CombatSuppliers && WorldCombat.Entity(SkillKey) is null;
         // A fight with prayers off cannot advance any of these counters. Only its
@@ -538,7 +525,7 @@ public static class EventLoop
             // A long route can cook between many supply fights or Slayer assignments. With the setup fixed,
             // UnitHours only tests stock against an input threshold. Reprice as soon as one changes
             // or a level changes. The actual supplier, recipe counts and costs are still solved each time.
-            string? levels = (Goal is SlayerGoal || CacheSources) && O.Lanes.Count == 0 && O.Passive is null ? SupplyRates.SupplyLevels(S) : null;
+            string? levels = (Goal is SlayerGoal || _training || DeepSupplies) && O.Lanes.Count == 0 && O.Passive is null ? SupplyRates.SupplyLevels(S) : null;
             if (levels is not null)
             {
                 lock (_foodPrices)
@@ -575,70 +562,24 @@ public static class EventLoop
             return supplier?.Eats is not null && k != SkillKey ? Fed(supplier) : supplier;
         }
 
-        /// <summary>
-        /// A supplier skill's rows now, tagged with the skill. Every other skill stands at the run's start (levels, gear):
-        /// a gathering row hardly depends on them, and the rows are then one table per supplier level, shared by every run
-        /// from the same start with the same rates (the runs of a search).
-        /// </summary>
+        /// <summary>Source inputs at the current levels, equipment and active assignments.</summary>
         private List<PlanRow> Tagged(string key)
         {
+            var source = SupplyRates;
+            IReadOnlyList<PlanRow> rows;
             if (key == SkillKey)
             {
-                if (!ReferenceEquals(_own.Source, _rows))
-                {
-                    // A selected recipe may use a different recipe of this very skill
-                    // (e.g. arrow shafts before arrows). Only the main action is restricted.
-                    // Optional gear must not turn a restricted level goal into
-                    // training on a different row just to acquire an upgrade.
-                    var source = Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true }
-                        ? _equipment is null ? SupplyRates.Rows(S, key) : Goal.Choices(Goal.Rows(SupplyRates, S, key))
-                        : Production ? SupplyRates.Rows(S, key) : _rows;
-                    var tags = s_ownRows.GetValue(source, static _ => new(StringComparer.Ordinal));
-                    _own = (_rows, tags.GetOrAdd(key, static (k, rows) => rows.Select(r => r with { Skill = k }).ToList(), source));
-                }
-                return _own.Tagged!;
+                // A selected recipe may use another recipe of its own skill. Only the main action
+                // is restricted, except when training to obtain an optional piece of equipment.
+                rows = Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true }
+                    ? _equipment is null ? source.Rows(S, key) : Goal.Choices(Goal.Rows(source, S, key))
+                    : Production ? source.Rows(S, key) : _rows;
             }
-            if (key == "agility")
-            {
-                // Technique levels can change within one Agility level. Reuse
-                // the rates cache, keyed by both, instead of the level-only cache.
-                var paths = SupplyRates.Rows(S, key);
-                return s_ownRows.GetValue(paths, static _ => new(StringComparer.Ordinal))
-                    .GetOrAdd(key, static (k, rows) => rows.Select(r => r with { Skill = k }).ToList(), paths);
-            }
-            if (_suppliers.TryGetValue(key, out var cached) && cached.Source == SupplyRates
-                && (cached.Tasks is null || cached.Tasks == S.SlayerTasks)
-                && (cached.Entity is null || cached.Level == Level(Value(S.Xp, cached.Entity))))
-                return cached.Rows;
-            return LoadSupplier(key);
-        }
-
-        private List<PlanRow> LoadSupplier(string key)
-        {
-            string? e = Rates.SkillEntity(key);
-            double xp = e is null ? 0 : Value(S.Xp, e);
-            int level = Level(xp);
-            string cacheKey = key + "|" + level.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            string? item = WorldCombat.DropOf(key);
-            bool combat = item is not null;
-            bool prayersOff = combat && CanFundPrayers;
-            if (prayersOff) cacheKey += "|prayers-off";
-            if (combat)
-                cacheKey += "|" + string.Join("|", S.SlayerTasks.Values.Where(t => t.EnemyId is not null && t.Progress < t.Length)
-                    .Select(t => t.MasterId + "=" + t.EnemyId));
-            var source = SupplyRates;
-            var byStart = s_supplierRows.GetValue(source, _ => new());
-            var basis = O.SupplierStart ?? Start;
-            var rows = byStart.GetValue(basis, _ => new(StringComparer.Ordinal));
-            var tagged = rows.GetOrAdd(cacheKey, _ =>
-            {
-                var at = e is null ? basis : basis with { Xp = basis.Xp.SetItem(e, new Flow(xp)) };
-                if (combat) at = at with { SlayerTasks = S.SlayerTasks };
-                var offers = prayersOff ? source.PrayerSupplies(at, item!) : source.Rows(at, key);
-                return offers.Select(r => r with { Skill = key }).ToList();
-            });
-            _suppliers[key] = new SupplierRows(source, e, level, combat ? S.SlayerTasks : null, tagged);
-            return tagged;
+            else
+                rows = CanFundPrayers && WorldCombat.DropOf(key) is { } item
+                    ? source.PrayerSupplies(S, item) : source.Rows(S, key);
+            return s_tagged.GetValue(rows, static _ => new(StringComparer.Ordinal))
+                .GetOrAdd(key, static (k, table) => table.Select(r => r with { Skill = k }).ToList(), rows);
         }
 
         // When keeping the activity already being supplied we need only a
@@ -794,7 +735,6 @@ public static class EventLoop
 
         private Producer[] Producers(string item, bool fights)
         {
-            if (!CacheSources) return [.. ProducerRows(item, fights)];
             var table = CurrentSources.Activities;
             return table.TryGetValue((item, fights), out var rows) ? rows : table[(item, fights)] = [.. ProducerRows(item, fights)];
         }
@@ -817,8 +757,7 @@ public static class EventLoop
         {
             // Resolve the skill levels once per decision, even if a long
             // chain visits dozens of different items.
-            var skills = CacheSources ? CurrentSources.BySkill ??= [.. O.Suppliers.Select(ProducerIndex)]
-                : O.Suppliers.Select(ProducerIndex);
+            var skills = CurrentSources.BySkill ??= [.. O.Suppliers.Select(ProducerIndex)];
             foreach (var lookup in skills)
                 foreach (var r in lookup[item])
                     if (Rates.AllowsSource(item, r.Row.Skill!, r.Row)) yield return r;
@@ -840,17 +779,17 @@ public static class EventLoop
         private IEnumerable<PlanRecipe> Recipes(string item)
         {
             if (!O.HasSuppliers) return [];
-            var cache = CacheSources ? CurrentSources.Recipes : null;
-            if (cache is not null && cache.TryGetValue(item, out var found)) return found;
+            var cache = CurrentSources.Recipes;
+            if (cache.TryGetValue(item, out var found)) return found;
             // Don't open or trade away the requested item to supply its own
             // production. This matters even for a gain goal, where the find
             // would otherwise count after being consumed by the conversion.
             var recipes = Rates.SelectedRecipes(item, S);
-            if (recipes.Count == 0) return cache is null ? [] : cache[item] = [];
+            if (recipes.Count == 0) return cache[item] = [];
             var candidates = recipes.Where(r => r.Available && r.Gives.GetValueOrDefault(item) > 0 && !(r.MaxUses < 1)
                 && (Goal is not ProductGoal p || p.Item == item || !(r.Costs.GetValueOrDefault(p.Item) > 0) || _isFree(p.Item))
                 && r.Currencies.All(kv => kv.Value <= 0 || Value(S.Currencies, kv.Key) >= kv.Value));
-            return cache is null ? candidates : cache[item] = [.. candidates];
+            return cache[item] = [.. candidates];
         }
 
         /// <summary>Hours per item by a recipe: its missing inputs gathered (what the bank has counts as no time); null when one can't be.</summary>
@@ -891,15 +830,14 @@ public static class EventLoop
         private ReadyRecipe[] Ready(string item)
         {
             if (!O.HasSuppliers) return [];
-            var cache = CacheSources ? CurrentSources.Ready : null;
-            if (cache is not null && cache.TryGetValue(item, out var found)) return found;
+            var cache = CurrentSources.Ready;
+            if (cache.TryGetValue(item, out var found)) return found;
             List<ReadyRecipe>? ready = null;
             foreach (var recipe in Recipes(item))
                 if (Math.Floor(Affordable(recipe)) is >= 1 and var uses)
                     (ready ??= []).Add(new(recipe, uses));
             var result = ready?.ToArray() ?? [];
-            if (cache is not null) cache[item] = result;
-            return result;
+            return cache[item] = result;
         }
 
         private double ReadyYield(string item) => ReadyRecipe.Coverage(Ready(item), item, S, RecipeFree);
@@ -1465,7 +1403,6 @@ public static class EventLoop
                     {
                         WholeActions = true, Suppliers = sources, Techniques = TechniqueEvents.All,
                     });
-                    _own = default;
                     _sources = null;
                     SupplyEquipment();
                 }
@@ -1499,7 +1436,6 @@ public static class EventLoop
             Row = null;
             if (order.Materials.Costs.Any(p => S.Stock(p.Key) + 1e-9 < p.Value)) return;
             _equipment = null;
-            _own = default;
             _sources = null;
             BeginAction(order.Equip);
         }
@@ -1512,7 +1448,7 @@ public static class EventLoop
             _passive = r._passive; _waiting = r._waiting; _crops = r._crops;
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
             Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _pending = r._pending;
-            _gather = r._gather; _supplying = r._supplying; _own = r._own;
+            _gather = r._gather; _supplying = r._supplying;
             _foodPrices = r._foodPrices;
             AwaitDecision = r.AwaitDecision; _decision = r._decision;
             Rolls = r.Rolls; CombatOdds = r.CombatOdds; SkillingLoot = r.SkillingLoot; _batch = r._batch; SharedStats = r.SharedStats;
@@ -1613,7 +1549,7 @@ public static class EventLoop
                     double aph = r.ActionsPerHour;
                     if (level < ExperienceTable.SkillCap && r.XpPerHour > 0 && !(entity == CombatEngine.SlayerEntity && r.Slayer.Count > 0))
                         due.Add((Until(ExperienceTable.XpForLevel(level + 1) - xp, r.XpPerHour, aph, O, _phase), new LevelUp(entity, level + 1, [])));
-                    if (r.Training is not null && r.XpTo is { } others)
+                    if ((r.Training is not null || WorldCombat.DropOf(RowKey) is not null) && r.XpTo is { } others)
                         foreach (var (skill, rate) in others)
                         {
                             if (!(rate > 0) || skill == entity || (skill == CombatEngine.SlayerEntity && r.Slayer.Count > 0)) continue;
@@ -1654,7 +1590,11 @@ public static class EventLoop
                         if (perHour <= 0 || _isFree(id)) continue;
                         // Spend existing stock first. Once it runs out, the
                         // next actual stretch determines the size of the order.
-                        if (O.FightShopping?.Covers(r, id) == true && !HasInput(S, id, perHour, aph, O.WholeActions)) continue;
+                        // If this enemy also drops the consumable, a partial kill's expected
+                        // return cannot prepay the next kill. Pricing each shrinking fraction
+                        // separately would produce an infinite series of refill boundaries.
+                        if (_session.Online && O.FightShopping?.Covers(r, id) == true &&
+                            !HasInput(S, id, perHour, aph, O.WholeActions || r.Gives.GetValueOrDefault(id) > 0)) continue;
                         due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, O, _phase), new InputRunsOut(id)));
                     }
                     if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
@@ -1978,8 +1918,7 @@ public static class EventLoop
         private List<string> UnlocksFor(string key, int level)
         {
             if (WorldCombat.IsTarget(key) || WorldCombat.IsTraining(key)) return [];
-            // A supply order uses the same skill tables for unlocks as for
-            // gathering. Avoid rebuilding them for every sample's mix of XP.
+            // A supply order uses the same current skill tables for unlocks as for gathering.
             var rows = Goal is WorldGoal.Stock ? Tagged(key) : Rates.Rows(S, key);
             return rows.Where(x => x.Unlocked && x.LevelRequired == level).Select(x => x.RowId).Distinct(StringComparer.Ordinal).ToList();
         }
