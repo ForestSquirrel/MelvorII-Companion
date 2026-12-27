@@ -41,6 +41,25 @@ public class JobSlotTests
         gate.Set();
         await Task.WhenAll(first.Task!, second.Task!, third.Task!).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("Cancelled.", first.Error);
+        Assert.Equal("Cancelled.", second.Error);
+        Assert.Equal("done", third.Latest);
+        Assert.Null(third.Error);
+    }
+
+    [Fact]
+    public async Task Cancellation_before_work_returns_keeps_the_last_progress_report()
+    {
+        var slot = new JobSlot<string>();
+        var job = slot.Start("start", (running, _, report) =>
+        {
+            report("working");
+            slot.Cancel(running.Id);
+            return "stale result";
+        });
+        await job.Task!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(job.Finished);
+        Assert.Equal("Cancelled.", job.Error);
+        Assert.Equal("working", job.Latest);
     }
 
     [Fact]

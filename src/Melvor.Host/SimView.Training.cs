@@ -88,8 +88,13 @@ internal sealed class JobSlot<T> where T : class
         {
             try
             {
-                job.Cancel.Token.ThrowIfCancellationRequested();
-                job.Latest = work(job, job.Cancel.Token, s => job.Latest = s);
+                var token = job.Cancel.Token;
+                token.ThrowIfCancellationRequested();
+                var result = work(job, token, s => job.Latest = s);
+                // A wait can return normally when completion and cancellation race.
+                // Keep the last progress report if the job was cancelled during work.
+                token.ThrowIfCancellationRequested();
+                job.Latest = result;
             }
             catch (OperationCanceledException) { job.Error = "Cancelled."; }
             catch (Exception e) { job.Error = e.Message; }
