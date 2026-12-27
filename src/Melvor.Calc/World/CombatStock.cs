@@ -12,6 +12,14 @@ public sealed record CombatStockLine(string Item, bool Equip, long Available, lo
 public sealed record CombatStock(double Chance, int Samples, long? Kills, int Covered, int CoveredWithRefills, int Prepared,
     IReadOnlyList<CombatStockLine> Items)
 {
+    /// <summary>Show the full first attack when expected spending alone would be short.</summary>
+    public static IReadOnlyDictionary<string, double>? FirstAttack(WorldStretch step)
+    {
+        if (step.OpeningSupplies is not { } paid || step.Replay?.FirstAttack is not { } first ||
+            !first.Any(p => paid.ContainsKey(p.Key) && p.Value > step.Costs.GetValueOrDefault(p.Key) + 1e-9)) return null;
+        return first.Where(p => paid.ContainsKey(p.Key)).ToDictionary();
+    }
+
     // Capture only the inputs at the start of a stretch. A merged stretch keeps the opening
     // stock, before any kills pay. The world has already set aside reserves and included ammo.
     internal static IReadOnlyDictionary<string, long>? Opening(WorldSnapshot world, CombatReplay replay, string? meal, Func<string, bool> free)

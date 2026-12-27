@@ -126,7 +126,7 @@ public partial class CombatDropTests
     {
         const string rune = "MelvorBase:AirRune", mind = "MelvorBase:MindRune";
         var data = TestEnv.Data;
-        var gear = new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:EarthStaff" };
+        var gear = new Dictionary<string, string> { ["MelvorBase:Weapon"] = "MelvorBase:AirStaff" };
         var mods = new ModifierSet();
         PlayerModifiers.AddEquipment(data, mods, gear.Values.ToHashSet());
         var setup = BowFight() with

@@ -2468,6 +2468,8 @@ export interface WorldCombatStock {
 }
 
 export interface WorldFight extends WorldFightRisk {
+  /** Ammo and runes to have before preservation, when expected use is lower. */
+  firstAttack?: PlanQuantity[];
   /** Expected GP from combat loot, excluding the sale of items. */
   directGp?: number;
   progress?: number;
@@ -2492,6 +2494,7 @@ export interface WorldFight extends WorldFightRisk {
 
 /** A fight for the goal or a supply. With chancePerKill, target.quantity holds actual stacks on this example route. */
 export interface WorldLoot extends WorldFightRisk {
+  firstAttack?: PlanQuantity[];
   directGp?: number;
   loadout?: OptimizeCandidate;
   prayerBaseCost?: number;

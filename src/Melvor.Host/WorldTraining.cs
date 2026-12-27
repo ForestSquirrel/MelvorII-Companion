@@ -345,6 +345,11 @@ internal sealed class WorldTraining(SimView sim, GameData data, PlanLoadoutDto? 
                     if (use > 0 && double.IsFinite(use) && data.Get("Item", item) is not null &&
                         !Lists.Free.Contains(item) && w.Bank.GetValueOrDefault(item).Value < use)
                         exclude.Add(item);
+                // Preservation can leave the hourly estimate below the first
+                // cast, or remove the item from measured spending altogether.
+                if (spot.Best.Run.Replay?.FirstAttack is { } first)
+                    foreach (var (item, need) in first)
+                        if (!Lists.Free.Contains(item) && w.Stock(item) + 1e-9 < need) exclude.Add(item);
                 if (exclude.Count == before) return before == 0 ? null : spot;
                 if (Optimize(m, spot.Target, exclude).FirstOrDefault() is not { } next) break;
                 spot = next;

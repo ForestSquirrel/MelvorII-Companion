@@ -157,7 +157,8 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyDictionary<string, double>? RecipeInputs { get; init; }
 
-    internal double Required(string item) => RecipeInputs?.GetValueOrDefault(item) ?? 0;
+    internal double Required(string item) =>
+        (RecipeInputs ?? Replay?.FirstAttack)?.GetValueOrDefault(item) ?? 0;
 
     /// <summary>Stock needed up front for this duration, including any expected surplus.</summary>
     public double InputBill(string item, double hours) => InputBill(item, Costs.GetValueOrDefault(item), hours);
@@ -167,7 +168,11 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
     internal double InputBill(string item, double perHour, double hours)
     {
         double required = Required(item);
-        if (required <= 0 || ActionsPerHour <= 0 || hours <= 0) return perHour * hours;
+        if (required <= 0 || hours <= 0) return perHour * hours;
+        // A combat action here is a kill, not a cast. Check the first
+        // attack separately from the expected spending over the fight.
+        if (RecipeInputs is null) return Math.Max(required, perHour * hours);
+        if (ActionsPerHour <= 0) return perHour * hours;
         double spend = perHour / ActionsPerHour;
         if (spend <= 0) return required;
         double actions = Math.Max(1, Math.Ceiling(hours * ActionsPerHour - 1e-9));

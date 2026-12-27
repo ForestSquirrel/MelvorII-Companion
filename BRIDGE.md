@@ -1449,6 +1449,18 @@ hits and evades.
   It uses stock first if it covers that decision, no refill is available
   or a different food can take over. Shopping and passive sources keep
   their own timing.
+- `fight.firstAttack` and `loot.firstAttack` appear when average
+  spending on a step would leave at least one item short of an attack.
+  Each lists the paid ammo and runes needed to start. Equip one piece
+  of ammo for a weapon that uses it. Keep the full cost of the spell
+  and its imbuement in the bank, adding any shared rune costs together.
+  The game checks the spell before rolling preservation. A shortfall
+  after the cast can end the imbuement's bonuses.
+  The planner compares setups and fills orders using the larger of
+  this opening amount and expected use per item. It spends only expected
+  use. Reserved stock stays protected and free inputs have no opening
+  requirement. Later attacks and reloads can still need extra supplies.
+  The separate `combatStock` check estimates that risk for the first fight.
 - For automatic combat training where prayers are optional, the search
   keeps a measured setup with prayers off if points may run out before
   the next level. When comparing the two, it prices the missing points

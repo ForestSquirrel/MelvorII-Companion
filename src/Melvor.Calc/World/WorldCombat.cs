@@ -158,6 +158,17 @@ public static class WorldCombat
         }
     }
 
+    // A completely preserved input still has to be present. Include it
+    // in the normal supply checks without inventing hourly consumption.
+    private static IReadOnlyDictionary<string, double> CombatCosts(IReadOnlyDictionary<string, double> costs, CombatReplay? replay)
+    {
+        if (replay?.FirstAttack is not { } inputs) return costs;
+        Dictionary<string, double>? copy = null;
+        foreach (string id in inputs.Keys)
+            if (!costs.ContainsKey(id)) (copy ??= new(costs, StringComparer.Ordinal))[id] = 0;
+        return copy ?? costs;
+    }
+
     internal static PlanRow WithPrayers(PlanRow row, PrayerUsage prayer)
     {
         if (prayer.ActivationCost <= 0) return row;
@@ -177,7 +188,7 @@ public static class WorldCombat
             f.XpPerHour.GetValueOrDefault(Hitpoints), f.KillsPerHour,
             f.Gives.Where(kv => kv.Value > 0 && kv.Key is not (CombatEngine.SlayerCoins or UnitCosts.Gold))
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
-            f.Costs, variant, Earns: Gold(f.GoldPerHour))
+            CombatCosts(f.Costs, f.Replay), variant, Earns: Gold(f.GoldPerHour))
         {
             XpTo = others,
             Slayer = f.Slayer, FightArea = f.FightArea, Chances = f.Chances, Replay = f.Replay,
@@ -241,7 +252,7 @@ public static class WorldCombat
         var others = spot.XpPerHour.Where(kv => kv.Key != entity && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         string name = (spot.Enemy ?? "Training spot") + (variant == Stocked ? " (with the bank's supplies)" : "");
         return new PlanRow("fight:" + entity, name, true, 0, own, spot.KillsPerHour,
-            spot.Gives ?? new Dictionary<string, double>(), spot.Costs ?? new Dictionary<string, double>(), variant,
+            spot.Gives ?? new Dictionary<string, double>(), CombatCosts(spot.Costs ?? new Dictionary<string, double>(), spot.Replay), variant,
             Earns: Gold(spot.GoldPerHour))
         {
             XpTo = others,

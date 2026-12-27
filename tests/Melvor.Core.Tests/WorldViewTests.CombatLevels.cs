@@ -238,4 +238,63 @@ public partial class WorldViewTests
         }
         finally { File.Delete(path); }
     }
+
+    [GameDataFact]
+    public void A_short_magic_level_shops_for_a_cast_and_rechecks_the_bank_while_following()
+    {
+        const string air = "MelvorBase:AirRune", mind = "MelvorBase:MindRune", staff = "MelvorBase:AirStaff";
+        var spot = new TrainingSelection("MelvorBase:MindGolbin", "MelvorBase:Offensive",
+            new Dictionary<string, string> { ["MelvorBase:Weapon"] = staff }, new Dictionary<string, string>(), [],
+            "MelvorBase:AirStrike");
+        var character = Guid.NewGuid();
+        string path = Path.GetTempFileName();
+        using var watch = new SaveWatcher(() => path);
+        void Load(int hour, int amount)
+        {
+            var time = DateTime.UnixEpoch.AddYears(55).AddHours(hour);
+            var xp = CalcView.SkillKeys.Concat(WorldCombat.Skills).Select(s => s.Entity).Distinct()
+                .ToDictionary(id => id, id => ("Experience", BitConverter.GetBytes(
+                    ExperienceTable.XpForLevel(99) - (id == "MelvorBase:Magic" ? 1 : 0))));
+            File.WriteAllBytes(path, FormatTests.SyntheticSave(version: 34, character: character, timestamp: time,
+                extra: xp, bankItems: new Dictionary<string, int> { [staff] = 1, [air] = amount, [mind] = 50 }));
+            File.SetLastWriteTimeUtc(path, time);
+            watch.Poll();
+            Assert.Null(watch.Error);
+        }
+        try
+        {
+            Load(0, 4);
+            var (w, _) = Setup(out _, source: watch);
+            var goal = new WorldPlanRequestDto("goal", "magic", 99, TrainAt: spot,
+                Keep: new Dictionary<string, long> { [air] = 3 }, FightSupplies: false);
+            var crafted = Wait(w, w.Start(goal with { FightSupplies = true }));
+            Assert.True(crafted.Reached, crafted.OutOfReach);
+            Assert.Empty(crafted.Shopping ?? []);
+            Assert.Collection(crafted.Stretches,
+                mine => Assert.Equal("MelvorBase:RuneEssence", mine.RowId),
+                craft =>
+                {
+                    Assert.Equal(air, craft.RowId);
+                    Assert.Equal(1, craft.Production!.Actions);
+                },
+                cast => Assert.Equal(2, Assert.Single(cast.Fight!.FirstAttack!, x => x.Item.Id == air).Quantity));
+            var result = Wait(w, w.Start(goal));
+            Assert.True(result.Reached && result.Tracking, result.OutOfReach);
+            var fight = Assert.Single(result.Stretches, s => s.Fight is not null).Fight!;
+            Assert.Equal(0, fight.Kills);
+            Assert.Equal(2, Assert.Single(fight.FirstAttack!, x => x.Item.Id == air).Quantity);
+            Assert.Equal(1, Assert.Single(fight.FirstAttack!, x => x.Item.Id == mind).Quantity);
+            Assert.InRange(Assert.Single(fight.Supplies, x => x.Item.Id == air).Quantity, 0, 1);
+            Assert.Equal(1, Assert.Single(result.Shopping!, x => x.Item.Id == air).Quantity);
+            Assert.Equal(1, Assert.Single(w.Track().Shopping!, x => x.Item.Id == air).Quantity);
+            Load(1, 5);
+            Assert.True(SpinWait.SpinUntil(() => w.Track().Saves == 1, TimeSpan.FromSeconds(25)));
+            Assert.Empty(w.Track().Shopping ?? []);
+            Assert.Equal(2, Assert.Single(w.Track().CombatFight!.FirstAttack!, x => x.Item.Id == air).Quantity);
+            var free = Wait(w, w.Start(goal with { FreeInputs = true, FightSupplies = true }));
+            Assert.True(free.Reached);
+            Assert.Null(Assert.Single(free.Stretches, s => s.Fight is not null).Fight!.FirstAttack);
+        }
+        finally { File.Delete(path); }
+    }
 }

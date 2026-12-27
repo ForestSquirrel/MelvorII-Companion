@@ -118,7 +118,7 @@ internal sealed partial class SimView
         foreach (var (id, q) in bank) s[id] = q;
         var worn = save?.Current?.ReadEquipment()?.Slots ?? [];
         foreach (var id in r.Loadout.Equipment.Values)
-            if (worn.FirstOrDefault(w => w.ItemId == id && w.Quantity > 1) is { } slot) s[id] = slot.Quantity;
+            if (worn.FirstOrDefault(w => w.ItemId == id && !w.IsOccupied && w.Quantity > 0) is { } slot) s[id] = slot.Quantity;
         var savedTb = save?.Current?.ReadToolbelts().GetValueOrDefault(CombatFight.Entity);
         foreach (var (slotId, id) in r.Toolbelt)
             if (savedTb is not null && savedTb.TryGetValue(slotId, out var had) && had.Item == id) s[id] = had.Quantity;

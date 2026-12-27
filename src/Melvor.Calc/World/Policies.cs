@@ -230,6 +230,9 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
                 // Charge supplies only for the time available. If the level is still
                 // ahead, price the remaining XP at one common rate for every setup.
                 double funded = EventLoop.WindowBatch(c.World, r, window, isFree, c.Gather, c.FightShopping);
+                // Gathering just the opening bill can exhaust the window.
+                // Zero time attacking cannot beat a setup that can start.
+                if (funded <= 0) continue;
                 if (funded < hours)
                 {
                     hours = funded;
@@ -239,11 +242,11 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             }
             foreach (var (item, use) in r.Costs)
             {
-                if (!(use > 0) || (isFree?.Invoke(item) ?? false)) continue;
+                if (isFree?.Invoke(item) == true) continue;
                 double have = Math.Max(0, c.World.Stock(item));
                 // Food can be replaced without changing gear when a stack runs out.
-                if (have > 1e-9 && item != PrayerRules.Points && r.Eats is not null && !setup.Run.UsedPerHour.ContainsKey(item)) continue;
-                double missing = Math.Max(hours * use, item == PrayerRules.Points ? r.PrayerActivation : 0) - have;
+                if (have > 1e-9 && item == r.FightFood && !setup.Run.UsedPerHour.ContainsKey(item)) continue;
+                double missing = Math.Max(r.InputBill(item, use, hours), item == PrayerRules.Points ? r.PrayerActivation : 0) - have;
                 if (missing <= 1e-9) continue;
                 // One burial can be free but leave thousands of points
                 // still to earn. Compare the full order with prayers off.

@@ -13,6 +13,24 @@ public sealed class CombatReplay
     internal IReadOnlyList<CombatCost> Runes { get; init; } = [];
     internal IReadOnlyList<CombatCost> ImbuementRunes { get; init; } = [];
 
+    // A turn checks ammo and the spell before preservation, then pays
+    // for the imbuement from the remaining bank. A shared rune must cover
+    // both costs so this setup keeps its bonuses even on an unlucky cast.
+    private volatile IReadOnlyDictionary<string, double>? _firstAttack;
+    public IReadOnlyDictionary<string, double>? FirstAttack
+    {
+        get
+        {
+            if (_firstAttack is { } ready) return ready;
+            if (Ammo is null && Runes.Count == 0 && ImbuementRunes.Count == 0) return null;
+            var inputs = new Dictionary<string, double>(StringComparer.Ordinal);
+            if (Ammo is { } ammo) inputs[ammo] = 1;
+            foreach (var cost in Runes.Concat(ImbuementRunes))
+                if (cost.Quantity > 0) inputs[cost.ItemId] = inputs.GetValueOrDefault(cost.ItemId) + cost.Quantity;
+            return _firstAttack = inputs;
+        }
+    }
+
     // The world may pay for healing with another meal. Keep one substitution so Following
     // can reuse its last measurement. The optimizer's base can already include the old food.
     private volatile CombatSetupInput? _alternate;

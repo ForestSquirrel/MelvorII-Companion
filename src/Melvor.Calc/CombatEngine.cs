@@ -429,7 +429,14 @@ public sealed class CombatEngine
                 && ij.TryGetProperty("Capabilities", out var ic) && ic.ValueKind == JsonValueKind.Object
                 && ic.TryGetProperty("MelvorBase:Equipment", out var eq) && ActionCtx.Str(eq, "AmmoType") == ammoType);
             var actx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Player"), $"AmmoType={ammoType}" };
-            if (ammo is not null) _ammo = (ammo, Math.Clamp(mods.Query("MelvorBase:AmmoConsumption", "AmmoPreservationChance", actx).Total, 0, 1));
+            if (ammo is not null)
+            {
+                _ammo = (ammo, Math.Clamp(mods.Query("MelvorBase:AmmoConsumption", "AmmoPreservationChance", actx).Total, 0, 1));
+                // The game unequips the last arrow when the stack reaches zero.
+                // A saved loadout alone cannot supply the first shot.
+                if (_supply is not null && _supply.GetValueOrDefault(ammo) <= 0)
+                    NoSupplies($"Out of {_data.Get("Item", ammo)?.DisplayName ?? ammo}");
+            }
             else { OutOfSupplies = true; OutOfSuppliesReason = "No ammo for this weapon"; }
         }
 

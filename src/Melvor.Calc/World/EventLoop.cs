@@ -242,10 +242,9 @@ public static class EventLoop
         Func<string, bool>? free, Func<string, double?>? priceOf, FightShopping? shopping = null)
     {
         if (priceOf is null || row.Costs.Count == 0) return budget;
-        // Pay any shortfall for the first craft up front, even at 100%
-        // preservation. Only the expected cost of that first craft and stock
-        // above the bill can pay for work in the remaining time.
-        if (row.RecipeInputs is { } bill)
+        // Buy enough to start the first craft or attack, even at 100%
+        // preservation. Count that purchase only once in the budget.
+        if ((row.RecipeInputs ?? row.Replay?.FirstAttack) is { } bill)
             foreach (var (id, required) in bill)
             {
                 double missing = required - Math.Max(0, world.Stock(id));
@@ -257,7 +256,9 @@ public static class EventLoop
         {
             double stock = Math.Max(0, world.Stock(id));
             double first = row.Required(id);
-            if (first <= 0 || row.ActionsPerHour <= 0) return stock;
+            if (first <= 0) return stock;
+            if (row.RecipeInputs is null) return Math.Max(first, stock);
+            if (row.ActionsPerHour <= 0) return stock;
             return Math.Max(0, stock - first) + Math.Min(first, use / row.ActionsPerHour);
         }
         double perHour = 1;
@@ -1232,6 +1233,7 @@ public static class EventLoop
                 if (depth == 0 && item == PrayerRules.Points && CanFundPrayers) fights = true;
                 double use = row.Costs.GetValueOrDefault(item);
                 double perAction = item == PrayerRules.Points ? row.PrayerActivation :
+                    !timing.WholeActions && row.Replay?.FirstAttack?.ContainsKey(item) == true ? row.Required(item) :
                     row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
                     row.ActionsPerHour > 0 ? use / row.ActionsPerHour : use;
                 double duration = double.IsFinite(hours) ? hours : 1;
@@ -1830,8 +1832,9 @@ public static class EventLoop
                         // return cannot prepay the next kill. Pricing each shrinking fraction
                         // separately would produce an infinite series of refill boundaries.
                         if (_session.Online && O.FightShopping?.Covers(r, id) == true &&
-                            !HasInput(S, id, perHour, aph, timing.WholeActions || r.Gives.GetValueOrDefault(id) > 0)) continue;
-                        due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, timing, _phase, r.Required(id)), new InputRunsOut(id)));
+                            !HasInput(S, r, id, perHour, timing.WholeActions || r.Gives.GetValueOrDefault(id) > 0)) continue;
+                        double bill = r.RecipeInputs?.GetValueOrDefault(id) ?? 0;
+                        due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, timing, _phase, bill), new InputRunsOut(id)));
                     }
                     if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
                         && NetOutput(r, gat.Item) is var net and > 0)
@@ -1939,7 +1942,7 @@ public static class EventLoop
             }
             if (MissingMeal(row, S, _isFree) is { } food) Buy(food, 1);
             foreach (var (id, perHour) in row.Costs)
-                if (perHour > 0) Buy(id, perHour * hours);
+                Buy(id, row.InputBill(id, perHour, hours));
         }
 
         // A shorter crop can be ready before the ingredient that is holding
@@ -2196,7 +2199,7 @@ public static class EventLoop
         whole && actionsPerHour > 0 ? s.Stock(id) + 1e-9 >= perHour / actionsPerHour : s.Stock(id) > 1e-9;
 
     public static bool HasInput(WorldSnapshot w, PlanRow row, string item, double perHour, bool whole) =>
-        (row.RecipeInputs is null || w.Stock(item) + 1e-9 >= row.Required(item)) &&
+        w.Stock(item) + 1e-9 >= row.Required(item) &&
         (perHour <= 0 || HasInput(w, item, perHour, row.ActionsPerHour, whole));
 
     public static bool MissingPrayer(PlanRow row, WorldSnapshot w, Func<string, bool>? free) =>

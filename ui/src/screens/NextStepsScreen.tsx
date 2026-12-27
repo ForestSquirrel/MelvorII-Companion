@@ -1134,7 +1134,12 @@ function FightDetails({ fight, measure, goals, changes }: {
         <strong>Risk</strong> {fight.deathsPerHour ? `${amount(fight.deathsPerHour)} simulated deaths per hour.` : "A replay from saved HP ended in a death."}
         {" "}<EquipmentRisk penalty={fight.deathPenalty} details />
       </div>}
-      {fight.supplies.length > 0 && <div><strong>Uses</strong> {fight.supplies.map(item).join(", ")}</div>}
+      {!!fight.firstAttack?.length && <div data-help="next.firstAttack">
+        <strong>Have ready for the first attack</strong> {fight.firstAttack.map(item).join(", ")}
+      </div>}
+      {fight.supplies.length > 0 && <div>
+        <strong>{fight.firstAttack?.length ? "Expected use" : "Uses"}</strong> {fight.supplies.map(item).join(", ")}
+      </div>}
       {fight.xp.length > 0 && <div><strong>XP</strong> {fight.xp.map((x) => `${amount(x.xp)} ${x.skill.name}`).join(", ")}</div>}
       {drops.length > 0 && <div><strong>{"target" in fight ? "Other loot" : "Loot"}</strong> {drops.map(item).join(", ")}</div>}
     </details>

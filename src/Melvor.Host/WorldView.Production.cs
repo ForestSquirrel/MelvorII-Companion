@@ -505,6 +505,9 @@ internal sealed partial class WorldView
         string Explain(string id)
         {
             string name = ItemName(id);
+            if (rows.Count == 1 && rows[0].Replay?.FirstAttack?.GetValueOrDefault(id) is > 0 and var minimum &&
+                run.End.Stock(id) + 1e-9 < minimum)
+                name += $" ({minimum:N0} needed for the first attack, {Math.Floor(run.End.Stock(id) + 1e-9):N0} available)";
             foreach (var shop in rates.SelectedRecipes(id, run.End).Where(r => r.Available && r.Kind == PlanRecipe.Shop && r.MaxUses is not <= 0))
             {
                 double order = Order(id, shop.Gives.GetValueOrDefault(id));
