@@ -68,7 +68,7 @@ public class RecipeTrainingTests
         var rates = new Rates([Row("fast", 1800, "ore"), Row("slow", 900, "wood")]);
         var goal = new WorldGoal.Xp("T:make", 60);
         var options = new SearchOptions { Loop = Loop };
-        var chosen = HorizonSearch.CompareCraftOrders(world, rates, "make", goal, new RunnablePolicy(), options);
+        var chosen = HorizonSearch.CompareSupplyOrders(world, rates, "make", goal, new RunnablePolicy(), options);
         Assert.Equal(stockFirst, chosen.Loop.StockFirst);
         var run = Run(world, rates, goal, chosen.Loop);
         Assert.True(run.Reached);
@@ -150,7 +150,7 @@ public class RecipeTrainingTests
         var rates = new Rates([Row("fast", 1800, "ore"), Row("slow", 900, "wood"), prepare]);
         var goal = new WorldGoal.Xp("T:make", next + 60);
         var options = new SearchOptions { Loop = Loop };
-        var choice = HorizonSearch.CompareCraftOrders(world, rates, "make", goal, new RunnablePolicy(), options);
+        var choice = HorizonSearch.CompareSupplyOrders(world, rates, "make", goal, new RunnablePolicy(), options);
         Assert.True(choice.Loop.StockFirst);
         var run = Run(world, rates, goal, choice.Loop);
         Assert.True(run.Reached);

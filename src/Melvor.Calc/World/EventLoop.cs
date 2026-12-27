@@ -73,6 +73,9 @@ public sealed record TimedEvent(double Hours, WorldEvent Event, IReadOnlySet<Wor
 public sealed record WorldRun(WorldSnapshot Start, WorldSnapshot End, IReadOnlyList<WorldStretch> Stretches, IReadOnlyList<TimedEvent> Events,
     bool Reached, double Hours)
 {
+    /// <summary>A planned promotion shortened a supply order in this run.</summary>
+    internal bool SupplyToRank { get; init; }
+
     /// <summary>A purchase, upgrade or supply recipe that must happen before the first activity.</summary>
     public WorldEvent? InitialAction() =>
         Events.FirstOrDefault(e => e.Hours <= 1e-9 && e.Event is ActionTaken or Converted)?.Event;
@@ -306,6 +309,7 @@ public static class EventLoop
         private List<WorldStretch> _stretches = [];
         private List<TimedEvent> _events = [];
         private bool _timingOnly;
+        private bool _supplyToRank;
         public WorldSnapshot S { get; private set; }
         public double T { get; private set; }
         public double Counter { get; private set; }
@@ -1223,7 +1227,8 @@ public static class EventLoop
                 bool refill = shortage is null && !recipe && depth < SupplyDepth &&
                     (topUp || RecipeTraining && row.RecipeInputs is not null);
                 if (shortage is null && !refill && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
-                double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
+                bool toRank = false;
+                double hours = depth == 0 ? recipeUses ?? HoursToDecision(want, out toRank) : needed;
                 if (refill && double.IsFinite(hours)) shortage = Refill(row, hours, fights, pending, topUp);
                 if (depth == 0)
                     trainingXp = _guild is null && !recipe && (!O.WholeActions || want.RecipeInputs is not null) && !_training && Goal is WorldGoal.Xp xp &&
@@ -1253,6 +1258,7 @@ public static class EventLoop
                             shortage = crop;
                     }
                 if (shortage is not { } item) return real;
+                _supplyToRank |= toRank;
                 if (depth == 0 && item == PrayerRules.Points && CanFundPrayers) fights = true;
                 double use = row.Costs.GetValueOrDefault(item);
                 double perAction = item == PrayerRules.Points ? row.PrayerActivation :
@@ -1433,14 +1439,49 @@ public static class EventLoop
                 ? CombatXp.For(row, skill, rate).Until(gap, PhaseFor(row))
                 : gap <= 0 ? 0 : gap / rate;
 
-        /// <summary>Hours until the next supply decision or the goal.</summary>
-        private double HoursToDecision(PlanRow want)
+        // Item and rank requirements are checked on complete actions. The
+        // continuous model already credited the current partial action.
+        private double AfterAction(PlanRow row, double hours)
         {
+            double phase = PhaseFor(row), aph = row.ActionsPerHour;
+            if (!Timing(row).WholeActions && aph > 0) hours += phase / aph;
+            return Until(hours, 1, aph, WholeTiming, phase);
+        }
+
+        private (double Hours, RecipeThreshold Event)? NextRecipe(PlanRow row)
+        {
+            if (_guild is not null || row.Skill is not null || row.EnemyId is not null || Loot is not null ||
+                O.GuildProgress?.NextRecipe(S, Entity!, row, _rows) is not { } recipe) return null;
+            return (AfterAction(row, recipe.Hours), recipe.Event);
+        }
+
+        // A selected order and an incidental rank can fall on the same
+        // action. Use one boundary for the supplier and the activity.
+        private (double Hours, string Name)? NextGuild(string entity, PlanRow row)
+        {
+            if (row.EnemyId is not null) return null;
+            (double Hours, string Name)? next = null;
+            if (_guild is not null && row.Skill is null && _guild.Hours(S, row) is var work and > 0)
+                next = (Until(work, 1, row.ActionsPerHour, Timing(row), PhaseFor(row)), _guild.Name);
+            if (O.GuildProgress?.Next(S, entity, row, Loot is not null) is { } rank)
+            {
+                double promotion = AfterAction(row, rank.Hours);
+                if (next is null || promotion < next.Value.Hours) next = (promotion, rank.Rank);
+            }
+            return next;
+        }
+
+        /// <summary>Hours until the next supply decision or the goal.</summary>
+        private double HoursToDecision(PlanRow want, out bool toRank)
+        {
+            toRank = false;
             string entity = Entity!;
             double xp = Value(S.Xp, entity);
             int level = Level(xp);
             int next = _rows.Where(r => !r.Unlocked && r.LevelRequired > level).Select(r => r.LevelRequired).DefaultIfEmpty(int.MaxValue).Min();
-            double hours = _guild?.Hours(S, want) ?? double.PositiveInfinity;
+            // Explicit orders stop at their own task boundary in either mode.
+            double hours = _guild is not null ? NextGuild(entity, want)?.Hours ?? 0 : double.PositiveInfinity;
+            if (NextRecipe(want) is { } recipe) hours = Math.Min(hours, recipe.Hours);
             if (want.Training is not null)
             {
                 next = level + 1;
@@ -1471,7 +1512,13 @@ public static class EventLoop
                 hours = Math.Min(hours, WindowBatch(S, want, window, _isFree,
                     item => UnitHours(item, memo, CanFightForInputs && want.EnemyId is null), O.FightShopping));
             }
-            return Math.Max(0, Math.Min(hours, WorldSlayer.Next(S, want, Goal, O, PhaseFor(want))));
+            hours = Math.Max(0, Math.Min(hours, WorldSlayer.Next(S, want, Goal, O, PhaseFor(want))));
+            if (_guild is null && !O.GatherPastRank && NextGuild(entity, want) is { } rank && rank.Hours < hours - 1e-9)
+            {
+                toRank = true;
+                return rank.Hours;
+            }
+            return hours;
         }
 
         private double SupplyWindow => (O.FitSuppliesToHorizon ? O.HorizonHours : O.TrainingWindowHours) - T;
@@ -1724,7 +1771,7 @@ public static class EventLoop
             _passive = r._passive; _waiting = r._waiting; _crops = r._crops;
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
             Reached = r.Reached; Finished = r.Finished; _guard = r._guard; StochasticPending = r.StochasticPending; _busyUntil = r._busyUntil; _pending = r._pending;
-            _gather = r._gather; _supplying = r._supplying;
+            _gather = r._gather; _supplying = r._supplying; _supplyToRank = r._supplyToRank;
             _unavailableIngredients = r._unavailableIngredients;
             _foodPrices = r._foodPrices;
             _offers = r._offers;
@@ -1740,7 +1787,7 @@ public static class EventLoop
 
         public WorldRun Result()
         {
-            var run = new WorldRun(Start, S, _stretches, _events, Reached, T);
+            var run = new WorldRun(Start, S, _stretches, _events, Reached, T) { SupplyToRank = _supplyToRank };
             return O.FightShopping is null ? run : run.CombineRefills();
         }
 
@@ -1890,25 +1937,9 @@ public static class EventLoop
                     if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
                         && NetOutput(r, gat.Item) is var net and > 0)
                         due.Add((Until(gat.Target - S.Stock(gat.Item), net, aph, timing, _phase), new StockReached(gat.Item)));
-                    // A selected order and an incidental rank can fall on
-                    // the very same action. Stop once, at whichever comes first.
-                    double guildAt = double.PositiveInfinity;
-                    string? guildName = null;
-                    if (_guild is not null && r.Skill is null && _guild.Hours(S, r) is var work and > 0)
-                    {
-                        guildAt = Until(work, 1, aph, timing, _phase);
-                        guildName = _guild.Name;
-                    }
-                    if (r.EnemyId is null && O.GuildProgress?.Next(S, entity, r, Loot is not null) is { } rank)
-                    {
-                        // Fractional rows have already credited the current
-                        // partial action. Whole-action rows have not.
-                        double gap = rank.Hours + (!timing.WholeActions && aph > 0 ? _phase / aph : 0);
-                        double promotion = Until(gap, 1, aph, WholeTiming, _phase);
-                        if (promotion < guildAt) (guildAt, guildName) = (promotion, rank.Rank);
-                    }
-                    if (guildName is not null)
-                        due.Add((guildAt, new GuildWorkDone(r.RowId, guildName)));
+                    if (NextRecipe(r) is { } recipe) due.Add((recipe.Hours, recipe.Event));
+                    if (NextGuild(entity, r) is { } guild)
+                        due.Add((guild.Hours, new GuildWorkDone(r.RowId, guild.Name)));
                 }
                 var view = new LaneView(S, T, Start.Time, _session.Online);
                 // Past the offline cap no game ticks run: lanes stand still until the player is back.
@@ -2003,12 +2034,12 @@ public static class EventLoop
                 {
                     S = progress.Credit(before, S, entity, row, working, paid);
                     if (S.Guild[entity].RankMin is { } rank && rank != before.Guild[entity].RankMin)
-                        EarnRank("guild:" + rank, progress.Name(rank));
+                        EarnRank(entity, "guild:" + rank, progress.Name(rank));
                 }
                 else if (order is not null)
                 {
                     S = order.Refresh(order.Credit(S, row, working));
-                    if (order.Earned(S)) EarnRank(order.Id, order.Name);
+                    if (order.Earned(S)) EarnRank(entity, order.Id, order.Name);
                 }
                 if (order?.Earned(S) == true)
                 {
@@ -2020,9 +2051,9 @@ public static class EventLoop
 
             // A qualifying action earns the rank even if the XP goal ends
             // the plan before the next decision.
-            void EarnRank(string id, string name)
+            void EarnRank(string skill, string id, string name)
             {
-                var earned = new ActionTaken(id, name + " (Mastery Guild)", 0);
+                var earned = new ActionTaken(id, name + " (Mastery Guild)", 0) { GuildSkill = skill };
                 _events.Add(new TimedEvent(T + hours, earned, ImmutableHashSet.Create(WorldInput.Guild)));
                 _foodPrices = [];
             }
@@ -2590,6 +2621,8 @@ public static class EventLoop
                 return (s, session, counter, ImmutableHashSet.Create(WorldInput.Currencies), false);
             case InputRunsOut:
                 return (s, session, counter, ImmutableHashSet.Create(WorldInput.Bank), false);
+            case RecipeThreshold:
+                return (s, session, counter, ImmutableHashSet.Create(WorldInput.Statistics), false);
             case TargetComplete completed when goal is PairedFights pair && pair.Tasks.Any(g => g.Target.GoalId == completed.GoalId && g.GuildTask is null):
                 return (s, session, counter, ImmutableHashSet.Create(WorldInput.CombatProgress), false);
             case TargetComplete:

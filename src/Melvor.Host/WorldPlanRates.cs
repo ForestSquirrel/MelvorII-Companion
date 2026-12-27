@@ -43,9 +43,8 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         SetAside = full is null ? null : new(full, world);
         Training.OnSave(world);
         _actual?.OnSave(world);
-        if (!_usedFights && !SearchLoot && (_first is null || !planner.TrapsChanged(_first, world))) return;
-        // A new save can change the best trap in the bank, owned equipment
-        // or remaining supplies without changing levels or worn gear.
+        if (!_usedFights && !SearchLoot) return;
+        // A new save can change owned gear and available combat supplies.
         // Exact gear/assignment matches still use the host's fight cache.
         _byShape.Clear();
         _first = world;
@@ -83,7 +82,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     private sealed class Context(PlanRatesWorld rates, string startingLevels)
     {
         public PlanRatesWorld Rates { get; } = rates;
-        public ConcurrentDictionary<PlanLevelInputs.Key, IReadOnlyList<PlanRow>> Activities { get; } = new();
+        public ConcurrentDictionary<(PlanLevelInputs.Key Levels, string? Traps), IReadOnlyList<PlanRow>> Activities { get; } = new();
         private readonly ConcurrentDictionary<string, PlanRatesWorld> _projections = new(StringComparer.Ordinal);
 
         // A calculator's modifiers and combat inputs are built with the snapshot. Its XP argument
@@ -101,7 +100,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     private readonly ConcurrentDictionary<string, IReadOnlyList<PlanRecipe>> _outside = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Context> _byShape = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<WorldSnapshot, string> _shapes = new();
-    private sealed record LastLevels(WorldSnapshot World, string Key);
+    private sealed record LastLevels(WorldSnapshot World, string Traps, string Key);
     private readonly ThreadLocal<LastLevels?> _levels = new();
     private readonly Lazy<LazyHours> _units = new(() => new LazyHours(planner.Context(request).Rates.UnitHours));
 
@@ -177,24 +176,22 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         }, (context.Rates, World: world, Lists.Banned));
     }
 
-    // Same dependency as PlannerView.Rates.Recipes. WorldSnapshot.Xp is sorted by entity.
-    public string SupplyLevels(WorldSnapshot world)
+    // Keep supplier offers, projected calculators and Hunting rows in
+    // agreement when a previous activity uses or makes the last trap.
+    public string SupplyLevels(WorldSnapshot world) => Inputs(world).Key;
+
+    private LastLevels Inputs(WorldSnapshot world)
     {
         var last = _levels.Value;
-        if (last is not null)
-        {
-            if (ReferenceEquals(last.World.Xp, world.Xp)) return last.Key;
-            if (DeclaredInputs.SameLevels(last.World, world))
-            {
-                // Remember this XP section too. Dozens of ingredient queries
-                // can share it before the next XP award.
-                _levels.Value = new(world, last.Key);
-                return last.Key;
-            }
-        }
-        var key = string.Join('|', world.Xp.Select(p => $"{p.Key}/{ExperienceTable.SkillLevel(p.Value.Value)}"));
-        _levels.Value = new(world, key);
-        return key;
+        if (last is not null && ReferenceEquals(last.World, world)) return last;
+        string traps = last is not null && ReferenceEquals(last.World.Bank, world.Bank)
+            ? last.Traps : planner.TrapStock(world, Hunting);
+        if (last is not null && last.Traps == traps && (ReferenceEquals(last.World.Xp, world.Xp) ||
+            DeclaredInputs.SameLevels(last.World, world)))
+            return _levels.Value = last with { World = world };
+        // WorldSnapshot.Xp is sorted by entity.
+        string key = string.Join('|', world.Xp.Select(p => $"{p.Key}/{ExperienceTable.SkillLevel(p.Value.Value)}"));
+        return _levels.Value = new(world, traps, key + "|traps:" + traps);
     }
 
     public (object Setup, string Levels)? SupplyKey(WorldSnapshot world) =>
@@ -232,10 +229,12 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
                 var rates = context.At(this, world);
                 lock (rates) return Allowed(rates.Rows(world, skillKey));
             }
-            return context.Activities.GetOrAdd(planner.LevelInputs.For(world, skillKey), static (key, s) =>
+            var levels = planner.LevelInputs.For(world, skillKey);
+            var traps = skillKey == "hunting" ? Inputs(world).Traps : null;
+            return context.Activities.GetOrAdd((levels, traps), static (key, s) =>
             {
                 var rates = s.Context.At(s.Owner, s.World);
-                lock (rates) return s.Owner.Allowed(rates.Rows(s.World, key.Skill));
+                lock (rates) return s.Owner.Allowed(rates.Rows(s.World, key.Levels.Skill));
             }, (Owner: this, Context: context, World: world));
         }
         _first ??= world;

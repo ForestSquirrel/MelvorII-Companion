@@ -267,4 +267,36 @@ public partial class WorldViewTests
         Assert.Equal(BetterSnare, Choice(40, 29).Trap);
         Assert.True(Choice(40, 30).Trapless);
     }
+
+    [GameDataFact]
+    public void Automatic_traps_follow_projected_stock_in_both_orders_without_a_new_save()
+    {
+        using var watch = SyntheticPlanner(out var planner, ListSave(99, new() { [BasicSnare] = 50 }));
+        var world = new CalcView(new Lookups(TestEnv.Data, TestEnv.Index), watch).Snapshot(watch.Current!);
+        WorldSnapshot Traps(double number) => world with { Bank = world.Bank.SetItem(BetterSnare, new Flow(number)) };
+        foreach (bool emptyFirst in new[] { true, false })
+        {
+            var rates = new WorldPlanRates(planner, new PlanRequestDto([]));
+            var empty = Traps(0.99);
+            var held = Traps(1);
+            // Another skill can be the first to populate the shared context.
+            rates.Rows(emptyFirst ? empty : held, "mining");
+            PlanRow On(WorldSnapshot w) => rates.Rows(w, "hunting").Single(r => r.RowId == WildChicken);
+            var first = On(emptyFirst ? empty : held);
+            var second = On(emptyFirst ? held : empty);
+            Assert.Equal(emptyFirst ? BasicSnare : BetterSnare, first.Hunt!.Trap);
+            Assert.Equal(emptyFirst ? BetterSnare : BasicSnare, second.Hunt!.Trap);
+            Assert.Same(first, On(emptyFirst ? Traps(0) : Traps(500)));
+            Assert.NotEqual(rates.SupplyKey(empty), rates.SupplyKey(held));
+            Assert.Equal(rates.SupplyKey(held), rates.SupplyKey(Traps(3)));
+            var locked = held.ReserveStock(false, new Dictionary<string, long> { [BetterSnare] = 1 });
+            Assert.Equal(BasicSnare, On(locked).Hunt!.Trap);
+            var choice = new WorldPlanRates(planner, new PlanRequestDto([]))
+            {
+                Hunting = new Dictionary<string, string> { [SnareChoice] = BasicSnare },
+            };
+            Assert.Equal(BasicSnare, choice.Rows(held, "hunting").Single(r => r.RowId == WildChicken).Hunt!.Trap);
+            Assert.Same(choice.Rows(empty, "hunting"), choice.Rows(held, "hunting"));
+        }
+    }
 }

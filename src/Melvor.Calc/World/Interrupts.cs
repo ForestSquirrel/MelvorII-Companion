@@ -558,6 +558,24 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
                 }
                 planTime = Math.Max(planTime, e.Hours);
             }
+        // Use the lifetime count even if the player already spent the
+        // products. A doubled batch can open a recipe before the estimate.
+        // On the save that earns it, the previous activity is still correct.
+        WorldStretch? completedBatch = null;
+        if (goal is WorldGoal.Xp && _search.Loop.GuildProgress is not null)
+            foreach (var e in planned.Events)
+            {
+                if (e.Event is not RecipeThreshold recipe) continue;
+                if (!recipe.Met(w))
+                {
+                    planTime = Math.Min(planTime, Math.Max(0, e.Hours - 1e-8));
+                    break;
+                }
+                planTime = Math.Max(planTime, e.Hours);
+                completedBatch = planned.Stretches.LastOrDefault(s => s.Running && Math.Abs(s.To - e.Hours) <= 1e-9);
+                list.Add(new Interrupt(InterruptKind.Milestone, Math.Min(dt, e.Hours),
+                    $"{completedBatch?.Name ?? Local(recipe.Item)} reached {recipe.Target:N0} items made"));
+            }
         if (goal is SlayerGoal && planned.Events.FirstOrDefault(e => e.Event is SlayerCompleted) is { } draw)
             planTime = Math.Min(dt, Math.Max(0, draw.Hours - 1e-8));
         // A real completion can come on either side of the estimate. The same save may settle both tasks.
@@ -640,6 +658,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
 
         // The activity against the plan's.
         var plannedRow = StretchAt(planned, planTime);
+        if (same && completedBatch is not null && completedBatch.RowId == obs.RowId &&
+            completedBatch.Skill == skillKey && obs.Entity == _entity) plannedRow = completedBatch;
         // The example can finish gathering well before or after a real drop.
         // Keep matching the source while the player is still working toward the upgrade.
         if (_steps.FirstOrDefault() is SearchStep.Buy { Gather: true } order
@@ -773,6 +793,17 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         bool Moves(string section) => moves.TryGetValue(section, out var m) ? m : moves[section] = Signature(Take(b, w, section)) != before;
         foreach (var c in WorldDiff.Changes(b, w))
         {
+            // The same Guild points can come from an order, ordinary
+            // training or a supplier. Confirm the rank and skill together.
+            if (c.Section == "guild" && w.Guild.GetValueOrDefault(c.Key)?.RankMin is { } rank &&
+                rank != b.Guild.GetValueOrDefault(c.Key)?.RankMin &&
+                planned.Events.FirstOrDefault(e => e.Event is ActionTaken a && a.GuildSkill == c.Key && a.Id == "guild:" + rank)
+                    is { Event: ActionTaken earned } promotion)
+            {
+                if (expected.Contains(c)) applied = true;
+                list.Add(new Interrupt(InterruptKind.Milestone, Math.Min(dt, promotion.Hours), $"earned {earned.Label}"));
+                continue;
+            }
             if (previous.Contains(c)) continue;
             if (expected.Contains(c)) { applied = true; continue; }
             if (trainingSetup && (c.Section == "worn" || c is { Section: "toolbelt", Key: CombatFight.Entity }

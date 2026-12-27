@@ -25,7 +25,7 @@ public class GuildRouteTests
     // Four creations and six bolts count together. With two bolts per
     // craft the two tasks take four actions. The last still needs three
     // heads, although preservation cuts mean spending to two per action.
-    private sealed class Rates(bool freeAlternative = false) : IWorldRates
+    private sealed class Rates(bool freeAlternative = false, double promotedTraining = 200) : IWorldRates
     {
         public string? SkillEntity(string key) => key switch { "fletch" => Skill, "mine" => Mine, "smith" => Smith, _ => null };
         public string? SkillKey(string entity) => entity == Skill ? "fletch" : null;
@@ -49,7 +49,7 @@ public class GuildRouteTests
             "fletch" =>
             [
                 Make(w),
-                new("Test:Train", "Train", true, 1, w.Guild[Skill].RankMin == Next ? 200 : 100, 10,
+                new("Test:Train", "Train", true, 1, w.Guild[Skill].RankMin == Next ? promotedTraining : 100, 10,
                     freeAlternative ? new Dictionary<string, double> { [Bolts] = 10 } : Empty, Empty),
             ],
             _ => [],
@@ -339,15 +339,17 @@ public class GuildRouteTests
             { Statistic = Count, Subject = Bolts }, null, 1),
     ]);
 
+    private static WorldSnapshot Created => Start with
+    {
+        GuildTasks = Start.GuildTasks.Add("Test:Create", new(4, true, false)),
+        Guild = Start.Guild.SetItem(Skill, new(new Interval(1, 1), First, First, 1, 0, 2)),
+    };
+
     [Fact]
     public void Ordinary_training_switches_rates_on_the_action_that_earns_the_rank()
     {
         using var data = Config();
-        var start = Start with
-        {
-            GuildTasks = Start.GuildTasks.Add("Test:Create", new(4, true, false)),
-            Guild = Start.Guild.SetItem(Skill, new(new Interval(1, 1), First, First, 1, 0, 2)),
-        };
+        var start = Created;
         var goal = new WorldGoal.Xp(Skill, 100) { RowIds = new HashSet<string> { "Test:Train" } };
         var run = EventLoop.Run(start, new Rates(freeAlternative: true), "fletch", goal, new FastestPolicy(),
             Loop with { GuildProgress = Activities(data) });
@@ -379,5 +381,80 @@ public class GuildRouteTests
         Assert.Single(rest.Events, e => e.Event is GuildWorkDone);
         Assert.Equal(Next, rest.End.Guild[Skill].RankMin);
         Assert.Single(rest.Events, e => e.Event is ActionTaken { Id: Rank });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Following_distinguishes_expected_and_unexpected_rank_changes(bool expected)
+    {
+        using var data = Config();
+        var rates = new Rates(freeAlternative: true);
+        var start = Created;
+        var goal = new WorldGoal.Xp(Skill, expected ? 100 : 50) { RowIds = new HashSet<string> { "Test:Train" } };
+        var guild = new GuildUpgrades(data, rates, new Dictionary<string, double?>(), schedule: true);
+        var options = new SearchOptions { Loop = Loop with { GuildProgress = Activities(data) } };
+        var tracker = new PlanTracker(rates, guild, "fletch", goal, new FastestPolicy(),
+            new TrackerOptions { Search = options, GapSeconds = double.PositiveInfinity });
+        var before = tracker.Adopt(new Observation(start, Skill, "Test:Train"), []);
+        Assert.Equal(expected ? 0.8 : 0.5, before.PlanHours, 9);
+        var after = start with
+        {
+            Time = start.Time.AddMinutes(expected ? 36 : 24),
+            Xp = start.Xp.SetItem(Skill, new Flow(expected ? 60 : 40)),
+            Statistics = start.Statistics.Add(Count, 6),
+            Bank = start.Bank.Add(Bolts, new Flow(6)),
+            Guild = start.Guild.SetItem(Skill, new(new Interval(2, 2), Next, Next, 2, 0, 2)),
+        };
+        var saved = tracker.Observe(new Observation(after, Skill, "Test:Train"));
+        Assert.Equal(expected ? 0.2 : 0.1, saved.PlanHours, 9);
+        Assert.Equal(!expected, saved.Interrupts.Any(i => i.Kind == InterruptKind.Deviation && i.What.Contains("guild")));
+        Assert.Equal(expected, saved.Interrupts.Any(i => i.Kind == InterruptKind.Milestone && i.What.Contains("Next")));
+        Assert.Equal(!expected, saved.Replanned);
+    }
+
+    [Fact]
+    public void A_rank_from_ordinary_crafts_limits_the_first_supply_order()
+    {
+        using var data = Config();
+        var run = EventLoop.Run(Created, new Rates(), "fletch", new WorldGoal.Xp(Skill, 70),
+            new FastestPolicy(), Loop with { GuildProgress = Activities(data) });
+        Assert.True(run.Reached);
+        // Three crafts need seven heads. Rounding the smithing order up
+        // produces eight and leaves two after the six bolts earn the rank.
+        Assert.Equal(4, Assert.Single(run.Stretches, s => s.RowId == Ore).Actions);
+        Assert.Equal(4, Assert.Single(run.Stretches, s => s.RowId == Heads).Actions);
+        Assert.Equal(3, Assert.Single(run.Stretches, s => s.RowId == "Test:Make").Actions);
+        Assert.Equal(2, Assert.Single(run.Stretches, s => s.RowId == "Test:Train").Actions);
+        Assert.Equal(2, run.End.Stock(Heads));
+        Assert.Equal(6, run.End.Stock(Bolts));
+        Assert.Equal(70, run.End.Xp[Skill].Value);
+        Assert.Equal(Next, run.End.Guild[Skill].RankMin);
+    }
+
+    private sealed class UseStock : IActivityPolicy
+    {
+        public PlanRow Choose(Choice c) => c.Rows.Single(r => r.RowId ==
+            (c.World.Guild[Skill].RankMin == First || c.World.Stock(Heads) >= 3 ? "Test:Make" : "Test:Train"));
+    }
+
+    [Theory]
+    [InlineData(20, true, 1.65)]
+    [InlineData(200, false, 1.1)]
+    public void Compare_small_and_large_orders_across_the_same_promotion(double laterRate, bool large, double hours)
+    {
+        using var data = Config();
+        var rates = new Rates(promotedTraining: laterRate);
+        var goal = new WorldGoal.Xp(Skill, 60);
+        var policy = new UseStock();
+        var options = new SearchOptions { Loop = Loop with { GuildProgress = Activities(data) } };
+        var chosen = HorizonSearch.CompareSupplyOrders(Created, rates, "fletch", goal, policy, options);
+        Assert.Equal(large, chosen.Loop.GatherPastRank);
+        var run = EventLoop.Run(Created, rates, "fletch", goal, policy, chosen.Loop);
+        Assert.True(run.Reached);
+        Assert.Equal(hours, run.Hours, 9);
+        Assert.Equal(large ? 7 : 4, Assert.Single(run.Stretches, s => s.RowId == Ore).Actions);
+        var earned = Assert.Single(run.Events, e => e.Event is ActionTaken { Id: Rank });
+        Assert.Equal(3, run.Stretches.Where(s => s.To <= earned.Hours && s.RowId == "Test:Make").Sum(s => s.Actions));
     }
 }

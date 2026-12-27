@@ -213,13 +213,20 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), req.ItemLists());
     }
 
-    // Bank quantities move during every plan. Only gaining the first or losing
-    // the last available trap can change the calculator's automatic choice.
-    private readonly Lazy<string[]> _traps = new(() => lk.Data.OfType("HuntingTrapType")
-        .SelectMany(t => Melvor.Calc.Hunting.TrapsOfType(lk.Data, t.Id)).Select(t => t.Id).ToArray());
+    // Only the first or last usable trap of an automatic type can
+    // change the selection. A player-selected trap is independent of stock.
+    private readonly Lazy<(string Option, string Id)[]> _traps = new(() => lk.Data.OfType("HuntingTrapType")
+        .SelectMany(t => Melvor.Calc.Hunting.TrapsOfType(lk.Data, t.Id).Select(i => ("trap:" + t.Id, i.Id))).ToArray());
 
-    internal bool TrapsChanged(Melvor.Calc.World.WorldSnapshot before, Melvor.Calc.World.WorldSnapshot after) =>
-        !ReferenceEquals(before.Bank, after.Bank) && _traps.Value.Any(id => (before.Stock(id) >= 1) != (after.Stock(id) >= 1));
+    internal string TrapStock(Melvor.Calc.World.WorldSnapshot world, IReadOnlyDictionary<string, string>? chosen) =>
+        string.Create(_traps.Value.Length, (Traps: _traps.Value, World: world, Chosen: chosen), static (span, state) =>
+        {
+            for (int i = 0; i < span.Length; i++)
+            {
+                var (option, id) = state.Traps[i];
+                span[i] = state.Chosen?.ContainsKey(option) != true && state.World.Stock(id) >= 1 ? '1' : '0';
+            }
+        });
 
     // ActiveHuntingAnimal keeps the chosen trap until it runs out. With auto-swap on, the
     // last compatible item in registry order with at least one left replaces it.

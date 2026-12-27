@@ -37,6 +37,10 @@ public sealed class GuildProgress
 
     internal bool Tracks(WorldSnapshot w, string entity) => _bySkill.ContainsKey(entity) && w.Guild.ContainsKey(entity);
 
+    internal (double Hours, RecipeThreshold Event)? NextRecipe(WorldSnapshot w, string entity,
+        PlanRow row, IReadOnlyList<PlanRow> choices) =>
+        Tracks(w, entity) ? _inputs.NextRecipe(w, entity, row, choices) : null;
+
     // Only interrupt an activity for a new rank. Levels and technique changes
     // have their own events. A sampled drop must actually arrive before it counts.
     internal (double Hours, string Rank)? Next(WorldSnapshot w, string entity, PlanRow row, bool rolled)

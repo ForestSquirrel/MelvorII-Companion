@@ -816,8 +816,8 @@ internal sealed partial class WorldView
         var policy = new RunnablePolicy(opts.Loop.IsFree, opts.MinGainHours);
         bool training = WorldCombat.IsTraining(key);
         bool complete = target <= from;
-        if (!complete && opts.Loop.WholeActions && goal is WorldGoal.Xp recipeLevel)
-            opts = HorizonSearch.CompareCraftOrders(world, rates, key, recipeLevel, policy, opts);
+        if (!complete && !training && goal is WorldGoal.Xp levelGoal)
+            opts = HorizonSearch.CompareSupplyOrders(world, rates, key, levelGoal, policy, opts);
         var empty = new WorldRun(world, world, [], [], true, 0);
         var s = complete ? new SearchResult(empty, empty, [], [], 0, 0, 0, 0, TimeSpan.Zero, false)
             : HorizonSearch.Solve(world, rates, shop, key, goal, policy, opts);
@@ -1606,6 +1606,7 @@ internal sealed partial class WorldView
             ActionTaken when production is NodeGoal => "you have a point to spend",
             ActionTaken action when action.Id.StartsWith("guild:", StringComparison.Ordinal) => $"you earn {action.Label}",
             ActionTaken { CurrencyCosts: not null } purchase => $"you can buy {purchase.Label}",
+            RecipeThreshold r => $"your total {ItemName(r.Item)} production reaches {r.Target:N0}",
             GuildWorkDone work => $"you finish this batch for {work.Rank}",
             ActionTaken => "the next upgrade",
             DetourEnds => "an upgrade's detour ends",

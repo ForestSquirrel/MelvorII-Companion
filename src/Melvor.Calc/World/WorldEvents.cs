@@ -116,6 +116,15 @@ public sealed record StockReached(string Item) : WorldEvent
     public override string Key => "stock|" + Item;
 }
 
+/// <summary>A recipe's lifetime output requirement is checked after the entire batch lands.</summary>
+public sealed record RecipeThreshold(string Statistic, string Item, double Target) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 4;
+    public override string Key => "recipe|" + Statistic;
+    internal bool Met(WorldSnapshot w) => w.Statistics.GetValueOrDefault(Statistic) >= Target;
+}
+
 /// <summary>Last whole action for this group of Guild tasks.</summary>
 public sealed record GuildWorkDone(string RowId, string Rank) : WorldEvent
 {
@@ -137,6 +146,8 @@ public sealed record InputAvailable(string Item) : WorldEvent
 /// </summary>
 public sealed record ActionTaken(string Id, string Label, double Hours) : WorldEvent
 {
+    /// <summary>Set only when an activity actually earns the advertised Guild rank.</summary>
+    internal string? GuildSkill { get; init; }
     public IReadOnlyDictionary<string, double>? ItemCosts { get; init; }
     public IReadOnlyDictionary<string, double>? CurrencyCosts { get; init; }
     public string Instruction => Upgrades.Instruction(Id, Label, Hours);
@@ -360,6 +371,8 @@ public sealed record LoopOptions
     public bool WholeActions { get; init; }
     /// <summary>Use small banked stacks first when they beat pricing the whole level.</summary>
     internal bool StockFirst { get; init; }
+    /// <summary>Gather through an incidental promotion. Its bonuses still begin at the earning action.</summary>
+    internal bool GatherPastRank { get; init; }
     /// <summary>Credit ordinary skilling activities toward the player's Guild tasks.</summary>
     public GuildProgress? GuildProgress { get; init; }
     /// <summary>One sample of future assignments. Absent for plans that only credit known tasks.</summary>

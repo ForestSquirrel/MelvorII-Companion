@@ -153,4 +153,45 @@ public partial class SkillGuildTests
         Assert.True(changes.ForRates(second).State(TestEnv.Data).Check(requirement));
         CheckStanding(skill, second);
     }
+
+    [GameDataFact]
+    public void Every_potion_tier_uses_its_own_lifetime_quantity_and_level()
+    {
+        const string skill = "MelvorBase:Herblore";
+        var changes = Catalogue().Progress();
+        var world = InGuild(skill, Start);
+        int checkedCount = 0;
+        foreach (var recipe in TestEnv.Data.OfType("HerbloreRecipe"))
+        {
+            var requirements = recipe.Json.GetProperty("Requirements").EnumerateArray().ToArray();
+            foreach (var gate in requirements.Where(r => r.GetProperty("Type").GetString() == "MelvorBase:ItemStatistic"))
+            {
+                var condition = gate.GetProperty("Data");
+                var item = condition.GetProperty("Item").GetString()!;
+                var target = condition.GetProperty("Value").GetDouble();
+                var level = requirements.Single(r => r.GetProperty("Type").GetString() == "MelvorBase:Level")
+                    .GetProperty("Data").GetProperty("Level").GetInt32();
+                var key = skill + "ItemGained|" + item;
+                var brewing = Row(item, 10) with { Gives = new Dictionary<string, double> { [item] = 100 } };
+                PlanRow[] choices = [brewing, Row(recipe.Id, 10) with { Unlocked = false, LevelRequired = level }];
+                WorldSnapshot At(int value) => world with
+                {
+                    Statistics = world.Statistics.Add(key, target - 20),
+                    Xp = world.Xp.Add(skill, new Flow(ExperienceTable.XpForLevel(value))),
+                };
+                Assert.Null(changes.NextRecipe(At(level - 1), skill, brewing, choices));
+                var before = At(level);
+                var next = changes.NextRecipe(before, skill, brewing, choices);
+                Assert.True(next.HasValue, recipe.Id);
+                Assert.Equal(0.2, next.Value.Hours, 9);
+                var after = changes.Credit(before, before, skill, brewing, next.Value.Hours, null);
+                Assert.False(next.Value.Event.Met(before));
+                Assert.True(next.Value.Event.Met(after));
+                Assert.True(after.State(TestEnv.Data).Check(gate));
+                Assert.Null(changes.NextRecipe(after, skill, brewing, choices));
+                checkedCount++;
+            }
+        }
+        Assert.Equal(100, checkedCount);
+    }
 }

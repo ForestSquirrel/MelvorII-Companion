@@ -1730,6 +1730,24 @@ expected yields, except where the plan has rolled a particular item.
 In that case only the simulated drop counts toward item and sale value
 tasks. Agility counts a course once per lap, regardless of path.
 
+A lifetime item requirement can open another selected recipe between
+levels. For example, a Herblore level plan can switch potion tiers
+on the batch that earns the required number of bottles. The supply
+order covers work up to the next recipe decision, including the full
+ingredient bill to start the last craft. If a promotion would cut an
+order short, the level planner also compares the full order and keeps
+it when the time saved justifies any extra steps. When the
+plan changes recipes, `next.until` describes the total production
+target. Following checks the saved lifetime count, so using the
+bottles leaves the unlock intact. A matching skill and earned rank
+is a milestone. A different rank that changes rates can trigger a
+new search.
+
+Hunting's **Best in bank** checks the usable stock after reserves
+at each decision. Spending the last whole trap or acquiring the first
+can change the choice, even during one plan. A specific trap selection
+still requests that trap when the bank runs out.
+
 Skilling level plans also gather the items for a shop upgrade. The
 supplier may only spend currency above the purchase price. Both
 balances are checked again before the shop takes payment. A short
