@@ -4,7 +4,35 @@ using Melvor.Core.Modifiers;
 
 namespace Melvor.Calc;
 
-public sealed record IngredientRate(string Id, string Type, double PerAction, double PerHour);
+public sealed record IngredientRate(string Id, string Type, double PerAction, double PerHour)
+{
+    /// <summary>Quantity the game checks before rolling to preserve a recipe.</summary>
+    public int Required { get; init; }
+
+    // The full bill must still be in hand when beginning the last action.
+    internal static double PayableActions(double stock, double spend, double required)
+    {
+        double first = Math.Max(required, spend);
+        if (stock + 1e-9 < first) return 0;
+        return spend > 0 ? 1 + Math.Floor((stock + 1e-9 - first) / spend) : double.PositiveInfinity;
+    }
+
+    /// <summary>Expected time covered by the bank, including the recipe's initial inventory check.</summary>
+    public double HoursCoveredBy(double stock)
+    {
+        if (Required > 0 && stock + 1e-9 < Required) return 0;
+        if (!(PerHour > 0)) return double.PositiveInfinity;
+        return Required > 0 && PerAction > 0
+            ? PayableActions(stock, PerAction, Required) * PerAction / PerHour
+            : stock / PerHour;
+    }
+
+    internal static IngredientRate ForCraft(string id, string type, int quantity, double preserve, double actions)
+    {
+        double average = quantity * (1 - preserve);
+        return new(id, type, average, average * actions) { Required = quantity };
+    }
+}
 
 public sealed record CraftResult(
     string RecipeId, string Name, string? Icon, string? Category, int LevelRequired, bool Unlocked,
@@ -123,9 +151,8 @@ public static class Artisan
                 if (!ing.TryGetProperty(key, out var list) || list.ValueKind != JsonValueKind.Array) continue;
                 foreach (var it in list.EnumerateArray())
                 {
-                    double q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
-                    double perCraft = q * (1 - preserve);
-                    ingredients.Add(new IngredientRate(it.GetProperty(idField).GetString()!, type, perCraft, perCraft * crafts));
+                    int q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
+                    ingredients.Add(IngredientRate.ForCraft(it.GetProperty(idField).GetString()!, type, q, preserve, crafts));
                 }
             }
         }

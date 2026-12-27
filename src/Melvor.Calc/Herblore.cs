@@ -69,8 +69,8 @@ public static class Herblore
         if (j.TryGetProperty("Ingredients", out var ing) && ing.TryGetProperty("Items", out var items))
             foreach (var it in items.EnumerateArray())
             {
-                double q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
-                ingredients.Add(new IngredientRate(it.GetProperty("Item").GetString()!, "Item", q * (1 - preserve), q * (1 - preserve) * bottles));
+                int q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
+                ingredients.Add(IngredientRate.ForCraft(it.GetProperty("Item").GetString()!, "Item", q, preserve, bottles));
             }
 
         int lvl = ActionCtx.LevelRequired(recipe, Entity);

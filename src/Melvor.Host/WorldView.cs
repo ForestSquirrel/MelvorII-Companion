@@ -599,8 +599,13 @@ internal sealed partial class WorldView
         // Even with unlimited action inputs, a gear order can require
         // regular supplies or Agility Marks for the shop.
         bool gather = !WorldCombat.IsTraining(key);
+        // Recipe XP arrives on completion. Stopping partway through a sword
+        // leaves both its inputs and XP in the wrong state for the next goal.
+        bool crafts = goal is WorldGoal.Xp { Work: null } &&
+            calc.SourceType(key) is "ArtisanRecipe" or "HerbloreRecipe" or "CookingRecipe" or "FiremakingRecipe";
         options = options with { Loop = options.Loop with
         {
+            WholeActions = options.Loop.WholeActions || crafts,
             EquipmentSuppliers = gather ? GearSkills : null,
             Techniques = key == "agility" ? TechniqueEvents.All : TechniqueEvents.GoalOnly,
         } };

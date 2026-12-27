@@ -32,6 +32,7 @@ public sealed record CalcRowDto(
     // The planner counts completed activities. XP multipliers (rock shatter,
     // animal size) can change XP without adding another action.
     internal double? CompletionsPerHour { get; init; }
+    internal IReadOnlyDictionary<string, double>? RecipeInputs { get; init; }
     internal ThievingStats? Thieving { get; init; }
     internal HuntingMethod? Hunt { get; init; }
     internal IReadOnlyDictionary<string, string?>? SimToolbelt { get; init; }
@@ -290,13 +291,13 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         return met != false;
     }
 
-    /// <summary>Hours the bank can keep this going: min over ingredients of owned ÷ spent per hour.</summary>
+    /// <summary>Hours covered by the first ingredient to run short.</summary>
     private static double? BankLasts(WorldSnapshot? world, IEnumerable<IngredientRate> costs)
     {
         if (world is null) return null;
         double hours = double.PositiveInfinity;
-        foreach (var c in costs.Where(c => c.Type == "Item" && c.PerHour > 0))
-            hours = Math.Min(hours, Math.Floor(world.Bank.GetValueOrDefault(c.Id).Value) / c.PerHour);
+        foreach (var c in costs.Where(c => c.Type == "Item"))
+            hours = Math.Min(hours, c.HoursCoveredBy(Math.Floor(world.Stock(c.Id))));
         return double.IsInfinity(hours) ? null : hours;
     }
 
@@ -938,6 +939,8 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
         [.. Items(r.Products), .. (r.CurrencyId is null ? [] : new[] { Currency(r.CurrencyId, r.CurrencyPerHour, "per action") })],
         Costs(r.Ingredients), r.Breakdown) with
         {
+            RecipeInputs = r.Ingredients.Where(i => i.Type == "Item" && i.Required > 0).GroupBy(i => i.Id)
+                .ToDictionary(g => g.Key, g => g.Sum(i => (double)i.Required), StringComparer.Ordinal),
             Guild = new GuildEvents
             {
                 Products = r.Products.Sum(p => p.PerHour),

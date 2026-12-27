@@ -107,7 +107,7 @@ internal readonly record struct ReadyRecipe(PlanRecipe Recipe, double Uses)
                     if (cost <= 0 || free(id) || id == item) continue;
                     // Spending a sibling ingredient can strand an otherwise
                     // fully funded batch. Keep enough for the consumer.
-                    double needed = (consumer?.Costs.GetValueOrDefault(id) ?? 0) * hours;
+                    double needed = consumer?.InputBill(id, hours) ?? 0;
                     double reserved = (later?.GetValueOrDefault(id) ?? 0) - w.ReservedBank.GetValueOrDefault(id);
                     double spare = w.Stock(id) - Math.Max(needed, reserved);
                     available = Math.Min(available, Math.Floor(Math.Max(0, spare) / cost + 1e-10));

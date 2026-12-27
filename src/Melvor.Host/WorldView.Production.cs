@@ -451,8 +451,8 @@ internal sealed partial class WorldView
         Func<string, bool>? free, bool whole = true, WorldGoal.Actions? actions = null, SavedSupplies? passive = null,
         bool suggestCombat = false)
     {
-        var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv => kv.Value > 0
-                && free?.Invoke(kv.Key) != true && !EventLoop.HasInput(run.End, kv.Key, kv.Value, r.ActionsPerHour, whole)).Select(kv => kv.Key)
+        var inputs = rows.Where(r => r.Unlocked).SelectMany(r => r.Costs.Where(kv =>
+                free?.Invoke(kv.Key) != true && !EventLoop.HasInput(run.End, r, kv.Key, kv.Value, whole)).Select(kv => kv.Key)
                 .Append(EventLoop.MissingMeal(r, run.End, free))
                 .Append(EventLoop.MissingPrayer(r, run.End, free) ? PrayerRules.Points : null)).OfType<string>()
             .Distinct().Take(4).ToList();
@@ -475,7 +475,7 @@ internal sealed partial class WorldView
                 double rate = actions.Work?.Rate(row) ?? row.ActionsPerHour;
                 if (rate <= 0) continue;
                 double hours = Math.Ceiling(left / rate * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
-                need = Math.Min(need, hours * row.Costs.GetValueOrDefault(id));
+                need = Math.Min(need, row.InputBill(id, hours));
             }
             return double.IsFinite(need) ? Math.Ceiling((need - run.End.Stock(id)) / perPurchase - 1e-10) : 0;
         }

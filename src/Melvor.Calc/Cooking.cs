@@ -77,8 +77,8 @@ public static class Cooking
                 if (ing.TryGetProperty(key, out var lst) && lst.ValueKind == JsonValueKind.Array)
                     foreach (var it in lst.EnumerateArray())
                     {
-                        double q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
-                        ingredients.Add(new IngredientRate(it.GetProperty(field).GetString()!, type, q * (1 - kept), q * (1 - kept) * cooks));
+                        int q = Math.Max(1, (int)(ActionCtx.Num(it, "Quantity") * (1 + costPct.Total)));
+                        ingredients.Add(IngredientRate.ForCraft(it.GetProperty(field).GetString()!, type, q, kept, cooks));
                     }
 
         int lvl = ActionCtx.LevelRequired(recipe, Entity);

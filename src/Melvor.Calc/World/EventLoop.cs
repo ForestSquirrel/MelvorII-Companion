@@ -223,17 +223,37 @@ public static class EventLoop
         Func<string, bool>? free, Func<string, double?>? priceOf, FightShopping? shopping = null)
     {
         if (priceOf is null || row.Costs.Count == 0) return budget;
+        // Pay any shortfall for the first craft up front, even at 100%
+        // preservation. Only the expected cost of that first craft and stock
+        // above the bill can pay for work in the remaining time.
+        if (row.RecipeInputs is { } bill)
+            foreach (var (id, required) in bill)
+            {
+                double missing = required - Math.Max(0, world.Stock(id));
+                if (missing > 1e-9 && free?.Invoke(id) != true && shopping?.Covers(row, id) != true
+                    && priceOf(id) is { } price) budget -= missing * price;
+            }
+        if (budget <= 0) return 0;
+        double Available(string id, double use)
+        {
+            double stock = Math.Max(0, world.Stock(id));
+            double first = row.Required(id);
+            if (first <= 0 || row.ActionsPerHour <= 0) return stock;
+            return Math.Max(0, stock - first) + Math.Min(first, use / row.ActionsPerHour);
+        }
         double perHour = 1;
         foreach (var (item, use) in row.Costs.Where(k => k.Value > 0 && free?.Invoke(k.Key) != true)
-            .OrderBy(k => world.Stock(k.Key) / k.Value))
+            .OrderBy(k => Available(k.Key, k.Value) / k.Value))
         {
-            double have = Math.Max(0, world.Stock(item));
+            double have = Available(item, use);
             if (have >= budget * use / perHour) break;
             if (shopping?.Covers(row, item) == true || priceOf(item) is not { } price) continue;
             budget += have * price;
             perHour += use * price;
         }
-        return budget / perHour;
+        double hours = budget / perHour;
+        return row.RecipeInputs is { Count: > 0 } && row.ActionsPerHour > 0
+            ? Math.Floor(hours * row.ActionsPerHour + 1e-9) / row.ActionsPerHour : hours;
     }
 
     /// <summary>
@@ -388,8 +408,12 @@ public static class EventLoop
             LootRolls.Window? training = null;
             if (O.FitSuppliesToHorizon && !own && cost == 0 && _supplying is { } consumer
                 && consumer.Costs.GetValueOrDefault(drop.Item) is var use and > 0)
-                training = new(O.HorizonHours - T, Value(S.Bank, drop.Item), use,
-                    O.WholeActions && consumer.ActionsPerHour > 0 ? use / consumer.ActionsPerHour : 0);
+            {
+                double spend = consumer.ActionsPerHour > 0 ? use / consumer.ActionsPerHour : 0;
+                double minimum = Math.Max(consumer.Required(drop.Item), O.WholeActions ? spend : 0);
+                double surplus = Math.Max(0, minimum - spend);
+                training = new(O.HorizonHours - T, Value(S.Bank, drop.Item) - surplus, use, minimum - surplus);
+            }
             var stream = SupplyingTheft ? Rolls.SupplyStream() : Rolls;
             return stream.Roll(row.EnemyId ?? row.RowId, drop, row.ActionsPerHour, window, gap, cost, O.WholeActions, _phase, training);
         }
@@ -735,19 +759,21 @@ public static class EventLoop
             }
             foreach (var (id, perHour) in r.Costs)
             {
-                if (perHour <= 0 || _isFree(id) || O.FightShopping?.Covers(r, id) == true) continue;
-                memo.Checks?.Add(O.WholeActions && r.ActionsPerHour > 0
-                    ? new(id, perHour / r.ActionsPerHour, id == PrayerRules.Points, Whole: true)
-                    : new(id, 0, id == PrayerRules.Points));
+                if (_isFree(id) || O.FightShopping?.Covers(r, id) == true) continue;
+                if (memo.Checks is { } checks)
+                {
+                    double minimum = Math.Max(r.Required(id), O.WholeActions && r.ActionsPerHour > 0 ? perHour / r.ActionsPerHour : 0);
+                    checks.Add(new(id, minimum, id == PrayerRules.Points, Whole: minimum > 0));
+                }
                 double missing = quantity > 0
-                    ? work * perHour - Math.Max(0, S.Stock(id))
-                    : HasInput(S, id, perHour, r.ActionsPerHour, O.WholeActions) ? 0 : perHour;
+                    ? r.InputBill(id, perHour, work) - Math.Max(0, S.Stock(id))
+                    : HasInput(S, r, id, perHour, O.WholeActions) ? 0 : Math.Max(perHour, r.Required(id));
                 if (missing <= 1e-9) continue;
                 // A self-supplying producer still needs enough for the first action.
                 // Choose another producer for that first batch before considering this one.
                 if (id == item && r.EnemyId is null)
                 {
-                    if (!HasInput(S, id, perHour, r.ActionsPerHour, O.WholeActions)) return null;
+                    if (!HasInput(S, r, id, perHour, O.WholeActions)) return null;
                     continue;
                 }
                 if (UnitHours(id, memo, fights && r.EnemyId is null, depth, quantity > 0 ? missing : 0,
@@ -1033,6 +1059,26 @@ public static class EventLoop
             return (units, xp);
         }
 
+        // A supply action can advance the consumer's own level. Find the
+        // smallest whole order whose XP plus the crafts it funds reaches
+        // the next decision. Rounding a fractional XP share afterwards can
+        // overorder bars, or leave the last sword one bar short.
+        private static double TrainingOrder(double targetXp, double xpPerCraft, double stock, double spend, double required,
+            double fullOrder, double unitsPerAction, double xpPerAction)
+        {
+            double low = 0, high = Math.Max(1, Math.Ceiling(fullOrder / unitsPerAction - 1e-9));
+            if (!double.IsFinite(high)) return fullOrder;
+            while (high - low > 1)
+            {
+                double actions = Math.Floor(low + (high - low) / 2);
+                if (actions == low || actions == high) break;
+                double crafts = IngredientRate.PayableActions(stock + unitsPerAction * actions, spend, required);
+                if (xpPerAction * actions + xpPerCraft * crafts + 1e-9 >= targetXp) high = actions;
+                else low = actions;
+            }
+            return high * unitsPerAction;
+        }
+
         /// <summary>
         /// The row to run for the chosen one: itself when it can run (or nothing can make what it lacks), else the row that
         /// gathers its first missing input (that row's own missing inputs first), with the stock to reach. A missing input a
@@ -1079,8 +1125,9 @@ public static class EventLoop
                 if (shortage is null && (plots is null || !row.Costs.Keys.Any(plots.Grows))) return real;
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
                 if (depth == 0)
-                    trainingXp = !recipe && !O.WholeActions && !_training && Goal is WorldGoal.Xp xp &&
+                    trainingXp = !recipe && (!O.WholeActions || want.RecipeInputs is not null) && !_training && Goal is WorldGoal.Xp xp &&
                         xp.Skill == Entity && double.IsFinite(hours) ? want.XpPerHour : 0;
+                double beforeRounding = hours;
                 // Round the consumer's batch before subtracting its existing stock.
                 // Two logs already held toward a three-log craft leave one to gather.
                 if (O.WholeActions && row.ActionsPerHour > 0 && double.IsFinite(hours))
@@ -1091,9 +1138,9 @@ public static class EventLoop
                 if (plots is not null)
                     foreach (var (crop, consumption) in row.Costs)
                     {
-                        if (consumption <= 0 || !plots.Grows(crop) || RecipeFree(crop)) continue;
-                        double minimum = row.ActionsPerHour > 0 ? consumption / row.ActionsPerHour : consumption;
-                        double target = Math.Max(minimum, consumption * (double.IsFinite(hours) ? hours : 1));
+                        if (!plots.Grows(crop) || RecipeFree(crop)) continue;
+                        double minimum = Math.Max(row.Required(crop), row.ActionsPerHour > 0 ? consumption / row.ActionsPerHour : consumption);
+                        double target = Math.Max(minimum, row.InputBill(crop, consumption, double.IsFinite(hours) ? hours : 1));
                         double cropShortfall = target - S.Stock(crop);
                         if (cropShortfall <= 1e-9) continue;
                         (_crops ??= [])[crop] = target;
@@ -1110,7 +1157,8 @@ public static class EventLoop
                 double perAction = item == PrayerRules.Points ? row.PrayerActivation :
                     row.Meal is { KeepOne: true } held && held.Item == item ? 1 :
                     row.ActionsPerHour > 0 ? use / row.ActionsPerHour : use;
-                double qty = Math.Max(perAction, use * (double.IsFinite(hours) ? hours : 1));
+                double duration = double.IsFinite(hours) ? hours : 1;
+                double qty = Math.Max(Math.Max(perAction, row.Required(item)), row.InputBill(item, use, duration));
                 double have = Math.Max(0, S.Stock(item));
                 if (O.Passive?.Supplies(item) == true)
                 {
@@ -1126,7 +1174,7 @@ public static class EventLoop
                     needed = 1;
                     continue;
                 }
-                bool paid = converted < 8 && Convert(item, qty - have, row, qty / use);
+                bool paid = converted < 8 && Convert(item, qty - have, row, use > 0 ? Math.Max(duration, perAction / use) : duration);
                 if (paid || depth == SupplyDepth)
                 {
                     if (paid) converted++;
@@ -1195,17 +1243,23 @@ public static class EventLoop
                     // this supplier. Smelting bars earns some of the Smithing
                     // XP we would otherwise plan to earn by making swords.
                     // Only the unfunded part of the batch needs that work.
+                    double rate = trainingXp;
                     trainingXp *= net / use;
                     if (by.Skill == SkillKey && by.XpPerHour > 0)
                     {
-                        missing *= trainingXp / (trainingXp + by.XpPerHour);
+                        missing = O.WholeActions && by.ActionsPerHour > 0 && row.ActionsPerHour > 0
+                            ? TrainingOrder(rate * beforeRounding, rate / row.ActionsPerHour, have, perAction, row.Required(item),
+                                missing, net / by.ActionsPerHour, by.XpPerHour / by.ActionsPerHour)
+                            : missing * trainingXp / (trainingXp + by.XpPerHour);
                         trainingXp += by.XpPerHour;
                     }
                     if (row.Costs.Count > 1)
                         foreach (var (other, cost) in row.Costs)
                         {
                             if (other == item || cost <= 0 || _isFree(other)) continue;
-                            double extra = cost * ((have + missing) / use) - Math.Max(0, S.Stock(other));
+                            double first = row.Required(item);
+                            double hoursNeeded = (have + missing - Math.Max(0, first - perAction)) / use;
+                            double extra = row.InputBill(other, cost, hoursNeeded) - Math.Max(0, S.Stock(other));
                             if (extra <= 1e-9) continue;
                             var (units, credit) = OtherInputXp(other, extra, fights, tier, pending);
                             if (credit <= 0) continue;
@@ -1214,7 +1268,8 @@ public static class EventLoop
                         }
                 }
                 else trainingXp = 0;
-                if (!recipe && !O.WholeActions) missing = Math.Max(perAction, missing);
+                if (!recipe && row.Required(item) is > 0 and var bill) missing = Math.Max(bill - have, missing);
+                else if (!recipe && !O.WholeActions) missing = Math.Max(perAction, missing);
                 _gather = new Gathering(by.Skill!, item, have + missing);
                 // The supplier runs (qty ÷ net) hours: its own inputs are needed for that long.
                 needed = missing / net;
@@ -1238,9 +1293,10 @@ public static class EventLoop
             {
                 if (!(use > 0) || _isFree(id)) continue;
                 double stock = S.Stock(id);
-                double available = Math.Floor(stock * row.ActionsPerHour / use + 1e-9);
+                double spend = use / row.ActionsPerHour;
+                double available = IngredientRate.PayableActions(stock, spend, row.Required(id));
                 if (available < 1 && ReadyYield(id) is > 0 and var paid)
-                    available = Math.Floor((stock + paid) * row.ActionsPerHour / use + 1e-9);
+                    available = IngredientRate.PayableActions(stock + paid, spend, row.Required(id));
                 if (available >= 1) count = Math.Min(count, available);
             }
             return Math.Min(batch, Math.Max(minimum, count * net / row.ActionsPerHour));
@@ -1649,7 +1705,7 @@ public static class EventLoop
                         // separately would produce an infinite series of refill boundaries.
                         if (_session.Online && O.FightShopping?.Covers(r, id) == true &&
                             !HasInput(S, id, perHour, aph, O.WholeActions || r.Gives.GetValueOrDefault(id) > 0)) continue;
-                        due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, O, _phase), new InputRunsOut(id)));
+                        due.Add((Lasts(Math.Max(0, S.Stock(id)), perHour, aph, O, _phase, r.Required(id)), new InputRunsOut(id)));
                     }
                     if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
                         && NetOutput(r, gat.Item) is var net and > 0)
@@ -2009,6 +2065,10 @@ public static class EventLoop
     public static bool HasInput(WorldSnapshot s, string id, double perHour, double actionsPerHour, bool whole) =>
         whole && actionsPerHour > 0 ? s.Stock(id) + 1e-9 >= perHour / actionsPerHour : s.Stock(id) > 1e-9;
 
+    public static bool HasInput(WorldSnapshot w, PlanRow row, string item, double perHour, bool whole) =>
+        (row.RecipeInputs is null || w.Stock(item) + 1e-9 >= row.Required(item)) &&
+        (perHour <= 0 || HasInput(w, item, perHour, row.ActionsPerHour, whole));
+
     public static bool MissingPrayer(PlanRow row, WorldSnapshot w, Func<string, bool>? free) =>
         row.PrayerActivation > 0 && w.Stock(PrayerRules.Points) + 1e-9 < row.PrayerActivation && free?.Invoke(PrayerRules.Points) != true;
 
@@ -2028,8 +2088,8 @@ public static class EventLoop
         string? passive = null;
         foreach (var (id, perHour) in row.Costs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
-            if (!(perHour > 0) || isFree(id) || shopping?.Covers(row, id) == true) continue;
-            if (recipe ? s.Stock(id) >= perHour : HasInput(s, id, perHour, row.ActionsPerHour, o.WholeActions)) continue;
+            if (isFree(id) || shopping?.Covers(row, id) == true) continue;
+            if (recipe ? s.Stock(id) >= perHour : HasInput(s, row, id, perHour, o.WholeActions)) continue;
             // Gather other ingredients while crops grow and pastures produce.
             if (o.Passive?.Supplies(id) != true) return id;
             passive ??= id;
@@ -2055,12 +2115,15 @@ public static class EventLoop
     }
 
     /// <summary>Hours a stock lasts at <paramref name="perHour"/>: closed form, or whole actions it pays for (rounded down).</summary>
-    internal static double Lasts(double stock, double perHour, double actionsPerHour, LoopOptions o, double phase = 0)
+    internal static double Lasts(double stock, double perHour, double actionsPerHour, LoopOptions o, double phase = 0, double required = 0)
     {
+        if (stock + 1e-9 < required) return 0;
         if (!(perHour > 0)) return double.PositiveInfinity;
-        if (!o.WholeActions || !(actionsPerHour > 0)) return stock / perHour;
+        if (!(actionsPerHour > 0) || (!o.WholeActions && required <= 0)) return stock / perHour;
         double perAction = perHour / actionsPerHour;
-        return Math.Max(0, Math.Floor(stock / perAction + 1e-9) - phase) / actionsPerHour;
+        double actions = required > 0 ? IngredientRate.PayableActions(stock, perAction, required)
+            : Math.Floor(stock / perAction + 1e-9);
+        return Math.Max(0, actions - phase) / actionsPerHour;
     }
 
     /// <summary>The goal's measure now and its target.</summary>

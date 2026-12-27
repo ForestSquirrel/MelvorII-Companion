@@ -17,6 +17,41 @@ public partial class WorldViewTests
 
     private static WorldSequenceGoalDto Level(string skill, int level) => new("goal", skill, level);
 
+    // These synthetic saves start at the exact level boundary. Include XP
+    // earned by suppliers and earlier goals, then require exactly the first
+    // completed craft that reaches the target.
+    private static void CheckSmithingLevel(IEnumerable<WorldStretchDto> steps)
+    {
+        var crafts = steps.ToList();
+        Assert.All(crafts, step =>
+        {
+            double count = step.Production!.Actions;
+            Assert.True(count >= 1);
+            Assert.Equal(Math.Round(count), count, 8);
+        });
+        double Earned(WorldStretchDto s) => (s.To - s.From) * s.XpPerHour;
+        double gap = ExperienceTable.XpForLevel(51) - ExperienceTable.XpForLevel(50);
+        double previous = crafts.SkipLast(1).Sum(Earned);
+        var last = crafts[^1];
+        double perCraft = Earned(last) / last.Production!.Actions;
+        double expected = Math.Ceiling((gap - previous) / perCraft - 1e-9);
+        Assert.Equal(expected, last.Production.Actions, 8);
+        Assert.Equal(previous + expected * perCraft, crafts.Sum(Earned), 6);
+    }
+
+    private static void CheckSteelSwords(IReadOnlyList<WorldStretchDto> steps)
+    {
+        const string sword = "MelvorBase:SteelSword";
+        var crafts = steps.Where(s => s.RowId is Steel or sword).ToList();
+        CheckSmithingLevel(crafts);
+        // 7 XP per bar, 35 per sword. Iridan adds 2% to each.
+        double bonus = steps.Any(s => s.Name?.Contains("Iridan B1", StringComparison.Ordinal) == true) ? 1.02 : 1;
+        double count = Math.Ceiling((ExperienceTable.XpForLevel(51) - ExperienceTable.XpForLevel(50)) / (49 * bonus));
+        Assert.Equal(count * 2, crafts.Where(s => s.RowId == Steel).Sum(s => s.Production!.Actions), 8);
+        Assert.Equal(count, crafts.Where(s => s.RowId == sword).Sum(s => s.Production!.Actions), 8);
+        Assert.Equal(count * 49 * bonus, crafts.Sum(s => (s.To - s.From) * s.XpPerHour), 6);
+    }
+
     [GameDataFact]
     public void Mixed_lists_use_earlier_outputs_once_and_release_stock_between_goals()
     {
@@ -52,8 +87,7 @@ public partial class WorldViewTests
         var last = r.Stretches.Where(s => s.GoalNumber == 8 && s.RowId is { } id && smithing.Contains(id)).ToArray();
         Assert.All(training, s => Assert.Contains(s, last));
         Assert.Contains(last, s => s.Production is { Main: false } && s.XpPerHour > 0);
-        double gained = last.Append(smelt).Sum(s => (s.To - s.From) * s.XpPerHour);
-        Assert.Equal(ExperienceTable.XpForLevel(51) - ExperienceTable.XpForLevel(50), gained, 6);
+        CheckSmithingLevel(last.Prepend(smelt));
         Assert.True(r.Stretches.Zip(r.Stretches.Skip(1)).All(p => p.First.To <= p.Second.From + 1e-8));
         Assert.Equal(3, w.Track().Sequence!.Position);
         Assert.Equal(parts[2].Hours, w.Track().PlanHours);
@@ -501,8 +535,7 @@ public partial class WorldViewTests
         Assert.Contains(scratch.Stretches, s => s.RowId == Steel && s.Production is { Main: false });
         Assert.Contains(scratch.Stretches, s => s.RowId == sword && s.Production is { Main: true });
         Assert.All(scratch.Stretches.Where(s => s.Production?.Main == true), s => Assert.Equal(sword, s.RowId));
-        double xp = scratch.Stretches.Where(s => s.RowId is Steel or sword).Sum(s => (s.To - s.From) * s.XpPerHour);
-        Assert.Equal(ExperienceTable.XpForLevel(51) - ExperienceTable.XpForLevel(50), xp, 6);
+        CheckSteelSwords(scratch.Stretches);
         var list = Wait(w, w.Start(new("sequence", Sequence:
             [Level("smithing", 51) with { Rows = [sword], FromScratch = true }, Have(Steel, 10000)])));
         Assert.True(list.Reached && list.Tracking, list.OutOfReach);

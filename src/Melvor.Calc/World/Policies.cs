@@ -128,8 +128,8 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             return Planner.PickFastest(c.Rows.Where(r => CanRun(r, c.World, isFree, c.WholeActions)).ToList());
         // Finish the chosen supply chain. Gathering coal for bolts can also make arrows look cheaper
         // for one step. Re-ranking here can spend the coal on arrows and repeat the same switch forever.
-        if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
-            || EventLoop.HasInput(c.World, kv.Key, kv.Value, want.ActionsPerHour, c.WholeActions) || c.SupplyHours(want, kv.Key) is not null)) return want;
+        if (gather is not null && c.Supplying is { Unlocked: true } want && want.Costs.All(kv => (isFree?.Invoke(kv.Key) ?? false)
+            || EventLoop.HasInput(c.World, want, kv.Key, kv.Value, c.WholeActions) || c.SupplyHours(want, kv.Key) is not null)) return want;
         if (c.TrainingXp is > 0 and { } xp && Training(c, xp) is { } fight) return fight;
         // With suppliers, a row whose inputs can be gathered counts too, at its rate over the gathering time it needs:
         // Yield per hour ÷ (1 + Σ input per hour × hours to gather one).
@@ -151,9 +151,8 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
             bool ok = true;
             foreach (var (id, perHour) in r.Costs)
             {
-                if (perHour <= 0 || (isFree?.Invoke(id) ?? false)
-                    || EventLoop.HasInput(c.World, id, perHour, r.ActionsPerHour, c.WholeActions)) continue;
-                if (c.SupplyHours(r, id) is { } h) extra += perHour * h;
+                if ((isFree?.Invoke(id) ?? false) || EventLoop.HasInput(c.World, r, id, perHour, c.WholeActions)) continue;
+                if (c.SupplyHours(r, id) is { } h) extra += Math.Max(perHour, r.Required(id)) * h;
                 else { ok = false; break; }
             }
             if (!ok) continue;
@@ -211,6 +210,6 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
 
     public static bool CanRun(PlanRow r, WorldSnapshot w, Func<string, bool>? isFree, bool wholeActions = false) =>
         r.Unlocked && !EventLoop.MissingPrayer(r, w, isFree) && EventLoop.MissingMeal(r, w, isFree) is null
-            && r.Costs.All(kv => kv.Value <= 0 || (isFree?.Invoke(kv.Key) ?? false)
-            || EventLoop.HasInput(w, kv.Key, kv.Value, r.ActionsPerHour, wholeActions));
+            && r.Costs.All(kv => (isFree?.Invoke(kv.Key) ?? false)
+                || EventLoop.HasInput(w, r, kv.Key, kv.Value, wholeActions));
 }

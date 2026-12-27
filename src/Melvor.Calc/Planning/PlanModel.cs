@@ -153,6 +153,27 @@ public sealed record PlanRow(string RowId, string Name, bool Unlocked, int Level
 {
     public const string NoPotion = "nopotion";
 
+    /// <summary>Full item bill checked before a recipe's preservation roll. Costs holds the expected spend per hour.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string, double>? RecipeInputs { get; init; }
+
+    internal double Required(string item) => RecipeInputs?.GetValueOrDefault(item) ?? 0;
+
+    /// <summary>Stock needed up front for this duration, including any expected surplus.</summary>
+    public double InputBill(string item, double hours) => InputBill(item, Costs.GetValueOrDefault(item), hours);
+
+    // To start the last craft we need its full bill in addition to the
+    // average spend on all earlier crafts. Leave the surplus in the bank.
+    internal double InputBill(string item, double perHour, double hours)
+    {
+        double required = Required(item);
+        if (required <= 0 || ActionsPerHour <= 0 || hours <= 0) return perHour * hours;
+        double spend = perHour / ActionsPerHour;
+        if (spend <= 0) return required;
+        double actions = Math.Max(1, Math.Ceiling(hours * ActionsPerHour - 1e-9));
+        return Math.Max(required, spend) + (actions - 1) * spend;
+    }
+
     /// <summary>Entry requirements for a locked activity, including location and equipment.</summary>
     public string? Requirement { get; init; }
 

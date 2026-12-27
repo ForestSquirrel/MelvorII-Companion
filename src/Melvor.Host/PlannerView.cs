@@ -928,7 +928,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             var gives = r.Items.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             // Toolbelt consumables (potions) are inputs too: equipped ones joined the plan's bank, more get made or bought.
-            var costs = r.Costs.Where(i => i.Item.Type == "Item" && i.PerHour > 0).GroupBy(i => i.Item.Id)
+            // Even fully preserved ingredients must be present at the start of the craft.
+            var costs = r.Costs.Where(i => i.Item.Type == "Item" && (i.PerHour > 0 || r.RecipeInputs?.ContainsKey(i.Item.Id) == true)).GroupBy(i => i.Item.Id)
                 .ToDictionary(g => g.Key, g => g.Sum(i => i.PerHour), StringComparer.Ordinal);
             // Agility: technique XP per hour (course runs).
             var progress = r.Progress?.Where(p => p.Target.Type == "AgilityTechnique" && p.PerHour > 0)
@@ -940,7 +941,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 Progress: progress is { Count: > 0 } ? progress : null, Earns: earns.Count > 0 ? earns : null)
             {
                 KnowledgePerHour = V("knowledge"), Thieving = r.Thieving, Hunt = r.Hunt, SimToolbelt = r.SimToolbelt,
-                Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal, Guild = r.Guild,
+                Requirement = r.Unlocked ? null : r.Requirement, Meal = r.Meal, Guild = r.Guild, RecipeInputs = r.RecipeInputs,
             };
         }
 

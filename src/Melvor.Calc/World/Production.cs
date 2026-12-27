@@ -41,7 +41,7 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
             ? product?.Rate(row, free) ?? technique?.Rate(row) ?? work?.Rate(row) ?? row.ActionsPerHour : 0;
         double Price(PlanRow row, double rate, double fastest, bool firstAvailable = false, bool oneAction = false)
         {
-            double hours = oneAction ? 1 / row.ActionsPerHour : c.AmountLeft / rate;
+            double hours = oneAction || c.AmountLeft <= 0 ? 1 / row.ActionsPerHour : c.AmountLeft / rate;
             if (c.WholeActions) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
             if (hours >= fastest) return double.PositiveInfinity;
             double total = hours;
@@ -58,9 +58,9 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
             }
             foreach (var (item, use) in row.Costs)
             {
-                if (use <= 0 || free?.Invoke(item) == true) continue;
-                double needed = product?.Item == item && row.Gives.GetValueOrDefault(item) >= use
-                    ? use / row.ActionsPerHour : hours * use;
+                if (free?.Invoke(item) == true) continue;
+                double duration = product?.Item == item && row.Gives.GetValueOrDefault(item) >= use ? 1 / row.ActionsPerHour : hours;
+                double needed = row.InputBill(item, use, duration);
                 double missing = needed - Math.Max(0, c.World.Bank.GetValueOrDefault(item).Value);
                 if (missing <= 1e-9) continue;
                 if (UnitHours(item, missing) is not { } price) return double.PositiveInfinity;

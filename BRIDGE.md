@@ -386,8 +386,17 @@ The world model prices each part's `baselineHours` using its default
 route from the projected start of that goal. The list adds those times
 when all parts have a baseline. To compare against the original Planner,
 run both requests on the same save with matching settings. The original
-Planner can count fractional actions, while item and technique goals
-here finish whole actions.
+Planner can count fractional actions. Here, item and technique goals and
+level goals for Artisan skills, Cooking, Herblore and Firemaking finish
+whole actions. The last craft can carry XP past the target. A supplier
+in the same skill also advances that level.
+
+A recipe needs its full discounted ingredient quantities before its
+preservation roll, even when every craft preserves them. For two crafts
+that need ten ore each and spend nine on average, have 19 ore ready.
+The timeline counts 18 spent and leaves one for later goals. Supplies
+come from spendable stock after locks and reserves. A free input skips
+both the availability check and the payment.
 
 A manual enemy goal and a combat drop can also appear in order.
 
@@ -1633,7 +1642,8 @@ from 0 to 1 when gathering is required. This is the chance of equipping
 the gear before the plan ends. `detourHours` is absent for these orders.
 The timeline exposes the materials through `stretches[].production`,
 including when the top-level `production` field is absent. After the gear
-arrives, level training still uses rates and can show fractional actions.
+arrives, recipe level goals continue in whole actions. Other level
+training can show fractional actions at its measured rates.
 Following retains the order across saves and checks the updated stock.
 
 When an initial upgrade is priced as a detour, `next.neededItems` lists the unmet

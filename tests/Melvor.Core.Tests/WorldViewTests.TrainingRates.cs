@@ -27,8 +27,7 @@ public partial class WorldViewTests
         Assert.Equal(scratch.BestHours!.Value, w.Track().PlanHours!.Value, 7);
         Assert.Contains(scratch.Stretches, s => s.RowId == Steel && s.Production is { Main: false });
         Assert.Contains(scratch.Stretches, s => s.RowId == sword && s.Production is { Main: true });
-        double xp = scratch.Stretches.Where(s => s.RowId is Steel or sword).Sum(s => (s.To - s.From) * s.XpPerHour);
-        Assert.Equal(ExperienceTable.XpForLevel(51) - ExperienceTable.XpForLevel(50), xp, 6);
+        CheckSteelSwords(scratch.Stretches);
         var free = Wait(w, w.Start(req with { FromScratch = true, FreeInputs = true }));
         Assert.True(free.Reached && free.Tracking, free.OutOfReach);
         Assert.Equal(bank.BestHours, free.BestHours);
