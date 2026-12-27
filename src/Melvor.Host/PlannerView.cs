@@ -342,6 +342,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
     /// <summary>Potential drops for the picker. Access and yield are checked when the job runs.</summary>
     internal IEnumerable<string> CombatDropItems => DroppedBy().Keys;
+    internal bool CanDrop(string item) => DroppedBy().ContainsKey(item);
 
     internal IEnumerable<(string Id, bool Open)> DropEnemies(string item) =>
         DroppedBy().TryGetValue(item, out var ids)

@@ -64,6 +64,13 @@ public interface IWorldRates
     /// and recipe lists? Return null if these also depend on inventory, exact XP or other moving inputs.
     /// </summary>
     string? SupplyLevels(WorldSnapshot world) => null;
+
+    /// <summary>
+    /// Identical keys allow independent draws to share ordinary skill rows,
+    /// raw enemy drops and recipes. Food choice, stock and payments still depend
+    /// on the draw. Providers without this guarantee leave sharing disabled.
+    /// </summary>
+    (object Setup, string Levels)? SupplyKey(WorldSnapshot world) => null;
 }
 
 /// <summary>

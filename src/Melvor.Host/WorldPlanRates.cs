@@ -79,7 +79,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return kept;
     }
 
-    private sealed class Context(PlanRatesWorld rates, WorldSnapshot starting)
+    private sealed class Context(PlanRatesWorld rates, string startingLevels)
     {
         public PlanRatesWorld Rates { get; } = rates;
         public ConcurrentDictionary<PlanLevelInputs.Key, IReadOnlyList<PlanRow>> Activities { get; } = new();
@@ -87,9 +87,12 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
         // A calculator's modifiers and combat inputs are built with the snapshot. Its XP argument
         // alone can update row unlocks but cannot rebuild those modifiers.
-        public PlanRatesWorld At(WorldPlanRates owner, WorldSnapshot world) =>
-            DeclaredInputs.SameLevels(starting, world) ? Rates :
-            _projections.GetOrAdd(owner.SupplyLevels(world), static (_, s) => s.Owner.Create(s.World), (Owner: owner, World: world));
+        public PlanRatesWorld At(WorldPlanRates owner, WorldSnapshot world)
+        {
+            string levels = owner.SupplyLevels(world);
+            return levels == startingLevels ? Rates :
+                _projections.GetOrAdd(levels, static (_, s) => s.Owner.Create(s.World), (Owner: owner, World: world));
+        }
         public void DiscardProjections() => _projections.Clear();
         public ConcurrentDictionary<(string Levels, string Item), IReadOnlyList<PlanRecipe>> Recipes { get; } = new();
     }
@@ -128,7 +131,9 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
 
     public IReadOnlyList<PlanFood> Foods()
     {
-        var foods = For(null).Foods();
+        var rates = For(null);
+        IReadOnlyList<PlanFood> foods;
+        lock (rates) foods = rates.Foods();
         return Lists.Banned.Count == 0 ? foods : [.. foods.Where(f => !Lists.Banned.Contains(f.ItemId))];
     }
 
@@ -140,9 +145,12 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         return ContextFor(world).At(this, world);
     }
 
-    public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default) =>
-        Lists.Banned.Contains(item) ? [] :
-            Allowed(Fights(world).PrayerDropRows(item, LootProgress, cancel.CanBeCanceled ? cancel : Training.Cancellation));
+    public IReadOnlyList<PlanRow> PrayerSupplies(WorldSnapshot world, string item, CancellationToken cancel = default)
+    {
+        if (Lists.Banned.Contains(item) || !planner.CanDrop(item)) return [];
+        var rates = Fights(world);
+        lock (rates) return Allowed(rates.PrayerDropRows(item, LootProgress, cancel.CanBeCanceled ? cancel : Training.Cancellation));
+    }
 
     // Sampled waits reach the same levels with different XP and inventory. Avoid rebuilding
     // and sorting a full XP dictionary for every ingredient. Costs still use the current bank.
@@ -172,11 +180,24 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     public string SupplyLevels(WorldSnapshot world)
     {
         var last = _levels.Value;
-        if (last is not null && DeclaredInputs.SameLevels(last.World, world)) return last.Key;
+        if (last is not null)
+        {
+            if (ReferenceEquals(last.World.Xp, world.Xp)) return last.Key;
+            if (DeclaredInputs.SameLevels(last.World, world))
+            {
+                // Remember this XP section too. Dozens of ingredient queries
+                // can share it before the next XP award.
+                _levels.Value = new(world, last.Key);
+                return last.Key;
+            }
+        }
         var key = string.Join('|', world.Xp.Select(p => $"{p.Key}/{ExperienceTable.SkillLevel(p.Value.Value)}"));
         _levels.Value = new(world, key);
         return key;
     }
+
+    public (object Setup, string Levels)? SupplyKey(WorldSnapshot world) =>
+        SearchLoot || observedEntity is not null ? null : (ContextFor(world), SupplyLevels(world));
 
     public int TechniqueCap(string techniqueId) => For(null).TechniqueCap(techniqueId);
 
@@ -188,8 +209,13 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
             return [];
         }
         if (WorldCombat.DropOf(skillKey) is { } drop)
-            return Lists.Banned.Contains(drop) ? [] :
-                Allowed(Fights(world).DropRows(drop, LootProgress, Training.Cancellation));
+        {
+            if (Lists.Banned.Contains(drop) || !planner.CanDrop(drop)) return [];
+            // The projected planner owns mutable enemy, area and row tables.
+            // Draws at other levels can use their own tables independently.
+            var rates = Fights(world);
+            lock (rates) return Allowed(rates.DropRows(drop, LootProgress, Training.Cancellation));
+        }
         if (WorldCombat.IsTarget(skillKey))
         {
             var rates = Fights(world);
@@ -254,7 +280,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         _first ??= world;
         string shape = RateShape(world);
         if (_byShape.TryGetValue(shape, out var cached)) return cached;
-        return _byShape.GetOrAdd(shape, new Context(Create(world), world));
+        return _byShape.GetOrAdd(shape, new Context(Create(world), SupplyLevels(world)));
     }
 
     private PlanRatesWorld Create(WorldSnapshot world)

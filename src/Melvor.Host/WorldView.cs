@@ -604,16 +604,26 @@ internal sealed partial class WorldView
             EquipmentSuppliers = gather ? GearSkills : null,
             Techniques = key == "agility" ? TechniqueEvents.All : TechniqueEvents.GoalOnly,
         } };
+        // Level plans only display and follow the run at their chosen luck.
+        // Keep full histories for adaptive choices and fixed-time windows.
+        var fork = new ForkOptions
+        {
+            Cancellation = options.Fork.Cancellation,
+            SupplyExample = gather && goal is WorldGoal.Xp ? options.Luck : null,
+            // Gear searches and passive lanes have their own mutable state.
+            SupplyWorkers = gather && goal is WorldGoal.Xp && options.Loop.CombatSuppliers && !rates.SearchLoot &&
+                options.Loop.Passive is null && options.Loop.Lanes.Count == 0 ? Math.Clamp(Environment.ProcessorCount - 1, 1, 4) : 1,
+        };
         if (WorldSims.EntityOf(key) is not { } entity) return options with
         {
             Odds = gather ? options.Odds ?? new SimOdds(lk.Data) : null,
-            Fork = new ForkOptions { Cancellation = options.Fork.Cancellation },
+            Fork = fork,
         };
         var watch = ForkOptions.UpgradeDrops(w, goal.Rows(rates, w, key), shop.Available(w, entity));
         return options with
         {
             Odds = options.Odds ?? new SimOdds(lk.Data),
-            Fork = new ForkOptions { Watch = watch, WatchOnce = true, Cancellation = options.Fork.Cancellation },
+            Fork = fork with { Watch = watch, WatchOnce = true },
         };
     }
 
@@ -756,6 +766,23 @@ internal sealed partial class WorldView
         return new(req.FromScratch, names, FastestXp: req.FastestXp);
     }
 
+    // Sampled policies share the upgrade sources, which lazily fill
+    // per-skill tables. Finish enumerating the offers under the same lock.
+    private sealed class SharedOffers(IUpgradeSource source) : IUpgradeSource
+    {
+        private readonly Lock _gate = new();
+
+        public IReadOnlyList<Upgrade> Available(WorldSnapshot world, string entity)
+        {
+            lock (_gate) return source.Available(world, entity);
+        }
+
+        public IEnumerable<string> Ids(WorldSnapshot world, string entity)
+        {
+            lock (_gate) return source.Ids(world, entity).ToArray();
+        }
+    }
+
     private PlannedGoal Goal(WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null)
     {
@@ -774,6 +801,7 @@ internal sealed partial class WorldView
             : new WorldGoal.Xp(entity, ExperienceTable.XpForLevel(target!.Value))
                 { RowIds = req.Rows?.ToHashSet(StringComparer.Ordinal), FastestXp = req.FastestXp };
         var opts = GoalOptions(Options(rates, req, TimeSpan.FromSeconds(4)), world, rates, shop, key, goal);
+        if (opts.Fork.SupplyWorkers > 1) shop = new SharedOffers(shop);
         opts = opts with { Fork = opts.Fork with { Cancellation = cancel } };
         var policy = new RunnablePolicy(opts.Loop.IsFree, opts.MinGainHours);
         bool training = WorldCombat.IsTraining(key);

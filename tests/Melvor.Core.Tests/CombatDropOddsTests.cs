@@ -583,7 +583,11 @@ public partial class CombatDropTests
     {
         var table = new CombatDrop("hide", [(10, 0.5)]);
         var rates = new PlanRatesWorld(new Rates(Bare with { Gives = D(("hide", 50)) }));
-        var options = new SearchOptions { MaxDepth = 0, Loop = new LoopOptions { CombatSuppliers = true }, Odds = new Rolls(table), Luck = luck };
+        var options = new SearchOptions
+        {
+            MaxDepth = 0, Loop = new LoopOptions { CombatSuppliers = true }, Odds = new Rolls(table), Luck = luck,
+            Fork = new ForkOptions { SupplyExample = luck },
+        };
         // One stack can cover the remaining time. It arrives on kill one half the time
         // and by kill three at Practical. Cooking can save at most 0.4 h on its own goal.
         var start = Start();
@@ -593,6 +597,7 @@ public partial class CombatDropTests
         var tree = Assert.IsType<BranchTree>(craft.Search.Tree);
         Assert.Equal(0, tree.ReachedChance);
         Assert.Equal(256, tree.LootSamples);
+        Assert.All(tree.Leaves, leaf => Assert.NotEmpty(leaf.Run.Stretches));
         Assert.Equal(hours, craft.Saved, 8);
         Assert.Equal(hours, craft.BaselineSaved, 8);
         Assert.Equal(hours, AdvanceSearch.Saved(start, craft.Search.Timeline.End, rates, result.Goals), 8);
@@ -794,5 +799,122 @@ public partial class CombatDropTests
         Assert.Equal(0.3, split.Hours, 9);
         Assert.Equal(10, split.Quantity);
         Assert.Equal(straight, split);
+    }
+
+    [Theory]
+    [InlineData(LuckLevel.Optimistic, 0)]
+    [InlineData(LuckLevel.Practical, 3.8)]
+    [InlineData(LuckLevel.Paranoid, 0.6)]
+    public void One_level_timeline_preserves_every_draw_including_incomplete_fights(LuckLevel luck, double horizon)
+    {
+        var table = new CombatDrop("hide", [(4, .25), (11, .3)]);
+        var rates = new PlanRatesWorld(new Rates(Bare with { Gives = D(("hide", table.Mean * 10)) }));
+        var loop = new LoopOptions
+        {
+            CombatSuppliers = true, HorizonHours = horizon > 0 ? horizon : double.PositiveInfinity,
+        };
+        BranchTree Run(LuckLevel? example) => ForkLoop.Run(Start(), rates, new Rolls(table), "craft",
+            new WorldGoal.Xp(Craft, 249), new RunnablePolicy(), loop,
+            new ForkOptions { SupplyExample = example, CombatSamples = 64 });
+        var full = Run(null);
+        var compact = Run(luck);
+        Assert.Equal(64, compact.LootSamples);
+        Assert.Equal(full.HoursAt(luck), compact.HoursAt(luck));
+        Assert.Equal(full.ReachedChance, compact.ReachedChance);
+        Assert.Equal(full.LootIncomplete, compact.LootIncomplete);
+        Assert.Equal(full.Leaves.Select(l => (l.Run.End.Hash, l.Run.Reached, l.Time, l.Probability)),
+            compact.Leaves.Select(l => (l.Run.End.Hash, l.Run.Reached, l.Time, l.Probability)));
+        Assert.Single(compact.Leaves, l => l.Run.Stretches.Count > 0);
+        var expected = full.ExampleAt(luck)!;
+        var actual = compact.ExampleAt(luck)!;
+        Assert.Equal(expected.End.Hash, actual.End.Hash);
+        Assert.Equal(JsonSerializer.Serialize(expected.Stretches), JsonSerializer.Serialize(actual.Stretches));
+        Assert.Equal(JsonSerializer.Serialize(expected.Events), JsonSerializer.Serialize(actual.Events));
+    }
+
+    [Fact]
+    public void Following_replays_the_same_draw_after_supplies_run_short_or_arrive()
+    {
+        PlanTracker Tracker(bool compact)
+        {
+            var drops = new CombatDrop("hide", [(10, .5)]);
+            var rates = new PlanRatesWorld(new Rates(Bare with { Gives = D(("hide", 50)) }));
+            var fight = Assert.Single(rates.Rows(Start(), Key));
+            return new PlanTracker(rates, new AnyUpgrades(), "craft", new WorldGoal.Xp(Craft, 100), new RunnablePolicy(),
+                new TrackerOptions
+                {
+                    Fight = (_, _) => new ObservedFight(fight, null, 0, 0),
+                    Search = new SearchOptions
+                    {
+                        MaxDepth = 0, Loop = new LoopOptions { CombatSuppliers = true }, Odds = new Rolls(drops),
+                        Fork = new ForkOptions { SupplyExample = compact ? Luck.Default : null, SupplyWorkers = compact ? 3 : 1 },
+                    },
+                });
+        }
+
+        var full = Tracker(false);
+        var single = Tracker(true);
+        var start = Gathering(0, 20, crafting: true);
+        Assert.Equal(full.Adopt(start, []).PlanHours, single.Adopt(start, []).PlanHours);
+        foreach (var save in new[] { Gathering(.1, 0, crafting: true), Gathering(.4, 10), Gathering(.8, 20) })
+        {
+            var expected = full.Observe(save);
+            var actual = single.Observe(save);
+            Assert.Equal(expected.Next, actual.Next);
+            Assert.Equal(expected.PlanHours, actual.PlanHours);
+            Assert.Equal(full.Run!.End.Hash, single.Run!.End.Hash);
+            Assert.Equal(JsonSerializer.Serialize(full.Run.Stretches), JsonSerializer.Serialize(single.Run.Stretches));
+            if (save.World.Stock("hide") < 20)
+            {
+                Assert.Equal(256, single.Tree!.LootSamples);
+                Assert.Single(single.Tree.Leaves, l => l.Run.Stretches.Count > 0);
+            }
+        }
+        Assert.Equal("gloves", single.Run!.Stretches.First().RowId);
+    }
+
+    private sealed class HidesAndBuckles : IWorldRates
+    {
+        // Inputs are gathered in ID order, so hide comes before ironBuckle.
+        private readonly IReadOnlyList<PlanRow> _cows = new PlanRatesWorld(new Rates(Bare with
+        {
+            Gives = D(("hide", 50)), GoldPerHour = 100, FoodHp = new PlanFoodNeed(100, "pie", 20),
+        })).Rows(Start(), Key);
+
+        public string? SkillEntity(string k) => k == "craft" ? Craft : k == "mine" ? "T:Mining" : WorldCombat.Entity(k);
+        public int TechniqueCap(string id) => 1;
+        public (object Setup, string Levels)? SupplyKey(WorldSnapshot world) => (this, "constant");
+        public IReadOnlyList<PlanFood> Foods() => [new("pie", 20), new("fish", 10)];
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string k) => k switch
+        {
+            "craft" => [new("belt", "Belt", true, 1, 100, 10, D(("belt", 10)), D(("hide", 20), ("ironBuckle", 2)))],
+            "mine" => [new("mine", "Mine", true, 1, 10, 10, D(("ironBuckle", 10)), D())],
+            _ => k == Key ? _cows : [],
+        };
+        public IReadOnlyList<PlanRecipe> Recipes(string id, WorldSnapshot w) => id == "ironBuckle"
+            ? [new("shop:ironBuckle", PlanRecipe.Shop, "Buy buckle", D(("ironBuckle", 1)), D(), D((UnitCosts.Gold, 20)), true, null, null, D())]
+            : [];
+    }
+
+    [Fact]
+    public void Shared_sources_still_choose_food_and_pay_for_a_buckle_from_each_draws_own_bank()
+    {
+        // Each kill costs 10 HP of food and pays 10 GP. The first kill
+        // can't buy a buckle. After two kills we can buy one. After the
+        // third there's no food left for another attempt.
+        var start = Start(("pie", 1), ("fish", 1));
+        var loop = new LoopOptions { CombatSuppliers = true, WholeActions = true, Suppliers = ["mine"] };
+        BranchTree Run(bool shared) => ForkLoop.Run(start, new HidesAndBuckles(),
+            new Rolls(new CombatDrop("hide", [(10, .5)])), "craft", new WorldGoal.Xp(Craft, 50),
+            new RunnablePolicy(), loop, new ForkOptions { SupplyExample = shared ? Luck.Default : null, SupplyWorkers = 4 });
+        var serial = Run(false);
+        var compact = Run(true);
+        Assert.Equal(256, compact.LootSamples);
+        Assert.Equal(serial.Leaves.Select(l => (l.Run.End.Hash, l.Run.Reached, l.Time)),
+            compact.Leaves.Select(l => (l.Run.End.Hash, l.Run.Reached, l.Time)));
+        Assert.Contains(serial.Leaves, l => l.Run.Reached && l.Run.Stretches.Any(s => s.RowId == "mine"));
+        Assert.Contains(serial.Leaves, l => l.Run.Reached && l.Run.Events.Any(e => e.Event is Converted { GoldSpent: 20 }));
+        Assert.Contains(compact.Leaves, l => l.Run.Reached && l.Run.End.Stock("fish") == 0);
+        Assert.Contains(compact.Leaves, l => !l.Run.Reached && l.Run.End.Stock("pie") == 0 && l.Run.End.Stock("fish") == 0);
     }
 }

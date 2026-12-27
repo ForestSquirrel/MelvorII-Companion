@@ -371,6 +371,7 @@ public static class ForkLoop
         // replay the selected index with its full history for Following.
         BranchTree SupplySamples(Node seed, int count, LuckLevel luck)
         {
+            seed.R.ShareSuppliers();
             var results = new BranchLeaf[count];
             BranchLeaf Draw(int index, bool report)
             {
@@ -430,7 +431,8 @@ public static class ForkLoop
             forks++;
             if (fo.SupplyExample is { } luck && choices is null && forked.Count == 0 && options.Away.Count == 0 &&
                 n.P == 1 && n.Path.Count == 0 && Room() > count && 1.0 / count >= fo.Epsilon &&
-                stacks is null && goal is ProductGoal or WorldGoal.Actions)
+                // A fixed-time search selects by progress, not completion time.
+                !options.FitSuppliesToHorizon && stacks is null && goal is ProductGoal or WorldGoal.Actions or WorldGoal.Xp)
             {
                 samples = SupplySamples(n, count, luck);
                 return true;

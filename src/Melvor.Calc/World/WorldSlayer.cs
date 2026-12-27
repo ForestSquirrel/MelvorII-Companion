@@ -21,8 +21,12 @@ internal static class WorldSlayer
         {
             var changes = _updates.GetOrCreateValue(before);
             var key = (first, a, second, b);
-            if (changes.TryGetValue(key, out var same)) return same;
-            return changes[key] = Award(before, first, a, second, b);
+            // Independent supply draws can finish the same assignment together.
+            lock (changes)
+            {
+                if (changes.TryGetValue(key, out var same)) return same;
+                return changes[key] = Award(before, first, a, second, b);
+            }
         }
     }
 

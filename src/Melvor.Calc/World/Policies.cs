@@ -138,7 +138,9 @@ public sealed class RunnablePolicy(Func<string, bool>? isFree = null, double min
         foreach (var r in c.Rows)
         {
             double output = enemy ? r.FightProgressPerHour ?? r.ActionsPerHour : item is null ? r.TrainingRate ?? r.XpPerHour : r.Gives.GetValueOrDefault(item);
-            if (!r.Unlocked || !(output > 0)) continue;
+            // Gathering can only lower this rate. Don't expand a supply
+            // tree that cannot improve on the best payable row so far.
+            if (!r.Unlocked || !(output > bestRate)) continue;
             if (EventLoop.MissingPrayer(r, c.World, isFree) && gather?.Invoke(PrayerRules.Points) is null) continue;
             double extra = 0;
             if (EventLoop.MissingMeal(r, c.World, isFree) is { } meal)

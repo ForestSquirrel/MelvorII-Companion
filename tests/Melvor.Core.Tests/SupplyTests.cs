@@ -196,4 +196,25 @@ public class SupplyTests
         Assert.Same(better, Assert.Single(goal.Choices([better, bare])));
         Assert.Empty(goal.Choices([better with { Unlocked = false }]));
     }
+
+    [Fact]
+    public void The_rate_after_gathering_bounds_which_competing_supplies_need_a_price()
+    {
+        // Bow gives 100 XP/h, or 50 after getting logs. An alternative
+        // at 75 must still compete. A 40 XP/h row cannot win even for free.
+        PlanRow Activity(string item, double xp) =>
+            new(item, item, true, 1, xp, 1, None, new Dictionary<string, double> { [item] = 1 });
+        var rows = new[] { Activity("log", 100), Activity("flax", 40), Activity("bar", 75) };
+        var calls = new List<string>();
+        var choice = new Choice(Start, 0, "fletching", rows, null, [], false)
+        {
+            Gather = item =>
+            {
+                calls.Add(item);
+                return item == "log" ? 1 : .25;
+            },
+        };
+        Assert.Same(rows[2], new RunnablePolicy().Choose(choice));
+        Assert.Equal(["log", "bar"], calls);
+    }
 }

@@ -111,8 +111,10 @@ public class EquipmentSupplyTests
         Assert.DoesNotContain(Tool, run.End.ShopPurchases.Keys);
     }
 
-    [Fact]
-    public void Explicitly_gathering_a_watched_drop_rolls_once_and_can_end_before_the_hat_arrives()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Explicitly_gathering_a_watched_drop_rolls_once_and_can_end_before_the_hat_arrives(bool singleTimeline)
     {
         var rates = new Rates(direct: true);
         var shop = new Shop();
@@ -124,7 +126,11 @@ public class EquipmentSupplyTests
             Odds = new StackOdds(),
             MaxDepth = 0,
             UnitHours = new Dictionary<string, double?> { ["hat"] = 999 },
-            Fork = new ForkOptions { Watch = new HashSet<string> { "hat" }, WatchOnce = true },
+            Fork = new ForkOptions
+            {
+                Watch = new HashSet<string> { "hat" }, WatchOnce = true,
+                SupplyExample = singleTimeline ? Luck.Default : null,
+            },
         };
         var result = HorizonSearch.Solve(Start, rates, shop, Key, goal, policy, options);
         var alts = HorizonSearch.Alternatives(Start, rates, shop, Key, goal, policy, options);
@@ -138,6 +144,7 @@ public class EquipmentSupplyTests
             options.Loop, options.Fork);
         Assert.Equal(256, tree.LootSamples);
         Assert.Equal(256, tree.Leaves.Count);
+        Assert.Equal(singleTimeline ? 1 : 256, tree.Leaves.Count(l => l.Run.Stretches.Count > 0));
         Assert.Equal(1, tree.Forks);
         Assert.Equal(tree.HoursAt(options.Luck), alt.Hours, 9);
         Assert.Equal(tree.Leaves.Where(l => l.Run.End.ShopPurchases.ContainsKey(Tool)).Sum(l => l.Probability), alt.EquipChance.Value, 9);

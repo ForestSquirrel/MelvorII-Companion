@@ -160,4 +160,49 @@ public partial class WorldViewTests
         Assert.Equal(3, run.Stretches[1].Actions, 8);
         Assert.Equal(ExperienceTable.XpForLevel(2) + 3, run.End.Xp[StrengthSupply.Strength].Value, 8);
     }
+
+    [GameDataFact]
+    public void Parallel_draws_agree_with_serial_fights_across_levels_and_the_last_slayer_kill()
+    {
+        const string cow = "MelvorBase:MagicCow", hide = "MelvorBase:Cowhide", craft = "MelvorBase:Crafting";
+        const string row = "MelvorBase:StripedHyenaLeather";
+        using var watch = SyntheticPlanner(out var planner, ListSave(95));
+        var world = new CalcView(new Lookups(TestEnv.Data, TestEnv.Index), watch).Snapshot(watch.Current!);
+        var task = new SlayerTask("MelvorBase:Kuren", cow, 4, 1, false, false, []);
+        double next = ExperienceTable.XpForLevel(96);
+        var start = world with
+        {
+            Xp = world.Xp.SetItem(craft, new Flow(next - 1)),
+            SlayerTasks = world.SlayerTasks.SetItem(task.MasterId, task),
+        };
+        var goal = new WorldGoal.Xp(craft, next + 1_500) { RowIds = new HashSet<string> { row } };
+        var loop = new LoopOptions { CombatSuppliers = true, WholeActions = true, IsFree = item => item != hide };
+        BranchTree Run(bool parallel)
+        {
+            var rates = new WorldPlanRates(planner, new([])) { Sources = Via(hide, WorldSources.Enemy(cow)) };
+            rates.OnSave(start);
+            var leather = Assert.Single(rates.Rows(start, "crafting"), r => r.RowId == row && r.Unlocked && r.Variant is null);
+            Assert.True(leather.Costs.GetValueOrDefault(hide) > 0);
+            var fight = Assert.Single(rates.Rows(start, WorldCombat.DropPrefix + hide));
+            Assert.True(fight.Unlocked);
+            return ForkLoop.Run(start, rates, new SimOdds(TestEnv.Data), "crafting", goal, new RunnablePolicy(loop.IsFree), loop,
+                new ForkOptions { CombatSamples = 64, SupplyExample = parallel ? Luck.Default : null, SupplyWorkers = parallel ? 4 : 1 });
+        }
+
+        var serial = Run(false);
+        var compact = Run(true);
+        Assert.Equal(64, compact.LootSamples);
+        Assert.Equal(1, compact.ReachedChance);
+        Assert.Equal(serial.Leaves.Select(l => (l.Run.End.Hash, l.Time)), compact.Leaves.Select(l => (l.Run.End.Hash, l.Time)));
+        var example = Assert.Single(compact.Leaves, l => l.Run.Stretches.Count > 0).Run;
+        Assert.Equal(serial.ExampleAt(Luck.Default)!.End.Hash, example.End.Hash);
+        Assert.Contains(example.Stretches, s => s.EnemyId == cow);
+        Assert.Contains(example.Stretches, s => s.RowId == row);
+        Assert.True(example.End.Xp[craft].Value > next);
+        // A supply route clears the last known task and records completion.
+        // The next actual assignment comes from the next save.
+        Assert.Null(example.End.SlayerTasks[task.MasterId].EnemyId);
+        Assert.Equal(1, example.End.Statistics[SlayerGoal.CompletedKey(task.MasterId)]);
+        Assert.Single(example.Events, e => e.Event is SlayerCompleted { Enemy: cow });
+    }
 }
